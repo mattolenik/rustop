@@ -1,4 +1,5 @@
 mod fmt;
+mod kill;
 mod lock;
 mod procs;
 mod sysinfo;
