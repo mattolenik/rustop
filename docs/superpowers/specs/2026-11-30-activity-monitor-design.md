@@ -99,7 +99,8 @@ helper processes).
   `me.olenik.activity-monitor` (matches the existing `me.olenik.ikhal`
   convention).
 - Initial size around 900×650. On sway, a `for_window` rule resizes it
-  to `25 ppt` of the workspace width (decided by Matt, 2026-11-30: it
+  to `640 px` wide (Matt asked for narrower than the first 25 ppt; 640 px
+  fits the table and toolbar). Decided by Matt, 2026-11-30: it
   should feel like a pull-out on the right, but stay tiled so it doesn't
   cover anything and can be moved like any window).
 - **Pull-out toggle on sway (decided by Matt):** yambar runs
