@@ -5,6 +5,7 @@ mod sysinfo;
 mod theme;
 mod tree;
 mod ui;
+mod view;
 
 use std::path::PathBuf;
 
