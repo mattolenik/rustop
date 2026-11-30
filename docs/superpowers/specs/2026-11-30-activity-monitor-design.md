@@ -13,7 +13,9 @@ item in yambar. He opens it for two reasons:
    process tree going away.
 
 It is a normal tiled window (sway, labwc or any other WM). It is not
-floating, not modal and not a layer-shell popup.
+floating, not modal and not a layer-shell popup. On sway it opens as a
+narrow column at the right edge and the bar item toggles it, like a
+pull-out.
 
 ## Goals
 
@@ -96,19 +98,20 @@ helper processes).
 - Window title `Activity Monitor`; Wayland app_id / X11 WM_CLASS
   `me.olenik.activity-monitor` (matches the existing `me.olenik.ikhal`
   convention).
-- Initial size around 900×650; the WM decides the final size since it
-  tiles. No sway `for_window` rule is added.
-- **Single instance (my call):** clicking the bar item while the app is
-  open should focus it, not open a second copy.
-  - On sway the yambar `on-click` is:
-    `sh -c 'swaymsg -q "[app_id=me.olenik.activity-monitor] focus" || activity-monitor'`
-  - The binary also takes an exclusive `flock` on
-    `$XDG_RUNTIME_DIR/activity-monitor.lock` and exits immediately if the
-    lock is held. This covers labwc, where there is no `swaymsg`.
-- yambar: add `on-click` to the CPU item and the memory/swap item in
-  **both** `~/.config/yambar/sway.yml` (used by sway) and
-  `~/.config/yambar/config.yml` (labwc). Use the swaymsg form in
-  `sway.yml` and plain `activity-monitor` in `config.yml`.
+- Initial size around 900×650. On sway, a `for_window` rule resizes it
+  to `25 ppt` of the workspace width (decided by Matt, 2026-11-30: it
+  should feel like a pull-out on the right, but stay tiled so it doesn't
+  cover anything and can be moved like any window).
+- **Pull-out toggle on sway (decided by Matt):** yambar runs
+  `~/.local/bin/activity-monitor-toggle` (`scripts/` in this repo):
+  - monitor focused → close it (sway `kill`, so `on_exit` still runs)
+  - monitor open but unfocused → focus it
+  - not running → focus the workspace's last top-level column, then launch,
+    so sway inserts the new column at the right edge
+- The binary also takes an exclusive `flock` on
+  `$XDG_RUNTIME_DIR/activity-monitor.lock` and exits immediately if the
+  lock is held. This covers labwc, where there is no `swaymsg`; there the
+  yambar `on-click` is plain `activity-monitor`.
 - Install (my call): `cargo install --path . --root ~/.local`, so the binary
   lands in `~/.local/bin`, which already holds Matt's other tools.
 
