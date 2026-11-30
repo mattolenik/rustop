@@ -1,32 +1,197 @@
 //! The eframe application: header with system activity, process tree below.
 
+use crate::procs::{ProcKey, ProcSampler, Process, Users};
 use crate::sysinfo::{History, SystemSampler, SystemSnapshot};
+use crate::tree::{Tree, build_tree};
+use crate::view::{Row, SortKey, ViewState, first_match, order_map, visible_rows};
 use crate::{fmt, theme};
-use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2, pos2};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Id, Key, Rect, RichText, Sense, Stroke, Vec2, pos2,
+};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
+const ROW_H: f32 = 20.0;
+const FILTER_ID: &str = "filter";
+
+/// Column widths in points. The name column takes what's left.
+const COL_PID: f32 = 64.0;
+const COL_CPU: f32 = 64.0;
+const COL_MEM: f32 = 64.0;
+const COL_USER: f32 = 88.0;
+const COL_STATE: f32 = 48.0;
+const PAD: f32 = 8.0;
 
 pub struct App {
     sys: SystemSampler,
     snap: SystemSnapshot,
     last_sample: Instant,
+
+    procs: ProcSampler,
+    users: Users,
+    /// The latest process list, kept so the kernel-thread toggle can rebuild
+    /// the tree without waiting for the next sample.
+    latest: Vec<Process>,
+    tree: Tree,
+    view: ViewState,
+    rows: Vec<Row>,
+    selected: Option<ProcKey>,
+    frozen: Option<HashMap<ProcKey, usize>>,
+    pointer_over_list: bool,
+    show_kernel: bool,
+    dying: HashSet<ProcKey>,
+    status: String,
+
+    first_frame: bool,
+    /// Row index to bring into view on the next frame.
+    scroll_to: Option<usize>,
+    /// Last list viewport: (scroll offset, height).
+    list_viewport: (f32, f32),
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
         theme::apply(&cc.egui_ctx);
-        let mut sys = SystemSampler::new();
         let now = Instant::now();
+        let mut sys = SystemSampler::new();
         let snap = sys.sample(now);
-        App { sys, snap, last_sample: now }
+        let mut procs = ProcSampler::new();
+        let latest = procs.sample(sys.last_total_delta(), sys.ncores());
+        let tree = build_tree(latest.clone(), false);
+        App {
+            sys,
+            snap,
+            last_sample: now,
+            procs,
+            users: Users::load(),
+            latest,
+            tree,
+            view: ViewState::default(),
+            rows: Vec::new(),
+            selected: None,
+            frozen: None,
+            pointer_over_list: false,
+            show_kernel: false,
+            dying: HashSet::new(),
+            status: String::new(),
+            first_frame: true,
+            scroll_to: None,
+            list_viewport: (0.0, 0.0),
+        }
     }
 
     /// Resamples once at least a second has passed since the last sample.
     fn tick(&mut self, now: Instant) {
-        if now.duration_since(self.last_sample) >= SAMPLE_EVERY {
-            self.snap = self.sys.sample(now);
-            self.last_sample = now;
+        if now.duration_since(self.last_sample) < SAMPLE_EVERY {
+            return;
+        }
+        self.snap = self.sys.sample(now);
+        self.latest = self.procs.sample(self.sys.last_total_delta(), self.sys.ncores());
+        self.rebuild_tree();
+        self.last_sample = now;
+    }
+
+    fn rebuild_tree(&mut self) {
+        self.tree = build_tree(self.latest.clone(), self.show_kernel);
+        if let Some(sel) = self.selected
+            && !self.tree.index.contains_key(&sel)
+        {
+            self.selected = None;
+        }
+        self.dying.retain(|k| self.tree.index.contains_key(k));
+    }
+
+    /// Recomputes the visible rows, freezing their order while the user is
+    /// pointing at the list or has a row selected.
+    fn refresh_rows(&mut self) {
+        let freeze = self.pointer_over_list || self.selected.is_some();
+        if freeze && self.frozen.is_none() {
+            self.frozen = Some(order_map(&self.rows));
+        } else if !freeze {
+            self.frozen = None;
+        }
+        self.rows = visible_rows(&self.tree, &self.view, self.frozen.as_ref());
+    }
+
+    fn sort_by(&mut self, key: SortKey) {
+        self.view.sort = self.view.sort.clicked(key);
+        if self.frozen.is_some() {
+            // Re-sort once, then hold the new order.
+            let fresh = visible_rows(&self.tree, &self.view, None);
+            self.frozen = Some(order_map(&fresh));
+        }
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        let sel = self.selected?;
+        self.rows.iter().position(|r| r.key == sel)
+    }
+
+    fn select_index(&mut self, i: usize) {
+        if let Some(row) = self.rows.get(i) {
+            self.selected = Some(row.key);
+            self.scroll_to = Some(i);
+        }
+    }
+
+    fn handle_keys(&mut self, ctx: &egui::Context) {
+        let filter_id = Id::unique(FILTER_ID);
+        let filter_focused = ctx.memory(|m| m.has_focus(filter_id));
+        let (up, down, left, right, escape, typed) = ctx.input(|i| {
+            let typed: String = i
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            (
+                i.key_pressed(Key::ArrowUp),
+                i.key_pressed(Key::ArrowDown),
+                i.key_pressed(Key::ArrowLeft),
+                i.key_pressed(Key::ArrowRight),
+                i.key_pressed(Key::Escape),
+                typed,
+            )
+        });
+
+        if up || down {
+            let next = match (self.selected_index(), up) {
+                (None, _) => 0,
+                (Some(i), true) => i.saturating_sub(1),
+                (Some(i), false) => (i + 1).min(self.rows.len().saturating_sub(1)),
+            };
+            self.select_index(next);
+        }
+
+        if !filter_focused {
+            if let Some(i) = self.selected_index() {
+                let row = &self.rows[i];
+                if right && row.count.is_some() {
+                    self.view.expanded.insert(row.key);
+                }
+                if left {
+                    self.view.expanded.remove(&row.key);
+                }
+            }
+            // Typing while the list has focus goes to the filter.
+            if !typed.is_empty() {
+                self.view.filter.push_str(&typed);
+                ctx.memory_mut(|m| m.request_focus(filter_id));
+            }
+        }
+
+        if escape {
+            if !self.view.filter.is_empty() {
+                self.view.filter.clear();
+                ctx.memory_mut(|m| m.request_focus(filter_id));
+            } else if self.selected.is_some() {
+                self.selected = None;
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
     }
 
@@ -73,6 +238,231 @@ impl App {
             }
         });
     }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            label(ui, "Filter".into(), theme::OVERLAY0);
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.view.filter)
+                    .id(Id::unique(FILTER_ID))
+                    .desired_width(240.0)
+                    .font(egui::TextStyle::Monospace),
+            );
+            if self.first_frame {
+                resp.request_focus();
+            }
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                match first_match(&self.rows) {
+                    Some(key) => {
+                        self.selected = Some(key);
+                        self.scroll_to = self.rows.iter().position(|r| r.key == key);
+                    }
+                    None => resp.request_focus(),
+                }
+            }
+            if resp.changed() {
+                self.selected = None;
+            }
+
+            let mut show_kernel = self.show_kernel;
+            if ui.checkbox(&mut show_kernel, "kernel threads").changed() {
+                self.show_kernel = show_kernel;
+                self.rebuild_tree();
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let has_sel = self.selected.is_some();
+                // Wired up in the kill task.
+                let _force = ui.add_enabled(has_sel, egui::Button::new("Force"));
+                let _kill = ui.add_enabled(has_sel, egui::Button::new("Kill"));
+            });
+        });
+    }
+
+    fn column_header(&mut self, ui: &mut egui::Ui) {
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
+        let cols = Columns::new(rect);
+        let painter = ui.painter_at(rect);
+        let font = FontId::monospace(13.0);
+        let sort = self.view.sort;
+
+        let header = |ui: &mut egui::Ui, r: Rect, text: &str, key: Option<SortKey>, right: bool| {
+            let arrow = match key {
+                Some(k) if k == sort.key => if sort.descending { " ▼" } else { " ▲" },
+                _ => "",
+            };
+            let (pos, align) = if right {
+                (pos2(r.right() - PAD, r.center().y), Align2::RIGHT_CENTER)
+            } else {
+                (pos2(r.left() + PAD, r.center().y), Align2::LEFT_CENTER)
+            };
+            painter.text(pos, align, format!("{text}{arrow}"), font.clone(), theme::OVERLAY0);
+            if let Some(k) = key
+                && ui.interact(r, Id::unique(("sort", text)), Sense::click()).clicked()
+            {
+                return Some(k);
+            }
+            None
+        };
+
+        let clicked = [
+            header(ui, cols.pid, "PID", Some(SortKey::Pid), true),
+            header(ui, cols.name, "Name", Some(SortKey::Name), false),
+            header(ui, cols.cpu, "CPU%", Some(SortKey::Cpu), true),
+            header(ui, cols.mem, "Mem", Some(SortKey::Mem), true),
+            header(ui, cols.user, "User", None, false),
+            header(ui, cols.state, "State", None, false),
+        ]
+        .into_iter()
+        .flatten()
+        .next();
+
+        if self.frozen.is_some() {
+            painter.text(
+                pos2(cols.name.right() - PAD, cols.name.center().y),
+                Align2::RIGHT_CENTER,
+                "sorting paused",
+                FontId::monospace(11.0),
+                theme::OVERLAY0,
+            );
+        }
+        if let Some(k) = clicked {
+            self.sort_by(k);
+        }
+    }
+
+    fn table(&mut self, ui: &mut egui::Ui) {
+        self.column_header(ui);
+        ui.spacing_mut().item_spacing.y = 0.0;
+
+        let mut area = egui::ScrollArea::vertical().auto_shrink(false);
+        if let Some(i) = self.scroll_to.take() {
+            let (offset, height) = self.list_viewport;
+            let (top, bottom) = (i as f32 * ROW_H, (i + 1) as f32 * ROW_H);
+            if top < offset {
+                area = area.vertical_scroll_offset(top);
+            } else if bottom > offset + height {
+                area = area.vertical_scroll_offset(bottom - height);
+            }
+        }
+
+        let mut clicked: Option<(ProcKey, bool)> = None; // (row, on toggle)
+        let out = area.show_rows(ui, ROW_H, self.rows.len(), |ui, range| {
+            for i in range {
+                let row = &self.rows[i];
+                let width = ui.available_width();
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
+                let toggle = self.draw_row(ui, rect, row, resp.hovered());
+                if resp.clicked() {
+                    let on_toggle = toggle.is_some_and(|t| {
+                        resp.interact_pointer_pos().is_some_and(|p| t.contains(p))
+                    });
+                    clicked = Some((row.key, on_toggle));
+                }
+            }
+        });
+        self.list_viewport = (out.state.clamped_offset().y, out.inner_rect.height());
+        self.pointer_over_list = ui.rect_contains_pointer(out.inner_rect);
+
+        if let Some((key, on_toggle)) = clicked {
+            self.selected = Some(key);
+            ui.memory_mut(|m| m.surrender_focus(Id::unique(FILTER_ID)));
+            if on_toggle && !self.view.expanded.remove(&key) {
+                self.view.expanded.insert(key);
+            }
+        }
+    }
+
+    /// Paints one row. Returns the toggle's hit area if the row has children.
+    fn draw_row(&self, ui: &egui::Ui, rect: Rect, row: &Row, hovered: bool) -> Option<Rect> {
+        let painter = ui.painter_at(rect);
+        let cols = Columns::new(rect);
+        let font = FontId::monospace(13.0);
+        let selected = self.selected == Some(row.key);
+        let dying = self.dying.contains(&row.key);
+
+        if selected {
+            painter.rect_filled(rect, 0.0, theme::SURFACE1);
+        } else if hovered {
+            painter.rect_filled(rect, 0.0, theme::SURFACE0);
+        }
+        let text = if dying { theme::OVERLAY0 } else { theme::TEXT };
+        let y = rect.center().y;
+        let right = |r: Rect| pos2(r.right() - PAD, y);
+        let left = |r: Rect| pos2(r.left() + PAD, y);
+
+        painter.text(right(cols.pid), Align2::RIGHT_CENTER, row.pid.to_string(), font.clone(), text);
+
+        // Name cell: tree guides, toggle, name, (count).
+        let name_painter = painter.with_clip_rect(cols.name.intersect(rect));
+        let guides = name_painter.text(left(cols.name), Align2::LEFT_CENTER, &row.prefix, font.clone(), theme::SURFACE1);
+        let toggle_x = if row.prefix.is_empty() { cols.name.left() + PAD } else { guides.right() };
+        let toggle_rect = Rect::from_min_size(pos2(toggle_x, rect.top()), Vec2::new(16.0, ROW_H));
+        let toggle = row.count.map(|_| {
+            let glyph = if row.expanded { "▾" } else { "▸" };
+            name_painter.text(toggle_rect.left_center(), Align2::LEFT_CENTER, glyph, font.clone(), theme::OVERLAY0);
+            toggle_rect
+        });
+        let name_color = if dying {
+            theme::OVERLAY0
+        } else if row.matches {
+            theme::BLUE
+        } else {
+            theme::TEXT
+        };
+        let name_end = name_painter.text(
+            pos2(toggle_rect.right(), y),
+            Align2::LEFT_CENTER,
+            &row.name,
+            font.clone(),
+            name_color,
+        );
+        if let Some(n) = row.count {
+            name_painter.text(
+                pos2(name_end.right() + 6.0, y),
+                Align2::LEFT_CENTER,
+                format!("({n})"),
+                font.clone(),
+                theme::OVERLAY0,
+            );
+        }
+
+        // CPU cell: red fill scaled by usage.
+        let cpu_bg = cols.cpu.shrink2(Vec2::new(2.0, 1.0));
+        painter.rect_filled(cpu_bg, 2.0, theme::cpu_fill(row.cpu));
+        let cpu_text = if dying { theme::OVERLAY0 } else { theme::cpu_text(row.cpu) };
+        painter.text(right(cols.cpu), Align2::RIGHT_CENTER, format!("{:.1}", row.cpu), font.clone(), cpu_text);
+
+        painter.text(right(cols.mem), Align2::RIGHT_CENTER, fmt::bytes(row.rss), font.clone(), text);
+        let user = self.users.name(row.uid);
+        painter.with_clip_rect(cols.user).text(left(cols.user), Align2::LEFT_CENTER, user, font.clone(), text);
+        painter.text(left(cols.state), Align2::LEFT_CENTER, row.state.to_string(), font, text);
+        toggle
+    }
+}
+
+/// Column rectangles for one row of the table.
+struct Columns {
+    pid: Rect,
+    name: Rect,
+    cpu: Rect,
+    mem: Rect,
+    user: Rect,
+    state: Rect,
+}
+
+impl Columns {
+    fn new(r: Rect) -> Columns {
+        let col = |x: f32, w: f32| Rect::from_min_size(pos2(x, r.top()), Vec2::new(w, r.height()));
+        let pid = col(r.left(), COL_PID);
+        let state = col(r.right() - COL_STATE, COL_STATE);
+        let user = col(state.left() - COL_USER, COL_USER);
+        let mem = col(user.left() - COL_MEM, COL_MEM);
+        let cpu = col(mem.left() - COL_CPU, COL_CPU);
+        let name = Rect::from_min_max(pos2(pid.right(), r.top()), pos2(cpu.left(), r.bottom()));
+        Columns { pid, name, cpu, mem, user, state }
+    }
 }
 
 fn label(ui: &mut egui::Ui, text: String, color: Color32) {
@@ -106,10 +496,10 @@ fn core_bars(ui: &mut egui::Ui, cores: &[f32]) {
     let r = resp.rect;
     for (i, pct) in cores.iter().enumerate() {
         let x = r.left() + i as f32 * (w + gap);
-        let bar = egui::Rect::from_min_size(pos2(x, r.top()), Vec2::new(w, h));
+        let bar = Rect::from_min_size(pos2(x, r.top()), Vec2::new(w, h));
         painter.rect_filled(bar, 1.0, theme::SURFACE0);
         let fill_h = h * pct.clamp(0.0, 100.0) / 100.0;
-        let fill = egui::Rect::from_min_size(pos2(x, r.bottom() - fill_h), Vec2::new(w, fill_h));
+        let fill = Rect::from_min_size(pos2(x, r.bottom() - fill_h), Vec2::new(w, fill_h));
         painter.rect_filled(fill, 1.0, theme::BLUE);
     }
 }
@@ -117,6 +507,8 @@ fn core_bars(ui: &mut egui::Ui, cores: &[f32]) {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tick(Instant::now());
+        self.handle_keys(ctx);
+        self.refresh_rows();
         ctx.request_repaint_after(SAMPLE_EVERY);
     }
 
@@ -124,6 +516,14 @@ impl eframe::App for App {
         egui::Panel::top("header")
             .frame(egui::Frame::new().fill(theme::MANTLE).inner_margin(8.0))
             .show(ui, |ui| self.header(ui));
-        egui::CentralPanel::default().show(ui, |_ui| {});
+        egui::Panel::bottom("status")
+            .frame(egui::Frame::new().fill(theme::MANTLE).inner_margin(egui::Margin::symmetric(8, 4)))
+            .show(ui, |ui| label(ui, self.status.clone(), theme::OVERLAY0));
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.toolbar(ui);
+            ui.add_space(4.0);
+            self.table(ui);
+        });
+        self.first_frame = false;
     }
 }
