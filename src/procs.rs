@@ -200,6 +200,12 @@ mod tests {
     }
 
     #[test]
+    fn stat_line_parenthesised_name() {
+        let p = parse_pid_stat("1063 ((sd-pam)) S 1061 1061 1061 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777 0 50").unwrap();
+        assert_eq!((p.comm.as_str(), p.ppid, p.starttime), ("(sd-pam)", 1061, 777));
+    }
+
+    #[test]
     fn names() {
         assert_eq!(display_name("firefox", b"/usr/lib/firefox/firefox\0-new\0"), "firefox");
         assert_eq!(display_name("xdg-desktop-por", b"/usr/lib/xdg-desktop-portal-wlr\0"), "xdg-desktop-portal-wlr");

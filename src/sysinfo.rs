@@ -1,6 +1,6 @@
 //! System-wide metrics from /proc, sampled once per second.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
@@ -105,9 +105,12 @@ pub fn parse_psi_some_avg10(s: &str) -> Option<f32> {
         .ok()
 }
 
-/// Summed (sectors read, sectors written) over whole disks.
-pub fn parse_diskstats(s: &str, is_whole_disk: impl Fn(&str) -> bool) -> (u64, u64) {
-    let mut sum = (0, 0);
+/// Sectors (read, written) per disk name.
+pub type DiskCounters = HashMap<String, (u64, u64)>;
+
+/// Sectors (read, written) per whole disk.
+pub fn parse_diskstats(s: &str, is_whole_disk: impl Fn(&str) -> bool) -> DiskCounters {
+    let mut disks = HashMap::new();
     for line in s.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
         if f.len() < 10 {
@@ -118,10 +121,25 @@ pub fn parse_diskstats(s: &str, is_whole_disk: impl Fn(&str) -> bool) -> (u64, u
             continue;
         }
         let (Ok(r), Ok(w)) = (f[5].parse::<u64>(), f[9].parse::<u64>()) else { continue };
-        sum.0 += r;
-        sum.1 += w;
+        disks.insert(name.to_string(), (r, w));
     }
-    sum
+    disks
+}
+
+/// Read/write bytes per second, summed over disks present in both samples,
+/// so a disk appearing or vanishing between samples can't cause a spike.
+pub fn disk_rates(prev: &DiskCounters, cur: &DiskCounters, secs: f64) -> (f64, f64) {
+    if secs <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let (mut r, mut w) = (0u64, 0u64);
+    for (name, &(cr, cw)) in cur {
+        if let Some(&(pr, pw)) = prev.get(name) {
+            r += cr.saturating_sub(pr);
+            w += cw.saturating_sub(pw);
+        }
+    }
+    (r as f64 * SECTOR / secs, w as f64 * SECTOR / secs)
 }
 
 /// The last 60 samples of one value.
@@ -163,7 +181,7 @@ pub struct SystemSampler {
     pub cpu_history: History,
     pub mem_history: History,
     prev_cpu: Option<(CpuTimes, Vec<CpuTimes>)>,
-    prev_disk: Option<((u64, u64), Instant)>,
+    prev_disk: Option<(DiskCounters, Instant)>,
     last_total_delta: u64,
     ncores: usize,
 }
@@ -225,18 +243,16 @@ impl SystemSampler {
         snap.psi_mem = parse_psi_some_avg10(&read("/proc/pressure/memory"));
         snap.psi_io = parse_psi_some_avg10(&read("/proc/pressure/io"));
 
-        let disk = parse_diskstats(&read("/proc/diskstats"), |n| {
-            Path::new("/sys/block").join(n).exists()
-        });
-        if let Some((prev, at)) = self.prev_disk {
-            let secs = now.duration_since(at).as_secs_f64();
-            if secs > 0.0 {
-                let rate = |cur: u64, old: u64| cur.saturating_sub(old) as f64 * SECTOR / secs;
-                snap.disk_read_bps = Some(rate(disk.0, prev.0));
-                snap.disk_write_bps = Some(rate(disk.1, prev.1));
-            }
+        if let Ok(text) = fs::read_to_string("/proc/diskstats") {
+            let disk = parse_diskstats(&text, |n| Path::new("/sys/block").join(n).exists());
+            let (r, w) = match &self.prev_disk {
+                Some((prev, at)) => disk_rates(prev, &disk, now.duration_since(*at).as_secs_f64()),
+                None => (0.0, 0.0),
+            };
+            snap.disk_read_bps = Some(r);
+            snap.disk_write_bps = Some(w);
+            self.prev_disk = Some((disk, now));
         }
-        self.prev_disk = Some((disk, now));
 
         self.cpu_history.push(snap.cpu_pct);
         let mem_pct = if snap.mem_total > 0 {
@@ -293,9 +309,26 @@ mod tests {
     }
 
     #[test]
-    fn diskstats_whole_disks_only() {
-        let s = " 259 0 nvme0n1 100 0 2000 0 50 0 4000 0 0 0 0\n 259 1 nvme0n1p1 10 0 200 0 5 0 400 0 0 0 0\n 7 0 loop0 1 0 99 0 1 0 99 0 0 0 0\n 254 0 zram0 1 0 99 0 1 0 99 0 0 0 0\n";
-        assert_eq!(parse_diskstats(s, |n| n == "nvme0n1" || n == "loop0" || n == "zram0"), (2000, 4000));
+    fn diskstats_per_whole_disk() {
+        let s = " 259 0 nvme0n1 100 0 2000 0 50 0 4000 0 0 0 0\n 259 1 nvme0n1p1 10 0 200 0 5 0 400 0 0 0 0\n 7 0 loop0 1 0 99 0 1 0 99 0 0 0 0\n 8 0 sda 1 0 10 0 1 0 20 0 0 0 0\n";
+        let m = parse_diskstats(s, |n| n == "nvme0n1" || n == "loop0" || n == "sda");
+        assert_eq!(m.len(), 2);
+        assert_eq!(m["nvme0n1"], (2000, 4000));
+    }
+
+    #[test]
+    fn disk_rates_ignore_appearing_and_vanishing_disks() {
+        use std::collections::HashMap;
+        let prev = HashMap::from([("a".to_string(), (100, 200)), ("gone".to_string(), (9, 9))]);
+        let cur = HashMap::from([("a".to_string(), (300, 200)), ("new".to_string(), (1_000_000, 1_000_000))]);
+        assert_eq!(disk_rates(&prev, &cur, 2.0), (100.0 * 512.0, 0.0));
+        assert_eq!(disk_rates(&prev, &cur, 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn first_sample_reports_zero_disk_rate() {
+        let snap = SystemSampler::new().sample(std::time::Instant::now());
+        assert_eq!((snap.disk_read_bps, snap.disk_write_bps), (Some(0.0), Some(0.0)));
     }
 
     #[test]
