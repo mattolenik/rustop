@@ -24,7 +24,7 @@ floating, not modal and not a layer-shell popup.
   below), sortable by CPU, memory and name.
 - Type-to-filter by process name, then kill with one key press. Killing
   takes out the selected process and everything below it.
-- Start fast and stay light: GPU-rendered through miniquad, minimal
+- Start fast and stay light: GPU-rendered through eframe, minimal
   dependencies, near-zero CPU use while idle.
 
 ## Non-goals
@@ -51,14 +51,16 @@ floating, not modal and not a layer-shell popup.
 
 ## Constraints
 
-- **Language/toolkit (decided by Matt):** Rust, `egui` rendered with
-  `egui-miniquad` on `miniquad`.
-- Dependencies: `egui`, `egui-miniquad`, `miniquad`, and `libc` (for
-  `kill(2)`, `sysconf`, `getuid`). Anything else needs a reason.
+- **Language/toolkit (decided by Matt):** Rust, `egui` through `eframe`
+  with its **default backend and default features** (winit + wgpu as of
+  eframe 0.37). That is about 357 crates in the build. The `glow`
+  backend with trimmed features would be about 150; Matt chose the
+  default.
+- Dependencies: `eframe` (use `eframe::egui`) and `libc` (for `kill(2)`,
+  `flock`, `sysconf`). Anything else needs a reason.
 - Target machine: CachyOS (Arch), 12 CPU threads, Wayland (sway; labwc is
   also installed). Toolchain rustc 1.100.
-- Must run under Wayland natively if miniquad supports it; XWayland is an
-  acceptable fallback only if it does not.
+- Runs natively on Wayland (winit), not through XWayland.
 - Visual style matches yambar: Catppuccin Mocha palette and MesloLGM Nerd
   Font (`/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf`).
   - base `#1e1e2e`, mantle `#181825`, surface0 `#313244`,
@@ -68,9 +70,11 @@ floating, not modal and not a layer-shell popup.
 ## Approaches considered
 
 ### Toolkit
-Covered in an earlier discussion. Matt chose egui on miniquad as the
-smallest maintainable GPU-accelerated option. Alternatives (eframe,
-Slint, iced, Makepad) were rejected as heavier or less minimal.
+Covered in an earlier discussion. Matt first chose egui on miniquad as
+the smallest option. After the plan was written, he switched to eframe's
+default backend instead. miniquad's Wayland support is marked
+"unstable", and egui-miniquad lags egui by six releases (0.31 vs 0.37).
+Slint, iced and Makepad were rejected as heavier or less minimal.
 
 ### How to identify "apps"
 Investigation of the live session found: apps do **not** get their own
@@ -315,9 +319,9 @@ Procedure:
 - Sample `/proc` once per second on the UI thread (expected well under
   10 ms for a few hundred processes; move to a thread only if measured
   otherwise).
-- Redraw only on input or on the 1 s tick. Use miniquad's blocking event
-  loop with a scheduled wake-up rather than continuous rendering, so an
-  idle window costs near-zero CPU/GPU.
+- Redraw only on input or on the 1 s tick. eframe already repaints only
+  on demand; call `ctx.request_repaint_after(1 s)` each frame, so an
+  idle window costs near-zero CPU/GPU. No ticker thread.
 
 ### Fonts and theme
 
@@ -351,6 +355,3 @@ Procedure:
 - Number formatting details (decimal places, `M`/`G` thresholds).
 - Whether to use `egui_extras` tables or hand-rolled rows (avoid the extra
   crate if hand-rolling is easy).
-- How to get miniquad to set the Wayland app_id; if it can't, pick the
-  closest thing and report back, since the sway focus command depends on
-  it.

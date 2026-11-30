@@ -4,18 +4,17 @@
 
 **Goal:** A small GPU-rendered Linux app that opens from yambar and shows system activity plus a sortable, filterable process tree, with one-key kills of whole process trees.
 
-**Architecture:** Pure, unit-tested modules parse `/proc`, build the app tree, compute the visible rows and run the kill logic. A thin egui UI on miniquad renders them. A ticker thread wakes miniquad's blocking event loop once a second, so an idle window costs almost nothing.
+**Architecture:** Pure, unit-tested modules parse `/proc`, build the app tree, compute the visible rows and run the kill logic. A thin egui UI on eframe (default winit + wgpu backend) renders them. It repaints only on input and once a second via `request_repaint_after`, so an idle window costs almost nothing.
 
-**Tech Stack:** Rust (rustc 1.100), `egui 0.31`, `egui-miniquad 0.16`, `miniquad 0.4`, `libc 0.2`.
+**Tech Stack:** Rust (rustc 1.100), `eframe 0.37` (default features; egui via `eframe::egui`), `libc 0.2`.
 
 **Spec:** `docs/superpowers/specs/2026-11-30-activity-monitor-design.md`. Read it before starting any task; it is the source of truth for behaviour.
 
 ## Global Constraints
 
-- Dependencies are exactly `egui = "0.31"`, `egui-miniquad = "0.16"`, `miniquad = "0.4"`, `libc = "0.2"`. Nothing else without asking.
+- Dependencies are exactly `eframe = "0.37"` (default features) and `libc = "0.2"`. Use egui through `eframe::egui`; don't add `egui` separately. Nothing else without asking.
 - Linux only. Read `/proc` and `/sys` directly; never shell out (no `ps`, `fc-match`, `swaymsg` from the binary).
-- Window title `Activity Monitor`; `linux_wm_class` (Wayland app_id) `me.olenik.activity-monitor`.
-- miniquad: `linux_backend = WaylandWithX11Fallback`, `blocking_event_loop = true`.
+- Window title `Activity Monitor`; Wayland app_id `me.olenik.activity-monitor` (`ViewportBuilder::with_app_id`).
 - Single-instance lock file: `$XDG_RUNTIME_DIR/activity-monitor.lock` (`flock` exclusive, non-blocking).
 - Font: `/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf`; fall back to egui's built-in font if missing.
 - Catppuccin Mocha: base `#1e1e2e`, mantle `#181825`, surface0 `#313244`, surface1 `#45475a`, overlay0 `#6c7086`, text `#cdd6f4`, blue `#89b4fa`, yellow `#f9e2af`, red `#f38ba8`, green `#a6e3a1`.
@@ -39,7 +38,7 @@
 
 ```
 Cargo.toml
-src/main.rs      – miniquad conf, lock, ticker thread, start App
+src/main.rs      – lock, NativeOptions, eframe::run_native
 src/lock.rs      – single-instance flock
 src/fmt.rs       – byte/rate/uptime formatting
 src/theme.rs     – palette, cpu/psi colours, egui visuals + font loading
@@ -67,9 +66,9 @@ This task proves the stack works on Matt's sway before anything is built on it.
   - `theme::{BASE, MANTLE, SURFACE0, SURFACE1, OVERLAY0, TEXT, BLUE, YELLOW, RED, GREEN}: egui::Color32`
   - `theme::cpu_fill(pct: f32) -> egui::Color32`, `theme::cpu_text(pct: f32) -> egui::Color32`, `theme::psi_color(pct: f32) -> egui::Color32`
   - `theme::apply(ctx: &egui::Context)`: sets dark visuals with the palette and loads the font.
-  - `ui::App::new() -> App`, implementing `miniquad::EventHandler`. It forwards every input event to `EguiMq` and calls `miniquad::window::schedule_update()` after each one.
+  - `ui::App::new(cc: &eframe::CreationContext) -> App`, implementing `eframe::App`. It calls `theme::apply` in `new`, and every frame calls `ctx.request_repaint_after(Duration::from_secs(1))`.
 
-- [ ] **Step 1: `cargo init --name activity-monitor`, add the four deps at the exact versions, write the failing tests**
+- [ ] **Step 1: `cargo init --name activity-monitor`, add the two deps at the exact versions, write the failing tests**
 
 ```rust
 // lock.rs
@@ -120,10 +119,9 @@ The units are binary (1024), and the suffixes are `K`, `M` and `G`. `G` gets one
 
 `main.rs`:
 1. Acquire the lock under `$XDG_RUNTIME_DIR` (fall back to `/tmp`). If it's held, exit with code 0.
-2. Spawn a thread that calls `miniquad::window::schedule_update()` every 1 s.
-3. Call `miniquad::start` with a `Conf` using the title, wm_class and backend from Global Constraints, `blocking_event_loop: true`, `window_width: 900`, `window_height: 650`, `high_dpi: true`.
+2. Call `eframe::run_native("Activity Monitor", options, …)`. The `ViewportBuilder` sets the title, `with_app_id("me.olenik.activity-monitor")` and `with_inner_size([900.0, 650.0])`.
 
-For now, `App::draw` just shows a CentralPanel with the text "Activity Monitor".
+For now, the app's per-frame method just shows a CentralPanel with the text "Activity Monitor". Below, "the frame method" means whichever per-frame method `eframe::App` requires in 0.37.
 
 - [ ] **Step 4: `cargo test`. Expected: all pass**
 
@@ -136,7 +134,7 @@ Run `cargo run --release` and check:
 - A second `cargo run` exits immediately.
 - `top -p $(pgrep activity-monit)` shows under 1% CPU while idle.
 
-If Wayland misbehaves (crash, no input, no app_id): switch to `LinuxBackend::X11Only`, note that the yambar command in Task 9 must then use `[class=...]` instead of `[app_id=...]`, and tell the user.
+If the app_id is missing, stop and tell the user, because the yambar focus command in Task 9 depends on it. Also report the release build's cold launch time and binary size, since the wgpu backend is the heaviest part of the build.
 
 - [ ] **Step 6: Commit** `feat: window skeleton, single-instance lock, theme and formatting`
 
@@ -484,7 +482,7 @@ The message rules:
   - Row 3: memory used/total with its sparkline, and swap. Swap text is YELLOW when used > 0, otherwise OVERLAY0.
   - Row 4: pressure cpu/mem/io coloured with `psi_color`, and disk read/write rates.
 
-  Hide any item whose value is `None`. Call `tick` at the top of `draw`.
+  Hide any item whose value is `None`. Call `tick` at the top of the frame method.
 - [ ] **Step 2: Verify by hand.** Run `cargo run --release` and run `stress-ng --cpu 2 -t 10s`, or `yes > /dev/null` in two terminals. CPU % and the sparkline rise, two core bars fill, and the numbers update once a second while the window is idle.
 - [ ] **Step 3: `cargo test && cargo clippy -- -D warnings`. Expected: clean**
 - [ ] **Step 4: Commit** `feat: system activity header`
@@ -518,7 +516,7 @@ The message rules:
   - **Enter** in the filter selects `first_match` and moves focus to the list. With no match, nothing happens.
   - **Up/Down** move the selection.
   - **Right/Left** expand or collapse the selected row.
-  - **Escape** clears the filter if it is non-empty; otherwise it clears the selection if there is one; otherwise it quits (`miniquad::window::order_quit()`).
+  - **Escape** clears the filter if it is non-empty; otherwise it clears the selection if there is one; otherwise it closes the window (`ctx.send_viewport_cmd(egui::ViewportCommand::Close)`).
   - Clicking a row selects it.
 - [ ] **Step 4: Verify by hand.**
   - The default view is collapsed and sorted by name.
@@ -540,7 +538,7 @@ The message rules:
   - `Delete`/`Kill` runs `snapshot` on the selected row, then `graceful` through `LiveSignaller`. It pushes the pending kill, adds the snapshot to `dying`, and sets `status` to `message_graceful`.
   - `Shift+Delete`/`Force` does the same with `force` and `message_force`.
   - In `tick`, call `escalate_due` and show `message_escalated` when it returns `Some`. Drop keys from `dying` once they leave the tree.
-  - Implement `EventHandler::quit_requested_event` (and the Escape quit path) to call `escalate_all` before exiting.
+  - Implement `eframe::App::on_exit` to call `escalate_all`. It runs on every close path: Escape, the WM's close and sway's kill.
   - The name and user in messages come from the selected row and `Users::name(uid)`.
 - [ ] **Step 2: Verify by hand.**
   - Run `setsid sh -c 'sleep 999 & sleep 999 & wait' &`, filter on `sh`, select it, then press Delete. Within 3 s `pgrep -f 'sleep 999'` prints nothing, and the status line shows the SIGTERM message. (`sh` waiting in `wait` exits on TERM; the sleeps are force-killed by the escalation.)
@@ -552,7 +550,7 @@ The message rules:
   - In `~/.config/yambar/sway.yml`: `on-click: sh -c 'swaymsg -q "[app_id=me.olenik.activity-monitor] focus" || activity-monitor'`
   - In `~/.config/yambar/config.yml`: `on-click: activity-monitor`
 
-  Use `[class=...]` instead if Task 1 fell back to X11. Then reload yambar (Matt restarts it, or `pkill yambar` while sway's `exec` doesn't respawn it, so ask first).
+  Then reload yambar (Matt restarts it, or `pkill yambar` while sway's `exec` doesn't respawn it, so ask first).
 - [ ] **Step 5: Measure and record in the commit message.**
   - Launch to first frame: `time` from the click to the window appearing, which should be well under 200 ms.
   - Idle CPU with the window open, which should be under 1% of one core.
