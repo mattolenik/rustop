@@ -166,6 +166,9 @@ fn message(base: String, name: &str, o: &Outcome, user: &str) -> String {
 }
 
 pub fn message_graceful(name: &str, n: usize, o: &Outcome, user: &str) -> String {
+    if o.sent == 0 && o.denied == 0 && o.gone > 0 {
+        return format!("{name} had already exited");
+    }
     message(format!("Sent SIGTERM to {name} ({n} processes)"), name, o, user)
 }
 
@@ -176,6 +179,64 @@ pub fn message_force(name: &str, n: usize, o: &Outcome, user: &str) -> String {
 /// Only worth reporting when the escalation actually killed something.
 pub fn message_escalated(o: &Outcome) -> Option<String> {
     (o.sent > 0).then(|| format!("Force-killed {} leftover processes", o.sent))
+}
+
+/// Adds children spawned since a kill started to its targets, so the
+/// escalation doesn't leave them running. New keys go first (in post-order),
+/// keeping children-before-parents. A key already owned by another pending
+/// kill is left to that kill.
+pub fn adopt_new_descendants(pending: &mut [PendingKill], tree: &Tree, self_pid: i32) {
+    let mut owned: std::collections::HashSet<ProcKey> =
+        pending.iter().flat_map(|p| p.targets.iter().copied()).collect();
+    for p in pending.iter_mut() {
+        let mut new = Vec::new();
+        for &t in &p.targets {
+            if !tree.index.contains_key(&t) {
+                continue;
+            }
+            for k in snapshot(tree, t, self_pid) {
+                if owned.insert(k) {
+                    new.push(k);
+                }
+            }
+        }
+        if !new.is_empty() {
+            new.append(&mut p.targets);
+            p.targets = new;
+        }
+    }
+}
+
+/// Test processes that never outlive their test.
+#[cfg(test)]
+pub(crate) mod testutil {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+
+    /// `sh -c script` in its own process group; the whole group is
+    /// SIGKILLed on drop, even when the test panics.
+    pub struct SpawnedTree {
+        pub child: Child,
+    }
+
+    impl SpawnedTree {
+        pub fn spawn(script: &str) -> SpawnedTree {
+            let child = Command::new("sh").args(["-c", script]).process_group(0).spawn().unwrap();
+            SpawnedTree { child }
+        }
+
+        pub fn pid(&self) -> i32 {
+            self.child.id() as i32
+        }
+    }
+
+    impl Drop for SpawnedTree {
+        fn drop(&mut self) {
+            // SAFETY: kill has no memory-safety preconditions; the group is ours.
+            unsafe { libc::kill(-self.pid(), libc::SIGKILL) };
+            let _ = self.child.wait();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -292,16 +353,12 @@ mod tests {
     #[test]
     fn live_force_kills_real_tree() {
         use crate::procs::ProcSampler;
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", "sleep 999 & sleep 999 & wait"])
-            .spawn()
-            .unwrap();
-        let root = child.id() as i32;
+        let spawned = testutil::SpawnedTree::spawn("sleep 999 & sleep 999 & wait");
+        let root = spawned.pid();
         let mut tree = build_tree(Vec::new(), false);
         for _ in 0..50 {
             tree = build_tree(ProcSampler::new().sample(0, 1), false);
-            let kids = tree.nodes.iter().filter(|n| n.proc.ppid == root).count();
-            if kids == 2 {
+            if tree.nodes.iter().filter(|n| n.proc.ppid == root).count() == 2 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -311,12 +368,57 @@ mod tests {
         assert_eq!(targets.len(), 3);
         let o = force(&mut LiveSignaller, &targets);
         assert_eq!(o, Outcome { sent: 3, denied: 0, gone: 0 });
-        child.wait().unwrap();
         std::thread::sleep(Duration::from_millis(50));
         for (pid, _) in &targets[..2] {
             let alive = LiveSignaller.starttime(*pid).is_some();
             assert!(!alive, "child {pid} survived");
         }
+    }
+
+    #[test]
+    fn message_when_root_already_exited() {
+        let o = Outcome { sent: 0, denied: 0, gone: 1 };
+        assert_eq!(message_graceful("firefox", 15, &o, "matt"), "firefox had already exited");
+    }
+
+    #[test]
+    fn pending_kill_adopts_children_spawned_during_grace() {
+        let t0 = build_tree(session(), false);
+        let mut pend = vec![PendingKill { targets: snapshot(&t0, (7012, 7012), 0), deadline: Instant::now() }];
+        let mut later = session();
+        later.push(crate::tree::fixtures::p(7700, 7127, "Web Content", 0., 1)); // new child of forkserver
+        adopt_new_descendants(&mut pend, &build_tree(later, false), 0);
+        assert_eq!(pend[0].targets, vec![(7700, 7700), (7546, 7546), (7127, 7127), (7012, 7012)]);
+    }
+
+    #[test]
+    fn adoption_keeps_two_pending_kills_apart() {
+        let t = build_tree(session(), false);
+        let mut pend = vec![
+            PendingKill { targets: snapshot(&t, (7127, 7127), 0), deadline: Instant::now() },
+            PendingKill { targets: snapshot(&t, (7012, 7012), 0), deadline: Instant::now() },
+        ];
+        adopt_new_descendants(&mut pend, &t, 0);
+        assert_eq!(pend[0].targets, vec![(7546, 7546), (7127, 7127)]);
+        assert_eq!(pend[1].targets, vec![(7546, 7546), (7127, 7127), (7012, 7012)]);
+    }
+
+    #[test]
+    fn spawned_tree_is_cleaned_up_on_drop() {
+        let pid;
+        {
+            let t = testutil::SpawnedTree::spawn("sleep 999 & sleep 999 & wait");
+            pid = t.pid();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let alive = std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+            .filter_map(|s| crate::procs::parse_pid_stat(&s))
+            .any(|p| p.pid == pid || p.ppid == pid);
+        assert!(!alive);
     }
 
     #[test]

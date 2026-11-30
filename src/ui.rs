@@ -100,6 +100,7 @@ impl App {
         self.snap = self.sys.sample(now);
         self.latest = self.procs.sample(self.sys.last_total_delta(), self.sys.ncores());
         self.rebuild_tree();
+        kill::adopt_new_descendants(&mut self.pending, &self.tree, std::process::id() as i32);
         self.last_sample = now;
     }
 
