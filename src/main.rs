@@ -3,6 +3,7 @@ mod lock;
 mod procs;
 mod sysinfo;
 mod theme;
+mod tree;
 mod ui;
 
 use std::path::PathBuf;
