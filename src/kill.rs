@@ -122,13 +122,15 @@ pub fn force(s: &mut impl Signaller, targets: &[ProcKey]) -> Outcome {
 }
 
 /// SIGTERM the root (last target) only, so the app can shut its children
-/// down itself. Leftovers are force-killed after [`GRACE`].
-pub fn graceful(s: &mut impl Signaller, targets: &[ProcKey], now: Instant) -> (Outcome, PendingKill) {
+/// down itself. Leftovers are force-killed after [`GRACE`], unless the root
+/// refused the signal: then nothing was asked to quit, and force-killing
+/// its children would surprise the user (e.g. sway under root-owned sddm).
+pub fn graceful(s: &mut impl Signaller, targets: &[ProcKey], now: Instant) -> (Outcome, Option<PendingKill>) {
     let mut o = Outcome::default();
-    if let Some(&root) = targets.last() {
-        o.record(send_checked(s, root, Sig::Term));
-    }
-    (o, PendingKill { targets: targets.to_vec(), deadline: now + GRACE })
+    let Some(&root) = targets.last() else { return (o, None) };
+    o.record(send_checked(s, root, Sig::Term));
+    let pending = (o.denied == 0).then(|| PendingKill { targets: targets.to_vec(), deadline: now + GRACE });
+    (o, pending)
 }
 
 /// Force-kills the leftovers of every pending kill whose deadline passed.
@@ -238,11 +240,29 @@ mod tests {
         let (o, p) = graceful(&mut f, &targets, t0);
         assert_eq!((o.sent, f.sent.clone()), (1, vec![(7012, Sig::Term)]));
         f.starttimes.remove(&7012); // root exited cleanly
-        let mut pend = vec![p];
+        let mut pend = vec![p.unwrap()];
         assert_eq!(escalate_due(&mut f, &mut pend, t0 + Duration::from_millis(2900)).sent, 0);
         let o = escalate_due(&mut f, &mut pend, t0 + Duration::from_secs(3));
         assert_eq!((o.sent, o.gone), (2, 1));
         assert!(pend.is_empty());
+    }
+
+    #[test]
+    fn denied_graceful_kill_queues_no_escalation() {
+        // Delete on root-owned sddm must not SIGKILL user-owned sway 3 s later.
+        let mut f = Fake::with(&[1233, 1164, 1067]);
+        f.denied.insert(1067);
+        let (o, p) = graceful(&mut f, &[(1233, 1233), (1164, 1164), (1067, 1067)], Instant::now());
+        assert_eq!(o.denied, 1);
+        assert!(p.is_none());
+    }
+
+    #[test]
+    fn graceful_on_exited_root_still_cleans_up_children() {
+        let mut f = Fake::with(&[7546, 7127]); // root 7012 already gone
+        let (o, p) = graceful(&mut f, &[(7546, 7546), (7127, 7127), (7012, 7012)], Instant::now());
+        assert_eq!(o.gone, 1);
+        assert!(p.is_some());
     }
 
     #[test]

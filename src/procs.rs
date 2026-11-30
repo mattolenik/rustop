@@ -51,13 +51,18 @@ pub fn is_truncated(comm: &str) -> bool {
     comm.len() == COMM_MAX
 }
 
-/// `comm`, unless the kernel truncated it, in which case argv[0]'s basename.
+/// `comm`, unless the kernel truncated it, in which case the full name from
+/// argv[0]'s basename. Only used when that basename extends `comm`, so a
+/// process that renamed itself (`Isolated Web Co`) keeps its own name.
+/// Cut at the first space or colon, for argv[0]s rewritten as status lines.
 pub fn display_name(comm: &str, cmdline: &[u8]) -> String {
     if is_truncated(comm) {
         let argv0 = cmdline.split(|&b| b == 0).next().unwrap_or_default();
-        let base = argv0.rsplit(|&b| b == b'/').next().unwrap_or_default();
-        if !base.is_empty() {
-            return String::from_utf8_lossy(base).into_owned();
+        let argv0 = String::from_utf8_lossy(argv0);
+        let base = argv0.rsplit('/').next().unwrap_or_default();
+        let base = base.split([' ', ':']).next().unwrap_or_default();
+        if base.starts_with(comm) {
+            return base.to_string();
         }
     }
     comm.to_string()
@@ -199,6 +204,10 @@ mod tests {
         assert_eq!(display_name("firefox", b"/usr/lib/firefox/firefox\0-new\0"), "firefox");
         assert_eq!(display_name("xdg-desktop-por", b"/usr/lib/xdg-desktop-portal-wlr\0"), "xdg-desktop-portal-wlr");
         assert_eq!(display_name("xdg-desktop-por", b""), "xdg-desktop-por");
+        // Renamed threads/processes keep their own name.
+        assert_eq!(display_name("Isolated Web Co", b"/usr/lib/firefox/firefox\0-contentproc\0"), "Isolated Web Co");
+        // argv[0] rewritten as a status line: cut at the first space or colon.
+        assert_eq!(display_name("systemd-userwor", b"systemd-userwork: waiting...\0"), "systemd-userwork");
     }
 
     #[test]

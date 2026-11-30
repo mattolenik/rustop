@@ -55,6 +55,10 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
         theme::apply(&cc.egui_ctx);
+        App::build()
+    }
+
+    fn build() -> App {
         let now = Instant::now();
         let mut sys = SystemSampler::new();
         let snap = sys.sample(now);
@@ -119,6 +123,12 @@ impl App {
             self.frozen = None;
         }
         self.rows = visible_rows(&self.tree, &self.view, self.frozen.as_ref());
+        // Never keep a selection the user can't see: Kill would hit it.
+        if let Some(sel) = self.selected
+            && !self.rows.iter().any(|r| r.key == sel)
+        {
+            self.selected = None;
+        }
     }
 
     fn sort_by(&mut self, key: SortKey) {
@@ -158,7 +168,7 @@ impl App {
             kill::message_force(&name, n, &o, &user)
         } else {
             let (o, pending) = kill::graceful(&mut LiveSignaller, &targets, Instant::now());
-            self.pending.push(pending);
+            self.pending.extend(pending);
             kill::message_graceful(&name, n, &o, &user)
         };
         self.dying.extend(targets);
@@ -209,9 +219,9 @@ impl App {
                     self.view.expanded.remove(&row.key);
                 }
             }
-            // Typing while the list has focus goes to the filter.
+            // Typing while the list has focus goes to the filter: focusing it
+            // is enough, since the filter then takes this frame's text itself.
             if !typed.is_empty() {
-                self.view.filter.push_str(&typed);
                 ctx.memory_mut(|m| m.request_focus(filter_id));
             }
         }
@@ -540,15 +550,13 @@ fn core_bars(ui: &mut egui::Ui, cores: &[f32]) {
     }
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.tick(Instant::now());
-        self.handle_keys(ctx);
+impl App {
+    /// One shown frame: input, rows, then drawing. Kept out of `logic()`,
+    /// which eframe also runs while the window is hidden, replaying the last
+    /// frame's input.
+    fn frame(&mut self, ui: &mut egui::Ui) {
+        self.handle_keys(ui.ctx());
         self.refresh_rows();
-        ctx.request_repaint_after(SAMPLE_EVERY);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::Panel::top("header")
             .frame(egui::Frame::new().fill(theme::MANTLE).inner_margin(8.0))
             .show(ui, |ui| self.header(ui));
@@ -562,9 +570,85 @@ impl eframe::App for App {
         });
         self.first_frame = false;
     }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick(Instant::now());
+        ctx.request_repaint_after(SAMPLE_EVERY);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frame(ui);
+    }
 
     /// Never leave children of a pending graceful kill running.
     fn on_exit(&mut self) {
         kill::escalate_all(&mut LiveSignaller, &mut self.pending);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Event, Modifiers, Pos2, RawInput, vec2};
+
+    /// The app on the fixture session, never resampled (no logic() calls).
+    fn app() -> App {
+        let mut a = App::build();
+        a.latest = crate::tree::fixtures::session();
+        a.rebuild_tree();
+        a
+    }
+
+    fn frame(ctx: &egui::Context, a: &mut App, events: Vec<Event>) {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 650.0))),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| a.frame(ui));
+        out.textures_delta.clear(); // no renderer: drop texture uploads
+    }
+
+    fn key(k: Key) -> Vec<Event> {
+        vec![Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]
+    }
+
+    fn type_str(ctx: &egui::Context, a: &mut App, s: &str) {
+        for c in s.chars() {
+            frame(ctx, a, vec![Event::Text(c.to_string())]);
+        }
+    }
+
+    /// Opens the app, filters on `yam` and presses Enter.
+    fn select_yambar(ctx: &egui::Context) -> App {
+        let mut a = app();
+        frame(ctx, &mut a, vec![]);
+        type_str(ctx, &mut a, "yam");
+        frame(ctx, &mut a, key(Key::Enter));
+        assert_eq!(a.selected, Some((5971, 5971)));
+        a
+    }
+
+    #[test]
+    fn typing_after_enter_is_not_doubled() {
+        let ctx = egui::Context::default();
+        let mut a = select_yambar(&ctx);
+        type_str(&ctx, &mut a, "z");
+        frame(&ctx, &mut a, vec![]);
+        assert_eq!(a.view.filter, "yamz");
+    }
+
+    #[test]
+    fn escape_clearing_filter_drops_hidden_selection() {
+        // yambar is only visible through the filter's auto-expansion.
+        let ctx = egui::Context::default();
+        let mut a = select_yambar(&ctx);
+        frame(&ctx, &mut a, key(Key::Escape));
+        frame(&ctx, &mut a, vec![]);
+        assert_eq!(a.view.filter, "");
+        assert_eq!(a.selected, None);
     }
 }

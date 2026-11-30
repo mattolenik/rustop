@@ -111,12 +111,20 @@ impl Ctx<'_> {
 
     fn order(&self, list: &mut [usize]) {
         let nodes = &self.tree.nodes;
-        let pid = |i: usize| nodes[i].proc.pid;
+        // Sorted first by the active sort; when frozen, a stable re-sort by
+        // frozen position follows, so rows that were on screen keep their
+        // place and rows that weren't (newly revealed or new) come after them
+        // in sort order.
+        self.sort_by_spec(list);
         if let Some(map) = self.frozen {
             let pos = |i: usize| map.get(&nodes[i].proc.key).copied().unwrap_or(usize::MAX);
-            list.sort_by(|&a, &b| pos(a).cmp(&pos(b)).then(pid(a).cmp(&pid(b))));
-            return;
+            list.sort_by_key(|&i| pos(i));
         }
+    }
+
+    fn sort_by_spec(&self, list: &mut [usize]) {
+        let nodes = &self.tree.nodes;
+        let pid = |i: usize| nodes[i].proc.pid;
         let sort = self.view.sort;
         list.sort_by(|&a, &b| {
             let ord = match sort.key {
@@ -258,6 +266,21 @@ mod tests {
         let rows = visible_rows(&build_tree(session(), false), &v, None);
         assert!(rows.is_empty());
         assert_eq!(first_match(&rows), None);
+    }
+
+    #[test]
+    fn children_revealed_while_frozen_follow_the_sort() {
+        let mut procs = session();
+        procs.push(crate::tree::fixtures::p(7100, 7012, "Web Content", 5., 10)); // 7100 < 7127: pid order disagrees with cpu
+        let t = build_tree(procs, false);
+        let mut v = ViewState::default();
+        v.sort = v.sort.clicked(SortKey::Cpu);
+        let map = order_map(&visible_rows(&t, &v, None)); // firefox collapsed
+        v.expanded.insert((7012, 7012));
+        let rows = visible_rows(&t, &v, Some(&map));
+        // forkserver subtree 30.0 beats Web Content 5.0, whatever the pids.
+        let kids: Vec<&str> = rows.iter().filter(|r| r.depth == 1 && !r.prefix.is_empty()).map(|r| r.name.as_str()).take(2).collect();
+        assert_eq!(kids, vec!["forkserver", "Web Content"]);
     }
 
     #[test]
