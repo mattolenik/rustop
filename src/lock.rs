@@ -37,6 +37,15 @@ mod tests {
         assert!(a.is_some());
         assert!(acquire(&p).unwrap().is_none());
         drop(a);
-        assert!(acquire(&p).unwrap().is_some());
+        // Another test thread spawning a process can hold a copy of our fd
+        // for an instant (fork before exec), so allow a moment for release.
+        let reacquired = (0..100).any(|_| {
+            let got = acquire(&p).unwrap().is_some();
+            if !got {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            got
+        });
+        assert!(reacquired);
     }
 }

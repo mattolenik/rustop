@@ -50,6 +50,9 @@ pub struct App {
     scroll_to: Option<usize>,
     /// Last list viewport: (scroll offset, height).
     list_viewport: (f32, f32),
+    /// Where each row was painted last frame, so tests can aim clicks.
+    #[cfg(test)]
+    painted: Vec<(ProcKey, Rect)>,
 }
 
 impl App {
@@ -85,6 +88,8 @@ impl App {
             first_frame: true,
             scroll_to: None,
             list_viewport: (0.0, 0.0),
+            #[cfg(test)]
+            painted: Vec::new(),
         }
     }
 
@@ -159,7 +164,10 @@ impl App {
         let Some(key) = self.selected else { return };
         let Some(node) = self.tree.get(key) else { return };
         let (name, user) = (node.proc.name.clone(), self.users.name(node.proc.uid));
-        let targets = kill::snapshot(&self.tree, key, std::process::id() as i32);
+        // A fresh read, so children started since the last sample are caught.
+        // A throwaway sampler keeps the CPU% deltas undisturbed.
+        let fresh = build_tree(ProcSampler::new().sample(0, 1), self.show_kernel);
+        let targets = kill::snapshot(&fresh, key, std::process::id() as i32);
         if targets.is_empty() {
             return;
         }
@@ -208,10 +216,16 @@ impl App {
                 (Some(i), false) => (i + 1).min(self.rows.len().saturating_sub(1)),
             };
             self.select_index(next);
+            // So Delete acts on what's highlighted; typing returns to the filter.
+            if filter_focused && self.selected.is_some() {
+                ctx.memory_mut(|m| m.surrender_focus(filter_id));
+            }
         }
 
         if !filter_focused {
-            if let Some(i) = self.selected_index() {
+            // While filtering, expansion follows the filter; don't change
+            // `expanded` behind the user's back.
+            if let Some(i) = self.selected_index().filter(|_| self.view.filter.is_empty()) {
                 let row = &self.rows[i];
                 if right && row.count.is_some() {
                     self.view.expanded.insert(row.key);
@@ -395,12 +409,21 @@ impl App {
         }
 
         let mut clicked: Option<(ProcKey, bool)> = None; // (row, on toggle)
+        #[cfg(test)]
+        self.painted.clear();
+        #[cfg(test)]
+        let mut painted = Vec::new();
         let out = area.show_rows(ui, ROW_H, self.rows.len(), |ui, range| {
             for i in range {
                 let row = &self.rows[i];
                 let width = ui.available_width();
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
+                // Keyed by process, not position: a click lands on the process
+                // that was painted under the pointer even if rows shift.
+                let resp = ui.interact(rect, Id::unique(("row", row.key)), Sense::click());
                 let toggle = self.draw_row(ui, rect, row, resp.hovered());
+                #[cfg(test)]
+                painted.push((row.key, rect));
                 if resp.clicked() {
                     let on_toggle = toggle.is_some_and(|t| {
                         resp.interact_pointer_pos().is_some_and(|p| t.contains(p))
@@ -410,12 +433,16 @@ impl App {
             }
         });
         self.list_viewport = (out.state.clamped_offset().y, out.inner_rect.height());
+        #[cfg(test)]
+        {
+            self.painted = painted;
+        }
         self.pointer_over_list = ui.rect_contains_pointer(out.inner_rect);
 
         if let Some((key, on_toggle)) = clicked {
             self.selected = Some(key);
             ui.memory_mut(|m| m.surrender_focus(Id::unique(FILTER_ID)));
-            if on_toggle && !self.view.expanded.remove(&key) {
+            if on_toggle && self.view.filter.is_empty() && !self.view.expanded.remove(&key) {
                 self.view.expanded.insert(key);
             }
         }
@@ -631,6 +658,114 @@ mod tests {
         frame(ctx, &mut a, key(Key::Enter));
         assert_eq!(a.selected, Some((5971, 5971)));
         a
+    }
+
+    fn click(ctx: &egui::Context, a: &mut App, pos: Pos2) {
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(ctx, a, vec![Event::PointerMoved(pos)]);
+        frame(ctx, a, vec![button(true)]);
+        frame(ctx, a, vec![button(false)]);
+    }
+
+    #[test]
+    fn click_selects_the_process_painted_under_the_pointer() {
+        let ctx = egui::Context::default();
+        let mut a = app();
+        frame(&ctx, &mut a, vec![]);
+        let (key, b_rect) = a.painted[2];
+        assert_eq!(key, (1664, 1664)); // third row: herdr-core
+        let pos = b_rect.center();
+        let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(&ctx, &mut a, vec![Event::PointerMoved(pos)]); // user aims at herdr-core
+        // firefox (row 0) exits on the tick right before the press, so the
+        // press frame is the first to paint the shifted rows.
+        a.latest.retain(|p| p.pid != 7012 && p.ppid != 7012 && p.ppid != 7127);
+        a.rebuild_tree();
+        frame(&ctx, &mut a, vec![button(true)]);
+        frame(&ctx, &mut a, vec![button(false)]);
+        assert_eq!(a.selected, Some((1664, 1664)));
+    }
+
+    #[test]
+    fn arrow_from_filter_moves_focus_to_the_list() {
+        let ctx = egui::Context::default();
+        let mut a = app();
+        frame(&ctx, &mut a, vec![]);
+        type_str(&ctx, &mut a, "yam");
+        frame(&ctx, &mut a, key(Key::ArrowDown));
+        frame(&ctx, &mut a, vec![]);
+        assert_eq!(a.selected, Some((1664, 1664))); // first row under the filter: herdr-core
+        assert!(!ctx.memory(|m| m.has_focus(Id::unique(FILTER_ID))));
+    }
+
+    #[test]
+    fn arrows_with_no_rows_keep_filter_focus() {
+        let ctx = egui::Context::default();
+        let mut a = app();
+        frame(&ctx, &mut a, vec![]);
+        type_str(&ctx, &mut a, "zzz");
+        frame(&ctx, &mut a, key(Key::ArrowDown));
+        frame(&ctx, &mut a, vec![]);
+        assert_eq!(a.selected, None);
+        assert!(ctx.memory(|m| m.has_focus(Id::unique(FILTER_ID))));
+    }
+
+    #[test]
+    fn expand_keys_and_toggles_are_ignored_under_a_filter() {
+        let ctx = egui::Context::default();
+        let mut a = select_yambar(&ctx);
+        frame(&ctx, &mut a, key(Key::ArrowUp));
+        frame(&ctx, &mut a, key(Key::ArrowUp)); // herdr-core (1664)
+        assert_eq!(a.selected, Some((1664, 1664)));
+        frame(&ctx, &mut a, key(Key::ArrowRight));
+        assert!(a.view.expanded.is_empty(), "Right expanded under a filter");
+        a.view.expanded.insert((1664, 1664)); // as if expanded before filtering
+        frame(&ctx, &mut a, key(Key::ArrowLeft));
+        assert!(a.view.expanded.contains(&(1664, 1664)), "Left collapsed under a filter");
+        let row = a.painted.iter().find(|(k, _)| *k == (1664, 1664)).unwrap().1;
+        click(&ctx, &mut a, row.left_center() + vec2(COL_PID + PAD + 8.0, 0.0)); // on its ▾
+        assert!(a.view.expanded.contains(&(1664, 1664)), "toggle click collapsed under a filter");
+        assert_eq!(a.selected, Some((1664, 1664)));
+    }
+
+    #[test]
+    fn kill_reads_proc_afresh() {
+        // The tree is stale: it holds the shell but not the sleep it started.
+        let t = crate::kill::testutil::SpawnedTree::spawn("sleep 999 & wait");
+        std::thread::sleep(Duration::from_millis(100));
+        let (stat, ..) = crate::procs::read_process(t.pid()).unwrap();
+        let procs = || {
+            std::fs::read_dir("/proc")
+                .unwrap()
+                .flatten()
+                .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+                .filter_map(|s| crate::procs::parse_pid_stat(&s))
+                .collect::<Vec<_>>()
+        };
+        // Once its parent dies the sleep is re-parented, so track it by key.
+        let sleep = procs().into_iter().find(|p| p.ppid == stat.pid).expect("sleep child");
+        let mut a = App::build();
+        a.latest = vec![Process {
+            key: (stat.pid, stat.starttime),
+            pid: stat.pid,
+            ppid: stat.ppid,
+            name: stat.comm.clone(),
+            state: 'S',
+            uid: 0,
+            rss: 0,
+            cpu_pct: 0.0,
+        }];
+        a.rebuild_tree();
+        a.selected = Some((stat.pid, stat.starttime));
+        a.kill_selected(true);
+        std::thread::sleep(Duration::from_millis(100));
+        let alive = procs().iter().any(|p| (p.pid, p.starttime) == (sleep.pid, sleep.starttime) && p.state != 'Z');
+        assert!(!alive, "sleep child {} survived", sleep.pid);
     }
 
     #[test]
