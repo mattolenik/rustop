@@ -1,5 +1,6 @@
 //! The eframe application: header with system activity, process tree below.
 
+use crate::kill::{self, LiveSignaller, PendingKill};
 use crate::procs::{ProcKey, ProcSampler, Process, Users};
 use crate::sysinfo::{History, SystemSampler, SystemSnapshot};
 use crate::tree::{Tree, build_tree};
@@ -42,6 +43,7 @@ pub struct App {
     show_kernel: bool,
     dying: HashSet<ProcKey>,
     status: String,
+    pending: Vec<PendingKill>,
 
     first_frame: bool,
     /// Row index to bring into view on the next frame.
@@ -75,6 +77,7 @@ impl App {
             show_kernel: false,
             dying: HashSet::new(),
             status: String::new(),
+            pending: Vec::new(),
             first_frame: true,
             scroll_to: None,
             list_viewport: (0.0, 0.0),
@@ -83,6 +86,10 @@ impl App {
 
     /// Resamples once at least a second has passed since the last sample.
     fn tick(&mut self, now: Instant) {
+        let escalated = kill::escalate_due(&mut LiveSignaller, &mut self.pending, now);
+        if let Some(msg) = kill::message_escalated(&escalated) {
+            self.status = msg;
+        }
         if now.duration_since(self.last_sample) < SAMPLE_EVERY {
             return;
         }
@@ -135,9 +142,35 @@ impl App {
         }
     }
 
+    /// Kills the selected row and everything below it: gracefully (SIGTERM,
+    /// then SIGKILL for leftovers after a grace period) or by force.
+    fn kill_selected(&mut self, force: bool) {
+        let Some(key) = self.selected else { return };
+        let Some(node) = self.tree.get(key) else { return };
+        let (name, user) = (node.proc.name.clone(), self.users.name(node.proc.uid));
+        let targets = kill::snapshot(&self.tree, key, std::process::id() as i32);
+        if targets.is_empty() {
+            return;
+        }
+        let n = targets.len();
+        self.status = if force {
+            let o = kill::force(&mut LiveSignaller, &targets);
+            kill::message_force(&name, n, &o, &user)
+        } else {
+            let (o, pending) = kill::graceful(&mut LiveSignaller, &targets, Instant::now());
+            self.pending.push(pending);
+            kill::message_graceful(&name, n, &o, &user)
+        };
+        self.dying.extend(targets);
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context) {
         let filter_id = Id::unique(FILTER_ID);
         let filter_focused = ctx.memory(|m| m.has_focus(filter_id));
+        let (del, shift) = ctx.input(|i| (i.key_pressed(Key::Delete), i.modifiers.shift));
+        if del && !filter_focused {
+            self.kill_selected(shift);
+        }
         let (up, down, left, right, escape, typed) = ctx.input(|i| {
             let typed: String = i
                 .events
@@ -272,9 +305,12 @@ impl App {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let has_sel = self.selected.is_some();
-                // Wired up in the kill task.
-                let _force = ui.add_enabled(has_sel, egui::Button::new("Force"));
-                let _kill = ui.add_enabled(has_sel, egui::Button::new("Kill"));
+                if ui.add_enabled(has_sel, egui::Button::new("Force")).clicked() {
+                    self.kill_selected(true);
+                }
+                if ui.add_enabled(has_sel, egui::Button::new("Kill")).clicked() {
+                    self.kill_selected(false);
+                }
             });
         });
     }
@@ -525,5 +561,10 @@ impl eframe::App for App {
             self.table(ui);
         });
         self.first_frame = false;
+    }
+
+    /// Never leave children of a pending graceful kill running.
+    fn on_exit(&mut self) {
+        kill::escalate_all(&mut LiveSignaller, &mut self.pending);
     }
 }

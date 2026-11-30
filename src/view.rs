@@ -245,8 +245,7 @@ mod tests {
 
     #[test]
     fn filter_shows_ancestors_expanded() {
-        let mut v = ViewState::default();
-        v.filter = "YAM".into();
+        let v = ViewState { filter: "YAM".into(), ..Default::default() };
         let rows = visible_rows(&build_tree(session(), false), &v, None);
         assert_eq!(names(&rows), vec!["herdr-core", "zsh", "yambar"]);
         assert_eq!(rows.iter().map(|r| r.matches).collect::<Vec<_>>(), vec![false, false, true]);
@@ -255,8 +254,7 @@ mod tests {
 
     #[test]
     fn filter_without_match() {
-        let mut v = ViewState::default();
-        v.filter = "zzz".into();
+        let v = ViewState { filter: "zzz".into(), ..Default::default() };
         let rows = visible_rows(&build_tree(session(), false), &v, None);
         assert!(rows.is_empty());
         assert_eq!(first_match(&rows), None);

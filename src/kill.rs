@@ -267,6 +267,38 @@ mod tests {
         assert_eq!(escalate_all(&mut f, &mut pend).sent, 2);
     }
 
+    /// End to end against real processes: a shell with two sleeping
+    /// children, found through /proc, force-killed as one tree.
+    #[test]
+    fn live_force_kills_real_tree() {
+        use crate::procs::ProcSampler;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 999 & sleep 999 & wait"])
+            .spawn()
+            .unwrap();
+        let root = child.id() as i32;
+        let mut tree = build_tree(Vec::new(), false);
+        for _ in 0..50 {
+            tree = build_tree(ProcSampler::new().sample(0, 1), false);
+            let kids = tree.nodes.iter().filter(|n| n.proc.ppid == root).count();
+            if kids == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let key = tree.nodes.iter().find(|n| n.proc.pid == root).unwrap().proc.key;
+        let targets = snapshot(&tree, key, std::process::id() as i32);
+        assert_eq!(targets.len(), 3);
+        let o = force(&mut LiveSignaller, &targets);
+        assert_eq!(o, Outcome { sent: 3, denied: 0, gone: 0 });
+        child.wait().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        for (pid, _) in &targets[..2] {
+            let alive = LiveSignaller.starttime(*pid).is_some();
+            assert!(!alive, "child {pid} survived");
+        }
+    }
+
     #[test]
     fn messages() {
         let ok = Outcome { sent: 1, denied: 0, gone: 0 };
