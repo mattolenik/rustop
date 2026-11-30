@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 
 /// (pid, starttime): identifies a process even if its pid is reused.
 pub type ProcKey = (i32, u64);
@@ -18,6 +19,8 @@ pub struct ProcStat {
     /// utime + stime, in clock ticks.
     pub ticks: u64,
     pub starttime: u64,
+    /// Resident set size in pages (field 24).
+    pub rss_pages: u64,
 }
 
 /// Parses `/proc/<pid>/stat`. `comm` runs to the *last* `)`, since names can
@@ -39,27 +42,18 @@ pub fn parse_pid_stat(s: &str) -> Option<ProcStat> {
         ppid: rest.get(1)?.parse().ok()?,
         ticks: num(11)? + num(12)?,
         starttime: num(19)?,
+        rss_pages: num(21).unwrap_or(0),
     })
 }
 
-/// Resident pages: the second field of `/proc/<pid>/statm`.
-pub fn parse_statm_rss_pages(s: &str) -> Option<u64> {
-    s.split_whitespace().nth(1)?.parse().ok()
-}
-
-/// Real uid: the first number on the `Uid:` line of `/proc/<pid>/status`.
-pub fn parse_status_uid(s: &str) -> Option<u32> {
-    s.lines()
-        .find_map(|l| l.strip_prefix("Uid:"))?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+/// Whether the kernel may have cut `comm` short, so argv[0] is worth reading.
+pub fn is_truncated(comm: &str) -> bool {
+    comm.len() == COMM_MAX
 }
 
 /// `comm`, unless the kernel truncated it, in which case argv[0]'s basename.
 pub fn display_name(comm: &str, cmdline: &[u8]) -> String {
-    if comm.len() == COMM_MAX {
+    if is_truncated(comm) {
         let argv0 = cmdline.split(|&b| b == 0).next().unwrap_or_default();
         let base = argv0.rsplit(|&b| b == b'/').next().unwrap_or_default();
         if !base.is_empty() {
@@ -100,13 +94,20 @@ fn page_size() -> u64 {
 }
 
 /// (stat, uid, rss bytes, display name), or `None` if the process is gone.
+///
+/// The uid is the owner of `/proc/<pid>`, i.e. the effective uid (what `top`
+/// shows). That avoids reading `status`, which is costly for the kernel to
+/// generate. `cmdline` is only read when `comm` may be truncated.
 pub fn read_process(pid: i32) -> Option<(ProcStat, u32, u64, String)> {
     let dir = format!("/proc/{pid}");
+    let uid = fs::metadata(&dir).ok()?.uid();
     let stat = parse_pid_stat(&fs::read_to_string(format!("{dir}/stat")).ok()?)?;
-    let uid = parse_status_uid(&fs::read_to_string(format!("{dir}/status")).ok()?)?;
-    let rss = parse_statm_rss_pages(&fs::read_to_string(format!("{dir}/statm")).ok()?)? * page_size();
-    let cmdline = fs::read(format!("{dir}/cmdline")).unwrap_or_default();
-    let name = display_name(&stat.comm, &cmdline);
+    let rss = stat.rss_pages * page_size();
+    let name = if is_truncated(&stat.comm) {
+        display_name(&stat.comm, &fs::read(format!("{dir}/cmdline")).unwrap_or_default())
+    } else {
+        stat.comm.clone()
+    };
     Some((stat, uid, rss, name))
 }
 
@@ -181,8 +182,8 @@ mod tests {
     fn stat_line() {
         let p = parse_pid_stat("7546 (Isolated Web Co) S 7127 7012 7012 0 -1 4194560 100 0 0 0 1500 300 0 0 20 0 30 0 123456 1000000 5000").unwrap();
         assert_eq!(
-            (p.pid, p.comm.as_str(), p.state, p.ppid, p.ticks, p.starttime),
-            (7546, "Isolated Web Co", 'S', 7127, 1800, 123456)
+            (p.pid, p.comm.as_str(), p.state, p.ppid, p.ticks, p.starttime, p.rss_pages),
+            (7546, "Isolated Web Co", 'S', 7127, 1800, 123456, 5000)
         );
     }
 
@@ -191,12 +192,6 @@ mod tests {
         let p = parse_pid_stat("42 (a) b (c)) R 1 1 1 0 -1 0 0 0 0 0 5 5 0 0 20 0 1 0 99").unwrap();
         assert_eq!((p.comm.as_str(), p.state, p.ppid, p.starttime), ("a) b (c)", 'R', 1, 99));
         assert!(parse_pid_stat("").is_none());
-    }
-
-    #[test]
-    fn small_parsers() {
-        assert_eq!(parse_statm_rss_pages("1000 250 30 1 0 100 0\n"), Some(250));
-        assert_eq!(parse_status_uid("Name:\tx\nUid:\t1000\t1000\t1000\t1000\n"), Some(1000));
     }
 
     #[test]
@@ -212,6 +207,14 @@ mod tests {
         assert_eq!(proc_cpu_pct(Some(0), 1200, 1200, 12), 1200.0); // all 12 cores busy
         assert_eq!(proc_cpu_pct(Some(100), 150, 0, 12), 0.0);
         assert_eq!(proc_cpu_pct(None, 150, 1200, 12), 0.0); // first sighting
+    }
+
+    #[test]
+    fn own_process_reports_effective_uid() {
+        let (_, uid, rss, _) = read_process(std::process::id() as i32).unwrap();
+        // SAFETY: geteuid has no preconditions.
+        assert_eq!(uid, unsafe { libc::geteuid() });
+        assert!(rss > 0);
     }
 
     #[test]
