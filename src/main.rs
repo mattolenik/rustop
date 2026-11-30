@@ -1,5 +1,6 @@
 mod fmt;
 mod lock;
+mod procs;
 mod sysinfo;
 mod theme;
 mod ui;
