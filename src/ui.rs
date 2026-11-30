@@ -95,6 +95,9 @@ impl App {
 
     /// Resamples once at least a second has passed since the last sample.
     fn tick(&mut self, now: Instant) {
+        if self.pending.iter().any(|p| now >= p.deadline) {
+            self.adopt_fresh();
+        }
         let escalated = kill::escalate_due(&mut LiveSignaller, &mut self.pending, now);
         if let Some(msg) = kill::message_escalated(&escalated) {
             self.status = msg;
@@ -158,16 +161,32 @@ impl App {
         }
     }
 
+    /// A fresh process tree for kills. A throwaway sampler keeps the CPU%
+    /// deltas of the regular sampling undisturbed.
+    fn fresh_tree(&self) -> Tree {
+        build_tree(ProcSampler::new().sample(0, 1), self.show_kernel)
+    }
+
+    /// Takes in children started since each pending kill began, from a fresh
+    /// read, right before force-killing.
+    fn adopt_fresh(&mut self) {
+        let fresh = self.fresh_tree();
+        kill::adopt_new_descendants(&mut self.pending, &fresh, std::process::id() as i32);
+    }
+
     /// Kills the selected row and everything below it: gracefully (SIGTERM,
     /// then SIGKILL for leftovers after a grace period) or by force.
     fn kill_selected(&mut self, force: bool) {
         let Some(key) = self.selected else { return };
         let Some(node) = self.tree.get(key) else { return };
         let (name, user) = (node.proc.name.clone(), self.users.name(node.proc.uid));
-        // A fresh read, so children started since the last sample are caught.
-        // A throwaway sampler keeps the CPU% deltas undisturbed.
-        let fresh = build_tree(ProcSampler::new().sample(0, 1), self.show_kernel);
-        let targets = kill::snapshot(&fresh, key, std::process::id() as i32);
+        // What's on screen plus a fresh read: children started since the last
+        // sample are caught, and a just-exited row still reports and cleans up.
+        let own = std::process::id() as i32;
+        let targets = kill::merge_targets(
+            &kill::snapshot(&self.tree, key, own),
+            &kill::snapshot(&self.fresh_tree(), key, own),
+        );
         if targets.is_empty() {
             return;
         }
@@ -612,6 +631,9 @@ impl eframe::App for App {
 
     /// Never leave children of a pending graceful kill running.
     fn on_exit(&mut self) {
+        if !self.pending.is_empty() {
+            self.adopt_fresh();
+        }
         kill::escalate_all(&mut LiveSignaller, &mut self.pending);
     }
 }
@@ -766,6 +788,69 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         let alive = procs().iter().any(|p| (p.pid, p.starttime) == (sleep.pid, sleep.starttime) && p.state != 'Z');
         assert!(!alive, "sleep child {} survived", sleep.pid);
+    }
+
+    /// A process that can't exist: pid above any kernel's pid_max.
+    fn ghost() -> Process {
+        Process { key: (i32::MAX, 1), pid: i32::MAX, ppid: 1, name: "ghost".into(), state: 'S', uid: 0, rss: 0, cpu_pct: 0.0 }
+    }
+
+    #[test]
+    fn kill_on_a_just_exited_row_reports_it() {
+        let mut a = App::build();
+        a.latest = vec![ghost()];
+        a.rebuild_tree();
+        a.selected = Some(ghost().key);
+        a.kill_selected(false);
+        assert_eq!(a.status, "ghost had already exited");
+    }
+
+    /// A pending kill that only knows the shell; the sleep it started must
+    /// still be force-killed when the kill escalates.
+    fn pending_kill_on_shell(a: &mut App) -> (crate::kill::testutil::SpawnedTree, ProcKey) {
+        let t = crate::kill::testutil::SpawnedTree::spawn("trap '' TERM; sleep 999 & wait");
+        let mut sleep = None;
+        for _ in 0..50 {
+            sleep = std::fs::read_dir("/proc")
+                .unwrap()
+                .flatten()
+                .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+                .filter_map(|s| crate::procs::parse_pid_stat(&s))
+                .find(|p| p.ppid == t.pid());
+            if sleep.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let sleep = sleep.expect("sleep child");
+        let (sh, ..) = crate::procs::read_process(t.pid()).unwrap();
+        a.pending.push(crate::kill::PendingKill { targets: vec![(sh.pid, sh.starttime)], deadline: Instant::now() });
+        (t, (sleep.pid, sleep.starttime))
+    }
+
+    fn alive(key: ProcKey) -> bool {
+        std::fs::read_to_string(format!("/proc/{}/stat", key.0))
+            .ok()
+            .and_then(|s| crate::procs::parse_pid_stat(&s))
+            .is_some_and(|p| p.starttime == key.1 && p.state != 'Z')
+    }
+
+    #[test]
+    fn escalation_rereads_proc_for_new_children() {
+        let mut a = App::build();
+        let (_t, sleep) = pending_kill_on_shell(&mut a);
+        a.tick(Instant::now());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!alive(sleep), "sleep {sleep:?} survived the escalation");
+    }
+
+    #[test]
+    fn exit_rereads_proc_for_new_children() {
+        let mut a = App::build();
+        let (_t, sleep) = pending_kill_on_shell(&mut a);
+        eframe::App::on_exit(&mut a);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!alive(sleep), "sleep {sleep:?} survived exit");
     }
 
     #[test]

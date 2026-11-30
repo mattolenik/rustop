@@ -207,6 +207,20 @@ pub fn adopt_new_descendants(pending: &mut [PendingKill], tree: &Tree, self_pid:
     }
 }
 
+/// Kill targets from the tree on screen (`stale`) and a fresh read.
+/// Stale-only keys come first: processes the user saw under the row that
+/// were re-parented away since, or are already gone. Then the fresh snapshot,
+/// root last. With no fresh snapshot (the root exited), the stale one stands.
+/// `send_checked` makes any gone or reused pid harmless.
+pub fn merge_targets(stale: &[ProcKey], fresh: &[ProcKey]) -> Vec<ProcKey> {
+    if fresh.is_empty() {
+        return stale.to_vec();
+    }
+    let mut out: Vec<ProcKey> = stale.iter().copied().filter(|k| !fresh.contains(k)).collect();
+    out.extend_from_slice(fresh);
+    out
+}
+
 /// Test processes that never outlive their test.
 #[cfg(test)]
 pub(crate) mod testutil {
@@ -405,20 +419,43 @@ mod tests {
 
     #[test]
     fn spawned_tree_is_cleaned_up_on_drop() {
-        let pid;
+        let live = || -> Vec<crate::procs::ProcStat> {
+            std::fs::read_dir("/proc")
+                .unwrap()
+                .flatten()
+                .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+                .filter_map(|s| crate::procs::parse_pid_stat(&s))
+                .filter(|p| p.state != 'Z')
+                .collect()
+        };
+        let tracked: Vec<ProcKey>;
         {
             let t = testutil::SpawnedTree::spawn("sleep 999 & sleep 999 & wait");
-            pid = t.pid();
-            std::thread::sleep(Duration::from_millis(50));
+            let mut kids = Vec::new();
+            for _ in 0..50 {
+                kids = live().into_iter().filter(|p| p.ppid == t.pid()).collect();
+                if kids.len() == 2 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(kids.len(), 2);
+            let leader = live().into_iter().find(|p| p.pid == t.pid()).unwrap();
+            // Track by (pid, starttime): children get re-parented once the shell dies.
+            tracked = kids.iter().chain([&leader]).map(|p| (p.pid, p.starttime)).collect();
         }
         std::thread::sleep(Duration::from_millis(50));
-        let alive = std::fs::read_dir("/proc")
-            .unwrap()
-            .flatten()
-            .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
-            .filter_map(|s| crate::procs::parse_pid_stat(&s))
-            .any(|p| p.pid == pid || p.ppid == pid);
-        assert!(!alive);
+        let survivors: Vec<ProcKey> = live().iter().map(|p| (p.pid, p.starttime)).filter(|k| tracked.contains(k)).collect();
+        assert!(survivors.is_empty(), "survived: {survivors:?}");
+    }
+
+    #[test]
+    fn merge_keeps_stale_leftovers_before_fresh_snapshot() {
+        let stale = vec![(3, 3), (2, 2), (1, 1)];
+        // An intermediate child (2) died; its child (3) was re-parented away.
+        assert_eq!(merge_targets(&stale, &[(4, 4), (1, 1)]), vec![(3, 3), (2, 2), (4, 4), (1, 1)]);
+        // The root itself is gone: the stale snapshot stands, root last.
+        assert_eq!(merge_targets(&stale, &[]), stale);
     }
 
     #[test]
