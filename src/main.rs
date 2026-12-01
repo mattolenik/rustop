@@ -1,3 +1,4 @@
+mod clock;
 mod lock;
 mod model;
 mod net;
