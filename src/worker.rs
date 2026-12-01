@@ -13,6 +13,7 @@ use crate::{iw, terse};
 use eframe::egui;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -54,8 +55,13 @@ pub struct Handle {
     pub monitor: Option<Child>,
 }
 
+/// The worker thread still finishing after the window closed.
+static EXITING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
 impl Handle {
-    /// Stops the monitor and waits for the worker to finish its current action.
+    /// Stops the monitor and tells the worker to stop, without waiting:
+    /// called from `on_exit`, before eframe destroys the window, so the
+    /// window disappears at once. [`wait_for_exit`] waits for the worker.
     pub fn shutdown(self) {
         let Handle {
             tx,
@@ -71,6 +77,18 @@ impl Handle {
         drop(tx);
         // The worker's next send fails, so it stops after the running command.
         drop(rx);
+        if let Ok(mut slot) = EXITING.lock() {
+            *slot = Some(join);
+        }
+    }
+}
+
+/// Waits for a worker stopped by [`Handle::shutdown`] to finish its action,
+/// including any cleanup (e.g. deleting a half-made profile). Called after
+/// the window is gone.
+pub fn wait_for_exit() {
+    let join = EXITING.lock().ok().and_then(|mut slot| slot.take());
+    if let Some(join) = join {
         let _ = join.join();
     }
 }
@@ -648,6 +666,38 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn shutdown_returns_at_once_and_exit_waits_for_the_worker() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let done = Arc::new(AtomicBool::new(false));
+        let d = done.clone();
+        let (tx, _req_rx) = mpsc::channel::<Req>();
+        let (_rep_tx, rx) = mpsc::channel::<Reply>();
+        // A worker in the middle of a slow action (and its cleanup).
+        let join = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(400));
+            d.store(true, Ordering::SeqCst);
+        });
+        let h = Handle {
+            tx,
+            rx,
+            join,
+            monitor: None,
+        };
+        let t = Instant::now();
+        h.shutdown();
+        // The window can go away now: nothing waited for the worker.
+        assert!(
+            t.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(!done.load(Ordering::SeqCst));
+        wait_for_exit();
+        assert!(done.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn debounce_coalesces() {

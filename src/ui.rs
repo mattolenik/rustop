@@ -619,7 +619,9 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        // Kills `nmcli monitor` and waits for the worker (and any cleanup it runs).
+        // Kills `nmcli monitor` and stops the worker without waiting, so the
+        // window closes at once; main waits for the worker afterwards.
+        // (ViewportCommand::Visible(false) is a no-op on Wayland.)
         if let Some(h) = self.handle.take() {
             h.shutdown();
         }

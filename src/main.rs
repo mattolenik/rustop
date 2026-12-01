@@ -37,9 +37,13 @@ fn main() -> eframe::Result {
             .with_inner_size([380.0, 392.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "Wi-Fi",
         options,
         Box::new(|cc| Ok(Box::new(ui::App::new(cc, started)))),
-    )
+    );
+    // The window is gone by now; let a running action (and its cleanup)
+    // finish before the process exits. The lock stays held until then.
+    worker::wait_for_exit();
+    result
 }
