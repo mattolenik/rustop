@@ -64,11 +64,28 @@ pub fn parse_connections(out: &str) -> Vec<(String, String, u64)> {
         .collect()
 }
 
-/// Fields `DEVICE,TYPE`: the first device of type `wifi`.
-pub fn wifi_device(out: &str) -> Option<String> {
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WifiDevice {
+    pub name: String,
+    pub state: String,
+}
+
+impl WifiDevice {
+    /// Fully connected; NM marks the AP in use while still activating
+    /// (`connecting (…)`), which doesn't count.
+    pub fn connected(&self) -> bool {
+        self.state == "connected" || self.state.starts_with("connected (")
+    }
+}
+
+/// Fields `DEVICE,TYPE,STATE`: the first device of type `wifi`.
+pub fn wifi_device(out: &str) -> Option<WifiDevice> {
     out.lines().find_map(|line| {
         let f = split(line);
-        (f.len() == 2 && f[1] == "wifi" && !f[0].is_empty()).then(|| f[0].clone())
+        (f.len() == 3 && f[1] == "wifi" && !f[0].is_empty()).then(|| WifiDevice {
+            name: f[0].clone(),
+            state: f[2].clone(),
+        })
     })
 }
 
@@ -149,11 +166,35 @@ mod tests {
 
     #[test]
     fn snapshot_without_device() {
-        assert_eq!(wifi_device("lo:loopback\nenp4s0:ethernet\n"), None);
         assert_eq!(
-            wifi_device(include_str!("testdata/devices.txt")).as_deref(),
-            Some("wlan0")
+            wifi_device("lo:loopback:connected (externally)\nenp4s0:ethernet:unavailable\n"),
+            None
         );
+        let d = wifi_device(include_str!("testdata/devices.txt")).unwrap();
+        assert_eq!(d.name, "wlan0");
+        assert_eq!(d.state, "connected");
+        assert!(d.connected());
+    }
+
+    #[test]
+    fn device_states() {
+        let dev =
+            |state: &str| wifi_device(&format!("lo:loopback:x\nwlan0:wifi:{state}\n")).unwrap();
+        for s in ["connected", "connected (externally)"] {
+            assert!(dev(s).connected(), "{s}");
+        }
+        for s in [
+            "connecting (configuring)",
+            "connecting (need authentication)",
+            "connecting (getting IP configuration)",
+            "disconnected",
+            "deactivating",
+            "unavailable",
+        ] {
+            let d = dev(s);
+            assert_eq!(d.state, s);
+            assert!(!d.connected(), "{s}");
+        }
     }
 
     #[test]

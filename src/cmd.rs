@@ -45,7 +45,7 @@ pub fn connections() -> NmCmd {
 }
 
 pub fn devices() -> NmCmd {
-    nmcli(&["-t", "-f", "DEVICE,TYPE", "device"])
+    nmcli(&["-t", "-f", "DEVICE,TYPE,STATE", "device"])
 }
 
 pub fn radio() -> NmCmd {
@@ -362,6 +362,11 @@ mod tests {
     }
 
     #[test]
+    fn devices_reads_state() {
+        assert_eq!(devices().args[2], "DEVICE,TYPE,STATE");
+    }
+
+    #[test]
     fn added_uuid() {
         assert_eq!(
             parse_added_uuid(
@@ -430,6 +435,7 @@ mod tests {
         let dev = run(&devices())
             .ok()
             .and_then(|o| crate::nm::wifi_device(&o))
+            .map(|d| d.name)
             .unwrap_or_else(|| "wlan0".to_string());
         let out = run(&add_profile(&dev, &ssid, "wpa-psk")).expect("add profile");
         let uuid = parse_added_uuid(&out).expect("uuid in add output");

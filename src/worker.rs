@@ -241,12 +241,13 @@ fn build_snapshot(
         Ok(out) => nm::parse_radio(&out),
         Err(e) => return failed(e),
     };
-    let Some(dev) = device else {
+    let Some(wifi) = device else {
         return Snapshot {
             radio,
             ..Default::default()
         };
     };
+    let dev = wifi.name.clone();
     let list = if rescan {
         run(&cmd::wifi_list(true)).or_else(|e| {
             *scan_err = Some(e);
@@ -270,7 +271,7 @@ fn build_snapshot(
             })
         })
         .collect();
-    let networks = model::networks(&aps, &saved);
+    let networks = model::networks(&aps, &saved, wifi.connected());
     let details = networks.iter().any(|n| n.current).then(|| Details {
         info: run(&cmd::device_show(&dev))
             .map(|o| nm::parse_device_show(&o))
@@ -602,7 +603,7 @@ mod tests {
             }
             let l = line(c);
             let out = if c == &cmd::devices() {
-                "lo:loopback\nwlan0:wifi\n"
+                "lo:loopback:connected (externally)\nwlan0:wifi:connected\n"
             } else if c == &cmd::radio() {
                 "enabled\n"
             } else if c == &cmd::wifi_list(false) || c == &cmd::wifi_list(true) {
@@ -712,6 +713,17 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_while_connecting_marks_nothing_current() {
+        let log: Log = Rc::default();
+        let s = snapshot_with(&fake(&log, |c| {
+            (c == &cmd::devices()).then(|| Ok("wlan0:wifi:connecting (configuring)\n".to_string()))
+        }));
+        assert_eq!(s.device.as_deref(), Some("wlan0"));
+        assert!(s.networks.iter().all(|n| !n.current), "{:?}", s.networks);
+        assert_eq!(s.details, None);
+    }
+
+    #[test]
     fn snapshot_reports_networkmanager_down() {
         let log: Log = Rc::default();
         let s = snapshot_with(&fake(
@@ -731,7 +743,7 @@ mod tests {
     fn snapshot_without_wifi_device() {
         let log: Log = Rc::default();
         let s = snapshot_with(&fake(&log, |c| {
-            (c == &cmd::devices()).then(|| Ok("lo:loopback\n".to_string()))
+            (c == &cmd::devices()).then(|| Ok("lo:loopback:connected (externally)\n".to_string()))
         }));
         assert_eq!(s.device, None);
         assert_eq!(s.error, None);

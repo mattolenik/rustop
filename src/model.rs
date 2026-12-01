@@ -45,7 +45,9 @@ pub fn pick_saved(saved: &[SavedProfile], ssid: &str) -> Option<SavedProfile> {
         .cloned()
 }
 
-pub fn networks(aps: &[Ap], saved: &[SavedProfile]) -> Vec<Network> {
+/// `connected`: the Wi-Fi device's state is `connected`; only then is the
+/// in-use AP's network current.
+pub fn networks(aps: &[Ap], saved: &[SavedProfile], connected: bool) -> Vec<Network> {
     let mut chosen: Vec<&Ap> = Vec::new();
     for ap in aps {
         match chosen.iter_mut().find(|c| c.ssid == ap.ssid) {
@@ -71,7 +73,7 @@ pub fn networks(aps: &[Ap], saved: &[SavedProfile]) -> Vec<Network> {
             security: ap.security.clone(),
             freq_mhz: ap.freq_mhz,
             chan: ap.chan,
-            current: ap.in_use,
+            current: connected && ap.in_use,
             saved: pick_saved(saved, &ap.ssid),
         })
         .collect();
@@ -135,6 +137,7 @@ mod tests {
                 ap("Lakeside", 5220, 45, true),
             ],
             &[],
+            true,
         );
         assert_eq!(n.len(), 1);
         assert_eq!(n[0].signal, 45);
@@ -143,8 +146,21 @@ mod tests {
     }
 
     #[test]
+    fn in_use_is_not_current_until_device_connected() {
+        let aps = [ap("Weak", 2412, 10, true), ap("Strong", 2412, 90, false)];
+        let n = networks(&aps, &[], false);
+        assert!(n.iter().all(|x| !x.current), "{n:?}");
+        let names: Vec<_> = n.iter().map(|x| x.ssid.as_str()).collect();
+        assert_eq!(names, ["Strong", "Weak"]);
+    }
+
+    #[test]
     fn others_use_strongest() {
-        let n = networks(&[ap("A", 2412, 30, false), ap("A", 5180, 60, false)], &[]);
+        let n = networks(
+            &[ap("A", 2412, 30, false), ap("A", 5180, 60, false)],
+            &[],
+            true,
+        );
         assert_eq!(n.len(), 1);
         assert_eq!(n[0].signal, 60);
         assert_eq!(n[0].freq_mhz, 5180);
@@ -159,6 +175,7 @@ mod tests {
                 ap("Mid", 2412, 50, false),
             ],
             &[],
+            true,
         );
         let names: Vec<_> = n.iter().map(|x| x.ssid.as_str()).collect();
         assert_eq!(names, ["Cur", "Strong", "Mid"]);
@@ -174,14 +191,18 @@ mod tests {
     #[test]
     fn networks_attach_picked_profile() {
         let s = [prof("A", 10), prof("A", 20)];
-        let n = networks(&[ap("A", 2412, 50, false), ap("B", 2412, 40, false)], &s);
+        let n = networks(
+            &[ap("A", 2412, 50, false), ap("B", 2412, 40, false)],
+            &s,
+            true,
+        );
         assert_eq!(n[0].saved.as_ref().unwrap().timestamp, 20);
         assert!(n[1].saved.is_none());
     }
 
     #[test]
     fn secured_flag() {
-        let mut n = networks(&[ap("A", 2412, 50, false)], &[]).remove(0);
+        let mut n = networks(&[ap("A", 2412, 50, false)], &[], true).remove(0);
         assert!(n.secured());
         n.security = "--".into();
         assert!(!n.secured());
