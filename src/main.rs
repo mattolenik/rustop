@@ -1,5 +1,6 @@
 mod actions;
 mod clock;
+mod icons;
 mod lock;
 mod model;
 mod net;
