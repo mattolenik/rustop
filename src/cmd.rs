@@ -138,10 +138,17 @@ pub fn set_autoconnect(uuid: &str, on: bool) -> NmCmd {
 /// `set` without a value makes the editor prompt for it; the prompted line is
 /// taken verbatim, while a one-line `set … <value>` trims surrounding spaces.
 /// The stdin is line-oriented editor commands, so a password with a control
-/// character (a newline could inject further commands) is refused.
+/// character (a newline could inject further commands) is refused, as is
+/// anything outside WPA's 8–63 characters or 64 hex digits.
 pub fn set_psk(uuid: &str, pw: &str) -> Result<NmCmd, String> {
     if pw.chars().any(char::is_control) {
         return Err("The password can't contain control characters".to_string());
+    }
+    // An empty value at the editor prompt would clear the saved secret.
+    let n = pw.chars().count();
+    let hex_key = n == 64 && pw.chars().all(|c| c.is_ascii_hexdigit());
+    if !(8..=63).contains(&n) && !hex_key {
+        return Err("The password must be 8 to 63 characters".to_string());
     }
     let mut c = nmcli(&["connection", "edit", "uuid", uuid]);
     c.stdin = Some(format!(
@@ -282,26 +289,49 @@ mod tests {
         assert!(c.args.iter().all(|a| !a.contains("s3cret")));
         assert!(c.stdin.as_deref().unwrap().contains("s3cret pw"));
 
-        for c in all_text_builders("s3cret") {
+        for c in all_text_builders("s3cret12") {
             assert!(
                 c.args.iter().all(|a| !a.contains("s3cret")),
                 "password in argv of {c:?}"
             );
         }
-        let c = set_psk("u", "s3cret").unwrap();
-        assert!(c.stdin.as_deref().unwrap().contains("s3cret"));
+        let c = set_psk("u", "s3cret12").unwrap();
+        assert!(c.stdin.as_deref().unwrap().contains("s3cret12"));
     }
 
     #[test]
     fn set_psk_rejects_control_chars() {
-        for pw in ["a\nb", "a\rb", "a\u{7f}b"] {
-            assert!(set_psk("u", pw).is_err(), "{pw:?} accepted");
+        // Long enough that only the control character can be the reason.
+        for pw in [
+            "a\nb",
+            "a\rb",
+            "a\u{7f}b",
+            "abcd\nefgh",
+            "abcd\refgh",
+            "abcd\u{7f}efgh",
+        ] {
+            let err = set_psk("u", pw).expect_err(pw);
+            if pw.len() >= 8 {
+                assert!(err.contains("control"), "{pw:?}: {err}");
+            }
         }
-        let c = set_psk("u", "  x  ").unwrap();
+        let c = set_psk("u", "  xxxxxxxx  ").unwrap();
         assert_eq!(
             c.stdin.as_deref(),
-            Some("set 802-11-wireless-security.psk\n  x  \nsave persistent\nquit\n")
+            Some("set 802-11-wireless-security.psk\n  xxxxxxxx  \nsave persistent\nquit\n")
         );
+    }
+
+    #[test]
+    fn set_psk_rejects_invalid_lengths() {
+        let hex64 = "0123456789abcdef".repeat(4);
+        let bad = [String::new(), "x".repeat(7), "g".repeat(64), "x".repeat(65)];
+        for pw in &bad {
+            assert!(set_psk("u", pw).is_err(), "{pw:?} accepted");
+        }
+        for pw in ["x".repeat(8), "x".repeat(63), hex64] {
+            assert!(set_psk("u", &pw).is_ok(), "{pw:?} rejected");
+        }
     }
 
     #[test]
@@ -379,8 +409,10 @@ mod tests {
             assert_eq!(got, pw, "round trip of {pw:?}");
         }
 
-        // An invalid PSK: the editor exits 0, but `run` must report the failure.
-        let err = run(&set_psk(&uuid, "short").unwrap()).expect_err("short psk saved");
+        // A PSK NM rejects (63 chars but 126 bytes): the editor exits 0, but
+        // `run` must report the failure.
+        let long = "ä".repeat(63);
+        let err = run(&set_psk(&uuid, &long).unwrap()).expect_err("invalid psk saved");
         assert!(err.contains("property is invalid"), "{err}");
     }
 }
