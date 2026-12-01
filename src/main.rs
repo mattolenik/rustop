@@ -1,5 +1,6 @@
 mod lock;
 mod model;
+mod net;
 mod sway;
 mod sys;
 mod theme;
