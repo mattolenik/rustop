@@ -33,6 +33,9 @@ pub struct Snapshot {
     pub radio: Option<bool>,
     pub networks: Vec<Network>,
     pub details: Option<Details>,
+    /// Devices or radio couldn't be read (e.g. NetworkManager not running);
+    /// every other field is then empty.
+    pub error: Option<String>,
 }
 
 pub fn pick_saved(saved: &[SavedProfile], ssid: &str) -> Option<SavedProfile> {

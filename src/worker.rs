@@ -1,0 +1,1071 @@
+//! The background thread that runs every nmcli/iw command, and the
+//! `nmcli monitor` watcher that triggers debounced refreshes.
+//!
+//! The UI only sends [`Req`]s and renders [`Reply`]s, so it never blocks.
+//! Every action ends with a [`Reply::Snapshot`]; a [`Reply::Busy`] status
+//! lasts until the next reply that isn't `Busy`.
+#![allow(dead_code)] // consumed by the UI in a later task
+
+use crate::cmd::{self, NmCmd};
+use crate::connect::{self, Attempt, Plan};
+use crate::model::{self, Details, Network, Snapshot};
+use crate::nm::{self, SavedProfile};
+use crate::{iw, terse};
+use eframe::egui;
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Req {
+    Refresh,
+    Rescan,
+    Connect { ssid: String },
+    Password { ssid: String, password: String },
+    Disconnect,
+    Forget { uuid: String },
+    Radio(bool),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    Snapshot(Snapshot),
+    /// Status text while an action runs.
+    Busy(String),
+    Done(Result<String, String>),
+    NeedPassword {
+        ssid: String,
+        retry_saved: bool,
+        error: Option<String>,
+    },
+    Unsupported {
+        ssid: String,
+    },
+}
+
+pub struct Handle {
+    pub tx: Sender<Req>,
+    pub rx: Receiver<Reply>,
+    pub join: JoinHandle<()>,
+    pub monitor: Option<Child>,
+}
+
+impl Handle {
+    /// Stops the monitor and waits for the worker to finish its current action.
+    pub fn shutdown(self) {
+        let Handle {
+            tx,
+            rx,
+            join,
+            monitor,
+        } = self;
+        if let Some(mut child) = monitor {
+            // Its stdout closes, so the monitor threads end and drop their senders.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        drop(tx);
+        // The worker's next send fails, so it stops after the running command.
+        drop(rx);
+        let _ = join.join();
+    }
+}
+
+/// Starts the worker (which takes a snapshot, then rescans, on its own) and
+/// the `nmcli monitor` watcher.
+pub fn spawn(ctx: egui::Context) -> Handle {
+    let (tx, req_rx) = mpsc::channel::<Req>();
+    let (rep_tx, rx) = mpsc::channel::<Reply>();
+    let join = thread::spawn(move || {
+        let mut send = |r: Reply| {
+            rep_tx.send(r).map_err(|_| Gone)?;
+            ctx.request_repaint();
+            Ok(())
+        };
+        let mut core = Core::new(cmd::run);
+        if core.open(&mut send).is_err() {
+            return;
+        }
+        while let Ok(first) = req_rx.recv() {
+            let reqs: Vec<Req> = std::iter::once(first).chain(req_rx.try_iter()).collect();
+            if core.batch(reqs, &mut send).is_err() {
+                return;
+            }
+        }
+    });
+    let monitor = start_monitor(tx.clone());
+    Handle {
+        tx,
+        rx,
+        join,
+        monitor,
+    }
+}
+
+// --- monitor ---
+
+const DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// Trailing-edge debounce: due once [`DEBOUNCE`] after the last hit.
+#[derive(Debug, Default)]
+pub struct Debounce {
+    last_hit: Option<Instant>,
+}
+
+impl Debounce {
+    pub fn hit(&mut self, now: Instant) {
+        self.last_hit = Some(now);
+    }
+
+    pub fn take_due(&mut self, now: Instant) -> bool {
+        match self.last_hit {
+            Some(t) if now.saturating_duration_since(t) >= DEBOUNCE => {
+                self.last_hit = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// How long until a pending refresh is due; `None` when nothing is pending.
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        self.last_hit
+            .map(|t| DEBOUNCE.saturating_sub(now.saturating_duration_since(t)))
+    }
+}
+
+/// Spawns `nmcli monitor`: a reader thread forwards each output line, and a
+/// debounce thread sends `Refresh` to the worker. Both end when the child's
+/// stdout closes (EOF or kill); there is no restart.
+fn start_monitor(tx: Sender<Req>) -> Option<Child> {
+    let mut child = Command::new("nmcli")
+        .arg("monitor")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let (line_tx, line_rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        // Bytes, not `lines()`: an SSID needn't be UTF-8.
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    if line_tx.send(()).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    thread::spawn(move || debounce_loop(&line_rx, &tx));
+    Some(child)
+}
+
+fn debounce_loop(lines: &Receiver<()>, tx: &Sender<Req>) {
+    let mut d = Debounce::default();
+    loop {
+        // Idle: block until a line arrives; pending: wait only until it's due.
+        let got = match d.wait(Instant::now()) {
+            None => lines.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(w) => lines.recv_timeout(w),
+        };
+        match got {
+            Ok(()) => d.hit(Instant::now()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if d.take_due(Instant::now()) && tx.send(Req::Refresh).is_err() {
+            return;
+        }
+    }
+}
+
+// --- snapshot ---
+
+/// Reads the current state: devices → radio → cached wifi list →
+/// connections → each profile's SSID → device details and link for the
+/// current network.
+pub fn snapshot() -> Snapshot {
+    snapshot_with(&cmd::run)
+}
+
+/// `-g` output of one value: line ending removed, `\:` and `\\` undone.
+fn single_value(out: &str) -> String {
+    let line = out.strip_suffix('\n').unwrap_or(out);
+    terse::split(line).join(":")
+}
+
+fn snapshot_with(run: &dyn Fn(&NmCmd) -> Result<String, String>) -> Snapshot {
+    let failed = |e: String| Snapshot {
+        error: Some(e),
+        ..Default::default()
+    };
+    let device = match run(&cmd::devices()) {
+        Ok(out) => nm::wifi_device(&out),
+        Err(e) => return failed(e),
+    };
+    let radio = match run(&cmd::radio()) {
+        Ok(out) => nm::parse_radio(&out),
+        Err(e) => return failed(e),
+    };
+    let Some(dev) = device else {
+        return Snapshot {
+            radio,
+            ..Default::default()
+        };
+    };
+    let aps = run(&cmd::wifi_list(false))
+        .map(|o| nm::parse_wifi_list(&o))
+        .unwrap_or_default();
+    let saved: Vec<SavedProfile> = run(&cmd::connections())
+        .map(|o| nm::parse_connections(&o))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(name, uuid, timestamp)| {
+            let ssid = single_value(&run(&cmd::profile_ssid(&uuid)).ok()?);
+            Some(SavedProfile {
+                name,
+                uuid,
+                timestamp,
+                ssid,
+            })
+        })
+        .collect();
+    let networks = model::networks(&aps, &saved);
+    let details = networks.iter().any(|n| n.current).then(|| Details {
+        info: run(&cmd::device_show(&dev))
+            .map(|o| nm::parse_device_show(&o))
+            .unwrap_or_default(),
+        link: run(&cmd::iw_link(&dev))
+            .map(|o| iw::parse_link(&o))
+            .unwrap_or_default(),
+    });
+    Snapshot {
+        device: Some(dev),
+        radio,
+        networks,
+        details,
+        error: None,
+    }
+}
+
+// --- worker core ---
+
+/// The UI has gone away (its receiver was dropped): stop quietly.
+#[derive(Debug)]
+struct Gone;
+
+type Sent = Result<(), Gone>;
+
+/// Runs requests with a command runner (`cmd::run`, or a fake in tests).
+struct Core<R> {
+    run: R,
+    snap: Snapshot,
+}
+
+impl<R> Core<R>
+where
+    R: Fn(&NmCmd) -> Result<String, String> + Clone + 'static,
+{
+    fn new(run: R) -> Self {
+        Core {
+            run,
+            snap: Snapshot::default(),
+        }
+    }
+
+    /// On open: the cached list first, then a fresh scan. (A batch would fold
+    /// the first refresh into the rescan's.)
+    fn open(&mut self, send: &mut dyn FnMut(Reply) -> Sent) -> Sent {
+        self.refresh(send)?;
+        self.batch([Req::Rescan], send)
+    }
+
+    /// Queued requests: actions run in order, each followed by a refresh,
+    /// which also covers any queued `Refresh`; otherwise those coalesce into one.
+    fn batch(
+        &mut self,
+        reqs: impl IntoIterator<Item = Req>,
+        send: &mut dyn FnMut(Reply) -> Sent,
+    ) -> Sent {
+        let mut refresh = false;
+        let mut acted = false;
+        for req in reqs {
+            match req {
+                Req::Refresh => refresh = true,
+                action => {
+                    acted = true;
+                    if self.act(action, send)? {
+                        self.refresh(send)?;
+                    }
+                }
+            }
+        }
+        if refresh && !acted {
+            self.refresh(send)?;
+        }
+        Ok(())
+    }
+
+    fn refresh(&mut self, send: &mut dyn FnMut(Reply) -> Sent) -> Sent {
+        self.snap = snapshot_with(&self.run);
+        send(Reply::Snapshot(self.snap.clone()))
+    }
+
+    fn sh(&self, c: &NmCmd) -> Result<String, String> {
+        (self.run)(c)
+    }
+
+    fn device(&self) -> Result<String, String> {
+        self.snap
+            .device
+            .clone()
+            .ok_or_else(|| "No Wi-Fi device".to_string())
+    }
+
+    fn network(&self, ssid: &str) -> Option<Network> {
+        self.snap.networks.iter().find(|n| n.ssid == ssid).cloned()
+    }
+
+    /// Runs one action and sends its result; returns whether a refresh should
+    /// follow (false only when nothing ran).
+    fn act(&mut self, req: Req, send: &mut dyn FnMut(Reply) -> Sent) -> Result<bool, Gone> {
+        let reply = match req {
+            Req::Refresh => return Ok(true),
+            Req::Rescan => {
+                // Nothing to scan with: the refresh shows why.
+                let Ok(dev) = self.device() else {
+                    return Ok(true);
+                };
+                if self.snap.radio == Some(false) {
+                    return Ok(true);
+                }
+                send(Reply::Busy("Scanning…".into()))?;
+                match self.sh(&cmd::rescan(&dev)) {
+                    Ok(_) => None,
+                    Err(e) => Some(Reply::Done(Err(e))),
+                }
+            }
+            Req::Disconnect => Some(Reply::Done(
+                self.device()
+                    .and_then(|dev| self.sh(&cmd::disconnect(&dev)))
+                    .map(|_| "Disconnected".to_string()),
+            )),
+            Req::Forget { uuid } => Some(Reply::Done(
+                self.sh(&cmd::delete(&uuid))
+                    .map(|_| "Network forgotten".to_string()),
+            )),
+            Req::Radio(on) => Some(Reply::Done(
+                self.sh(&cmd::set_radio(on))
+                    .map(|_| format!("Wi-Fi {}", if on { "on" } else { "off" })),
+            )),
+            Req::Connect { ssid } => Some(self.connect(ssid, send)?),
+            Req::Password { ssid, password } => {
+                // Refused before anything runs, so there's nothing to refresh.
+                if let Err(e) = cmd::set_psk("", &password) {
+                    let retry_saved = self.network(&ssid).is_some_and(|n| n.saved.is_some());
+                    send(Reply::NeedPassword {
+                        ssid,
+                        retry_saved,
+                        error: Some(e),
+                    })?;
+                    return Ok(false);
+                }
+                Some(self.password(ssid, &password, send)?)
+            }
+        };
+        if let Some(r) = reply {
+            send(r)?;
+        }
+        Ok(true)
+    }
+
+    fn connect(
+        &mut self,
+        ssid: String,
+        send: &mut dyn FnMut(Reply) -> Sent,
+    ) -> Result<Reply, Gone> {
+        let Some(net) = self.network(&ssid) else {
+            return Ok(Reply::Done(Err(format!("{ssid} is no longer in range"))));
+        };
+        let dev = match self.device() {
+            Ok(d) => d,
+            Err(e) => return Ok(Reply::Done(Err(e))),
+        };
+        let connected = Reply::Done(Ok(format!("Connected to {ssid}")));
+        Ok(match connect::plan(&net) {
+            Plan::Unsupported => Reply::Unsupported { ssid },
+            Plan::AskPassword { .. } => Reply::NeedPassword {
+                ssid,
+                retry_saved: false,
+                error: None,
+            },
+            Plan::Up { uuid } => {
+                send(Reply::Busy(format!("Connecting to {ssid}…")))?;
+                match self.sh(&cmd::up(&uuid)) {
+                    Ok(_) => connected,
+                    Err(e) if connect::is_secret_failure(&e) => Reply::NeedPassword {
+                        ssid,
+                        retry_saved: true,
+                        error: Some(e),
+                    },
+                    Err(e) => Reply::Done(Err(e)),
+                }
+            }
+            Plan::ConnectOpen => {
+                send(Reply::Busy(format!("Connecting to {ssid}…")))?;
+                let before = self.wifi_uuids();
+                match self.sh(&cmd::connect_open(&dev, &ssid)) {
+                    Ok(_) => connected,
+                    Err(e) => {
+                        if let Some(before) = before {
+                            self.delete_created(&before, &ssid);
+                        }
+                        Reply::Done(Err(e))
+                    }
+                }
+            }
+        })
+    }
+
+    fn wifi_uuids(&self) -> Option<Vec<String>> {
+        let out = self.sh(&cmd::connections()).ok()?;
+        Some(
+            nm::parse_connections(&out)
+                .into_iter()
+                .map(|(_, uuid, _)| uuid)
+                .collect(),
+        )
+    }
+
+    /// Deletes the profile a failed `connect_open` left behind: the one new
+    /// Wi-Fi profile for `ssid`. Anything ambiguous is left alone.
+    fn delete_created(&self, before: &[String], ssid: &str) {
+        let Some(after) = self.wifi_uuids() else {
+            return;
+        };
+        let created: Vec<&String> = after
+            .iter()
+            .filter(|u| !before.contains(u))
+            .filter(|u| {
+                self.sh(&cmd::profile_ssid(u))
+                    .is_ok_and(|o| single_value(&o) == ssid)
+            })
+            .collect();
+        if let [uuid] = created.as_slice() {
+            let _ = self.sh(&cmd::delete(uuid));
+        }
+    }
+
+    fn password(
+        &mut self,
+        ssid: String,
+        password: &str,
+        send: &mut dyn FnMut(Reply) -> Sent,
+    ) -> Result<Reply, Gone> {
+        let Some(net) = self.network(&ssid) else {
+            return Ok(Reply::Done(Err(format!("{ssid} is no longer in range"))));
+        };
+        let dev = match self.device() {
+            Ok(d) => d,
+            Err(e) => return Ok(Reply::Done(Err(e))),
+        };
+        let retry_saved = net.saved.is_some();
+        let key_mgmt = connect::key_mgmt_for_security(&net.security).nm_value();
+        send(Reply::Busy(format!("Connecting to {ssid}…")))?;
+        let result = match (&net.saved, key_mgmt) {
+            (Some(p), _) => self.retry_saved(&p.uuid, password),
+            (None, Some(km)) => self.add_new(&dev, &ssid, km, password),
+            (None, None) => return Ok(Reply::Unsupported { ssid }),
+        };
+        Ok(match result {
+            Ok(()) => Reply::Done(Ok(format!("Connected to {ssid}"))),
+            Err(e) => Reply::NeedPassword {
+                ssid,
+                retry_saved,
+                error: Some(e),
+            },
+        })
+    }
+
+    /// New secured network; a failure deletes the profile created here.
+    fn add_new(&self, dev: &str, ssid: &str, key_mgmt: &str, pw: &str) -> Result<(), String> {
+        let out = self.sh(&cmd::add_profile(dev, ssid, key_mgmt))?;
+        let uuid = cmd::parse_added_uuid(&out)
+            .ok_or_else(|| "Couldn't read the new profile's UUID".to_string())?;
+        let guard = Attempt::new_profile(&uuid).with_runner(self.run.clone());
+        self.sh(&cmd::set_psk(&uuid, pw)?)?;
+        self.sh(&cmd::up(&uuid))?;
+        self.sh(&cmd::set_autoconnect(&uuid, true))?;
+        guard.succeed();
+        Ok(())
+    }
+
+    /// Saved network with a new password; a failure restores the old secret.
+    fn retry_saved(&self, uuid: &str, pw: &str) -> Result<(), String> {
+        let old = connect::old_psk_from_output(&self.sh(&cmd::get_psk(uuid))?);
+        let guard = Attempt::update(uuid, old).with_runner(self.run.clone());
+        self.sh(&cmd::set_psk(uuid, pw)?)?;
+        self.sh(&cmd::up(uuid))?;
+        guard.succeed();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::{self, NmCmd};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn debounce_coalesces() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut d = Debounce::default();
+        for n in [0, 50, 100, 250] {
+            d.hit(ms(n));
+        }
+        assert!(!d.take_due(ms(540)));
+        assert!(d.take_due(ms(550)));
+        assert!(!d.take_due(ms(600)));
+
+        let mut idle = Debounce::default();
+        for n in [0, 300, 1000, 10_000] {
+            assert!(!idle.take_due(ms(n)));
+        }
+    }
+
+    const NEW_UUID: &str = "11111111-2222-3333-4444-555555555555";
+
+    type Log = Rc<RefCell<Vec<NmCmd>>>;
+    type Answer = Option<Result<String, String>>;
+
+    fn line(c: &NmCmd) -> String {
+        format!("{} {}", c.program, c.args.join(" "))
+    }
+
+    /// A fake system: `over` answers first, then canned read outputs.
+    fn fake(
+        log: &Log,
+        over: impl Fn(&NmCmd) -> Answer + 'static,
+    ) -> impl Fn(&NmCmd) -> Result<String, String> + Clone + 'static {
+        let log = log.clone();
+        let over = Rc::new(over);
+        move |c: &NmCmd| {
+            log.borrow_mut().push(c.clone());
+            if let Some(r) = over(c) {
+                return r;
+            }
+            let l = line(c);
+            let out = if c == &cmd::devices() {
+                "lo:loopback\nwlan0:wifi\n"
+            } else if c == &cmd::radio() {
+                "enabled\n"
+            } else if c == &cmd::wifi_list(false) {
+                "*:Home:AA\\:BB\\:CC\\:DD\\:EE\\:01:2412 MHz:1:70:WPA2\n\
+                 :Cafe:AA\\:BB\\:CC\\:DD\\:EE\\:02:5180 MHz:36:50:\n\
+                 :Work:AA\\:BB\\:CC\\:DD\\:EE\\:03:5200 MHz:40:40:WPA2 802.1X\n\
+                 :New:AA\\:BB\\:CC\\:DD\\:EE\\:04:2437 MHz:6:30:WPA2\n"
+            } else if c == &cmd::connections() {
+                "Home:u-home:802-11-wireless:100\nlo:u-lo:loopback:0\n"
+            } else if c == &cmd::profile_ssid("u-home") {
+                "Home\n"
+            } else if c == &cmd::device_show("wlan0") {
+                "GENERAL.DEVICE:wlan0\nIP4.ADDRESS[1]:10.0.0.2/24\n"
+            } else if c == &cmd::iw_link("wlan0") {
+                "Connected to aa:bb\n\tsignal: -50 dBm\n"
+            } else if l.contains("connection add") {
+                return Ok(format!(
+                    "Connection 'New' ({NEW_UUID}) successfully added.\n"
+                ));
+            } else {
+                ""
+            };
+            Ok(out.to_string())
+        }
+    }
+
+    /// A core that has taken its first snapshot, with the log cleared.
+    fn core<R: Fn(&NmCmd) -> Result<String, String> + Clone + 'static>(
+        run: R,
+        log: &Log,
+    ) -> Core<R> {
+        let mut c = Core::new(run);
+        let replies = drive(&mut c, vec![Req::Refresh]);
+        assert!(matches!(replies.as_slice(), [Reply::Snapshot(_)]));
+        log.borrow_mut().clear();
+        c
+    }
+
+    fn drive<R: Fn(&NmCmd) -> Result<String, String> + Clone + 'static>(
+        c: &mut Core<R>,
+        reqs: Vec<Req>,
+    ) -> Vec<Reply> {
+        let mut out = Vec::new();
+        let mut send = |r: Reply| {
+            out.push(r);
+            Ok(())
+        };
+        c.batch(reqs, &mut send).expect("send never fails here");
+        out
+    }
+
+    fn non_snapshot(replies: &[Reply]) -> Vec<Reply> {
+        replies
+            .iter()
+            .filter(|r| !matches!(r, Reply::Snapshot(_)))
+            .cloned()
+            .collect()
+    }
+
+    /// Commands other than the read-only snapshot ones.
+    fn actions(log: &Log) -> Vec<NmCmd> {
+        let reads = [
+            cmd::devices(),
+            cmd::radio(),
+            cmd::wifi_list(false),
+            cmd::connections(),
+            cmd::device_show("wlan0"),
+            cmd::iw_link("wlan0"),
+        ];
+        log.borrow()
+            .iter()
+            .filter(|c| !reads.contains(c) && !line(c).contains("802-11-wireless.ssid"))
+            .cloned()
+            .collect()
+    }
+
+    fn deletes(log: &Log) -> Vec<NmCmd> {
+        log.borrow()
+            .iter()
+            .filter(|c| line(c).contains("connection delete"))
+            .cloned()
+            .collect()
+    }
+
+    fn fail_on(pat: &'static str, err: &'static str) -> impl Fn(&NmCmd) -> Answer + 'static {
+        move |c| line(c).contains(pat).then(|| Err(err.to_string()))
+    }
+
+    #[test]
+    fn snapshot_from_commands() {
+        let log: Log = Rc::default();
+        let s = snapshot_with(&fake(&log, |_| None));
+        assert_eq!(s.error, None);
+        assert_eq!(s.device.as_deref(), Some("wlan0"));
+        assert_eq!(s.radio, Some(true));
+        let names: Vec<_> = s.networks.iter().map(|n| n.ssid.as_str()).collect();
+        assert_eq!(names, ["Home", "Cafe", "Work", "New"]);
+        assert!(s.networks[0].current);
+        assert_eq!(s.networks[0].saved.as_ref().unwrap().uuid, "u-home");
+        assert!(s.networks[1].saved.is_none());
+        let d = s.details.as_ref().expect("details when connected");
+        assert_eq!(d.link.dbm, Some(-50));
+        assert_eq!(d.info.ipv4.as_deref(), Some("10.0.0.2/24"));
+        assert!(log.borrow().contains(&cmd::wifi_list(false)));
+        assert!(!log.borrow().contains(&cmd::wifi_list(true)));
+    }
+
+    #[test]
+    fn snapshot_reports_networkmanager_down() {
+        let log: Log = Rc::default();
+        let s = snapshot_with(&fake(
+            &log,
+            fail_on("DEVICE,TYPE", "NetworkManager isn't running"),
+        ));
+        assert_eq!(
+            s,
+            Snapshot {
+                error: Some("NetworkManager isn't running".into()),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn snapshot_without_wifi_device() {
+        let log: Log = Rc::default();
+        let s = snapshot_with(&fake(&log, |c| {
+            (c == &cmd::devices()).then(|| Ok("lo:loopback\n".to_string()))
+        }));
+        assert_eq!(s.device, None);
+        assert_eq!(s.error, None);
+        assert!(s.networks.is_empty());
+    }
+
+    #[test]
+    fn refreshes_coalesce() {
+        let log: Log = Rc::default();
+        let mut c = core(fake(&log, |_| None), &log);
+        let r = drive(&mut c, vec![Req::Refresh, Req::Refresh, Req::Refresh]);
+        assert_eq!(r.len(), 1);
+        assert!(matches!(r[0], Reply::Snapshot(_)));
+
+        // An action's own refresh covers queued ones.
+        let r = drive(&mut c, vec![Req::Refresh, Req::Disconnect, Req::Refresh]);
+        let snaps = r.iter().filter(|x| matches!(x, Reply::Snapshot(_))).count();
+        assert_eq!(snaps, 1);
+        assert!(matches!(r.last(), Some(Reply::Snapshot(_))));
+    }
+
+    #[test]
+    fn open_shows_cached_list_then_rescans() {
+        let log: Log = Rc::default();
+        let mut c = Core::new(fake(&log, |_| None));
+        let mut out = Vec::new();
+        c.open(&mut |r| {
+            out.push(r);
+            Ok(())
+        })
+        .unwrap();
+        assert!(matches!(
+            out.as_slice(),
+            [Reply::Snapshot(_), Reply::Busy(_), Reply::Snapshot(_)]
+        ));
+        assert_eq!(actions(&log), vec![cmd::rescan("wlan0")]);
+    }
+
+    #[test]
+    fn rescan_reports_busy_then_snapshot() {
+        let log: Log = Rc::default();
+        let mut c = core(fake(&log, |_| None), &log);
+        let r = drive(&mut c, vec![Req::Rescan]);
+        assert_eq!(r[0], Reply::Busy("Scanning…".into()));
+        assert!(matches!(r.last(), Some(Reply::Snapshot(_))));
+        assert_eq!(actions(&log), vec![cmd::rescan("wlan0")]);
+        assert!(!log.borrow().contains(&cmd::wifi_list(true)));
+    }
+
+    #[test]
+    fn simple_actions_run_their_command() {
+        let log: Log = Rc::default();
+        let mut c = core(fake(&log, |_| None), &log);
+        drive(
+            &mut c,
+            vec![
+                Req::Disconnect,
+                Req::Forget {
+                    uuid: "u-home".into(),
+                },
+                Req::Radio(false),
+            ],
+        );
+        assert_eq!(
+            actions(&log),
+            vec![
+                cmd::disconnect("wlan0"),
+                cmd::delete("u-home"),
+                cmd::set_radio(false)
+            ]
+        );
+    }
+
+    #[test]
+    fn action_errors_become_done_err() {
+        let log: Log = Rc::default();
+        let mut c = core(fake(&log, fail_on("disconnect", "boom")), &log);
+        let r = drive(&mut c, vec![Req::Disconnect]);
+        assert_eq!(non_snapshot(&r), vec![Reply::Done(Err("boom".into()))]);
+        assert!(matches!(r.last(), Some(Reply::Snapshot(_))));
+    }
+
+    #[test]
+    fn connect_saved_runs_up() {
+        let log: Log = Rc::default();
+        let mut c = core(fake(&log, |_| None), &log);
+        let r = drive(
+            &mut c,
+            vec![Req::Connect {
+                ssid: "Home".into(),
+            }],
+        );
+        assert_eq!(
+            non_snapshot(&r),
+            vec![
+                Reply::Busy("Connecting to Home…".into()),
+                Reply::Done(Ok("Connected to Home".into()))
+            ]
+        );
+        assert_eq!(actions(&log), vec![cmd::up("u-home")]);
+    }
+
+    #[test]
+    fn connect_saved_secret_failure_asks_for_password() {
+        let log: Log = Rc::default();
+        let err = "Connection activation failed: Secrets were required, but not provided";
+        let mut c = core(fake(&log, fail_on("connection up", err)), &log);
+        let r = drive(
+            &mut c,
+            vec![Req::Connect {
+                ssid: "Home".into(),
+            }],
+        );
+        assert_eq!(
+            non_snapshot(&r)[1..],
+            [Reply::NeedPassword {
+                ssid: "Home".into(),
+                retry_saved: true,
+                error: Some(err.into())
+            }]
+        );
+        assert!(deletes(&log).is_empty());
+
+        let log: Log = Rc::default();
+        let mut c = core(fake(&log, fail_on("connection up", "timeout")), &log);
+        let r = drive(
+            &mut c,
+            vec![Req::Connect {
+                ssid: "Home".into(),
+            }],
+        );
+        assert_eq!(non_snapshot(&r)[1..], [Reply::Done(Err("timeout".into()))]);
+        assert!(deletes(&log).is_empty());
+    }
+
+    #[test]
+    fn connect_new_secured_asks_for_password() {
+        let log: Log = Rc::default();
+        let mut c = core(fake(&log, |_| None), &log);
+        let r = drive(&mut c, vec![Req::Connect { ssid: "New".into() }]);
+        assert!(non_snapshot(&r).contains(&Reply::NeedPassword {
+            ssid: "New".into(),
+            retry_saved: false,
+            error: None
+        }));
+        assert!(actions(&log).is_empty());
+    }
+
+    #[test]
+    fn connect_unsupported_and_unknown() {
+        let log: Log = Rc::default();
+        let mut c = core(fake(&log, |_| None), &log);
+        let r = drive(
+            &mut c,
+            vec![Req::Connect {
+                ssid: "Work".into(),
+            }],
+        );
+        assert!(non_snapshot(&r).contains(&Reply::Unsupported {
+            ssid: "Work".into()
+        }));
+        let r = drive(
+            &mut c,
+            vec![Req::Connect {
+                ssid: "Gone".into(),
+            }],
+        );
+        assert!(
+            non_snapshot(&r)
+                .iter()
+                .any(|x| matches!(x, Reply::Done(Err(_))))
+        );
+        assert!(actions(&log).is_empty());
+    }
+
+    #[test]
+    fn connect_open_failure_deletes_only_the_created_profile() {
+        let log: Log = Rc::default();
+        let tried = Rc::new(Cell::new(false));
+        let t = tried.clone();
+        let run = fake(&log, move |c| {
+            let l = line(c);
+            if l.contains("device wifi connect") {
+                t.set(true);
+                return Some(Err("No network with SSID 'Cafe' found.".into()));
+            }
+            if t.get() && c == &cmd::connections() {
+                return Some(Ok("Home:u-home:802-11-wireless:100\n\
+                     Cafe:u-cafe:802-11-wireless:0\n"
+                    .into()));
+            }
+            (c == &cmd::profile_ssid("u-cafe")).then(|| Ok("Cafe\n".into()))
+        });
+        let mut c = core(run, &log);
+        let r = drive(
+            &mut c,
+            vec![Req::Connect {
+                ssid: "Cafe".into(),
+            }],
+        );
+        assert!(tried.get());
+        assert_eq!(deletes(&log), vec![cmd::delete("u-cafe")]);
+        assert!(
+            non_snapshot(&r)
+                .iter()
+                .any(|x| matches!(x, Reply::Done(Err(_))))
+        );
+    }
+
+    #[test]
+    fn connect_open_success() {
+        let log: Log = Rc::default();
+        let mut c = core(fake(&log, |_| None), &log);
+        let r = drive(
+            &mut c,
+            vec![Req::Connect {
+                ssid: "Cafe".into(),
+            }],
+        );
+        assert!(non_snapshot(&r).contains(&Reply::Done(Ok("Connected to Cafe".into()))));
+        assert!(actions(&log).contains(&cmd::connect_open("wlan0", "Cafe")));
+        assert!(deletes(&log).is_empty());
+    }
+
+    fn password(ssid: &str, pw: &str) -> Req {
+        Req::Password {
+            ssid: ssid.into(),
+            password: pw.into(),
+        }
+    }
+
+    #[test]
+    fn new_network_password_success() {
+        let log: Log = Rc::default();
+        let mut c = core(fake(&log, |_| None), &log);
+        let r = drive(&mut c, vec![password("New", "password1")]);
+        assert!(non_snapshot(&r).contains(&Reply::Done(Ok("Connected to New".into()))));
+        assert_eq!(
+            actions(&log),
+            vec![
+                cmd::add_profile("wlan0", "New", "wpa-psk"),
+                cmd::set_psk(NEW_UUID, "password1").unwrap(),
+                cmd::up(NEW_UUID),
+                cmd::set_autoconnect(NEW_UUID, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn new_network_password_failure_deletes_only_new_profile() {
+        let log: Log = Rc::default();
+        let err = "Secrets were required, but not provided";
+        let mut c = core(fake(&log, fail_on("connection up", err)), &log);
+        let r = drive(&mut c, vec![password("New", "password1")]);
+        assert!(non_snapshot(&r).contains(&Reply::NeedPassword {
+            ssid: "New".into(),
+            retry_saved: false,
+            error: Some(err.into())
+        }));
+        assert_eq!(deletes(&log), vec![cmd::delete(NEW_UUID)]);
+        assert!(!actions(&log).contains(&cmd::set_autoconnect(NEW_UUID, true)));
+    }
+
+    #[test]
+    fn saved_retry_failure_restores_old_secret() {
+        let log: Log = Rc::default();
+        let err = "Secrets were required, but not provided";
+        let run = fake(&log, move |c| {
+            if c == &cmd::get_psk("u-home") {
+                return Some(Ok("oldpass1\n".into()));
+            }
+            line(c)
+                .contains("connection up")
+                .then(|| Err(err.to_string()))
+        });
+        let mut c = core(run, &log);
+        let r = drive(&mut c, vec![password("Home", "newpass12")]);
+        assert!(non_snapshot(&r).contains(&Reply::NeedPassword {
+            ssid: "Home".into(),
+            retry_saved: true,
+            error: Some(err.into())
+        }));
+        assert_eq!(
+            actions(&log),
+            vec![
+                cmd::get_psk("u-home"),
+                cmd::set_psk("u-home", "newpass12").unwrap(),
+                cmd::up("u-home"),
+                cmd::set_psk("u-home", "oldpass1").unwrap(),
+            ]
+        );
+        assert!(deletes(&log).is_empty());
+    }
+
+    #[test]
+    fn saved_retry_success_keeps_new_secret() {
+        let log: Log = Rc::default();
+        let run = fake(&log, |c| {
+            (c == &cmd::get_psk("u-home")).then(|| Ok("oldpass1\n".into()))
+        });
+        let mut c = core(run, &log);
+        let r = drive(&mut c, vec![password("Home", "newpass12")]);
+        assert!(non_snapshot(&r).contains(&Reply::Done(Ok("Connected to Home".into()))));
+        assert_eq!(
+            actions(&log),
+            vec![
+                cmd::get_psk("u-home"),
+                cmd::set_psk("u-home", "newpass12").unwrap(),
+                cmd::up("u-home"),
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_password_runs_nothing() {
+        let log: Log = Rc::default();
+        let mut c = core(fake(&log, |_| None), &log);
+        let r = drive(&mut c, vec![password("New", "short")]);
+        assert_eq!(
+            r,
+            vec![Reply::NeedPassword {
+                ssid: "New".into(),
+                retry_saved: false,
+                error: Some("The password must be 8 to 63 characters".into())
+            }]
+        );
+        assert!(log.borrow().is_empty());
+    }
+
+    /// Live, read-only: compares with nmcli's own cached list.
+    #[test]
+    #[ignore]
+    fn live_snapshot_matches_nmcli() {
+        let s = snapshot();
+        assert_eq!(s.error, None);
+        let out = cmd::run(&NmCmd {
+            program: "nmcli",
+            args: [
+                "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "no",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            stdin: None,
+        })
+        .expect("nmcli wifi list");
+        let mut want: Vec<String> = out
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect();
+        want.sort();
+        want.dedup();
+        let mut got: Vec<String> = s.networks.iter().map(|n| n.ssid.clone()).collect();
+        let n = got.len();
+        got.sort();
+        got.dedup();
+        assert_eq!(n, got.len(), "snapshot networks not deduped");
+        assert!(!got.is_empty());
+        assert_eq!(got, want);
+        if s.networks.iter().any(|n| n.current) {
+            let d = s.details.as_ref().expect("details when connected");
+            assert!(d.link.dbm.is_some(), "{d:?}");
+        }
+        eprintln!("live snapshot: {s:#?}");
+    }
+}

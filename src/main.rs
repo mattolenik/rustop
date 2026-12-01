@@ -9,6 +9,7 @@ mod nm;
 mod terse;
 mod theme;
 mod ui;
+mod worker;
 
 use std::path::PathBuf;
 
