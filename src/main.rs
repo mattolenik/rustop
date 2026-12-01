@@ -4,6 +4,7 @@ mod net;
 mod sway;
 mod sys;
 mod theme;
+mod volume;
 #[cfg(test)]
 mod test_util;
 
