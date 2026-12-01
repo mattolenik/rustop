@@ -326,19 +326,21 @@ fn year_fill(m: u32, d: u32, year: Option<i32>, today: NaiveDate) -> Result<Naiv
 }
 
 fn resolve(d: D, today: NaiveDate) -> Result<NaiveDate, String> {
-    let days = |n: i64| today + TimeDelta::days(n);
+    let days = |n: i64| {
+        TimeDelta::try_days(n).and_then(|d| today.checked_add_signed(d)).ok_or_else(|| "date out of range".to_string())
+    };
     match d {
         D::Today => Ok(today),
-        D::Tomorrow => Ok(days(1)),
-        D::AfterTomorrow => Ok(days(2)),
-        D::Wd(next, w) => Ok(days(((w + 7 - today.weekday().num_days_from_monday()) % 7) as i64 + if next { 7 } else { 0 })),
-        D::In(n, 0) => Ok(days(n)),
-        D::In(n, 1) => Ok(days(7 * n)),
+        D::Tomorrow => days(1),
+        D::AfterTomorrow => days(2),
+        D::Wd(next, w) => days(((w + 7 - today.weekday().num_days_from_monday()) % 7) as i64 + if next { 7 } else { 0 }),
+        D::In(n, 0) => days(n),
+        D::In(n, 1) => days(7 * n),
         D::In(n, _) => {
             let mo = today.month0() as i64 + n;
             let (y, mo) = (today.year() + (mo / 12) as i32, (mo % 12) as u32 + 1);
             let cap = if mo == 2 { 28 } else if [4, 6, 9, 11].contains(&mo) { 30 } else { 31 };
-            safe_date(y, mo, today.day().min(cap))
+            safe_date(y, mo, today.day().min(cap)).map_err(|_| "date out of range".to_string())
         }
         D::Iso(y, m, d) => safe_date(y, m, d),
         D::Slash(m, d, y) | D::Md(m, d, y) => year_fill(m, d, y, today),
@@ -487,10 +489,10 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
                 let (u, e) = alpha(b, ws(b, k));
                 if eok(b, e) {
                     if ["h", "hr", "hrs", "hour", "hours"].contains(&u) {
-                        return Some((e, TimeDelta::seconds((n * 3600.0).round() as i64)));
+                        return Some((e, TimeDelta::try_seconds((n * 3600.0).round() as i64)?));
                     }
                     if ["m", "min", "mins", "minute", "minutes"].contains(&u) {
-                        return Some((e, TimeDelta::seconds((n * 60.0).round() as i64)));
+                        return Some((e, TimeDelta::try_seconds((n * 60.0).round() as i64)?));
                     }
                 }
             }
@@ -593,10 +595,10 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
     }
 
     let when = if let Some(st) = start_time {
-        let sd = start_date.unwrap_or(if st > now.time() { today } else { today + TimeDelta::days(1) });
+        let sd = start_date.unwrap_or(if st > now.time() { today } else { today.succ_opt().ok_or("date out of range")? });
         let start = sd.and_time(st);
         let end = match end_time {
-            None => start + duration.unwrap_or(TimeDelta::hours(1)),
+            None => start.checked_add_signed(duration.unwrap_or(TimeDelta::hours(1))).ok_or("date out of range")?,
             Some(et) => {
                 let e = end_date.unwrap_or(sd).and_time(et);
                 if e <= start { sd.succ_opt().ok_or("date out of range")?.and_time(et) } else { e }
@@ -749,5 +751,16 @@ mod tests {
     #[test]
     fn year_rollover() {
         allday("x jan 3", d(2027, 1, 3), d(2027, 1, 3));
+    }
+    #[test]
+    fn huge_offsets_error_not_panic() {
+        for x in ["x in 999999999 days", "x in 999999999 weeks", "x in 999999999 months"] {
+            assert_eq!(parse(x, now()).unwrap_err(), "date out of range", "{x}");
+        }
+    }
+        // Durations are capped at 9 digits (~114k years), which stays inside chrono's range:
+        // must not panic; the checked add guards any overflow.
+        assert!(parse("x tomorrow 3pm for 99999999 hours", now()).is_ok());
+        assert!(parse("x tomorrow 3pm for 999999999 hours", now()).is_ok());
     }
 }
