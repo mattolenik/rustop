@@ -194,7 +194,7 @@ fn debounce_loop(lines: &Receiver<()>, tx: &Sender<Req>) {
 
 // --- snapshot ---
 
-/// Reads the current state: devices → radio → cached wifi list →
+/// Reads the current state: devices → radio → cached wifi list (`--rescan no`) →
 /// connections → each profile's SSID → device details and link for the
 /// current network.
 pub fn snapshot() -> Snapshot {
@@ -208,6 +208,26 @@ fn single_value(out: &str) -> String {
 }
 
 fn snapshot_with(run: &dyn Fn(&NmCmd) -> Result<String, String>) -> Snapshot {
+    scan_snapshot(run, false).0
+}
+
+/// A snapshot; with `rescan`, the wifi list is read with `--rescan yes`,
+/// which waits for a fresh scan. A failed scan falls back to the cached
+/// list and its error is returned alongside.
+fn scan_snapshot(
+    run: &dyn Fn(&NmCmd) -> Result<String, String>,
+    rescan: bool,
+) -> (Snapshot, Option<String>) {
+    let mut scan_err = None;
+    let snap = build_snapshot(run, rescan, &mut scan_err);
+    (snap, scan_err)
+}
+
+fn build_snapshot(
+    run: &dyn Fn(&NmCmd) -> Result<String, String>,
+    rescan: bool,
+    scan_err: &mut Option<String>,
+) -> Snapshot {
     let failed = |e: String| Snapshot {
         error: Some(e),
         ..Default::default()
@@ -226,9 +246,15 @@ fn snapshot_with(run: &dyn Fn(&NmCmd) -> Result<String, String>) -> Snapshot {
             ..Default::default()
         };
     };
-    let aps = run(&cmd::wifi_list(false))
-        .map(|o| nm::parse_wifi_list(&o))
-        .unwrap_or_default();
+    let list = if rescan {
+        run(&cmd::wifi_list(true)).or_else(|e| {
+            *scan_err = Some(e);
+            run(&cmd::wifi_list(false))
+        })
+    } else {
+        run(&cmd::wifi_list(false))
+    };
+    let aps = list.map(|o| nm::parse_wifi_list(&o)).unwrap_or_default();
     let saved: Vec<SavedProfile> = run(&cmd::connections())
         .map(|o| nm::parse_connections(&o))
         .unwrap_or_default()
@@ -340,23 +366,25 @@ where
     }
 
     /// Runs one action and sends its result; returns whether a refresh should
-    /// follow (false only when nothing ran).
+    /// follow (false when nothing ran, or the action sent its own snapshot).
     fn act(&mut self, req: Req, send: &mut dyn FnMut(Reply) -> Sent) -> Result<bool, Gone> {
         let reply = match req {
             Req::Refresh => return Ok(true),
             Req::Rescan => {
                 // Nothing to scan with: the refresh shows why.
-                let Ok(dev) = self.device() else {
-                    return Ok(true);
-                };
-                if self.snap.radio == Some(false) {
+                if self.snap.device.is_none() || self.snap.radio == Some(false) {
                     return Ok(true);
                 }
+                // The scan is the refresh: `--rescan yes` waits for results
+                // (`device wifi rescan` returns before the scan finishes).
                 send(Reply::Busy("Scanning…".into()))?;
-                match self.sh(&cmd::rescan(&dev)) {
-                    Ok(_) => None,
-                    Err(e) => Some(Reply::Done(Err(e))),
+                let (snap, scan_err) = scan_snapshot(&self.run, true);
+                self.snap = snap;
+                if let Some(e) = scan_err {
+                    send(Reply::Done(Err(e)))?;
                 }
+                send(Reply::Snapshot(self.snap.clone()))?;
+                return Ok(false);
             }
             Req::Disconnect => Some(Reply::Done(
                 self.device()
@@ -576,7 +604,7 @@ mod tests {
                 "lo:loopback\nwlan0:wifi\n"
             } else if c == &cmd::radio() {
                 "enabled\n"
-            } else if c == &cmd::wifi_list(false) {
+            } else if c == &cmd::wifi_list(false) || c == &cmd::wifi_list(true) {
                 "*:Home:AA\\:BB\\:CC\\:DD\\:EE\\:01:2412 MHz:1:70:WPA2\n\
                  :Cafe:AA\\:BB\\:CC\\:DD\\:EE\\:02:5180 MHz:36:50:\n\
                  :Work:AA\\:BB\\:CC\\:DD\\:EE\\:03:5200 MHz:40:40:WPA2 802.1X\n\
@@ -639,6 +667,7 @@ mod tests {
             cmd::devices(),
             cmd::radio(),
             cmd::wifi_list(false),
+            cmd::wifi_list(true),
             cmd::connections(),
             cmd::device_show("wlan0"),
             cmd::iw_link("wlan0"),
@@ -737,7 +766,15 @@ mod tests {
             out.as_slice(),
             [Reply::Snapshot(_), Reply::Busy(_), Reply::Snapshot(_)]
         ));
-        assert_eq!(actions(&log), vec![cmd::rescan("wlan0")]);
+        // The cached list first, then the waiting scan.
+        let lists: Vec<NmCmd> = log
+            .borrow()
+            .iter()
+            .filter(|c| line(c).contains("wifi list"))
+            .cloned()
+            .collect();
+        assert_eq!(lists, vec![cmd::wifi_list(false), cmd::wifi_list(true)]);
+        assert!(actions(&log).is_empty());
     }
 
     #[test]
@@ -746,8 +783,52 @@ mod tests {
         let mut c = core(fake(&log, |_| None), &log);
         let r = drive(&mut c, vec![Req::Rescan]);
         assert_eq!(r[0], Reply::Busy("Scanning…".into()));
-        assert!(matches!(r.last(), Some(Reply::Snapshot(_))));
-        assert_eq!(actions(&log), vec![cmd::rescan("wlan0")]);
+        let Some(Reply::Snapshot(snap)) = r.last() else {
+            panic!("no snapshot after rescan: {r:?}");
+        };
+        assert_eq!(snap.networks.len(), 4);
+        // The list read waits for the scan; no fire-and-forget rescan.
+        let lines: Vec<String> = log.borrow().iter().map(line).collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("wifi list") && l.ends_with("--rescan yes"))
+        );
+        assert!(lines.iter().all(|l| !l.contains("device wifi rescan")));
+        assert!(!log.borrow().contains(&cmd::wifi_list(false)));
+        assert!(actions(&log).is_empty());
+    }
+
+    #[test]
+    fn rescan_failure_reports_error_and_keeps_cached_list() {
+        let log: Log = Rc::default();
+        let run = fake(&log, |c| {
+            (c == &cmd::wifi_list(true)).then(|| Err("Scanning not allowed".to_string()))
+        });
+        let mut c = core(run, &log);
+        let r = drive(&mut c, vec![Req::Rescan]);
+        assert_eq!(
+            non_snapshot(&r),
+            vec![
+                Reply::Busy("Scanning…".into()),
+                Reply::Done(Err("Scanning not allowed".into()))
+            ]
+        );
+        let Some(Reply::Snapshot(snap)) = r.last() else {
+            panic!("no snapshot after rescan: {r:?}");
+        };
+        assert_eq!(snap.networks.len(), 4);
+    }
+
+    #[test]
+    fn rescan_skipped_when_radio_off() {
+        let log: Log = Rc::default();
+        let run = fake(&log, |c| {
+            (c == &cmd::radio()).then(|| Ok("disabled\n".to_string()))
+        });
+        let mut c = core(run, &log);
+        let r = drive(&mut c, vec![Req::Rescan]);
+        assert!(matches!(r.as_slice(), [Reply::Snapshot(_)]));
         assert!(!log.borrow().contains(&cmd::wifi_list(true)));
     }
 

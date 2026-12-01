@@ -169,10 +169,6 @@ pub fn set_radio(on: bool) -> NmCmd {
     nmcli(&["radio", "wifi", if on { "on" } else { "off" }])
 }
 
-pub fn rescan(dev: &str) -> NmCmd {
-    nmcli(&["device", "wifi", "rescan", "ifname", dev])
-}
-
 // --- runner ---
 
 /// Run a command: stdout on success, a one-line error otherwise.
@@ -279,7 +275,6 @@ mod tests {
             delete("u"),
             disconnect("wlan0"),
             set_radio(true),
-            rescan("wlan0"),
         ]
     }
 
