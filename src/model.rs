@@ -1,0 +1,69 @@
+//! Shared state types every module fills in (no logic).
+#![allow(dead_code)] // consumers arrive in later tasks; drop in Task 11
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Workspace {
+    pub name: String,
+    pub focused: bool,
+    pub visible: bool,
+    pub urgent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ScratchWin {
+    pub con_id: i64,
+    pub app_id: String,
+    pub title: String,
+    pub shown: bool,
+    pub ft_ident: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SwayState {
+    pub workspaces: Vec<Workspace>,
+    pub mode: String,
+    pub title: Option<String>,
+    pub scratch: Vec<ScratchWin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Mem {
+    pub used_gib: f32,
+    pub total_gib: f32,
+    pub swap_used_gib: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Net {
+    Wifi { ssid: String, signal: u8 },
+    WifiOffline,
+    Wired,
+    #[default]
+    Hidden,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Volume {
+    pub percent: u32,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BarState {
+    pub sway: SwayState,
+    pub cpu: Option<u8>,
+    pub mem: Option<Mem>,
+    pub net: Vec<Net>,
+    pub volume: Option<Volume>,
+    pub clock: (String, String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Update {
+    Sway(SwayState),
+    Cpu(u8),
+    Mem(Mem),
+    Net(Vec<Net>),
+    Volume(Option<Volume>),
+    Tick,
+}
