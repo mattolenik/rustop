@@ -43,6 +43,8 @@ pub fn cal_color(c: Option<[u8; 3]>) -> Color32 {
 
 /// Applies the dark palette and, if present, the MesloLGM Nerd Font.
 pub fn apply(ctx: &egui::Context) {
+    // Matt asked for all text 1.5 px larger; this covers labels without an explicit size.
+    ctx.all_styles_mut(|s| s.text_styles.values_mut().for_each(|f| f.size += 1.5));
     let mut v = egui::Visuals::dark();
     v.override_text_color = Some(TEXT);
     v.panel_fill = BASE;

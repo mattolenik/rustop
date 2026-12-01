@@ -12,7 +12,7 @@ use std::sync::{Arc, mpsc};
 
 /// The list covers this many days past the later of today and the selected day.
 const LIST_DAYS: i64 = 42;
-const ROW_H: f32 = 38.0;
+const ROW_H: f32 = 42.0;
 const CELL_H: f32 = 30.0;
 /// Right edge of a list row's 42 px time column; the bar and title follow it.
 const TIME_X: f32 = 48.0;
@@ -154,7 +154,7 @@ fn readable_on_dark(c: Color32) -> Color32 {
 }
 
 fn input_job(text: &str, spans: &[Span], cal: Color32) -> LayoutJob {
-    let fmt = |c| TextFormat::simple(FontId::proportional(14.0), c);
+    let fmt = |c| TextFormat::simple(FontId::proportional(15.5), c);
     let mut job = LayoutJob::default();
     let mut at = 0;
     for s in spans {
@@ -191,7 +191,7 @@ fn detail_row(ui: &mut egui::Ui, divider: bool, icon: &str, add: impl FnOnce(&mu
         ui.separator();
     }
     ui.horizontal_top(|ui| {
-        ui.add_sized(vec2(18.0, 18.0), egui::Label::new(RichText::new(icon).size(14.0).color(theme::OVERLAY0)));
+        ui.add_sized(vec2(18.0, 18.0), egui::Label::new(RichText::new(icon).size(15.5).color(theme::OVERLAY0)));
         ui.vertical(add);
     });
 }
@@ -429,7 +429,7 @@ impl App {
                     egui::TextEdit::singleline(&mut self.text)
                         .hint_text("Lunch with Sam fri noon #fam")
                         .desired_width(f32::INFINITY)
-                        .font(FontId::proportional(14.0))
+                        .font(FontId::proportional(15.5))
                         .frame(egui::Frame::NONE)
                         .margin(Margin::ZERO)
                         .layouter(&mut layouter),
@@ -463,11 +463,11 @@ impl App {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 3.0;
-                                ui.label(RichText::new("●").size(11.0).color(color));
-                                ui.label(RichText::new(name).size(11.0).color(theme::TEXT));
+                                ui.label(RichText::new("●").size(12.5).color(color));
+                                ui.label(RichText::new(name).size(12.5).color(theme::TEXT));
                             })
                         });
-                    ui.add(egui::Label::new(RichText::new(rest).size(12.0)).truncate());
+                    ui.add(egui::Label::new(RichText::new(rest).size(13.5)).truncate());
                 });
             }
         }
@@ -475,9 +475,9 @@ impl App {
 
     fn grid(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(self.month.format("%B %Y").to_string()).family(theme::bold()).size(15.0));
+            ui.label(RichText::new(self.month.format("%B %Y").to_string()).family(theme::bold()).size(16.5));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let nav = |s| egui::Button::new(RichText::new(s).size(16.0).color(theme::OVERLAY0)).frame(false);
+                let nav = |s| egui::Button::new(RichText::new(s).size(17.5).color(theme::OVERLAY0)).frame(false);
                 if ui.add(nav("›")).clicked() {
                     self.month = self.month.checked_add_months(Months::new(1)).unwrap_or(self.month);
                 }
@@ -492,7 +492,7 @@ impl App {
         let (head, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
         for (i, d) in ["SU", "MO", "TU", "WE", "TH", "FR", "SA"].iter().enumerate() {
             let pos = pos2(head.left() + w * (i as f32 + 0.5), head.center().y);
-            ui.painter().text(pos, Align2::CENTER_CENTER, d, FontId::proportional(10.5), theme::OVERLAY0);
+            ui.painter().text(pos, Align2::CENTER_CENTER, d, FontId::proportional(12.0), theme::OVERLAY0);
         }
 
         let first = agenda::grid_start(self.month);
@@ -506,11 +506,11 @@ impl App {
             let resp = ui.interact(cell, Id::unique(("day", date)), Sense::click());
             let p = ui.painter();
             let c = pos2(cell.center().x, cell.top() + 12.0);
-            let mut font = FontId::proportional(12.5);
+            let mut font = FontId::proportional(14.0);
             let mut color = if date.month() == self.month.month() { theme::TEXT } else { theme::SURFACE2 };
             if date == self.today {
                 p.circle_filled(c, 12.0, theme::RED);
-                (font, color) = (FontId::new(12.5, theme::bold()), theme::BASE);
+                (font, color) = (FontId::new(14.0, theme::bold()), theme::BASE);
             } else {
                 if resp.hovered() {
                     p.circle_filled(c, 11.0, theme::SURFACE0);
@@ -545,26 +545,26 @@ impl App {
         if scroll_day {
             self.scroll_to_day = false;
         }
-        let small = FontId::proportional(11.0);
+        let small = FontId::proportional(12.5);
         let mut open = None;
         let mut row = 0;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for day in &days {
                 ui.add_space(6.0);
-                let (rect, heading) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+                let (rect, heading) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::hover());
                 let (word, date) = agenda::day_heading(day.date, self.today);
                 let p = ui.painter();
                 let (l, r) = (rect.left_center() + vec2(6.0, 0.0), rect.right_center() - vec2(6.0, 0.0));
-                p.text(l, Align2::LEFT_CENTER, word, FontId::new(12.0, theme::bold()), theme::TEXT);
-                p.text(r, Align2::RIGHT_CENTER, date, FontId::proportional(12.0), theme::OVERLAY0);
+                p.text(l, Align2::LEFT_CENTER, word, FontId::new(13.5, theme::bold()), theme::TEXT);
+                p.text(r, Align2::RIGHT_CENTER, date, FontId::proportional(13.5), theme::OVERLAY0);
                 if scroll_day && day.date >= self.sel {
                     heading.scroll_to_me(Some(Align::TOP));
                     scroll_day = false;
                 }
                 if day.items.is_empty() {
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::hover());
                     let at = pos2(r.left() + TITLE_X, r.center().y);
-                    let font = FontId::proportional(12.0);
+                    let font = FontId::proportional(13.5);
                     ui.painter().text(at, Align2::LEFT_CENTER, "Nothing scheduled", font, theme::OVERLAY0);
                 }
                 for &i in &day.items {
@@ -580,7 +580,7 @@ impl App {
                     } else if resp.hovered() {
                         p.rect_filled(rect, 8.0, theme::SURFACE0.gamma_multiply(0.5));
                     }
-                    let (y1, y2) = (rect.top() + 12.0, rect.top() + 27.0);
+                    let (y1, y2) = (rect.top() + 13.0, rect.top() + 30.0);
                     let tx = rect.left() + TIME_X;
                     match agenda::time_label(o).split_once('–') {
                         Some((s, e)) => {
@@ -596,10 +596,10 @@ impl App {
                     p.rect_filled(bar, 1.5, self.color(o.cal));
                     let x = rect.left() + TITLE_X;
                     let w = rect.right() - x - 8.0;
-                    let title = FontId::new(13.5, theme::bold());
+                    let title = FontId::new(15.0, theme::bold());
                     paint_line(&p, &o.title, title, theme::TEXT, pos2(x, y1), w);
                     let sub = o.location.as_deref().unwrap_or(self.cal_name(o.cal));
-                    paint_line(&p, sub, FontId::proportional(11.5), theme::OVERLAY0, pos2(x, y2), w);
+                    paint_line(&p, sub, FontId::proportional(13.0), theme::OVERLAY0, pos2(x, y2), w);
                     if resp.clicked() {
                         open = Some((row, i));
                     }
@@ -623,7 +623,7 @@ impl App {
         let mut back = false;
         ui.set_opacity(t);
         egui::Frame::new().inner_margin((1.0 - t) * 30.0).show(ui, |ui| {
-            let b = egui::Button::new(RichText::new("‹ Back").size(13.0).color(theme::BLUE)).frame(false);
+            let b = egui::Button::new(RichText::new("‹ Back").size(14.5).color(theme::BLUE)).frame(false);
             if ui.add(b).clicked() {
                 back = true;
             }
@@ -637,13 +637,13 @@ impl App {
                     .inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 16 })
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new(self.cal_name(o.cal).to_uppercase()).size(11.5).color(ink));
-                        ui.label(RichText::new(&o.title).family(theme::bold()).size(21.0).color(ink));
+                        ui.label(RichText::new(self.cal_name(o.cal).to_uppercase()).size(13.0).color(ink));
+                        ui.label(RichText::new(&o.title).family(theme::bold()).size(22.5).color(ink));
                     });
                 ui.add_space(4.0);
                 ui.spacing_mut().item_spacing.y = 6.0;
-                let main = |s: &str| RichText::new(s).size(13.5);
-                let sub = |s: &str| RichText::new(s).size(12.0).color(theme::OVERLAY0);
+                let main = |s: &str| RichText::new(s).size(15.0);
+                let sub = |s: &str| RichText::new(s).size(13.5).color(theme::OVERLAY0);
                 // Nerd Font icons (md-*), drawn from the Meslo fallback.
                 detail_row(ui, false, "\u{f0150}", |ui| {
                     let (day, mut time) = when_lines(o);
