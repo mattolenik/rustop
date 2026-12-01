@@ -2,7 +2,8 @@
 //!
 //! The worker runs the sequences:
 //! - new secured network: `add_profile` (autoconnect off) → [`Attempt::new_profile`]
-//!   → `set_psk` → `up` → `set_autoconnect(uuid, true)` → [`Attempt::succeed`];
+//!   → `set_psk` → `up` → [`Attempt::succeed`] → `set_autoconnect(uuid, true)`
+//!   (a failure there is only a note: the profile has connected);
 //! - saved network whose `up` fails with [`is_secret_failure`]: ask for a password
 //!   (`AskPassword { new_profile: false }`) → `get_psk` ([`old_psk_from_output`])
 //!   → [`Attempt::update`] → `set_psk` → `up` → [`Attempt::succeed`].

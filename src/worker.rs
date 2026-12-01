@@ -589,12 +589,13 @@ where
         let key_mgmt = connect::key_mgmt_for_security(&net.security).nm_value();
         send(Reply::Busy(format!("Connecting to {ssid}…")))?;
         let result = match (&net.saved, key_mgmt) {
-            (Some(p), _) => self.retry_saved(&p.uuid, password),
+            (Some(p), _) => self.retry_saved(&p.uuid, password).map(|()| None),
             (None, Some(km)) => self.add_new(&dev, &ssid, km, password),
             (None, None) => return Ok(Reply::Unsupported { ssid }),
         };
         Ok(match result {
-            Ok(()) => Reply::Done(Ok(format!("Connected to {ssid}"))),
+            Ok(None) => Reply::Done(Ok(format!("Connected to {ssid}"))),
+            Ok(Some(note)) => Reply::Done(Ok(format!("Connected to {ssid} ({note})"))),
             Err(e) => Reply::NeedPassword {
                 ssid,
                 retry_saved,
@@ -604,7 +605,14 @@ where
     }
 
     /// New secured network; a failure deletes the profile created here.
-    fn add_new(&self, dev: &str, ssid: &str, key_mgmt: &str, pw: &str) -> Result<(), String> {
+    /// Once connected, a failure to turn on auto-connect only adds a note.
+    fn add_new(
+        &self,
+        dev: &str,
+        ssid: &str,
+        key_mgmt: &str,
+        pw: &str,
+    ) -> Result<Option<String>, String> {
         let before = self.wifi_uuids();
         let out = self.sh(&cmd::add_profile(dev, ssid, key_mgmt))?;
         // Unreadable output: find the profile that appeared, so it's guarded.
@@ -614,9 +622,12 @@ where
         let guard = Attempt::new_profile(&uuid).with_runner(self.run.clone());
         self.sh(&cmd::set_psk(&uuid, pw)?)?;
         self.sh(&cmd::up(&uuid))?;
-        self.sh(&cmd::set_autoconnect(&uuid, true))?;
+        // Connected with the right password: keep the profile regardless.
         guard.succeed();
-        Ok(())
+        Ok(self
+            .sh(&cmd::set_autoconnect(&uuid, true))
+            .err()
+            .map(|e| format!("couldn't turn on auto-connect: {e}")))
     }
 
     /// Saved network with a new password; a failure restores the old secret.
@@ -1352,6 +1363,21 @@ mod tests {
                 cmd::set_autoconnect(NEW_UUID, true),
             ]
         );
+    }
+
+    #[test]
+    fn autoconnect_failure_after_connecting_keeps_profile() {
+        let log: Log = Rc::default();
+        let run = fake(&log, fail_on("connection.autoconnect yes", "boom"));
+        let mut c = core(run, &log);
+        let r = drive(&mut c, vec![password("New", "password1")]);
+        assert!(
+            non_snapshot(&r).contains(&Reply::Done(Ok(
+                "Connected to New (couldn't turn on auto-connect: boom)".into()
+            ))),
+            "{r:?}"
+        );
+        assert!(deletes(&log).is_empty());
     }
 
     #[test]
