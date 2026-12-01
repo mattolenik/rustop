@@ -2,6 +2,7 @@
 //!
 //! Passwords never go into `args`: they travel only on the child's stdin.
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -181,6 +182,7 @@ pub fn run(c: &NmCmd) -> Result<String, String> {
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    english_messages(&mut cmd, std::env::var_os("LC_ALL"));
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     if let Some(input) = &c.stdin {
         // Dropping the handle closes the pipe so the child sees EOF.
@@ -202,6 +204,17 @@ pub fn run(c: &NmCmd) -> Result<String, String> {
         return Ok(stdout);
     }
     Err(error_line(&stderr, &stdout, out.status.code()))
+}
+
+/// Error text is matched in English (`parse_added_uuid`, `is_secret_failure`,
+/// the NetworkManager-down mapping, device states), so messages are forced to
+/// the C locale. The character set is left alone so SSIDs still decode; an
+/// `LC_ALL` (which would override `LC_MESSAGES`) is moved to `LC_CTYPE`.
+pub fn english_messages(cmd: &mut Command, lc_all: Option<OsString>) {
+    if let Some(v) = lc_all.filter(|v| !v.is_empty()) {
+        cmd.env_remove("LC_ALL").env("LC_CTYPE", v);
+    }
+    cmd.env("LC_MESSAGES", "C").env("LANGUAGE", "C");
 }
 
 fn is_edit(c: &NmCmd) -> bool {
@@ -368,6 +381,34 @@ mod tests {
             stdin: None,
         });
         assert!(r.is_err());
+    }
+
+    fn sh(script: &str) -> NmCmd {
+        NmCmd {
+            program: "sh",
+            args: vec!["-c".into(), script.into()],
+            stdin: None,
+        }
+    }
+
+    #[test]
+    fn run_uses_english_messages() {
+        let out = run(&sh(
+            "printf '%s|%s|%s' \"$LC_MESSAGES\" \"$LANGUAGE\" \"${LC_ALL-unset}\"",
+        ))
+        .unwrap();
+        assert_eq!(out, "C|C|unset");
+    }
+
+    #[test]
+    fn lc_all_moves_to_ctype() {
+        // LC_ALL would override LC_MESSAGES; its character set must survive.
+        let c = sh("printf '%s|%s|%s' \"$LC_CTYPE\" \"$LC_MESSAGES\" \"${LC_ALL-unset}\"");
+        let mut cmd = Command::new(c.program);
+        cmd.args(&c.args);
+        english_messages(&mut cmd, Some("de_DE.UTF-8".into()));
+        let out = cmd.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "de_DE.UTF-8|C|unset");
     }
 
     /// Deletes the test profile on every path, including a failed assertion.

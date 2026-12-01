@@ -139,13 +139,14 @@ impl Debounce {
 /// debounce thread sends `Refresh` to the worker. Both end when the child's
 /// stdout closes (EOF or kill); there is no restart.
 fn start_monitor(tx: Sender<Req>) -> Option<Child> {
-    let mut child = Command::new("nmcli")
+    let mut monitor = Command::new("nmcli");
+    monitor
         .arg("monitor")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    cmd::english_messages(&mut monitor, std::env::var_os("LC_ALL"));
+    let mut child = monitor.spawn().ok()?;
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
