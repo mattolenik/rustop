@@ -37,18 +37,25 @@ fn main() -> std::io::Result<()> {
     // The loader replies as Update::Icon on the same channel, so wl::run wakes and marks dirty.
     icons::spawn_loader(icon_rx, tx);
 
-    // Bar state plus icons loaded but not yet turned into textures (needs the egui context).
+    // Bar state plus icons loaded but not yet turned into textures (needs the egui context),
+    // at bar size and at preview size (the popup has its own egui context).
     let state = Rc::new(RefCell::new((
         BarState { clock: clock::now_strings(), ..Default::default() },
+        Vec::<(String, ColorImage)>::new(),
         Vec::<(String, ColorImage)>::new(),
     )));
 
     let shared = state.clone();
     let mut requested = HashSet::new();
     let on_update = move |u: Update| {
-        let (bar, pending) = &mut *shared.borrow_mut();
+        let (bar, pending, pending_big) = &mut *shared.borrow_mut();
         match u {
-            Update::Icon(id, img) => img.map(|img| pending.push((id, img))).is_some(),
+            Update::Icon(id, img, big) => {
+                if let Some(big) = big {
+                    pending_big.push((id.clone(), big));
+                }
+                img.map(|img| pending.push((id, img))).is_some()
+            }
             u => {
                 if let Update::Sway(sw) = &u {
                     for w in &sw.scratch {
@@ -64,8 +71,9 @@ fn main() -> std::io::Result<()> {
 
     let commander = sway::Commander::new();
     let mut textures: HashMap<String, TextureHandle> = HashMap::new();
+    let shared = state.clone();
     let draw = move |ctx: &egui::Context, frame: &mut wl::Frame| {
-        let (bar, pending) = &mut *state.borrow_mut();
+        let (bar, pending, _) = &mut *shared.borrow_mut();
         for (id, img) in pending.drain(..) {
             let tex = ctx.load_texture(format!("icon:{id}"), img, TextureOptions::LINEAR);
             textures.insert(id, tex);
@@ -77,5 +85,16 @@ fn main() -> std::io::Result<()> {
             }
         }
     };
-    wl::run(draw, updates, on_update).map_err(std::io::Error::other)
+    let mut big_icons: HashMap<String, TextureHandle> = HashMap::new();
+    let draw_popup = move |ctx: &egui::Context, con_id: i64, thumb: Option<&TextureHandle>| {
+        let (bar, _, pending_big) = &mut *state.borrow_mut();
+        for (id, img) in pending_big.drain(..) {
+            let tex = ctx.load_texture(format!("icon:{id}"), img, TextureOptions::LINEAR);
+            big_icons.insert(id, tex);
+        }
+        let Some(w) = bar.sway.scratch.iter().find(|w| w.con_id == con_id) else { return false };
+        ctx.root_ui(|ui| ui::preview(ui, w, big_icons.get(&w.app_id), thumb));
+        true
+    };
+    wl::run(draw, draw_popup, updates, on_update).map_err(std::io::Error::other)
 }

@@ -160,6 +160,8 @@ pub fn fallback_glyph(app_id: &str) -> &'static str {
 }
 
 pub const SIZE: u32 = 24;
+/// The preview popup's icon, shown until (or instead of) a thumbnail.
+pub const BIG: u32 = crate::wl::PREVIEW_ICON;
 
 /// Resolves and rasterises icons off the UI thread; one request per app_id (cached).
 pub fn spawn_loader(rx: mpsc::Receiver<String>, tx: Sender<Update>) {
@@ -167,19 +169,19 @@ pub fn spawn_loader(rx: mpsc::Receiver<String>, tx: Sender<Update>) {
         let home = std::env::var("HOME").unwrap_or_default();
         let apps = [format!("{home}/.local/share/applications"), "/usr/share/applications".into()].map(PathBuf::from);
         let roots = [format!("{home}/.local/share/icons"), "/usr/share/icons".into()].map(PathBuf::from);
-        let mut cache: HashMap<String, Option<ColorImage>> = HashMap::new();
+        let mut cache: HashMap<String, (Option<ColorImage>, Option<ColorImage>)> = HashMap::new();
         for id in rx {
-            let img = cache
+            let (img, big) = cache
                 .entry(id.clone())
                 .or_insert_with(|| {
                     let name = find_desktop(&id, &apps)
                         .and_then(|d| icon_name(&fs::read_to_string(d).ok()?))
                         .unwrap_or_else(|| id.clone());
-                    let path = find_icon(&name, &roots, &["breeze", "hicolor"], SIZE)?;
-                    load(&path, SIZE)
+                    let at = |size| find_icon(&name, &roots, &["breeze", "hicolor"], size).and_then(|p| load(&p, size));
+                    (at(SIZE), at(BIG))
                 })
                 .clone();
-            if tx.send(Update::Icon(id, img)).is_err() {
+            if tx.send(Update::Icon(id, img, big)).is_err() {
                 break;
             }
         }
@@ -289,7 +291,7 @@ mod tests {
         spawn_loader(req_rx, tx);
         req_tx.send("no-such-app-xyz".into()).unwrap();
         let got = crate::test_util::drain(rx, 1, Duration::from_secs(5));
-        assert_eq!(got, vec![Update::Icon("no-such-app-xyz".into(), None)]);
+        assert_eq!(got, vec![Update::Icon("no-such-app-xyz".into(), None, None)]);
     }
 
     #[test]

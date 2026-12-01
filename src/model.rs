@@ -66,6 +66,6 @@ pub enum Update {
     Net(Vec<Net>),
     Volume(Option<Volume>),
     Tick,
-    /// A loaded app icon (None if none was found), from the icon loader.
-    Icon(String, Option<egui::ColorImage>),
+    /// A loaded app icon at bar and preview size (None if none was found), from the icon loader.
+    Icon(String, Option<egui::ColorImage>, Option<egui::ColorImage>),
 }

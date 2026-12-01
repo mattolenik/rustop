@@ -1,6 +1,6 @@
 //! The bar: draws `BarState` and maps clicks and scrolls to actions.
 use crate::actions::{self, Action};
-use crate::model::{BarState, Mem, Net, Update};
+use crate::model::{BarState, Mem, Net, ScratchWin, Update};
 use crate::theme::{ACCENT, DARK, DIM, FONT_SIZE, LINE, TEXT, URGENT, WARN};
 use crate::{clock, icons, net, wl};
 use egui::{Color32, Event, FontId, Layout, Rect, Response, Sense, TextureHandle, Ui, UiBuilder, pos2, vec2};
@@ -10,6 +10,8 @@ const PAD: f32 = 17.0;
 /// Between modules: yambar's `spacing: 10` pads both sides of each module.
 const GAP: f32 = 20.0;
 const TITLE_MAX: usize = 80;
+const PREVIEW_TITLE_MAX: usize = 60;
+const PREVIEW_PAD: f32 = 10.0;
 
 #[cfg(test)]
 use test_rects::record;
@@ -178,7 +180,7 @@ fn left_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, 
                     ui.painter().rect_filled(line, 0.0, ACCENT);
                 }
                 if r.hovered() {
-                    frame.hover_rect = Some((r.rect, w.con_id));
+                    frame.hover_rect = Some((r.rect, w.con_id, w.ft_ident.clone()));
                 }
                 if r.clicked() {
                     acts.push(actions::scratch_click(w));
@@ -195,6 +197,41 @@ fn left_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, 
         gap(ui, 10.0);
         text(ui, &truncate(title, TITLE_MAX), TEXT, None);
     }
+}
+
+/// A window title on one line: control characters (newlines included) become spaces.
+pub fn one_line(s: &str, max: usize) -> String {
+    truncate(&s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>(), max)
+}
+
+/// The hover preview: the live thumbnail (or the large icon until one arrives) over the title.
+pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb: Option<&TextureHandle>) {
+    let full = ui.max_rect();
+    let p = ui.painter();
+    p.rect_stroke(full.shrink(0.5), 0.0, (1.0, LINE), egui::StrokeKind::Inside);
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    // shortcut: 1 texel per point, so blurry at scale > 1; capture at THUMB_W * scale for HiDPI.
+    let img_h = match thumb {
+        Some(t) => {
+            let [tw, th] = t.resolution().map(|v| v as f32);
+            p.image(t.id(), Rect::from_min_size(pos2(full.center().x - tw / 2.0, full.top() + PREVIEW_PAD / 2.0), vec2(tw, th)), uv, Color32::WHITE);
+            th
+        }
+        None => {
+            let side = crate::wl::PREVIEW_ICON as f32;
+            let at = Rect::from_min_size(pos2(full.center().x - side / 2.0, full.top() + PREVIEW_PAD / 2.0), vec2(side, side));
+            if let Some(tex) = icon {
+                p.image(tex.id(), at, uv, Color32::WHITE);
+            } else {
+                p.text(at.center(), egui::Align2::CENTER_CENTER, icons::fallback_glyph(&w.app_id), FontId::proportional(side * 0.6), TEXT);
+            }
+            side
+        }
+    };
+    let title_y = (full.top() + PREVIEW_PAD / 2.0 + img_h + full.bottom()) / 2.0;
+    let title = p.layout_no_wrap(one_line(&w.title, PREVIEW_TITLE_MAX), FontId::proportional(15.0), TEXT);
+    let x = (full.center().x - title.size().x / 2.0).max(full.left() + PREVIEW_PAD);
+    p.with_clip_rect(full.shrink2(vec2(PREVIEW_PAD, 0.0))).galley(pos2(x, title_y - title.size().y / 2.0), title, TEXT);
 }
 
 /// Drawn right to left, so items come in reverse order.
@@ -372,6 +409,33 @@ mod tests {
         assert!(click(&s, "cpu", PointerButton::Primary).contains(&actions::activity("cpu")));
         assert!(click(&s, "ws:2", PointerButton::Secondary).contains(&actions::ws_move_here("2")));
         assert!(click(&s, "scratch:9", PointerButton::Primary).contains(&actions::scratch_click(&hidden)));
+    }
+
+    #[test]
+    fn one_line_strips_controls_and_truncates() {
+        assert_eq!(one_line("a\nb\tc\u{7}", 60), "a b c ");
+        let long = "é".repeat(70);
+        assert_eq!(one_line(&long, 60), format!("{}…", "é".repeat(59)));
+    }
+
+    #[test]
+    fn hover_reports_ft_ident() {
+        let w = ScratchWin { con_id: 9, app_id: "foot".into(), ft_ident: Some("abc".into()), ..Default::default() };
+        let s = state(vec![w]);
+        let ctx = egui::Context::default();
+        test_rects::clear();
+        pass(&ctx, &s, Vec::new());
+        let pos = test_rects::get("scratch:9").unwrap().center();
+        let mut frame = wl::Frame::default();
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(2560.0, 48.0))),
+            events: vec![Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        let _ = ctx.run_pass(raw, |ctx| {
+            ctx.root_ui(|ui| bar(ui, &s, &HashMap::new(), &mut frame));
+        });
+        assert_eq!(frame.hover_rect.map(|(_, id, ft)| (id, ft)), Some((9, Some("abc".into()))));
     }
 
     #[test]

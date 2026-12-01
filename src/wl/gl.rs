@@ -1,4 +1,5 @@
-//! EGL context on the layer surface plus the egui_glow painter.
+//! One EGL context drawing the layer surface and, while open, the preview popup.
+//! Each surface has its own egui context, so each gets its own painter (texture ids differ).
 
 use egui_glow::glow;
 use khronos_egl as egl;
@@ -8,14 +9,21 @@ use wayland_egl::WlEglSurface;
 
 const PLATFORM_WAYLAND_KHR: egl::Enum = 0x31D8;
 
+/// An EGL window surface; `window` is dropped after `Gl` has destroyed `surface`.
+struct Target {
+    surface: egl::Surface,
+    window: WlEglSurface,
+}
+
 pub struct Gl {
     egl: egl::DynamicInstance<egl::EGL1_5>,
     display: egl::Display,
+    config: egl::Config,
     context: egl::Context,
-    surface: egl::Surface,
-    // Dropped after `Drop::drop` has destroyed the EGL surface that uses it.
-    window: WlEglSurface,
+    bar: Target,
+    popup: Option<Target>,
     painter: egui_glow::Painter,
+    popup_painter: egui_glow::Painter,
 }
 
 fn err(what: &'static str) -> impl Fn(egl::Error) -> String {
@@ -47,42 +55,84 @@ impl Gl {
         let context = egl
             .create_context(display, config, None, &[egl::CONTEXT_MAJOR_VERSION, 3, egl::NONE])
             .map_err(err("eglCreateContext"))?;
-        let window = WlEglSurface::new(wl_surface.id(), w, h).map_err(|e| format!("wl_egl_window: {e}"))?;
-        // SAFETY: `window` is a live wl_egl_window on the same wl_display; it outlives the EGL surface (see Drop).
-        let surface = unsafe {
-            egl.create_platform_window_surface(display, config, window.ptr() as egl::NativeWindowType, &[egl::ATTRIB_NONE])
-        }
-        .map_err(err("eglCreatePlatformWindowSurface"))?;
-        egl.make_current(display, Some(surface), Some(surface), Some(context))
-            .map_err(err("eglMakeCurrent"))?;
-        // Never block in swap: sway sends no frame callbacks to a covered surface (see design doc).
-        egl.swap_interval(display, 0).map_err(err("eglSwapInterval"))?;
+        let bar = target(&egl, display, config, context, wl_surface, w, h)?;
         // SAFETY: the context is current on this thread, the only thread that renders.
         let gl = unsafe {
             glow::Context::from_loader_function(|s| {
                 egl.get_proc_address(s).map_or(std::ptr::null(), |f| f as *const _)
             })
         };
-        let painter = egui_glow::Painter::new(Arc::new(gl), "", None, false).map_err(|e| e.to_string())?;
-        Ok(Self { egl, display, context, surface, window, painter })
+        let gl = Arc::new(gl);
+        let painter = egui_glow::Painter::new(gl.clone(), "", None, false).map_err(|e| e.to_string())?;
+        let popup_painter = egui_glow::Painter::new(gl, "", None, false).map_err(|e| e.to_string())?;
+        Ok(Self { egl, display, config, context, bar, popup: None, painter, popup_painter })
     }
 
     pub fn resize(&self, w: i32, h: i32) {
-        self.window.resize(w, h, 0, 0);
+        self.bar.window.resize(w, h, 0, 0);
     }
 
     pub fn paint(&mut self, size_px: [u32; 2], ppp: f32, prims: &[egui::ClippedPrimitive], tex: &mut egui::TexturesDelta) -> Result<(), String> {
-        self.painter.clear(size_px, [0.0, 0.0, 0.0, 1.0]);
-        self.painter.paint_and_update_textures(size_px, ppp, prims, tex);
-        self.egl.swap_buffers(self.display, self.surface).map_err(err("eglSwapBuffers"))
+        draw(&self.egl, self.display, self.context, &self.bar, &mut self.painter, size_px, ppp, prims, tex)
     }
+
+    /// Creates the popup's EGL surface on `wl_surface` (which must outlive it, see `close_popup`).
+    pub fn open_popup(&mut self, wl_surface: &WlSurface, w: i32, h: i32) -> Result<(), String> {
+        self.close_popup();
+        self.popup = Some(target(&self.egl, self.display, self.config, self.context, wl_surface, w, h)?);
+        Ok(())
+    }
+
+    pub fn resize_popup(&self, w: i32, h: i32) {
+        if let Some(t) = &self.popup {
+            t.window.resize(w, h, 0, 0);
+        }
+    }
+
+    pub fn close_popup(&mut self) {
+        if let Some(t) = self.popup.take() {
+            let _ = self.egl.make_current(self.display, Some(self.bar.surface), Some(self.bar.surface), Some(self.context));
+            let _ = self.egl.destroy_surface(self.display, t.surface);
+        }
+    }
+
+    /// Paints the popup; the popup painter keeps its textures across opens, as its egui context does.
+    pub fn paint_popup(&mut self, size_px: [u32; 2], ppp: f32, prims: &[egui::ClippedPrimitive], tex: &mut egui::TexturesDelta) -> Result<(), String> {
+        let Some(t) = &self.popup else { return Ok(()) };
+        draw(&self.egl, self.display, self.context, t, &mut self.popup_painter, size_px, ppp, prims, tex)
+    }
+}
+
+/// An EGL window surface on `wl_surface`, left current with swap interval 0.
+fn target(egl: &egl::DynamicInstance<egl::EGL1_5>, display: egl::Display, config: egl::Config, context: egl::Context, wl_surface: &WlSurface, w: i32, h: i32) -> Result<Target, String> {
+    let window = WlEglSurface::new(wl_surface.id(), w, h).map_err(|e| format!("wl_egl_window: {e}"))?;
+    // SAFETY: `window` is a live wl_egl_window on the same wl_display; it outlives the EGL surface (see Drop).
+    let surface = unsafe {
+        egl.create_platform_window_surface(display, config, window.ptr() as egl::NativeWindowType, &[egl::ATTRIB_NONE])
+    }
+    .map_err(err("eglCreatePlatformWindowSurface"))?;
+    egl.make_current(display, Some(surface), Some(surface), Some(context)).map_err(err("eglMakeCurrent"))?;
+    // Never block in swap: sway sends no frame callbacks to a covered surface (see design doc).
+    // The interval belongs to the surface current at the call, so set it for each one.
+    egl.swap_interval(display, 0).map_err(err("eglSwapInterval"))?;
+    Ok(Target { surface, window })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw(egl: &egl::DynamicInstance<egl::EGL1_5>, display: egl::Display, context: egl::Context, t: &Target, painter: &mut egui_glow::Painter, size_px: [u32; 2], ppp: f32, prims: &[egui::ClippedPrimitive], tex: &mut egui::TexturesDelta) -> Result<(), String> {
+    egl.make_current(display, Some(t.surface), Some(t.surface), Some(context)).map_err(err("eglMakeCurrent"))?;
+    painter.clear(size_px, [0.0, 0.0, 0.0, 1.0]);
+    painter.paint_and_update_textures(size_px, ppp, prims, tex);
+    egl.swap_buffers(display, t.surface).map_err(err("eglSwapBuffers"))
 }
 
 impl Drop for Gl {
     fn drop(&mut self) {
         self.painter.destroy();
+        self.popup_painter.destroy();
+        self.close_popup();
         let _ = self.egl.make_current(self.display, None, None, None);
-        let _ = self.egl.destroy_surface(self.display, self.surface);
+        let _ = self.egl.destroy_surface(self.display, self.bar.surface);
         let _ = self.egl.destroy_context(self.display, self.context);
     }
 }
