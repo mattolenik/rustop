@@ -1,0 +1,386 @@
+//! nmcli/iw invocations as data, and the runner that executes them.
+//!
+//! Passwords never go into `args`: they travel only on the child's stdin.
+#![allow(dead_code)] // consumed by the worker in a later task
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NmCmd {
+    pub program: &'static str,
+    pub args: Vec<String>,
+    pub stdin: Option<String>,
+}
+
+fn nmcli(args: &[&str]) -> NmCmd {
+    NmCmd {
+        program: "nmcli",
+        args: args.iter().map(|s| s.to_string()).collect(),
+        stdin: None,
+    }
+}
+
+fn yes_no(on: bool) -> &'static str {
+    if on { "yes" } else { "no" }
+}
+
+// --- reads ---
+
+pub fn wifi_list(rescan: bool) -> NmCmd {
+    nmcli(&[
+        "-t",
+        "-f",
+        "IN-USE,SSID,BSSID,FREQ,CHAN,SIGNAL,SECURITY",
+        "device",
+        "wifi",
+        "list",
+        "--rescan",
+        yes_no(rescan),
+    ])
+}
+
+pub fn connections() -> NmCmd {
+    nmcli(&["-t", "-f", "NAME,UUID,TYPE,TIMESTAMP", "connection", "show"])
+}
+
+pub fn devices() -> NmCmd {
+    nmcli(&["-t", "-f", "DEVICE,TYPE", "device"])
+}
+
+pub fn radio() -> NmCmd {
+    nmcli(&["radio", "wifi"])
+}
+
+pub fn device_show(dev: &str) -> NmCmd {
+    nmcli(&["-t", "device", "show", dev])
+}
+
+pub fn profile_ssid(uuid: &str) -> NmCmd {
+    nmcli(&[
+        "-t",
+        "-g",
+        "802-11-wireless.ssid",
+        "connection",
+        "show",
+        "uuid",
+        uuid,
+    ])
+}
+
+/// The secret comes back on stdout, `-g` escaped (`\:` and `\\`).
+pub fn get_psk(uuid: &str) -> NmCmd {
+    nmcli(&[
+        "-s",
+        "-g",
+        "802-11-wireless-security.psk",
+        "connection",
+        "show",
+        "uuid",
+        uuid,
+    ])
+}
+
+pub fn iw_link(dev: &str) -> NmCmd {
+    NmCmd {
+        program: "iw",
+        args: ["dev", dev, "link"].iter().map(|s| s.to_string()).collect(),
+        stdin: None,
+    }
+}
+
+// --- actions ---
+
+pub fn up(uuid: &str) -> NmCmd {
+    nmcli(&["--wait", "30", "connection", "up", "uuid", uuid])
+}
+
+pub fn connect_open(dev: &str, ssid: &str) -> NmCmd {
+    nmcli(&[
+        "--wait", "30", "device", "wifi", "connect", ssid, "ifname", dev,
+    ])
+}
+
+/// Creates a profile without a secret; set it afterwards with [`set_psk`].
+pub fn add_profile(dev: &str, ssid: &str, key_mgmt: &str) -> NmCmd {
+    nmcli(&[
+        "connection",
+        "add",
+        "type",
+        "wifi",
+        "ifname",
+        dev,
+        "con-name",
+        ssid,
+        "ssid",
+        ssid,
+        "wifi-sec.key-mgmt",
+        key_mgmt,
+        "connection.autoconnect",
+        "no",
+    ])
+}
+
+pub fn set_autoconnect(uuid: &str, on: bool) -> NmCmd {
+    nmcli(&[
+        "connection",
+        "modify",
+        "uuid",
+        uuid,
+        "connection.autoconnect",
+        yes_no(on),
+    ])
+}
+
+/// Sets the PSK through nmcli's interactive editor, which reads its commands
+/// from stdin, so the password never appears in argv.
+///
+/// `set` without a value makes the editor prompt for it; the prompted line is
+/// taken verbatim, while a one-line `set … <value>` trims surrounding spaces.
+/// The stdin is line-oriented editor commands, so a password with a control
+/// character (a newline could inject further commands) is refused.
+pub fn set_psk(uuid: &str, pw: &str) -> Result<NmCmd, String> {
+    if pw.chars().any(char::is_control) {
+        return Err("The password can't contain control characters".to_string());
+    }
+    let mut c = nmcli(&["connection", "edit", "uuid", uuid]);
+    c.stdin = Some(format!(
+        "set 802-11-wireless-security.psk\n{pw}\nsave persistent\nquit\n"
+    ));
+    Ok(c)
+}
+
+pub fn delete(uuid: &str) -> NmCmd {
+    nmcli(&["connection", "delete", "uuid", uuid])
+}
+
+pub fn disconnect(dev: &str) -> NmCmd {
+    nmcli(&["device", "disconnect", dev])
+}
+
+pub fn set_radio(on: bool) -> NmCmd {
+    nmcli(&["radio", "wifi", if on { "on" } else { "off" }])
+}
+
+pub fn rescan(dev: &str) -> NmCmd {
+    nmcli(&["device", "wifi", "rescan", "ifname", dev])
+}
+
+// --- runner ---
+
+/// Run a command: stdout on success, a one-line error otherwise.
+pub fn run(c: &NmCmd) -> Result<String, String> {
+    let mut cmd = Command::new(c.program);
+    cmd.args(&c.args)
+        .stdin(if c.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    if let Some(input) = &c.stdin {
+        // Dropping the handle closes the pipe so the child sees EOF.
+        if let Some(mut pipe) = child.stdin.take() {
+            // A write error (child exited early) shows up in its exit status.
+            let _ = pipe.write_all(input.as_bytes());
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.status.success() {
+        // The interactive editor exits 0 even when `save` fails.
+        if is_edit(c)
+            && let Some(e) = edit_failed(&stderr)
+        {
+            return Err(e);
+        }
+        return Ok(stdout);
+    }
+    Err(error_line(&stderr, &stdout, out.status.code()))
+}
+
+fn is_edit(c: &NmCmd) -> bool {
+    c.program == "nmcli"
+        && c.args.get(..2) == Some(&["connection".to_string(), "edit".to_string()][..])
+}
+
+/// The first `Error:` line of a `connection edit` run's stderr, prefix removed.
+fn edit_failed(stderr: &str) -> Option<String> {
+    stderr
+        .lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix("Error:"))
+        .map(|e| e.trim().to_string())
+}
+
+fn error_line(stderr: &str, stdout: &str, code: Option<i32>) -> String {
+    let text = if stderr.trim().is_empty() {
+        stdout
+    } else {
+        stderr
+    };
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let line = line.strip_prefix("Error: ").unwrap_or(line);
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("could not be found") || lower.contains("connection refused") {
+        return "NetworkManager isn't running".to_string();
+    }
+    if line.is_empty() {
+        return match code {
+            Some(n) => format!("exited with status {n}"),
+            None => "killed by a signal".to_string(),
+        };
+    }
+    line.to_string()
+}
+
+/// The UUID in `Connection 'x' (<uuid>) successfully added.`
+pub fn parse_added_uuid(out: &str) -> Option<String> {
+    let line = out.lines().find(|l| l.contains("successfully added"))?;
+    let (_, rest) = line.rsplit_once('(')?;
+    let (uuid, _) = rest.split_once(')')?;
+    let ok = uuid.len() == 36 && uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    ok.then(|| uuid.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all_text_builders(pw: &str) -> Vec<NmCmd> {
+        vec![
+            wifi_list(true),
+            connections(),
+            devices(),
+            radio(),
+            device_show("wlan0"),
+            profile_ssid("u"),
+            get_psk("u"),
+            iw_link("wlan0"),
+            up("u"),
+            connect_open("wlan0", "net"),
+            add_profile("wlan0", "net", "wpa-psk"),
+            set_autoconnect("u", true),
+            set_psk("u", pw).unwrap(),
+            delete("u"),
+            disconnect("wlan0"),
+            set_radio(true),
+            rescan("wlan0"),
+        ]
+    }
+
+    #[test]
+    fn password_never_in_args() {
+        let c = set_psk("u", "s3cret pw").unwrap();
+        assert!(c.args.iter().all(|a| !a.contains("s3cret")));
+        assert!(c.stdin.as_deref().unwrap().contains("s3cret pw"));
+
+        for c in all_text_builders("s3cret") {
+            assert!(
+                c.args.iter().all(|a| !a.contains("s3cret")),
+                "password in argv of {c:?}"
+            );
+        }
+        let c = set_psk("u", "s3cret").unwrap();
+        assert!(c.stdin.as_deref().unwrap().contains("s3cret"));
+    }
+
+    #[test]
+    fn set_psk_rejects_control_chars() {
+        for pw in ["a\nb", "a\rb", "a\u{7f}b"] {
+            assert!(set_psk("u", pw).is_err(), "{pw:?} accepted");
+        }
+        let c = set_psk("u", "  x  ").unwrap();
+        assert_eq!(
+            c.stdin.as_deref(),
+            Some("set 802-11-wireless-security.psk\n  x  \nsave persistent\nquit\n")
+        );
+    }
+
+    #[test]
+    fn edit_errors_detected() {
+        let failed = "Error: Failed to save 'wifi-panel-test-probe' \
+            (a35015a3-8ead-49df-8f2e-0f1345ab0105) connection: \
+            802-11-wireless-security.psk: property is invalid\n";
+        assert_eq!(
+            edit_failed(failed).as_deref(),
+            Some(
+                "Failed to save 'wifi-panel-test-probe' \
+                 (a35015a3-8ead-49df-8f2e-0f1345ab0105) connection: \
+                 802-11-wireless-security.psk: property is invalid"
+            )
+        );
+        let ok = "Connection 'wifi-panel-test-probe' \
+            (a35015a3-8ead-49df-8f2e-0f1345ab0105) successfully updated.\n";
+        assert_eq!(edit_failed(ok), None);
+        assert!(is_edit(&set_psk("u", "password").unwrap()));
+        assert!(!is_edit(&delete("u")));
+    }
+
+    #[test]
+    fn added_uuid() {
+        assert_eq!(
+            parse_added_uuid(
+                "Connection 'x' (0f8b5c32-1111-2222-3333-444455556666) successfully added.\n"
+            )
+            .as_deref(),
+            Some("0f8b5c32-1111-2222-3333-444455556666")
+        );
+        assert_eq!(parse_added_uuid("garbage\n"), None);
+    }
+
+    #[test]
+    fn run_reports_spawn_failure() {
+        let r = run(&NmCmd {
+            program: "/nonexistent/nmcli",
+            args: vec![],
+            stdin: None,
+        });
+        assert!(r.is_err());
+    }
+
+    /// Deletes the test profile on every path, including a failed assertion.
+    struct Cleanup(String);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Err(e) = run(&delete(&self.0)) {
+                eprintln!("cleanup: could not delete {}: {e}", self.0);
+            }
+        }
+    }
+
+    /// Live: creates (autoconnect off), edits and deletes a throwaway profile.
+    #[test]
+    #[ignore]
+    fn psk_roundtrip_tricky() {
+        let ssid = format!("wifi-panel-test-{}", std::process::id());
+        let dev = run(&devices())
+            .ok()
+            .and_then(|o| crate::nm::wifi_device(&o))
+            .unwrap_or_else(|| "wlan0".to_string());
+        let out = run(&add_profile(&dev, &ssid, "wpa-psk")).expect("add profile");
+        let uuid = parse_added_uuid(&out).expect("uuid in add output");
+        let _guard = Cleanup(uuid.clone());
+
+        for pw in ["  lead and trail  ", "has # hash", "q\"uote's", "pässwörd"] {
+            set_psk(&uuid, pw)
+                .and_then(|c| run(&c))
+                .unwrap_or_else(|e| panic!("set {pw:?}: {e}"));
+            let got = run(&get_psk(&uuid)).expect("get psk");
+            let got = crate::terse::split(got.strip_suffix('\n').unwrap_or(&got)).join(":");
+            assert_eq!(got, pw, "round trip of {pw:?}");
+        }
+
+        // An invalid PSK: the editor exits 0, but `run` must report the failure.
+        let err = run(&set_psk(&uuid, "short").unwrap()).expect_err("short psk saved");
+        assert!(err.contains("property is invalid"), "{err}");
+    }
+}
