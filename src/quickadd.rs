@@ -358,12 +358,52 @@ fn date_at(b: &[u8], i: usize, pre: &str) -> Option<(usize, D)> {
 
 // ---- parse --------------------------------------------------------------
 
-fn cut(s: &mut String, l: &mut String, a: usize, b: usize) {
-    s.replace_range(a..b, " ");
-    l.replace_range(a..b, " ");
+/// What a recognised byte range of the input was, so the UI can colour it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanKind {
+    Date,
+    Location,
+    Calendar,
+    Repeat,
+    Alarm,
+    Notes,
+}
+
+/// Byte range in the original text that the parser recognised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+    pub kind: SpanKind,
+}
+
+// Blank with same-length padding so positions in `s` stay aligned with the input.
+fn cut(s: &mut String, l: &mut String, a: usize, b: usize, kind: SpanKind, sp: &mut Vec<Span>) {
+    let pad = " ".repeat(b - a);
+    s.replace_range(a..b, &pad);
+    l.replace_range(a..b, &pad);
+    sp.push(Span { start: a, end: b, kind });
 }
 
 pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
+    parse_with_spans(text, now).0
+}
+
+/// Like `parse`, plus the recognised spans (sorted, in `text` byte offsets), even on `Err`.
+pub fn parse_with_spans(text: &str, now: NaiveDateTime) -> (Result<Draft, String>, Vec<Span>) {
+    let mut sp = Vec::new();
+    let r = parse_inner(text, now, &mut sp);
+    // `s` is " " + text.trim() + " ", so s-position p is text-position p - 1 + leading trim.
+    let lead = text.len() - text.trim_start().len();
+    for x in &mut sp {
+        x.start = x.start - 1 + lead;
+        x.end = x.end - 1 + lead;
+    }
+    sp.sort_by_key(|x| x.start);
+    (r, sp)
+}
+
+fn parse_inner(text: &str, now: NaiveDateTime, sp: &mut Vec<Span>) -> Result<Draft, String> {
     let today = now.date();
     let mut s = format!(" {} ", text.trim());
     let mut l = s.to_ascii_lowercase();
@@ -373,6 +413,7 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
 
     if let Some(i) = s.find("::") {
         notes = Some(s[i + 2..].trim().to_string()).filter(|n| !n.is_empty());
+        sp.push(Span { start: i, end: s.trim_end().len(), kind: SpanKind::Notes });
         s.truncate(i);
         s.push(' ');
         l.truncate(i);
@@ -382,12 +423,12 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
     // calendar tag: #word at a token start
     if let Some((a, e)) = s.char_indices().find_map(|(i, c)| {
         let prev_ok = i == 0 || s[..i].ends_with(char::is_whitespace);
-        let rest = &s[i + 1..];
+        let rest = &s[i + c.len_utf8()..];
         let n = rest.find(char::is_whitespace).unwrap_or(rest.len());
         (c == '#' && prev_ok && n > 0).then_some((i, i + 1 + n))
     }) {
         cal = Some(s[a + 1..e].to_string());
-        cut(&mut s, &mut l, a, e);
+        cut(&mut s, &mut l, a, e, SpanKind::Calendar, sp);
     }
     // alarm: !15m
     if let Some((a, e, (n, u))) = scan(&l, |b, i| {
@@ -406,7 +447,7 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
             b'h' => TimeDelta::hours(n),
             _ => TimeDelta::days(n),
         });
-        cut(&mut s, &mut l, a, e);
+        cut(&mut s, &mut l, a, e, SpanKind::Alarm, sp);
     }
     // `scan` requires bok at '!' which excludes nothing here; '!' itself is checked above.
 
@@ -432,7 +473,7 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
         if let Some(n) = lookup(&WEEKDAYS, &w) {
             start_date = Some(resolve(D::Wd(false, n), today)?);
         }
-        cut(&mut s, &mut l, a, e);
+        cut(&mut s, &mut l, a, e, SpanKind::Repeat, sp);
         if let Some((a, e, d)) = scan(&l, |b, i| {
             let (w, e) = alpha(b, i);
             if !["until", "till", "thru", "through"].contains(&w) {
@@ -442,7 +483,7 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
             date_cands(b, j).into_iter().find(|(e, _)| eok(b, *e))
         }) {
             until = Some(resolve(d, today)?);
-            cut(&mut s, &mut l, a, e);
+            cut(&mut s, &mut l, a, e, SpanKind::Repeat, sp);
         }
     }
 
@@ -456,13 +497,13 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
         }
         start_time = Some(start);
         end_time = Some(end);
-        cut(&mut s, &mut l, a, e);
+        cut(&mut s, &mut l, a, e, SpanKind::Date, sp);
     } else if let Some((a, e, t)) = scan(&l, |b, i| {
         let starts = [lit(b, i, "at").and_then(|j| ws1(b, j)), lit(b, i, "@").map(|j| ws(b, j)), Some(i)];
         starts.into_iter().flatten().find_map(|s| time_cands(b, s).into_iter().find(|(e, _)| eok(b, *e)))
     }) {
         start_time = Some(to_time(t, None)?);
-        cut(&mut s, &mut l, a, e);
+        cut(&mut s, &mut l, a, e, SpanKind::Date, sp);
     }
 
     // duration
@@ -511,7 +552,7 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
         })
     }) {
         duration = Some(d);
-        cut(&mut s, &mut l, a, e);
+        cut(&mut s, &mut l, a, e, SpanKind::Date, sp);
     }
 
     // dates: span, then month-day span, then single
@@ -529,7 +570,7 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
     }) {
         start_date = Some(resolve(da, today)?);
         end_date = Some(resolve(db, today)?);
-        cut(&mut s, &mut l, a, e);
+        cut(&mut s, &mut l, a, e, SpanKind::Date, sp);
     } else if let Some((a, e, (mo, d1, d2))) = scan(&l, |b, i| {
         let (w, e) = alpha(b, i);
         let mo = lookup(&MONTHS, w)?;
@@ -543,13 +584,13 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
         let sd = year_fill(mo, d1, None, today)?;
         start_date = Some(sd);
         end_date = Some(safe_date(sd.year(), sd.month(), d2)?);
-        cut(&mut s, &mut l, a, e);
+        cut(&mut s, &mut l, a, e, SpanKind::Date, sp);
     } else if let Some((a, e, d)) = scan(&l, |b, i| date_at(b, i, "on")) {
         if start_date.is_some() && had_rep {
             return Err("give either 'every <weekday>' or a start date, not both".into());
         }
         start_date = Some(resolve(d, today)?);
-        cut(&mut s, &mut l, a, e);
+        cut(&mut s, &mut l, a, e, SpanKind::Date, sp);
     }
     if let (Some(e), Some(st)) = (end_date, start_date)
         && e < st {
@@ -563,13 +604,14 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
         let e = lit(b, j, "day")?;
         eok(b, e).then_some((e, ()))
     }) {
-        cut(&mut s, &mut l, a, e);
+        cut(&mut s, &mut l, a, e, SpanKind::Date, sp);
     }
 
     // location: '@' to end
     let mut location = None;
     if let Some(i) = s.char_indices().find_map(|(i, c)| (c == '@' && (i == 0 || s[..i].ends_with(char::is_whitespace))).then_some(i)) {
         location = Some(s[i + 1..].trim().trim_matches(|c| c == ' ' || c == ',').to_string()).filter(|x| !x.is_empty());
+        sp.push(Span { start: i, end: s.trim_end().len(), kind: SpanKind::Location });
         s.truncate(i);
     }
 
@@ -766,5 +808,71 @@ mod tests {
         // must not panic; the checked add guards any overflow.
         assert!(parse("x tomorrow 3pm for 99999999 hours", now()).is_ok());
         assert!(parse("x tomorrow 3pm for 999999999 hours", now()).is_ok());
+    }
+    // ---- spans ----
+    fn spans_of(input: &str) -> (Result<Draft, String>, Vec<Span>) {
+        let n = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap().and_hms_opt(10, 0, 0).unwrap();
+        parse_with_spans(input, n)
+    }
+    fn texts(input: &str) -> Vec<(SpanKind, &str)> {
+        spans_of(input).1.iter().map(|s| (s.kind, &input[s.start..s.end])).collect()
+    }
+    fn joined(v: &[(SpanKind, &str)], k: SpanKind) -> String {
+        v.iter().filter(|(x, _)| *x == k).flat_map(|(_, s)| s.chars()).filter(|c| *c != ' ').collect()
+    }
+    const SPAN_INPUTS: [&str; 5] = [
+        "Lunch with Sam fri noon @ Joe's #fam !15m",
+        "Pay rent monthly 12/1 until 6/1/27 :: from checking",
+        "Café 🎉 tomorrow 3pm",
+        "  Gym 7am",
+        "Lunch #hol",
+    ];
+
+    #[test]
+    fn spans_by_kind() {
+        let v = texts("Lunch with Sam fri noon @ Joe's #fam !15m");
+        assert_eq!(joined(&v, SpanKind::Date), "frinoon");
+        assert!(v.contains(&(SpanKind::Location, "@ Joe's")));
+        assert!(v.contains(&(SpanKind::Calendar, "#fam")));
+        assert!(v.contains(&(SpanKind::Alarm, "!15m")));
+        assert!(!v.iter().any(|(_, s)| s.contains("Lunch")));
+    }
+
+    #[test]
+    fn spans_repeat_and_notes() {
+        let v = texts("Pay rent monthly 12/1 until 6/1/27 :: from checking");
+        assert!(v.contains(&(SpanKind::Repeat, "monthly")));
+        assert!(v.iter().any(|(k, s)| *k == SpanKind::Repeat && s.contains("until 6/1/27")));
+        assert!(v.contains(&(SpanKind::Date, "12/1")));
+        assert!(v.contains(&(SpanKind::Notes, ":: from checking")));
+    }
+
+    #[test]
+    fn spans_non_ascii() {
+        let input = "Café 🎉 tomorrow 3pm";
+        let (_, sp) = spans_of(input);
+        assert!(sp.iter().all(|s| input.is_char_boundary(s.start) && input.is_char_boundary(s.end)));
+        assert_eq!(joined(&texts(input), SpanKind::Date), "tomorrow3pm");
+    }
+
+    #[test]
+    fn spans_on_error() {
+        let (r, _) = spans_of("Lunch #hol");
+        assert_eq!(r.unwrap_err(), "no date or time found");
+        assert!(texts("Lunch #hol").contains(&(SpanKind::Calendar, "#hol")));
+    }
+
+    #[test]
+    fn spans_sorted_disjoint() {
+        for i in SPAN_INPUTS {
+            for w in spans_of(i).1.windows(2) {
+                assert!(w[0].start <= w[1].start && w[0].end <= w[1].start, "{i}: {w:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn leading_whitespace_offset() {
+        assert!(texts("  Gym 7am").contains(&(SpanKind::Date, "7am")));
     }
 }
