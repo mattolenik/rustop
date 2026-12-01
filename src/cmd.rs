@@ -68,6 +68,19 @@ pub fn profile_ssid(uuid: &str) -> NmCmd {
     ])
 }
 
+/// The profile's own `key-mgmt` (`wpa-psk`, `sae`, `wpa-eap`, `none` for WEP…).
+pub fn profile_key_mgmt(uuid: &str) -> NmCmd {
+    nmcli(&[
+        "-t",
+        "-g",
+        "802-11-wireless-security.key-mgmt",
+        "connection",
+        "show",
+        "uuid",
+        uuid,
+    ])
+}
+
 /// The secret comes back on stdout, `-g` escaped (`\:` and `\\`).
 pub fn get_psk(uuid: &str) -> NmCmd {
     nmcli(&[
@@ -277,6 +290,7 @@ mod tests {
             radio(),
             device_show("wlan0"),
             profile_ssid("u"),
+            profile_key_mgmt("u"),
             get_psk("u"),
             iw_link("wlan0"),
             up("u"),

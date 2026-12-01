@@ -446,11 +446,19 @@ where
                 send(Reply::Busy(format!("Connecting to {ssid}…")))?;
                 match self.sh(&cmd::up(&uuid)) {
                     Ok(_) => connected,
-                    Err(e) if connect::is_secret_failure(&e) => Reply::NeedPassword {
-                        ssid,
-                        retry_saved: true,
-                        error: Some(e),
-                    },
+                    // Only a PSK/SAE profile can take a password here;
+                    // enterprise, WEP and the rest need Network settings.
+                    Err(e) if connect::is_secret_failure(&e) => {
+                        if self.takes_password(&uuid) {
+                            Reply::NeedPassword {
+                                ssid,
+                                retry_saved: true,
+                                error: Some(e),
+                            }
+                        } else {
+                            Reply::Unsupported { ssid }
+                        }
+                    }
                     Err(e) => Reply::Done(Err(e)),
                 }
             }
@@ -468,6 +476,13 @@ where
                 }
             }
         })
+    }
+
+    /// Whether a saved profile authenticates with a PSK (`wpa-psk`/`sae`),
+    /// read from the profile itself; unreadable counts as no.
+    fn takes_password(&self, uuid: &str) -> bool {
+        self.sh(&cmd::profile_key_mgmt(uuid))
+            .is_ok_and(|o| matches!(single_value(&o).as_str(), "wpa-psk" | "sae"))
     }
 
     fn wifi_uuids(&self) -> Option<Vec<String>> {
@@ -513,6 +528,12 @@ where
             Err(e) => return Ok(Reply::Done(Err(e))),
         };
         let retry_saved = net.saved.is_some();
+        if let Some(p) = &net.saved
+            && !self.takes_password(&p.uuid)
+        {
+            // A PSK written into an enterprise/WEP profile would be ignored.
+            return Ok(Reply::Unsupported { ssid });
+        }
         let key_mgmt = connect::key_mgmt_for_security(&net.security).nm_value();
         send(Reply::Busy(format!("Connecting to {ssid}…")))?;
         let result = match (&net.saved, key_mgmt) {
@@ -615,6 +636,8 @@ mod tests {
                 "Home:u-home:802-11-wireless:100\nlo:u-lo:loopback:0\n"
             } else if c == &cmd::profile_ssid("u-home") {
                 "Home\n"
+            } else if c == &cmd::profile_key_mgmt("u-home") {
+                "wpa-psk\n"
             } else if c == &cmd::device_show("wlan0") {
                 "GENERAL.DEVICE:wlan0\nIP4.ADDRESS[1]:10.0.0.2/24\n"
             } else if c == &cmd::iw_link("wlan0") {
@@ -676,7 +699,12 @@ mod tests {
         ];
         log.borrow()
             .iter()
-            .filter(|c| !reads.contains(c) && !line(c).contains("802-11-wireless.ssid"))
+            .filter(|c| {
+                let l = line(c);
+                !reads.contains(c)
+                    && !l.contains("802-11-wireless.ssid")
+                    && !l.contains("-g 802-11-wireless-security.key-mgmt")
+            })
             .cloned()
             .collect()
     }
@@ -929,6 +957,89 @@ mod tests {
         );
         assert_eq!(non_snapshot(&r)[1..], [Reply::Done(Err("timeout".into()))]);
         assert!(deletes(&log).is_empty());
+    }
+
+    /// Home's saved profile uses `key_mgmt` and its `up` needs secrets.
+    fn saved_with_key_mgmt(
+        log: &Log,
+        key_mgmt: Result<&'static str, &'static str>,
+    ) -> impl Fn(&NmCmd) -> Result<String, String> + Clone + 'static {
+        fake(log, move |c| {
+            if c == &cmd::profile_key_mgmt("u-home") {
+                return Some(key_mgmt.map(String::from).map_err(String::from));
+            }
+            line(c)
+                .contains("connection up")
+                .then(|| Err("Secrets were required, but not provided".to_string()))
+        })
+    }
+
+    #[test]
+    fn saved_psk_or_sae_secret_failure_asks_for_password() {
+        for km in ["wpa-psk\n", "sae\n"] {
+            let log: Log = Rc::default();
+            let mut c = core(saved_with_key_mgmt(&log, Ok(km)), &log);
+            let r = drive(
+                &mut c,
+                vec![Req::Connect {
+                    ssid: "Home".into(),
+                }],
+            );
+            assert!(
+                non_snapshot(&r).iter().any(|x| matches!(
+                    x,
+                    Reply::NeedPassword {
+                        retry_saved: true,
+                        ..
+                    }
+                )),
+                "{km}: {r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn saved_non_psk_secret_failure_is_unsupported() {
+        // Enterprise, WEP (`none`), OWE, or a key-mgmt that can't be read.
+        for km in [
+            Ok("wpa-eap\n"),
+            Ok("none\n"),
+            Ok("owe\n"),
+            Ok(""),
+            Err("boom"),
+        ] {
+            let log: Log = Rc::default();
+            let mut c = core(saved_with_key_mgmt(&log, km), &log);
+            let r = drive(
+                &mut c,
+                vec![Req::Connect {
+                    ssid: "Home".into(),
+                }],
+            );
+            assert_eq!(
+                non_snapshot(&r)[1..],
+                [Reply::Unsupported {
+                    ssid: "Home".into()
+                }],
+                "{km:?}"
+            );
+            assert_eq!(actions(&log), vec![cmd::up("u-home")], "{km:?}");
+        }
+    }
+
+    #[test]
+    fn saved_non_psk_password_writes_nothing() {
+        // A password sent for such a profile anyway never becomes a stray PSK.
+        let log: Log = Rc::default();
+        let mut c = core(saved_with_key_mgmt(&log, Ok("wpa-eap\n")), &log);
+        let r = drive(&mut c, vec![password("Home", "password1")]);
+        assert!(
+            non_snapshot(&r).contains(&Reply::Unsupported {
+                ssid: "Home".into()
+            }),
+            "{r:?}"
+        );
+        assert!(actions(&log).is_empty(), "{:?}", actions(&log));
     }
 
     #[test]
