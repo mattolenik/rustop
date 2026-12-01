@@ -585,6 +585,8 @@ impl App {
     /// which eframe also runs while the window is hidden, replaying the last
     /// frame's input.
     fn frame(&mut self, ui: &mut egui::Ui) {
+        // Keys act on current rows; refresh again so key changes draw this frame.
+        self.refresh_rows();
         self.handle_keys(ui.ctx());
         self.refresh_rows();
         egui::Panel::top("header")
@@ -734,7 +736,6 @@ mod tests {
     fn kill_reads_proc_afresh() {
         // The tree is stale: it holds the shell but not the sleep it started.
         let t = crate::kill::testutil::SpawnedTree::spawn("sleep 999 & wait");
-        std::thread::sleep(Duration::from_millis(100));
         let (stat, ..) = crate::procs::read_process(t.pid()).unwrap();
         let procs = || {
             std::fs::read_dir("/proc")
@@ -745,7 +746,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         // Once its parent dies the sleep is re-parented, so track it by key.
-        let sleep = procs().into_iter().find(|p| p.ppid == stat.pid).expect("sleep child");
+        assert!(wait_until(|| procs().iter().any(|p| p.ppid == stat.pid)), "sleep child never started");
+        let sleep = procs().into_iter().find(|p| p.ppid == stat.pid).unwrap();
         let mut a = App::build();
         a.latest = vec![Process {
             key: (stat.pid, stat.starttime),
@@ -760,9 +762,16 @@ mod tests {
         a.rebuild_tree();
         a.selected = Some((stat.pid, stat.starttime));
         a.kill_selected(true);
-        std::thread::sleep(Duration::from_millis(100));
-        let alive = procs().iter().any(|p| (p.pid, p.starttime) == (sleep.pid, sleep.starttime) && p.state != 'Z');
-        assert!(!alive, "sleep child {} survived", sleep.pid);
+        let alive = || procs().iter().any(|p| (p.pid, p.starttime) == (sleep.pid, sleep.starttime) && p.state != 'Z');
+        assert!(wait_until(|| !alive()), "sleep child {} survived", sleep.pid);
+    }
+
+    /// Polls `cond` for up to 2 s, so tests don't depend on a fixed sleep.
+    fn wait_until(cond: impl Fn() -> bool) -> bool {
+        (0..200).any(|_| cond() || {
+            std::thread::sleep(Duration::from_millis(10));
+            false
+        })
     }
 
     /// A process that can't exist: pid above any kernel's pid_max.
