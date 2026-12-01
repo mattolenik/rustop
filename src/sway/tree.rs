@@ -1,0 +1,140 @@
+//! Pure parsers from sway IPC JSON to bar state.
+use crate::model::{ScratchWin, Workspace};
+use serde_json::Value;
+
+const MAX_TITLE: usize = 80;
+
+pub fn workspaces(json: &Value) -> Vec<Workspace> {
+    let flag = |w: &Value, k: &str| w[k].as_bool().unwrap_or(false);
+    json.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            Some(Workspace {
+                name: w["name"].as_str()?.to_string(),
+                focused: flag(w, "focused"),
+                visible: flag(w, "visible"),
+                urgent: flag(w, "urgent"),
+            })
+        })
+        .collect()
+}
+
+pub fn focused_title(tree: &Value) -> Option<String> {
+    if tree["focused"].as_bool() == Some(true) && tree["type"] != "workspace" {
+        let name = tree["name"].as_str()?.replace('\n', " ");
+        return Some(if name.chars().count() > MAX_TITLE {
+            name.chars().take(MAX_TITLE - 1).chain(['…']).collect()
+        } else {
+            name
+        });
+    }
+    children(tree).find_map(focused_title)
+}
+
+pub fn scratch(tree: &Value) -> Vec<ScratchWin> {
+    let mut out = vec![];
+    walk(tree, false, &mut out);
+    out
+}
+
+fn children(n: &Value) -> impl Iterator<Item = &Value> {
+    ["nodes", "floating_nodes"]
+        .into_iter()
+        .flat_map(|k| n[k].as_array().into_iter().flatten())
+}
+
+fn walk(n: &Value, hidden: bool, out: &mut Vec<ScratchWin>) {
+    let hidden = hidden || n["name"] == "__i3_scratch";
+    let is_win = matches!(n["type"].as_str(), Some("con" | "floating_con"));
+    if let (true, Some(st), Some(id)) = (is_win, n["scratchpad_state"].as_str(), n["id"].as_i64())
+        && st != "none"
+    {
+        let app_id = n["app_id"]
+            .as_str()
+            .or_else(|| n["window_properties"]["class"].as_str())
+            .unwrap_or_default();
+        out.push(ScratchWin {
+            con_id: id,
+            app_id: app_id.to_string(),
+            title: n["name"].as_str().unwrap_or_default().to_string(),
+            shown: !hidden,
+            ft_ident: n["foreign_toplevel_identifier"].as_str().map(String::from),
+        });
+    }
+    children(n).for_each(|c| walk(c, hidden, out));
+}
+
+/// Keep windows in first-appearance order; drop those no longer present.
+pub fn stable_order(prev: &[ScratchWin], now: Vec<ScratchWin>) -> Vec<ScratchWin> {
+    let mut now: Vec<Option<ScratchWin>> = now.into_iter().map(Some).collect();
+    let mut out = vec![];
+    for p in prev {
+        if let Some(slot) = now.iter_mut().find(|w| w.as_ref().is_some_and(|w| w.con_id == p.con_id)) {
+            out.extend(slot.take());
+        }
+    }
+    out.extend(now.into_iter().flatten());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tree() -> Value {
+        serde_json::from_str(include_str!("../../tests/fixtures/tree.json")).unwrap()
+    }
+    fn win(id: i64) -> ScratchWin {
+        ScratchWin { con_id: id, ..Default::default() }
+    }
+
+    #[test]
+    fn scratch_finds_hidden_and_shown() {
+        let s = scratch(&tree());
+        assert_eq!(s.iter().map(|w| w.con_id).collect::<Vec<_>>(), [50, 70]);
+        assert_eq!(s.iter().map(|w| w.shown).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(s[0].app_id, "firefox");
+        assert_eq!(s[1].app_id, "Signal");
+        assert_eq!(s[0].ft_ident.as_deref(), Some("ft-50"));
+    }
+
+    #[test]
+    fn non_scratch_windows_excluded() {
+        assert!(scratch(&tree()).iter().all(|w| w.con_id != 60));
+    }
+
+    #[test]
+    fn stable_order_keeps_first_appearance() {
+        let r = stable_order(&[win(1), win(2)], vec![win(2), win(1), win(3)]);
+        assert_eq!(r.iter().map(|w| w.con_id).collect::<Vec<_>>(), [1, 2, 3]);
+        let r = stable_order(&[win(1), win(2)], vec![win(2)]);
+        assert_eq!(r.iter().map(|w| w.con_id).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn workspaces_flags() {
+        let j = serde_json::from_str(include_str!("../../tests/fixtures/workspaces.json")).unwrap();
+        let w = workspaces(&j);
+        assert_eq!(w.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["1", "2:web", "3"]);
+        assert_eq!(w.iter().map(|w| w.focused).collect::<Vec<_>>(), [true, false, false]);
+        assert_eq!(w.iter().map(|w| w.visible).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!(w.iter().map(|w| w.urgent).collect::<Vec<_>>(), [false, true, false]);
+    }
+
+    #[test]
+    fn title_is_truncated_and_single_line() {
+        let name = "a\n😀".repeat(1000);
+        let t = json!({"type":"root","nodes":[{"type":"con","focused":true,"name":name}]});
+        let r = focused_title(&t).unwrap();
+        assert!(r.chars().count() <= 80 && !r.contains('\n') && r.ends_with('…'));
+        assert_eq!(focused_title(&tree()).as_deref(), Some("terminal"));
+    }
+
+    #[test]
+    fn focused_title_none_when_workspace_focused() {
+        let t = json!({"type":"root","nodes":[{"type":"workspace","focused":true,"name":"1","nodes":[]}]});
+        assert_eq!(focused_title(&t), None);
+    }
+}

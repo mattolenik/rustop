@@ -1,5 +1,6 @@
 mod lock;
 mod model;
+mod sway;
 mod theme;
 
 use std::path::PathBuf;
