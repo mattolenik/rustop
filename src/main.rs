@@ -34,7 +34,7 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Wi-Fi")
             .with_app_id(APP_ID)
-            .with_inner_size([380.0, 420.0]),
+            .with_inner_size([380.0, 392.0]),
         ..Default::default()
     };
     eframe::run_native(
