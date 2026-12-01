@@ -385,6 +385,7 @@ fn cut(s: &mut String, l: &mut String, a: usize, b: usize, kind: SpanKind, sp: &
     sp.push(Span { start: a, end: b, kind });
 }
 
+#[cfg(test)] // the UI uses `parse_with_spans`; tests keep this shorter form
 pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
     parse_with_spans(text, now).0
 }

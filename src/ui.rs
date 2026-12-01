@@ -2,18 +2,21 @@
 
 use crate::agenda::{self, Day};
 use crate::events::{self, Occurrence, Store};
-use crate::quickadd::{self, Draft};
+use crate::quickadd::{self, Draft, Span, SpanKind};
 use crate::{theme, write};
 use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
-use eframe::egui::text::{LayoutJob, TextWrapping};
-use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Key, RichText, Sense, Stroke, Vec2, pos2, vec2};
+use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
+use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Key, Margin, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 
 /// The list covers this many days past the later of today and the selected day.
 const LIST_DAYS: i64 = 42;
-const ROW_H: f32 = 22.0;
-const CELL_H: f32 = 34.0;
+const ROW_H: f32 = 38.0;
+const CELL_H: f32 = 30.0;
+/// Right edge of a list row's 42 px time column; the bar and title follow it.
+const TIME_X: f32 = 48.0;
+const TITLE_X: f32 = TIME_X + 18.0;
 /// A popup that regains focus syncs again only if the last sync is older than this.
 const RESYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -107,21 +110,85 @@ fn zone_label(o: &Occurrence, local: chrono_tz::Tz) -> Option<&str> {
     (at.with_timezone(&zone).offset().fix() != at.offset().fix()).then_some(name)
 }
 
-fn when_text(o: &Occurrence) -> String {
-    let day = |d: NaiveDateTime| d.format("%a %b %-d, %Y").to_string();
+/// The details card's time row: the day(s), then the times and duration, or "All day".
+fn when_lines(o: &Occurrence) -> (String, String) {
+    let day = |d: NaiveDateTime| d.format("%A, %b %-d, %Y").to_string();
     let hm = |d: NaiveDateTime| d.format("%H:%M").to_string();
     if o.all_day {
         let last = (o.end - Duration::days(1)).max(o.start); // DTEND is exclusive
-        if last.date() == o.start.date() {
-            format!("{} · all-day", day(o.start))
-        } else {
-            format!("{} – {} · all-day", day(o.start), day(last))
-        }
-    } else if o.end.date() == o.start.date() {
-        format!("{} {}–{}", day(o.start), hm(o.start), hm(o.end))
-    } else {
-        format!("{} {} – {} {}", day(o.start), hm(o.start), day(o.end), hm(o.end))
+        let days = if last.date() == o.start.date() { day(o.start) } else { format!("{} – {}", day(o.start), day(last)) };
+        return (days, "All day".into());
     }
+    let end = if o.end - o.start < Duration::days(1) { hm(o.end) } else { o.end.format("%a %b %-d %H:%M").to_string() };
+    (day(o.start), format!("{} – {end} ({})", hm(o.start), duration_text(o.end - o.start)))
+}
+
+/// "4 h 30 m", "1 d 2 h", "45 m".
+fn duration_text(d: Duration) -> String {
+    let m = d.num_minutes().max(0);
+    let parts: Vec<String> = [(m / 1440, "d"), (m / 60 % 24, "h"), (m % 60, "m")]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, u)| format!("{n} {u}"))
+        .collect();
+    if parts.is_empty() { "0 m".into() } else { parts.join(" ") }
+}
+
+/// Input colour for a recognised span; `cal` is the colour the `#tag` resolves to.
+fn span_color(kind: SpanKind, cal: Color32) -> Color32 {
+    match kind {
+        SpanKind::Date => theme::YELLOW,
+        SpanKind::Location => theme::GREEN,
+        SpanKind::Calendar => cal,
+        SpanKind::Repeat => theme::MAUVE,
+        SpanKind::Alarm => theme::PEACH,
+        SpanKind::Notes => theme::OVERLAY0,
+    }
+}
+
+/// The quick-add text with its recognised spans coloured. Spans may be stale for one
+/// frame (the edit lays out before we re-parse) or overlap, so bad ones are skipped.
+fn input_job(text: &str, spans: &[Span], cal: Color32) -> LayoutJob {
+    let fmt = |c| TextFormat::simple(FontId::proportional(14.0), c);
+    let mut job = LayoutJob::default();
+    let mut at = 0;
+    for s in spans {
+        let end = s.end.min(text.len());
+        if s.start < at || s.start >= end || !text.is_char_boundary(s.start) || !text.is_char_boundary(end) {
+            continue;
+        }
+        job.append(&text[at..s.start], 0.0, fmt(theme::TEXT));
+        job.append(&text[s.start..end], 0.0, fmt(span_color(s.kind, cal)));
+        at = end;
+    }
+    job.append(&text[at..], 0.0, fmt(theme::TEXT));
+    job
+}
+
+/// `agenda::preview` without the title (it's in the input) and calendar (it's in the chip).
+fn preview_rest(d: &Draft, cal: &str) -> String {
+    let full = agenda::preview(d, cal);
+    let rest = full.strip_prefix(&format!("{} · ", d.title)).unwrap_or(&full);
+    rest.replacen(&format!(" · {cal}"), "", 1)
+}
+
+/// One line of text, left edge at `at.x` and centred on `at.y`, cut with "…" past `width`.
+fn paint_line(p: &egui::Painter, text: &str, font: FontId, color: Color32, at: Pos2, width: f32) {
+    let mut job = LayoutJob::simple_singleline(text.into(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(width);
+    let g = p.layout_job(job);
+    p.galley(at - vec2(0.0, g.size().y / 2.0), g, color);
+}
+
+/// A details-card row: a grey Nerd Font icon, then the row's lines.
+fn detail_row(ui: &mut egui::Ui, divider: bool, icon: &str, add: impl FnOnce(&mut egui::Ui)) {
+    if divider {
+        ui.separator();
+    }
+    ui.horizontal_top(|ui| {
+        ui.add_sized(vec2(18.0, 18.0), egui::Label::new(RichText::new(icon).size(14.0).color(theme::OVERLAY0)));
+        ui.vertical(add);
+    });
 }
 
 fn urls(s: &str) -> Vec<&str> {
@@ -156,6 +223,8 @@ pub struct App {
     text: String,
     /// Parse of `text` at its last change; Enter writes exactly this.
     draft: Option<Result<Draft, String>>,
+    /// What the parser recognised in `text`, for colouring the input.
+    spans: Vec<Span>,
     write_error: Option<String>,
     /// Index into the list's rows, and the occurrence shown in the card.
     highlight: Option<usize>,
@@ -195,6 +264,7 @@ impl App {
             sel: today,
             text: String::new(),
             draft: None,
+            spans: Vec::new(),
             write_error: None,
             highlight: None,
             details: None,
@@ -217,6 +287,21 @@ impl App {
 
     fn color(&self, cal: usize) -> Color32 {
         theme::cal_color(self.store.as_ref().and_then(|s| s.calendars.get(cal)?.color))
+    }
+
+    fn cal_name(&self, cal: usize) -> &str {
+        self.store.as_ref().and_then(|s| s.calendars.get(cal)).map_or("", |c| c.name.as_str())
+    }
+
+    /// Colour of the `#tag`: the calendar it resolves to (as Enter would), red if it can't.
+    fn tag_color(&self) -> Color32 {
+        let span = self.spans.iter().find(|s| s.kind == SpanKind::Calendar);
+        match (&self.store, span.and_then(|s| self.text.get(s.start + 1..s.end))) {
+            (Some(store), Some(tag)) => {
+                events::resolve(Some(tag), &store.calendars).map_or(theme::RED, |c| theme::cal_color(c.color))
+            }
+            _ => theme::OVERLAY0,
+        }
     }
 
     /// Takes worker replies; keeps the highlight and card on the same events.
@@ -259,6 +344,7 @@ impl App {
                 self.month = self.sel.with_day(1).unwrap();
                 self.text.clear();
                 self.draft = None;
+                self.spans.clear();
                 self.highlight = None;
                 self.new_uid = Some(uid);
                 let _ = self.tx.send(Req::Load);
@@ -288,6 +374,7 @@ impl App {
             } else {
                 self.text.clear();
                 self.draft = None;
+                self.spans.clear();
                 self.write_error = None;
             }
         }
@@ -305,52 +392,85 @@ impl App {
         }
     }
 
-    fn preview(&self) -> Option<(String, Color32)> {
+    /// Under the input: Ok((calendar name, its colour, the rest)) or an error.
+    fn preview(&self) -> Option<Result<(String, Color32, String), String>> {
         let d = match self.draft.as_ref()? {
             Ok(d) => d,
-            Err(e) => return Some((e.clone(), theme::YELLOW)),
+            Err(e) => return Some(Err(e.clone())),
         };
         if let Some(e) = &self.write_error {
-            return Some((e.clone(), theme::YELLOW));
+            return Some(Err(e.clone()));
         }
         let Some(store) = &self.store else {
-            return Some((agenda::preview(d, "…"), theme::OVERLAY0));
+            return Some(Ok(("…".into(), theme::OVERLAY0, preview_rest(d, "…"))));
         };
-        Some(match events::resolve(d.calendar_tag.as_deref(), &store.calendars) {
-            Ok(c) => (agenda::preview(d, &c.name), theme::TEXT),
-            Err(e) => (e, theme::YELLOW),
-        })
+        Some(
+            events::resolve(d.calendar_tag.as_deref(), &store.calendars)
+                .map(|c| (c.name.clone(), theme::cal_color(c.color), preview_rest(d, &c.name))),
+        )
     }
 
     fn quick_add(&mut self, ui: &mut egui::Ui) {
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut self.text)
-                .hint_text("Lunch with Sam fri noon #fam")
-                .desired_width(f32::INFINITY)
-                .font(FontId::monospace(14.0)),
-        );
+        let (spans, cal) = (&self.spans, self.tag_color());
+        let mut layouter =
+            |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| ui.painter().layout_job(input_job(text.as_str(), spans, cal));
+        let resp = egui::Frame::new()
+            .fill(theme::MANTLE)
+            .stroke(Stroke::new(1.0, theme::SURFACE1))
+            .corner_radius(10.0)
+            .inner_margin(Margin::symmetric(12, 9))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.text)
+                        .hint_text("Lunch with Sam fri noon #fam")
+                        .desired_width(f32::INFINITY)
+                        .font(FontId::proportional(14.0))
+                        .frame(egui::Frame::NONE)
+                        .margin(Margin::ZERO)
+                        .layouter(&mut layouter),
+                )
+            })
+            .inner;
         // The field is the popup's only input; keep it focused (also on open).
         if !resp.has_focus() {
             resp.request_focus();
         }
         if resp.changed() {
             let now = Utc::now().with_timezone(&self.local).naive_local();
-            self.draft = (!self.text.trim().is_empty()).then(|| quickadd::parse(&self.text, now));
+            let (draft, spans) = quickadd::parse_with_spans(&self.text, now);
+            self.draft = (!self.text.trim().is_empty()).then_some(draft);
+            self.spans = spans;
             self.write_error = None;
+            ui.ctx().request_repaint(); // this frame was laid out with the old spans
         }
-        if let Some((msg, color)) = self.preview() {
-            ui.label(RichText::new(format!("↳ {msg}")).color(color));
+        ui.add_space(4.0);
+        match self.preview() {
+            None => {}
+            Some(Err(msg)) => {
+                ui.label(RichText::new(format!("↳ {msg}")).color(theme::YELLOW));
+            }
+            Some(Ok((name, color, rest))) => {
+                ui.horizontal(|ui| {
+                    egui::Frame::new()
+                        .fill(theme::SURFACE0)
+                        .corner_radius(6.0)
+                        .inner_margin(Margin::symmetric(7, 1))
+                        .show(ui, |ui| ui.label(RichText::new(format!("● {name}")).size(11.0).color(color)));
+                    ui.add(egui::Label::new(RichText::new(rest).size(12.0)).truncate());
+                });
+            }
         }
     }
 
     fn grid(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(self.month.format("%B %Y").to_string()).strong());
+            ui.label(RichText::new(self.month.format("%B %Y").to_string()).family(theme::bold()).size(15.0));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("›").clicked() {
+                let nav = |s| egui::Button::new(RichText::new(s).size(16.0).color(theme::OVERLAY0)).frame(false);
+                if ui.add(nav("›")).clicked() {
                     self.month = self.month.checked_add_months(Months::new(1)).unwrap_or(self.month);
                 }
-                if ui.button("‹").clicked() {
+                if ui.add(nav("‹")).clicked() {
                     self.month = self.month.checked_sub_months(Months::new(1)).unwrap_or(self.month);
                 }
             });
@@ -358,38 +478,41 @@ impl App {
 
         let width = ui.available_width();
         let w = width / 7.0;
-        let font = FontId::monospace(13.0);
         let (head, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
-        for (i, d) in ["S", "M", "T", "W", "T", "F", "S"].iter().enumerate() {
+        for (i, d) in ["SU", "MO", "TU", "WE", "TH", "FR", "SA"].iter().enumerate() {
             let pos = pos2(head.left() + w * (i as f32 + 0.5), head.center().y);
-            ui.painter().text(pos, Align2::CENTER_CENTER, d, font.clone(), theme::OVERLAY0);
+            ui.painter().text(pos, Align2::CENTER_CENTER, d, FontId::proportional(10.5), theme::OVERLAY0);
         }
 
         let first = agenda::grid_start(self.month);
         let dots = agenda::dots(&self.occ, first);
         let (area, _) = ui.allocate_exact_size(vec2(width, 6.0 * CELL_H), Sense::hover());
         for (k, date) in first.iter_days().take(42).enumerate() {
-            let cell = egui::Rect::from_min_size(
+            let cell = Rect::from_min_size(
                 area.min + vec2((k % 7) as f32 * w, (k / 7) as f32 * CELL_H),
                 vec2(w, CELL_H),
             );
             let resp = ui.interact(cell, Id::unique(("day", date)), Sense::click());
             let p = ui.painter();
-            let c = pos2(cell.center().x, cell.top() + 13.0);
-            if date == self.sel {
-                p.circle_filled(c, 11.0, theme::SURFACE1);
-            } else if resp.hovered() {
-                p.circle_filled(c, 11.0, theme::SURFACE0);
-            }
+            let c = pos2(cell.center().x, cell.top() + 12.0);
+            let mut font = FontId::proportional(12.5);
+            let mut color = if date.month() == self.month.month() { theme::TEXT } else { theme::SURFACE2 };
             if date == self.today {
-                p.circle_stroke(c, 11.0, Stroke::new(1.5, theme::BLUE));
+                p.circle_filled(c, 12.0, theme::RED);
+                (font, color) = (FontId::new(12.5, theme::bold()), theme::BASE);
+            } else {
+                if resp.hovered() {
+                    p.circle_filled(c, 11.0, theme::SURFACE0);
+                }
+                if date == self.sel {
+                    p.circle_stroke(c, 11.0, Stroke::new(1.5, theme::BLUE));
+                }
             }
-            let color = if date.month() == self.month.month() { theme::TEXT } else { theme::OVERLAY0 };
-            p.text(c, Align2::CENTER_CENTER, date.day().to_string(), font.clone(), color);
+            p.text(c, Align2::CENTER_CENTER, date.day().to_string(), font, color);
             let cals = dots.get(&date).map_or(&[][..], |v| v.as_slice());
             for (j, &cal) in cals.iter().enumerate() {
                 let x = c.x + (j as f32 - (cals.len() - 1) as f32 / 2.0) * 6.0;
-                p.circle_filled(pos2(x, cell.bottom() - 5.0), 2.0, self.color(cal));
+                p.circle_filled(pos2(x, cell.bottom() - 2.5), 2.0, self.color(cal));
             }
             if resp.clicked() {
                 self.sel = date;
@@ -411,50 +534,61 @@ impl App {
         if scroll_day {
             self.scroll_to_day = false;
         }
-        let font = FontId::monospace(13.0);
-        let time_w = ui.painter().layout_no_wrap("00:00–00:00".into(), font.clone(), theme::TEXT).size().x;
+        let small = FontId::proportional(11.0);
         let mut open = None;
         let mut row = 0;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for day in &days {
-                ui.add_space(4.0);
-                let heading = ui.label(
-                    RichText::new({
-                        let (w, d) = agenda::day_heading(day.date, self.today);
-                        format!("{w} {d}")
-                    })
-                        .color(theme::OVERLAY0)
-                        .strong(),
-                );
+                ui.add_space(6.0);
+                let (rect, heading) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+                let (word, date) = agenda::day_heading(day.date, self.today);
+                let p = ui.painter();
+                let (l, r) = (rect.left_center() + vec2(6.0, 0.0), rect.right_center() - vec2(6.0, 0.0));
+                p.text(l, Align2::LEFT_CENTER, word, FontId::new(12.0, theme::bold()), theme::TEXT);
+                p.text(r, Align2::RIGHT_CENTER, date, FontId::proportional(12.0), theme::OVERLAY0);
                 if scroll_day && day.date >= self.sel {
                     heading.scroll_to_me(Some(Align::TOP));
                     scroll_day = false;
                 }
                 if day.items.is_empty() {
-                    ui.label(RichText::new("  Nothing scheduled").color(theme::OVERLAY0));
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+                    let at = pos2(r.left() + TITLE_X, r.center().y);
+                    let font = FontId::proportional(12.0);
+                    ui.painter().text(at, Align2::LEFT_CENTER, "Nothing scheduled", font, theme::OVERLAY0);
                 }
                 for &i in &day.items {
                     let o = &self.occ[i];
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
                     let p = ui.painter_at(rect);
                     if self.highlight == Some(row) {
-                        p.rect_filled(rect, 4.0, theme::SURFACE1);
+                        p.rect_filled(rect, 8.0, theme::SURFACE0);
                         if self.scroll_to_row {
                             resp.scroll_to_me(None);
                             self.scroll_to_row = false;
                         }
                     } else if resp.hovered() {
-                        p.rect_filled(rect, 4.0, theme::SURFACE0);
+                        p.rect_filled(rect, 8.0, theme::SURFACE0.gamma_multiply(0.5));
                     }
-                    let cy = rect.center().y;
-                    p.circle_filled(pos2(rect.left() + 10.0, cy), 4.0, self.color(o.cal));
-                    let x = rect.left() + 20.0;
-                    p.text(pos2(x, cy), Align2::LEFT_CENTER, agenda::time_label(o), font.clone(), theme::OVERLAY0);
-                    let x = x + time_w + 8.0;
-                    let mut job = LayoutJob::simple_singleline(o.title.clone(), font.clone(), theme::TEXT);
-                    job.wrap = TextWrapping::truncate_at_width(rect.right() - x - 4.0);
-                    let galley = ui.painter().layout_job(job);
-                    p.galley(pos2(x, cy - galley.size().y / 2.0), galley, theme::TEXT);
+                    let (y1, y2) = (rect.top() + 12.0, rect.top() + 27.0);
+                    let tx = rect.left() + TIME_X;
+                    match agenda::time_label(o).split_once('–') {
+                        Some((s, e)) => {
+                            p.text(pos2(tx, y1), Align2::RIGHT_CENTER, s, small.clone(), theme::TEXT);
+                            p.text(pos2(tx, y2), Align2::RIGHT_CENTER, e, small.clone(), theme::OVERLAY0);
+                        }
+                        None => {
+                            let at = pos2(tx, rect.center().y);
+                            p.text(at, Align2::RIGHT_CENTER, agenda::time_label(o), small.clone(), theme::TEXT);
+                        }
+                    }
+                    let bar = Rect::from_x_y_ranges(tx + 7.0..=tx + 10.0, rect.top() + 5.0..=rect.bottom() - 5.0);
+                    p.rect_filled(bar, 1.5, self.color(o.cal));
+                    let x = rect.left() + TITLE_X;
+                    let w = rect.right() - x - 8.0;
+                    let title = FontId::new(13.5, theme::bold());
+                    paint_line(&p, &o.title, title, theme::TEXT, pos2(x, y1), w);
+                    let sub = o.location.as_deref().unwrap_or(self.cal_name(o.cal));
+                    paint_line(&p, sub, FontId::proportional(11.5), theme::OVERLAY0, pos2(x, y2), w);
                     if resp.clicked() {
                         open = Some((row, i));
                     }
@@ -478,48 +612,65 @@ impl App {
         let mut back = false;
         ui.set_opacity(t);
         egui::Frame::new().inner_margin((1.0 - t) * 30.0).show(ui, |ui| {
-            if ui.button("‹ Back").clicked() {
+            let b = egui::Button::new(RichText::new("‹ Back").size(13.0).color(theme::BLUE)).frame(false);
+            if ui.add(b).clicked() {
                 back = true;
             }
             ui.add_space(6.0);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                let band = self.color(o.cal);
+                let ink = theme::on_color(band);
+                egui::Frame::new()
+                    .fill(band)
+                    .corner_radius(12.0)
+                    .inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 16 })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(self.cal_name(o.cal).to_uppercase()).size(11.5).color(ink));
+                        ui.label(RichText::new(&o.title).family(theme::bold()).size(21.0).color(ink));
+                    });
+                ui.add_space(4.0);
                 ui.spacing_mut().item_spacing.y = 6.0;
-                ui.label(RichText::new(&o.title).size(18.0).strong());
-                let mut when = when_text(o);
-                if let Some(z) = zone_label(o, self.local) {
-                    when += &format!(" ({z})");
-                }
-                ui.label(when);
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 5.0, self.color(o.cal));
-                    let name = self.store.as_ref().and_then(|s| s.calendars.get(o.cal)).map(|c| c.name.as_str());
-                    ui.label(name.unwrap_or(""));
+                let main = |s: &str| RichText::new(s).size(13.5);
+                let sub = |s: &str| RichText::new(s).size(12.0).color(theme::OVERLAY0);
+                // Nerd Font icons (md-*), drawn from the Meslo fallback.
+                detail_row(ui, false, "\u{f0150}", |ui| {
+                    let (day, mut time) = when_lines(o);
+                    if let Some(z) = zone_label(o, self.local) {
+                        time += &format!(" · {z}");
+                    }
+                    ui.label(main(&day));
+                    ui.label(sub(&time));
                 });
                 if let Some(l) = &o.location {
-                    ui.label(format!("@ {l}"));
+                    detail_row(ui, true, "\u{f034e}", |ui| {
+                        ui.label(main(l));
+                    });
                 }
                 if let Some(r) = &o.rrule {
-                    ui.label(format!("↻ {}", agenda::repeat_text(r, self.local)));
+                    detail_row(ui, true, "\u{f0456}", |ui| {
+                        ui.label(main(&agenda::repeat_text(r, self.local)));
+                    });
+                }
+                if o.organizer.is_some() || !o.attendees.is_empty() {
+                    detail_row(ui, true, "\u{f000e}", |ui| {
+                        if !o.attendees.is_empty() {
+                            ui.label(main(&o.attendees.join(", ")));
+                        }
+                        if let Some(org) = &o.organizer {
+                            ui.label(sub(&format!("Organizer: {org}")));
+                        }
+                    });
                 }
                 if let Some(d) = &o.description {
-                    ui.separator();
-                    ui.label(d);
-                    for u in urls(d) {
-                        if ui.link(u).clicked() {
-                            open_url(u);
+                    detail_row(ui, true, "\u{f09ed}", |ui| {
+                        ui.label(main(d));
+                        for u in urls(d) {
+                            if ui.link(u).clicked() {
+                                open_url(u);
+                            }
                         }
-                    }
-                }
-                if let Some(org) = &o.organizer {
-                    ui.separator();
-                    ui.label(RichText::new(format!("Organizer: {org}")).color(theme::OVERLAY0));
-                }
-                if !o.attendees.is_empty() {
-                    ui.label(RichText::new("Attendees:").color(theme::OVERLAY0));
-                    for a in &o.attendees {
-                        ui.label(format!("  {a}"));
-                    }
+                    });
                 }
             });
         });
@@ -541,12 +692,12 @@ impl App {
         self.handle_keys(&ctx);
         let zoom = ctx.animate_bool_with_time(Id::unique("zoom"), self.details.is_some(), 0.15);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BASE).inner_margin(10.0))
+            .frame(egui::Frame::new().fill(theme::BASE).inner_margin(12.0))
             .show(ui, |ui| match self.details {
                 Some(i) => self.details_card(ui, i, zoom),
                 None => {
                     self.quick_add(ui);
-                    ui.separator();
+                    ui.add_space(4.0);
                     self.grid(ui);
                     ui.separator();
                     self.list(ui);
@@ -625,12 +776,71 @@ mod tests {
     }
 
     #[test]
-    fn when_text_forms() {
-        let at = |day, h| d(2026, 12, day).and_hms_opt(h, 0, 0).unwrap();
-        assert_eq!(when_text(&occ(at(1, 0), at(2, 0), true, None)), "Tue Dec 1, 2026 · all-day");
-        assert_eq!(when_text(&occ(at(1, 0), at(4, 0), true, None)), "Tue Dec 1, 2026 – Thu Dec 3, 2026 · all-day");
-        assert_eq!(when_text(&occ(at(1, 17), at(1, 21), false, None)), "Tue Dec 1, 2026 17:00–21:00");
-        assert_eq!(when_text(&occ(at(5, 20), at(6, 1), false, None)), "Sat Dec 5, 2026 20:00 – Sun Dec 6, 2026 01:00");
+    fn when_lines_forms() {
+        let at = |day, h, m| d(2026, 12, day).and_hms_opt(h, m, 0).unwrap();
+        let w = |s, e, all| when_lines(&occ(s, e, all, None));
+        assert_eq!(w(at(1, 0, 0), at(2, 0, 0), true), ("Tuesday, Dec 1, 2026".into(), "All day".into()));
+        assert_eq!(
+            w(at(1, 0, 0), at(4, 0, 0), true),
+            ("Tuesday, Dec 1, 2026 – Thursday, Dec 3, 2026".into(), "All day".into())
+        );
+        assert_eq!(w(at(5, 19, 30), at(6, 0, 0), false), ("Saturday, Dec 5, 2026".into(), "19:30 – 00:00 (4 h 30 m)".into()));
+        assert_eq!(w(at(5, 20, 0), at(6, 22, 0), false), ("Saturday, Dec 5, 2026".into(), "20:00 – Sun Dec 6 22:00 (1 d 2 h)".into()));
+    }
+
+    #[test]
+    fn duration_forms() {
+        assert_eq!(duration_text(Duration::minutes(270)), "4 h 30 m");
+        assert_eq!(duration_text(Duration::minutes(45)), "45 m");
+        assert_eq!(duration_text(Duration::hours(1)), "1 h");
+        assert_eq!(duration_text(Duration::minutes(1440 + 5)), "1 d 5 m");
+        assert_eq!(duration_text(Duration::zero()), "0 m");
+    }
+
+    /// (text, colour) of each run in the input's layout job.
+    fn runs(text: &str, spans: &[Span], cal: Color32) -> Vec<(String, Color32)> {
+        let job = input_job(text, spans, cal);
+        job.sections.iter().map(|s| (job.text[s.byte_range.start.0..s.byte_range.end.0].to_string(), s.format.color)).collect()
+    }
+
+    #[test]
+    fn input_colours_follow_spans() {
+        let now = d(2026, 12, 1).and_hms_opt(9, 0, 0).unwrap();
+        let text = "Lunch fri noon @ Joe's #fam !15m weekly :: bring cake";
+        let (_, spans) = quickadd::parse_with_spans(text, now);
+        let cal = Color32::from_rgb(1, 2, 3);
+        let got: Vec<_> =
+            runs(text, &spans, cal).into_iter().filter(|(t, _)| !t.trim().is_empty()).map(|(t, c)| (t.trim().to_string(), c)).collect();
+        let want = [
+            ("Lunch", theme::TEXT),
+            ("fri", theme::YELLOW),
+            ("noon", theme::YELLOW),
+            ("@ Joe's", theme::GREEN),
+            ("#fam", cal),
+            ("!15m", theme::PEACH),
+            ("weekly", theme::MAUVE),
+            (":: bring cake", theme::OVERLAY0),
+        ];
+        let want: Vec<_> = want.iter().map(|(t, c)| (t.to_string(), *c)).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn bad_spans_never_panic_or_repeat_text() {
+        let sp = |start, end| Span { start, end, kind: SpanKind::Date };
+        // Overlapping, past the end, and inside a multi-byte char (stale after an edit).
+        let spans = [sp(0, 3), sp(2, 5), sp(4, 99)];
+        let text = "abcdé";
+        let joined: String = runs(text, &spans, theme::RED).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(joined, text);
+        assert_eq!(runs("é", &[sp(1, 2)], theme::RED), [("é".to_string(), theme::TEXT)]);
+    }
+
+    #[test]
+    fn preview_drops_title_and_calendar() {
+        let now = d(2026, 12, 1).and_hms_opt(9, 0, 0).unwrap();
+        let draft = quickadd::parse("Lunch fri noon @ Joe's weekly", now).unwrap();
+        assert_eq!(preview_rest(&draft, "Matt Olenik"), "Fri Dec 4 12:00–13:00 · @ Joe's · ↻ weekly");
     }
 
     #[test]
