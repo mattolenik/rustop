@@ -2,6 +2,8 @@ mod lock;
 mod model;
 mod sway;
 mod theme;
+#[cfg(test)]
+mod test_util;
 
 use std::path::PathBuf;
 
