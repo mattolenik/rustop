@@ -1,0 +1,15 @@
+[package]
+name = "fantical"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = "0.37"
+calcard = { version = "0.3.14", default-features = false }
+chrono = "0.4"
+chrono-tz = "0.10"
+uuid = { version = "1", features = ["v4"] }
+libc = "0.2"
+
+[profile.release]
+strip = true

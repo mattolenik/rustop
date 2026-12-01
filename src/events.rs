@@ -1,0 +1,366 @@
+//! Load the khal/vdirsyncer calendar tree and expand it into concrete occurrences.
+
+use calcard::common::timezone::Tz;
+use calcard::icalendar::dates::TimeOrDelta;
+use calcard::icalendar::utils::strip_mailto_scheme;
+use calcard::icalendar::{
+    ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarParameterName,
+    ICalendarProperty, ICalendarValue,
+};
+use chrono::{NaiveDate, NaiveDateTime};
+use std::path::{Path, PathBuf};
+
+// shortcut: per-file occurrence cap from DTSTART onward; raise if an old daily event stops showing
+const EXPAND_LIMIT: usize = 20_000;
+
+pub const READ_ONLY: [&str; 2] = ["Contacts", "Holidays in United States"];
+
+pub struct Calendar {
+    pub id: String,
+    pub name: String,
+    pub color: Option<[u8; 3]>,
+    pub dir: PathBuf,
+    pub read_only: bool,
+}
+
+pub struct Occurrence {
+    pub cal: usize,
+    pub uid: String,
+    pub title: String,
+    pub start: NaiveDateTime,
+    pub end: NaiveDateTime,
+    pub all_day: bool,
+    pub tz: Option<String>,
+    pub location: Option<String>,
+    pub description: Option<String>,
+    pub rrule: Option<String>,
+    pub organizer: Option<String>,
+    pub attendees: Vec<String>,
+}
+
+pub struct Store {
+    pub calendars: Vec<Calendar>,
+    files: Vec<(usize, ICalendar)>,
+}
+
+pub fn data_root() -> PathBuf {
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    PathBuf::from(home).join(".local/share/calendars/fastmail")
+}
+
+pub fn local_tz() -> chrono_tz::Tz {
+    std::fs::read_link("/etc/localtime")
+        .ok()
+        .and_then(|p| p.to_str()?.split_once("zoneinfo/")?.1.parse().ok())
+        .or_else(|| std::env::var("TZ").ok()?.parse().ok())
+        .unwrap_or(chrono_tz::UTC)
+}
+
+fn parse_color(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().strip_prefix('#')?;
+    if !(h.len() == 6 || h.len() == 8) || !h.is_ascii() {
+        return None;
+    }
+    let b = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([b(0)?, b(2)?, b(4)?])
+}
+
+pub fn load(root: &Path) -> Store {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    let mut cals: Vec<(Calendar, Vec<String>)> = dirs
+        .into_iter()
+        .map(|dir| {
+            let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok();
+            let name = read("displayname")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| id.clone());
+            let color = read("color").and_then(|s| parse_color(&s));
+            let texts = std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "ics"))
+                .filter_map(|p| std::fs::read(p).ok())
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .collect();
+            let read_only = READ_ONLY.contains(&name.as_str());
+            (Calendar { id, name, color, dir, read_only }, texts)
+        })
+        .collect();
+    cals.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    let mut calendars = Vec::new();
+    let mut files = Vec::new();
+    for (i, (cal, texts)) in cals.into_iter().enumerate() {
+        calendars.push(cal);
+        files.extend(texts.into_iter().map(|t| (i, t)));
+    }
+    from_texts(calendars, files)
+}
+
+pub fn from_texts(calendars: Vec<Calendar>, files: Vec<(usize, String)>) -> Store {
+    let files = files
+        .into_iter()
+        .filter_map(|(i, t)| Some((i, ICalendar::parse(t).ok()?)))
+        .collect();
+    Store { calendars, files }
+}
+
+fn text(c: &ICalendarComponent, p: &ICalendarProperty) -> Option<String> {
+    c.property(p)?.values.first()?.as_text().map(str::to_string)
+}
+
+fn param_text(c: &ICalendarComponent, p: &ICalendarProperty, n: &ICalendarParameterName) -> Option<String> {
+    use calcard::icalendar::ICalendarParameterValue::Text;
+    c.property(p)?.params.iter().find(|x| &x.name == n).and_then(|x| match &x.value {
+        Text(s) => Some(s.clone()),
+        _ => None,
+    })
+}
+
+pub fn occurrences(store: &Store, from: NaiveDate, to: NaiveDate, local: chrono_tz::Tz) -> Vec<Occurrence> {
+    let (lo, hi) = (from.and_time(Default::default()), to.and_time(Default::default()));
+    let mut out = Vec::new();
+    for (cal, ical) in &store.files {
+        for ev in ical.expand_dates(Tz::from(local), EXPAND_LIMIT).events {
+            let Some(c) = ical.component_by_id(ev.comp_id) else { continue };
+            if c.component_type != ICalendarComponentType::VEvent {
+                continue;
+            }
+            let all_day = matches!(
+                c.property(&ICalendarProperty::Dtstart).and_then(|e| e.values.first()),
+                Some(ICalendarValue::PartialDateTime(p)) if p.hour.is_none()
+            );
+            let start = ev.start.with_timezone(&local).naive_local();
+            let end = match ev.end {
+                TimeOrDelta::Time(t) => t.with_timezone(&local).naive_local(),
+                TimeOrDelta::Delta(d) => start + d,
+            };
+            if !(start < hi && (end > lo || start >= lo)) {
+                continue;
+            }
+            let tz = param_text(c, &ICalendarProperty::Dtstart, &ICalendarParameterName::Tzid)
+                .filter(|z| z != local.name());
+            let strip = |s: String| strip_mailto_scheme(&s).to_string();
+            out.push(Occurrence {
+                cal: *cal,
+                uid: text(c, &ICalendarProperty::Uid).unwrap_or_default(),
+                title: text(c, &ICalendarProperty::Summary).unwrap_or_default(),
+                start,
+                end,
+                all_day,
+                tz,
+                location: text(c, &ICalendarProperty::Location),
+                description: text(c, &ICalendarProperty::Description),
+                rrule: c.property(&ICalendarProperty::Rrule).and_then(|e| match e.values.first()? {
+                    ICalendarValue::RecurrenceRule(r) => Some(r.to_string()),
+                    _ => None,
+                }),
+                organizer: text(c, &ICalendarProperty::Organizer).map(strip),
+                attendees: c
+                    .properties(&ICalendarProperty::Attendee)
+                    .filter_map(|e| e.values.first()?.as_text().map(|s| strip_mailto_scheme(s).to_string()))
+                    .collect(),
+            });
+        }
+    }
+    out.sort_by(|a, b| (a.start, &a.title).cmp(&(b.start, &b.title)));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono_tz::America::Los_Angeles as LA;
+
+    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+    fn dt(y: i32, m: u32, day: u32, h: u32, mi: u32) -> NaiveDateTime {
+        d(y, m, day).and_hms_opt(h, mi, 0).unwrap()
+    }
+    fn cal(name: &str) -> Calendar {
+        Calendar { id: "a".into(), name: name.into(), color: None, dir: PathBuf::new(), read_only: false }
+    }
+    fn wrap(body: &str) -> String {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n{body}END:VCALENDAR\r\n")
+    }
+    fn store(files: &[String]) -> Store {
+        from_texts(vec![cal("A")], files.iter().cloned().map(|f| (0, f)).collect())
+    }
+
+    #[test]
+    fn expands_weekly_across_dst() {
+        let s = store(&[wrap("BEGIN:VEVENT\r\nUID:w\r\nSUMMARY:Weekly\r\nDTSTART;TZID=America/Los_Angeles:20261022T190000\r\nDTEND;TZID=America/Los_Angeles:20261022T200000\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\n")]);
+        let o = occurrences(&s, d(2026, 10, 25), d(2026, 11, 10), LA);
+        let got: Vec<_> = o.iter().map(|o| (o.start, o.end)).collect();
+        assert_eq!(got, vec![(dt(2026, 10, 29, 19, 0), dt(2026, 10, 29, 20, 0)), (dt(2026, 11, 5, 19, 0), dt(2026, 11, 5, 20, 0))]);
+        assert_eq!(o[0].rrule.as_deref(), Some("FREQ=WEEKLY"));
+    }
+
+    #[test]
+    fn applies_exdate_and_override() {
+        let s = store(&[wrap("BEGIN:VEVENT\r\nUID:x\r\nSUMMARY:Daily\r\nDTSTART;TZID=America/Los_Angeles:20261201T090000\r\nDTEND;TZID=America/Los_Angeles:20261201T100000\r\nRRULE:FREQ=DAILY\r\nEXDATE;TZID=America/Los_Angeles:20261202T090000\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:Moved\r\nRECURRENCE-ID;TZID=America/Los_Angeles:20261203T090000\r\nDTSTART;TZID=America/Los_Angeles:20261203T150000\r\nDTEND;TZID=America/Los_Angeles:20261203T160000\r\nEND:VEVENT\r\n")]);
+        let o = occurrences(&s, d(2026, 12, 1), d(2026, 12, 5), LA);
+        let got: Vec<_> = o.iter().map(|o| (o.start, o.title.as_str())).collect();
+        assert_eq!(got, vec![(dt(2026, 12, 1, 9, 0), "Daily"), (dt(2026, 12, 3, 15, 0), "Moved"), (dt(2026, 12, 4, 9, 0), "Daily")]);
+    }
+
+    #[test]
+    fn all_day_exclusive_end() {
+        let s = store(&[wrap("BEGIN:VEVENT\r\nUID:a\r\nSUMMARY:Trip\r\nDTSTART;VALUE=DATE:20261220\r\nDTEND;VALUE=DATE:20261228\r\nEND:VEVENT\r\n")]);
+        let o = occurrences(&s, d(2026, 12, 27), d(2026, 12, 28), LA);
+        assert_eq!(o.len(), 1);
+        assert!(o[0].all_day);
+        assert_eq!((o[0].start, o[0].end), (dt(2026, 12, 20, 0, 0), dt(2026, 12, 28, 0, 0)));
+        assert!(occurrences(&s, d(2026, 12, 28), d(2026, 12, 29), LA).is_empty());
+    }
+
+    #[test]
+    fn windows_tzid() {
+        let s = store(&[wrap("BEGIN:VEVENT\r\nUID:t\r\nSUMMARY:Win\r\nDTSTART;TZID=Pacific Standard Time:20261201T100000\r\nDTEND;TZID=Pacific Standard Time:20261201T110000\r\nEND:VEVENT\r\n")]);
+        let o = occurrences(&s, d(2026, 12, 1), d(2026, 12, 2), LA);
+        assert_eq!(o.len(), 1);
+        assert_eq!(o[0].start, dt(2026, 12, 1, 10, 0));
+    }
+
+    #[test]
+    fn skips_bad_files() {
+        let s = store(&[
+            "garbage".into(),
+            wrap("BEGIN:VEVENT\r\nUID:n\r\nSUMMARY:NoStart\r\nEND:VEVENT\r\n"),
+            wrap("BEGIN:VEVENT\r\nUID:o\r\nSUMMARY:Old\r\nDTSTART:20210101T100000Z\r\nDTEND:20210101T110000Z\r\nRRULE:FREQ=WEEKLY;UNTIL=20200101T000000Z\r\nEND:VEVENT\r\n"),
+            wrap("BEGIN:VEVENT\r\nUID:g\r\nSUMMARY:Good\r\nDTSTART;TZID=America/Los_Angeles:20261201T100000\r\nDTEND;TZID=America/Los_Angeles:20261201T110000\r\nEND:VEVENT\r\n"),
+        ]);
+        let o = occurrences(&s, d(2020, 1, 1), d(2027, 1, 1), LA);
+        assert_eq!(o.iter().map(|o| o.title.as_str()).collect::<Vec<_>>(), vec!["Good"]);
+    }
+
+    #[test]
+    fn load_missing_root() {
+        let s = load(Path::new("/nonexistent"));
+        assert!(s.calendars.is_empty());
+        assert!(occurrences(&s, d(2026, 1, 1), d(2027, 1, 1), LA).is_empty());
+    }
+
+    #[test]
+    fn color_and_flags() {
+        let root = std::env::temp_dir().join(format!("fantical-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/displayname"), "Holidays in United States\n").unwrap();
+        std::fs::write(root.join("a/color"), "#711A76FF").unwrap();
+        let s = load(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(s.calendars.len(), 1);
+        assert!(s.calendars[0].read_only);
+        assert_eq!(s.calendars[0].color, Some([0x71, 0x1A, 0x76]));
+    }
+
+    /// Parse khal's flat `{"k": "v", ...}` objects (string values only), one or more per line.
+    fn parse_flat_objects(line: &str) -> Vec<std::collections::HashMap<String, String>> {
+        let mut objs = Vec::new();
+        let mut it = line.chars().peekable();
+        let strings = |it: &mut std::iter::Peekable<std::str::Chars>| {
+            let mut s = String::new();
+            while let Some(c) = it.next() {
+                match c {
+                    '"' => return s,
+                    '\\' => match it.next() {
+                        Some('n') => s.push('\n'),
+                        Some('u') => {
+                            let h: String = it.by_ref().take(4).collect();
+                            s.push(u32::from_str_radix(&h, 16).ok().and_then(char::from_u32).unwrap_or('?'));
+                        }
+                        Some(c) => s.push(c),
+                        None => {}
+                    },
+                    c => s.push(c),
+                }
+            }
+            s
+        };
+        let mut cur: Option<std::collections::HashMap<String, String>> = None;
+        let mut key: Option<String> = None;
+        while let Some(c) = it.next() {
+            match c {
+                '{' => cur = Some(Default::default()),
+                '}' => objs.extend(cur.take()),
+                '"' => {
+                    let s = strings(&mut it);
+                    match key.take() {
+                        None => key = Some(s),
+                        Some(k) => {
+                            if let Some(o) = cur.as_mut() {
+                                o.insert(k, s);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        objs
+    }
+
+    /// Compares against `khal list` over the real data: `cargo test -- --ignored matches_khal --nocapture`.
+    #[test]
+    #[ignore]
+    fn matches_khal() {
+        use std::collections::BTreeMap;
+        let today = chrono::Local::now().date_naive();
+        let t0 = std::time::Instant::now();
+        let store = load(&data_root());
+        let occ = occurrences(&store, today, today + chrono::Days::new(42), local_tz());
+        println!("load+expand: {:?} ({} occurrences)", t0.elapsed(), occ.len());
+
+        // khal's all-day "end" is the inclusive last day (verified against holidays), so +1 day
+        // here matches our exclusive end; for single-day all-day events end == start.
+        let fmt = |t: NaiveDateTime, all_day: bool| t.format(if all_day { "%Y-%m-%d" } else { "%Y-%m-%d %H:%M" }).to_string();
+        let mut mine = BTreeMap::new();
+        for o in &occ {
+            let end = if o.all_day { fmt(o.end - chrono::Days::new(1), true) } else { fmt(o.end, false) };
+            mine.insert((store.calendars[o.cal].name.clone(), o.uid.clone(), fmt(o.start, o.all_day)), (o.title.clone(), end, o.all_day));
+        }
+
+        let out = std::process::Command::new("khal")
+            .args(["list", "--json", "title", "--json", "start", "--json", "end", "--json", "all-day", "--json", "calendar", "--json", "uid", "--day-format", "", &today.to_string(), "42d"])
+            .output()
+            .expect("khal");
+        let mut theirs = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            for o in parse_flat_objects(line) {
+                let all_day = o["all-day"] == "True";
+                theirs.insert((o["calendar"].clone(), o["uid"].clone(), o["start"].clone()), (o["title"].clone(), o["end"].clone(), all_day));
+            }
+        }
+
+        let mut diffs = Vec::new();
+        for (k, v) in &theirs {
+            match mine.get(k) {
+                None => diffs.push(format!("only khal: {k:?} {v:?}")),
+                Some(m) if m != v => diffs.push(format!("differs: {k:?} khal={v:?} mine={m:?}")),
+                _ => {}
+            }
+        }
+        for (k, v) in &mine {
+            if !theirs.contains_key(k) {
+                diffs.push(format!("only mine: {k:?} {v:?}"));
+            }
+        }
+        for d in &diffs {
+            println!("{d}");
+        }
+        println!("khal {} / mine {} / diffs {}", theirs.len(), mine.len(), diffs.len());
+        assert!(diffs.is_empty());
+    }
+}
