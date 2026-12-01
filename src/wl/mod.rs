@@ -11,7 +11,7 @@ use smithay_client_toolkit::{
     output::{OutputHandler, OutputState},
     reexports::{
         calloop::{
-            EventLoop, RegistrationToken, channel,
+            EventLoop, LoopHandle, RegistrationToken, channel,
             timer::{TimeoutAction, Timer},
         },
         calloop_wayland_source::WaylandSource,
@@ -39,6 +39,22 @@ use wayland_client::{
 };
 
 const HEIGHT: u32 = 48;
+const MIN_FRAME: Duration = Duration::from_millis(16);
+
+/// Replaces the pending repaint timer with one firing after `delay` (none if `None`).
+fn arm_repaint(handle: &LoopHandle<App>, slot: &mut Option<RegistrationToken>, delay: Option<Duration>) {
+    if let Some(t) = slot.take() {
+        handle.remove(t);
+    }
+    *slot = delay.and_then(|d| {
+        handle
+            .insert_source(Timer::from_duration(d), |_, _, app| {
+                app.dirty = true;
+                TimeoutAction::Drop
+            })
+            .ok()
+    });
+}
 
 /// Per-frame output of the bar UI.
 #[derive(Default)]
@@ -55,10 +71,11 @@ struct App {
     compositor: CompositorState,
     layer_shell: LayerShell,
     shm: Shm,
-    conn: Connection,
-    // Declared before `layer`: the EGL window must go before its wl_surface.
+    // Field order is drop order: EGL state, then its wl_surface, then the connection
+    // (dropping the last Connection disconnects the display and destroys all proxies).
     gl: Option<Gl>,
     layer: LayerSurface,
+    conn: Connection,
     pointer: Option<wl_pointer::WlPointer>,
     /// Logical size from the last configure; `None` until the first one.
     size: Option<(u32, u32)>,
@@ -97,7 +114,7 @@ pub fn run(
     // Test hook: print "frame N" per drawn frame (fullscreen-cover test).
     let debug_frames = std::env::var("STATUSBAR_DEBUG_FRAMES").is_ok_and(|v| v == "1");
     // Test hook: tick every N ms instead of on the minute.
-    let tick_override = std::env::var("STATUSBAR_TICK_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis);
+    let tick_override = std::env::var("STATUSBAR_TICK_MS").ok().and_then(|v| v.parse().ok()).filter(|&ms: &u64| ms > 0).map(Duration::from_millis);
 
     let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
     let (globals, queue) = registry_queue_init::<App>(&conn).map_err(|e| e.to_string())?;
@@ -145,12 +162,21 @@ pub fn run(
     let mut frame = Frame::default();
     let mut frames = 0u64;
     let mut repaint: Option<RegistrationToken> = None;
+    let mut last_draw: Option<Instant> = None;
     loop {
         if let Err(e) = event_loop.dispatch(None, &mut app) {
             eprintln!("statusbar: wayland connection lost: {e}");
+            app.gl = None; // tear down EGL while the display is still connected
             return Ok(());
         }
         let (Some((w, h)), true, true) = (app.size, app.dirty, app.gl.is_some()) else { continue };
+        // Pace to ~60 Hz without frame callbacks (sway withholds them while the bar is covered).
+        let since = last_draw.map_or(MIN_FRAME, |t: Instant| t.elapsed());
+        if since < MIN_FRAME {
+            arm_repaint(&handle, &mut repaint, Some(MIN_FRAME - since));
+            continue;
+        }
+        last_draw = Some(Instant::now());
         app.dirty = false;
 
         let mut raw = egui::RawInput {
@@ -177,20 +203,8 @@ pub fn run(
             eprintln!("frame {frames}");
         }
 
-        if let Some(t) = repaint.take() {
-            handle.remove(t);
-        }
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
-        if delay != Duration::MAX {
-            // Floor at ~60 Hz so an animating egui can't spin the loop.
-            let timer = Timer::from_duration(delay.max(Duration::from_millis(16)));
-            repaint = handle
-                .insert_source(timer, |_, _, app| {
-                    app.dirty = true;
-                    TimeoutAction::Drop
-                })
-                .ok();
-        }
+        arm_repaint(&handle, &mut repaint, (delay != Duration::MAX).then(|| delay.max(MIN_FRAME)));
     }
 }
 
