@@ -455,13 +455,25 @@ mod tests {
         let uuid = parse_added_uuid(&out).expect("uuid in add output");
         let _guard = Cleanup(uuid.clone());
 
-        for pw in ["  lead and trail  ", "has # hash", "q\"uote's", "pässwörd"] {
+        for pw in [
+            "  lead and trail  ",
+            "has # hash",
+            "q\"uote's",
+            "pässwörd",
+            "co:lon\\back1",
+        ] {
             set_psk(&uuid, pw)
                 .and_then(|c| run(&c))
                 .unwrap_or_else(|e| panic!("set {pw:?}: {e}"));
-            let got = run(&get_psk(&uuid)).expect("get psk");
-            let got = crate::terse::split(got.strip_suffix('\n').unwrap_or(&got)).join(":");
+            let out = run(&get_psk(&uuid)).expect("get psk");
+            let got = crate::terse::split(out.strip_suffix('\n').unwrap_or(&out)).join(":");
             assert_eq!(got, pw, "round trip of {pw:?}");
+            // The exact path a failed password update restores from.
+            assert_eq!(
+                crate::connect::old_psk_from_output(&out).as_deref(),
+                Some(pw),
+                "restore path for {pw:?}"
+            );
         }
 
         // A PSK NM rejects (63 chars but 126 bytes): the editor exits 0, but
