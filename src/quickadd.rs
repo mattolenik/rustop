@@ -115,17 +115,16 @@ fn time_cands(b: &[u8], i: usize) -> Vec<(usize, T)> {
     let mut v = vec![];
     if let Some((h, j)) = digs(b, i, 1, 2) {
         let mut opts = vec![];
-        if b.get(j) == Some(&b':') {
-            if let Some((m, k)) = digs(b, j + 1, 2, 2) {
+        if b.get(j) == Some(&b':')
+            && let Some((m, k)) = digs(b, j + 1, 2, 2) {
                 opts.push((m, k));
             }
-        }
         opts.push((0, j));
         for (m, j) in opts {
             let j = ws(b, j);
             if let Some(&c) = b.get(j).filter(|c| **c == b'a' || **c == b'p') {
                 let mut k = j + 1;
-                for ch in [b'.', b'm', b'.'] {
+                for ch in *b".m." {
                     if b.get(k) == Some(&ch) {
                         k += 1;
                     }
@@ -133,11 +132,10 @@ fn time_cands(b: &[u8], i: usize) -> Vec<(usize, T)> {
                 v.push((k, T::Ap(h, m, Some(c))));
             }
         }
-        if b.get(j) == Some(&b':') {
-            if let Some((m, k)) = digs(b, j + 1, 2, 2) {
+        if b.get(j) == Some(&b':')
+            && let Some((m, k)) = digs(b, j + 1, 2, 2) {
                 v.push((k, T::H24(h, m)));
             }
-        }
     }
     if let Some(e) = lit(b, i, "noon") {
         v.push((e, T::Word(12)));
@@ -173,7 +171,7 @@ fn time_range(l: &str) -> Option<(usize, usize, T, T)> {
     let tail = |b: &[u8], ae: usize, seps: &[&str]| -> Option<(usize, T)> {
         let j = ws(b, ae);
         seps.iter().filter_map(|s| lit(b, j, s)).find_map(|k| {
-            time_cands(b, ws(b, k)).into_iter().find(|(e, _)| eok(b, *e)).map(|x| x)
+            time_cands(b, ws(b, k)).into_iter().find(|(e, _)| eok(b, *e))
         })
     };
     let starts = |b: &[u8], i: usize| -> Vec<usize> {
@@ -240,7 +238,7 @@ fn date_cands(b: &[u8], i: usize) -> Vec<(usize, D)> {
         }
     }
     // weekday, optionally next/this
-    let (w0, e0) = alpha(b, i);
+    let w0 = alpha(b, i).0;
     for (s, next) in [(first_lit(b, i, &["next", "this"]).and_then(|j| ws1(b, j)), w0 == "next"), (Some(i), false)] {
         if let Some(s) = s {
             let (w, e) = alpha(b, s);
@@ -267,7 +265,6 @@ fn date_cands(b: &[u8], i: usize) -> Vec<(usize, D)> {
     }
     // Mon 5th [, 2027]
     let (w, e) = alpha(b, i);
-    let _ = (w0, e0);
     if let Some(mo) = lookup(&MONTHS, w) {
         let j = if b.get(e) == Some(&b'.') { e + 1 } else { e };
         if let Some((d, k)) = ws1(b, j).and_then(|j| digs(b, j, 1, 2)) {
@@ -279,8 +276,8 @@ fn date_cands(b: &[u8], i: usize) -> Vec<(usize, D)> {
         }
     }
     // 5th [of] Mon [, 2027]
-    if let Some((d, j)) = digs(b, i, 1, 2) {
-        if let Some(j) = ws1(b, ord(b, j)) {
+    if let Some((d, j)) = digs(b, i, 1, 2)
+        && let Some(j) = ws1(b, ord(b, j)) {
             let (w1, e1) = alpha(b, j);
             let j = if w1 == "of" { ws1(b, e1).unwrap_or(j) } else { j };
             let (w, e) = alpha(b, j);
@@ -292,24 +289,20 @@ fn date_cands(b: &[u8], i: usize) -> Vec<(usize, D)> {
                 v.push((k, D::Md(mo, d, None)));
             }
         }
-    }
     // 2026-12-05
-    if let Some((y, j)) = digs(b, i, 4, 4) {
-        if let Some((m, j)) = lit(b, j, "-").and_then(|j| digs(b, j, 2, 2)) {
-            if let Some((d, j)) = lit(b, j, "-").and_then(|j| digs(b, j, 2, 2)) {
+    if let Some((y, j)) = digs(b, i, 4, 4)
+        && let Some((m, j)) = lit(b, j, "-").and_then(|j| digs(b, j, 2, 2))
+            && let Some((d, j)) = lit(b, j, "-").and_then(|j| digs(b, j, 2, 2)) {
                 v.push((j, D::Iso(y as i32, m, d)));
             }
-        }
-    }
     // 12/5[/27]
-    if let Some((a, j)) = digs(b, i, 1, 2) {
-        if let Some((c, j)) = lit(b, j, "/").and_then(|j| digs(b, j, 1, 2)) {
+    if let Some((a, j)) = digs(b, i, 1, 2)
+        && let Some((c, j)) = lit(b, j, "/").and_then(|j| digs(b, j, 1, 2)) {
             if let Some((y, e)) = lit(b, j, "/").and_then(|j| digs(b, j, 2, 4)) {
                 v.push((e, D::Slash(a, c, Some(y as i32))));
             }
             v.push((j, D::Slash(a, c, None)));
         }
-    }
     v
 }
 
@@ -436,7 +429,7 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
                 return None;
             }
             let j = ws1(b, e)?;
-            date_cands(b, j).into_iter().find(|(e, _)| eok(b, *e)).map(|(e, d)| (e, d))
+            date_cands(b, j).into_iter().find(|(e, _)| eok(b, *e))
         }) {
             until = Some(resolve(d, today)?);
             cut(&mut s, &mut l, a, e);
@@ -456,7 +449,7 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
         cut(&mut s, &mut l, a, e);
     } else if let Some((a, e, t)) = scan(&l, |b, i| {
         let starts = [lit(b, i, "at").and_then(|j| ws1(b, j)), lit(b, i, "@").map(|j| ws(b, j)), Some(i)];
-        starts.into_iter().flatten().find_map(|s| time_cands(b, s).into_iter().find(|(e, _)| eok(b, *e)).map(|(e, t)| (e, t)))
+        starts.into_iter().flatten().find_map(|s| time_cands(b, s).into_iter().find(|(e, _)| eok(b, *e)))
     }) {
         start_time = Some(to_time(t, None)?);
         cut(&mut s, &mut l, a, e);
@@ -472,8 +465,8 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
                 if let Some((m, k)) = lit(b, k, "h").and_then(|k| digs(b, ws(b, k), 1, 9)) {
                     let k = ws(b, k);
                     if let Some(mut e) = lit(b, k, "m") {
-                        e = lit(b, e, "in").map_or(e, |x| x);
-                        e = lit(b, e, "s").map_or(e, |x| x);
+                        e = lit(b, e, "in").unwrap_or(e);
+                        e = lit(b, e, "s").unwrap_or(e);
                         if eok(b, e) {
                             return Some((e, TimeDelta::minutes(h as i64 * 60 + m as i64)));
                         }
@@ -513,7 +506,6 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
 
     // dates: span, then month-day span, then single
     let seps = ["-", "–", "to", "until", "till", "thru", "through"];
-    let mut single = false;
     if let Some((a, e, (da, db))) = scan(&l, |b, i| {
         let starts = [lit(b, i, "from").and_then(|j| ws1(b, j)), Some(i)];
         starts.into_iter().flatten().find_map(|s| {
@@ -542,20 +534,17 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
         start_date = Some(sd);
         end_date = Some(safe_date(sd.year(), sd.month(), d2)?);
         cut(&mut s, &mut l, a, e);
-    } else if let Some((a, e, d)) = scan(&l, |b, i| date_at(b, i, "on").map(|(e, d)| (e, d))) {
+    } else if let Some((a, e, d)) = scan(&l, |b, i| date_at(b, i, "on")) {
         if start_date.is_some() && had_rep {
             return Err("give either 'every <weekday>' or a start date, not both".into());
         }
         start_date = Some(resolve(d, today)?);
-        single = true;
         cut(&mut s, &mut l, a, e);
     }
-    let _ = single;
-    if let (Some(e), Some(st)) = (end_date, start_date) {
-        if e < st {
+    if let (Some(e), Some(st)) = (end_date, start_date)
+        && e < st {
             return Err("end date is before start date".into());
         }
-    }
 
     // all-day marker
     while let Some((a, e, ())) = scan(&l, |b, i| {
@@ -578,16 +567,14 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
     let strip = |t: &str| t.trim_matches(|c| " ,-–".contains(c)).to_string();
     let mut title = strip(&s.split_whitespace().collect::<Vec<_>>().join(" "));
     for _ in 0..3 {
-        if let Some((f, rest)) = title.split_once(' ') {
-            if ["on", "at", "from", "for", "in"].contains(&f.to_lowercase().as_str()) {
+        if let Some((f, rest)) = title.split_once(' ')
+            && ["on", "at", "from", "for", "in"].contains(&f.to_lowercase().as_str()) {
                 title = rest.to_string();
             }
-        }
-        if let Some((rest, w)) = title.rsplit_once(' ') {
-            if ["on", "at", "from", "for", "in", "and"].contains(&w.to_lowercase().as_str()) {
+        if let Some((rest, w)) = title.rsplit_once(' ')
+            && ["on", "at", "from", "for", "in", "and"].contains(&w.to_lowercase().as_str()) {
                 title = rest.to_string();
             }
-        }
         title = strip(&title);
     }
     if title.is_empty() {

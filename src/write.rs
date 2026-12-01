@@ -171,7 +171,7 @@ mod tests {
         dr.until = Some(d(2027, 6, 1));
         let o = back(to_ics(&dr, "u2", LA, now()), d(2026, 12, 1), d(2027, 7, 1));
         let got: Vec<_> = o.iter().map(|o| o.start.date()).collect();
-        let want: Vec<_> = (0..7u32).map(|i| d(2026 + ((11 + i) / 12) as i32, (11 + i) % 12 + 1, 1)).collect();
+        let want: Vec<_> = (0..7u32).map(|i| d(2026 + i.div_ceil(12) as i32, (11 + i) % 12 + 1, 1)).collect();
         assert_eq!(got, want);
     }
 
