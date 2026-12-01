@@ -139,7 +139,7 @@ mod tests {
         Draft { title: title.into(), when, repeat: None, until: None, calendar_tag: None, alarm: None, location: None, notes: None }
     }
     fn cal() -> Calendar {
-        Calendar { id: "a".into(), name: "A".into(), color: None, dir: PathBuf::new(), read_only: false }
+        Calendar { name: "A".into(), color: None, dir: PathBuf::new(), read_only: false }
     }
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap()

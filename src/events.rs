@@ -29,7 +29,6 @@ fn limit_for(ical: &ICalendar) -> usize {
 pub const READ_ONLY: [&str; 2] = ["Contacts", "Holidays in United States"];
 
 pub struct Calendar {
-    pub id: String,
     pub name: String,
     pub color: Option<[u8; 3]>,
     pub dir: PathBuf,
@@ -99,7 +98,7 @@ pub fn load(root: &Path) -> Store {
             let name = read("displayname")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| id.clone());
+                .unwrap_or(id);
             let color = read("color").and_then(|s| parse_color(&s));
             let texts = std::fs::read_dir(&dir)
                 .into_iter()
@@ -113,7 +112,6 @@ pub fn load(root: &Path) -> Store {
             let read_only = READ_ONLY.contains(&name.as_str());
             (
                 Calendar {
-                    id,
                     name,
                     color,
                     dir,
@@ -301,7 +299,6 @@ mod tests {
     }
     fn cal(name: &str) -> Calendar {
         Calendar {
-            id: "a".into(),
             name: name.into(),
             color: None,
             dir: PathBuf::new(),
