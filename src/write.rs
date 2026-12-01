@@ -105,14 +105,20 @@ pub fn save(dir: &Path, uid: &str, ics: &str) -> std::io::Result<PathBuf> {
     Ok(dest)
 }
 
-pub fn sync_in_background() {
+fn vdirsyncer_sync() -> std::process::Command {
     use std::process::{Command, Stdio};
-    let _ = Command::new("vdirsyncer")
-        .arg("sync")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let mut cmd = Command::new("vdirsyncer");
+    cmd.arg("sync").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd
+}
+
+pub fn sync_in_background() {
+    let _ = vdirsyncer_sync().spawn();
+}
+
+/// Runs `vdirsyncer sync` and waits; true if it succeeded (false offline or if missing).
+pub fn sync_now() -> bool {
+    vdirsyncer_sync().status().is_ok_and(|s| s.success())
 }
 
 pub fn create(d: &Draft, cal: &Calendar, local: chrono_tz::Tz) -> std::io::Result<String> {

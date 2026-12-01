@@ -153,7 +153,6 @@ pub struct App {
     new_uid: Option<String>,
     scroll_to_day: bool,
     scroll_to_row: bool,
-    had_focus: bool,
 }
 
 impl App {
@@ -168,6 +167,14 @@ impl App {
         let asked = wanted_range(today, today, month);
         let _ = tx.send(Req::Load);
         let _ = tx.send(Req::Expand(asked));
+        // Fastmail can't push calendar changes, so pull them on open: show local data
+        // now, reload once the sync (~1.5 s) brings in edits/deletes made elsewhere.
+        let sync_tx = tx.clone();
+        std::thread::spawn(move || {
+            if write::sync_now() {
+                let _ = sync_tx.send(Req::Load);
+            }
+        });
         App {
             tx,
             rx,
@@ -187,7 +194,6 @@ impl App {
             new_uid: None,
             scroll_to_day: false,
             scroll_to_row: false,
-            had_focus: false,
         }
     }
 
@@ -287,15 +293,6 @@ impl App {
             self.highlight = step(self.highlight, self.rows().len(), up);
             self.scroll_to_row = true;
             self.new_uid = None;
-        }
-    }
-
-    /// Closes when the window loses focus, but not before it first had it.
-    fn close_on_focus_loss(&mut self, ctx: &egui::Context) {
-        match ctx.input(|i| i.viewport().focused) {
-            Some(true) => self.had_focus = true,
-            Some(false) if self.had_focus => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            _ => {}
         }
     }
 
@@ -522,7 +519,6 @@ impl App {
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.receive();
-        self.close_on_focus_loss(&ctx);
         self.handle_keys(&ctx);
         let zoom = ctx.animate_bool_with_time(Id::unique("zoom"), self.details.is_some(), 0.15);
         egui::CentralPanel::default()

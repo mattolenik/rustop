@@ -126,11 +126,10 @@ toolkits would abandon the template. Only sensible option.
   call, to fit the bar's 28 px height and 10 px margin; e.g.
   `move absolute position` computed in the toggle script, or
   `move position 100 ppt` then nudged).
-- **Closes** on: Escape at the top level, clicking the clock again, or
-  **losing keyboard focus** (clicking anywhere else). Close by sending
-  `ViewportCommand::Close` when `ctx.input(|i| i.viewport().focused)`
-  turns false *after having been true* (so it doesn't close before first
-  focus).
+- **Closes** on: Escape at the top level, or clicking the clock again.
+  It stays open when it loses focus (changed by Matt 2026-12-01: with
+  sway's focus following the mouse, close-on-focus-loss closed it as soon
+  as the pointer left it).
 - **Toggle script** `scripts/fantical-toggle` → `~/.local/bin`: if the
   window exists, `swaymsg '[app_id=me.olenik.fantical] kill'`; otherwise
   launch it. Clicking yambar doesn't move sway's keyboard focus, so the
@@ -343,7 +342,7 @@ build** and goes back to Matt: fix the gap, or fall back to khal.
   (`#RRGGBB` and `#RRGGBBAA`); list grouping (all-day first, multi-day
   on each day, Today always present); repeat-rule wording.
 - The khal comparison above.
-- By hand: open from the clock and `$mod+c`; click away closes; Escape
+- By hand: open from the clock and `$mod+c`; clicking away leaves it open; Escape
   levels; add an event and see it on Fastmail's web after the sync;
   measure launch-to-first-frame and idle CPU.
 
