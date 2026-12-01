@@ -56,10 +56,16 @@ meant to be a general yambar replacement.
    only and no capture. `layershellev` gives only a window handle. eframe/winit (including
    0.31 betas) has no layer-shell support (winit#2582 open).
 
-Renderer: **egui_glow over egui-wgpu**, measured on this machine with an eframe test window
-redrawing every 2 s. CPU and RAM were equal (about 0.05 % and 34 MB PSS each), but wgpu held
-**214 MB of VRAM against 17 MB** for glow. glow also allows importing capture dma-bufs as GL
-textures directly. Dependency count: about 113 crates against 177.
+Renderer: **egui_glow** (Matt's call, 2026-12-01, after the research in
+`docs/research/2026-12-01-renderer-backends.md`). Measured with an eframe test window redrawing
+every 2 s: CPU and RAM equal across backends (about 0.05 % and 34 MB PSS). wgpu's first-run
+214 MB of VRAM was its allocator's block pre-reservation; tuned (`MemoryHints::Manual`, 4 MiB)
+it measured 23 MB VRAM + 4 MB GTT against glow's 17 + 12, so memory no longer separates them.
+glow wins on simplicity: no renderer code of ours, fewer crates (100 against 133 on the same
+base), and no FIFO-present freeze to design around. Vulkan options (egui-ash-renderer, own ash
+renderer, vulkano) were rejected: weeks of unsafe code for a gain of about 15 MB. OpenGL is not
+going away on this platform (radeonsi is actively developed; a move to Zink keeps EGL/GLES
+apps working).
 
 ## Decided
 
@@ -116,7 +122,14 @@ wakes the event loop; the UI never blocks):
 
 **Repaint policy:** redraw only on input, a data update whose visible text changed, or the
 minute tick. Use egui's `repaint_delay` for anything egui itself animates, via a calloop
-timer. Request `wl_surface.frame` only when drawing; `eglSwapInterval(0)`.
+timer. Request `wl_surface.frame` only when drawing. **`eglSwapInterval(0)` is required:**
+sway 1.12 has no `wp_fifo_v1` and sends no frame callbacks to a surface it isn't showing
+(e.g. under a fullscreen window), so a vsynced swap could block the single event-loop thread
+forever. (Confirmed for Mesa's Vulkan WSI; EGL's behaviour unverified, so test it early: redraw
+while a fullscreen window covers the bar.)
+
+**Font atlas:** tell egui `max_texture_side = 2048`. By default it sizes the glyph atlas to the
+GPU's limit (16384 here), which wastes VRAM on any backend.
 
 **App icons:** sway `app_id` (or X11 `window_properties.class`) → `.desktop` file in
 `/usr/share/applications` and `~/.local/share/applications` (match on file name, then
@@ -138,9 +151,18 @@ Close session and popup on leave. Facts from the research, tested on this machin
 - If the window has no buffer, wlroots sends **neither `ready` nor `failed`**. Every capture
   needs a timeout (show the icon large instead).
 - A session can send `stopped` (e.g. on resize); reopen it.
-- Buffers come at full window size (a 4K window is 33 MB in shm). Prefer the dma-buf path
-  imported as a GL texture (`EGL_EXT_image_dma_buf_import`), with shm as fallback;
-  downscale on the GPU.
+- **The client allocates the capture buffer.** The session advertises a shm format and
+  dma-buf format/modifier lists; the bar creates a `wl_buffer` of the advertised size and
+  attaches it. Buffers are full window size (a 4K window is 33 MB in shm). Prefer dma-buf:
+  allocate with `EGL_MESA_image_dma_buf_export` (present in eglinfo here) or gbm, wrap via
+  `zwp_linux_dmabuf_v1` `create_immed`, sample it as a GL texture; shm as fallback.
+  Downscale on the GPU (a few halving passes to ~400 px, to avoid aliasing).
+- **Modifiers:** sway offers five ARGB8888 modifiers. Avoid the 2-plane DCC modifier
+  `0x020000000096bb02`: its maximum size is 2560×2560, so a 5120-wide window fails. Prefer
+  single-plane `0x0200000000801b02`, then LINEAR; check the size limit per modifier.
+- **Sync (unverified):** it isn't confirmed that `ready` means the GPU write has finished.
+  Before sampling, wait on the buffer's fence (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, or
+  `EGL_ANDROID_native_fence_sync`); about 30 lines.
 
 **Testing alongside yambar:** running both stacks their reserved strips, so popups sit lower until yambar is stopped. Expected, not a bug.
 
