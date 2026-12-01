@@ -132,7 +132,10 @@ mod tests {
     #[test]
     fn connections_keep_wifi_only() {
         let c = parse_connections(CONNS);
-        assert!(c.iter().all(|(n, _, _)| n != "lo" && !n.starts_with("Wired")));
+        assert!(
+            c.iter()
+                .all(|(n, _, _)| n != "lo" && !n.starts_with("Wired"))
+        );
         assert!(c.iter().any(|(n, _, _)| n == "Lakeside"));
     }
 

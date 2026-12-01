@@ -1,6 +1,8 @@
 // Template: replace wifi-panel (binary/app_id suffix) and Wi-Fi (window title),
 // and set the initial size for the window mode you chose.
+mod iw;
 mod lock;
+mod model;
 mod nm;
 mod terse;
 mod theme;
@@ -32,5 +34,9 @@ fn main() -> eframe::Result {
             .with_inner_size([380.0, 420.0]),
         ..Default::default()
     };
-    eframe::run_native("Wi-Fi", options, Box::new(|cc| Ok(Box::new(ui::App::new(cc)))))
+    eframe::run_native(
+        "Wi-Fi",
+        options,
+        Box::new(|cc| Ok(Box::new(ui::App::new(cc)))),
+    )
 }
