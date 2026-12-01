@@ -1,6 +1,7 @@
 mod lock;
 mod model;
 mod sway;
+mod sys;
 mod theme;
 #[cfg(test)]
 mod test_util;
