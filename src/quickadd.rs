@@ -611,8 +611,24 @@ fn parse_inner(text: &str, now: NaiveDateTime, sp: &mut Vec<Span>) -> Result<Dra
     // location: '@' to end
     let mut location = None;
     if let Some(i) = s.char_indices().find_map(|(i, c)| (c == '@' && (i == 0 || s[..i].ends_with(char::is_whitespace))).then_some(i)) {
-        location = Some(s[i + 1..].trim().trim_matches(|c| c == ' ' || c == ',').to_string()).filter(|x| !x.is_empty());
-        sp.push(Span { start: i, end: s.trim_end().len(), kind: SpanKind::Location });
+        // Earlier cuts left blank padding in here; keep only the real tokens.
+        let words = s[i + 1..].split_whitespace().collect::<Vec<_>>().join(" ");
+        location = Some(words.trim_matches(|c| c == ' ' || c == ',').to_string()).filter(|x| !x.is_empty());
+        let end = s.trim_end().len();
+        let mut run = None;
+        for (k, b) in s.bytes().enumerate().take(end).skip(i) {
+            match (b.is_ascii_whitespace(), run) {
+                (false, None) => run = Some(k),
+                (true, Some(a)) => {
+                    sp.push(Span { start: a, end: k, kind: SpanKind::Location });
+                    run = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(a) = run {
+            sp.push(Span { start: a, end, kind: SpanKind::Location });
+        }
         s.truncate(i);
     }
 
@@ -821,7 +837,9 @@ mod tests {
     fn joined(v: &[(SpanKind, &str)], k: SpanKind) -> String {
         v.iter().filter(|(x, _)| *x == k).flat_map(|(_, s)| s.chars()).filter(|c| *c != ' ').collect()
     }
-    const SPAN_INPUTS: [&str; 5] = [
+    const SPAN_INPUTS: [&str; 7] = [
+        "Coffee @ Blue Bottle tomorrow 9am with Sam",
+        "Lunch @ Joe's #fam downtown fri noon",
         "Lunch with Sam fri noon @ Joe's #fam !15m",
         "Pay rent monthly 12/1 until 6/1/27 :: from checking",
         "Café 🎉 tomorrow 3pm",
@@ -833,7 +851,7 @@ mod tests {
     fn spans_by_kind() {
         let v = texts("Lunch with Sam fri noon @ Joe's #fam !15m");
         assert_eq!(joined(&v, SpanKind::Date), "frinoon");
-        assert!(v.contains(&(SpanKind::Location, "@ Joe's")));
+        assert_eq!(joined(&v, SpanKind::Location), "@Joe's");
         assert!(v.contains(&(SpanKind::Calendar, "#fam")));
         assert!(v.contains(&(SpanKind::Alarm, "!15m")));
         assert!(!v.iter().any(|(_, s)| s.contains("Lunch")));
@@ -870,6 +888,27 @@ mod tests {
                 assert!(w[0].start <= w[1].start && w[0].end <= w[1].start, "{i}: {w:?}");
             }
         }
+    }
+
+    #[test]
+    fn location_excludes_later_tokens() {
+        let input = "Coffee @ Blue Bottle tomorrow 9am with Sam";
+        let (r, sp) = spans_of(input);
+        assert_eq!(r.unwrap().location.as_deref(), Some("Blue Bottle with Sam"));
+        let v = texts(input);
+        let d = joined(&v, SpanKind::Date);
+        assert!(d.contains("tomorrow") && d.contains("9am"));
+        let over = |a: &Span, b: &Span| a.start < b.end && b.start < a.end;
+        for l in sp.iter().filter(|s| s.kind == SpanKind::Location) {
+            assert!(!sp.iter().any(|d| d.kind == SpanKind::Date && over(l, d)));
+        }
+        let input = "Lunch @ Joe's #fam downtown fri noon";
+        let (r, sp) = spans_of(input);
+        let d = r.unwrap();
+        assert_eq!((d.calendar_tag.as_deref(), d.location.as_deref()), (Some("fam"), Some("Joe's downtown")));
+        let tag = sp.iter().find(|s| &input[s.start..s.end] == "#fam").unwrap();
+        assert_eq!(tag.kind, SpanKind::Calendar);
+        assert!(!sp.iter().any(|l| l.kind == SpanKind::Location && over(l, tag)));
     }
 
     #[test]

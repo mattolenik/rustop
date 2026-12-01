@@ -148,6 +148,11 @@ fn span_color(kind: SpanKind, cal: Color32) -> Color32 {
 
 /// The quick-add text with its recognised spans coloured. Spans may be stale for one
 /// frame (the edit lays out before we re-parse) or overlap, so bad ones are skipped.
+/// Dark colours (those wanting light ink) vanish on the dark input box; lift them toward the text colour.
+fn readable_on_dark(c: Color32) -> Color32 {
+    if theme::on_color(c) == theme::TEXT { c.lerp_to_gamma(theme::TEXT, 0.5) } else { c }
+}
+
 fn input_job(text: &str, spans: &[Span], cal: Color32) -> LayoutJob {
     let fmt = |c| TextFormat::simple(FontId::proportional(14.0), c);
     let mut job = LayoutJob::default();
@@ -298,7 +303,7 @@ impl App {
         let span = self.spans.iter().find(|s| s.kind == SpanKind::Calendar);
         match (&self.store, span.and_then(|s| self.text.get(s.start + 1..s.end))) {
             (Some(store), Some(tag)) => {
-                events::resolve(Some(tag), &store.calendars).map_or(theme::RED, |c| theme::cal_color(c.color))
+                events::resolve(Some(tag), &store.calendars).map_or(theme::RED, |c| readable_on_dark(theme::cal_color(c.color)))
             }
             _ => theme::OVERLAY0,
         }
@@ -455,7 +460,13 @@ impl App {
                         .fill(theme::SURFACE0)
                         .corner_radius(6.0)
                         .inner_margin(Margin::symmetric(7, 1))
-                        .show(ui, |ui| ui.label(RichText::new(format!("● {name}")).size(11.0).color(color)));
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                ui.label(RichText::new("●").size(11.0).color(color));
+                                ui.label(RichText::new(name).size(11.0).color(theme::TEXT));
+                            })
+                        });
                     ui.add(egui::Label::new(RichText::new(rest).size(12.0)).truncate());
                 });
             }
@@ -804,6 +815,24 @@ mod tests {
     }
 
     #[test]
+    fn readable_on_dark_lifts_dark_colours() {
+        let lum = |c: Color32| u32::from(c.r()) * 3 + u32::from(c.g()) * 6 + u32::from(c.b());
+        let dark = Color32::from_rgb(0x71, 0x1a, 0x76);
+        assert!(readable_on_dark(dark) != dark && lum(readable_on_dark(dark)) > lum(dark));
+        let light = Color32::from_rgb(0xa6, 0xe3, 0xa1);
+        assert_eq!(readable_on_dark(light), light);
+    }
+
+    #[test]
+    fn later_tokens_after_location_keep_their_colour() {
+        let now = d(2026, 11, 28).and_hms_opt(10, 0, 0).unwrap();
+        let text = "Coffee @ Blue Bottle tomorrow 9am with Sam";
+        let (_, spans) = quickadd::parse_with_spans(text, now);
+        let r = runs(text, &spans, theme::RED);
+        assert!(r.iter().any(|(t, c)| t.trim() == "9am" && *c == theme::YELLOW));
+    }
+
+    #[test]
     fn input_colours_follow_spans() {
         let now = d(2026, 12, 1).and_hms_opt(9, 0, 0).unwrap();
         let text = "Lunch fri noon @ Joe's #fam !15m weekly :: bring cake";
@@ -815,7 +844,8 @@ mod tests {
             ("Lunch", theme::TEXT),
             ("fri", theme::YELLOW),
             ("noon", theme::YELLOW),
-            ("@ Joe's", theme::GREEN),
+            ("@", theme::GREEN),
+            ("Joe's", theme::GREEN),
             ("#fam", cal),
             ("!15m", theme::PEACH),
             ("weekly", theme::MAUVE),
