@@ -1,3 +1,4 @@
+#![allow(dead_code)] // removed in Task 11
 use crate::model::ScratchWin;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
