@@ -38,6 +38,19 @@ impl SortSpec {
     }
 }
 
+/// A sort named on the command line: `cpu` and `mem` start descending
+/// (biggest first), `name` and `pid` ascending.
+pub fn parse_sort(name: &str) -> Option<SortSpec> {
+    let key = match name {
+        "cpu" => SortKey::Cpu,
+        "mem" => SortKey::Mem,
+        "name" => SortKey::Name,
+        "pid" => SortKey::Pid,
+        _ => return None,
+    };
+    Some(SortSpec { key, descending: matches!(key, SortKey::Cpu | SortKey::Mem) })
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ViewState {
     pub expanded: HashSet<ProcKey>,
@@ -222,6 +235,15 @@ mod tests {
 
     fn names(r: &[Row]) -> Vec<&str> {
         r.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn sort_names_from_the_command_line() {
+        assert_eq!(parse_sort("cpu"), Some(SortSpec { key: SortKey::Cpu, descending: true }));
+        assert_eq!(parse_sort("mem"), Some(SortSpec { key: SortKey::Mem, descending: true }));
+        assert_eq!(parse_sort("name"), Some(SortSpec { key: SortKey::Name, descending: false }));
+        assert_eq!(parse_sort("pid"), Some(SortSpec { key: SortKey::Pid, descending: false }));
+        assert_eq!(parse_sort("bogus"), None);
     }
 
     #[test]

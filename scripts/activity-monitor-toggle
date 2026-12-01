@@ -1,10 +1,14 @@
 #!/bin/sh
 # Pull-out behaviour for the activity monitor on sway, run from yambar:
 # - focused        -> close it
-# - open elsewhere -> focus it
+# - open elsewhere -> focus it (its current sort is kept)
 # - not running    -> open it as a new column at the right of the workspace
-#                     (sway's for_window rule sizes it)
+#                     (sway's for_window rule sizes it), sorted by $1
+#
+# Usage: activity-monitor-toggle [cpu|mem|name|pid]
 set -eu
+
+SORT=${1:-}
 
 APP_ID=me.olenik.activity-monitor
 BIN=${ACTIVITY_MONITOR_BIN:-"$HOME/.local/bin/activity-monitor"}
@@ -28,5 +32,8 @@ last=$(swaymsg -t get_workspaces | jq -r '.[] | select(.focused) | .name' | {
 })
 if [ -n "$last" ]; then
   swaymsg -q "[con_id=$last] focus"
+fi
+if [ -n "$SORT" ]; then
+  exec "$BIN" --sort "$SORT"
 fi
 exec "$BIN"

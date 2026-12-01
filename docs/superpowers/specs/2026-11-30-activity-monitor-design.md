@@ -234,7 +234,12 @@ Example from the live session:
   collapsed, own value when expanded). Fine; avoids a confusing mismatch
   between visible numbers and order.
 - Click a header to sort by it; click again to reverse. **Default: Name
-  ascending** (decided by Matt), case-insensitive. CPU% and Mem sort
+  ascending** (decided by Matt), case-insensitive.
+- **Initial sort from the bar (decided by Matt):** `--sort cpu|mem|name|pid`
+  sets the sort at launch; cpu and mem start descending. yambar's CPU item
+  opens with `cpu`, the memory and swap items with `mem`. Clicking an item
+  while the monitor is already open only focuses it and keeps its sort; a
+  click while it's focused still closes it. CPU% and Mem sort
   descending on the first click.
 - Stability: ties break by PID so rows don't jitter between refreshes.
 - **Order freezes while you're interacting** (decided by Matt). Row order

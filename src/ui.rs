@@ -4,7 +4,7 @@ use crate::kill::{self, LiveSignaller, PendingKill};
 use crate::procs::{ProcKey, ProcSampler, Process, Users};
 use crate::sysinfo::{History, SystemSampler, SystemSnapshot};
 use crate::tree::{Tree, build_tree};
-use crate::view::{Row, SortKey, ViewState, first_match, order_map, visible_rows};
+use crate::view::{Row, SortKey, SortSpec, ViewState, first_match, order_map, visible_rows};
 use crate::{fmt, theme};
 use eframe::egui::{
     self, Align2, Color32, FontId, Id, Key, Rect, RichText, Sense, Stroke, Vec2, pos2,
@@ -56,9 +56,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext) -> App {
+    pub fn new(cc: &eframe::CreationContext, sort: SortSpec) -> App {
         theme::apply(&cc.egui_ctx);
-        App::build()
+        let mut app = App::build();
+        app.view.sort = sort;
+        app
     }
 
     fn build() -> App {
