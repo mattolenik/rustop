@@ -540,22 +540,29 @@ where
         )
     }
 
-    /// Deletes the profile a failed `connect_open` left behind: the one new
-    /// Wi-Fi profile for `ssid`. Anything ambiguous is left alone.
-    fn delete_created(&self, before: &[String], ssid: &str) {
-        let Some(after) = self.wifi_uuids() else {
-            return;
-        };
-        let created: Vec<&String> = after
-            .iter()
+    /// The one Wi-Fi profile for `ssid` that isn't in `before`; `None` when
+    /// there is none, or more than one (ambiguous).
+    fn created_profile(&self, before: &[String], ssid: &str) -> Option<String> {
+        let after = self.wifi_uuids()?;
+        let created: Vec<String> = after
+            .into_iter()
             .filter(|u| !before.contains(u))
             .filter(|u| {
                 self.sh(&cmd::profile_ssid(u))
                     .is_ok_and(|o| single_value(&o) == ssid)
             })
             .collect();
-        if let [uuid] = created.as_slice() {
-            let _ = self.sh(&cmd::delete(uuid));
+        match <[String; 1]>::try_from(created) {
+            Ok([uuid]) => Some(uuid),
+            Err(_) => None,
+        }
+    }
+
+    /// Deletes the profile a failed `connect_open` left behind. Anything
+    /// ambiguous is left alone.
+    fn delete_created(&self, before: &[String], ssid: &str) {
+        if let Some(uuid) = self.created_profile(before, ssid) {
+            let _ = self.sh(&cmd::delete(&uuid));
         }
     }
 
@@ -598,8 +605,11 @@ where
 
     /// New secured network; a failure deletes the profile created here.
     fn add_new(&self, dev: &str, ssid: &str, key_mgmt: &str, pw: &str) -> Result<(), String> {
+        let before = self.wifi_uuids();
         let out = self.sh(&cmd::add_profile(dev, ssid, key_mgmt))?;
+        // Unreadable output: find the profile that appeared, so it's guarded.
         let uuid = cmd::parse_added_uuid(&out)
+            .or_else(|| self.created_profile(before.as_deref()?, ssid))
             .ok_or_else(|| "Couldn't read the new profile's UUID".to_string())?;
         let guard = Attempt::new_profile(&uuid).with_runner(self.run.clone());
         self.sh(&cmd::set_psk(&uuid, pw)?)?;
@@ -1357,6 +1367,63 @@ mod tests {
         }));
         assert_eq!(deletes(&log), vec![cmd::delete(NEW_UUID)]);
         assert!(!actions(&log).contains(&cmd::set_autoconnect(NEW_UUID, true)));
+    }
+
+    /// `connection add` prints something unparseable; with `lists_new`, the
+    /// connection list then shows the new profile `u-new` for "New".
+    fn add_without_uuid(
+        log: &Log,
+        lists_new: bool,
+    ) -> impl Fn(&NmCmd) -> Result<String, String> + Clone + 'static {
+        let added = Rc::new(Cell::new(false));
+        fake(log, move |c| {
+            let l = line(c);
+            if l.contains("connection add") {
+                added.set(true);
+                return Some(Ok("Verbindung hinzugefügt\n".into()));
+            }
+            if added.get() && lists_new && c == &cmd::connections() {
+                return Some(Ok(
+                    "Home:u-home:802-11-wireless:100\nNew:u-new:802-11-wireless:0\n".into(),
+                ));
+            }
+            if c == &cmd::profile_ssid("u-new") {
+                return Some(Ok("New\n".into()));
+            }
+            l.contains("connection up")
+                .then(|| Err("Secrets were required, but not provided".into()))
+        })
+    }
+
+    #[test]
+    fn new_profile_found_by_diff_when_add_output_unreadable() {
+        let log: Log = Rc::default();
+        let mut c = core(add_without_uuid(&log, true), &log);
+        drive(&mut c, vec![password("New", "password1")]);
+        assert!(actions(&log).contains(&cmd::set_psk("u-new", "password1").unwrap()));
+        // The failed attempt still deletes the profile it created.
+        assert_eq!(deletes(&log), vec![cmd::delete("u-new")]);
+    }
+
+    #[test]
+    fn new_profile_not_found_reports_error() {
+        let log: Log = Rc::default();
+        let mut c = core(add_without_uuid(&log, false), &log);
+        let r = drive(&mut c, vec![password("New", "password1")]);
+        assert!(
+            non_snapshot(&r).contains(&Reply::NeedPassword {
+                ssid: "New".into(),
+                retry_saved: false,
+                error: Some("Couldn't read the new profile's UUID".into())
+            }),
+            "{r:?}"
+        );
+        assert!(deletes(&log).is_empty());
+        assert!(
+            !log.borrow()
+                .iter()
+                .any(|c| line(c).contains("connection up"))
+        );
     }
 
     #[test]
