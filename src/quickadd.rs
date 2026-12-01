@@ -28,6 +28,16 @@ pub struct Draft {
     pub notes: Option<String>,
 }
 
+impl Draft {
+    /// The event's first day: the first all-day date, or the timed start's date.
+    pub fn first_date(&self) -> NaiveDate {
+        match self.when {
+            When::AllDay { first, .. } => first,
+            When::Timed { start, .. } => start.date(),
+        }
+    }
+}
+
 const WEEKDAYS: [(&str, u32); 18] = [
     ("mon", 0), ("monday", 0), ("tue", 1), ("tues", 1), ("tuesday", 1), ("wed", 2), ("weds", 2),
     ("wednesday", 2), ("thu", 3), ("thur", 3), ("thurs", 3), ("thursday", 3), ("fri", 4),
@@ -599,11 +609,11 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
         let first = start_date.ok_or("no date or time found")?;
         When::AllDay { first, last: end_date.unwrap_or(first) }
     };
-    let first = match &when { When::AllDay { first, .. } => *first, When::Timed { start, .. } => start.date() };
-    if until.is_some_and(|u| u < first) {
+    let d = Draft { title, when, repeat, until, calendar_tag: cal, alarm, location, notes };
+    if d.until.is_some_and(|u| u < d.first_date()) {
         return Err("until is before the start".into());
     }
-    Ok(Draft { title, when, repeat, until, calendar_tag: cal, alarm, location, notes })
+    Ok(d)
 }
 
 #[cfg(test)]

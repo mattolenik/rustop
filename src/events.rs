@@ -423,57 +423,6 @@ mod tests {
         assert_eq!(s.calendars[0].color, Some([0x71, 0x1A, 0x76]));
     }
 
-    /// Parse khal's flat `{"k": "v", ...}` objects (string values only), one or more per line.
-    fn parse_flat_objects(line: &str) -> Vec<std::collections::HashMap<String, String>> {
-        let mut objs = Vec::new();
-        let mut it = line.chars().peekable();
-        let strings = |it: &mut std::iter::Peekable<std::str::Chars>| {
-            let mut s = String::new();
-            while let Some(c) = it.next() {
-                match c {
-                    '"' => return s,
-                    '\\' => match it.next() {
-                        Some('n') => s.push('\n'),
-                        Some('u') => {
-                            let h: String = it.by_ref().take(4).collect();
-                            s.push(
-                                u32::from_str_radix(&h, 16)
-                                    .ok()
-                                    .and_then(char::from_u32)
-                                    .unwrap_or('?'),
-                            );
-                        }
-                        Some(c) => s.push(c),
-                        None => {}
-                    },
-                    c => s.push(c),
-                }
-            }
-            s
-        };
-        let mut cur: Option<std::collections::HashMap<String, String>> = None;
-        let mut key: Option<String> = None;
-        while let Some(c) = it.next() {
-            match c {
-                '{' => cur = Some(Default::default()),
-                '}' => objs.extend(cur.take()),
-                '"' => {
-                    let s = strings(&mut it);
-                    match key.take() {
-                        None => key = Some(s),
-                        Some(k) => {
-                            if let Some(o) = cur.as_mut() {
-                                o.insert(k, s);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        objs
-    }
-
     /// Compares against `khal list` over the real data: `cargo test -- --ignored matches_khal --nocapture`.
     #[test]
     #[ignore]
@@ -517,21 +466,12 @@ mod tests {
             );
         }
 
+        // One event per line, fields split by the ASCII unit separator (never in titles).
         let out = std::process::Command::new("khal")
             .args([
                 "list",
-                "--json",
-                "title",
-                "--json",
-                "start",
-                "--json",
-                "end",
-                "--json",
-                "all-day",
-                "--json",
-                "calendar",
-                "--json",
-                "uid",
+                "--format",
+                "{calendar}\x1f{uid}\x1f{title}\x1f{start}\x1f{end}\x1f{all-day}",
                 "--day-format",
                 "",
                 &today.to_string(),
@@ -540,14 +480,13 @@ mod tests {
             .output()
             .expect("khal");
         let mut theirs = BTreeMap::new();
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            for o in parse_flat_objects(line) {
-                let all_day = o["all-day"] == "True";
-                theirs.insert(
-                    (o["calendar"].clone(), o["uid"].clone(), o["start"].clone()),
-                    (o["title"].clone(), o["end"].clone(), all_day),
-                );
-            }
+        for line in String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.is_empty()) {
+            let f: Vec<&str> = line.split('\x1f').collect();
+            let [cal, uid, title, start, end, all_day] = f[..] else { panic!("bad khal line: {line:?}") };
+            theirs.insert(
+                (cal.to_string(), uid.to_string(), start.to_string()),
+                (title.to_string(), end.to_string(), all_day == "True"),
+            );
         }
 
         let mut diffs = Vec::new();

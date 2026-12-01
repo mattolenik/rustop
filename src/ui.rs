@@ -2,7 +2,7 @@
 
 use crate::agenda::{self, Day};
 use crate::events::{self, Occurrence, Store};
-use crate::quickadd::{self, Draft, When};
+use crate::quickadd::{self, Draft};
 use crate::{theme, write};
 use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
 use eframe::egui::text::{LayoutJob, TextWrapping};
@@ -14,6 +14,24 @@ use std::sync::{Arc, mpsc};
 const LIST_DAYS: i64 = 42;
 const ROW_H: f32 = 22.0;
 const CELL_H: f32 = 34.0;
+/// A popup that regains focus syncs again only if the last sync is older than this.
+const RESYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Fastmail can't push calendar changes, so pull them: local data shows at once,
+/// and the worker reloads when the sync (~1.5 s) brings in edits/deletes made elsewhere.
+fn start_sync(tx: &mpsc::Sender<Req>) {
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        if write::sync_now() {
+            let _ = tx.send(Req::Load);
+        }
+    });
+}
+
+/// Sync again when focus comes back, unless we synced recently.
+fn should_resync(was_focused: bool, focused: bool, since_sync: std::time::Duration) -> bool {
+    focused && !was_focused && since_sync > RESYNC_AFTER
+}
 
 type Range = (NaiveDate, NaiveDate);
 
@@ -122,13 +140,6 @@ fn open_url(url: &str) {
         .spawn();
 }
 
-fn start_date(d: &Draft) -> NaiveDate {
-    match d.when {
-        When::AllDay { first, .. } => first,
-        When::Timed { start, .. } => start.date(),
-    }
-}
-
 pub struct App {
     tx: mpsc::Sender<Req>,
     rx: mpsc::Receiver<Reply>,
@@ -153,6 +164,9 @@ pub struct App {
     new_uid: Option<String>,
     scroll_to_day: bool,
     scroll_to_row: bool,
+    /// The popup can stay open for hours: these keep "today" and the data fresh.
+    focused: bool,
+    last_sync: std::time::Instant,
 }
 
 impl App {
@@ -167,14 +181,7 @@ impl App {
         let asked = wanted_range(today, today, month);
         let _ = tx.send(Req::Load);
         let _ = tx.send(Req::Expand(asked));
-        // Fastmail can't push calendar changes, so pull them on open: show local data
-        // now, reload once the sync (~1.5 s) brings in edits/deletes made elsewhere.
-        let sync_tx = tx.clone();
-        std::thread::spawn(move || {
-            if write::sync_now() {
-                let _ = sync_tx.send(Req::Load);
-            }
-        });
+        start_sync(&tx);
         App {
             tx,
             rx,
@@ -194,6 +201,8 @@ impl App {
             new_uid: None,
             scroll_to_day: false,
             scroll_to_row: false,
+            focused: false,
+            last_sync: std::time::Instant::now(),
         }
     }
 
@@ -246,7 +255,7 @@ impl App {
         let Ok(cal) = events::resolve(d.calendar_tag.as_deref(), &store.calendars) else { return };
         match write::create(d, cal, self.local) {
             Ok(uid) => {
-                self.sel = start_date(d);
+                self.sel = d.first_date();
                 self.month = self.sel.with_day(1).unwrap();
                 self.text.clear();
                 self.draft = None;
@@ -519,6 +528,13 @@ impl App {
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.receive();
+        self.today = Utc::now().with_timezone(&self.local).date_naive();
+        let focused = ctx.input(|i| i.viewport().focused) == Some(true);
+        if should_resync(self.focused, focused, self.last_sync.elapsed()) {
+            start_sync(&self.tx);
+            self.last_sync = std::time::Instant::now();
+        }
+        self.focused = focused;
         self.handle_keys(&ctx);
         let zoom = ctx.animate_bool_with_time(Id::unique("zoom"), self.details.is_some(), 0.15);
         egui::CentralPanel::default()
@@ -612,6 +628,15 @@ mod tests {
         assert_eq!(when_text(&occ(at(1, 0), at(4, 0), true, None)), "Tue Dec 1, 2026 – Thu Dec 3, 2026 · all-day");
         assert_eq!(when_text(&occ(at(1, 17), at(1, 21), false, None)), "Tue Dec 1, 2026 17:00–21:00");
         assert_eq!(when_text(&occ(at(5, 20), at(6, 1), false, None)), "Sat Dec 5, 2026 20:00 – Sun Dec 6, 2026 01:00");
+    }
+
+    #[test]
+    fn resyncs_only_on_focus_gain_after_a_while() {
+        let (long, short) = (RESYNC_AFTER + std::time::Duration::from_secs(1), std::time::Duration::from_secs(5));
+        assert!(should_resync(false, true, long));
+        assert!(!should_resync(false, true, short)); // just synced on open
+        assert!(!should_resync(true, true, long)); // still focused: no repeat every frame
+        assert!(!should_resync(true, false, long)); // losing focus
     }
 
     #[test]
