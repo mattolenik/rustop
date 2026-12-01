@@ -1,0 +1,11 @@
+#!/bin/sh
+# Toggle the fantical popup: close it if open, else launch it.
+# Run from the yambar clock and sway's $mod+c.
+set -eu
+
+APP_ID=me.olenik.fantical
+
+if swaymsg -t get_tree | jq -e --arg id "$APP_ID" '[.. | objects | select(.app_id? == $id)] | length > 0' >/dev/null; then
+  exec swaymsg -q "[app_id=$APP_ID] kill"
+fi
+exec "${FANTICAL_BIN:-$HOME/.local/bin/fantical}"
