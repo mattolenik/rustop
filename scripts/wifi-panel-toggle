@@ -1,6 +1,6 @@
 #!/bin/sh
-# Toggle a floating popup widget: close it if open, else launch it.
-# Run from a yambar on-click and/or a sway bindsym. Replace wifi-panel.
+# Toggle the wifi-panel popup: close it if open, else launch it.
+# Run from a yambar on-click and/or a sway bindsym.
 set -eu
 
 APP_ID=me.olenik.wifi-panel

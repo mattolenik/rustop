@@ -4,11 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-# Default backend and features (winit + wgpu): native Wayland, ~350 crates. Matt chose this.
+# Default backend and features (winit + wgpu): native Wayland.
 eframe = "0.37"
-# flock for the single-instance lock (and kill(2)/sysconf if the app needs them).
+# flock for the single-instance lock.
 libc = "0.2"
-# Add only what the app's data needs, with a reason in the commit message.
 
 [profile.release]
 strip = true
