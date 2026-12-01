@@ -757,7 +757,6 @@ mod tests {
         for x in ["x in 999999999 days", "x in 999999999 weeks", "x in 999999999 months"] {
             assert_eq!(parse(x, now()).unwrap_err(), "date out of range", "{x}");
         }
-    }
         // Durations are capped at 9 digits (~114k years), which stays inside chrono's range:
         // must not panic; the checked add guards any overflow.
         assert!(parse("x tomorrow 3pm for 99999999 hours", now()).is_ok());
