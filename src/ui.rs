@@ -152,6 +152,12 @@ impl App {
         }
     }
 
+    /// A scan is running: the rescan button's own, or the one after the
+    /// radio was switched on.
+    fn scanning(&self) -> bool {
+        matches!(self.busy.as_deref(), Some(SCANNING | worker::LOOKING))
+    }
+
     fn network(&self, ssid: &str) -> Option<&Network> {
         self.snap.as_ref()?.networks.iter().find(|n| n.ssid == ssid)
     }
@@ -300,7 +306,7 @@ impl App {
                     self.send(Req::Radio(!on));
                 }
                 ui.add_space(6.0);
-                if self.busy.as_deref() == Some(SCANNING) {
+                if self.scanning() {
                     ui.add_sized(vec2(24.0, 24.0), egui::Spinner::new().size(16.0));
                 } else {
                     let enabled = self.snap.is_some() && self.unavailable().is_none();
@@ -355,8 +361,8 @@ impl App {
             return;
         }
         if snap.networks.is_empty() {
-            let text = if self.busy.as_deref() == Some(SCANNING) {
-                "Looking for networks…"
+            let text = if self.scanning() {
+                worker::LOOKING
             } else {
                 "No networks found"
             };

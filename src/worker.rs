@@ -17,6 +17,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+/// Busy text while Wi-Fi comes up after the radio is switched on.
+pub const LOOKING: &str = "Looking for networks…";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Req {
     Refresh,
@@ -291,6 +294,11 @@ fn build_snapshot(
 
 // --- worker core ---
 
+/// After switching the radio on: poll the device every `RADIO_POLL`, at most
+/// `RADIO_POLLS` times (10 s), until it leaves `unavailable`.
+const RADIO_POLL: Duration = Duration::from_millis(500);
+const RADIO_POLLS: usize = 20;
+
 /// The UI has gone away (its receiver was dropped): stop quietly.
 #[derive(Debug)]
 struct Gone;
@@ -301,6 +309,8 @@ type Sent = Result<(), Gone>;
 struct Core<R> {
     run: R,
     snap: Snapshot,
+    /// `thread::sleep`; tests record the pauses instead.
+    pause: Box<dyn Fn(Duration)>,
 }
 
 impl<R> Core<R>
@@ -311,6 +321,7 @@ where
         Core {
             run,
             snap: Snapshot::default(),
+            pause: Box::new(thread::sleep),
         }
     }
 
@@ -397,10 +408,10 @@ where
                 self.sh(&cmd::delete(&uuid))
                     .map(|_| "Network forgotten".to_string()),
             )),
-            Req::Radio(on) => Some(Reply::Done(
-                self.sh(&cmd::set_radio(on))
-                    .map(|_| format!("Wi-Fi {}", if on { "on" } else { "off" })),
-            )),
+            Req::Radio(on) => match self.sh(&cmd::set_radio(on)) {
+                Ok(_) if on => return self.radio_on(send),
+                r => Some(Reply::Done(r.map(|_| "Wi-Fi off".to_string()))),
+            },
             Req::Connect { ssid } => Some(self.connect(ssid, send)?),
             Req::Password { ssid, password } => {
                 // Refused before anything runs, so there's nothing to refresh.
@@ -420,6 +431,40 @@ where
             send(r)?;
         }
         Ok(true)
+    }
+
+    /// Right after the user switched the radio on: the device is
+    /// `unavailable` for a moment and `nmcli monitor` won't report the scan
+    /// results, so wait (bounded) for the device, then scan, retrying a
+    /// refused scan once. Runs only after that action, never while idle.
+    fn radio_on(&mut self, send: &mut dyn FnMut(Reply) -> Sent) -> Result<bool, Gone> {
+        // Shows the radio as on; the busy line replaces "Wi-Fi is off".
+        self.refresh(send)?;
+        if self.snap.device.is_none() || self.snap.error.is_some() {
+            send(Reply::Done(Ok("Wi-Fi on".into())))?;
+            return Ok(true);
+        }
+        send(Reply::Busy(LOOKING.into()))?;
+        for _ in 0..RADIO_POLLS {
+            let state = self
+                .sh(&cmd::devices())
+                .ok()
+                .and_then(|o| nm::wifi_device(&o))
+                .map(|d| d.state);
+            if state.as_deref() != Some("unavailable") {
+                break;
+            }
+            (self.pause)(RADIO_POLL);
+        }
+        let (mut snap, mut scan_err) = scan_snapshot(&self.run, true);
+        if scan_err.is_some() {
+            (self.pause)(RADIO_POLL);
+            (snap, scan_err) = scan_snapshot(&self.run, true);
+        }
+        self.snap = snap;
+        send(Reply::Done(scan_err.map_or(Ok("Wi-Fi on".into()), Err)))?;
+        send(Reply::Snapshot(self.snap.clone()))?;
+        Ok(false)
     }
 
     fn connect(
@@ -895,6 +940,150 @@ mod tests {
                 cmd::set_radio(false)
             ]
         );
+    }
+
+    /// A system whose Wi-Fi device stays `unavailable` for the first
+    /// `unavailable_reads` device reads after the radio is switched on, and
+    /// whose `--rescan yes` list read fails `scan_failures` times.
+    fn radio_coming_up(
+        log: &Log,
+        unavailable_reads: usize,
+        scan_failures: usize,
+    ) -> impl Fn(&NmCmd) -> Result<String, String> + Clone + 'static {
+        let on = Rc::new(Cell::new(false));
+        let reads = Rc::new(Cell::new(0));
+        let scans = Rc::new(Cell::new(0));
+        fake(log, move |c| {
+            if c == &cmd::set_radio(true) {
+                on.set(true);
+                return Some(Ok(String::new()));
+            }
+            if !on.get() {
+                return (c == &cmd::radio()).then(|| Ok("disabled\n".into()));
+            }
+            if c == &cmd::devices() {
+                reads.set(reads.get() + 1);
+                let state = if reads.get() <= unavailable_reads {
+                    "unavailable"
+                } else {
+                    "disconnected"
+                };
+                return Some(Ok(format!(
+                    "lo:loopback:connected (externally)\nwlan0:wifi:{state}\n"
+                )));
+            }
+            if c == &cmd::wifi_list(true) && scans.get() < scan_failures {
+                scans.set(scans.get() + 1);
+                return Some(Err("Scanning not allowed while unavailable".into()));
+            }
+            None
+        })
+    }
+
+    /// Pauses the core would have slept, recorded instead.
+    fn record_pauses<R>(c: &mut Core<R>) -> Rc<RefCell<Vec<Duration>>> {
+        let pauses: Rc<RefCell<Vec<Duration>>> = Rc::default();
+        let p = pauses.clone();
+        c.pause = Box::new(move |d| p.borrow_mut().push(d));
+        pauses
+    }
+
+    fn device_reads_before_first_scan(log: &Log) -> usize {
+        log.borrow()
+            .iter()
+            .take_while(|c| *c != &cmd::wifi_list(true))
+            .filter(|c| *c == &cmd::devices())
+            .count()
+    }
+
+    #[test]
+    fn radio_on_waits_for_device_then_rescans() {
+        let log: Log = Rc::default();
+        let mut c = core(radio_coming_up(&log, 4, 0), &log);
+        let pauses = record_pauses(&mut c);
+        let r = drive(&mut c, vec![Req::Radio(true)]);
+        assert_eq!(
+            non_snapshot(&r),
+            vec![
+                Reply::Busy(LOOKING.into()),
+                Reply::Done(Ok("Wi-Fi on".into()))
+            ]
+        );
+        let Some(Reply::Snapshot(snap)) = r.last() else {
+            panic!("no snapshot last: {r:?}");
+        };
+        assert_eq!(snap.networks.len(), 4);
+        // Polled at 500 ms until the device left `unavailable`, then scanned.
+        assert!(!pauses.borrow().is_empty());
+        assert!(
+            pauses
+                .borrow()
+                .iter()
+                .all(|d| *d == Duration::from_millis(500))
+        );
+        assert!(device_reads_before_first_scan(&log) >= 5);
+        assert_eq!(
+            log.borrow()
+                .iter()
+                .filter(|x| *x == &cmd::wifi_list(true))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn radio_on_wait_is_bounded() {
+        let log: Log = Rc::default();
+        let mut c = core(radio_coming_up(&log, usize::MAX, 0), &log);
+        let pauses = record_pauses(&mut c);
+        let r = drive(&mut c, vec![Req::Radio(true)]);
+        let total: Duration = pauses.borrow().iter().sum();
+        assert!(total <= Duration::from_secs(10), "{total:?}");
+        assert!(total >= Duration::from_secs(9), "{total:?}");
+        assert!(matches!(r.last(), Some(Reply::Snapshot(_))));
+    }
+
+    #[test]
+    fn radio_on_retries_a_refused_scan_once() {
+        let log: Log = Rc::default();
+        let mut c = core(radio_coming_up(&log, 0, 1), &log);
+        record_pauses(&mut c);
+        let r = drive(&mut c, vec![Req::Radio(true)]);
+        assert!(
+            non_snapshot(&r).contains(&Reply::Done(Ok("Wi-Fi on".into()))),
+            "{r:?}"
+        );
+        let scans = |log: &Log| {
+            log.borrow()
+                .iter()
+                .filter(|x| *x == &cmd::wifi_list(true))
+                .count()
+        };
+        assert_eq!(scans(&log), 2);
+
+        let log: Log = Rc::default();
+        let mut c = core(radio_coming_up(&log, 0, usize::MAX), &log);
+        record_pauses(&mut c);
+        let r = drive(&mut c, vec![Req::Radio(true)]);
+        assert_eq!(scans(&log), 2);
+        assert!(
+            non_snapshot(&r).contains(&Reply::Done(Err(
+                "Scanning not allowed while unavailable".into()
+            ))),
+            "{r:?}"
+        );
+        assert!(matches!(r.last(), Some(Reply::Snapshot(_))));
+    }
+
+    #[test]
+    fn radio_off_does_not_wait_or_scan() {
+        let log: Log = Rc::default();
+        let mut c = core(fake(&log, |_| None), &log);
+        let pauses = record_pauses(&mut c);
+        let r = drive(&mut c, vec![Req::Radio(false)]);
+        assert_eq!(non_snapshot(&r), vec![Reply::Done(Ok("Wi-Fi off".into()))]);
+        assert!(pauses.borrow().is_empty());
+        assert!(!log.borrow().contains(&cmd::wifi_list(true)));
     }
 
     #[test]
