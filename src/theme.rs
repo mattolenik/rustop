@@ -1,5 +1,4 @@
 //! Catppuccin Mocha palette (matches yambar), egui visuals and MesloLGM Nerd Font.
-#![allow(dead_code)] // consumers arrive in later tasks
 
 use egui::{Color32, FontData, FontDefinitions, FontFamily};
 use std::sync::Arc;
@@ -13,6 +12,9 @@ pub const URGENT: Color32 = Color32::from_rgb(0xf3, 0x8b, 0xa8);
 /// Dark text on highlighted backgrounds.
 pub const DARK: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x2e);
 pub const BG: Color32 = Color32::BLACK;
+
+/// Bar text size; matched by eye to yambar's `MesloLGM Nerd Font:size=19` (see task 11 report).
+pub const FONT_SIZE: f32 = 19.0;
 
 const FONT_PATH: &str = "/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf";
 

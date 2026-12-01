@@ -1,5 +1,5 @@
-#![allow(dead_code)] // removed in Task 11
 //! App icon lookup (desktop file -> icon name -> file) and rasterising.
+use crate::model::Update;
 use egui::ColorImage;
 use resvg::tiny_skia::{Pixmap, PixmapPaint, Transform};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
@@ -159,10 +159,10 @@ pub fn fallback_glyph(app_id: &str) -> &'static str {
     }
 }
 
-const SIZE: u32 = 24; // adjusted in Task 11
+pub const SIZE: u32 = 24;
 
 /// Resolves and rasterises icons off the UI thread; one request per app_id (cached).
-pub fn spawn_loader(rx: mpsc::Receiver<String>, tx: Sender<(String, Option<ColorImage>)>) {
+pub fn spawn_loader(rx: mpsc::Receiver<String>, tx: Sender<Update>) {
     std::thread::spawn(move || {
         let home = std::env::var("HOME").unwrap_or_default();
         let apps = [format!("{home}/.local/share/applications"), "/usr/share/applications".into()].map(PathBuf::from);
@@ -179,7 +179,7 @@ pub fn spawn_loader(rx: mpsc::Receiver<String>, tx: Sender<(String, Option<Color
                     load(&path, SIZE)
                 })
                 .clone();
-            if tx.send((id, img)).is_err() {
+            if tx.send(Update::Icon(id, img)).is_err() {
                 break;
             }
         }
@@ -289,9 +289,7 @@ mod tests {
         spawn_loader(req_rx, tx);
         req_tx.send("no-such-app-xyz".into()).unwrap();
         let got = crate::test_util::drain(rx, 1, Duration::from_secs(5));
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].0, "no-such-app-xyz");
-        assert!(got[0].1.is_none());
+        assert_eq!(got, vec![Update::Icon("no-such-app-xyz".into(), None)]);
     }
 
     #[test]

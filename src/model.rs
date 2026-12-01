@@ -1,5 +1,4 @@
 //! Shared state types every module fills in (no logic).
-#![allow(dead_code)] // consumers arrive in later tasks; drop in Task 11
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Workspace {
@@ -66,4 +65,6 @@ pub enum Update {
     Net(Vec<Net>),
     Volume(Option<Volume>),
     Tick,
+    /// A loaded app icon (None if none was found), from the icon loader.
+    Icon(String, Option<egui::ColorImage>),
 }

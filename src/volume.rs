@@ -1,4 +1,3 @@
-#![allow(dead_code)] // removed in Task 11
 //! Default-sink volume via `pactl` (initial read + `pactl subscribe` events).
 use crate::model::{Update, Volume};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;

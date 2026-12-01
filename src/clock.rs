@@ -1,4 +1,3 @@
-#![allow(dead_code)] // consumed by Task 10
 
 /// Local ("Mon Dec 01", "13:51"); empty strings on any libc failure.
 pub fn now_strings() -> (String, String) {

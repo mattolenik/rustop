@@ -1,4 +1,3 @@
-#![allow(dead_code)] // removed in Task 11
 //! CPU and memory sampling from /proc.
 use crate::model::{Mem, Update};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;

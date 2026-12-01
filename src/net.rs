@@ -1,4 +1,3 @@
-#![allow(dead_code)] // removed in Task 11
 //! Wi-Fi (nmcli) and wired (carrier) status.
 use crate::model::{Net, Update};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;

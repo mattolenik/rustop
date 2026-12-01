@@ -1,5 +1,4 @@
 //! sway IPC (i3-ipc framing) client, the event worker and the command runner.
-#![allow(dead_code)] // consumers arrive in later tasks; drop in Task 11
 use super::tree;
 use crate::model::{ScratchWin, SwayState, Update};
 use serde_json::Value;
