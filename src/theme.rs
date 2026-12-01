@@ -7,8 +7,12 @@ pub const BASE: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x2e);
 pub const MANTLE: Color32 = Color32::from_rgb(0x18, 0x18, 0x25);
 pub const SURFACE0: Color32 = Color32::from_rgb(0x31, 0x32, 0x44);
 pub const SURFACE1: Color32 = Color32::from_rgb(0x45, 0x47, 0x5a);
+pub const SURFACE2: Color32 = Color32::from_rgb(0x58, 0x5b, 0x70);
+pub const OVERLAY0: Color32 = Color32::from_rgb(0x6c, 0x70, 0x86);
 pub const TEXT: Color32 = Color32::from_rgb(0xcd, 0xd6, 0xf4);
 pub const BLUE: Color32 = Color32::from_rgb(0x89, 0xb4, 0xfa);
+pub const RED: Color32 = Color32::from_rgb(0xf3, 0x8b, 0xa8);
+pub const YELLOW: Color32 = Color32::from_rgb(0xf9, 0xe2, 0xaf);
 
 const FONT_PATH: &str = "/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf";
 

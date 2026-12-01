@@ -1,5 +1,3 @@
-// Template: replace wifi-panel (binary/app_id suffix) and Wi-Fi (window title),
-// and set the initial size for the window mode you chose.
 mod cmd;
 mod connect;
 mod iw;
@@ -16,6 +14,8 @@ use std::path::PathBuf;
 const APP_ID: &str = "me.olenik.wifi-panel";
 
 fn main() -> eframe::Result {
+    // For the first-frame timing (`WIFI_PANEL_TIMING=1`).
+    let started = std::time::Instant::now();
     // One instance at a time: a second launch exits silently, so a double click
     // in the bar or a repeated keybinding can't stack windows.
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
@@ -40,6 +40,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Wi-Fi",
         options,
-        Box::new(|cc| Ok(Box::new(ui::App::new(cc)))),
+        Box::new(|cc| Ok(Box::new(ui::App::new(cc, started)))),
     )
 }

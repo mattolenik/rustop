@@ -1,5 +1,4 @@
 //! Pure parsers for `nmcli -t` output.
-#![allow(dead_code)] // consumed by later tasks
 
 use crate::terse::split;
 

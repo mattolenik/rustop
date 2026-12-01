@@ -1,7 +1,6 @@
 //! nmcli/iw invocations as data, and the runner that executes them.
 //!
 //! Passwords never go into `args`: they travel only on the child's stdin.
-#![allow(dead_code)] // consumed by the worker in a later task
 
 use std::io::Write;
 use std::process::{Command, Stdio};

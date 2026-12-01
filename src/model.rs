@@ -1,5 +1,4 @@
 //! Network model built from scan results and saved profiles.
-#![allow(dead_code)] // consumed by later tasks
 
 use crate::iw::LinkInfo;
 use crate::nm::{Ap, DeviceInfo, SavedProfile};

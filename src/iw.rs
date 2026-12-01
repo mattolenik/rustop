@@ -1,5 +1,4 @@
 //! Parsing of `iw dev <if> link` output.
-#![allow(dead_code)] // consumed by later tasks
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LinkInfo {

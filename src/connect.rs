@@ -9,7 +9,6 @@
 //!
 //! A failed attempt deletes only the profile it created; a saved profile is
 //! never deleted, and a failed password update restores the previous secret.
-#![allow(dead_code)] // consumed by the worker in a later task
 
 use crate::cmd::{self, NmCmd};
 use crate::model::Network;

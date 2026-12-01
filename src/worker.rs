@@ -4,7 +4,6 @@
 //! The UI only sends [`Req`]s and renders [`Reply`]s, so it never blocks.
 //! Every action ends with a [`Reply::Snapshot`]; a [`Reply::Busy`] status
 //! lasts until the next reply that isn't `Busy`.
-#![allow(dead_code)] // consumed by the UI in a later task
 
 use crate::cmd::{self, NmCmd};
 use crate::connect::{self, Attempt, Plan};
@@ -196,7 +195,8 @@ fn debounce_loop(lines: &Receiver<()>, tx: &Sender<Req>) {
 
 /// Reads the current state: devices → radio → cached wifi list (`--rescan no`) →
 /// connections → each profile's SSID → device details and link for the
-/// current network.
+/// current network. Only the live test uses it; the worker passes its runner.
+#[cfg(test)]
 pub fn snapshot() -> Snapshot {
     snapshot_with(&cmd::run)
 }
