@@ -419,7 +419,10 @@ impl App {
             for day in &days {
                 ui.add_space(4.0);
                 let heading = ui.label(
-                    RichText::new(agenda::day_heading(day.date, self.today))
+                    RichText::new({
+                        let (w, d) = agenda::day_heading(day.date, self.today);
+                        format!("{w} {d}")
+                    })
                         .color(theme::OVERLAY0)
                         .strong(),
                 );

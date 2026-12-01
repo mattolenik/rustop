@@ -45,8 +45,15 @@ pub fn time_label(o: &Occurrence) -> String {
     if o.all_day { "all-day".into() } else { format!("{}–{}", o.start.format("%H:%M"), o.end.format("%H:%M")) }
 }
 
-pub fn day_heading(date: NaiveDate, today: NaiveDate) -> String {
-    if date == today { format!("TODAY · {}", date.format("%a %b %-d")) } else { date.format("%a %b %-d").to_string().to_uppercase() }
+/// (bold word, grey date): "Today"/"Tomorrow"/weekday within 6 days, else short weekday.
+pub fn day_heading(date: NaiveDate, today: NaiveDate) -> (String, String) {
+    let (word, fmt) = match (date - today).num_days() {
+        0 => ("Today".to_string(), "%A, %b %-d"),
+        1 => ("Tomorrow".to_string(), "%A, %b %-d"),
+        2..=6 => (date.format("%A").to_string(), "%b %-d"),
+        _ => (date.format("%a").to_string(), "%b %-d"),
+    };
+    (word, date.format(fmt).to_string())
 }
 
 pub fn repeat_text(rrule: &str, local: chrono_tz::Tz) -> String {
@@ -169,8 +176,18 @@ mod tests {
     fn labels() {
         assert_eq!(time_label(&occ("a", 0, t(2026, 12, 2, 17, 0), t(2026, 12, 2, 21, 0), false)), "17:00–21:00");
         assert_eq!(time_label(&occ("a", 0, t(2026, 12, 2, 0, 0), t(2026, 12, 3, 0, 0), true)), "all-day");
-        assert_eq!(day_heading(d(2026, 11, 30), d(2026, 11, 30)), "TODAY · Mon Nov 30");
-        assert_eq!(day_heading(d(2026, 12, 1), d(2026, 11, 30)), "TUE DEC 1");
+    }
+    #[test]
+    fn day_heading_words() {
+        let today = d(2026, 12, 1);
+        let h = |date| day_heading(date, today);
+        let p = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(h(today), p("Today", "Tuesday, Dec 1"));
+        assert_eq!(h(d(2026, 12, 2)), p("Tomorrow", "Wednesday, Dec 2"));
+        assert_eq!(h(d(2026, 12, 3)), p("Thursday", "Dec 3"));
+        assert_eq!(h(d(2026, 12, 7)), p("Monday", "Dec 7"));
+        assert_eq!(h(d(2026, 12, 14)), p("Mon", "Dec 14"));
+        assert_eq!(h(d(2026, 11, 23)), p("Mon", "Nov 23"));
     }
     #[test]
     fn repeat_words() {
