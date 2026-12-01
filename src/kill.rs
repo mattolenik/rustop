@@ -7,10 +7,6 @@
 
 use crate::procs::{ProcKey, parse_pid_stat};
 use crate::tree::Tree;
-use std::time::{Duration, Instant};
-
-/// How long a graceful kill waits before force-killing leftovers.
-pub const GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sig {
@@ -97,19 +93,6 @@ impl Outcome {
             Err(KillError::Permission | KillError::Other(_)) => self.denied += 1,
         }
     }
-
-    fn add(&mut self, o: Outcome) {
-        self.sent += o.sent;
-        self.denied += o.denied;
-        self.gone += o.gone;
-    }
-}
-
-/// A graceful kill waiting for its leftovers to be force-killed.
-#[derive(Clone, Debug)]
-pub struct PendingKill {
-    pub targets: Vec<ProcKey>,
-    pub deadline: Instant,
 }
 
 /// SIGKILL every target, in order.
@@ -121,37 +104,11 @@ pub fn force(s: &mut impl Signaller, targets: &[ProcKey]) -> Outcome {
     o
 }
 
-/// SIGTERM the root (last target) only, so the app can shut its children
-/// down itself. Leftovers are force-killed after [`GRACE`], unless the root
-/// refused the signal: then nothing was asked to quit, and force-killing
-/// its children would surprise the user (e.g. sway under root-owned sddm).
-pub fn graceful(s: &mut impl Signaller, targets: &[ProcKey], now: Instant) -> (Outcome, Option<PendingKill>) {
+/// SIGTERM to one process (an app's root), and nothing more: no follow-up.
+/// The app shuts its own children down; Force is there if it won't quit.
+pub fn terminate(s: &mut impl Signaller, root: ProcKey) -> Outcome {
     let mut o = Outcome::default();
-    let Some(&root) = targets.last() else { return (o, None) };
     o.record(send_checked(s, root, Sig::Term));
-    let pending = (o.denied == 0).then(|| PendingKill { targets: targets.to_vec(), deadline: now + GRACE });
-    (o, pending)
-}
-
-/// Force-kills the leftovers of every pending kill whose deadline passed.
-pub fn escalate_due(s: &mut impl Signaller, pending: &mut Vec<PendingKill>, now: Instant) -> Outcome {
-    let mut o = Outcome::default();
-    pending.retain(|p| {
-        if now < p.deadline {
-            return true;
-        }
-        o.add(force(s, &p.targets));
-        false
-    });
-    o
-}
-
-/// Force-kills all pending leftovers now; used on exit.
-pub fn escalate_all(s: &mut impl Signaller, pending: &mut Vec<PendingKill>) -> Outcome {
-    let mut o = Outcome::default();
-    for p in pending.drain(..) {
-        o.add(force(s, &p.targets));
-    }
     o
 }
 
@@ -165,46 +122,15 @@ fn message(base: String, name: &str, o: &Outcome, user: &str) -> String {
     }
 }
 
-pub fn message_graceful(name: &str, n: usize, o: &Outcome, user: &str) -> String {
-    if o.sent == 0 && o.denied == 0 && o.gone > 0 {
+pub fn message_term(name: &str, o: &Outcome, user: &str) -> String {
+    if o.gone > 0 {
         return format!("{name} had already exited");
     }
-    message(format!("Sent SIGTERM to {name} ({n} processes)"), name, o, user)
+    message(format!("Sent SIGTERM to {name}"), name, o, user)
 }
 
 pub fn message_force(name: &str, n: usize, o: &Outcome, user: &str) -> String {
     message(format!("Force-killed {name} ({n} processes)"), name, o, user)
-}
-
-/// Only worth reporting when the escalation actually killed something.
-pub fn message_escalated(o: &Outcome) -> Option<String> {
-    (o.sent > 0).then(|| format!("Force-killed {} leftover processes", o.sent))
-}
-
-/// Adds children spawned since a kill started to its targets, so the
-/// escalation doesn't leave them running. New keys go first (in post-order),
-/// keeping children-before-parents. A key already owned by another pending
-/// kill is left to that kill.
-pub fn adopt_new_descendants(pending: &mut [PendingKill], tree: &Tree, self_pid: i32) {
-    let mut owned: std::collections::HashSet<ProcKey> =
-        pending.iter().flat_map(|p| p.targets.iter().copied()).collect();
-    for p in pending.iter_mut() {
-        let mut new = Vec::new();
-        for &t in &p.targets {
-            if !tree.index.contains_key(&t) {
-                continue;
-            }
-            for k in snapshot(tree, t, self_pid) {
-                if owned.insert(k) {
-                    new.push(k);
-                }
-            }
-        }
-        if !new.is_empty() {
-            new.append(&mut p.targets);
-            p.targets = new;
-        }
-    }
 }
 
 /// Kill targets from the tree on screen (`stale`) and a fresh read.
@@ -259,7 +185,7 @@ mod tests {
     use crate::tree::build_tree;
     use crate::tree::fixtures::session;
     use std::collections::{HashMap, HashSet};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     /// Pretend process table: pid → starttime. Kill removes the pid.
     #[derive(Default)]
@@ -308,39 +234,6 @@ mod tests {
     }
 
     #[test]
-    fn graceful_then_escalates_leftovers_after_3s() {
-        let t0 = Instant::now();
-        let targets = [(7546, 7546), (7127, 7127), (7012, 7012)];
-        let mut f = Fake::with(&[7546, 7127, 7012]);
-        let (o, p) = graceful(&mut f, &targets, t0);
-        assert_eq!((o.sent, f.sent.clone()), (1, vec![(7012, Sig::Term)]));
-        f.starttimes.remove(&7012); // root exited cleanly
-        let mut pend = vec![p.unwrap()];
-        assert_eq!(escalate_due(&mut f, &mut pend, t0 + Duration::from_millis(2900)).sent, 0);
-        let o = escalate_due(&mut f, &mut pend, t0 + Duration::from_secs(3));
-        assert_eq!((o.sent, o.gone), (2, 1));
-        assert!(pend.is_empty());
-    }
-
-    #[test]
-    fn denied_graceful_kill_queues_no_escalation() {
-        // Delete on root-owned sddm must not SIGKILL user-owned sway 3 s later.
-        let mut f = Fake::with(&[1233, 1164, 1067]);
-        f.denied.insert(1067);
-        let (o, p) = graceful(&mut f, &[(1233, 1233), (1164, 1164), (1067, 1067)], Instant::now());
-        assert_eq!(o.denied, 1);
-        assert!(p.is_none());
-    }
-
-    #[test]
-    fn graceful_on_exited_root_still_cleans_up_children() {
-        let mut f = Fake::with(&[7546, 7127]); // root 7012 already gone
-        let (o, p) = graceful(&mut f, &[(7546, 7546), (7127, 7127), (7012, 7012)], Instant::now());
-        assert_eq!(o.gone, 1);
-        assert!(p.is_some());
-    }
-
-    #[test]
     fn pid_reuse_is_skipped() {
         let mut f = Fake::with(&[7012]);
         f.starttimes.insert(7012, 999);
@@ -353,13 +246,6 @@ mod tests {
         let mut f = Fake::with(&[1067]);
         f.denied.insert(1067);
         assert_eq!(force(&mut f, &[(1067, 1067)]), Outcome { sent: 0, denied: 1, gone: 0 });
-    }
-
-    #[test]
-    fn escalate_all_on_exit() {
-        let mut f = Fake::with(&[10, 11]);
-        let mut pend = vec![PendingKill { targets: vec![(11, 11), (10, 10)], deadline: Instant::now() + Duration::from_secs(60) }];
-        assert_eq!(escalate_all(&mut f, &mut pend).sent, 2);
     }
 
     /// End to end against real processes: a shell with two sleeping
@@ -387,34 +273,6 @@ mod tests {
             let alive = LiveSignaller.starttime(*pid).is_some();
             assert!(!alive, "child {pid} survived");
         }
-    }
-
-    #[test]
-    fn message_when_root_already_exited() {
-        let o = Outcome { sent: 0, denied: 0, gone: 1 };
-        assert_eq!(message_graceful("firefox", 15, &o, "matt"), "firefox had already exited");
-    }
-
-    #[test]
-    fn pending_kill_adopts_children_spawned_during_grace() {
-        let t0 = build_tree(session(), false);
-        let mut pend = vec![PendingKill { targets: snapshot(&t0, (7012, 7012), 0), deadline: Instant::now() }];
-        let mut later = session();
-        later.push(crate::tree::fixtures::p(7700, 7127, "Web Content", 0., 1)); // new child of forkserver
-        adopt_new_descendants(&mut pend, &build_tree(later, false), 0);
-        assert_eq!(pend[0].targets, vec![(7700, 7700), (7546, 7546), (7127, 7127), (7012, 7012)]);
-    }
-
-    #[test]
-    fn adoption_keeps_two_pending_kills_apart() {
-        let t = build_tree(session(), false);
-        let mut pend = vec![
-            PendingKill { targets: snapshot(&t, (7127, 7127), 0), deadline: Instant::now() },
-            PendingKill { targets: snapshot(&t, (7012, 7012), 0), deadline: Instant::now() },
-        ];
-        adopt_new_descendants(&mut pend, &t, 0);
-        assert_eq!(pend[0].targets, vec![(7546, 7546), (7127, 7127)]);
-        assert_eq!(pend[1].targets, vec![(7546, 7546), (7127, 7127), (7012, 7012)]);
     }
 
     #[test]
@@ -459,13 +317,32 @@ mod tests {
     }
 
     #[test]
+    fn terminate_sends_one_sigterm_to_the_root_only() {
+        let mut f = Fake::with(&[7546, 7127, 7012]);
+        assert_eq!(terminate(&mut f, (7012, 7012)), Outcome { sent: 1, denied: 0, gone: 0 });
+        assert_eq!(f.sent, vec![(7012, Sig::Term)]);
+    }
+
+    #[test]
+    fn terminate_skips_an_exited_or_reused_root() {
+        let mut f = Fake::with(&[7012]);
+        f.starttimes.insert(7012, 999); // pid reused
+        assert_eq!(terminate(&mut f, (7012, 7012)).gone, 1);
+        assert!(f.sent.is_empty());
+    }
+
+    #[test]
+    fn term_messages() {
+        let user = "matt";
+        assert_eq!(message_term("firefox", &Outcome { sent: 1, ..Default::default() }, user), "Sent SIGTERM to firefox");
+        assert_eq!(message_term("firefox", &Outcome { gone: 1, ..Default::default() }, user), "firefox had already exited");
+        assert_eq!(message_term("sddm", &Outcome { denied: 1, ..Default::default() }, "root"), "Permission denied: sddm (root)");
+    }
+
+    #[test]
     fn messages() {
-        let ok = Outcome { sent: 1, denied: 0, gone: 0 };
-        assert_eq!(message_graceful("firefox", 15, &ok, "matt"), "Sent SIGTERM to firefox (15 processes)");
         assert_eq!(message_force("firefox", 15, &Outcome { sent: 15, ..Default::default() }, "matt"), "Force-killed firefox (15 processes)");
         assert_eq!(message_force("sddm", 3, &Outcome { sent: 0, denied: 3, gone: 0 }, "root"), "Permission denied: sddm (root)");
         assert_eq!(message_force("x", 4, &Outcome { sent: 2, denied: 2, gone: 0 }, "matt"), "Force-killed x (4 processes), 2 denied");
-        assert_eq!(message_escalated(&Outcome { sent: 3, ..Default::default() }).as_deref(), Some("Force-killed 3 leftover processes"));
-        assert_eq!(message_escalated(&Outcome::default()), None);
     }
 }

@@ -43,8 +43,9 @@ pull-out.
 ## Anti-goals (failures even if it "works")
 
 - Slow to appear after clicking. The whole point is a quick look.
-- A kill that leaves children running (e.g. Firefox content processes
-  orphaned to PID 1).
+- A Force kill that leaves children running (e.g. Firefox content
+  processes orphaned to PID 1). Kill (SIGTERM) deliberately leaves the
+  children to the app.
 - Killing the wrong process because a PID was reused between snapshot and
   kill.
 - Burning noticeable CPU/GPU while open (it must not be its own culprit).
@@ -281,47 +282,42 @@ instantly by colour.
 
 ### Killing
 
-- `Delete` or the **Kill** button: graceful kill of the selected row's
-  subtree.
+- `Delete` or the **Kill** button: one SIGTERM to the selected process,
+  and nothing more (decided by Matt, 2026-11-30). No timer, no
+  follow-up SIGKILL, nothing on exit. The app shuts its own children
+  down; if it ignores SIGTERM, use Force.
 - `Shift+Delete` or the **Force** button: immediate SIGKILL of the subtree.
 - No confirmation dialog (speed matters more; decided in conversation).
 
 Procedure:
 
-1. **Snapshot first.** Collect the selected process and all descendants
-   as `(pid, starttime)` from the current tree, before sending anything,
-   because children get reparented to PID 1 when their parent dies.
-   **What "descendants" means (my call):** the subtree as the *unfiltered*
-   display tree has it. Concretely:
-   - The filter is ignored. Killing `firefox` while filtering on "fire"
-     must still take out `Isolated Web Co` and the other non-matching
+1. **Before every signal**, re-read `/proc/<pid>/stat` and check the
+   starttime still matches. If not, skip it (PID reuse protection).
+2. **Kill (SIGTERM):** only the selected process gets the signal. Its row
+   is greyed out if the signal was sent. Status: `Sent SIGTERM to firefox`,
+   `firefox had already exited`, or `Permission denied: sddm (root)`.
+   (This replaced an earlier "SIGTERM, then SIGKILL leftovers after 3 s"
+   design: closing the pull-out within those 3 s force-killed apps in the
+   middle of a clean shutdown.)
+3. **Force (SIGKILL):** take a snapshot first, because children get
+   reparented to PID 1 once their parent dies. The snapshot is the
+   selected process and its descendants as `(pid, starttime)`, merged from
+   the tree on screen and a fresh `/proc` read. SIGKILL them children
+   first, root last. **What "descendants" means (my call):** the subtree
+   as the *unfiltered* display tree has it:
+   - The filter is ignored. Force on `firefox` while filtering on "fire"
+     still takes out `Isolated Web Co` and the other non-matching
      children.
    - App roots that were promoted to top level are **not** included. So
-     killing the `systemd --user` row or `sway` kills only that process
-     and its non-app children, not every app in the session. Killing
-     `sway` still ends the session, because that's what sway exiting does,
-     but the monitor doesn't add to the damage.
-2. Before signalling each PID, re-read `/proc/<pid>/stat` and check the
-   starttime still matches. If not, skip it (PID reuse protection).
-3. **Graceful:** SIGTERM the selected (root) process only, so the app can
-   shut its children down cleanly. After **3 s**, send SIGKILL to every
-   process from the snapshot that still exists with a matching starttime.
-   The 3 s timer must not block the UI (check on each tick).
-4. **Force:** SIGKILL every process in the snapshot, children first, then
-   the root.
-5. Feedback: rows from the snapshot are greyed out until they disappear.
-   The status line reports e.g. `Sent SIGTERM to firefox (15 processes)`,
-   `Force-killed 3 leftover processes`, or `Permission denied: sddm (root)`.
-   EPERM/ESRCH per process are reported in aggregate, never as a dialog.
-6. No protected processes; the app does not stop you killing sway. It
-   does skip its own PID. That covers being launched from yambar: killing
-   yambar's tree doesn't kill the monitor. No `setsid` is needed, because
-   it doesn't change the parent PID anyway.
-7. **Closing during the 3 s wait (my call):** if the window closes while
-   a graceful kill is still pending, the app immediately SIGKILLs the
-   snapshot's leftovers (with the starttime check) before exiting. That
-   way children are never left running, and the app never lingers
-   without a window.
+     Force on the `systemd --user` row or `sway` kills only that process
+     and its non-app children, not every app in the session.
+   Every process in the snapshot is greyed out until it disappears.
+   Status: `Force-killed firefox (15 processes)`, with `, N denied`
+   appended or `Permission denied: …` as appropriate. EPERM/ESRCH per
+   process are reported in aggregate, never as a dialog.
+4. No protected processes; the app does not stop you killing sway. It
+   does skip its own PID, so killing yambar's tree doesn't kill the
+   monitor.
 
 ### Refresh and idle cost
 
