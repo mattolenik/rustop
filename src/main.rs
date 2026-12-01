@@ -1,6 +1,7 @@
 // Template: replace wifi-panel (binary/app_id suffix) and Wi-Fi (window title),
 // and set the initial size for the window mode you chose.
 mod cmd;
+mod connect;
 mod iw;
 mod lock;
 mod model;
