@@ -1,0 +1,4 @@
+wlan0:wifi
+lo:loopback
+p2p-dev-wlan0:wifi-p2p
+enp4s0:ethernet
