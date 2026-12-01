@@ -131,10 +131,10 @@ fn session(
     }
     loop {
         let (kind, body) = ev.read_event()?;
-        if kind == EV_MODE {
-            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
-                *mode = v["change"].as_str().unwrap_or("default").to_string();
-            }
+        if kind == EV_MODE
+            && let Ok(v) = serde_json::from_slice::<Value>(&body)
+        {
+            *mode = v["change"].as_str().unwrap_or("default").to_string();
         }
         if tx.send(Update::Sway(snapshot(&mut q, mode, prev)?)).is_err() {
             return Ok(());

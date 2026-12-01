@@ -63,12 +63,12 @@ pub fn spawn_worker(tx: Sender<Update>) {
                 }
                 prev_cpu = Some(now);
             }
-            if let Some(m) = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| parse_meminfo(&s)) {
-                if last_mem.as_ref() != Some(&m) {
-                    last_mem = Some(m.clone());
-                    if tx.send(Update::Mem(m)).is_err() {
-                        return;
-                    }
+            if let Some(m) = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| parse_meminfo(&s))
+                && last_mem.as_ref() != Some(&m)
+            {
+                last_mem = Some(m.clone());
+                if tx.send(Update::Mem(m)).is_err() {
+                    return;
                 }
             }
             std::thread::sleep(Duration::from_secs(2));
