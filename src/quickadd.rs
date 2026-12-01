@@ -599,6 +599,10 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Result<Draft, String> {
         let first = start_date.ok_or("no date or time found")?;
         When::AllDay { first, last: end_date.unwrap_or(first) }
     };
+    let first = match &when { When::AllDay { first, .. } => *first, When::Timed { start, .. } => start.date() };
+    if until.is_some_and(|u| u < first) {
+        return Err("until is before the start".into());
+    }
     Ok(Draft { title, when, repeat, until, calendar_tag: cal, alarm, location, notes })
 }
 
@@ -678,6 +682,10 @@ mod tests {
     fn rent() {
         let r = allday("Pay rent monthly 12/1 until 6/1/27", d(2026, 12, 1), d(2026, 12, 1));
         assert_eq!((r.title.as_str(), r.repeat, r.until), ("Pay rent", Some(Repeat::Monthly), Some(d(2027, 6, 1))));
+    }
+    #[test]
+    fn until_before_start_errors() {
+        assert_eq!(parse("Pay rent monthly 12/1 until 6/1/26", now()).unwrap_err(), "until is before the start");
     }
     #[test]
     fn birthday_party() {

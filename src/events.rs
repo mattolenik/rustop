@@ -140,7 +140,11 @@ pub fn from_texts(calendars: Vec<Calendar>, files: Vec<(usize, String)>) -> Stor
             .map(|c| {
                 sc.spawn(|| {
                     c.iter()
-                        .filter_map(|(i, t)| Some((*i, ICalendar::parse(t).ok()?)))
+                        .filter_map(|(i, t)| {
+                            // One bad file must not take the whole chunk down.
+                            let p = std::panic::catch_unwind(|| ICalendar::parse(t).ok()).ok()??;
+                            Some((*i, p))
+                        })
                         .collect::<Vec<_>>()
                 })
             })
@@ -185,7 +189,12 @@ pub fn occurrences(
     let expand = |files: Vec<&(usize, ICalendar)>| {
         let mut out = Vec::new();
         for (cal, ical) in files.into_iter().map(|f| (&f.0, &f.1)) {
-            for ev in ical.expand_dates(Tz::from(local), limit_for(ical)).events {
+            let Ok(exp) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ical.expand_dates(Tz::from(local), limit_for(ical))
+            })) else {
+                continue;
+            };
+            for ev in exp.events {
                 let Some(c) = ical.component_by_id(ev.comp_id) else {
                     continue;
                 };

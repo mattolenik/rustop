@@ -491,7 +491,7 @@ impl App {
                     ui.label(format!("@ {l}"));
                 }
                 if let Some(r) = &o.rrule {
-                    ui.label(format!("↻ {}", agenda::repeat_text(r)));
+                    ui.label(format!("↻ {}", agenda::repeat_text(r, self.local)));
                 }
                 if let Some(d) = &o.description {
                     ui.separator();

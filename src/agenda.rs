@@ -49,7 +49,7 @@ pub fn day_heading(date: NaiveDate, today: NaiveDate) -> String {
     if date == today { format!("TODAY · {}", date.format("%a %b %-d")) } else { date.format("%a %b %-d").to_string().to_uppercase() }
 }
 
-pub fn repeat_text(rrule: &str) -> String {
+pub fn repeat_text(rrule: &str, local: chrono_tz::Tz) -> String {
     let get = |k: &str| rrule.split(';').find_map(|p| p.strip_prefix(k)?.strip_prefix('='));
     let n: u32 = get("INTERVAL").and_then(|v| v.parse().ok()).filter(|&n| n > 1).unwrap_or(1);
     let mut s = match (get("FREQ"), n) {
@@ -66,7 +66,15 @@ pub fn repeat_text(rrule: &str) -> String {
         (Some("YEARLY"), n) => format!("Every {n} years"),
         _ => return "Repeats".into(),
     };
-    if let Some(u) = get("UNTIL").and_then(|u| NaiveDate::parse_from_str(u.get(..8)?, "%Y%m%d").ok()) {
+    // A UTC UNTIL (timed events) must be shown as the local date.
+    let until = get("UNTIL").and_then(|u| match u.strip_suffix('Z') {
+        Some(z) => {
+            let utc = chrono::NaiveDateTime::parse_from_str(z, "%Y%m%dT%H%M%S").ok()?.and_utc();
+            Some(utc.with_timezone(&local).date_naive())
+        }
+        None => NaiveDate::parse_from_str(u.get(..8)?, "%Y%m%d").ok(),
+    });
+    if let Some(u) = until {
         s += &format!(" until {}", u.format("%b %-d, %Y"));
     }
     s
@@ -169,15 +177,29 @@ mod tests {
         for (r, w) in [
             ("FREQ=WEEKLY;BYDAY=TH", "Every Thursday"),
             ("FREQ=YEARLY", "Yearly"),
-            ("FREQ=WEEKLY;INTERVAL=2;UNTIL=20270301T000000Z", "Every 2 weeks until Mar 1, 2027"),
+            ("FREQ=WEEKLY;INTERVAL=2;UNTIL=20270301T200000Z", "Every 2 weeks until Mar 1, 2027"),
             ("FREQ=DAILY", "Daily"),
             ("FREQ=MONTHLY", "Monthly"),
             ("FREQ=WEEKLY", "Weekly"),
             ("FREQ=MONTHLY;UNTIL=20270301", "Monthly until Mar 1, 2027"),
             ("garbage", "Repeats"),
         ] {
-            assert_eq!(repeat_text(r), w, "{r}");
+            assert_eq!(repeat_text(r, chrono_tz::America::Los_Angeles), w, "{r}");
         }
+    }
+    #[test]
+    fn timed_until_roundtrip_wording() {
+        use chrono_tz::America::Los_Angeles as LA;
+        let mut dr = Draft { title: "Standup".into(),
+            when: When::Timed { start: t(2026, 12, 1, 9, 30), end: t(2026, 12, 1, 9, 45) },
+            repeat: Some(Repeat::Daily), until: Some(d(2027, 6, 1)), calendar_tag: None, alarm: None, location: None, notes: None };
+        dr.title = "Standup".into();
+        let ics = crate::write::to_ics(&dr, "u", LA, chrono::Utc::now());
+        let cal = crate::events::Calendar { name: "A".into(), color: None, dir: Default::default(), read_only: false };
+        let s = crate::events::from_texts(vec![cal], vec![(0, ics)]);
+        let o = crate::events::occurrences(&s, d(2026, 12, 1), d(2026, 12, 2), LA);
+        let w = repeat_text(o[0].rrule.as_deref().unwrap(), LA);
+        assert!(w.ends_with("until Jun 1, 2027"), "{w}");
     }
     #[test]
     fn preview_line() {
