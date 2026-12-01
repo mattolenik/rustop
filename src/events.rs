@@ -259,6 +259,35 @@ pub fn occurrences(
     out
 }
 
+/// Pick the calendar a `#tag` names. Only writable calendars are candidates.
+pub fn resolve<'a>(tag: Option<&str>, calendars: &'a [Calendar]) -> Result<&'a Calendar, String> {
+    let Some(tag) = tag else {
+        return calendars
+            .iter()
+            .find(|c| !c.read_only && c.name == "Matt Olenik")
+            .ok_or_else(|| "no writable calendars".to_string());
+    };
+    let t = tag.to_lowercase();
+    let rules: [fn(&str, &str) -> bool; 3] = [|n, t| n == t, |n, t| n.starts_with(t), |n, t| n.contains(t)];
+    let hits = |ro: bool, rule: fn(&str, &str) -> bool| -> Vec<&'a Calendar> {
+        calendars.iter().filter(|c| c.read_only == ro && rule(&c.name.to_lowercase(), &t)).collect()
+    };
+    for ro in [false, true] {
+        for rule in rules {
+            match hits(ro, rule).as_slice() {
+                [] => {}
+                [c] if ro => return Err(format!("{} is read-only", c.name)),
+                [c] => return Ok(c),
+                many => {
+                    let names: Vec<_> = many.iter().map(|c| c.name.as_str()).collect();
+                    return Err(format!("#{tag} is ambiguous: {}", names.join(", ")));
+                }
+            }
+        }
+    }
+    Err(format!("no calendar matching #{tag}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,5 +567,24 @@ mod tests {
             diffs.len()
         );
         assert!(diffs.is_empty());
+    }
+
+    #[test]
+    fn resolve_rules() {
+        let cals: Vec<Calendar> = ["Matt Olenik", "Family", "House Stuff", "Calendar", "Contacts", "Holidays in United States", "Tasks"]
+            .iter()
+            .map(|n| Calendar { read_only: READ_ONLY.contains(n), ..cal(n) })
+            .collect();
+        let r = |t: Option<&str>| resolve(t, &cals).map(|c| c.name.as_str());
+        assert_eq!(r(None), Ok("Matt Olenik"));
+        assert_eq!(r(Some("fam")), Ok("Family"));
+        assert_eq!(r(Some("house")), Ok("House Stuff"));
+        assert_eq!(r(Some("cal")), Ok("Calendar"));
+        assert_eq!(r(Some("MATT")), Ok("Matt Olenik"));
+        assert_eq!(r(Some("hol")), Err("Holidays in United States is read-only".into()));
+        assert_eq!(r(Some("con")), Err("Contacts is read-only".into()));
+        assert_eq!(r(Some("zzz")), Err("no calendar matching #zzz".into()));
+        assert!(r(Some("a")).unwrap_err().starts_with("#a is ambiguous: "));
+        assert_eq!(resolve(None, &[]).map(|c| &c.name), Err("no writable calendars".into()));
     }
 }
