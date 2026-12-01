@@ -20,8 +20,9 @@ pub fn format_mem(m: &Mem) -> (String, String) {
     (format!("\u{efc5}  {:.1}/{:.1}G", m.used_gib, m.total_gib), format!("\u{f04e1} {:.1}G", m.swap_used_gib))
 }
 
+/// memswap.sh's rule: WARN once the truncated swap percentage reaches 1.
 pub fn swap_color(m: &Mem) -> Color32 {
-    if m.swap_used_gib > 0.0 { WARN } else { DIM }
+    if m.swap_total_gib > 0.0 && (m.swap_used_gib * 100.0 / m.swap_total_gib) as u32 > 0 { WARN } else { DIM }
 }
 
 fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
@@ -299,8 +300,8 @@ mod tests {
     use crate::theme::{DIM, WARN};
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 
-    fn mem(used: f32, total: f32, swap: f32) -> Mem {
-        Mem { used_gib: used, total_gib: total, swap_used_gib: swap }
+    fn mem(used: f32, total: f32, swap: f32, swap_total: f32) -> Mem {
+        Mem { used_gib: used, total_gib: total, swap_used_gib: swap, swap_total_gib: swap_total }
     }
 
     #[test]
@@ -308,22 +309,24 @@ mod tests {
         let mut s = BarState::default();
         assert!(apply(&mut s, Update::Cpu(5)));
         assert!(!apply(&mut s, Update::Cpu(5)));
-        assert!(apply(&mut s, Update::Mem(mem(15.6, 31.2, 0.0))));
+        assert!(apply(&mut s, Update::Mem(mem(15.6, 31.2, 0.0, 8.0))));
         // A kB-level change keeps the one-decimal text, so no redraw.
-        assert!(!apply(&mut s, Update::Mem(mem(15.6001, 31.2, 0.0))));
+        assert!(!apply(&mut s, Update::Mem(mem(15.6001, 31.2, 0.0, 8.0))));
         assert_eq!(s.mem.as_ref().map(|m| m.used_gib), Some(15.6001));
     }
 
     #[test]
     fn format_mem_one_decimal() {
-        let m = mem(15.625, 31.25, 1.0);
+        let m = mem(15.625, 31.25, 1.0, 8.0);
         assert_eq!(format_mem(&m), ("\u{efc5}  15.6/31.2G".to_string(), "\u{f04e1} 1.0G".to_string()));
     }
 
     #[test]
     fn swap_color_rule() {
-        assert_eq!(swap_color(&mem(1.0, 2.0, 0.0)), DIM);
-        assert_eq!(swap_color(&mem(1.0, 2.0, 0.01)), WARN);
+        assert_eq!(swap_color(&mem(1.0, 2.0, 0.0, 64.0)), DIM);
+        assert_eq!(swap_color(&mem(1.0, 2.0, 0.05, 64.0)), DIM); // 0%
+        assert_eq!(swap_color(&mem(1.0, 2.0, 1.0, 64.0)), WARN); // 1%
+        assert_eq!(swap_color(&mem(1.0, 2.0, 0.0, 0.0)), DIM);
     }
 
     fn state(scratch: Vec<ScratchWin>) -> BarState {

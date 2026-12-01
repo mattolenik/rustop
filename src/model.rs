@@ -30,6 +30,7 @@ pub struct Mem {
     pub used_gib: f32,
     pub total_gib: f32,
     pub swap_used_gib: f32,
+    pub swap_total_gib: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

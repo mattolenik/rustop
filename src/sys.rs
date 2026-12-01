@@ -41,6 +41,7 @@ pub fn parse_meminfo(s: &str) -> Option<Mem> {
         used_gib: (kb("MemTotal")? - kb("MemAvailable")?) / G,
         total_gib: kb("MemTotal")? / G,
         swap_used_gib: (kb("SwapTotal")? - kb("SwapFree")?) / G,
+        swap_total_gib: kb("SwapTotal")? / G,
     })
 }
 
@@ -98,6 +99,7 @@ mod tests {
         assert!((m.used_gib - 15.625).abs() < 1e-3);
         assert!((m.total_gib - 31.25).abs() < 1e-3);
         assert_eq!(m.swap_used_gib, 1.0);
+        assert_eq!(m.swap_total_gib, 8.0);
     }
 
     #[test]
