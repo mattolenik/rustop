@@ -252,7 +252,7 @@ mod tests {
     fn load_png_resizes_to_24() {
         let t = tree("png");
         let img = load(&t.0.join("icons/hicolor/48x48/apps/firefox.png"), 24).unwrap();
-        assert_eq!(img.size(), [24, 24]);
+        assert_eq!(img.resolution(), [24, 24]);
     }
 
     #[test]
@@ -260,7 +260,7 @@ mod tests {
         let t = tree("svg");
         let p = t.0.join("a.svg");
         fs::write(&p, SVG).unwrap();
-        assert_eq!(load(&p, 24).unwrap().size(), [24, 24]);
+        assert_eq!(load(&p, 24).unwrap().resolution(), [24, 24]);
     }
 
     #[test]
