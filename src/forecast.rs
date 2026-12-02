@@ -39,6 +39,13 @@ pub struct Day {
     pub precip_sum: f32,
 }
 
+/// One 15-minute weather-code slot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Quarter {
+    pub time: String,
+    pub code: u8,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Forecast {
     pub place: Place,
@@ -47,4 +54,6 @@ pub struct Forecast {
     pub current: Current,
     pub hourly: Vec<Hour>,
     pub daily: Vec<Day>,
+    #[serde(default)]
+    pub quarters: Vec<Quarter>,
 }

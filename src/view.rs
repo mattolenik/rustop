@@ -291,6 +291,7 @@ mod tests {
                     precip_sum: 0.0,
                 })
                 .collect(),
+            quarters: vec![],
         }
     }
 

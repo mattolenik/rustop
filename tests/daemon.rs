@@ -72,6 +72,7 @@ impl Fetcher for Fake {
             },
             hourly: vec![],
             daily: vec![],
+            quarters: vec![],
         })
     }
 }
