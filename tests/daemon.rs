@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use weather::clock;
 use weather::daemon::{Daemon, Fetcher, Timing};
-use weather::forecast::{Current, Forecast, Place};
+use weather::forecast::{Current, Forecast, Place, Quarter};
+use weather::outlook::Kind;
 use weather::place::Candidate;
 use weather::proto::{Request, Response, request_at};
 
@@ -72,7 +74,17 @@ impl Fetcher for Fake {
             },
             hourly: vec![],
             daily: vec![],
-            quarters: vec![],
+            quarters: (0..4)
+                .map(|i| {
+                    let t = (clock::unix_now() / 900 + i) * 900;
+                    let (y, m, d) = clock::civil_from_days(t.div_euclid(86400));
+                    let s = t.rem_euclid(86400);
+                    Quarter {
+                        time: format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}", s / 3600, s % 3600 / 60),
+                        code: 61,
+                    }
+                })
+                .collect(),
         })
     }
 }
@@ -274,4 +286,12 @@ fn bad_requests_get_errors() {
     assert!(d.handle(Request::Watch(OREGON.into())).ok);
     let r = request_at(&sock, &Request::Get("watched".into())).unwrap();
     assert_eq!((r.ok, r.watched), (true, Some(true)));
+}
+
+#[test]
+fn get_includes_outlook() {
+    let (d, _fake, _dir) = setup_in("outlook", Timing::default(), Fake::default());
+    assert!(d.handle(Request::Watch(OREGON.into())).ok);
+    let o = get_watched(&d).outlook.unwrap();
+    assert_eq!((o.kind, o.status.as_str()), (Kind::For, "light rain"));
 }

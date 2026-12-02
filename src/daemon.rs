@@ -144,7 +144,12 @@ impl Daemon {
             .watched
             .as_ref()
             .is_some_and(|w| w.id == place.id);
-        Ok(Response::forecast(f, watched))
+        let outlook =
+            crate::outlook::compute(&f.quarters, f.utc_offset_seconds, crate::clock::unix_now());
+        Ok(Response {
+            outlook,
+            ..Response::forecast(f, watched)
+        })
     }
 
     /// `restore`: the sync thread's startup restore, which yields to any client watch.
