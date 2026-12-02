@@ -459,48 +459,56 @@ fn big_icon(ui: &mut egui::Ui, icon: char) {
 
 type Scrub<'a> = (&'a mut Option<f32>, &'a mut bool);
 
-/// The top block's line for a scrubbed moment.
-fn scrub_head(ui: &mut egui::Ui, s: &view::Sample) {
-    let (cond, icon) = describe(s.code, s.is_day);
-    ui.horizontal(|ui| {
-        big_icon(ui, icon);
-        text(ui, view::temp(s.temp), 40.0, theme::TEXT);
-        text(ui, cond, 22.0, theme::TEXT);
-    });
-    text(
-        ui,
-        format!("{} · {:.0} % chance", s.time, s.precip_prob),
-        16.0,
-        theme::TEXT,
-    );
+/// Conditions shown in the top block's big row: (WMO code, is_day, temperature).
+type Head = (u8, bool, Option<f32>);
+
+/// The same rows for today, other days and while scrubbing, so nothing moves:
+/// title; icon, temperature (if any) and condition; high/low; chance of rain.
+fn top_block(
+    ui: &mut egui::Ui,
+    title: &str,
+    rest: Option<Head>,
+    day: Option<&Day>,
+    scrub: Option<&view::Sample>,
+) {
+    text(ui, title, 16.0, theme::OVERLAY0);
+    let head = scrub.map(|s| (s.code, s.is_day, Some(s.temp))).or(rest);
+    if let Some((code, is_day, temp)) = head {
+        let (cond, icon) = describe(code, is_day);
+        ui.horizontal(|ui| {
+            big_icon(ui, icon);
+            if let Some(t) = temp {
+                text(ui, view::temp(t), 40.0, theme::TEXT);
+            }
+            text(ui, cond, 22.0, theme::TEXT);
+        });
+    }
+    let hilo = day.map(|d| format!("H {}  L {}", view::temp(d.hi), view::temp(d.lo)));
+    text(ui, hilo.unwrap_or_default(), 16.0, theme::TEXT);
+    let chance = match (scrub, day) {
+        (Some(s), _) => format!("{} · {:.0} % chance", s.time, s.precip_prob),
+        (None, Some(d)) => format!(
+            "Precip {} % · {}",
+            d.precip_prob,
+            view::inches(d.precip_sum)
+        ),
+        (None, None) => String::new(),
+    };
+    text(ui, chance, 16.0, theme::TEXT);
 }
 
 fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
     let hours = view::hours_for(f, &now.date, None);
-    text(ui, "Today", 16.0, theme::OVERLAY0);
-    if let Some(s) = scrub.0.and_then(|h| view::sample(&hours, h)) {
-        scrub_head(ui, &s);
-    } else {
-        let c = &f.current;
-        let (cond, icon) = describe(c.code, c.is_day);
-        ui.horizontal(|ui| {
-            big_icon(ui, icon);
-            text(ui, view::temp(c.temp), 40.0, theme::TEXT);
-            text(ui, cond, 22.0, theme::TEXT);
-        });
-        let today = f.daily.iter().find(|d| d.date == now.date);
-        let hilo = today.map(|d| format!("H {}  L {}   ", view::temp(d.hi), view::temp(d.lo)));
-        text(
-            ui,
-            format!(
-                "{}Precip {} now",
-                hilo.unwrap_or_default(),
-                view::inches(c.precip)
-            ),
-            16.0,
-            theme::TEXT,
-        );
-    }
+    let c = &f.current;
+    let day = f.daily.iter().find(|d| d.date == now.date);
+    let sample = scrub.0.and_then(|h| view::sample(&hours, h));
+    top_block(
+        ui,
+        "Today",
+        Some((c.code, c.is_day, Some(c.temp))),
+        day,
+        sample.as_ref(),
+    );
     ui.add_space(16.0);
     let now_frac = f32::from(now.hour) + f32::from(now.minute) / 60.0;
     precip_graph(ui, &hours, Some(now_frac), scrub);
@@ -508,42 +516,10 @@ fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
 
 fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str, scrub: Scrub) {
     let hours = view::hours_for(f, date, None);
-    text(ui, day_title(date), 16.0, theme::OVERLAY0);
     let day = f.daily.iter().find(|d| d.date == date);
-    if let Some(s) = scrub.0.and_then(|h| view::sample(&hours, h)) {
-        scrub_head(ui, &s);
-        // Same line count as at rest, so the graph below doesn't jump while dragging.
-        if let Some(d) = day {
-            text(
-                ui,
-                format!("H {}  L {}", view::temp(d.hi), view::temp(d.lo)),
-                16.0,
-                theme::TEXT,
-            );
-        }
-    } else if let Some(d) = day {
-        let (cond, icon) = describe(d.code, true);
-        ui.horizontal(|ui| {
-            big_icon(ui, icon);
-            text(ui, cond, 22.0, theme::TEXT);
-        });
-        text(
-            ui,
-            format!("H {}  L {}", view::temp(d.hi), view::temp(d.lo)),
-            16.0,
-            theme::TEXT,
-        );
-        text(
-            ui,
-            format!(
-                "Precip {} % · {}",
-                d.precip_prob,
-                view::inches(d.precip_sum)
-            ),
-            16.0,
-            theme::TEXT,
-        );
-    }
+    let sample = scrub.0.and_then(|h| view::sample(&hours, h));
+    let rest = day.map(|d| (d.code, true, None));
+    top_block(ui, &day_title(date), rest, day, sample.as_ref());
     ui.add_space(16.0);
     precip_graph(ui, &hours, None, scrub);
 }
