@@ -422,7 +422,7 @@ fn clears_forecast(e: &str) -> bool {
 
 fn big_icon(ui: &mut egui::Ui, icon: char) {
     text(ui, icon.to_string(), 48.0, theme::TEXT);
-    ui.add_space(8.0); // the big glyph overhangs its advance width
+    ui.add_space(24.0); // Nerd Font weather glyphs overhang their advance width by ~0.4 em
 }
 
 fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow) {
