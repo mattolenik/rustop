@@ -7,6 +7,10 @@ use weather::forecast::{Forecast, Place};
 use weather::place::Candidate;
 use weather::{clock, lock, openmeteo, proto};
 
+/// The widget's socket gives up after 45 s: geocode + forecast + AQI must fit.
+const TIMEOUT: Duration = Duration::from_secs(20);
+const AQI_TIMEOUT: Duration = Duration::from_secs(5);
+
 struct HttpFetcher {
     client: reqwest::blocking::Client,
 }
@@ -14,17 +18,22 @@ struct HttpFetcher {
 impl HttpFetcher {
     fn new() -> Result<Self, String> {
         let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(20))
             .user_agent("weatherd/0.1")
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Self { client })
     }
 
-    fn get(&self, url: &str, params: &[(&'static str, String)]) -> Result<String, String> {
+    fn get(
+        &self,
+        url: &str,
+        params: &[(&'static str, String)],
+        timeout: Duration,
+    ) -> Result<String, String> {
         self.client
             .get(url)
             .query(params)
+            .timeout(timeout)
             .send()
             .and_then(|r| r.error_for_status())
             .and_then(|r| r.text())
@@ -34,15 +43,23 @@ impl HttpFetcher {
 
 impl Fetcher for HttpFetcher {
     fn geocode(&self, city: &str) -> Result<Vec<Candidate>, String> {
-        let body = self.get(openmeteo::GEOCODE_URL, &openmeteo::geocode_query(city))?;
+        let body = self.get(
+            openmeteo::GEOCODE_URL,
+            &openmeteo::geocode_query(city),
+            TIMEOUT,
+        )?;
         openmeteo::parse_geocode(&body)
     }
 
     fn forecast(&self, p: &Place) -> Result<Forecast, String> {
-        let body = self.get(openmeteo::FORECAST_URL, &openmeteo::forecast_query(p))?;
+        let body = self.get(
+            openmeteo::FORECAST_URL,
+            &openmeteo::forecast_query(p),
+            TIMEOUT,
+        )?;
         let mut f = openmeteo::parse_forecast(&body, p.clone(), clock::unix_now())?;
         match self
-            .get(openmeteo::AQI_URL, &openmeteo::aqi_query(p))
+            .get(openmeteo::AQI_URL, &openmeteo::aqi_query(p), AQI_TIMEOUT)
             .and_then(|b| openmeteo::parse_aqi(&b))
         {
             Ok((aqi, hourly)) => (f.aqi, f.aqi_hourly) = (aqi, hourly),

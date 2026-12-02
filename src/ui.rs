@@ -547,11 +547,11 @@ fn top_block(ui: &mut egui::Ui, b: Block) {
         16.0,
         if dry { theme::OVERLAY0 } else { theme::TEXT },
     );
-    text(ui, b.details, 16.0, theme::TEXT);
+    text(ui, b.details, 16.0, theme::OVERLAY0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let lead = !b.sun.is_empty();
-        text(ui, b.sun, 16.0, theme::TEXT);
+        text(ui, b.sun, 16.0, theme::OVERLAY0);
         match b.aqi {
             Some((t, v)) => text(
                 ui,
@@ -568,12 +568,33 @@ const STRIP_H: f32 = 36.0;
 /// Precipitation per 15 minutes (inches) that fills a bar.
 const STRIP_FULL: f32 = 0.1;
 
+#[derive(Debug, PartialEq)]
+enum StripState {
+    Empty,
+    Dry,
+    Bars,
+}
+
+fn strip_state(q: &[f32]) -> StripState {
+    if q.is_empty() {
+        StripState::Empty
+    } else if q.iter().all(|q| *q <= 0.0) {
+        StripState::Dry
+    } else {
+        StripState::Bars
+    }
+}
+
 /// The next two hours of precipitation as eight 15-minute bars.
 fn next_strip(ui: &mut egui::Ui, quarters: &[f32]) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), STRIP_H), Sense::hover());
     let p = ui.painter_at(rect);
     let small = FontId::monospace(12.0);
-    if quarters.iter().all(|q| *q <= 0.0) {
+    let state = strip_state(quarters);
+    if state == StripState::Empty {
+        return;
+    }
+    if state == StripState::Dry {
         p.text(
             rect.left_center(),
             Align2::LEFT_CENTER,
@@ -645,7 +666,10 @@ fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
                     Some((c.code, c.is_day, Some(c.temp), None)),
                     row,
                     details,
-                    aqi_part(f.aqi, false),
+                    aqi_part(
+                        f.aqi.or_else(|| view::aqi_near(f, &now.date, now_frac)),
+                        false,
+                    ),
                 )
             }
         };
@@ -1007,6 +1031,13 @@ mod tests {
         ));
         assert!(!clears_forecast("read timed out"));
         assert!(!clears_forecast("restoring \"Portland\""));
+    }
+
+    #[test]
+    fn strip_states() {
+        assert_eq!(strip_state(&[]), StripState::Empty);
+        assert_eq!(strip_state(&[0.0; 8]), StripState::Dry);
+        assert_eq!(strip_state(&[0.0, 0.01]), StripState::Bars);
     }
 
     #[test]

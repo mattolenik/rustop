@@ -122,7 +122,7 @@ impl Daemon {
             && f.aqi_hourly.is_empty()
             && let Some((old, _)) = s.cache.get(&place.id)
         {
-            (f.aqi, f.aqi_hourly) = (old.aqi, old.aqi_hourly.clone());
+            f.aqi_hourly = old.aqi_hourly.clone(); // `aqi` (now) stays None: it would be stale
         }
         s.cache.insert(place.id, (f.clone(), Instant::now()));
         while s.cache.len() > MAX_CACHED {

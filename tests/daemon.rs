@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use weather::clock;
 use weather::daemon::{Daemon, Fetcher, Timing};
-use weather::forecast::{Current, Forecast, Place, Quarter};
+use weather::forecast::{AqiHour, Current, Forecast, Place, Quarter};
 use weather::outlook::Kind;
 use weather::place::Candidate;
 use weather::proto::{Request, Response, request_at};
@@ -66,6 +66,7 @@ impl Fetcher for Fake {
             return Err("fake forecast failure".into());
         }
         let n = self.forecasts.fetch_add(1, SeqCst) + 1;
+        let aqi = *self.aqi.lock().unwrap();
         Ok(Forecast {
             place: p.clone(),
             fetched: n as i64,
@@ -80,8 +81,15 @@ impl Fetcher for Fake {
             },
             hourly: vec![],
             daily: vec![],
-            aqi: *self.aqi.lock().unwrap(),
-            aqi_hourly: vec![],
+            aqi,
+            aqi_hourly: aqi
+                .map(|aqi| {
+                    vec![AqiHour {
+                        time: "2026-12-02T14:00".into(),
+                        aqi,
+                    }]
+                })
+                .unwrap_or_default(),
             quarters: (0..4)
                 .map(|i| {
                     let t = (clock::unix_now() / 900 + i) * 900;
@@ -176,7 +184,8 @@ fn aqi_kept_when_refresh_lacks_it() {
     assert!(d.handle(Request::Watch(OREGON.into())).ok);
     *fake.aqi.lock().unwrap() = None;
     assert!(d.handle(Request::Refresh("watched".into())).ok);
-    assert_eq!(get_watched(&d).forecast.unwrap().aqi, Some(42));
+    let kept = get_watched(&d).forecast.unwrap();
+    assert_eq!((kept.aqi, kept.aqi_hourly.len()), (None, 1));
     assert_eq!(
         d.handle(Request::Get(MAINE.into())).forecast.unwrap().aqi,
         None

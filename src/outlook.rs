@@ -7,6 +7,8 @@ const SLOT: i64 = 900;
 const HORIZON: i64 = 43200;
 /// Warn when precipitation is due within this many seconds.
 pub const WARN_WITHIN: i64 = 1800;
+/// Beyond this a warned spell counts as gone, so the next one warns again.
+const REARM_BEYOND: i64 = 7200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
@@ -82,6 +84,8 @@ pub fn next_warned(o: Option<&Outlook>, now: i64, warned: bool) -> (Option<Strin
         Some(o) if o.kind == Kind::In => {
             if !warned && o.at - now <= WARN_WITHIN {
                 (Some(warning_text(o, now)), true)
+            } else if o.at - now > REARM_BEYOND {
+                (None, false)
             } else {
                 (None, warned)
             }
@@ -224,6 +228,8 @@ mod tests {
         assert_eq!(next_warned(Some(&inn(1200)), now, true), (None, true));
         assert_eq!(next_warned(Some(&inn(900)), now, true), (None, true));
         assert_eq!(next_warned(Some(&inn(2400)), now, true), (None, true));
+        assert_eq!(next_warned(Some(&inn(3600)), now, true), (None, true));
+        assert_eq!(next_warned(Some(&inn(10800)), now, true), (None, false));
         assert_eq!(
             next_warned(Some(&o(Kind::For, 600)), now, true),
             (None, false)
