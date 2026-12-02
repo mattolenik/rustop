@@ -46,6 +46,7 @@ pub fn apply(ctx: &egui::Context) {
     v.extreme_bg_color = MANTLE;
     v.faint_bg_color = SURFACE0;
     v.hyperlink_color = BLUE;
+    v.text_cursor.blink = false; // blinking repaints twice a second while the filter has focus
     v.selection.bg_fill = SURFACE1;
     v.selection.stroke.color = BLUE;
     v.widgets.noninteractive.bg_fill = BASE;
