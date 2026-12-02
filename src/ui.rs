@@ -613,6 +613,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
     }
+
+    // egui otherwise grows the font atlas up to the GPU max (16384 under glow).
+    fn raw_input_hook(&mut self, _: &egui::Context, i: &mut egui::RawInput) {
+        i.max_texture_side = Some(2048);
+    }
 }
 
 #[cfg(test)]
