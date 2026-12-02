@@ -205,7 +205,7 @@ pub fn one_line(s: &str, max: usize) -> String {
 }
 
 /// The hover preview: the live thumbnail (or the large icon until one arrives) over the title.
-pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb: Option<&TextureHandle>) {
+pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb: Option<egui::load::SizedTexture>) {
     let full = ui.max_rect();
     let p = ui.painter();
     p.rect_stroke(full.shrink(0.5), 0.0, (1.0, LINE), egui::StrokeKind::Inside);
@@ -213,8 +213,8 @@ pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb:
     // shortcut: 1 texel per point, so blurry at scale > 1; capture at THUMB_W * scale for HiDPI.
     let img_h = match thumb {
         Some(t) => {
-            let [tw, th] = t.resolution().map(|v| v as f32);
-            p.image(t.id(), Rect::from_min_size(pos2(full.center().x - tw / 2.0, full.top() + PREVIEW_PAD / 2.0), vec2(tw, th)), uv, Color32::WHITE);
+            let [tw, th] = [t.size.x, t.size.y];
+            p.image(t.id, Rect::from_min_size(pos2(full.center().x - tw / 2.0, full.top() + PREVIEW_PAD / 2.0), vec2(tw, th)), uv, Color32::WHITE);
             th
         }
         None => {

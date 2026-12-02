@@ -120,7 +120,7 @@ fn next_tick(tick_override: Option<Duration>) -> Duration {
 /// `con_id`, returning false once that window is gone.
 pub fn run(
     mut draw: impl FnMut(&egui::Context, &mut Frame) + 'static,
-    mut draw_popup: impl FnMut(&egui::Context, i64, Option<&egui::TextureHandle>) -> bool + 'static,
+    mut draw_popup: impl FnMut(&egui::Context, i64, Option<egui::load::SizedTexture>) -> bool + 'static,
     updates: channel::Channel<Update>,
     on_update: impl FnMut(Update) -> bool + 'static,
 ) -> Result<(), String> {

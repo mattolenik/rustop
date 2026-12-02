@@ -1,6 +1,7 @@
 //! The scratchpad hover preview: popup placement, hover timing, and drawing the capture.
 
 use super::{App, capture::{Capture, CaptureState}};
+use egui::load::SizedTexture;
 use smithay_client_toolkit::{
     error::GlobalError,
     foreign_toplevel_list::{ForeignToplevelList, ForeignToplevelListHandler},
@@ -34,8 +35,10 @@ pub(super) struct Preview {
     pub(super) anchor: egui::Rect,
     pub(super) popup: Popup,
     pub(super) capture: Option<Capture>,
-    /// Thumbnail texture in the popup's egui context.
-    pub(super) thumb: Option<egui::TextureHandle>,
+    /// The thumbnail shown, and the texture an shm frame is uploaded to (a dma-buf frame's
+    /// texture belongs to `Gl`).
+    pub(super) thumb: Option<SizedTexture>,
+    pub(super) shm_tex: Option<egui::TextureHandle>,
     /// Logical size: last requested, and last configured (`None` until the first configure).
     pub(super) requested: (u32, u32),
     pub(super) size: Option<(u32, u32)>,
@@ -137,12 +140,13 @@ impl App {
         popup.wl_surface().set_buffer_scale(self.scale);
         popup.wl_surface().commit();
         let capture = ft_ident.map(|id| Capture::start(id, &self.captures, &self.shm, qh));
-        self.preview = Some(Preview { con_id, anchor, popup, capture, thumb: None, requested, size: None, away_since: None });
+        self.preview = Some(Preview { con_id, anchor, popup, capture, thumb: None, shm_tex: None, requested, size: None, away_since: None });
     }
 
-    /// Ends the capture and destroys the popup (its EGL surface first).
+    /// Ends the capture and destroys the popup (its EGL surface and the capture's GL side first).
     pub(super) fn close_preview(&mut self) {
         if let Some(gl) = &mut self.gl {
+            gl.free_thumb();
             gl.close_popup();
         }
         self.preview = None;
@@ -155,22 +159,26 @@ impl App {
     pub(super) fn draw_preview(
         &mut self,
         ctx: &egui::Context,
-        draw_popup: &mut dyn FnMut(&egui::Context, i64, Option<&egui::TextureHandle>) -> bool,
+        draw_popup: &mut dyn FnMut(&egui::Context, i64, Option<SizedTexture>) -> bool,
         time: Option<f64>,
     ) -> Option<Duration> {
         let Some(p) = &mut self.preview else { return None };
         let now = Instant::now();
-        let state = p.capture.as_mut().map(|c| c.poll(now));
+        let state = p.capture.as_mut().map(|c| c.poll(now, self.gl.as_mut()));
         let wake = p.capture.as_ref().and_then(|c| c.wake(now));
         match state {
-            Some(CaptureState::Frame(img)) => match &mut p.thumb {
-                Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                None => p.thumb = Some(ctx.load_texture("thumb", img, egui::TextureOptions::LINEAR)),
-            },
-            Some(CaptureState::Failed) => p.thumb = None,
+            Some(CaptureState::Frame(img)) => {
+                match &mut p.shm_tex {
+                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                    None => p.shm_tex = Some(ctx.load_texture("thumb", img, egui::TextureOptions::LINEAR)),
+                }
+                p.thumb = p.shm_tex.as_ref().map(SizedTexture::from_handle);
+            }
+            Some(CaptureState::Texture(t)) => p.thumb = Some(t),
+            Some(CaptureState::Failed) => (p.thumb, p.shm_tex) = (None, None),
             _ => {} // Pending/TimedOut keep the last frame, or the icon
         }
-        let want = (POPUP_W, p.thumb.as_ref().map_or(PREVIEW_ICON, |t| t.resolution()[1] as u32) + TITLE_H);
+        let want = (POPUP_W, p.thumb.map_or(PREVIEW_ICON, |t| t.size.y as u32) + TITLE_H);
         if want != p.requested
             && let Some(pos) = positioner(&self.xdg, p.anchor, want)
         {
@@ -187,7 +195,7 @@ impl App {
         };
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.scale as f32);
         let mut alive = true;
-        let out = ctx.run_pass(raw, |ctx| alive = draw_popup(ctx, p.con_id, p.thumb.as_ref()));
+        let out = ctx.run_pass(raw, |ctx| alive = draw_popup(ctx, p.con_id, p.thumb));
         let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
         let mut tex = out.textures_delta;
         let size_px = [w * self.scale as u32, h * self.scale as u32];

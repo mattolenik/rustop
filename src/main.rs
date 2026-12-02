@@ -86,7 +86,7 @@ fn main() -> std::io::Result<()> {
         }
     };
     let mut big_icons: HashMap<String, TextureHandle> = HashMap::new();
-    let draw_popup = move |ctx: &egui::Context, con_id: i64, thumb: Option<&TextureHandle>| {
+    let draw_popup = move |ctx: &egui::Context, con_id: i64, thumb: Option<egui::load::SizedTexture>| {
         let (bar, _, pending_big) = &mut *state.borrow_mut();
         for (id, img) in pending_big.drain(..) {
             let tex = ctx.load_texture(format!("icon:{id}"), img, TextureOptions::LINEAR);
