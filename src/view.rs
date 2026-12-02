@@ -59,11 +59,145 @@ pub fn inches(p: f32) -> String {
     format!("{p:.2} in")
 }
 
+const LAST_HOUR: f32 = 23.0;
+
+/// Hour of day (0.0..=23.0) under `x` on a plot spanning `left..left+width`.
+pub fn hour_frac_at_x(x: f32, left: f32, width: f32) -> f32 {
+    if width <= 0.0 {
+        return 0.0;
+    }
+    ((x - left) / width * LAST_HOUR).clamp(0.0, LAST_HOUR)
+}
+
+/// Inverse of `hour_frac_at_x`.
+pub fn x_at_hour_frac(h: f32, left: f32, width: f32) -> f32 {
+    left + h.clamp(0.0, LAST_HOUR) / LAST_HOUR * width
+}
+
+/// The forecast at a moment between hourly points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sample {
+    pub time: String,
+    pub temp: f32,
+    pub precip_prob: f32,
+    pub code: u8,
+    pub is_day: bool,
+}
+
+/// Chance and temperature interpolated linearly between the bracketing hours,
+/// conditions from the nearest hour (the later one at exactly :30). Outside the
+/// hours present, the first/last hour's values hold.
+pub fn sample(hours: &[&Hour], h: f32) -> Option<Sample> {
+    let pts: Vec<(f32, &Hour)> = hours
+        .iter()
+        .filter_map(|x| Some((x.time.get(11..13)?.parse::<u8>().ok()? as f32, *x)))
+        .collect();
+    let h = h.clamp(0.0, LAST_HOUR);
+    let (first, last) = (pts.first()?, pts.last()?);
+    let (a, b) = if h <= first.0 {
+        (first, first)
+    } else if h >= last.0 {
+        (last, last)
+    } else {
+        let i = pts.iter().position(|p| p.0 > h)?;
+        (&pts[i - 1], &pts[i])
+    };
+    let t = if b.0 > a.0 {
+        (h - a.0) / (b.0 - a.0)
+    } else {
+        0.0
+    };
+    let lerp = |x: f32, y: f32| x + (y - x) * t;
+    let near = if t >= 0.5 { b.1 } else { a.1 };
+    let mins = (h * 60.0).round() as u32;
+    Some(Sample {
+        time: format!("{:02}:{:02}", mins / 60, mins % 60),
+        temp: lerp(a.1.temp, b.1.temp),
+        precip_prob: lerp(f32::from(a.1.precip_prob), f32::from(b.1.precip_prob)),
+        code: near.code,
+        is_day: near.is_day,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::clock::{civil_from_days, days_from_civil};
     use crate::forecast::{Current, Place};
+
+    fn hr(hour: u8, temp: f32, prob: u8, code: u8) -> Hour {
+        Hour {
+            time: format!("2026-12-03T{hour:02}:00"),
+            temp,
+            precip_prob: prob,
+            precip: 0.0,
+            code,
+            is_day: true,
+        }
+    }
+
+    #[test]
+    fn x_maps_clamp() {
+        assert_eq!(hour_frac_at_x(100.0, 100.0, 460.0), 0.0);
+        assert_eq!(hour_frac_at_x(560.0, 100.0, 460.0), 23.0);
+        assert_eq!(hour_frac_at_x(-5.0, 100.0, 460.0), 0.0);
+        assert_eq!(hour_frac_at_x(999.0, 100.0, 460.0), 23.0);
+        assert_eq!(hour_frac_at_x(300.0, 100.0, 0.0), 0.0);
+        assert!((x_at_hour_frac(11.5, 100.0, 460.0) - 330.0).abs() < 1e-3);
+        assert!((x_at_hour_frac(40.0, 100.0, 460.0) - 560.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn sample_interpolates() {
+        let (a, b) = (hr(14, 40.0, 20, 3), hr(15, 50.0, 60, 61));
+        let hs = [&a, &b];
+        let s = sample(&hs, 14.25).unwrap();
+        assert_eq!(s.time, "14:15");
+        assert!((s.temp - 42.5).abs() < 1e-3);
+        assert!((s.precip_prob - 30.0).abs() < 1e-3);
+        assert_eq!(s.code, 3);
+        assert_eq!(sample(&hs, 14.5).unwrap().code, 61);
+    }
+
+    #[test]
+    fn sample_partial_day() {
+        let (a, b, c) = (hr(10, 30.0, 5, 1), hr(11, 31.0, 6, 2), hr(12, 32.0, 7, 3));
+        let hs = [&a, &b, &c];
+        let early = sample(&hs, 2.0).unwrap();
+        assert_eq!(
+            (
+                early.time.as_str(),
+                early.temp,
+                early.precip_prob,
+                early.code
+            ),
+            ("02:00", 30.0, 5.0, 1)
+        );
+        let late = sample(&hs, 20.0).unwrap();
+        assert_eq!(
+            (late.time.as_str(), late.temp, late.precip_prob, late.code),
+            ("20:00", 32.0, 7.0, 3)
+        );
+    }
+
+    #[test]
+    fn sample_skips_malformed_and_empty() {
+        assert_eq!(sample(&[], 5.0), None);
+        let bad = Hour {
+            time: "junk".into(),
+            ..hr(0, 0.0, 0, 0)
+        };
+        assert_eq!(sample(&[&bad], 5.0), None);
+        let ok = hr(9, 1.0, 2, 3);
+        assert_eq!(sample(&[&bad, &ok], 9.0).unwrap().temp, 1.0);
+    }
+
+    #[test]
+    fn sample_time_rounds_to_minute() {
+        let (a, b) = (hr(22, 0.0, 0, 0), hr(23, 0.0, 0, 0));
+        assert_eq!(sample(&[&a, &b], 22.9999).unwrap().time, "23:00");
+        assert_eq!(sample(&[&a, &b], 23.0).unwrap().time, "23:00");
+    }
 
     fn fc() -> Forecast {
         let base = days_from_civil(2026, 12, 2);
