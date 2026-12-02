@@ -496,9 +496,19 @@ fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
 fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str, scrub: Scrub) {
     let hours = view::hours_for(f, date, None);
     text(ui, day_title(date), 16.0, theme::OVERLAY0);
+    let day = f.daily.iter().find(|d| d.date == date);
     if let Some(s) = scrub.0.and_then(|h| view::sample(&hours, h)) {
         scrub_head(ui, &s);
-    } else if let Some(d) = f.daily.iter().find(|d| d.date == date) {
+        // Same line count as at rest, so the graph below doesn't jump while dragging.
+        if let Some(d) = day {
+            text(
+                ui,
+                format!("H {}  L {}", view::temp(d.hi), view::temp(d.lo)),
+                16.0,
+                theme::TEXT,
+            );
+        }
+    } else if let Some(d) = day {
         let (cond, icon) = describe(d.code, true);
         ui.horizontal(|ui| {
             big_icon(ui, icon);
@@ -542,13 +552,16 @@ const GRAPH_H: f32 = 260.0;
 /// Chance of rain over the day with a draggable line; `now` dims the past and
 /// marks the current time (today only).
 fn precip_graph(ui: &mut egui::Ui, hours: &[&Hour], now: Option<f32>, scrub: Scrub) {
-    let (rect, resp) = ui.allocate_exact_size(
+    let (rect, _) = ui.allocate_exact_size(
         vec2(
             ui.available_width(),
             (ui.available_height() - 8.0).max(GRAPH_H),
         ),
-        Sense::click_and_drag(),
+        Sense::hover(),
     );
+    // A fixed id: an auto id would change with the widget count of the top block,
+    // which differs while scrubbing, and egui would lose the drag mid-gesture.
+    let resp = ui.interact(rect, ui.scope_id().with("precip_graph"), Sense::click_and_drag());
     let plot = egui::Rect::from_min_max(rect.min + vec2(44.0, 8.0), rect.max - vec2(10.0, 22.0));
     let (left, width) = (plot.left(), plot.width());
     let pressed = resp
@@ -556,12 +569,9 @@ fn precip_graph(ui: &mut egui::Ui, hours: &[&Hour], now: Option<f32>, scrub: Scr
         .then(|| resp.interact_pointer_pos())
         .flatten()
         .map(|p| view::hour_frac_at_x(p.x, left, width));
-    next_scrub(
-        pressed,
-        resp.drag_stopped() || resp.clicked(),
-        scrub.0,
-        scrub.1,
-    );
+    // Anything other than a held pointer on the graph counts as a release, including
+    // a drag egui dropped (Escape, pointer left the window).
+    next_scrub(pressed, pressed.is_none(), scrub.0, scrub.1);
 
     let p = ui.painter_at(rect);
     let small = FontId::monospace(12.0);
