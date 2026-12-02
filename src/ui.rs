@@ -534,9 +534,10 @@ fn top_block(ui: &mut egui::Ui, b: Block) {
         });
     }
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
         text(ui, b.hilo.unwrap_or_default(), 16.0, theme::TEXT);
         if let Some(n) = b.note {
-            text(ui, n, 16.0, theme::OVERLAY0);
+            text(ui, format!("  · {n}"), 16.0, theme::OVERLAY0);
         }
     });
     let (chance, dry) = b.chance;
@@ -564,6 +565,8 @@ fn top_block(ui: &mut egui::Ui, b: Block) {
 }
 
 const STRIP_H: f32 = 36.0;
+/// Precipitation per 15 minutes (inches) that fills a bar.
+const STRIP_FULL: f32 = 0.1;
 
 /// The next two hours of precipitation as eight 15-minute bars.
 fn next_strip(ui: &mut egui::Ui, quarters: &[f32]) {
@@ -580,22 +583,14 @@ fn next_strip(ui: &mut egui::Ui, quarters: &[f32]) {
         );
         return;
     }
-    p.text(
-        rect.left_top(),
-        Align2::LEFT_TOP,
-        "Next 2 hours",
-        small.clone(),
-        theme::OVERLAY0,
-    );
     let area = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 130.0, rect.top()),
-        egui::pos2(rect.right(), rect.bottom() - 14.0),
+        egui::pos2(rect.left() + 44.0, rect.top()),
+        egui::pos2(rect.right() - 10.0, rect.bottom() - 14.0),
     );
     let slot = area.width() / 8.0;
-    let top = quarters.iter().copied().fold(0.5, f32::max);
     for (i, q) in quarters.iter().enumerate() {
         let h = if *q > 0.0 {
-            (q / top * area.height()).max(2.0)
+            ((q / STRIP_FULL).min(1.0) * area.height()).max(2.0)
         } else {
             1.0
         };
@@ -608,6 +603,11 @@ fn next_strip(ui: &mut egui::Ui, quarters: &[f32]) {
     }
     for (label, at, align) in [
         ("now", area.left(), Align2::LEFT_TOP),
+        (
+            "Next 2 hours",
+            area.left() + area.width() / 4.0,
+            Align2::CENTER_TOP,
+        ),
         ("+1h", area.center().x, Align2::CENTER_TOP),
         ("+2h", area.right(), Align2::RIGHT_TOP),
     ] {
@@ -1014,6 +1014,20 @@ mod tests {
         assert_eq!(aqi_color(42), theme::GREEN);
         assert_eq!(aqi_color(120), theme::PEACH);
         assert_eq!(aqi_color(350), theme::MAROON);
+        for (v, c) in [
+            (50, theme::GREEN),
+            (51, theme::YELLOW),
+            (100, theme::YELLOW),
+            (101, theme::PEACH),
+            (150, theme::PEACH),
+            (151, theme::RED),
+            (200, theme::RED),
+            (201, theme::MAUVE),
+            (300, theme::MAUVE),
+            (301, theme::MAROON),
+        ] {
+            assert_eq!(aqi_color(v), c, "{v}");
+        }
     }
 
     #[test]
