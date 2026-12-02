@@ -1,5 +1,5 @@
 //! Weather item: a worker polls weatherd's socket; `label` turns the cached forecast into bar text.
-use crate::model::{Update, Weather};
+use crate::model::{Outlook, Update, Weather};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -29,6 +29,20 @@ pub fn parse_reply(line: &str) -> Option<Weather> {
         code: u8::try_from(c["code"].as_u64()?).ok()?,
         is_day: c["is_day"].as_bool()?,
         fetched: f["fetched"].as_i64()?,
+        outlook: parse_outlook(&v["outlook"]),
+    })
+}
+
+/// Anything malformed is None so the temperature still shows.
+fn parse_outlook(o: &serde_json::Value) -> Option<Outlook> {
+    Some(Outlook {
+        ongoing: match o["kind"].as_str()? {
+            "for" => true,
+            "in" => false,
+            _ => return None,
+        },
+        status: o["status"].as_str()?.into(),
+        at: o["at"].as_i64()?,
     })
 }
 
@@ -92,13 +106,34 @@ pub fn staleness(age: i64) -> Staleness {
     }
 }
 
+/// Rounds to 5 minutes (at least 5 for any positive span); 12 h or more is "12+ hours".
+pub fn duration_text(secs: i64) -> String {
+    if secs >= 43200 {
+        return "12+ hours".into();
+    }
+    let m = ((secs + 150) / 300 * 5).max(5);
+    match (m / 60, m % 60) {
+        (0, _) => format!("{m} min"),
+        (1, 0) => "1 hour".into(),
+        (h, 0) => format!("{h} hours"),
+        (h, mm) => format!("{h} h {mm:02} min"),
+    }
+}
+
 pub fn label(w: Option<&Weather>, now: i64) -> (String, Staleness) {
     let Some(w) = w else {
         return (NONE_LABEL.into(), Staleness::Gone);
     };
     match staleness(now - w.fetched) {
         Staleness::Gone => (NONE_LABEL.into(), Staleness::Gone),
-        st => (format!("{} {}°", icon(w.code, w.is_day), w.temp_f), st),
+        st => {
+            let mut text = format!("{} {}°", icon(w.code, w.is_day), w.temp_f);
+            if let Some(o) = w.outlook.as_ref().filter(|o| o.at > now) {
+                let dir = if o.ongoing { "for" } else { "in" };
+                text += &format!(" {} {dir} {}", o.status, duration_text(o.at - now));
+            }
+            (text, st)
+        }
     }
 }
 
@@ -112,7 +147,16 @@ mod tests {
             code: 3,
             is_day: false,
             fetched: 100,
+            outlook: None,
         }
+    }
+
+    fn outlook(ongoing: bool, at: i64) -> Option<Outlook> {
+        Some(Outlook {
+            ongoing,
+            status: "light rain".into(),
+            at,
+        })
     }
 
     #[test]
@@ -151,5 +195,51 @@ mod tests {
         );
         assert_eq!(label(None, 0), ("\u{f0590} --".into(), Staleness::Gone));
         assert_eq!(label(Some(&w), 0).1, Staleness::Fresh); // clock skew
+    }
+    #[test]
+    fn parses_outlook() {
+        let r = |o: &str| {
+            parse_reply(&format!(
+                r#"{{"ok":true,"forecast":{{"fetched":100,"current":{{"temp":40.6,"code":3,"is_day":false}}}},"outlook":{o}}}"#
+            ))
+        };
+        let ok = r(r#"{"kind":"for","status":"light rain","at":2000}"#).unwrap();
+        assert_eq!(ok.outlook, outlook(true, 2000));
+        let ok = r(r#"{"kind":"in","status":"light rain","at":2000}"#).unwrap();
+        assert_eq!(ok.outlook, outlook(false, 2000));
+        for bad in [r#"{"kind":"soon","status":"x","at":1}"#, r#"{"kind":"in","at":1}"#, r#"{"kind":"in","status":"x"}"#, "5"] {
+            assert_eq!(r(bad).unwrap().outlook, None, "{bad}");
+        }
+    }
+    #[test]
+    fn parses_reply_without_outlook() {
+        let got = parse_reply(
+            r#"{"ok":true,"forecast":{"fetched":100,"current":{"temp":40.6,"code":3,"is_day":false}}}"#,
+        )
+        .unwrap();
+        assert_eq!(got.outlook, None);
+        assert_eq!(got.temp_f, 41);
+    }
+    #[test]
+    fn duration_text_rounds() {
+        assert_eq!(duration_text(120), "5 min");
+        assert_eq!(duration_text(45 * 60), "45 min");
+        assert_eq!(duration_text(3600), "1 hour");
+        assert_eq!(duration_text(3 * 3600 + 60), "3 hours");
+        assert_eq!(duration_text(90 * 60), "1 h 30 min");
+        assert_eq!(duration_text(12 * 3600), "12+ hours");
+        assert_eq!(duration_text(1), "5 min");
+        assert_eq!(duration_text(149), "5 min");
+        assert_eq!(duration_text(3600 + 5 * 60), "1 h 05 min");
+    }
+    #[test]
+    fn label_with_outlook() {
+        let mut w = w();
+        w.outlook = outlook(true, 100 + 45 * 60);
+        assert_eq!(label(Some(&w), 100).0, "\u{f0590} 41° light rain for 45 min");
+        w.outlook = outlook(false, 100 + 90 * 60);
+        assert_eq!(label(Some(&w), 100).0, "\u{f0590} 41° light rain in 1 h 30 min");
+        assert_eq!(label(Some(&w), 100 + 90 * 60).0, "\u{f0590} 41°");
+        assert_eq!(label(Some(&w), 100 + 21600).0, "\u{f0590} --");
     }
 }

@@ -54,6 +54,15 @@ pub struct Weather {
     pub code: u8,
     pub is_day: bool,
     pub fetched: i64,
+    pub outlook: Option<Outlook>,
+}
+
+/// Precipitation outlook from weatherd: `at` is when it ends (ongoing) or starts (upcoming).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outlook {
+    pub ongoing: bool,
+    pub status: String,
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
