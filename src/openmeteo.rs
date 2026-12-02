@@ -1,4 +1,4 @@
-use crate::forecast::{Current, Day, Forecast, Hour, Place, Quarter};
+use crate::forecast::{AqiHour, Current, Day, Forecast, Hour, Place, Quarter};
 use crate::place::Candidate;
 use serde::Deserialize;
 
@@ -21,6 +21,58 @@ pub fn forecast_query(p: &Place) -> Vec<(&'static str, String)> {
         ("timezone", "auto".into()),
         ("forecast_days", "7".into()),
     ]
+}
+
+pub const AQI_URL: &str = "https://air-quality-api.open-meteo.com/v1/air-quality";
+
+pub fn aqi_query(p: &Place) -> Vec<(&'static str, String)> {
+    vec![
+        ("latitude", p.lat.to_string()),
+        ("longitude", p.lon.to_string()),
+        ("current", "us_aqi".into()),
+        ("hourly", "us_aqi".into()),
+        ("timezone", "auto".into()),
+        ("forecast_days", "5".into()),
+    ]
+}
+
+#[derive(Deserialize, Default)]
+struct RawAqi {
+    #[serde(default)]
+    current: RawAqiCurrent,
+    #[serde(default)]
+    hourly: RawAqiHourly,
+}
+
+#[derive(Deserialize, Default)]
+struct RawAqiCurrent {
+    us_aqi: Option<f64>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawAqiHourly {
+    #[serde(default)]
+    time: Vec<String>,
+    #[serde(default)]
+    us_aqi: Vec<Option<f64>>,
+}
+
+pub fn parse_aqi(json: &str) -> Result<(Option<u16>, Vec<AqiHour>), String> {
+    let r: RawAqi = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let clamp = |v: f64| v.round().clamp(0.0, u16::MAX as f64) as u16;
+    let hours = r
+        .hourly
+        .time
+        .into_iter()
+        .zip(r.hourly.us_aqi)
+        .filter_map(|(time, v)| {
+            v.map(|v| AqiHour {
+                time,
+                aqi: clamp(v),
+            })
+        })
+        .collect();
+    Ok((r.current.us_aqi.map(clamp), hours))
 }
 
 pub fn geocode_query(city: &str) -> Vec<(&'static str, String)> {
@@ -188,6 +240,8 @@ pub fn parse_forecast(json: &str, place: Place, fetched: i64) -> Result<Forecast
     .min()
     .unwrap_or(0);
     Ok(Forecast {
+        aqi: None,
+        aqi_hourly: vec![],
         place,
         fetched,
         utc_offset_seconds: r.utc_offset_seconds,
@@ -256,6 +310,38 @@ pub fn parse_forecast(json: &str, place: Place, fetched: i64) -> Result<Forecast
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_aqi_reads_current_and_hourly() {
+        let j = r#"{"current":{"us_aqi":42},"hourly":{"time":["2026-12-02T00:00","2026-12-02T01:00"],"us_aqi":[40,null]}}"#;
+        let (c, h) = parse_aqi(j).unwrap();
+        assert_eq!(c, Some(42));
+        assert_eq!(
+            h,
+            vec![AqiHour {
+                time: "2026-12-02T00:00".into(),
+                aqi: 40
+            }]
+        );
+    }
+
+    #[test]
+    fn parse_aqi_rejects_junk() {
+        assert!(parse_aqi("<html>").is_err());
+        assert_eq!(parse_aqi("{}"), Ok((None, vec![])));
+    }
+
+    #[test]
+    fn aqi_query_fields() {
+        let q = aqi_query(&portland());
+        for kv in [
+            ("current", "us_aqi"),
+            ("hourly", "us_aqi"),
+            ("forecast_days", "5"),
+        ] {
+            assert!(q.contains(&(kv.0, kv.1.to_string())), "{kv:?}");
+        }
+    }
     const FIXTURE: &str = include_str!("../tests/fixtures/forecast.json");
     fn portland() -> Place {
         Place {

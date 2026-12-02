@@ -21,6 +21,8 @@ struct Fake {
     /// The first geocode call takes this and blocks until it receives.
     gate: Mutex<Option<Receiver<()>>>,
     gated: AtomicBool,
+    /// AQI every forecast carries.
+    aqi: Mutex<Option<u16>>,
 }
 
 fn place(id: u64, admin1: &str) -> Place {
@@ -75,6 +77,8 @@ impl Fetcher for Fake {
             },
             hourly: vec![],
             daily: vec![],
+            aqi: *self.aqi.lock().unwrap(),
+            aqi_hourly: vec![],
             quarters: (0..4)
                 .map(|i| {
                     let t = (clock::unix_now() / 900 + i) * 900;
@@ -153,6 +157,20 @@ fn refresh_fetches_again() {
     assert!(d.handle(Request::Refresh("watched".into())).ok);
     assert_eq!(fake.forecasts.load(SeqCst), 2);
     assert_eq!(get_watched(&d).forecast.unwrap().fetched, 2);
+}
+
+#[test]
+fn aqi_kept_when_refresh_lacks_it() {
+    let (d, fake, _dir) = setup_in("aqi", Timing::default(), Fake::default());
+    *fake.aqi.lock().unwrap() = Some(42);
+    assert!(d.handle(Request::Watch(OREGON.into())).ok);
+    *fake.aqi.lock().unwrap() = None;
+    assert!(d.handle(Request::Refresh("watched".into())).ok);
+    assert_eq!(get_watched(&d).forecast.unwrap().aqi, Some(42));
+    assert_eq!(
+        d.handle(Request::Get(MAINE.into())).forecast.unwrap().aqi,
+        None
+    );
 }
 
 #[test]

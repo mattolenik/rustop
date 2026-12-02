@@ -40,7 +40,15 @@ impl Fetcher for HttpFetcher {
 
     fn forecast(&self, p: &Place) -> Result<Forecast, String> {
         let body = self.get(openmeteo::FORECAST_URL, &openmeteo::forecast_query(p))?;
-        openmeteo::parse_forecast(&body, p.clone(), clock::unix_now())
+        let mut f = openmeteo::parse_forecast(&body, p.clone(), clock::unix_now())?;
+        match self
+            .get(openmeteo::AQI_URL, &openmeteo::aqi_query(p))
+            .and_then(|b| openmeteo::parse_aqi(&b))
+        {
+            Ok((aqi, hourly)) => (f.aqi, f.aqi_hourly) = (aqi, hourly),
+            Err(e) => eprintln!("aqi {}: {e}", p.name),
+        }
+        Ok(f)
     }
 }
 
@@ -85,7 +93,7 @@ mod tests {
         let q = place::parse("Portland, Oregon, US").unwrap();
         let p = place::choose(&q, &cands).unwrap();
         let fc = f.forecast(&p).unwrap();
-        assert_eq!(fc.hourly.len(), 168);
-        assert_eq!(fc.daily.len(), 7);
+        assert_eq!(fc.hourly.len(), 192); // past_days=1 adds a day
+        assert_eq!(fc.daily.len(), 8);
     }
 }

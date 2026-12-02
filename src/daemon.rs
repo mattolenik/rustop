@@ -112,8 +112,14 @@ impl Daemon {
         {
             return Ok(f.clone());
         }
-        let f = self.fetcher.forecast(place)?;
+        let mut f = self.fetcher.forecast(place)?;
         let mut s = self.lock();
+        if f.aqi.is_none()
+            && f.aqi_hourly.is_empty()
+            && let Some((old, _)) = s.cache.get(&place.id)
+        {
+            (f.aqi, f.aqi_hourly) = (old.aqi, old.aqi_hourly.clone());
+        }
         s.cache.insert(place.id, (f.clone(), Instant::now()));
         while s.cache.len() > MAX_CACHED {
             let keep = s.watched.as_ref().map(|p| p.id);

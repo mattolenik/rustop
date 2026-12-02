@@ -80,6 +80,12 @@ pub struct Quarter {
     pub precip: f32,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AqiHour {
+    pub time: String,
+    pub aqi: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Forecast {
     pub place: Place,
@@ -90,6 +96,10 @@ pub struct Forecast {
     pub daily: Vec<Day>,
     #[serde(default)]
     pub quarters: Vec<Quarter>,
+    #[serde(default)]
+    pub aqi: Option<u16>,
+    #[serde(default)]
+    pub aqi_hourly: Vec<AqiHour>,
 }
 
 #[cfg(test)]

@@ -255,6 +255,8 @@ mod tests {
             format!("{y:04}-{m:02}-{d:02}")
         };
         Forecast {
+            aqi: None,
+            aqi_hourly: vec![],
             place: Place {
                 id: 1,
                 name: "X".into(),
