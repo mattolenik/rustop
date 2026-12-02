@@ -30,9 +30,45 @@ pub fn precip_kind(code: u8) -> Option<&'static str> {
     }
 }
 
+/// Short status word for precipitating codes ("light rain"); None for dry codes.
+pub fn status_label(code: u8) -> Option<&'static str> {
+    Some(match code {
+        51..=55 => "drizzle",
+        56 | 57 => "freezing drizzle",
+        61 => "light rain",
+        63 => "rain",
+        65 => "heavy rain",
+        66 | 67 => "freezing rain",
+        71 => "light snow",
+        73 | 77 => "snow",
+        75 => "heavy snow",
+        80..=82 => "showers",
+        85 | 86 => "snow showers",
+        95..=99 => "thunderstorm",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_labels() {
+        assert_eq!(status_label(51), Some("drizzle"));
+        assert_eq!(status_label(57), Some("freezing drizzle"));
+        assert_eq!(status_label(61), Some("light rain"));
+        assert_eq!(status_label(63), Some("rain"));
+        assert_eq!(status_label(65), Some("heavy rain"));
+        assert_eq!(status_label(67), Some("freezing rain"));
+        assert_eq!(status_label(71), Some("light snow"));
+        assert_eq!(status_label(77), Some("snow"));
+        assert_eq!(status_label(81), Some("showers"));
+        assert_eq!(status_label(86), Some("snow showers"));
+        assert_eq!(status_label(99), Some("thunderstorm"));
+        assert_eq!(status_label(3), None);
+        assert_eq!(status_label(45), None);
+    }
 
     #[test]
     fn precip_kinds() {

@@ -1,4 +1,4 @@
-use crate::forecast::{Current, Day, Forecast, Hour, Place};
+use crate::forecast::{Current, Day, Forecast, Hour, Place, Quarter};
 use crate::place::Candidate;
 use serde::Deserialize;
 
@@ -12,6 +12,8 @@ pub fn forecast_query(p: &Place) -> Vec<(&'static str, String)> {
         ("current", "temperature_2m,precipitation,weather_code,is_day".into()),
         ("hourly", "temperature_2m,precipitation_probability,precipitation,weather_code,is_day".into()),
         ("daily", "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum".into()),
+        ("minutely_15", "weather_code".into()),
+        ("forecast_minutely_15", "64".into()),
         ("temperature_unit", "fahrenheit".into()),
         ("precipitation_unit", "inch".into()),
         ("timezone", "auto".into()),
@@ -75,6 +77,13 @@ struct Raw {
     current: RawCurrent,
     hourly: RawHourly,
     daily: RawDaily,
+    minutely_15: Option<RawMinutely15>,
+}
+
+#[derive(Deserialize)]
+struct RawMinutely15 {
+    time: Vec<String>,
+    weather_code: Col,
 }
 
 #[derive(Deserialize)]
@@ -175,6 +184,21 @@ pub fn parse_forecast(json: &str, place: Place, fetched: i64) -> Result<Forecast
                 precip_sum: n(at(&d.precipitation_sum, i)),
             })
             .collect(),
+        quarters: r
+            .minutely_15
+            .map(|q| {
+                q.time
+                    .into_iter()
+                    .zip(q.weather_code)
+                    .filter_map(|(time, code)| {
+                        code.map(|c| Quarter {
+                            time,
+                            code: c as u8,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -214,6 +238,36 @@ mod tests {
             ),
             (0, 0, 0.0)
         );
+    }
+    #[test]
+    fn parses_quarters() {
+        let f = parse_forecast(FIXTURE, portland(), 0).unwrap();
+        assert_eq!(f.quarters.len(), 64);
+        assert_eq!(f.quarters[0].time.len(), 16);
+    }
+    #[test]
+    fn missing_minutely_is_empty() {
+        let json = r#"{"utc_offset_seconds":0,"current":{"time":"2026-12-02T00:00","temperature_2m":1.0,"precipitation":0.0,"weather_code":3,"is_day":0},
+          "hourly":{"time":[],"temperature_2m":[],"precipitation_probability":[],"precipitation":[],"weather_code":[],"is_day":[]},
+          "daily":{"time":[],"weather_code":[],"temperature_2m_max":[],"temperature_2m_min":[],"precipitation_probability_max":[],"precipitation_sum":[]}}"#;
+        assert!(
+            parse_forecast(json, portland(), 0)
+                .unwrap()
+                .quarters
+                .is_empty()
+        );
+    }
+    #[test]
+    fn forecast_without_quarters_deserializes() {
+        let f = parse_forecast(FIXTURE, portland(), 0).unwrap();
+        let mut v = serde_json::to_value(&f).unwrap();
+        v.as_object_mut().unwrap().remove("quarters");
+        let g: Forecast = serde_json::from_value(v).unwrap();
+        assert!(g.quarters.is_empty());
+    }
+    #[test]
+    fn query_has_minutely() {
+        assert!(forecast_query(&portland()).contains(&("minutely_15", "weather_code".into())));
     }
     #[test]
     fn garbage_is_err() {
