@@ -1,0 +1,279 @@
+use crate::forecast::{Forecast, Place};
+use crate::place::{Candidate, choose, normalize, parse};
+use crate::proto::{Request, Response, WATCHED};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+const MAX_CACHED: usize = 5;
+const MAX_LINE: usize = 4096;
+
+pub trait Fetcher: Send + Sync {
+    fn geocode(&self, city: &str) -> Result<Vec<Candidate>, String>;
+    fn forecast(&self, p: &Place) -> Result<Forecast, String>;
+}
+
+pub struct Timing {
+    pub sync: Duration,
+    pub retry: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            sync: Duration::from_secs(900),
+            retry: Duration::from_secs(60),
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    memo: HashMap<String, Place>,
+    /// Forecast plus when it landed in the cache, for fetch dedupe.
+    cache: HashMap<u64, (Forecast, Instant)>,
+    watched: Option<Place>,
+    pending_restore: Option<String>,
+    last_restore_error: Option<String>,
+    due: Option<Instant>,
+}
+
+pub struct Daemon {
+    fetcher: Arc<dyn Fetcher>,
+    state_file: PathBuf,
+    timing: Timing,
+    state: Mutex<State>,
+    wake: Condvar,
+    fetching: Mutex<()>,
+}
+
+impl Daemon {
+    pub fn new(fetcher: Arc<dyn Fetcher>, state_file: PathBuf, timing: Timing) -> Arc<Daemon> {
+        Arc::new(Daemon {
+            fetcher,
+            state_file,
+            timing,
+            state: Mutex::default(),
+            wake: Condvar::new(),
+            fetching: Mutex::new(()),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn handle(&self, req: Request) -> Response {
+        let r = match req {
+            Request::Watch(t) => self.watch(t.trim()).map(Response::place),
+            Request::Get(t) => self.get(t.trim()),
+            Request::Refresh(t) => self
+                .target(t.trim())
+                .and_then(|p| self.fetch(&p))
+                .map(|_| Response::ok()),
+        };
+        r.unwrap_or_else(Response::err)
+    }
+
+    fn resolve(&self, text: &str) -> Result<Place, String> {
+        let key = normalize(text);
+        if let Some(p) = self.lock().memo.get(&key) {
+            return Ok(p.clone());
+        }
+        let q = parse(text)?;
+        let place = choose(&q, &self.fetcher.geocode(&q.city)?)?;
+        self.lock().memo.insert(key, place.clone());
+        Ok(place)
+    }
+
+    /// `"watched"` or a place text.
+    fn target(&self, text: &str) -> Result<Place, String> {
+        if text != WATCHED {
+            return self.resolve(text);
+        }
+        let s = self.lock();
+        s.watched.clone().ok_or_else(|| {
+            s.last_restore_error
+                .clone()
+                .unwrap_or_else(|| "no place set".into())
+        })
+    }
+
+    fn fetch(&self, place: &Place) -> Result<Forecast, String> {
+        let asked = Instant::now();
+        let _one_at_a_time = self.fetching.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((f, at)) = self.lock().cache.get(&place.id)
+            && *at > asked
+        {
+            return Ok(f.clone());
+        }
+        let f = self.fetcher.forecast(place)?;
+        let mut s = self.lock();
+        s.cache.insert(place.id, (f.clone(), Instant::now()));
+        while s.cache.len() > MAX_CACHED {
+            let keep = s.watched.as_ref().map(|p| p.id);
+            let Some(oldest) = s
+                .cache
+                .iter()
+                .filter(|(id, _)| Some(**id) != keep)
+                .min_by_key(|(_, (f, _))| f.fetched)
+                .map(|(id, _)| *id)
+            else {
+                break;
+            };
+            s.cache.remove(&oldest);
+        }
+        Ok(f)
+    }
+
+    fn cached_or_fetch(&self, place: &Place) -> Result<Forecast, String> {
+        let cached = self.lock().cache.get(&place.id).map(|(f, _)| f.clone());
+        cached.map_or_else(|| self.fetch(place), Ok)
+    }
+
+    fn get(&self, text: &str) -> Result<Response, String> {
+        let place = self.target(text)?;
+        let f = self.cached_or_fetch(&place)?;
+        let watched = self
+            .lock()
+            .watched
+            .as_ref()
+            .is_some_and(|w| w.id == place.id);
+        Ok(Response::forecast(f, watched))
+    }
+
+    fn watch(&self, text: &str) -> Result<Place, String> {
+        let place = self.resolve(text)?;
+        if self
+            .lock()
+            .watched
+            .as_ref()
+            .is_some_and(|w| w.id == place.id)
+        {
+            return Ok(place);
+        }
+        self.cached_or_fetch(&place)?;
+        self.persist(text)
+            .map_err(|e| format!("write {}: {e}", self.state_file.display()))?;
+        let mut s = self.lock();
+        s.watched = Some(place.clone());
+        s.pending_restore = None;
+        s.last_restore_error = None;
+        s.due = Some(Instant::now() + self.timing.sync);
+        self.wake.notify_all();
+        Ok(place)
+    }
+
+    fn persist(&self, text: &str) -> std::io::Result<()> {
+        let dir = self
+            .state_file
+            .parent()
+            .unwrap_or(std::path::Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join("location.tmp");
+        std::fs::write(&tmp, format!("{text}\n"))?;
+        std::fs::rename(tmp, &self.state_file)
+    }
+
+    pub fn start(self: &Arc<Self>) {
+        if let Ok(text) = std::fs::read_to_string(&self.state_file) {
+            let text = text.trim();
+            if !text.is_empty() {
+                let mut s = self.lock();
+                s.pending_restore = Some(text.into());
+                s.due = Some(Instant::now());
+            }
+        }
+        let d = self.clone();
+        std::thread::spawn(move || d.sync_loop());
+    }
+
+    fn sync_loop(&self) {
+        let mut s = self.lock();
+        loop {
+            let now = Instant::now();
+            let due = match s.due {
+                Some(d) if d <= now => d,
+                Some(d) => {
+                    s = self
+                        .wake
+                        .wait_timeout(s, d - now)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                    continue;
+                }
+                None => {
+                    s = self.wake.wait(s).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
+            };
+            if s.watched.is_none()
+                && let Some(text) = s.pending_restore.clone()
+            {
+                drop(s);
+                let r = self.watch(&text);
+                s = self.lock();
+                if let Err(e) = r {
+                    eprintln!("restore {text:?}: {e}");
+                    s.last_restore_error = Some(e);
+                    s.due = Some(Instant::now() + self.timing.retry);
+                }
+                continue;
+            }
+            let Some(place) = s.watched.clone() else {
+                s.due = None;
+                continue;
+            };
+            drop(s);
+            let r = self.fetch(&place);
+            s = self.lock();
+            if s.due != Some(due) {
+                continue; // a new watch reset the timer meanwhile
+            }
+            s.due = Some(match r {
+                Ok(_) => due + self.timing.sync,
+                Err(e) => {
+                    eprintln!("sync {}: {e}", place.name);
+                    due + self.timing.retry
+                }
+            });
+        }
+    }
+
+    pub fn serve(self: &Arc<Self>, listener: UnixListener) {
+        for conn in listener.incoming() {
+            match conn {
+                Ok(stream) => {
+                    let d = self.clone();
+                    std::thread::spawn(move || d.answer(stream));
+                }
+                Err(e) => eprintln!("accept: {e}"),
+            }
+        }
+    }
+
+    fn answer(&self, stream: UnixStream) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        let mut line = String::new();
+        let read = BufReader::new(&stream)
+            .take(MAX_LINE as u64 + 1)
+            .read_line(&mut line);
+        let resp = match read {
+            Err(e) => Response::err(format!("bad request: {e}")),
+            Ok(_) if line.trim_end_matches('\n').len() > MAX_LINE => {
+                Response::err("request too long")
+            }
+            Ok(_) => match serde_json::from_str::<Request>(&line) {
+                Ok(req) => self.handle(req),
+                Err(e) => Response::err(format!("bad request: {e}")),
+            },
+        };
+        let mut out = serde_json::to_string(&resp).unwrap_or_default();
+        out.push('\n');
+        let _ = (&stream).write_all(out.as_bytes());
+    }
+}
