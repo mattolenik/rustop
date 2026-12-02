@@ -58,6 +58,9 @@ pub fn vol_step(up: bool) -> Action {
 pub fn calendar() -> Action {
     exec(&["/home/matt/.local/bin/fantical-toggle"])
 }
+pub fn weather() -> Action {
+    exec(&["/home/matt/.local/bin/weather-toggle"])
+}
 pub fn power() -> Action {
     exec(&["/home/matt/.config/rofi/scripts/powermenu.sh"])
 }
@@ -119,6 +122,7 @@ mod tests {
         assert_eq!(vol_step(true), exec(&["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+5%"]));
         assert_eq!(vol_step(false), exec(&["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-5%"]));
         assert_eq!(calendar(), exec(&["/home/matt/.local/bin/fantical-toggle"]));
+        assert_eq!(weather(), exec(&["/home/matt/.local/bin/weather-toggle"]));
         assert_eq!(power(), exec(&["/home/matt/.config/rofi/scripts/powermenu.sh"]));
     }
 

@@ -9,6 +9,7 @@ mod sys;
 mod theme;
 mod ui;
 mod volume;
+mod weather;
 mod wl;
 mod workers;
 #[cfg(test)]

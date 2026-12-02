@@ -2,7 +2,7 @@
 use crate::actions::{self, Action};
 use crate::model::{BarState, Mem, Net, ScratchWin, Update};
 use crate::theme::{ACCENT, DARK, DIM, FONT_SIZE, LINE, TEXT, URGENT, WARN};
-use crate::{clock, icons, net, wl};
+use crate::{clock, icons, net, weather, wl};
 use egui::{Color32, Event, FontId, Layout, Rect, Response, Sense, TextureHandle, Ui, UiBuilder, pos2, vec2};
 use std::collections::HashMap;
 
@@ -46,6 +46,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         }
         Update::Net(n) => set(&mut s.net, n),
         Update::Volume(v) => set(&mut s.volume, v),
+        Update::Weather(w) => set(&mut s.weather, w),
         Update::Tick => set(&mut s.clock, clock::now_strings()),
         Update::Icon(..) => false, // textures live in main
     }
@@ -249,6 +250,13 @@ fn right_side(ui: &mut Ui, s: &BarState, acts: &mut Vec<Action>) {
     let d = text(ui, &format!("  {date}"), DIM, None);
     if t.clicked() || d.clicked() {
         acts.push(actions::calendar());
+    }
+
+    sep(ui);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let (label, st) = weather::label(s.weather.as_ref(), now);
+    if text(ui, &label, if st == weather::Staleness::Old { DIM } else { TEXT }, None).clicked() {
+        acts.push(actions::weather());
     }
 
     if let Some(v) = &s.volume {

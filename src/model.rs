@@ -48,6 +48,14 @@ pub struct Volume {
     pub muted: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Weather {
+    pub temp_f: i32,
+    pub code: u8,
+    pub is_day: bool,
+    pub fetched: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BarState {
     pub sway: SwayState,
@@ -55,6 +63,7 @@ pub struct BarState {
     pub mem: Option<Mem>,
     pub net: Vec<Net>,
     pub volume: Option<Volume>,
+    pub weather: Option<Weather>,
     pub clock: (String, String),
 }
 
@@ -66,6 +75,8 @@ pub enum Update {
     Mem(Option<Mem>),
     Net(Vec<Net>),
     Volume(Option<Volume>),
+    /// `None`: weatherd missing, or no place set.
+    Weather(Option<Weather>),
     Tick,
     /// A loaded app icon at bar and preview size (None if none was found), from the icon loader.
     Icon(String, Option<egui::ColorImage>, Option<egui::ColorImage>),
