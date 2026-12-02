@@ -558,7 +558,7 @@ fn next_scrub(pressed: Option<f32>, released: bool, scrub: &mut Option<f32>, blo
     }
 }
 
-const GRAPH_H: f32 = 350.0;
+const GRAPH_H: f32 = 175.0;
 
 /// Chance of rain over the day with a draggable line; `now` dims the past and
 /// marks the current time (today only).
