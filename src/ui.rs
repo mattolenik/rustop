@@ -167,6 +167,17 @@ fn place_text(p: &Place) -> String {
 }
 
 /// "Thu Dec 03".
+/// The day `delta` rows from the selected one (None = today = first row), clamped.
+fn step_day(dates: &[&str], selected: Option<&str>, delta: isize) -> Option<String> {
+    let cur = selected
+        .and_then(|s| dates.iter().position(|d| *d == s))
+        .unwrap_or(0);
+    let next = cur
+        .saturating_add_signed(delta)
+        .min(dates.len().saturating_sub(1));
+    dates.get(next).filter(|_| next > 0).map(|d| d.to_string())
+}
+
 fn day_title(date: &str) -> String {
     match parse_date(date) {
         Some((_, m, d)) if (1..=12).contains(&m) => {
@@ -284,12 +295,14 @@ impl App {
         if ctx.memory(|m| m.has_focus(picker_id())) {
             return;
         }
-        let (r, slash, left, right) = ctx.input_mut(|i| {
+        let (r, slash, back, fwd) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::R),
                 i.consume_key(Modifiers::NONE, Key::Slash),
-                i.consume_key(Modifiers::NONE, Key::ArrowLeft),
-                i.consume_key(Modifiers::NONE, Key::ArrowRight),
+                i.consume_key(Modifiers::NONE, Key::ArrowLeft)
+                    | i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, Key::ArrowRight)
+                    | i.consume_key(Modifiers::NONE, Key::ArrowDown),
             )
         });
         if r {
@@ -308,22 +321,12 @@ impl App {
         } else if slash {
             self.open_picker(ctx);
         }
-        if let (Some(f), Some(today), true) = (&self.forecast, today, left || right) {
+        if let (Some(f), Some(today), true) = (&self.forecast, today, back || fwd) {
             let dates: Vec<&str> = view::tiles(f, today)
                 .iter()
                 .map(|d| d.date.as_str())
                 .collect();
-            let cur = self
-                .selected
-                .as_deref()
-                .and_then(|s| dates.iter().position(|d| *d == s))
-                .unwrap_or(0);
-            let next = if left {
-                cur.saturating_sub(1)
-            } else {
-                (cur + 1).min(dates.len().saturating_sub(1))
-            };
-            let date = dates.get(next).filter(|_| next > 0).map(|d| d.to_string());
+            let date = step_day(&dates, self.selected.as_deref(), if fwd { 1 } else { -1 });
             self.select_day(date);
         }
     }
@@ -349,46 +352,55 @@ impl App {
             }
         }
 
-        if let (Some(f), Some(n)) = (&self.forecast, &now) {
-            let mut clicked = None;
-            egui::Panel::bottom("tiles")
+        if let Some(f) = &self.forecast {
+            egui::Panel::bottom("footer")
                 .frame(egui::Frame::new().fill(theme::MANTLE).inner_margin(8.0))
-                .show(ui, |ui| {
-                    clicked = tile_row(
-                        ui,
-                        &view::tiles(f, &n.date),
-                        self.selected.as_deref().unwrap_or(&n.date),
-                    );
-                    ui.add_space(6.0);
-                    footer(ui, f, now_utc);
-                });
-            if let Some(date) = clicked {
-                self.select_day((date != n.date).then_some(date));
-            }
+                .show(ui, |ui| footer(ui, f, now_utc));
         }
 
+        let mut clicked = None;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BASE).inner_margin(12.0))
             .show(ui, |ui| {
-                self.place_line(ui);
-                if let Some(e) = self.error.as_deref().filter(|e| *e != NO_PLACE) {
-                    let color = if e.starts_with(RESTORING) {
-                        theme::YELLOW
-                    } else {
-                        theme::RED
-                    };
-                    ui.add_space(8.0);
-                    ui.add(egui::Label::new(RichText::new(e).color(color)).wrap());
-                }
-                if let (Some(f), Some(n)) = (&self.forecast, &now) {
-                    ui.add_space(12.0);
-                    let scrub = (&mut self.scrub, &mut self.scrub_blocked);
-                    match &self.selected {
-                        None => today_view(ui, f, n, scrub),
-                        Some(date) => day_view(ui, f, date, scrub),
-                    }
-                }
+                // Scrolls only when the column is short. Mouse drags never scroll it
+                // (egui drag-scrolls on touch only), so they stay on the graph.
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| clicked = self.content(ui, now.as_ref()));
             });
+        if let (Some(date), Some(n)) = (clicked, &now) {
+            self.select_day((date != n.date).then_some(date));
+        }
+    }
+
+    /// Everything above the footer; returns a clicked day's date.
+    fn content(&mut self, ui: &mut egui::Ui, now: Option<&LocalNow>) -> Option<String> {
+        self.place_line(ui);
+        if let Some(e) = self.error.as_deref().filter(|e| *e != NO_PLACE) {
+            let color = if e.starts_with(RESTORING) {
+                theme::YELLOW
+            } else {
+                theme::RED
+            };
+            ui.add_space(8.0);
+            ui.add(egui::Label::new(RichText::new(e).color(color)).wrap());
+        }
+        let (Some(f), Some(n)) = (&self.forecast, now) else {
+            return None;
+        };
+        ui.add_space(12.0);
+        let scrub = (&mut self.scrub, &mut self.scrub_blocked);
+        match &self.selected {
+            None => today_view(ui, f, n, scrub),
+            Some(date) => day_view(ui, f, date, scrub),
+        }
+        ui.add_space(12.0);
+        day_list(
+            ui,
+            &view::tiles(f, &n.date),
+            self.selected.as_deref().unwrap_or(&n.date),
+            &n.date,
+        )
     }
 
     fn place_line(&mut self, ui: &mut egui::Ui) {
@@ -546,22 +558,19 @@ fn next_scrub(pressed: Option<f32>, released: bool, scrub: &mut Option<f32>, blo
     }
 }
 
-/// Minimum graph height; it grows to fill the column below the top block.
-const GRAPH_H: f32 = 260.0;
+const GRAPH_H: f32 = 350.0;
 
 /// Chance of rain over the day with a draggable line; `now` dims the past and
 /// marks the current time (today only).
 fn precip_graph(ui: &mut egui::Ui, hours: &[&Hour], now: Option<f32>, scrub: Scrub) {
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(
-            ui.available_width(),
-            (ui.available_height() - 8.0).max(GRAPH_H),
-        ),
-        Sense::hover(),
-    );
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), GRAPH_H), Sense::hover());
     // A fixed id: an auto id would change with the widget count of the top block,
     // which differs while scrubbing, and egui would lose the drag mid-gesture.
-    let resp = ui.interact(rect, ui.scope_id().with("precip_graph"), Sense::click_and_drag());
+    let resp = ui.interact(
+        rect,
+        ui.scope_id().with("precip_graph"),
+        Sense::click_and_drag(),
+    );
     let plot = egui::Rect::from_min_max(rect.min + vec2(44.0, 8.0), rect.max - vec2(10.0, 22.0));
     let (left, width) = (plot.left(), plot.width());
     let pressed = resp
@@ -684,51 +693,62 @@ fn smooth(pts: &[egui::Pos2], plot: egui::Rect) -> Vec<egui::Pos2> {
     out
 }
 
-/// Seven equal tiles; returns the date of a clicked one.
-fn tile_row(ui: &mut egui::Ui, days: &[&Day], selected: &str) -> Option<String> {
-    let gap = 6.0;
-    let w = ((ui.available_width() - gap * 6.0) / 7.0).max(1.0);
+const ROW_H: f32 = 40.0;
+
+/// The 7-day forecast as rows; returns the date of a clicked one.
+fn day_list(ui: &mut egui::Ui, days: &[&Day], selected: &str, today: &str) -> Option<String> {
     let mut clicked = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        for d in days {
-            let (rect, resp) = ui.allocate_exact_size(vec2(w, 92.0), Sense::click());
-            let p = ui.painter();
-            if d.date == selected {
-                p.rect_filled(rect, 6.0, theme::SURFACE1);
-            } else if resp.hovered() {
-                p.rect_filled(rect, 6.0, theme::SURFACE0);
-            }
-            let (_, icon) = describe(d.code, true);
-            let lines = [
-                (short_weekday(&d.date).to_string(), 14.0, theme::TEXT, 6.0),
-                (icon.to_string(), 24.0, theme::TEXT, 26.0),
-                (
-                    format!(
-                        "{}/{}",
-                        view::temp(d.hi).trim_end_matches('°'),
-                        view::temp(d.lo).trim_end_matches('°')
-                    ),
-                    13.0,
-                    theme::TEXT,
-                    56.0,
-                ),
-                (format!("{}%", d.precip_prob), 12.0, theme::BLUE, 74.0),
-            ];
-            for (s, size, color, y) in lines {
-                p.text(
-                    rect.center_top() + vec2(0.0, y),
-                    Align2::CENTER_TOP,
-                    s,
-                    FontId::proportional(size),
-                    color,
-                );
-            }
-            if resp.clicked() {
-                clicked = Some(d.date.clone());
-            }
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for d in days {
+        let (rect, resp) =
+            ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+        let p = ui.painter();
+        if d.date == selected {
+            p.rect_filled(rect, 6.0, theme::SURFACE1);
+        } else if resp.hovered() {
+            p.rect_filled(rect, 6.0, theme::SURFACE0);
         }
-    });
+        let y = rect.center().y;
+        let at = |x: f32| egui::pos2(x, y);
+        let font = FontId::monospace(15.0);
+        let title = if d.date == today {
+            "Today".to_string()
+        } else {
+            day_title(&d.date)
+        };
+        p.text(
+            at(rect.left() + 12.0),
+            Align2::LEFT_CENTER,
+            title,
+            font.clone(),
+            theme::TEXT,
+        );
+        let (_, icon) = describe(d.code, true);
+        p.text(
+            at(rect.left() + 190.0),
+            Align2::CENTER_CENTER,
+            icon,
+            FontId::proportional(22.0),
+            theme::TEXT,
+        );
+        p.text(
+            at(rect.right() - 90.0),
+            Align2::RIGHT_CENTER,
+            format!("{} / {}", view::temp(d.hi), view::temp(d.lo)),
+            font.clone(),
+            theme::TEXT,
+        );
+        p.text(
+            at(rect.right() - 12.0),
+            Align2::RIGHT_CENTER,
+            format!("{} %", d.precip_prob),
+            font,
+            theme::BLUE,
+        );
+        if resp.clicked() {
+            clicked = Some(d.date.clone());
+        }
+    }
     clicked
 }
 
@@ -822,6 +842,16 @@ mod tests {
         a.select_day(Some("2026-12-04".into()));
         assert_eq!(a.selected.as_deref(), Some("2026-12-04"));
         assert_eq!((a.scrub, a.scrub_blocked), (None, false));
+    }
+
+    #[test]
+    fn step_day_clamps() {
+        let d = ["d0", "d1", "d2"];
+        assert_eq!(step_day(&d, None, 1).as_deref(), Some("d1"));
+        assert_eq!(step_day(&d, Some("d2"), 1).as_deref(), Some("d2"));
+        assert_eq!(step_day(&d, Some("d1"), -1), None);
+        assert_eq!(step_day(&d, None, -1), None);
+        assert_eq!(step_day(&[], None, 1), None);
     }
 
     #[test]
