@@ -76,8 +76,16 @@ impl Gl {
             })
         };
         let gl = Arc::new(gl);
-        let painter = egui_glow::Painter::new(gl.clone(), "", None, false).map_err(|e| e.to_string())?;
-        let popup_painter = egui_glow::Painter::new(gl, "", None, false).map_err(|e| e.to_string())?;
+        let painters = egui_glow::Painter::new(gl.clone(), "", None, false)
+            .and_then(|p| Ok((p, egui_glow::Painter::new(gl, "", None, false)?)));
+        let (painter, popup_painter) = match painters {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = egl.make_current(display, None, None, None);
+                let _ = egl.destroy_surface(display, bar.surface);
+                return Err(e.to_string());
+            }
+        };
         let exts = egl.query_string(Some(display), egl::EXTENSIONS).map_or(String::new(), |s| s.to_string_lossy().into_owned());
         let surfaceless = exts.contains("EGL_KHR_surfaceless_context");
         let dmabuf = Dmabuf::new(&egl, display, &exts, popup_painter.gl());
@@ -259,7 +267,6 @@ impl Gl {
         Ok(t.id)
     }
 
-    /// Frees the capture's dma-buf and textures (the popup closed, or the capture fell back to shm).
     /// Whether dma-buf capture is supported at all (else `new` logged why).
     pub fn has_dmabuf(&self) -> bool {
         self.dmabuf.is_ok()
@@ -270,6 +277,7 @@ impl Gl {
         self.thumb.as_ref().map(|t| t.id)
     }
 
+    /// Frees the capture's dma-buf and textures (the popup closed, or the capture fell back to shm).
     pub fn free_thumb(&mut self) {
         let Some(t) = self.thumb.take() else { return };
         self.release();

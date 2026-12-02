@@ -299,7 +299,6 @@ impl Wl {
         params.add(fd, 0, offset, stride, (modifier >> 32) as u32, modifier as u32);
         let buf = params.create_immed(w as i32, h as i32, fourcc, Flags::empty(), &self.qh, Ignore);
         params.destroy();
-        eprintln!("statusbar: capture: dmabuf modifier {modifier:#x} ({w}x{h})");
         self.dmabuf = Some((buf, key));
         Ok(())
     }

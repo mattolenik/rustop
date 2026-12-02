@@ -37,11 +37,11 @@ fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
 pub fn apply(s: &mut BarState, u: Update) -> bool {
     match u {
         Update::Sway(w) => set(&mut s.sway, w),
-        Update::Cpu(c) => set(&mut s.cpu, Some(c)),
+        Update::Cpu(c) => set(&mut s.cpu, c),
         Update::Mem(m) => {
             let shown = |m: &Mem| (format_mem(m), swap_color(m));
-            let changed = s.mem.as_ref().map(shown) != Some(shown(&m));
-            s.mem = Some(m);
+            let changed = s.mem.as_ref().map(shown) != m.as_ref().map(shown);
+            s.mem = m;
             changed
         }
         Update::Net(n) => set(&mut s.net, n),
@@ -344,12 +344,16 @@ mod tests {
     #[test]
     fn apply_reports_change() {
         let mut s = BarState::default();
-        assert!(apply(&mut s, Update::Cpu(5)));
-        assert!(!apply(&mut s, Update::Cpu(5)));
-        assert!(apply(&mut s, Update::Mem(mem(15.6, 31.2, 0.0, 8.0))));
+        assert!(apply(&mut s, Update::Cpu(Some(5))));
+        assert!(!apply(&mut s, Update::Cpu(Some(5))));
+        assert!(apply(&mut s, Update::Mem(Some(mem(15.6, 31.2, 0.0, 8.0)))));
         // A kB-level change keeps the one-decimal text, so no redraw.
-        assert!(!apply(&mut s, Update::Mem(mem(15.6001, 31.2, 0.0, 8.0))));
+        assert!(!apply(&mut s, Update::Mem(Some(mem(15.6001, 31.2, 0.0, 8.0)))));
         assert_eq!(s.mem.as_ref().map(|m| m.used_gib), Some(15.6001));
+        // Unreadable /proc hides the items.
+        assert!(apply(&mut s, Update::Cpu(None)));
+        assert!(apply(&mut s, Update::Mem(None)));
+        assert!(s.cpu.is_none() && s.mem.is_none());
     }
 
     #[test]

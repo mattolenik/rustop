@@ -22,7 +22,7 @@ pub fn workspaces(json: &Value) -> Vec<Workspace> {
 
 pub fn focused_title(tree: &Value) -> Option<String> {
     if tree["focused"].as_bool() == Some(true) && tree["type"] != "workspace" {
-        let name = tree["name"].as_str()?.replace('\n', " ");
+        let name = tree["name"].as_str()?.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
         return Some(if name.chars().count() > MAX_TITLE {
             name.chars().take(MAX_TITLE - 1).chain(['…']).collect()
         } else {
@@ -125,10 +125,10 @@ mod tests {
 
     #[test]
     fn title_is_truncated_and_single_line() {
-        let name = "a\n😀".repeat(1000);
+        let name = "a\n\t\r😀".repeat(1000);
         let t = json!({"type":"root","nodes":[{"type":"con","focused":true,"name":name}]});
         let r = focused_title(&t).unwrap();
-        assert!(r.chars().count() <= 80 && !r.contains('\n') && r.ends_with('…'));
+        assert!(r.chars().count() <= 80 && !r.contains(char::is_control) && r.ends_with('…'));
         assert_eq!(focused_title(&tree()).as_deref(), Some("terminal"));
     }
 

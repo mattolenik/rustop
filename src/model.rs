@@ -61,8 +61,9 @@ pub struct BarState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Sway(SwayState),
-    Cpu(u8),
-    Mem(Mem),
+    /// `None`: /proc unreadable, hide the item.
+    Cpu(Option<u8>),
+    Mem(Option<Mem>),
     Net(Vec<Net>),
     Volume(Option<Volume>),
     Tick,

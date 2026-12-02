@@ -51,23 +51,20 @@ pub fn spawn_worker(tx: Sender<Update>) {
         let mut last_cpu = None;
         let mut last_mem: Option<Mem> = None;
         loop {
-            if let Some(now) = std::fs::read_to_string("/proc/stat").ok().and_then(|s| CpuTimes::parse(&s)) {
-                if let Some(p) = prev_cpu {
-                    let u = now.usage_since(&p);
-                    if last_cpu != Some(u) {
-                        last_cpu = Some(u);
-                        if tx.send(Update::Cpu(u)).is_err() {
-                            return;
-                        }
-                    }
+            // An unreadable /proc gives None, which hides the item until it reads again.
+            let now = std::fs::read_to_string("/proc/stat").ok().and_then(|s| CpuTimes::parse(&s));
+            let cpu = now.zip(prev_cpu).map(|(n, p)| n.usage_since(&p));
+            prev_cpu = now;
+            if last_cpu != cpu {
+                last_cpu = cpu;
+                if tx.send(Update::Cpu(cpu)).is_err() {
+                    return;
                 }
-                prev_cpu = Some(now);
             }
-            if let Some(m) = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| parse_meminfo(&s))
-                && last_mem.as_ref() != Some(&m)
-            {
-                last_mem = Some(m.clone());
-                if tx.send(Update::Mem(m)).is_err() {
+            let mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| parse_meminfo(&s));
+            if last_mem != mem {
+                last_mem = mem.clone();
+                if tx.send(Update::Mem(mem)).is_err() {
                     return;
                 }
             }
