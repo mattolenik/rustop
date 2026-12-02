@@ -27,6 +27,8 @@ enum Req {
 enum Reply {
     Data(Result<Forecast, String>),
     Watched(Result<Place, String>),
+    /// A failed `r`; sent after the batch's `Data` so it isn't cleared by it.
+    RefreshFailed(String),
 }
 
 /// A batch of queued requests: the last `Watch` wins and any `Refresh` beats `Get`.
@@ -48,7 +50,9 @@ fn answer<T>(
     pick: impl FnOnce(Response) -> Option<T>,
 ) -> Result<T, String> {
     match r {
-        Err(e) => Err(format!("weatherd isn't running: {e}")),
+        // Only a failed connect means the daemon is down; timeouts etc. say what they are.
+        Err(e) if e.starts_with("connect ") => Err(format!("weatherd isn't running: {e}")),
+        Err(e) => Err(e),
         Ok(r) if !r.ok => Err(r.error.unwrap_or_else(|| "weatherd failed".into())),
         Ok(r) => pick(r).ok_or_else(|| "weatherd sent an empty reply".into()),
     }
@@ -67,12 +71,18 @@ fn spawn_worker(ctx: egui::Context) -> (mpsc::Sender<Req>, mpsc::Receiver<Reply>
                 }
                 ctx.request_repaint();
             }
-            if refresh {
-                // Failure shows up as an unchanged "updated" time; the get below still runs.
-                let _ = request(&Request::Refresh(WATCHED.into()));
-            }
+            let refreshed = if refresh {
+                answer(request(&Request::Refresh(WATCHED.into())), |_| Some(()))
+            } else {
+                Ok(())
+            };
             let r = answer(request(&Request::Get(WATCHED.into())), |r| r.forecast);
             if rep_tx.send(Reply::Data(r)).is_err() {
+                return;
+            }
+            if let Err(e) = refreshed
+                && rep_tx.send(Reply::RefreshFailed(e)).is_err()
+            {
                 return;
             }
             ctx.request_repaint();
@@ -111,6 +121,10 @@ enum EscapeAction {
 /// Escape goes back one level: picker text, picker, chosen day, window.
 fn escape(app: &mut App) -> EscapeAction {
     if let Some(p) = &mut app.picker {
+        if p.busy {
+            // Keep the submitted text: it comes back with the error if the lookup fails.
+            return EscapeAction::ClearPicker;
+        }
         if p.text.is_empty() {
             app.picker = None;
             return EscapeAction::ClosePicker;
@@ -215,6 +229,7 @@ impl App {
                     self.error = Some(e);
                 }
                 Reply::Watched(Ok(_)) => self.picker = None,
+                Reply::RefreshFailed(e) => self.error = Some(format!("refresh failed: {e}")),
                 Reply::Watched(Err(e)) => {
                     if let Some(p) = &mut self.picker {
                         p.busy = false;
@@ -234,7 +249,9 @@ impl App {
         if now.saturating_duration_since(self.last_get) >= TICK {
             self.get(now);
         }
-        ctx.request_repaint_after(TICK);
+        ctx.request_repaint_after(
+            TICK.saturating_sub(now.saturating_duration_since(self.last_get)),
+        );
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context, today: Option<&str>) {
@@ -260,7 +277,9 @@ impl App {
             let _ = self.tx.send(Req::Refresh);
             self.last_get = Instant::now();
         }
-        if slash {
+        if slash && self.picker.is_some() {
+            ctx.memory_mut(|m| m.request_focus(picker_id()));
+        } else if slash {
             // The picker takes focus this frame; keep it from typing the "/" itself.
             ctx.input_mut(|i| {
                 i.events
@@ -353,7 +372,12 @@ impl App {
         let Some(p) = &mut self.picker else {
             let name = self.forecast.as_ref().map(|f| place_text(&f.place));
             let label = egui::Label::new(
-                RichText::new(name.as_deref().unwrap_or("Set a place…")).size(18.0),
+                RichText::new(name.as_deref().unwrap_or(if self.error.is_none() {
+                    "loading…"
+                } else {
+                    "Set a place…"
+                }))
+                .size(18.0),
             )
             .sense(Sense::click());
             if ui
@@ -488,7 +512,11 @@ fn tile_row(ui: &mut egui::Ui, days: &[&Day], selected: &str) -> Option<String> 
                 (short_weekday(&d.date).to_string(), 14.0, theme::TEXT, 6.0),
                 (icon.to_string(), 24.0, theme::TEXT, 26.0),
                 (
-                    format!("{}/{}", d.hi.round(), d.lo.round()),
+                    format!(
+                        "{}/{}",
+                        view::temp(d.hi).trim_end_matches('°'),
+                        view::temp(d.lo).trim_end_matches('°')
+                    ),
                     13.0,
                     theme::TEXT,
                     56.0,
@@ -577,6 +605,33 @@ mod tests {
         assert_eq!(escape(&mut a), EscapeAction::Today);
         assert_eq!(a.selected, None);
         assert_eq!(escape(&mut a), EscapeAction::Close);
+    }
+
+    #[test]
+    fn escape_keeps_text_while_looking_up() {
+        let mut a = app();
+        a.picker = Some(Picker {
+            text: "Portland".into(),
+            busy: true,
+            error: None,
+        });
+        escape(&mut a);
+        assert_eq!(a.picker.as_ref().map(|p| p.text.as_str()), Some("Portland"));
+    }
+
+    #[test]
+    fn only_connect_errors_mean_not_running() {
+        let pick = |r: Response| r.forecast;
+        assert_eq!(
+            answer(Err("connect /run/x.sock: refused".into()), pick).unwrap_err(),
+            "weatherd isn't running: connect /run/x.sock: refused"
+        );
+        let timeout = "read reply: Resource temporarily unavailable";
+        assert_eq!(answer(Err(timeout.into()), pick).unwrap_err(), timeout);
+        assert_eq!(
+            answer(Ok(Response::err("no place set")), pick).unwrap_err(),
+            "no place set"
+        );
     }
 
     #[test]
