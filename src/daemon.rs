@@ -14,6 +14,8 @@ const MAX_LINE: usize = 4096;
 pub trait Fetcher: Send + Sync {
     fn geocode(&self, city: &str) -> Result<Vec<Candidate>, String>;
     fn forecast(&self, p: &Place) -> Result<Forecast, String>;
+    /// Show a desktop notification.
+    fn notify(&self, _text: &str) {}
 }
 
 pub struct Timing {
@@ -39,6 +41,8 @@ struct State {
     pending_restore: Option<String>,
     last_restore_error: Option<String>,
     due: Option<Instant>,
+    /// A rain warning was sent for the current spell.
+    warned: bool,
 }
 
 pub struct Daemon {
@@ -181,6 +185,7 @@ impl Daemon {
                 .map_err(|e| format!("write {}: {e}", self.state_file.display()))?;
         }
         s.watched = Some(place.clone());
+        s.warned = false;
         s.pending_restore = None;
         s.last_restore_error = None;
         s.due = Some(Instant::now() + self.timing.sync);
@@ -260,13 +265,24 @@ impl Daemon {
                 }
                 continue; // a new watch reset the timer meanwhile
             }
+            let mut text = None;
             s.due = Some(match r {
-                Ok(_) => due + self.timing.sync,
+                Ok(f) => {
+                    let now = crate::clock::unix_now();
+                    let o = crate::outlook::compute(&f.quarters, f.utc_offset_seconds, now);
+                    (text, s.warned) = crate::outlook::next_warned(o.as_ref(), now, s.warned);
+                    due + self.timing.sync
+                }
                 Err(e) => {
                     eprintln!("sync {}: {e}", place.name);
                     due + self.timing.retry
                 }
             });
+            if let Some(text) = text {
+                drop(s);
+                self.fetcher.notify(&text);
+                s = self.lock();
+            }
         }
     }
 

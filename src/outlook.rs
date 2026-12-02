@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 const SLOT: i64 = 900;
 const HORIZON: i64 = 43200;
+/// Warn when precipitation is due within this many seconds.
+pub const WARN_WITHIN: i64 = 1800;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
@@ -61,6 +63,31 @@ pub fn compute(quarters: &[Quarter], offset_secs: i32, now: i64) -> Option<Outlo
             status: s.1.unwrap().into(),
             at: s.0,
         })
+}
+
+/// "Light rain in 20 min": minutes rounded to 5, at least 5.
+pub fn warning_text(o: &Outlook, now: i64) -> String {
+    let mins = ((o.at - now + 150) / 300 * 5).max(5);
+    let mut c = o.status.chars();
+    let head: String = c
+        .next()
+        .map(|f| f.to_uppercase().collect())
+        .unwrap_or_default();
+    format!("{head}{} in {mins} min", c.as_str())
+}
+
+/// Rule A: warn once per spell. Returns the text to send and the new `warned` flag.
+pub fn next_warned(o: Option<&Outlook>, now: i64, warned: bool) -> (Option<String>, bool) {
+    match o {
+        Some(o) if o.kind == Kind::In => {
+            if !warned && o.at - now <= WARN_WITHIN {
+                (Some(warning_text(o, now)), true)
+            } else {
+                (None, warned)
+            }
+        }
+        _ => (None, false),
+    }
 }
 
 #[cfg(test)]
@@ -165,5 +192,43 @@ mod tests {
             at: 5,
         });
         assert_eq!(j.unwrap(), r#"{"kind":"for","status":"rain","at":5}"#);
+    }
+
+    #[test]
+    fn warning_text_rounds() {
+        let w = |at| {
+            warning_text(
+                &Outlook {
+                    kind: Kind::In,
+                    status: "light rain".into(),
+                    at,
+                },
+                1000,
+            )
+        };
+        assert_eq!(w(1000 + 1190), "Light rain in 20 min");
+        assert_eq!(w(1000 + 60), "Light rain in 5 min");
+    }
+
+    #[test]
+    fn warned_once_per_spell() {
+        let now = 1000;
+        let o = |kind, d| Outlook {
+            kind,
+            status: "rain".into(),
+            at: now + d,
+        };
+        let inn = |d| o(Kind::In, d);
+        let (t, w) = next_warned(Some(&inn(1200)), now, false);
+        assert_eq!((t.is_some(), w), (true, true));
+        assert_eq!(next_warned(Some(&inn(1200)), now, true), (None, true));
+        assert_eq!(next_warned(Some(&inn(900)), now, true), (None, true));
+        assert_eq!(next_warned(Some(&inn(2400)), now, true), (None, true));
+        assert_eq!(
+            next_warned(Some(&o(Kind::For, 600)), now, true),
+            (None, false)
+        );
+        assert_eq!(next_warned(None, now, true), (None, false));
+        assert_eq!(next_warned(Some(&inn(2400)), now, false), (None, false));
     }
 }

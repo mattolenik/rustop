@@ -50,6 +50,19 @@ impl Fetcher for HttpFetcher {
         }
         Ok(f)
     }
+
+    fn notify(&self, text: &str) {
+        use std::process::{Command, Stdio};
+        if let Err(e) = Command::new("notify-send")
+            .args(["-a", "Weather", text])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            eprintln!("notify-send: {e}");
+        }
+    }
 }
 
 fn run() -> Result<(), String> {

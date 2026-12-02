@@ -23,6 +23,9 @@ struct Fake {
     gated: AtomicBool,
     /// AQI every forecast carries.
     aqi: Mutex<Option<u16>>,
+    /// First quarter is dry, so rain starts within 15 minutes.
+    dry_first: AtomicBool,
+    notified: Mutex<Vec<String>>,
 }
 
 fn place(id: u64, admin1: &str) -> Place {
@@ -86,12 +89,19 @@ impl Fetcher for Fake {
                     let s = t.rem_euclid(86400);
                     Quarter {
                         time: format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}", s / 3600, s % 3600 / 60),
-                        code: 61,
+                        code: if i == 0 && self.dry_first.load(SeqCst) {
+                            3
+                        } else {
+                            61
+                        },
                         ..Default::default()
                     }
                 })
                 .collect(),
         })
+    }
+    fn notify(&self, text: &str) {
+        self.notified.lock().unwrap().push(text.into());
     }
 }
 
@@ -253,6 +263,30 @@ fn background_sync() {
     d.start();
     assert!(d.handle(Request::Watch(OREGON.into())).ok);
     assert!(poll(|| fake.forecasts.load(SeqCst) >= 3));
+}
+
+#[test]
+fn sync_notifies_once() {
+    let timing = Timing {
+        sync: Duration::from_millis(150),
+        retry: Duration::from_millis(150),
+    };
+    let fake = Fake {
+        dry_first: AtomicBool::new(true),
+        ..Default::default()
+    };
+    let (d, fake, _dir) = setup_in("notify", timing, fake);
+    d.start();
+    assert!(d.handle(Request::Watch(OREGON.into())).ok);
+    assert!(poll(|| fake.forecasts.load(SeqCst) >= 3));
+    let n = fake.notified.lock().unwrap();
+    assert_eq!(n.len(), 1, "{n:?}");
+    let mins: i64 = n[0]
+        .strip_prefix("Light rain in ")
+        .and_then(|r| r.strip_suffix(" min"))
+        .and_then(|m| m.parse().ok())
+        .unwrap_or_else(|| panic!("bad text {:?}", n[0]));
+    assert!((5..=30).contains(&mins) && mins % 5 == 0, "{}", n[0]);
 }
 
 #[test]
