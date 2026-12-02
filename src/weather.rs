@@ -116,7 +116,7 @@ pub fn duration_text(secs: i64) -> String {
         (0, _) => format!("{m} min"),
         (1, 0) => "1 hour".into(),
         (h, 0) => format!("{h} hours"),
-        (h, mm) => format!("{h} h {mm:02} min"),
+        (h, mm) => format!("{h} h {mm} min"),
     }
 }
 
@@ -230,7 +230,7 @@ mod tests {
         assert_eq!(duration_text(12 * 3600), "12+ hours");
         assert_eq!(duration_text(1), "5 min");
         assert_eq!(duration_text(149), "5 min");
-        assert_eq!(duration_text(3600 + 5 * 60), "1 h 05 min");
+        assert_eq!(duration_text(3600 + 5 * 60), "1 h 5 min");
     }
     #[test]
     fn label_with_outlook() {
