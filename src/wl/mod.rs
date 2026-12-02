@@ -113,7 +113,8 @@ fn create_layer(compositor: &CompositorState, shell: &LayerShell, qh: &QueueHand
 fn next_tick(tick_override: Option<Duration>) -> Duration {
     tick_override.unwrap_or_else(|| {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        Duration::from_secs(clock::secs_to_next_minute(now.as_secs())) - Duration::from_nanos(now.subsec_nanos().into())
+        // +50 ms: libc time() is coarse and can still report the old second right at the boundary.
+        Duration::from_secs(clock::secs_to_next_minute(now.as_secs())) - Duration::from_nanos(now.subsec_nanos().into()) + Duration::from_millis(50)
     })
 }
 
