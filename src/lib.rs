@@ -5,4 +5,5 @@ pub mod lock;
 pub mod openmeteo;
 pub mod place;
 pub mod proto;
+pub mod view;
 pub mod wmo;
