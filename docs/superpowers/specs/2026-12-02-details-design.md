@@ -1,4 +1,4 @@
-# Details, next 2 hours, rain warning, night shading, yesterday (short design)
+# Details, AQI, next 2 hours, rain warning, night shading, yesterday (short design)
 
 Date: 2026-12-02. Extends `2026-12-02-weather-design.md`, `2026-12-02-day-list-design.md`
 and `2026-12-02-outlook-design.md`.
@@ -14,6 +14,7 @@ should warn before rain without anyone looking.
 
 - All five: next-2-hours rain strip, rain-start notification, details row,
   night shading on the graph, comparison with yesterday.
+- Air quality (AQI), added after the first draft.
 - Notification rule **A**: once per spell of precipitation, when it's due within
   30 minutes ("Light rain in 20 min"). Nothing when it stops; no quiet hours.
 - Visual testing on the agent-desktop MCP desktop, never Matt's live session.
@@ -33,7 +34,20 @@ should warn before rain without anyone looking.
   - scrubbing: the same fields for the scrubbed time (linear like temperature;
     the top block already says "at HH:MM")
   - other days: daily maxima: `Wind to 15 mph, gusts 30 · UV 3`
-  - a second fixed row: `Sunrise 07:41 · Sunset 16:18` (all days).
+  - a second fixed row: `Sunrise 07:41 · Sunset 16:18 · AQI 42 Good` (all days).
+- **AQI:** US AQI from Open-Meteo's air-quality API
+  (`air-quality-api.open-meteo.com/v1/air-quality`, `current=us_aqi`,
+  `hourly=us_aqi`, `timezone=auto`, `forecast_days=5`). weatherd fetches it in the
+  same sync right after the forecast; a failed or malformed AQI reply leaves the
+  forecast intact with no AQI (and keeps the last good AQI for the same place).
+  Stored on `Forecast` as `#[serde(default)] aqi: Option<u16>` (current) and
+  `aqi_hourly: Vec<(String, u16)>`-shaped data. Shown on the sunrise row:
+  - today at rest: current; scrubbing: the hour nearest the line;
+    other days: that day's hourly maximum (`AQI to 63 Moderate`); no data (days 6–7,
+    or a failed fetch) → the AQI part is left off.
+  - label and colour by US category: 0–50 Good (GREEN), 51–100 Moderate (YELLOW),
+    101–150 Unhealthy for sensitive groups (PEACH), 151–200 Unhealthy (RED),
+    201–300 Very unhealthy (MAUVE), 301+ Hazardous (MAROON).
 - **Yesterday:** today only, appended dimly to the H/L row:
   `H 47°  L 38°  · 3° warmer than yesterday` (compares highs; rounded difference
   0 → `same as yesterday`; missing data → nothing). Other days' H/L row unchanged.
@@ -58,16 +72,16 @@ should warn before rain without anyone looking.
 
 ## Approaches
 
-1. **One forecast request with more fields (chosen):** no new service, no new
+1. **One forecast request with more fields, plus the air-quality request for AQI (chosen):** no new service, no new
    dependency; the cache, protocol and refresh stay as they are.
-2. A second request (air-quality API for UV): an extra fetch and failure mode for
-   one number the forecast API already gives.
+2. UV from the air-quality API too: the forecast API already gives it, and keeping
+   it there means an AQI outage costs only the AQI.
 3. Notifications from the statusbar instead of weatherd: they'd stop whenever the
    bar isn't running, and the bar polls only every 60 s anyway.
 
 ## Non-goals
 
-Alerts, AQI, temperature curve, radar, several places, quiet hours, a "rain stops"
+Alerts, pollen (Europe only), AQI in the statusbar, temperature curve, radar, several places, quiet hours, a "rain stops"
 notification, settings.
 
 ## Left to the builder
