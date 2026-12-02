@@ -1,9 +1,10 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use weather::daemon::{Daemon, Fetcher, Timing};
 use weather::forecast::{Current, Forecast, Place};
@@ -15,6 +16,9 @@ struct Fake {
     geocodes: AtomicUsize,
     forecasts: AtomicUsize,
     fail: AtomicBool,
+    /// The first geocode call takes this and blocks until it receives.
+    gate: Mutex<Option<Receiver<()>>>,
+    gated: AtomicBool,
 }
 
 fn place(id: u64, admin1: &str) -> Place {
@@ -32,6 +36,11 @@ impl Fetcher for Fake {
     fn geocode(&self, _city: &str) -> Result<Vec<Candidate>, String> {
         if self.fail.load(SeqCst) {
             return Err("fake geocode failure".into());
+        }
+        let gate = self.gate.lock().unwrap().take();
+        if let Some(rx) = gate {
+            self.gated.store(true, SeqCst);
+            rx.recv().unwrap();
         }
         self.geocodes.fetch_add(1, SeqCst);
         Ok(vec![
@@ -210,8 +219,35 @@ fn background_sync() {
     let (d, fake, _dir) = setup_in("sync", timing, Fake::default());
     d.start();
     assert!(d.handle(Request::Watch(OREGON.into())).ok);
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(fake.forecasts.load(SeqCst) >= 3);
+    assert!(poll(|| fake.forecasts.load(SeqCst) >= 3));
+}
+
+#[test]
+fn client_watch_beats_slow_restore() {
+    let (tx, rx) = channel();
+    let fake = Fake {
+        gate: Mutex::new(Some(rx)),
+        ..Default::default()
+    };
+    let (d, fake, dir) = setup_in("race", Timing::default(), fake);
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    std::fs::write(dir.join("state/location"), format!("{OREGON}\n")).unwrap();
+    d.start();
+    assert!(poll(|| fake.gated.load(SeqCst)));
+    assert_eq!(
+        get_watched(&d).error,
+        Some(format!("restoring \"{OREGON}\""))
+    );
+    assert!(d.handle(Request::Watch(MAINE.into())).ok);
+    tx.send(()).unwrap();
+    // The restore fetches Oregon once released; then give it time to (wrongly) take over.
+    assert!(poll(|| fake.forecasts.load(SeqCst) == 2));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(get_watched(&d).forecast.unwrap().place.admin1, "Maine");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("state/location")).unwrap(),
+        format!("{MAINE}\n")
+    );
 }
 
 fn raw(sock: &PathBuf, line: &[u8]) -> Response {

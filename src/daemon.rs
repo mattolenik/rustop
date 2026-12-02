@@ -68,7 +68,7 @@ impl Daemon {
 
     pub fn handle(&self, req: Request) -> Response {
         let r = match req {
-            Request::Watch(t) => self.watch(t.trim()).map(Response::place),
+            Request::Watch(t) => self.watch(t.trim(), false).map(Response::place),
             Request::Get(t) => self.get(t.trim()),
             Request::Refresh(t) => self
                 .target(t.trim())
@@ -95,11 +95,13 @@ impl Daemon {
             return self.resolve(text);
         }
         let s = self.lock();
-        s.watched.clone().ok_or_else(|| {
-            s.last_restore_error
-                .clone()
-                .unwrap_or_else(|| "no place set".into())
-        })
+        s.watched
+            .clone()
+            .ok_or_else(|| match (&s.last_restore_error, &s.pending_restore) {
+                (Some(e), _) => e.clone(),
+                (None, Some(text)) => format!("restoring \"{text}\""),
+                (None, None) => "no place set".into(),
+            })
     }
 
     fn fetch(&self, place: &Place) -> Result<Forecast, String> {
@@ -145,7 +147,8 @@ impl Daemon {
         Ok(Response::forecast(f, watched))
     }
 
-    fn watch(&self, text: &str) -> Result<Place, String> {
+    /// `restore`: the sync thread's startup restore, which yields to any client watch.
+    fn watch(&self, text: &str, restore: bool) -> Result<Place, String> {
         let place = self.resolve(text)?;
         if self
             .lock()
@@ -156,9 +159,16 @@ impl Daemon {
             return Ok(place);
         }
         self.cached_or_fetch(&place)?;
-        self.persist(text)
-            .map_err(|e| format!("write {}: {e}", self.state_file.display()))?;
+        // Decide, persist and set under one guard so file and `watched` agree.
         let mut s = self.lock();
+        if restore {
+            if s.watched.is_some() || s.pending_restore.as_deref() != Some(text) {
+                return Ok(place);
+            }
+        } else {
+            self.persist(text)
+                .map_err(|e| format!("write {}: {e}", self.state_file.display()))?;
+        }
         s.watched = Some(place.clone());
         s.pending_restore = None;
         s.last_restore_error = None;
@@ -214,9 +224,12 @@ impl Daemon {
                 && let Some(text) = s.pending_restore.clone()
             {
                 drop(s);
-                let r = self.watch(&text);
+                let r = self.watch(&text, true);
                 s = self.lock();
                 if let Err(e) = r {
+                    if s.watched.is_some() || s.pending_restore.as_ref() != Some(&text) {
+                        continue; // a client watch replaced the restore meanwhile
+                    }
                     eprintln!("restore {text:?}: {e}");
                     s.last_restore_error = Some(e);
                     s.due = Some(Instant::now() + self.timing.retry);
@@ -231,6 +244,9 @@ impl Daemon {
             let r = self.fetch(&place);
             s = self.lock();
             if s.due != Some(due) {
+                if let Err(e) = r {
+                    eprintln!("sync {}: {e}", place.name);
+                }
                 continue; // a new watch reset the timer meanwhile
             }
             s.due = Some(match r {
