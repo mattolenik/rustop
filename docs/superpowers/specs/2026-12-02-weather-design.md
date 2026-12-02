@@ -43,7 +43,8 @@ does all fetching and keeps a cache that the bar and the widget read instantly.
   `flock`, app id `me.olenik.weather`, idle ~0 % CPU, Escape goes back one level,
   don't close on focus loss, recompute "now"/"today" per frame.
 - Minimal dependencies: `serde` (derive) + `serde_json` for the Open-Meteo JSON and
-  the socket protocol; `libc` for `flock`. HTTP via the system `curl`, no HTTP crate.
+  the socket protocol; `libc` for `flock`. HTTP via `reqwest` (decided by Matt):
+  `default-features = false, features = ["blocking", "rustls-tls"]`, used by weatherd only.
 - Data: Open-Meteo, no API key, CC-BY 4.0: the widget shows
   "Weather data by Open-Meteo.com". ~100 calls/day, far below its 10k/day limit.
 - 24-hour times, en_US, week starts Sunday.
@@ -135,7 +136,7 @@ the connection. Clients connect per request.
   ranked by population; take the first match.
 - No match: error listing up to 5 candidates as `name, admin1, country_code`.
 - Memo: normalised text → place, in memory, for the life of the process.
-- Builder's call: whether to also accept US state abbreviations (`OR`). Not required.
+- States match by full name only (decided by Matt): `OR` is not accepted.
 
 ### Forecast fetch
 
@@ -147,7 +148,8 @@ https://api.open-meteo.com/v1/forecast?latitude=..&longitude=..
  &temperature_unit=fahrenheit&precipitation_unit=inch&timezone=auto&forecast_days=7
 ```
 
-- Run via `curl -sS --fail --max-time 20 <url>`; non-zero exit or unparsable JSON is
+- One `reqwest::blocking::Client` with a 20 s timeout; a non-2xx status, request
+  error or unparsable JSON is
   an error for that request and leaves the old cache in place.
 - Converted to weatherd's own `Forecast` (clients never see Open-Meteo's shape):
   place, `fetched` (unix seconds), `utc_offset_seconds`, `current` {time, temp,
@@ -174,7 +176,7 @@ next start removes a stale one anyway.
 `src/lib.rs` (or modules shared by both binaries): `Forecast` types, the protocol
 request/response types, a blocking client `fn request(req) -> Result<Response>`
 (connect, write line, read line; read timeout 5 s for `get`, 45 s for `watch` and
-`refresh`, which may make two 20 s curl calls), and the WMO-code → (text, day icon,
+`refresh`, which may make two 20 s HTTP requests), and the WMO-code → (text, day icon,
 night icon) table. The statusbar doesn't link this crate (separate repo, egui 0.38
 vs eframe): it talks to the socket itself with `serde_json::Value`, which it already
 depends on, and carries its own short icon table. Duplicated, small, on purpose.
@@ -300,6 +302,6 @@ The builder checks each glyph renders in MesloLGM Nerd Font and swaps any missin
 
 ## Left to the builder
 
-US state abbreviations; cache size for non-watched places; whether late-evening
+Cache size for non-watched places; whether late-evening
 "rest of today" spills into tomorrow; bar item position; exact styling and sizes
 within the theme.
