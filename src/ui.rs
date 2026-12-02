@@ -477,6 +477,7 @@ fn scrub_head(ui: &mut egui::Ui, s: &view::Sample) {
 
 fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
     let hours = view::hours_for(f, &now.date, None);
+    text(ui, "Today", 16.0, theme::OVERLAY0);
     if let Some(s) = scrub.0.and_then(|h| view::sample(&hours, h)) {
         scrub_head(ui, &s);
     } else {
