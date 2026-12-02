@@ -1,6 +1,7 @@
 //! Pure helpers the widget uses to pick hours/day tiles, judge staleness and format labels.
-use crate::clock::{local_now, short_weekday};
+use crate::clock::{civil_from_days, days_from_civil, local_now, parse_date, short_weekday};
 use crate::forecast::{Day, Forecast, Hour};
+use crate::outlook::slot_start;
 use crate::wmo::precip_kind;
 
 pub fn hours_for<'a>(f: &'a Forecast, date: &str, from_hour: Option<u8>) -> Vec<&'a Hour> {
@@ -80,6 +81,11 @@ pub fn x_at_hour_frac(h: f32, left: f32, width: f32) -> f32 {
 pub struct Sample {
     pub time: String,
     pub temp: f32,
+    pub feels: f32,
+    pub humidity: f32,
+    pub wind: f32,
+    pub gusts: f32,
+    pub uv: f32,
     pub precip_prob: f32,
     pub code: u8,
     pub is_day: bool,
@@ -114,6 +120,11 @@ pub fn sample(hours: &[&Hour], h: f32) -> Option<Sample> {
     Some(Sample {
         time: format!("{:02}:{:02}", mins / 60, mins % 60),
         temp: lerp(a.1.temp, b.1.temp),
+        feels: lerp(a.1.feels, b.1.feels),
+        humidity: lerp(f32::from(a.1.humidity), f32::from(b.1.humidity)),
+        wind: lerp(a.1.wind, b.1.wind),
+        gusts: lerp(a.1.gusts, b.1.gusts),
+        uv: lerp(a.1.uv, b.1.uv),
         precip_prob: lerp(f32::from(a.1.precip_prob), f32::from(b.1.precip_prob)),
         code: near.code,
         is_day: near.is_day,
@@ -138,11 +149,114 @@ pub fn peak<'a>(hours: &[&'a Hour]) -> Option<&'a Hour> {
         })
 }
 
+pub fn details_text(feels: f32, humidity: f32, wind: f32, gusts: f32, uv: f32) -> String {
+    format!(
+        "Feels {} · Wind {wind:.0} mph, gusts {gusts:.0} · Humidity {humidity:.0}% · UV {uv:.0}",
+        temp(feels)
+    )
+}
+
+pub fn day_details(d: &Day) -> String {
+    format!(
+        "Wind to {:.0} mph, gusts {:.0} · UV {:.0}",
+        d.wind_max, d.gust_max, d.uv_max
+    )
+}
+
+/// "HH:MM" of a "YYYY-MM-DDTHH:MM" stamp, if well formed.
+fn clock_part(t: &str) -> Option<&str> {
+    parse_date(t)?;
+    t.get(11..16).filter(|c| c.as_bytes()[2] == b':')
+}
+
+/// Hour fraction (7:30 is 7.5) of a "YYYY-MM-DDTHH:MM" stamp.
+fn hour_of(t: &str) -> Option<f32> {
+    let c = clock_part(t)?;
+    Some(c.get(..2)?.parse::<f32>().ok()? + c.get(3..)?.parse::<f32>().ok()? / 60.0)
+}
+
+pub fn sun_text(d: &Day) -> String {
+    match (clock_part(&d.sunrise), clock_part(&d.sunset)) {
+        (Some(r), Some(s)) => format!("Sunrise {r} · Sunset {s}"),
+        _ => String::new(),
+    }
+}
+
+/// Today's high against yesterday's, both rounded; None without yesterday's day.
+pub fn vs_yesterday(f: &Forecast, today: &str) -> Option<String> {
+    let (y, m, d) = parse_date(today)?;
+    let (py, pm, pd) = civil_from_days(days_from_civil(y, m, d) - 1);
+    let prev = format!("{py:04}-{pm:02}-{pd:02}");
+    let hi = |date: &str| {
+        f.daily
+            .iter()
+            .find(|x| x.date == date)
+            .map(|x| x.hi.round())
+    };
+    let diff = hi(today)? - hi(&prev)?;
+    Some(match diff {
+        d if d > 0.0 => format!("{d:.0}° warmer than yesterday"),
+        d if d < 0.0 => format!("{:.0}° cooler than yesterday", -d),
+        _ => "same as yesterday".into(),
+    })
+}
+
+/// Up to 8 precipitation amounts, starting with the 15-minute slot containing `now`.
+pub fn next_quarters(f: &Forecast, now: i64) -> Vec<f32> {
+    f.quarters
+        .iter()
+        .filter(|q| slot_start(&q.time, f.utc_offset_seconds).is_some_and(|s| s + 900 > now))
+        .take(8)
+        .map(|q| q.precip)
+        .collect()
+}
+
+pub fn aqi_label(v: u16) -> &'static str {
+    match v {
+        0..=50 => "Good",
+        51..=100 => "Moderate",
+        101..=150 => "Unhealthy for sensitive groups",
+        151..=200 => "Unhealthy",
+        201..=300 => "Very unhealthy",
+        _ => "Hazardous",
+    }
+}
+
+/// AQI of the hour on `date` nearest hour-of-day `h`.
+pub fn aqi_near(f: &Forecast, date: &str, h: f32) -> Option<u16> {
+    f.aqi_hourly
+        .iter()
+        .filter(|a| a.time.starts_with(date))
+        .filter_map(|a| Some((hour_of(&a.time)?, a.aqi)))
+        .min_by(|a, b| (a.0 - h).abs().total_cmp(&(b.0 - h).abs()))
+        .map(|p| p.1)
+}
+
+pub fn aqi_max(f: &Forecast, date: &str) -> Option<u16> {
+    f.aqi_hourly
+        .iter()
+        .filter(|a| a.time.starts_with(date))
+        .map(|a| a.aqi)
+        .max()
+}
+
+/// Night as hour-fraction spans: midnight to sunrise, sunset to the last hour.
+pub fn night_spans(d: &Day) -> Vec<(f32, f32)> {
+    let (Some(r), Some(s)) = (hour_of(&d.sunrise), hour_of(&d.sunset)) else {
+        return vec![];
+    };
+    [(0.0, r), (s, LAST_HOUR)]
+        .into_iter()
+        .filter(|(a, b)| b > a)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::clock::{civil_from_days, days_from_civil};
-    use crate::forecast::{Current, Place};
+    use crate::forecast::{AqiHour, Current, Place, Quarter};
+    use crate::outlook::slot_start;
 
     fn hr(hour: u8, temp: f32, prob: u8, code: u8) -> Hour {
         Hour {
@@ -379,5 +493,145 @@ mod tests {
                 .iter()
                 .all(|h| !h.time.starts_with("2026-12-01"))
         );
+    }
+
+    fn day(date: &str, hi: f32) -> Day {
+        Day {
+            date: date.into(),
+            hi,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn details_texts() {
+        assert_eq!(
+            details_text(31.4, 89.0, 12.2, 25.0, 1.2),
+            "Feels 31° · Wind 12 mph, gusts 25 · Humidity 89% · UV 1"
+        );
+        let d = Day {
+            wind_max: 15.3,
+            gust_max: 30.0,
+            uv_max: 3.4,
+            ..Default::default()
+        };
+        assert_eq!(day_details(&d), "Wind to 15 mph, gusts 30 · UV 3");
+    }
+
+    #[test]
+    fn sun_texts() {
+        let mut d = Day {
+            sunrise: "2026-12-02T07:41".into(),
+            sunset: "2026-12-02T16:18".into(),
+            ..Default::default()
+        };
+        assert_eq!(sun_text(&d), "Sunrise 07:41 · Sunset 16:18");
+        d.sunrise.clear();
+        assert_eq!(sun_text(&d), "");
+    }
+
+    #[test]
+    fn yesterday_texts() {
+        let mut f = fc();
+        let mut t = |y: f32, n: f32| {
+            f.daily = vec![day("2026-12-01", y), day("2026-12-02", n)];
+            vs_yesterday(&f, "2026-12-02")
+        };
+        assert_eq!(t(44.2, 47.4).as_deref(), Some("3° warmer than yesterday"));
+        assert_eq!(t(46.5, 44.6).as_deref(), Some("2° cooler than yesterday"));
+        assert_eq!(t(44.9, 45.2).as_deref(), Some("same as yesterday"));
+        f.daily = vec![day("2026-12-02", 45.0)];
+        assert_eq!(vs_yesterday(&f, "2026-12-02"), None);
+    }
+
+    #[test]
+    fn next_quarters_starts_at_now() {
+        let mut f = fc();
+        let q = |time: &str, precip: f32| Quarter {
+            time: time.into(),
+            code: 0,
+            precip,
+        };
+        f.quarters = vec![
+            q("2026-12-01T23:45", 0.9),
+            q("2026-12-02T12:00", 0.1),
+            q("2026-12-02T12:15", 0.2),
+        ];
+        f.quarters.extend((0..10).map(|i| {
+            q(
+                &format!(
+                    "2026-12-02T{:02}:{:02}",
+                    12 + (15 + i * 15) / 60,
+                    (15 + i * 15) % 60
+                ),
+                0.3,
+            )
+        }));
+        let now = slot_start("2026-12-02T12:20", 0).unwrap();
+        let v = next_quarters(&f, now);
+        assert_eq!(v.len(), 8);
+        assert_eq!(v[0], 0.2);
+    }
+
+    #[test]
+    fn aqi_texts_absent() {
+        let l = [0, 50, 51, 100, 101, 150, 151, 200, 201, 300, 301].map(aqi_label);
+        assert_eq!(
+            l,
+            [
+                "Good",
+                "Good",
+                "Moderate",
+                "Moderate",
+                "Unhealthy for sensitive groups",
+                "Unhealthy for sensitive groups",
+                "Unhealthy",
+                "Unhealthy",
+                "Very unhealthy",
+                "Very unhealthy",
+                "Hazardous"
+            ]
+        );
+        let mut f = fc();
+        assert_eq!(aqi_max(&f, "2026-12-02"), None);
+        assert_eq!(aqi_near(&f, "2026-12-02", 5.0), None);
+        let h = |time: &str, aqi| AqiHour {
+            time: time.into(),
+            aqi,
+        };
+        f.aqi_hourly = vec![
+            h("2026-12-01T10:00", 400),
+            h("2026-12-02T08:00", 30),
+            h("2026-12-02T14:00", 80),
+        ];
+        assert_eq!(aqi_max(&f, "2026-12-02"), Some(80));
+        assert_eq!(aqi_near(&f, "2026-12-02", 10.0), Some(30));
+        assert_eq!(aqi_near(&f, "2026-12-02", 12.0), Some(80));
+    }
+
+    #[test]
+    fn night_spans_missing_is_empty() {
+        let mut d = Day {
+            sunrise: "2026-12-02T07:30".into(),
+            sunset: "2026-12-02T16:15".into(),
+            ..Default::default()
+        };
+        assert_eq!(night_spans(&d), vec![(0.0, 7.5), (16.25, 23.0)]);
+        d.sunrise.clear();
+        d.sunset.clear();
+        assert!(night_spans(&d).is_empty());
+    }
+
+    #[test]
+    fn sample_interpolates_details() {
+        let mut a = hr(14, 40.0, 20, 3);
+        let mut b = hr(15, 50.0, 60, 61);
+        a.wind = 10.0;
+        b.wind = 20.0;
+        a.humidity = 80;
+        b.humidity = 90;
+        let s = sample(&[&a, &b], 14.25).unwrap();
+        assert!((s.wind - 12.5).abs() < 1e-3);
+        assert!((s.humidity - 82.5).abs() < 1e-3);
     }
 }
