@@ -6,13 +6,12 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use weather::clock::{LocalNow, local_now, parse_date, short_weekday, unix_now};
 use weather::forecast::{Day, Forecast, Hour, Place};
-use weather::proto::{Request, Response, WATCHED, request};
+use weather::proto::{NO_PLACE, RESTORING, Request, Response, WATCHED, request};
 use weather::view::{self, Staleness};
 use weather::wmo::describe;
 
 const TICK: Duration = Duration::from_secs(60);
 const FOCUS_GAP: Duration = Duration::from_secs(30);
-const NO_PLACE: &str = "no place set";
 const HINT: &str = "City, State, Country";
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -222,7 +221,9 @@ impl App {
                     self.error = None;
                 }
                 Reply::Data(Err(e)) => {
-                    self.forecast = None;
+                    if clears_forecast(&e) {
+                        self.forecast = None;
+                    }
                     if e == NO_PLACE && self.picker.is_none() {
                         self.open_picker(ctx);
                     }
@@ -277,14 +278,16 @@ impl App {
             let _ = self.tx.send(Req::Refresh);
             self.last_get = Instant::now();
         }
-        if slash && self.picker.is_some() {
-            ctx.memory_mut(|m| m.request_focus(picker_id()));
-        } else if slash {
+        if slash {
             // The picker takes focus this frame; keep it from typing the "/" itself.
             ctx.input_mut(|i| {
                 i.events
                     .retain(|e| !matches!(e, egui::Event::Text(t) if t == "/"))
             });
+        }
+        if slash && self.picker.is_some() {
+            ctx.memory_mut(|m| m.request_focus(picker_id()));
+        } else if slash {
             self.open_picker(ctx);
         }
         if let (Some(f), Some(today), true) = (&self.forecast, today, left || right) {
@@ -350,7 +353,7 @@ impl App {
             .show(ui, |ui| {
                 self.place_line(ui);
                 if let Some(e) = self.error.as_deref().filter(|e| *e != NO_PLACE) {
-                    let color = if e.starts_with("restoring") {
+                    let color = if e.starts_with(RESTORING) {
                         theme::YELLOW
                     } else {
                         theme::RED
@@ -412,12 +415,21 @@ impl App {
     }
 }
 
+/// Only "no daemon" and "no place" invalidate the forecast; transient errors keep it.
+fn clears_forecast(e: &str) -> bool {
+    e == NO_PLACE || e.starts_with("weatherd isn't running")
+}
+
+fn big_icon(ui: &mut egui::Ui, icon: char) {
+    text(ui, icon.to_string(), 48.0, theme::TEXT);
+    ui.add_space(8.0); // the big glyph overhangs its advance width
+}
+
 fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow) {
     let c = &f.current;
     let (cond, icon) = describe(c.code, c.is_day);
     ui.horizontal(|ui| {
-        text(ui, icon.to_string(), 48.0, theme::TEXT);
-        ui.add_space(8.0); // the big glyph overhangs its advance width
+        big_icon(ui, icon);
         text(ui, view::temp(c.temp), 40.0, theme::TEXT);
         text(ui, cond, 22.0, theme::TEXT);
     });
@@ -435,7 +447,11 @@ fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow) {
     );
     ui.add_space(16.0);
     text(ui, "Rest of today", 14.0, theme::OVERLAY0);
-    hour_list(ui, &view::hours_for(f, &now.date, Some(now.hour)));
+    hour_list(
+        ui,
+        &now.date,
+        &view::hours_for(f, &now.date, Some(now.hour)),
+    );
 }
 
 fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str) {
@@ -443,7 +459,7 @@ fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str) {
     if let Some(d) = f.daily.iter().find(|d| d.date == date) {
         let (cond, icon) = describe(d.code, true);
         ui.horizontal(|ui| {
-            text(ui, icon.to_string(), 48.0, theme::TEXT);
+            big_icon(ui, icon);
             text(ui, cond, 22.0, theme::TEXT);
         });
         text(
@@ -464,14 +480,15 @@ fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str) {
         );
     }
     ui.add_space(16.0);
-    hour_list(ui, &view::hours_for(f, date, None));
+    hour_list(ui, date, &view::hours_for(f, date, None));
 }
 
-fn hour_list(ui: &mut egui::Ui, hours: &[&Hour]) {
+fn hour_list(ui: &mut egui::Ui, date: &str, hours: &[&Hour]) {
     egui::ScrollArea::vertical()
+        .id_salt(("hours_scroll", date))
         .auto_shrink(false)
         .show(ui, |ui| {
-            egui::Grid::new("hours")
+            egui::Grid::new(("hours", date))
                 .spacing(vec2(14.0, 6.0))
                 .show(ui, |ui| {
                     for h in hours {
@@ -587,6 +604,16 @@ mod tests {
         let (tx, _) = mpsc::channel();
         let (_, rx) = mpsc::channel();
         App::build(tx, rx)
+    }
+
+    #[test]
+    fn only_missing_daemon_or_place_clears_forecast() {
+        assert!(clears_forecast(NO_PLACE));
+        assert!(clears_forecast(
+            "weatherd isn't running: connect /x: refused"
+        ));
+        assert!(!clears_forecast("read timed out"));
+        assert!(!clears_forecast("restoring \"Portland\""));
     }
 
     #[test]

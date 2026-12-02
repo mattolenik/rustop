@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const WATCHED: &str = "watched";
+/// Daemon status strings the widget matches on (RESTORING is a prefix).
+pub const NO_PLACE: &str = "no place set";
+pub const RESTORING: &str = "restoring";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

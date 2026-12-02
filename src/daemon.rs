@@ -99,8 +99,8 @@ impl Daemon {
             .clone()
             .ok_or_else(|| match (&s.last_restore_error, &s.pending_restore) {
                 (Some(e), _) => e.clone(),
-                (None, Some(text)) => format!("restoring \"{text}\""),
-                (None, None) => "no place set".into(),
+                (None, Some(text)) => format!("{} \"{text}\"", crate::proto::RESTORING),
+                (None, None) => crate::proto::NO_PLACE.into(),
             })
     }
 
