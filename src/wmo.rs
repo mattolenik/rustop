@@ -18,9 +18,35 @@ pub fn describe(code: u8, is_day: bool) -> (&'static str, char) {
     }
 }
 
+/// The kind of precipitation a WMO code forecasts; None for dry codes.
+pub fn precip_kind(code: u8) -> Option<&'static str> {
+    match code {
+        51..=57 => Some("Drizzle"),
+        61..=65 | 80..=82 => Some("Rain"),
+        66 | 67 => Some("Freezing rain"),
+        71..=77 | 85 | 86 => Some("Snow"),
+        95..=99 => Some("Thunderstorm"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn precip_kinds() {
+        assert_eq!(precip_kind(55), Some("Drizzle"));
+        assert_eq!(precip_kind(61), Some("Rain"));
+        assert_eq!(precip_kind(81), Some("Rain"));
+        assert_eq!(precip_kind(66), Some("Freezing rain"));
+        assert_eq!(precip_kind(73), Some("Snow"));
+        assert_eq!(precip_kind(86), Some("Snow"));
+        assert_eq!(precip_kind(96), Some("Thunderstorm"));
+        assert_eq!(precip_kind(0), None);
+        assert_eq!(precip_kind(3), None);
+        assert_eq!(precip_kind(45), None);
+    }
     #[test]
     fn clear_day_and_night() {
         assert_eq!(describe(0, true), ("Clear", '\u{f0599}'));

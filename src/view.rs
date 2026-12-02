@@ -1,6 +1,7 @@
 //! Pure helpers the widget uses to pick hours/day tiles, judge staleness and format labels.
 use crate::clock::{local_now, short_weekday};
 use crate::forecast::{Day, Forecast, Hour};
+use crate::wmo::precip_kind;
 
 pub fn hours_for<'a>(f: &'a Forecast, date: &str, from_hour: Option<u8>) -> Vec<&'a Hour> {
     f.hourly
@@ -119,6 +120,24 @@ pub fn sample(hours: &[&Hour], h: f32) -> Option<Sample> {
     })
 }
 
+/// "Rain 16% now" for a code that forecasts precipitation; None when it's dry.
+pub fn chance_text(code: u8, prob: f32, when: &str) -> Option<String> {
+    precip_kind(code).map(|k| format!("{k} {:.0}% {when}", prob))
+}
+
+/// The hour with the highest chance among hours that forecast precipitation
+/// (the earliest on ties); None if the day is dry.
+pub fn peak<'a>(hours: &[&'a Hour]) -> Option<&'a Hour> {
+    hours
+        .iter()
+        .copied()
+        .filter(|h| precip_kind(h.code).is_some())
+        .fold(None, |best: Option<&Hour>, h| match best {
+            Some(b) if b.precip_prob >= h.precip_prob => Some(b),
+            _ => Some(h),
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +153,35 @@ mod tests {
             code,
             is_day: true,
         }
+    }
+
+    #[test]
+    fn chance_text_only_for_precipitation() {
+        assert_eq!(
+            chance_text(61, 15.6, "now").as_deref(),
+            Some("Rain 16% now")
+        );
+        assert_eq!(
+            chance_text(71, 40.0, "at 12:34").as_deref(),
+            Some("Snow 40% at 12:34")
+        );
+        assert_eq!(chance_text(3, 40.0, "now"), None);
+    }
+
+    #[test]
+    fn peak_is_wettest_precip_hour() {
+        let (a, b, c, d) = (
+            hr(1, 0.0, 90, 3),
+            hr(2, 0.0, 40, 61),
+            hr(3, 0.0, 70, 61),
+            hr(4, 0.0, 70, 63),
+        );
+        assert_eq!(
+            peak(&[&a, &b, &c, &d]).map(|h| h.time.as_str()),
+            Some("2026-12-03T03:00")
+        );
+        assert_eq!(peak(&[&a]), None);
+        assert_eq!(peak(&[]), None);
     }
 
     #[test]

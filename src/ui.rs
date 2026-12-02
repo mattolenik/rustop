@@ -462,17 +462,30 @@ type Scrub<'a> = (&'a mut Option<f32>, &'a mut bool);
 /// Conditions shown in the top block's big row: (WMO code, is_day, temperature).
 type Head = (u8, bool, Option<f32>);
 
+/// The precipitation row: ("Rain 16% now", false), or ("Dry now", true) when the
+/// moment's conditions aren't precipitation.
+fn chance_row(code: u8, prob: f32, when: &str) -> (String, bool) {
+    match view::chance_text(code, prob, when) {
+        Some(t) => (t, false),
+        None => (format!("Dry {when}").trim_end().to_string(), true),
+    }
+}
+
+/// The scrubbed moment's precipitation row.
+fn scrub_row(s: &view::Sample) -> (String, bool) {
+    chance_row(s.code, s.precip_prob, &format!("at {}", s.time))
+}
+
 /// The same rows for today, other days and while scrubbing, so nothing moves:
-/// title; icon, temperature (if any) and condition; high/low; chance of rain.
+/// title; icon, temperature (if any) and condition; high/low; precipitation.
 fn top_block(
     ui: &mut egui::Ui,
     title: &str,
-    rest: Option<Head>,
+    head: Option<Head>,
     day: Option<&Day>,
-    scrub: Option<&view::Sample>,
+    (chance, dry): (String, bool),
 ) {
     text(ui, title, 16.0, theme::OVERLAY0);
-    let head = scrub.map(|s| (s.code, s.is_day, Some(s.temp))).or(rest);
     if let Some((code, is_day, temp)) = head {
         let (cond, icon) = describe(code, is_day);
         ui.horizontal(|ui| {
@@ -485,41 +498,51 @@ fn top_block(
     }
     let hilo = day.map(|d| format!("H {}  L {}", view::temp(d.hi), view::temp(d.lo)));
     text(ui, hilo.unwrap_or_default(), 16.0, theme::TEXT);
-    let chance = match (scrub, day) {
-        (Some(s), _) => format!("{} · {:.0} % chance", s.time, s.precip_prob),
-        (None, Some(d)) => format!(
-            "Precip {} % · {}",
-            d.precip_prob,
-            view::inches(d.precip_sum)
-        ),
-        (None, None) => String::new(),
-    };
-    text(ui, chance, 16.0, theme::TEXT);
+    text(
+        ui,
+        chance,
+        16.0,
+        if dry { theme::OVERLAY0 } else { theme::TEXT },
+    );
 }
 
 fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
     let hours = view::hours_for(f, &now.date, None);
-    let c = &f.current;
     let day = f.daily.iter().find(|d| d.date == now.date);
-    let sample = scrub.0.and_then(|h| view::sample(&hours, h));
-    top_block(
-        ui,
-        "Today",
-        Some((c.code, c.is_day, Some(c.temp))),
-        day,
-        sample.as_ref(),
-    );
-    ui.add_space(16.0);
     let now_frac = f32::from(now.hour) + f32::from(now.minute) / 60.0;
+    let (head, row) = match scrub.0.and_then(|h| view::sample(&hours, h)) {
+        Some(s) => (Some((s.code, s.is_day, Some(s.temp))), scrub_row(&s)),
+        None => {
+            let c = &f.current;
+            let row = view::sample(&hours, now_frac)
+                .map(|n| chance_row(n.code, n.precip_prob, "now"))
+                .unwrap_or_default();
+            (Some((c.code, c.is_day, Some(c.temp))), row)
+        }
+    };
+    top_block(ui, "Today", head, day, row);
+    ui.add_space(16.0);
     precip_graph(ui, &hours, Some(now_frac), scrub);
 }
 
 fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str, scrub: Scrub) {
     let hours = view::hours_for(f, date, None);
     let day = f.daily.iter().find(|d| d.date == date);
-    let sample = scrub.0.and_then(|h| view::sample(&hours, h));
-    let rest = day.map(|d| (d.code, true, None));
-    top_block(ui, &day_title(date), rest, day, sample.as_ref());
+    let (head, row) = match scrub.0.and_then(|h| view::sample(&hours, h)) {
+        Some(s) => (Some((s.code, s.is_day, Some(s.temp))), scrub_row(&s)),
+        None => {
+            let row = match view::peak(&hours) {
+                Some(h) => chance_row(
+                    h.code,
+                    f32::from(h.precip_prob),
+                    &format!("at {}", h.time.get(11..16).unwrap_or("??:??")),
+                ),
+                None => ("Dry".to_string(), true),
+            };
+            (day.map(|d| (d.code, true, None)), row)
+        }
+    };
+    top_block(ui, &day_title(date), head, day, row);
     ui.add_space(16.0);
     precip_graph(ui, &hours, None, scrub);
 }
