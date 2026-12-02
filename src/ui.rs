@@ -459,8 +459,9 @@ fn big_icon(ui: &mut egui::Ui, icon: char) {
 
 type Scrub<'a> = (&'a mut Option<f32>, &'a mut bool);
 
-/// Conditions shown in the top block's big row: (WMO code, is_day, temperature).
-type Head = (u8, bool, Option<f32>);
+/// Conditions shown in the top block's big row: (WMO code, is_day, temperature,
+/// the scrubbed time they're for).
+type Head = (u8, bool, Option<f32>, Option<String>);
 
 /// The precipitation row: ("Rain 16% now", false), or ("Dry now", true) when the
 /// moment's conditions aren't precipitation.
@@ -471,9 +472,11 @@ fn chance_row(code: u8, prob: f32, when: &str) -> (String, bool) {
     }
 }
 
-/// The scrubbed moment's precipitation row.
-fn scrub_row(s: &view::Sample) -> (String, bool) {
-    chance_row(s.code, s.precip_prob, &format!("at {}", s.time))
+/// The scrubbed moment: its time goes in the big row, so the chance row omits it.
+fn scrub_head(s: view::Sample) -> (Option<Head>, (String, bool)) {
+    let mut row = chance_row(s.code, s.precip_prob, "");
+    row.0.truncate(row.0.trim_end().len());
+    (Some((s.code, s.is_day, Some(s.temp), Some(s.time))), row)
 }
 
 /// The same rows for today, other days and while scrubbing, so nothing moves:
@@ -486,14 +489,17 @@ fn top_block(
     (chance, dry): (String, bool),
 ) {
     text(ui, title, 16.0, theme::OVERLAY0);
-    if let Some((code, is_day, temp)) = head {
+    if let Some((code, is_day, temp, at)) = head {
         let (cond, icon) = describe(code, is_day);
         ui.horizontal(|ui| {
             big_icon(ui, icon);
             if let Some(t) = temp {
                 text(ui, view::temp(t), 40.0, theme::TEXT);
             }
-            text(ui, cond, 22.0, theme::TEXT);
+            match at {
+                Some(t) => text(ui, format!("{cond} at {t}"), 22.0, theme::TEXT),
+                None => text(ui, cond, 22.0, theme::TEXT),
+            };
         });
     }
     let hilo = day.map(|d| format!("H {}  L {}", view::temp(d.hi), view::temp(d.lo)));
@@ -511,13 +517,13 @@ fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
     let day = f.daily.iter().find(|d| d.date == now.date);
     let now_frac = f32::from(now.hour) + f32::from(now.minute) / 60.0;
     let (head, row) = match scrub.0.and_then(|h| view::sample(&hours, h)) {
-        Some(s) => (Some((s.code, s.is_day, Some(s.temp))), scrub_row(&s)),
+        Some(s) => scrub_head(s),
         None => {
             let c = &f.current;
             let row = view::sample(&hours, now_frac)
                 .map(|n| chance_row(n.code, n.precip_prob, "now"))
                 .unwrap_or_default();
-            (Some((c.code, c.is_day, Some(c.temp))), row)
+            (Some((c.code, c.is_day, Some(c.temp), None)), row)
         }
     };
     top_block(ui, "Today", head, day, row);
@@ -529,7 +535,7 @@ fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str, scrub: Scrub) {
     let hours = view::hours_for(f, date, None);
     let day = f.daily.iter().find(|d| d.date == date);
     let (head, row) = match scrub.0.and_then(|h| view::sample(&hours, h)) {
-        Some(s) => (Some((s.code, s.is_day, Some(s.temp))), scrub_row(&s)),
+        Some(s) => scrub_head(s),
         None => {
             let row = match view::peak(&hours) {
                 Some(h) => chance_row(
@@ -539,7 +545,7 @@ fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str, scrub: Scrub) {
                 ),
                 None => ("Dry".to_string(), true),
             };
-            (day.map(|d| (d.code, true, None)), row)
+            (day.map(|d| (d.code, true, None, None)), row)
         }
     };
     top_block(ui, &day_title(date), head, day, row);
@@ -630,6 +636,9 @@ fn precip_graph(ui: &mut egui::Ui, hours: &[&Hour], now: Option<f32>, scrub: Scr
         return;
     }
     let curve = smooth(&pts, plot);
+    let line = scrub.0.unwrap_or(now.unwrap_or(12.0));
+    let line_x = view::x_at_hour_frac(line, left, width);
+    let dot_y = y_on(&curve, line_x);
     let fill = theme::BLUE.gamma_multiply(0.25);
     for w in curve.windows(2) {
         p.add(egui::Shape::convex_polygon(
@@ -656,11 +665,21 @@ fn precip_graph(ui: &mut egui::Ui, hours: &[&Hour], now: Option<f32>, scrub: Scr
         p.rect_filled(past, 0.0, theme::BASE.gamma_multiply(0.6));
         p.vline(x, plot.y_range(), Stroke::new(1.0, theme::OVERLAY0));
     }
-    let line = scrub.0.unwrap_or(now.unwrap_or(12.0));
-    let x = view::x_at_hour_frac(line, left, width);
     let stroke = if scrub.0.is_some() { 2.0 } else { 1.5 };
-    p.vline(x, plot.y_range(), Stroke::new(stroke, theme::TEXT));
-    p.circle_filled(egui::pos2(x, plot.top()), 4.0, theme::TEXT);
+    p.vline(line_x, plot.y_range(), Stroke::new(stroke, theme::TEXT));
+    p.circle_filled(egui::pos2(line_x, dot_y), 4.0, theme::TEXT);
+}
+
+/// The drawn curve's height at `x`, held level past either end.
+fn y_on(curve: &[egui::Pos2], x: f32) -> f32 {
+    let (first, last) = (curve[0], curve[curve.len() - 1]);
+    if x <= first.x {
+        return first.y;
+    }
+    curve.windows(2).find(|w| x <= w[1].x).map_or(last.y, |w| {
+        let t = (x - w[0].x) / (w[1].x - w[0].x).max(f32::EPSILON);
+        w[0].y + t * (w[1].y - w[0].y)
+    })
 }
 
 /// Catmull-Rom through the hourly points, kept inside the plot.
@@ -809,6 +828,20 @@ mod tests {
         ));
         assert!(!clears_forecast("read timed out"));
         assert!(!clears_forecast("restoring \"Portland\""));
+    }
+
+    #[test]
+    fn dot_follows_curve() {
+        let c = [
+            egui::pos2(10.0, 100.0),
+            egui::pos2(20.0, 50.0),
+            egui::pos2(30.0, 80.0),
+        ];
+        assert_eq!(y_on(&c, 15.0), 75.0);
+        assert_eq!(y_on(&c, 25.0), 65.0);
+        assert_eq!(y_on(&c, 0.0), 100.0);
+        assert_eq!(y_on(&c, 99.0), 80.0);
+        assert_eq!(y_on(&c[..1], 50.0), 100.0);
     }
 
     #[test]
