@@ -479,17 +479,48 @@ fn scrub_head(s: view::Sample) -> (Option<Head>, (String, bool)) {
     (Some((s.code, s.is_day, Some(s.temp), Some(s.time))), row)
 }
 
-/// The same rows for today, other days and while scrubbing, so nothing moves:
-/// title; icon, temperature (if any) and condition; high/low; precipitation.
-fn top_block(
-    ui: &mut egui::Ui,
-    title: &str,
+/// The top block's rows; each keeps its place even when empty.
+struct Block {
+    title: String,
     head: Option<Head>,
-    day: Option<&Day>,
-    (chance, dry): (String, bool),
-) {
-    text(ui, title, 16.0, theme::OVERLAY0);
-    if let Some((code, is_day, temp, at)) = head {
+    hilo: Option<String>,
+    /// Versus yesterday, dim, after the high/low.
+    note: Option<String>,
+    chance: (String, bool),
+    details: String,
+    sun: String,
+    /// The AQI part of the sun row: its text and value (for the colour).
+    aqi: Option<(String, u16)>,
+}
+
+fn aqi_color(v: u16) -> Color32 {
+    match v {
+        0..=50 => theme::GREEN,
+        51..=100 => theme::YELLOW,
+        101..=150 => theme::PEACH,
+        151..=200 => theme::RED,
+        201..=300 => theme::MAUVE,
+        _ => theme::MAROON,
+    }
+}
+
+/// "AQI 42 Good", or "AQI to 63 Moderate" with `to`.
+fn aqi_part(v: Option<u16>, to: bool) -> Option<(String, u16)> {
+    let v = v?;
+    let to = if to { "to " } else { "" };
+    Some((format!("AQI {to}{v} {}", view::aqi_label(v)), v))
+}
+
+fn sample_details(s: &view::Sample) -> String {
+    view::details_text(s.feels, s.humidity, s.wind, s.gusts, s.uv)
+}
+
+/// The same rows for today, other days and while scrubbing, so nothing moves:
+/// title; icon, temperature (if any) and condition; high/low (+ note);
+/// precipitation; details; sun and AQI.
+fn top_block(ui: &mut egui::Ui, b: Block) {
+    text(ui, b.title, 16.0, theme::OVERLAY0);
+    if let Some((code, is_day, temp, at)) = b.head {
         let (cond, icon) = describe(code, is_day);
         ui.horizontal(|ui| {
             big_icon(ui, icon);
@@ -502,55 +533,190 @@ fn top_block(
             };
         });
     }
-    let hilo = day.map(|d| format!("H {}  L {}", view::temp(d.hi), view::temp(d.lo)));
-    text(ui, hilo.unwrap_or_default(), 16.0, theme::TEXT);
+    ui.horizontal(|ui| {
+        text(ui, b.hilo.unwrap_or_default(), 16.0, theme::TEXT);
+        if let Some(n) = b.note {
+            text(ui, n, 16.0, theme::OVERLAY0);
+        }
+    });
+    let (chance, dry) = b.chance;
     text(
         ui,
         chance,
         16.0,
         if dry { theme::OVERLAY0 } else { theme::TEXT },
     );
+    text(ui, b.details, 16.0, theme::TEXT);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let lead = !b.sun.is_empty();
+        text(ui, b.sun, 16.0, theme::TEXT);
+        match b.aqi {
+            Some((t, v)) => text(
+                ui,
+                if lead { format!(" · {t}") } else { t },
+                16.0,
+                aqi_color(v),
+            ),
+            None => text(ui, "", 16.0, theme::TEXT),
+        };
+    });
+}
+
+const STRIP_H: f32 = 36.0;
+
+/// The next two hours of precipitation as eight 15-minute bars.
+fn next_strip(ui: &mut egui::Ui, quarters: &[f32]) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), STRIP_H), Sense::hover());
+    let p = ui.painter_at(rect);
+    let small = FontId::monospace(12.0);
+    if quarters.iter().all(|q| *q <= 0.0) {
+        p.text(
+            rect.left_center(),
+            Align2::LEFT_CENTER,
+            "No precipitation in the next 2 hours",
+            FontId::proportional(14.0),
+            theme::OVERLAY0,
+        );
+        return;
+    }
+    p.text(
+        rect.left_top(),
+        Align2::LEFT_TOP,
+        "Next 2 hours",
+        small.clone(),
+        theme::OVERLAY0,
+    );
+    let area = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 130.0, rect.top()),
+        egui::pos2(rect.right(), rect.bottom() - 14.0),
+    );
+    let slot = area.width() / 8.0;
+    let top = quarters.iter().copied().fold(0.5, f32::max);
+    for (i, q) in quarters.iter().enumerate() {
+        let h = if *q > 0.0 {
+            (q / top * area.height()).max(2.0)
+        } else {
+            1.0
+        };
+        let x = area.left() + slot * i as f32;
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(x + 2.0, area.bottom() - h),
+            egui::pos2(x + slot - 2.0, area.bottom()),
+        );
+        p.rect_filled(bar, 1.0, theme::BLUE);
+    }
+    for (label, at, align) in [
+        ("now", area.left(), Align2::LEFT_TOP),
+        ("+1h", area.center().x, Align2::CENTER_TOP),
+        ("+2h", area.right(), Align2::RIGHT_TOP),
+    ] {
+        p.text(
+            egui::pos2(at, area.bottom() + 2.0),
+            align,
+            label,
+            small.clone(),
+            theme::OVERLAY0,
+        );
+    }
 }
 
 fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
     let hours = view::hours_for(f, &now.date, None);
     let day = f.daily.iter().find(|d| d.date == now.date);
     let now_frac = f32::from(now.hour) + f32::from(now.minute) / 60.0;
-    let (head, row) = match scrub.0.and_then(|h| view::sample(&hours, h)) {
-        Some(s) => scrub_head(s),
-        None => {
-            let c = &f.current;
-            let row = view::sample(&hours, now_frac)
-                .map(|n| chance_row(n.code, n.precip_prob, "now"))
-                .unwrap_or_default();
-            (Some((c.code, c.is_day, Some(c.temp), None)), row)
-        }
-    };
-    top_block(ui, "Today", head, day, row);
+    let sun = day.map(view::sun_text).unwrap_or_default();
+    let (head, chance, details, aqi) =
+        match scrub.0.and_then(|h| Some((h, view::sample(&hours, h)?))) {
+            Some((h, s)) => {
+                let aqi = aqi_part(view::aqi_near(f, &now.date, h), false);
+                let details = sample_details(&s);
+                let (head, row) = scrub_head(s);
+                (head, row, details, aqi)
+            }
+            _ => {
+                let c = &f.current;
+                let row = view::sample(&hours, now_frac)
+                    .map(|n| chance_row(n.code, n.precip_prob, "now"))
+                    .unwrap_or_default();
+                let details =
+                    view::details_text(c.feels, f32::from(c.humidity), c.wind, c.gusts, c.uv);
+                (
+                    Some((c.code, c.is_day, Some(c.temp), None)),
+                    row,
+                    details,
+                    aqi_part(f.aqi, false),
+                )
+            }
+        };
+    top_block(
+        ui,
+        Block {
+            title: "Today".into(),
+            head,
+            hilo: day.map(hilo),
+            note: view::vs_yesterday(f, &now.date),
+            chance,
+            details,
+            sun,
+            aqi,
+        },
+    );
     ui.add_space(16.0);
-    precip_graph(ui, &hours, Some(now_frac), scrub);
+    next_strip(ui, &view::next_quarters(f, unix_now()));
+    ui.add_space(8.0);
+    let night = day.map(view::night_spans).unwrap_or_default();
+    precip_graph(ui, &hours, Some(now_frac), &night, scrub);
+}
+
+fn hilo(d: &Day) -> String {
+    format!("H {}  L {}", view::temp(d.hi), view::temp(d.lo))
 }
 
 fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str, scrub: Scrub) {
     let hours = view::hours_for(f, date, None);
     let day = f.daily.iter().find(|d| d.date == date);
-    let (head, row) = match scrub.0.and_then(|h| view::sample(&hours, h)) {
-        Some(s) => scrub_head(s),
-        None => {
-            let row = match view::peak(&hours) {
-                Some(h) => chance_row(
-                    h.code,
-                    f32::from(h.precip_prob),
-                    &format!("at {}", h.time.get(11..16).unwrap_or("??:??")),
-                ),
-                None => ("Dry".to_string(), true),
-            };
-            (day.map(|d| (d.code, true, None, None)), row)
-        }
-    };
-    top_block(ui, &day_title(date), head, day, row);
+    let (head, chance, details, aqi) =
+        match scrub.0.and_then(|h| Some((h, view::sample(&hours, h)?))) {
+            Some((h, s)) => {
+                let aqi = aqi_part(view::aqi_near(f, date, h), false);
+                let details = sample_details(&s);
+                let (head, row) = scrub_head(s);
+                (head, row, details, aqi)
+            }
+            _ => {
+                let row = match view::peak(&hours) {
+                    Some(h) => chance_row(
+                        h.code,
+                        f32::from(h.precip_prob),
+                        &format!("at {}", h.time.get(11..16).unwrap_or("??:??")),
+                    ),
+                    None => ("Dry".to_string(), true),
+                };
+                (
+                    day.map(|d| (d.code, true, None, None)),
+                    row,
+                    day.map(view::day_details).unwrap_or_default(),
+                    aqi_part(view::aqi_max(f, date), true),
+                )
+            }
+        };
+    top_block(
+        ui,
+        Block {
+            title: day_title(date),
+            head,
+            hilo: day.map(hilo),
+            note: None,
+            chance,
+            details,
+            sun: day.map(view::sun_text).unwrap_or_default(),
+            aqi,
+        },
+    );
     ui.add_space(16.0);
-    precip_graph(ui, &hours, None, scrub);
+    let night = day.map(view::night_spans).unwrap_or_default();
+    precip_graph(ui, &hours, None, &night, scrub);
 }
 
 /// Pointer rule for the scrub line: a release ends the drag (and any Escape block);
@@ -568,7 +734,13 @@ const GRAPH_H: f32 = 175.0;
 
 /// Chance of rain over the day with a draggable line; `now` dims the past and
 /// marks the current time (today only).
-fn precip_graph(ui: &mut egui::Ui, hours: &[&Hour], now: Option<f32>, scrub: Scrub) {
+fn precip_graph(
+    ui: &mut egui::Ui,
+    hours: &[&Hour],
+    now: Option<f32>,
+    night: &[(f32, f32)],
+    scrub: Scrub,
+) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), GRAPH_H), Sense::hover());
     // A fixed id: an auto id would change with the widget count of the top block,
     // which differs while scrubbing, and egui would lose the drag mid-gesture.
@@ -639,6 +811,13 @@ fn precip_graph(ui: &mut egui::Ui, hours: &[&Hour], now: Option<f32>, scrub: Scr
     let line = scrub.0.unwrap_or(now.unwrap_or(12.0));
     let line_x = view::x_at_hour_frac(line, left, width);
     let dot_y = y_on(&curve, line_x);
+    for (a, b) in night {
+        let night = egui::Rect::from_min_max(
+            egui::pos2(view::x_at_hour_frac(*a, left, width), plot.top()),
+            egui::pos2(view::x_at_hour_frac(*b, left, width), plot.bottom()),
+        );
+        p.rect_filled(night, 0.0, theme::CRUST.gamma_multiply(0.5));
+    }
     let fill = theme::BLUE.gamma_multiply(0.25);
     for w in curve.windows(2) {
         p.add(egui::Shape::convex_polygon(
@@ -828,6 +1007,13 @@ mod tests {
         ));
         assert!(!clears_forecast("read timed out"));
         assert!(!clears_forecast("restoring \"Portland\""));
+    }
+
+    #[test]
+    fn aqi_colors() {
+        assert_eq!(aqi_color(42), theme::GREEN);
+        assert_eq!(aqi_color(120), theme::PEACH);
+        assert_eq!(aqi_color(350), theme::MAROON);
     }
 
     #[test]

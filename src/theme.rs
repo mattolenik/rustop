@@ -11,6 +11,11 @@ pub const OVERLAY0: Color32 = Color32::from_rgb(0x6c, 0x70, 0x86);
 pub const TEXT: Color32 = Color32::from_rgb(0xcd, 0xd6, 0xf4);
 pub const BLUE: Color32 = Color32::from_rgb(0x89, 0xb4, 0xfa);
 pub const YELLOW: Color32 = Color32::from_rgb(0xf9, 0xe2, 0xaf);
+pub const GREEN: Color32 = Color32::from_rgb(0xa6, 0xe3, 0xa1);
+pub const PEACH: Color32 = Color32::from_rgb(0xfa, 0xb3, 0x87);
+pub const MAUVE: Color32 = Color32::from_rgb(0xcb, 0xa6, 0xf7);
+pub const MAROON: Color32 = Color32::from_rgb(0xeb, 0xa0, 0xac);
+pub const CRUST: Color32 = Color32::from_rgb(0x11, 0x11, 0x1b);
 pub const RED: Color32 = Color32::from_rgb(0xf3, 0x8b, 0xa8);
 
 const FONT_PATH: &str = "/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf";
