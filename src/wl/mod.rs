@@ -1,6 +1,7 @@
 //! Layer-shell surface, event loop and egui render loop.
 
 mod capture;
+mod dmabuf;
 mod gl;
 mod preview;
 pub mod input;
