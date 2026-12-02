@@ -33,13 +33,15 @@ pub fn parse_date(s: &str) -> Option<(i32, u32, u32)> {
     }
     let num = |r: std::ops::Range<usize>| -> Option<u32> {
         let p = &b[r];
-        p.iter().all(u8::is_ascii_digit).then(|| {
-            p.iter().fold(0, |a, c| a * 10 + u32::from(c - b'0'))
-        })
+        p.iter()
+            .all(u8::is_ascii_digit)
+            .then(|| p.iter().fold(0, |a, c| a * 10 + u32::from(c - b'0')))
     };
     let (y, m, d) = (num(0..4)? as i32, num(5..7)?, num(8..10)?);
     // Round-trip rejects Feb 30, month 13, day 0.
-    (civil_from_days(days_from_civil(y, m.clamp(1, 12), d.max(1))) == (y, m, d) && (1..=12).contains(&m) && d >= 1)
+    (civil_from_days(days_from_civil(y, m.clamp(1, 12), d.max(1))) == (y, m, d)
+        && (1..=12).contains(&m)
+        && d >= 1)
         .then_some((y, m, d))
 }
 
@@ -54,7 +56,11 @@ pub fn local_now(utc_secs: i64, offset_secs: i32) -> LocalNow {
     let t = utc_secs + i64::from(offset_secs);
     let (y, m, d) = civil_from_days(t.div_euclid(86400));
     let s = t.rem_euclid(86400);
-    LocalNow { date: format!("{y:04}-{m:02}-{d:02}"), hour: (s / 3600) as u8, minute: (s % 3600 / 60) as u8 }
+    LocalNow {
+        date: format!("{y:04}-{m:02}-{d:02}"),
+        hour: (s / 3600) as u8,
+        minute: (s % 3600 / 60) as u8,
+    }
 }
 
 /// 0 = Sunday.
@@ -69,20 +75,54 @@ pub fn short_weekday(date: &str) -> &'static str {
 }
 
 pub fn unix_now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn round_trip() { assert_eq!(civil_from_days(days_from_civil(2026, 12, 2)), (2026, 12, 2)); assert_eq!(days_from_civil(1970,1,1), 0); }
-    #[test] fn local_now_applies_offset() {
-        let t = days_from_civil(2026, 12, 2) * 86400 + 7 * 3600 + 30 * 60;
-        assert_eq!(local_now(t, -8 * 3600), LocalNow { date: "2026-12-01".into(), hour: 23, minute: 30 });
+    #[test]
+    fn round_trip() {
+        assert_eq!(civil_from_days(days_from_civil(2026, 12, 2)), (2026, 12, 2));
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
     }
-    #[test] fn weekdays() { assert_eq!(weekday("2026-12-02"), Some(3)); assert_eq!(short_weekday("2026-12-06"), "Sun"); assert_eq!(short_weekday("junk"), "?"); }
-    #[test] fn parse_date_accepts_datetime() { assert_eq!(parse_date("2026-12-02T14:00"), Some((2026, 12, 2))); assert_eq!(parse_date("2026-13-02"), None); }
-    #[test] fn parse_date_rejects_bad() {
-        for s in ["2026-02-30", "2026-00-10", "2026-12-00", "é026-12-02", "2026", "", "2026-1a-02"] { assert_eq!(parse_date(s), None, "{s}"); }
+    #[test]
+    fn local_now_applies_offset() {
+        let t = days_from_civil(2026, 12, 2) * 86400 + 7 * 3600 + 30 * 60;
+        assert_eq!(
+            local_now(t, -8 * 3600),
+            LocalNow {
+                date: "2026-12-01".into(),
+                hour: 23,
+                minute: 30
+            }
+        );
+    }
+    #[test]
+    fn weekdays() {
+        assert_eq!(weekday("2026-12-02"), Some(3));
+        assert_eq!(short_weekday("2026-12-06"), "Sun");
+        assert_eq!(short_weekday("junk"), "?");
+    }
+    #[test]
+    fn parse_date_accepts_datetime() {
+        assert_eq!(parse_date("2026-12-02T14:00"), Some((2026, 12, 2)));
+        assert_eq!(parse_date("2026-13-02"), None);
+    }
+    #[test]
+    fn parse_date_rejects_bad() {
+        for s in [
+            "2026-02-30",
+            "2026-00-10",
+            "2026-12-00",
+            "é026-12-02",
+            "2026",
+            "",
+            "2026-1a-02",
+        ] {
+            assert_eq!(parse_date(s), None, "{s}");
+        }
     }
 }

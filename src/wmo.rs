@@ -21,11 +21,22 @@ pub fn describe(code: u8, is_day: bool) -> (&'static str, char) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn clear_day_and_night() {
+    #[test]
+    fn clear_day_and_night() {
         assert_eq!(describe(0, true), ("Clear", '\u{f0599}'));
         assert_eq!(describe(0, false), ("Clear", '\u{f0594}'));
     }
-    #[test] fn heavy_rain_pours() { assert_eq!(describe(82, true).1, '\u{f0596}'); assert_eq!(describe(61, true).1, '\u{f0597}'); }
-    #[test] fn overcast_same_at_night() { assert_eq!(describe(3, false), ("Overcast", '\u{f0590}')); }
-    #[test] fn unknown_code() { assert_eq!(describe(200, true).0, "Unknown"); }
+    #[test]
+    fn heavy_rain_pours() {
+        assert_eq!(describe(82, true).1, '\u{f0596}');
+        assert_eq!(describe(61, true).1, '\u{f0597}');
+    }
+    #[test]
+    fn overcast_same_at_night() {
+        assert_eq!(describe(3, false), ("Overcast", '\u{f0590}'));
+    }
+    #[test]
+    fn unknown_code() {
+        assert_eq!(describe(200, true).0, "Unknown");
+    }
 }
