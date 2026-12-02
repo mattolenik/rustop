@@ -67,6 +67,11 @@ pub fn compute(quarters: &[Quarter], offset_secs: i32, now: i64) -> Option<Outlo
 mod tests {
     use super::*;
 
+    #[test]
+    fn slot_start_applies_offset_sign() {
+        let utc = slot_start("2026-12-03T10:00", 0).unwrap();
+        assert_eq!(slot_start("2026-12-03T10:00", -28800), Some(utc + 28800));
+    }
     fn base() -> i64 {
         days_from_civil(2026, 12, 3) * 86400
     }
