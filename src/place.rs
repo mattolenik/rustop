@@ -36,7 +36,8 @@ pub fn normalize(text: &str) -> String {
 pub fn choose(q: &PlaceQuery, cands: &[Candidate]) -> Result<Place, String> {
     let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     if let Some(c) = cands.iter().find(|c| {
-        q.state.as_deref().is_none_or(|s| eq(&c.place.admin1, s))
+        eq(&c.place.name, &q.city)
+            && q.state.as_deref().is_none_or(|s| eq(&c.place.admin1, s))
             && (eq(&c.place.country_code, &q.country) || eq(&c.country, &q.country))
     }) {
         return Ok(c.place.clone());
@@ -116,6 +117,16 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("Portland, Oregon, US"));
+    }
+    #[test]
+    fn city_name_must_match() {
+        assert!(
+            choose(
+                &parse("Portland, Illinois, US").unwrap(),
+                &parse_geocode(PORTLAND).unwrap()
+            )
+            .is_err()
+        );
     }
     #[test]
     fn springfield_needs_state() {
