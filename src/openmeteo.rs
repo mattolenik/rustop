@@ -9,10 +9,12 @@ pub fn forecast_query(p: &Place) -> Vec<(&'static str, String)> {
     vec![
         ("latitude", p.lat.to_string()),
         ("longitude", p.lon.to_string()),
-        ("current", "temperature_2m,precipitation,weather_code,is_day".into()),
-        ("hourly", "temperature_2m,precipitation_probability,precipitation,weather_code,is_day".into()),
-        ("daily", "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum".into()),
-        ("minutely_15", "weather_code".into()),
+        ("current", "temperature_2m,precipitation,weather_code,is_day,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,uv_index".into()),
+        ("hourly", "temperature_2m,precipitation_probability,precipitation,weather_code,is_day,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,uv_index".into()),
+        ("daily", "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset,wind_speed_10m_max,wind_gusts_10m_max,uv_index_max".into()),
+        ("minutely_15", "weather_code,precipitation".into()),
+        ("wind_speed_unit", "mph".into()),
+        ("past_days", "1".into()),
         ("forecast_minutely_15", "64".into()),
         ("temperature_unit", "fahrenheit".into()),
         ("precipitation_unit", "inch".into()),
@@ -84,6 +86,8 @@ struct Raw {
 struct RawMinutely15 {
     time: Vec<String>,
     weather_code: Col,
+    #[serde(default)]
+    precipitation: Col,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +97,16 @@ struct RawCurrent {
     precipitation: Option<f32>,
     weather_code: Option<f32>,
     is_day: Option<f32>,
+    #[serde(default)]
+    apparent_temperature: Option<f32>,
+    #[serde(default)]
+    relative_humidity_2m: Option<f32>,
+    #[serde(default)]
+    wind_speed_10m: Option<f32>,
+    #[serde(default)]
+    wind_gusts_10m: Option<f32>,
+    #[serde(default)]
+    uv_index: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -103,6 +117,16 @@ struct RawHourly {
     precipitation: Col,
     weather_code: Col,
     is_day: Col,
+    #[serde(default)]
+    apparent_temperature: Col,
+    #[serde(default)]
+    relative_humidity_2m: Col,
+    #[serde(default)]
+    wind_speed_10m: Col,
+    #[serde(default)]
+    wind_gusts_10m: Col,
+    #[serde(default)]
+    uv_index: Col,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +137,16 @@ struct RawDaily {
     temperature_2m_min: Col,
     precipitation_probability_max: Col,
     precipitation_sum: Col,
+    #[serde(default)]
+    sunrise: Vec<Option<String>>,
+    #[serde(default)]
+    sunset: Vec<Option<String>>,
+    #[serde(default)]
+    wind_speed_10m_max: Col,
+    #[serde(default)]
+    wind_gusts_10m_max: Col,
+    #[serde(default)]
+    uv_index_max: Col,
 }
 
 fn n(v: Option<f32>) -> f32 {
@@ -125,7 +159,7 @@ fn u(v: Option<f32>) -> u8 {
 }
 
 fn at(c: &Col, i: usize) -> Option<f32> {
-    c[i]
+    c.get(i).copied().flatten()
 }
 
 pub fn parse_forecast(json: &str, place: Place, fetched: i64) -> Result<Forecast, String> {
@@ -163,6 +197,11 @@ pub fn parse_forecast(json: &str, place: Place, fetched: i64) -> Result<Forecast
             precip: n(c.precipitation),
             code: u(c.weather_code),
             is_day: c.is_day == Some(1.0),
+            feels: n(c.apparent_temperature),
+            humidity: u(c.relative_humidity_2m),
+            wind: n(c.wind_speed_10m),
+            gusts: n(c.wind_gusts_10m),
+            uv: n(c.uv_index),
         },
         hourly: (0..hn)
             .map(|i| Hour {
@@ -172,6 +211,11 @@ pub fn parse_forecast(json: &str, place: Place, fetched: i64) -> Result<Forecast
                 precip: n(at(&h.precipitation, i)),
                 code: u(at(&h.weather_code, i)),
                 is_day: at(&h.is_day, i) == Some(1.0),
+                feels: n(at(&h.apparent_temperature, i)),
+                humidity: u(at(&h.relative_humidity_2m, i)),
+                wind: n(at(&h.wind_speed_10m, i)),
+                gusts: n(at(&h.wind_gusts_10m, i)),
+                uv: n(at(&h.uv_index, i)),
             })
             .collect(),
         daily: (0..dn)
@@ -182,6 +226,11 @@ pub fn parse_forecast(json: &str, place: Place, fetched: i64) -> Result<Forecast
                 lo: n(at(&d.temperature_2m_min, i)),
                 precip_prob: u(at(&d.precipitation_probability_max, i)),
                 precip_sum: n(at(&d.precipitation_sum, i)),
+                sunrise: d.sunrise.get(i).cloned().flatten().unwrap_or_default(),
+                sunset: d.sunset.get(i).cloned().flatten().unwrap_or_default(),
+                wind_max: n(at(&d.wind_speed_10m_max, i)),
+                gust_max: n(at(&d.wind_gusts_10m_max, i)),
+                uv_max: n(at(&d.uv_index_max, i)),
             })
             .collect(),
         quarters: r
@@ -190,10 +239,12 @@ pub fn parse_forecast(json: &str, place: Place, fetched: i64) -> Result<Forecast
                 q.time
                     .into_iter()
                     .zip(q.weather_code)
-                    .filter_map(|(time, code)| {
+                    .enumerate()
+                    .filter_map(|(i, (time, code))| {
                         code.map(|c| Quarter {
                             time,
                             code: c as u8,
+                            precip: n(at(&q.precipitation, i)),
                         })
                     })
                     .collect()
@@ -267,7 +318,11 @@ mod tests {
     }
     #[test]
     fn query_has_minutely() {
-        assert!(forecast_query(&portland()).contains(&("minutely_15", "weather_code".into())));
+        assert!(
+            forecast_query(&portland())
+                .iter()
+                .any(|(k, _)| *k == "minutely_15")
+        );
     }
     #[test]
     fn garbage_is_err() {
@@ -292,5 +347,77 @@ mod tests {
         let q = forecast_query(&portland());
         assert!(q.contains(&("temperature_unit", "fahrenheit".into())));
         assert!(q.contains(&("forecast_days", "7".into())));
+    }
+    #[test]
+    fn query_has_new_fields() {
+        let q = forecast_query(&portland());
+        for kv in [
+            ("wind_speed_unit", "mph"),
+            ("past_days", "1"),
+            ("minutely_15", "weather_code,precipitation"),
+        ] {
+            assert!(q.contains(&(kv.0, kv.1.into())), "{kv:?}");
+        }
+        let get = |k: &str| q.iter().find(|(n, _)| *n == k).unwrap().1.clone();
+        assert!(get("current").contains("apparent_temperature"));
+        assert!(get("hourly").contains("uv_index"));
+        assert!(get("daily").contains("uv_index_max"));
+        assert!(get("daily").contains("sunrise"));
+    }
+    #[test]
+    fn parses_new_fields() {
+        let mut v: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let c = &mut v["current"];
+        c["apparent_temperature"] = 31.4.into();
+        c["relative_humidity_2m"] = 89.into();
+        c["wind_speed_10m"] = 12.2.into();
+        c["wind_gusts_10m"] = 25.0.into();
+        c["uv_index"] = 1.2.into();
+        let hn = v["hourly"]["time"].as_array().unwrap().len();
+        let col = |x: f64| serde_json::Value::Array(vec![x.into(); hn]);
+        v["hourly"]["apparent_temperature"] = col(31.4);
+        v["hourly"]["relative_humidity_2m"] = col(89.0);
+        v["hourly"]["wind_speed_10m"] = col(12.2);
+        v["hourly"]["wind_gusts_10m"] = col(25.0);
+        v["hourly"]["uv_index"] = col(1.2);
+        let dn = v["daily"]["time"].as_array().unwrap().len();
+        let dcol = |x: serde_json::Value| serde_json::Value::Array(vec![x; dn]);
+        v["daily"]["sunrise"] = dcol("2026-12-02T07:30".into());
+        v["daily"]["sunset"] = dcol("2026-12-02T16:30".into());
+        v["daily"]["wind_speed_10m_max"] = dcol(20.5.into());
+        v["daily"]["wind_gusts_10m_max"] = dcol(35.5.into());
+        v["daily"]["uv_index_max"] = dcol(2.5.into());
+        let qn = v["minutely_15"]["time"].as_array().unwrap().len();
+        v["minutely_15"]["precipitation"] = serde_json::Value::Array(vec![0.25.into(); qn]);
+        let f = parse_forecast(&v.to_string(), portland(), 0).unwrap();
+        assert_eq!(
+            (
+                f.current.feels,
+                f.current.humidity,
+                f.current.wind,
+                f.current.gusts,
+                f.current.uv
+            ),
+            (31.4, 89, 12.2, 25.0, 1.2)
+        );
+        let h = &f.hourly[0];
+        assert_eq!(
+            (h.feels, h.humidity, h.wind, h.gusts, h.uv),
+            (31.4, 89, 12.2, 25.0, 1.2)
+        );
+        let d = &f.daily[0];
+        assert_eq!(
+            (d.sunrise.as_str(), d.sunset.as_str()),
+            ("2026-12-02T07:30", "2026-12-02T16:30")
+        );
+        assert_eq!((d.wind_max, d.gust_max, d.uv_max), (20.5, 35.5, 2.5));
+        assert_eq!(f.quarters[0].precip, 0.25);
+    }
+    #[test]
+    fn missing_new_columns_default() {
+        let f = parse_forecast(FIXTURE, portland(), 0).unwrap();
+        assert_eq!(f.hourly[0].wind, 0.0);
+        assert_eq!(f.daily[0].sunrise, "");
+        assert_eq!(f.quarters[0].precip, 0.0);
     }
 }

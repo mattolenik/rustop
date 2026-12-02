@@ -85,6 +85,7 @@ mod tests {
                 Quarter {
                     time: format!("2026-12-{d:02}T{:02}:{:02}", m % 1440 / 60, m % 60),
                     code,
+                    ..Default::default()
                 }
             })
             .collect()

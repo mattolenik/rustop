@@ -10,16 +10,26 @@ pub struct Place {
     pub lon: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Current {
     pub time: String,
     pub temp: f32,
     pub precip: f32,
     pub code: u8,
     pub is_day: bool,
+    #[serde(default)]
+    pub feels: f32,
+    #[serde(default)]
+    pub humidity: u8,
+    #[serde(default)]
+    pub wind: f32,
+    #[serde(default)]
+    pub gusts: f32,
+    #[serde(default)]
+    pub uv: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Hour {
     pub time: String,
     pub temp: f32,
@@ -27,9 +37,19 @@ pub struct Hour {
     pub precip: f32,
     pub code: u8,
     pub is_day: bool,
+    #[serde(default)]
+    pub feels: f32,
+    #[serde(default)]
+    pub humidity: u8,
+    #[serde(default)]
+    pub wind: f32,
+    #[serde(default)]
+    pub gusts: f32,
+    #[serde(default)]
+    pub uv: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Day {
     pub date: String,
     pub code: u8,
@@ -37,13 +57,27 @@ pub struct Day {
     pub lo: f32,
     pub precip_prob: u8,
     pub precip_sum: f32,
+    /// "YYYY-MM-DDTHH:MM" or "" when unknown.
+    #[serde(default)]
+    pub sunrise: String,
+    #[serde(default)]
+    pub sunset: String,
+    #[serde(default)]
+    pub wind_max: f32,
+    #[serde(default)]
+    pub gust_max: f32,
+    #[serde(default)]
+    pub uv_max: f32,
 }
 
 /// One 15-minute weather-code slot.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Quarter {
     pub time: String,
     pub code: u8,
+    /// Inches in this 15-minute slot.
+    #[serde(default)]
+    pub precip: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,4 +90,41 @@ pub struct Forecast {
     pub daily: Vec<Day>,
     #[serde(default)]
     pub quarters: Vec<Quarter>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn old_forecast_json_parses() {
+        let fx = include_str!("../tests/fixtures/forecast.json");
+        let place = Place {
+            id: 1,
+            name: "X".into(),
+            admin1: String::new(),
+            country_code: "US".into(),
+            lat: 0.0,
+            lon: 0.0,
+        };
+        let f = crate::openmeteo::parse_forecast(fx, place, 0).unwrap();
+        let mut v = serde_json::to_value(&f).unwrap();
+        let strip = |o: &mut serde_json::Value, keys: &[&str]| {
+            for k in keys {
+                o.as_object_mut().unwrap().remove(*k);
+            }
+        };
+        let hc = ["feels", "humidity", "wind", "gusts", "uv"];
+        strip(&mut v["current"], &hc);
+        for h in v["hourly"].as_array_mut().unwrap() {
+            strip(h, &hc);
+        }
+        for d in v["daily"].as_array_mut().unwrap() {
+            strip(d, &["sunrise", "sunset", "wind_max", "gust_max", "uv_max"]);
+        }
+        for q in v["quarters"].as_array_mut().unwrap() {
+            strip(q, &["precip"]);
+        }
+        strip(&mut v, &["aqi", "aqi_hourly"]);
+        assert!(serde_json::from_value::<Forecast>(v).is_ok());
+    }
 }

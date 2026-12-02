@@ -71,6 +71,7 @@ impl Fetcher for Fake {
                 precip: 0.0,
                 code: 3,
                 is_day: true,
+                ..Default::default()
             },
             hourly: vec![],
             daily: vec![],
@@ -82,6 +83,7 @@ impl Fetcher for Fake {
                     Quarter {
                         time: format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}", s / 3600, s % 3600 / 60),
                         code: 61,
+                        ..Default::default()
                     }
                 })
                 .collect(),

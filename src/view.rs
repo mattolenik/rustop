@@ -152,6 +152,7 @@ mod tests {
             precip: 0.0,
             code,
             is_day: true,
+            ..Default::default()
         }
     }
 
@@ -270,6 +271,7 @@ mod tests {
                 precip: 0.0,
                 code: 0,
                 is_day: true,
+                ..Default::default()
             },
             hourly: (0..168)
                 .map(|i| Hour {
@@ -279,6 +281,7 @@ mod tests {
                     precip: 0.0,
                     code: 0,
                     is_day: true,
+                    ..Default::default()
                 })
                 .collect(),
             daily: (0..7)
@@ -289,6 +292,7 @@ mod tests {
                     lo: 0.0,
                     precip_prob: 0,
                     precip_sum: 0.0,
+                    ..Default::default()
                 })
                 .collect(),
             quarters: vec![],
@@ -348,5 +352,30 @@ mod tests {
     #[test]
     fn inches_two_decimals() {
         assert_eq!(inches(0.02), "0.02 in");
+    }
+
+    #[test]
+    fn past_day_ignored_by_tiles_and_hours() {
+        let mut f = fc();
+        f.daily.insert(
+            0,
+            Day {
+                date: "2026-12-01".into(),
+                ..Default::default()
+            },
+        );
+        f.hourly.insert(
+            0,
+            Hour {
+                time: "2026-12-01T23:00".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(tiles(&f, "2026-12-02")[0].date, "2026-12-02");
+        assert!(
+            hours_for(&f, "2026-12-02", None)
+                .iter()
+                .all(|h| !h.time.starts_with("2026-12-01"))
+        );
     }
 }
