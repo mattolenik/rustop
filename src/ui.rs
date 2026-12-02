@@ -1,7 +1,7 @@
 //! The pull-out: current conditions or a chosen day, hourly rows, 7 day tiles, a place picker.
 
 use crate::theme;
-use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, RichText, Sense, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, RichText, Sense, Stroke, vec2};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use weather::clock::{LocalNow, local_now, parse_date, short_weekday, unix_now};
@@ -104,6 +104,10 @@ pub struct App {
     /// The selected tile's date; None = today.
     selected: Option<String>,
     picker: Option<Picker>,
+    /// Hour of day under the graph's line while it is dragged.
+    scrub: Option<f32>,
+    /// Escape cancelled a drag; ignore the held pointer until it is released.
+    scrub_blocked: bool,
     last_get: Instant,
     last_focus_get: Instant,
     focused: bool,
@@ -111,6 +115,7 @@ pub struct App {
 
 #[derive(Debug, PartialEq, Eq)]
 enum EscapeAction {
+    CancelScrub,
     ClearPicker,
     ClosePicker,
     Today,
@@ -119,6 +124,10 @@ enum EscapeAction {
 
 /// Escape goes back one level: picker text, picker, chosen day, window.
 fn escape(app: &mut App) -> EscapeAction {
+    if app.scrub.take().is_some() {
+        app.scrub_blocked = true;
+        return EscapeAction::CancelScrub;
+    }
     if let Some(p) = &mut app.picker {
         if p.busy {
             // Keep the submitted text: it comes back with the error if the lookup fails.
@@ -132,7 +141,8 @@ fn escape(app: &mut App) -> EscapeAction {
         p.error = None;
         return EscapeAction::ClearPicker;
     }
-    if app.selected.take().is_some() {
+    if app.selected.is_some() {
+        app.select_day(None);
         return EscapeAction::Today;
     }
     EscapeAction::Close
@@ -187,10 +197,18 @@ impl App {
             error: None,
             selected: None,
             picker: None,
+            scrub: None,
+            scrub_blocked: false,
             last_get: now,
             last_focus_get: now,
             focused: false,
         }
+    }
+
+    fn select_day(&mut self, date: Option<String>) {
+        self.selected = date;
+        self.scrub = None;
+        self.scrub_blocked = false;
     }
 
     fn get(&mut self, now: Instant) {
@@ -305,7 +323,8 @@ impl App {
             } else {
                 (cur + 1).min(dates.len().saturating_sub(1))
             };
-            self.selected = dates.get(next).filter(|_| next > 0).map(|d| d.to_string());
+            let date = dates.get(next).filter(|_| next > 0).map(|d| d.to_string());
+            self.select_day(date);
         }
     }
 
@@ -326,7 +345,7 @@ impl App {
                 .as_deref()
                 .is_some_and(|s| s == n.date || !tiles.iter().any(|d| d.date == s))
             {
-                self.selected = None;
+                self.select_day(None);
             }
         }
 
@@ -344,7 +363,7 @@ impl App {
                     footer(ui, f, now_utc);
                 });
             if let Some(date) = clicked {
-                self.selected = (date != n.date).then_some(date);
+                self.select_day((date != n.date).then_some(date));
             }
         }
 
@@ -363,9 +382,10 @@ impl App {
                 }
                 if let (Some(f), Some(n)) = (&self.forecast, &now) {
                     ui.add_space(12.0);
+                    let scrub = (&mut self.scrub, &mut self.scrub_blocked);
                     match &self.selected {
-                        None => today_view(ui, f, n),
-                        Some(date) => day_view(ui, f, date),
+                        None => today_view(ui, f, n, scrub),
+                        Some(date) => day_view(ui, f, date, scrub),
                     }
                 }
             });
@@ -425,38 +445,60 @@ fn big_icon(ui: &mut egui::Ui, icon: char) {
     ui.add_space(24.0); // Nerd Font weather glyphs overhang their advance width by ~0.4 em
 }
 
-fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow) {
-    let c = &f.current;
-    let (cond, icon) = describe(c.code, c.is_day);
+type Scrub<'a> = (&'a mut Option<f32>, &'a mut bool);
+
+/// The top block's line for a scrubbed moment.
+fn scrub_head(ui: &mut egui::Ui, s: &view::Sample) {
+    let (cond, icon) = describe(s.code, s.is_day);
     ui.horizontal(|ui| {
         big_icon(ui, icon);
-        text(ui, view::temp(c.temp), 40.0, theme::TEXT);
+        text(ui, view::temp(s.temp), 40.0, theme::TEXT);
         text(ui, cond, 22.0, theme::TEXT);
     });
-    let today = f.daily.iter().find(|d| d.date == now.date);
-    let hilo = today.map(|d| format!("H {}  L {}   ", view::temp(d.hi), view::temp(d.lo)));
     text(
         ui,
-        format!(
-            "{}Precip {} now",
-            hilo.unwrap_or_default(),
-            view::inches(c.precip)
-        ),
+        format!("{} · {:.0} % chance", s.time, s.precip_prob),
         16.0,
         theme::TEXT,
     );
-    ui.add_space(16.0);
-    text(ui, "Rest of today", 14.0, theme::OVERLAY0);
-    hour_list(
-        ui,
-        &now.date,
-        &view::hours_for(f, &now.date, Some(now.hour)),
-    );
 }
 
-fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str) {
+fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
+    let hours = view::hours_for(f, &now.date, None);
+    if let Some(s) = scrub.0.and_then(|h| view::sample(&hours, h)) {
+        scrub_head(ui, &s);
+    } else {
+        let c = &f.current;
+        let (cond, icon) = describe(c.code, c.is_day);
+        ui.horizontal(|ui| {
+            big_icon(ui, icon);
+            text(ui, view::temp(c.temp), 40.0, theme::TEXT);
+            text(ui, cond, 22.0, theme::TEXT);
+        });
+        let today = f.daily.iter().find(|d| d.date == now.date);
+        let hilo = today.map(|d| format!("H {}  L {}   ", view::temp(d.hi), view::temp(d.lo)));
+        text(
+            ui,
+            format!(
+                "{}Precip {} now",
+                hilo.unwrap_or_default(),
+                view::inches(c.precip)
+            ),
+            16.0,
+            theme::TEXT,
+        );
+    }
+    ui.add_space(16.0);
+    let now_frac = f32::from(now.hour) + f32::from(now.minute) / 60.0;
+    precip_graph(ui, &hours, Some(now_frac), scrub);
+}
+
+fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str, scrub: Scrub) {
+    let hours = view::hours_for(f, date, None);
     text(ui, day_title(date), 16.0, theme::OVERLAY0);
-    if let Some(d) = f.daily.iter().find(|d| d.date == date) {
+    if let Some(s) = scrub.0.and_then(|h| view::sample(&hours, h)) {
+        scrub_head(ui, &s);
+    } else if let Some(d) = f.daily.iter().find(|d| d.date == date) {
         let (cond, icon) = describe(d.code, true);
         ui.horizontal(|ui| {
             big_icon(ui, icon);
@@ -480,33 +522,156 @@ fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str) {
         );
     }
     ui.add_space(16.0);
-    hour_list(ui, date, &view::hours_for(f, date, None));
+    precip_graph(ui, &hours, None, scrub);
 }
 
-fn hour_list(ui: &mut egui::Ui, date: &str, hours: &[&Hour]) {
-    egui::ScrollArea::vertical()
-        .id_salt(("hours_scroll", date))
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            egui::Grid::new(("hours", date))
-                .spacing(vec2(14.0, 6.0))
-                .show(ui, |ui| {
-                    for h in hours {
-                        let (_, icon) = describe(h.code, h.is_day);
-                        text(ui, h.time.get(11..16).unwrap_or("??:??"), 15.0, theme::TEXT);
-                        text(ui, icon.to_string(), 18.0, theme::TEXT);
-                        text(ui, format!("{:>4}", view::temp(h.temp)), 15.0, theme::TEXT);
-                        let (rect, _) = ui.allocate_exact_size(vec2(160.0, 10.0), Sense::hover());
-                        ui.painter().rect_filled(rect, 3.0, theme::SURFACE0);
-                        let mut fill = rect;
-                        fill.set_width(rect.width() * f32::from(h.precip_prob.min(100)) / 100.0);
-                        ui.painter().rect_filled(fill, 3.0, theme::BLUE);
-                        text(ui, format!("{:>3} %", h.precip_prob), 15.0, theme::TEXT);
-                        text(ui, view::inches(h.precip), 15.0, theme::TEXT);
-                        ui.end_row();
-                    }
-                });
-        });
+/// Pointer rule for the scrub line: a release ends the drag (and any Escape block);
+/// a held pointer moves the line unless Escape cancelled this drag.
+fn next_scrub(pressed: Option<f32>, released: bool, scrub: &mut Option<f32>, blocked: &mut bool) {
+    if released {
+        *scrub = None;
+        *blocked = false;
+    } else if let (Some(h), false) = (pressed, *blocked) {
+        *scrub = Some(h);
+    }
+}
+
+/// Minimum graph height; it grows to fill the column below the top block.
+const GRAPH_H: f32 = 260.0;
+
+/// Chance of rain over the day with a draggable line; `now` dims the past and
+/// marks the current time (today only).
+fn precip_graph(ui: &mut egui::Ui, hours: &[&Hour], now: Option<f32>, scrub: Scrub) {
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(
+            ui.available_width(),
+            (ui.available_height() - 8.0).max(GRAPH_H),
+        ),
+        Sense::click_and_drag(),
+    );
+    let plot = egui::Rect::from_min_max(rect.min + vec2(44.0, 8.0), rect.max - vec2(10.0, 22.0));
+    let (left, width) = (plot.left(), plot.width());
+    let pressed = resp
+        .is_pointer_button_down_on()
+        .then(|| resp.interact_pointer_pos())
+        .flatten()
+        .map(|p| view::hour_frac_at_x(p.x, left, width));
+    next_scrub(
+        pressed,
+        resp.drag_stopped() || resp.clicked(),
+        scrub.0,
+        scrub.1,
+    );
+
+    let p = ui.painter_at(rect);
+    let small = FontId::monospace(12.0);
+    let y_at = |pct: f32| plot.bottom() - pct.clamp(0.0, 100.0) / 100.0 * plot.height();
+    for pct in [0.0, 50.0, 100.0] {
+        let y = y_at(pct);
+        p.hline(plot.x_range(), y, Stroke::new(1.0, theme::SURFACE0));
+        p.text(
+            egui::pos2(plot.left() - 6.0, y),
+            Align2::RIGHT_CENTER,
+            format!("{pct:.0}%"),
+            small.clone(),
+            theme::OVERLAY0,
+        );
+    }
+    for h in (0..24).step_by(3) {
+        p.text(
+            egui::pos2(
+                view::x_at_hour_frac(h as f32, left, width),
+                plot.bottom() + 4.0,
+            ),
+            Align2::CENTER_TOP,
+            format!("{h:02}"),
+            small.clone(),
+            theme::OVERLAY0,
+        );
+    }
+
+    let pts: Vec<egui::Pos2> = hours
+        .iter()
+        .filter_map(|h| {
+            let hour: f32 = h.time.get(11..13)?.parse().ok()?;
+            Some(egui::pos2(
+                view::x_at_hour_frac(hour, left, width),
+                y_at(f32::from(h.precip_prob)),
+            ))
+        })
+        .collect();
+    if pts.is_empty() {
+        p.text(
+            plot.center(),
+            Align2::CENTER_CENTER,
+            "no hourly data",
+            small,
+            theme::OVERLAY0,
+        );
+        return;
+    }
+    let curve = smooth(&pts, plot);
+    let fill = theme::BLUE.gamma_multiply(0.25);
+    for w in curve.windows(2) {
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                w[0],
+                w[1],
+                egui::pos2(w[1].x, plot.bottom()),
+                egui::pos2(w[0].x, plot.bottom()),
+            ],
+            fill,
+            Stroke::NONE,
+        ));
+    }
+    if curve.len() == 1 {
+        p.circle_filled(curve[0], 3.0, theme::BLUE);
+    } else {
+        p.add(egui::Shape::line(curve, Stroke::new(2.0, theme::BLUE)));
+    }
+
+    if let Some(n) = now {
+        let x = view::x_at_hour_frac(n, left, width);
+        let past =
+            egui::Rect::from_min_max(egui::pos2(left, plot.top()), egui::pos2(x, plot.bottom()));
+        p.rect_filled(past, 0.0, theme::BASE.gamma_multiply(0.6));
+        p.vline(x, plot.y_range(), Stroke::new(1.0, theme::OVERLAY0));
+    }
+    let line = scrub.0.unwrap_or(now.unwrap_or(12.0));
+    let x = view::x_at_hour_frac(line, left, width);
+    let stroke = if scrub.0.is_some() { 2.0 } else { 1.5 };
+    p.vline(x, plot.y_range(), Stroke::new(stroke, theme::TEXT));
+    p.circle_filled(egui::pos2(x, plot.top()), 4.0, theme::TEXT);
+}
+
+/// Catmull-Rom through the hourly points, kept inside the plot.
+fn smooth(pts: &[egui::Pos2], plot: egui::Rect) -> Vec<egui::Pos2> {
+    const STEPS: usize = 8;
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let mut out = Vec::with_capacity(pts.len() * STEPS);
+    for i in 0..pts.len() - 1 {
+        let p0 = pts[i.saturating_sub(1)];
+        let (p1, p2) = (pts[i], pts[i + 1]);
+        let p3 = pts[(i + 2).min(pts.len() - 1)];
+        for k in 0..STEPS {
+            let t = k as f32 / STEPS as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            let c = |a: f32, b: f32, c: f32, d: f32| {
+                0.5 * (2.0 * b
+                    + (c - a) * t
+                    + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+                    + (3.0 * b - a - 3.0 * c + d) * t3)
+            };
+            out.push(egui::pos2(
+                c(p0.x, p1.x, p2.x, p3.x),
+                c(p0.y, p1.y, p2.y, p3.y).clamp(plot.top(), plot.bottom()),
+            ));
+        }
+    }
+    out.push(pts[pts.len() - 1]);
+    out
 }
 
 /// Seven equal tiles; returns the date of a clicked one.
@@ -614,6 +779,39 @@ mod tests {
         ));
         assert!(!clears_forecast("read timed out"));
         assert!(!clears_forecast("restoring \"Portland\""));
+    }
+
+    #[test]
+    fn escape_cancels_scrub_first() {
+        let mut a = app();
+        a.selected = Some("2026-12-03".into());
+        a.scrub = Some(14.0);
+        assert_eq!(escape(&mut a), EscapeAction::CancelScrub);
+        assert_eq!((a.scrub, a.scrub_blocked), (None, true));
+        assert_eq!(escape(&mut a), EscapeAction::Today);
+    }
+
+    #[test]
+    fn blocked_until_release() {
+        let (mut scrub, mut blocked) = (None, true);
+        next_scrub(Some(5.0), false, &mut scrub, &mut blocked);
+        assert_eq!((scrub, blocked), (None, true));
+        next_scrub(None, true, &mut scrub, &mut blocked);
+        assert_eq!((scrub, blocked), (None, false));
+        next_scrub(Some(6.5), false, &mut scrub, &mut blocked);
+        assert_eq!(scrub, Some(6.5));
+        next_scrub(None, true, &mut scrub, &mut blocked);
+        assert_eq!(scrub, None);
+    }
+
+    #[test]
+    fn select_day_clears_scrub() {
+        let mut a = app();
+        a.scrub = Some(3.0);
+        a.scrub_blocked = true;
+        a.select_day(Some("2026-12-04".into()));
+        assert_eq!(a.selected.as_deref(), Some("2026-12-04"));
+        assert_eq!((a.scrub, a.scrub_blocked), (None, false));
     }
 
     #[test]
