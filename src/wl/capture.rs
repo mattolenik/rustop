@@ -34,6 +34,8 @@ use wayland_protocols::ext::{
 pub const THUMB_W: u32 = 400;
 /// wlroots sends neither `ready` nor `failed` for a window that never drew a buffer.
 const TIMEOUT: Duration = Duration::from_millis(1000);
+/// Least time between frame requests: still live for a thumbnail, and caps the copy cost.
+const MIN_INTERVAL: Duration = Duration::from_millis(100);
 
 pub enum CaptureState {
     Pending,
@@ -70,13 +72,18 @@ struct Wl {
     pool: SlotPool,
     buffer: Option<(Buffer, (u32, u32), Format)>,
     frame: Option<Frame>,
+    requested_at: Instant,
+    qh: QueueHandle<App>,
 }
 
 pub struct Capture {
     started: Instant,
     got_frame: bool,
     failed: bool,
-    ready: Option<ColorImage>,
+    /// A frame landed in the buffer and hasn't been copied out yet.
+    frame_ready: bool,
+    /// When to request the next frame (`None` while one is in flight or none is wanted).
+    next_request: Option<Instant>,
     /// The captured toplevel, to match its `closed` event.
     pub handle: Option<ExtForeignToplevelHandleV1>,
     wl: Option<Wl>,
@@ -84,7 +91,7 @@ pub struct Capture {
 
 impl Capture {
     fn idle(started: Instant) -> Self {
-        Self { started, got_frame: false, failed: false, ready: None, handle: None, wl: None }
+        Self { started, got_frame: false, failed: false, frame_ready: false, next_request: None, handle: None, wl: None }
     }
 
     /// Starts capturing the toplevel whose identifier is `ft_ident`; `Failed` if it can't.
@@ -96,16 +103,29 @@ impl Capture {
             let pool = SlotPool::new(4096, shm).ok()?;
             let source = sources.create_source(handle, qh, Ignore);
             let session = copy.create_session(&source, Options::empty(), qh, Ignore);
-            Some(Wl { copy: copy.clone(), source, session, restarted: false, size: (0, 0), format: None, pool, buffer: None, frame: None })
+            let qh = qh.clone();
+            Some(Wl { copy: copy.clone(), source, session, restarted: false, size: (0, 0), format: None, pool, buffer: None, frame: None, requested_at: c.started, qh })
         })();
         c.failed = c.wl.is_none();
         c
     }
 
     /// The newest frame once, else the current status (`Pending` also after a frame,
-    /// while waiting for the window to change).
+    /// while waiting for the window to change). Copies and re-requests frames here, at most
+    /// once per draw and every `MIN_INTERVAL`, not at the captured app's commit rate.
     pub fn poll(&mut self, now: Instant) -> CaptureState {
-        if let Some(img) = self.ready.take() {
+        let img = std::mem::take(&mut self.frame_ready).then(|| self.wl.as_mut()?.read()).flatten();
+        if let Some(t) = self.next_request
+            && now >= t
+        {
+            self.next_request = None;
+            if self.wl.as_mut().is_some_and(|wl| !wl.request()) {
+                self.fail();
+            }
+        }
+        if let Some(img) = img {
+            self.got_frame = true;
+            self.failed = false;
             CaptureState::Frame(img)
         } else if self.failed {
             CaptureState::Failed
@@ -114,6 +134,11 @@ impl Capture {
         } else {
             CaptureState::Pending
         }
+    }
+
+    /// Time until `poll` has a frame request to send, if one is waiting.
+    pub fn wake(&self, now: Instant) -> Option<Duration> {
+        self.next_request.map(|t| t.saturating_duration_since(now))
     }
 
     fn fail(&mut self) {
@@ -132,7 +157,7 @@ impl Capture {
                 wl.format.get_or_insert(f);
             }
             session::Event::Done => {
-                if wl.frame.is_none() && !wl.request(qh) {
+                if wl.frame.is_none() && self.next_request.is_none() && !wl.request() {
                     self.fail();
                 }
             }
@@ -142,34 +167,23 @@ impl Capture {
                 wl.session.destroy();
                 wl.session = wl.copy.create_session(&wl.source, Options::empty(), qh, Ignore);
                 (wl.restarted, wl.size, wl.format) = (true, (0, 0), None);
+                self.next_request = None; // the new session's `done` requests the next frame
             }
             session::Event::Stopped => self.fail(),
             _ => {}
         }
     }
 
-    fn on_frame(&mut self, proxy: &Frame, ev: frame::Event, qh: &QueueHandle<App>) {
+    fn on_frame(&mut self, proxy: &Frame, ev: frame::Event) {
         let Some(wl) = self.wl.as_mut().filter(|w| w.frame.as_ref() == Some(proxy)) else { return };
         match ev {
             frame::Event::Ready => {
                 proxy.destroy();
                 wl.frame = None;
                 wl.restarted = false;
-                if let Some((buf, (w, h), fmt)) = &wl.buffer
-                    && let Some(bytes) = buf.canvas(&mut wl.pool)
-                {
-                    // Little-endian: *rgb8888 is B,G,R,A in memory, *bgr8888 is R,G,B,A.
-                    // Alpha is dropped: window content is opaque.
-                    let bgr = matches!(fmt, Format::Xbgr8888 | Format::Abgr8888);
-                    let px = bytes.as_chunks::<4>().0.iter().map(|&[c0, g, c2, _]| if bgr { Color32::from_rgb(c0, g, c2) } else { Color32::from_rgb(c2, g, c0) }).collect();
-                    self.ready = Some(downscale(&ColorImage::new([*w as usize, *h as usize], px), THUMB_W));
-                    self.got_frame = true;
-                    self.failed = false;
-                }
-                // shortcut: copies every frame on the UI thread (~10 ms for 5K); throttle or move to dma-buf + GPU downscale if a fast-updating window makes hovering costly.
-                if !wl.request(qh) {
-                    self.fail();
-                }
+                // Copied out in `poll`; the next request waits for it too.
+                self.frame_ready = true;
+                self.next_request = Some(wl.requested_at + MIN_INTERVAL);
             }
             frame::Event::Failed { reason } => {
                 proxy.destroy();
@@ -186,7 +200,7 @@ impl Capture {
 
 impl Wl {
     /// (Re)allocates the buffer for the current constraints and captures a frame into it.
-    fn request(&mut self, qh: &QueueHandle<App>) -> bool {
+    fn request(&mut self) -> bool {
         let (Some(fmt), (w @ 1.., h @ 1..)) = (self.format, self.size) else { return false };
         if self.buffer.as_ref().is_none_or(|(_, size, f)| (*size, *f) != ((w, h), fmt)) {
             self.buffer = None; // free the old slot first so the pool can reuse it
@@ -194,12 +208,25 @@ impl Wl {
             self.buffer = Some((buf, (w, h), fmt));
         }
         let Some((buf, ..)) = &self.buffer else { return false };
-        let f = self.session.create_frame(qh, Ignore);
+        let f = self.session.create_frame(&self.qh, Ignore);
+        self.requested_at = Instant::now();
         f.attach_buffer(buf.wl_buffer());
         f.damage_buffer(0, 0, w as i32, h as i32);
         f.capture();
         self.frame = Some(f);
         true
+    }
+
+    /// The captured frame, scaled to the thumbnail width.
+    fn read(&mut self) -> Option<ColorImage> {
+        let (buf, (w, h), fmt) = self.buffer.as_ref()?;
+        let bytes = buf.canvas(&mut self.pool)?;
+        // Little-endian: *rgb8888 is B,G,R,A in memory, *bgr8888 is R,G,B,A.
+        // Alpha is dropped: window content is opaque.
+        let bgr = matches!(fmt, Format::Xbgr8888 | Format::Abgr8888);
+        let px = bytes.as_chunks::<4>().0.iter().map(|&[c0, g, c2, _]| if bgr { Color32::from_rgb(c0, g, c2) } else { Color32::from_rgb(c2, g, c0) }).collect();
+        // shortcut: CPU copy and downscale on the UI thread (~10 ms for 5K, at most every MIN_INTERVAL); move to dma-buf + GPU downscale if that shows up.
+        Some(downscale(&ColorImage::new([*w as usize, *h as usize], px), THUMB_W))
     }
 }
 
@@ -272,9 +299,9 @@ impl Dispatch2<Session, App> for Ignore {
     }
 }
 impl Dispatch2<Frame, App> for Ignore {
-    fn event(&self, app: &mut App, proxy: &Frame, ev: frame::Event, _: &Connection, qh: &QueueHandle<App>) {
+    fn event(&self, app: &mut App, proxy: &Frame, ev: frame::Event, _: &Connection, _: &QueueHandle<App>) {
         if let Some(c) = app.capture() {
-            c.on_frame(proxy, ev, qh);
+            c.on_frame(proxy, ev);
             app.dirty = true;
         }
     }
@@ -296,6 +323,18 @@ mod tests {
     fn downscale_small_untouched() {
         let img = ColorImage::filled([300, 200], Color32::BLUE);
         assert_eq!(downscale(&img, 400), img);
+    }
+
+    #[test]
+    fn poll_paces_frame_requests() {
+        let t0 = Instant::now();
+        let mut c = Capture::idle(t0);
+        c.next_request = Some(t0 + MIN_INTERVAL); // as left by a `ready` for a request at t0
+        assert!(matches!(c.poll(t0 + Duration::from_millis(50)), CaptureState::Pending));
+        assert_eq!(c.next_request, Some(t0 + MIN_INTERVAL), "re-requested before 100 ms");
+        assert_eq!(c.wake(t0 + Duration::from_millis(50)), Some(Duration::from_millis(50)));
+        c.poll(t0 + MIN_INTERVAL);
+        assert_eq!(c.next_request, None, "not re-requested at 100 ms");
     }
 
     #[test]

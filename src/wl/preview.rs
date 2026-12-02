@@ -150,15 +150,19 @@ impl App {
         self.dirty = true;
     }
 
-    /// Takes the newest capture frame, resizes the popup to fit it, and draws it.
+    /// Takes the newest capture frame, resizes the popup to fit it, and draws it; returns when
+    /// the capture next needs a draw (to send its paced frame request).
     pub(super) fn draw_preview(
         &mut self,
         ctx: &egui::Context,
         draw_popup: &mut dyn FnMut(&egui::Context, i64, Option<&egui::TextureHandle>) -> bool,
         time: Option<f64>,
-    ) {
-        let Some(p) = &mut self.preview else { return };
-        match p.capture.as_mut().map(|c| c.poll(Instant::now())) {
+    ) -> Option<Duration> {
+        let Some(p) = &mut self.preview else { return None };
+        let now = Instant::now();
+        let state = p.capture.as_mut().map(|c| c.poll(now));
+        let wake = p.capture.as_ref().and_then(|c| c.wake(now));
+        match state {
             Some(CaptureState::Frame(img)) => match &mut p.thumb {
                 Some(t) => t.set(img, egui::TextureOptions::LINEAR),
                 None => p.thumb = Some(ctx.load_texture("thumb", img, egui::TextureOptions::LINEAR)),
@@ -174,7 +178,7 @@ impl App {
             p.popup.wl_surface().commit();
             p.requested = want;
         }
-        let (Some((w, h)), Some(gl)) = (p.size, &mut self.gl) else { return };
+        let (Some((w, h)), Some(gl)) = (p.size, &mut self.gl) else { return wake };
         let mut raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
             max_texture_side: Some(2048),
@@ -193,6 +197,7 @@ impl App {
         if !alive {
             self.close_preview();
         }
+        wake
     }
 }
 

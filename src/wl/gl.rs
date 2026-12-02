@@ -20,7 +20,8 @@ pub struct Gl {
     display: egl::Display,
     config: egl::Config,
     context: egl::Context,
-    bar: Target,
+    /// `None` between a layer `closed` and the new layer's first configure.
+    bar: Option<Target>,
     popup: Option<Target>,
     painter: egui_glow::Painter,
     popup_painter: egui_glow::Painter,
@@ -65,15 +66,44 @@ impl Gl {
         let gl = Arc::new(gl);
         let painter = egui_glow::Painter::new(gl.clone(), "", None, false).map_err(|e| e.to_string())?;
         let popup_painter = egui_glow::Painter::new(gl, "", None, false).map_err(|e| e.to_string())?;
-        Ok(Self { egl, display, config, context, bar, popup: None, painter, popup_painter })
+        Ok(Self { egl, display, config, context, bar: Some(bar), popup: None, painter, popup_painter })
+    }
+
+    pub fn has_bar(&self) -> bool {
+        self.bar.is_some()
     }
 
     pub fn resize(&self, w: i32, h: i32) {
-        self.bar.window.resize(w, h, 0, 0);
+        if let Some(t) = &self.bar {
+            t.window.resize(w, h, 0, 0);
+        }
     }
 
     pub fn paint(&mut self, size_px: [u32; 2], ppp: f32, prims: &[egui::ClippedPrimitive], tex: &mut egui::TexturesDelta) -> Result<(), String> {
-        draw(&self.egl, self.display, self.context, &self.bar, &mut self.painter, size_px, ppp, prims, tex)
+        let Some(t) = &self.bar else { return Ok(()) };
+        draw(&self.egl, self.display, self.context, t, &mut self.painter, size_px, ppp, prims, tex)
+    }
+
+    /// Drops the bar's EGL surface before its layer surface goes. The context and painters
+    /// stay: the egui contexts sent their font atlas and textures once, to these painters.
+    pub fn close_bar(&mut self) {
+        if let Some(t) = self.bar.take() {
+            self.release();
+            let _ = self.egl.destroy_surface(self.display, t.surface);
+        }
+    }
+
+    /// Creates the bar's EGL surface on a new layer `wl_surface` (which must outlive it).
+    pub fn reopen_bar(&mut self, wl_surface: &WlSurface, w: i32, h: i32) -> Result<(), String> {
+        self.close_bar();
+        self.bar = Some(target(&self.egl, self.display, self.config, self.context, wl_surface, w, h)?);
+        Ok(())
+    }
+
+    /// Keeps the context current without any surface (EGL_KHR_surfaceless_context, in Mesa),
+    /// so a surface can be destroyed; each paint makes its own surface current again.
+    fn release(&self) {
+        let _ = self.egl.make_current(self.display, None, None, Some(self.context));
     }
 
     /// Creates the popup's EGL surface on `wl_surface` (which must outlive it, see `close_popup`).
@@ -91,7 +121,7 @@ impl Gl {
 
     pub fn close_popup(&mut self) {
         if let Some(t) = self.popup.take() {
-            let _ = self.egl.make_current(self.display, Some(self.bar.surface), Some(self.bar.surface), Some(self.context));
+            self.release();
             let _ = self.egl.destroy_surface(self.display, t.surface);
         }
     }
@@ -128,11 +158,12 @@ fn draw(egl: &egl::DynamicInstance<egl::EGL1_5>, display: egl::Display, context:
 
 impl Drop for Gl {
     fn drop(&mut self) {
+        self.release(); // painters free GL objects, which needs the context current
         self.painter.destroy();
         self.popup_painter.destroy();
         self.close_popup();
+        self.close_bar();
         let _ = self.egl.make_current(self.display, None, None, None);
-        let _ = self.egl.destroy_surface(self.display, self.bar.surface);
         let _ = self.egl.destroy_context(self.display, self.context);
     }
 }

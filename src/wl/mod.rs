@@ -216,8 +216,8 @@ pub fn run(
             eprintln!("statusbar: {e}");
         }
         let now = Instant::now();
-        let preview_wake = app.update_preview(frame.hover_rect.take(), now, &qh);
-        app.draw_preview(&popup_ctx, &mut draw_popup, raw_time(start));
+        let hover_wake = app.update_preview(frame.hover_rect.take(), now, &qh);
+        let capture_wake = app.draw_preview(&popup_ctx, &mut draw_popup, raw_time(start));
 
         frames += 1;
         if frames == 1 {
@@ -228,7 +228,7 @@ pub fn run(
         }
 
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
-        let wake = [(delay != Duration::MAX).then(|| delay.max(MIN_FRAME)), preview_wake].into_iter().flatten().min();
+        let wake = [(delay != Duration::MAX).then(|| delay.max(MIN_FRAME)), hover_wake, capture_wake].into_iter().flatten().min();
         arm_repaint(&handle, &mut repaint, wake);
     }
 }
@@ -248,7 +248,11 @@ impl App {
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &LayerSurface) {
         self.close_preview(); // its parent is gone
-        self.gl = None;
+        // Keep the GL context and painters (egui won't resend its font atlas); only the
+        // bar's EGL surface goes, before the layer's wl_surface does.
+        if let Some(gl) = &mut self.gl {
+            gl.close_bar();
+        }
         self.size = None;
         self.layer = create_layer(&self.compositor, &self.layer_shell, qh);
         self.layer.set_buffer_scale(self.scale as u32).ok();
@@ -258,13 +262,19 @@ impl LayerShellHandler for App {
         let (w, h) = cfg.new_size;
         self.size = Some((w.max(1), if h == 0 { HEIGHT } else { h }));
         self.dirty = true;
-        if self.gl.is_some() {
-            return self.resize_gl();
-        }
         let (w, h) = self.size.unwrap_or((1, HEIGHT));
-        match Gl::new(&self.conn, self.layer.wl_surface(), w as i32 * self.scale, h as i32 * self.scale) {
-            Ok(gl) => self.gl = Some(gl),
-            Err(e) => eprintln!("statusbar: GL init failed: {e}"),
+        let (w, h) = (w as i32 * self.scale, h as i32 * self.scale);
+        match &mut self.gl {
+            Some(gl) if gl.has_bar() => self.resize_gl(),
+            Some(gl) => {
+                if let Err(e) = gl.reopen_bar(self.layer.wl_surface(), w, h) {
+                    eprintln!("statusbar: GL surface failed: {e}");
+                }
+            }
+            None => match Gl::new(&self.conn, self.layer.wl_surface(), w, h) {
+                Ok(gl) => self.gl = Some(gl),
+                Err(e) => eprintln!("statusbar: GL init failed: {e}"),
+            },
         }
     }
 }
