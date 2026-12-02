@@ -178,6 +178,10 @@ impl App {
             Some(CaptureState::Failed) => (p.thumb, p.shm_tex) = (None, None),
             _ => {} // Pending/TimedOut keep the last frame, or the icon
         }
+        // A dma-buf texture freed by a fallback or reallocation must not be drawn.
+        if p.thumb.is_some_and(|t| matches!(t.id, egui::TextureId::User(_)) && self.gl.as_ref().and_then(|gl| gl.thumb_id()) != Some(t.id)) {
+            p.thumb = None;
+        }
         let want = (POPUP_W, p.thumb.map_or(PREVIEW_ICON, |t| t.size.y as u32) + TITLE_H);
         if want != p.requested
             && let Some(pos) = positioner(&self.xdg, p.anchor, want)

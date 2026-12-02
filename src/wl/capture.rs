@@ -12,7 +12,10 @@ use smithay_client_toolkit::{
         slot::{Buffer, SlotPool},
     },
 };
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 use wayland_client::{
     Connection, Proxy, QueueHandle, WEnum,
     globals::GlobalList,
@@ -229,7 +232,7 @@ impl Capture {
                     // The session's `stopped` follows, which restarts it.
                     WEnum::Value(FailureReason::Stopped) => {}
                     _ if wl.dmabuf.is_some() => {
-                        wl.fall_back_to_shm(gl, "frame failed");
+                        wl.fall_back_to_shm(gl, Some("frame failed"));
                         self.next_request = Some(Instant::now());
                     }
                     _ => self.fail(),
@@ -245,10 +248,14 @@ impl Wl {
     /// a dma-buf while that works, else shm.
     fn request(&mut self, mut gl: Option<&mut Gl>) -> bool {
         let (w @ 1.., h @ 1..) = self.size else { return false };
-        if self.linux_dmabuf.is_some()
+        if self.linux_dmabuf.is_some() && !gl.as_deref().is_some_and(Gl::has_dmabuf) {
+            self.fall_back_to_shm(gl.as_deref_mut(), None); // Gl::new logged why
+        } else if self.linux_dmabuf.is_some()
             && let Err(e) = self.alloc_dmabuf(gl.as_deref_mut(), w, h)
         {
-            self.fall_back_to_shm(gl, &e);
+            // These don't change between hovers (device, formats, driver): log the first only.
+            static LOGGED: AtomicBool = AtomicBool::new(false);
+            self.fall_back_to_shm(gl, (!LOGGED.swap(true, Ordering::Relaxed)).then_some(&e));
         }
         if self.linux_dmabuf.is_none() {
             let Some(fmt) = self.format else { return false };
@@ -297,9 +304,11 @@ impl Wl {
         Ok(())
     }
 
-    /// Switches this capture to shm for good after a dma-buf failure.
-    fn fall_back_to_shm(&mut self, gl: Option<&mut Gl>, reason: &str) {
-        eprintln!("statusbar: capture: shm fallback: {reason}");
+    /// Switches this capture to shm for good after a dma-buf failure, logging `reason` if given.
+    fn fall_back_to_shm(&mut self, gl: Option<&mut Gl>, reason: Option<&str>) {
+        if let Some(reason) = reason {
+            eprintln!("statusbar: capture: shm fallback: {reason}");
+        }
         self.linux_dmabuf = None;
         if let Some((b, _)) = self.dmabuf.take() {
             b.destroy();
@@ -316,7 +325,7 @@ impl Wl {
             return match gl.as_deref_mut().ok_or_else(|| "no GL context".to_owned()).and_then(Gl::read_thumb) {
                 Ok(id) => Some(CaptureState::Texture(SizedTexture::new(id, [tw as f32, th as f32]))),
                 Err(e) => {
-                    self.fall_back_to_shm(gl, &e); // the paced request that follows uses shm
+                    self.fall_back_to_shm(gl, Some(&e)); // the paced request that follows uses shm
                     None
                 }
             };

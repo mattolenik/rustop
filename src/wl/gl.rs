@@ -260,6 +260,16 @@ impl Gl {
     }
 
     /// Frees the capture's dma-buf and textures (the popup closed, or the capture fell back to shm).
+    /// Whether dma-buf capture is supported at all (else `new` logged why).
+    pub fn has_dmabuf(&self) -> bool {
+        self.dmabuf.is_ok()
+    }
+
+    /// The registered texture of the current dma-buf capture.
+    pub fn thumb_id(&self) -> Option<egui::TextureId> {
+        self.thumb.as_ref().map(|t| t.id)
+    }
+
     pub fn free_thumb(&mut self) {
         let Some(t) = self.thumb.take() else { return };
         self.release();
