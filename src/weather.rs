@@ -108,10 +108,10 @@ pub fn staleness(age: i64) -> Staleness {
 
 /// Rounds to 5 minutes (at least 5 for any positive span); 12 h or more is "12+ hours".
 pub fn duration_text(secs: i64) -> String {
-    if secs >= 43200 {
+    let m = ((secs + 150) / 300 * 5).max(5);
+    if m >= 720 {
         return "12+ hours".into();
     }
-    let m = ((secs + 150) / 300 * 5).max(5);
     match (m / 60, m % 60) {
         (0, _) => format!("{m} min"),
         (1, 0) => "1 hour".into(),
@@ -229,6 +229,7 @@ mod tests {
         assert_eq!(duration_text(90 * 60), "1 h 30 min");
         assert_eq!(duration_text(12 * 3600), "12+ hours");
         assert_eq!(duration_text(1), "5 min");
+        assert_eq!(duration_text(12 * 3600 - 60), "12+ hours");
         assert_eq!(duration_text(149), "5 min");
         assert_eq!(duration_text(3600 + 5 * 60), "1 h 5 min");
     }
