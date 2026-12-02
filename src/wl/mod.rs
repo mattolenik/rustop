@@ -94,6 +94,9 @@ struct App {
     hover_since: Option<(i64, Instant)>,
     on_popup: bool,
     dirty: bool,
+    /// Set by a handler that hit an unrecoverable error; `run` returns it.
+    fatal: Option<String>,
+    handle: LoopHandle<'static, App>,
     on_update: Box<dyn FnMut(Update) -> bool>,
 }
 
@@ -109,13 +112,18 @@ fn create_layer(compositor: &CompositorState, shell: &LayerShell, qh: &QueueHand
     layer
 }
 
-/// Time until the next wall-clock minute, or the `STATUSBAR_TICK_MS` test override.
+/// Time until the next clock check, or the `STATUSBAR_TICK_MS` test override.
 fn next_tick(tick_override: Option<Duration>) -> Duration {
-    tick_override.unwrap_or_else(|| {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        // +50 ms: libc time() is coarse and can still report the old second right at the boundary.
-        Duration::from_secs(clock::secs_to_next_minute(now.as_secs())) - Duration::from_nanos(now.subsec_nanos().into()) + Duration::from_millis(50)
-    })
+    tick_override.unwrap_or_else(|| until_minute(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()))
+}
+
+/// Time from epoch time `now` until just past the next wall-clock minute, capped at 5 s:
+/// calloop timers run on CLOCK_MONOTONIC, so after a suspend or a time step an uncapped
+/// timer could leave the clock up to a minute stale. Ticks that don't change the text don't redraw.
+fn until_minute(now: Duration) -> Duration {
+    // +50 ms: libc time() is coarse and can still report the old second right at the boundary.
+    (Duration::from_secs(clock::secs_to_next_minute(now.as_secs())) - Duration::from_nanos(now.subsec_nanos().into()) + Duration::from_millis(50))
+        .min(Duration::from_secs(5))
 }
 
 /// `draw` draws the bar; `draw_popup(ctx, con_id, thumbnail)` draws the preview of window
@@ -138,12 +146,14 @@ pub fn run(
     let compositor = CompositorState::bind(&globals, &qh).map_err(|e| e.to_string())?;
     let layer_shell = LayerShell::bind(&globals, &qh).map_err(|e| e.to_string())?;
     let layer = create_layer(&compositor, &layer_shell, &qh);
+    let mut event_loop: EventLoop<App> = EventLoop::try_new().map_err(|e| e.to_string())?;
+    let handle = event_loop.handle();
     let mut app = App {
         registry_state: RegistryState::new(&globals),
         seat_state: SeatState::new(&globals, &qh),
         output_state: OutputState::new(&globals, &qh),
         shm: Shm::bind(&globals, &qh).map_err(|e| e.to_string())?,
-        xdg: WmBase(globals.bind(&qh, 3..=6, GlobalData).map_err(|e| e.to_string())?), // v3: reposition
+        xdg: WmBase(globals.bind(&qh, 5..=6, GlobalData).map_err(|e| e.to_string())?), // v5: WmBase only implements sctk's v5/v6 traits
         captures: capture::Globals::bind(&globals, &qh),
         compositor,
         layer_shell,
@@ -158,11 +168,11 @@ pub fn run(
         hover_since: None,
         on_popup: false,
         dirty: true,
+        fatal: None,
+        handle: handle.clone(),
         on_update: Box::new(on_update),
     };
 
-    let mut event_loop: EventLoop<App> = EventLoop::try_new().map_err(|e| e.to_string())?;
-    let handle = event_loop.handle();
     WaylandSource::new(conn, queue).insert(handle.clone()).map_err(|e| e.to_string())?;
     handle
         .insert_source(updates, |ev, _, app| {
@@ -186,11 +196,24 @@ pub fn run(
     let mut frames = 0u64;
     let mut repaint: Option<RegistrationToken> = None;
     let mut last_draw: Option<Instant> = None;
+    let mut paint_failing = false;
     loop {
-        if let Err(e) = event_loop.dispatch(None, &mut app) {
-            eprintln!("statusbar: wayland connection lost: {e}");
+        let res = event_loop.dispatch(None, &mut app);
+        if res.is_err() || app.fatal.is_some() {
             app.gl = None; // tear down EGL while the display is still connected
-            return Ok(());
+        }
+        if let Some(e) = app.fatal.take() {
+            return Err(e);
+        }
+        if let Err(e) = res {
+            // Exit 0 only when the compositor went away; a protocol error is our bug.
+            return match app.conn.protocol_error() {
+                Some(p) => Err(format!("wayland protocol error: {p}")),
+                None => {
+                    eprintln!("statusbar: wayland connection lost: {e}");
+                    Ok(())
+                }
+            };
         }
         let (Some((w, h)), true, true) = (app.size, app.dirty, app.gl.is_some()) else { continue };
         // Pace to ~60 Hz without frame callbacks (sway withholds them while the bar is covered).
@@ -214,9 +237,8 @@ pub fn run(
         let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
         let mut tex = out.textures_delta;
         let size_px = [w * app.scale as u32, h * app.scale as u32];
-        if let Some(Err(e)) = app.gl.as_mut().map(|gl| gl.paint(size_px, out.pixels_per_point, &prims, &mut tex)) {
-            eprintln!("statusbar: {e}");
-        }
+        let res = app.gl.as_mut().map_or(Ok(()), |gl| gl.paint(size_px, out.pixels_per_point, &prims, &mut tex));
+        log_streak(&mut paint_failing, res);
         let now = Instant::now();
         let hover_wake = app.update_preview(frame.hover_rect.take(), now, &qh);
         let capture_wake = app.draw_preview(&popup_ctx, &mut draw_popup, raw_time(start));
@@ -233,6 +255,16 @@ pub fn run(
         let wake = [(delay != Duration::MAX).then(|| delay.max(MIN_FRAME)), hover_wake, capture_wake].into_iter().flatten().min();
         arm_repaint(&handle, &mut repaint, wake);
     }
+}
+
+/// Logs `res`'s error only when a streak of errors starts, not on every frame.
+fn log_streak(failing: &mut bool, res: Result<(), String>) {
+    if let Err(e) = &res
+        && !*failing
+    {
+        eprintln!("statusbar: {e}");
+    }
+    *failing = res.is_err();
 }
 
 fn raw_time(start: Instant) -> Option<f64> {
@@ -256,8 +288,16 @@ impl LayerShellHandler for App {
             gl.close_bar();
         }
         self.size = None;
-        self.layer = create_layer(&self.compositor, &self.layer_shell, qh);
-        self.layer.set_buffer_scale(self.scale as u32).ok();
+        // Recreate after a pause: with no output sway closes a new layer at once, and would loop.
+        let qh = qh.clone();
+        let res = self.handle.insert_source(Timer::from_duration(Duration::from_secs(1)), move |_, _, app| {
+            app.layer = create_layer(&app.compositor, &app.layer_shell, &qh);
+            app.layer.set_buffer_scale(app.scale as u32).ok();
+            TimeoutAction::Drop
+        });
+        if let Err(e) = res {
+            self.fatal = Some(format!("layer recreate timer: {e}"));
+        }
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
@@ -275,7 +315,7 @@ impl LayerShellHandler for App {
             }
             None => match Gl::new(&self.conn, self.layer.wl_surface(), w, h) {
                 Ok(gl) => self.gl = Some(gl),
-                Err(e) => eprintln!("statusbar: GL init failed: {e}"),
+                Err(e) => self.fatal = Some(format!("GL init failed: {e}")),
             },
         }
     }
@@ -359,3 +399,16 @@ impl ProvidesRegistryState for App {
 
 delegate_registry!(App);
 delegate_dispatch2!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minute_timer_is_capped() {
+        // 10.5 s into a minute: the minute is 49.55 s away, but the timer checks again in 5 s.
+        assert_eq!(until_minute(Duration::from_millis(120_500)), Duration::from_secs(5));
+        // Near the boundary it fires just after the minute.
+        assert_eq!(until_minute(Duration::from_millis(178_000)), Duration::from_millis(2_050));
+    }
+}

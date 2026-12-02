@@ -10,9 +10,11 @@ network, clock and power. Single instance (flock on `$XDG_RUNTIME_DIR/statusbar.
 
 ## sway
 
-    exec /home/matt/.local/bin/statusbar
+    exec sh -c 'until /home/matt/.local/bin/statusbar; do sleep 2; done'
 
-sway's PATH doesn't include `~/.local/bin`, so use the absolute path.
+sway's PATH doesn't include `~/.local/bin`, so use the absolute path. The loop restarts
+the bar 2 s after it crashes or fails (non-zero exit). It ends on exit 0: sway went away,
+or another instance already holds the lock.
 
 ## Test hooks
 
@@ -22,4 +24,5 @@ sway's PATH doesn't include `~/.local/bin`, so use the absolute path.
 ## Back to yambar
 
 Replace the exec line with `exec yambar -c ~/.config/yambar/sway.yml`, then
-`pkill -x statusbar; swaymsg exec 'yambar -c ~/.config/yambar/sway.yml'`.
+`pkill -f 'until /home/matt/.local/bin/statusbar'; pkill -x statusbar; swaymsg exec 'yambar -c ~/.config/yambar/sway.yml'`
+(stop the restart loop first, or it brings the bar back).

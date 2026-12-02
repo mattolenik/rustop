@@ -43,6 +43,7 @@ pub(super) struct Preview {
     pub(super) requested: (u32, u32),
     pub(super) size: Option<(u32, u32)>,
     pub(super) away_since: Option<Instant>,
+    pub(super) paint_failing: bool,
 }
 
 /// xdg_wm_base for popups only (sctk's XdgShell also needs the toplevel-decoration handlers).
@@ -140,7 +141,7 @@ impl App {
         popup.wl_surface().set_buffer_scale(self.scale);
         popup.wl_surface().commit();
         let capture = ft_ident.map(|id| Capture::start(id, &self.captures, &self.shm, qh));
-        self.preview = Some(Preview { con_id, anchor, popup, capture, thumb: None, shm_tex: None, requested, size: None, away_since: None });
+        self.preview = Some(Preview { con_id, anchor, popup, capture, thumb: None, shm_tex: None, requested, size: None, away_since: None, paint_failing: false });
     }
 
     /// Ends the capture and destroys the popup (its EGL surface and the capture's GL side first).
@@ -203,9 +204,7 @@ impl App {
         let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
         let mut tex = out.textures_delta;
         let size_px = [w * self.scale as u32, h * self.scale as u32];
-        if let Err(e) = gl.paint_popup(size_px, out.pixels_per_point, &prims, &mut tex) {
-            eprintln!("statusbar: {e}");
-        }
+        super::log_streak(&mut p.paint_failing, gl.paint_popup(size_px, out.pixels_per_point, &prims, &mut tex));
         if !alive {
             self.close_preview();
         }
