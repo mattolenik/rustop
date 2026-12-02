@@ -1,1 +1,91 @@
-fn main() {}
+use std::io::ErrorKind;
+use std::os::unix::net::UnixListener;
+use std::sync::Arc;
+use std::time::Duration;
+use weather::daemon::{Daemon, Fetcher, Timing};
+use weather::forecast::{Forecast, Place};
+use weather::place::Candidate;
+use weather::{clock, lock, openmeteo, proto};
+
+struct HttpFetcher {
+    client: reqwest::blocking::Client,
+}
+
+impl HttpFetcher {
+    fn new() -> Result<Self, String> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent("weatherd/0.1")
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self { client })
+    }
+
+    fn get(&self, url: &str, params: &[(&'static str, String)]) -> Result<String, String> {
+        self.client
+            .get(url)
+            .query(params)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.text())
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl Fetcher for HttpFetcher {
+    fn geocode(&self, city: &str) -> Result<Vec<Candidate>, String> {
+        let body = self.get(openmeteo::GEOCODE_URL, &openmeteo::geocode_query(city))?;
+        openmeteo::parse_geocode(&body)
+    }
+
+    fn forecast(&self, p: &Place) -> Result<Forecast, String> {
+        let body = self.get(openmeteo::FORECAST_URL, &openmeteo::forecast_query(p))?;
+        openmeteo::parse_forecast(&body, p.clone(), clock::unix_now())
+    }
+}
+
+fn run() -> Result<(), String> {
+    let sock = proto::socket_path();
+    let lock_path = sock.with_file_name("weatherd.lock");
+    let _lock = match lock::acquire(&lock_path).map_err(|e| format!("lock: {e}"))? {
+        Some(f) => f,
+        None => return Ok(()),
+    };
+    match std::fs::remove_file(&sock) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("remove socket: {e}")),
+        _ => {}
+    }
+    let listener =
+        UnixListener::bind(&sock).map_err(|e| format!("bind {}: {e}", sock.display()))?;
+    let fetcher = Arc::new(HttpFetcher::new().map_err(|e| format!("http client: {e}"))?);
+    let daemon = Daemon::new(fetcher, proto::state_file(), Timing::default());
+    daemon.start();
+    eprintln!("weatherd: listening on {}", sock.display());
+    daemon.serve(listener);
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("weatherd: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weather::place;
+
+    #[test]
+    #[ignore = "needs network"]
+    fn live_portland_oregon() {
+        let f = HttpFetcher::new().unwrap();
+        let cands = f.geocode("Portland").unwrap();
+        let q = place::parse("Portland, Oregon, US").unwrap();
+        let p = place::choose(&q, &cands).unwrap();
+        let fc = f.forecast(&p).unwrap();
+        assert_eq!(fc.hourly.len(), 168);
+        assert_eq!(fc.daily.len(), 7);
+    }
+}
