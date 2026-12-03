@@ -689,84 +689,6 @@ fn top_block(ui: &mut egui::Ui, b: Block) {
     });
 }
 
-const STRIP_H: f32 = 36.0;
-/// Precipitation per 15 minutes (inches) that fills a bar.
-const STRIP_FULL: f32 = 0.1;
-
-#[derive(Debug, PartialEq)]
-enum StripState {
-    Empty,
-    Dry,
-    Bars,
-}
-
-fn strip_state(q: &[f32]) -> StripState {
-    if q.is_empty() {
-        StripState::Empty
-    } else if q.iter().all(|q| *q <= 0.0) {
-        StripState::Dry
-    } else {
-        StripState::Bars
-    }
-}
-
-/// The next two hours of precipitation as eight 15-minute bars.
-fn next_strip(ui: &mut egui::Ui, quarters: &[f32]) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), STRIP_H), Sense::hover());
-    let p = ui.painter_at(rect);
-    let small = FontId::monospace(12.0);
-    let state = strip_state(quarters);
-    if state == StripState::Empty {
-        return;
-    }
-    if state == StripState::Dry {
-        p.text(
-            rect.left_center(),
-            Align2::LEFT_CENTER,
-            "No precipitation in the next 2 hours",
-            FontId::proportional(14.0),
-            theme::OVERLAY0,
-        );
-        return;
-    }
-    let area = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 44.0, rect.top()),
-        egui::pos2(rect.right() - 10.0, rect.bottom() - 14.0),
-    );
-    let slot = area.width() / 8.0;
-    for (i, q) in quarters.iter().enumerate() {
-        let h = if *q > 0.0 {
-            ((q / STRIP_FULL).min(1.0) * area.height()).max(2.0)
-        } else {
-            1.0
-        };
-        let x = area.left() + slot * i as f32;
-        let bar = egui::Rect::from_min_max(
-            egui::pos2(x + 2.0, area.bottom() - h),
-            egui::pos2(x + slot - 2.0, area.bottom()),
-        );
-        p.rect_filled(bar, 1.0, theme::BLUE);
-    }
-    for (label, at, align) in [
-        ("now", area.left(), Align2::LEFT_TOP),
-        (
-            "Next 2 hours",
-            area.left() + area.width() / 4.0,
-            Align2::CENTER_TOP,
-        ),
-        ("+1h", area.center().x, Align2::CENTER_TOP),
-        ("+2h", area.right(), Align2::RIGHT_TOP),
-    ] {
-        p.text(
-            egui::pos2(at, area.bottom() + 2.0),
-            align,
-            label,
-            small.clone(),
-            theme::OVERLAY0,
-        );
-    }
-}
-
 fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
     let hours = view::hours_for(f, &now.date, None);
     let day = f.daily.iter().find(|d| d.date == now.date);
@@ -812,8 +734,6 @@ fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
         },
     );
     ui.add_space(16.0);
-    next_strip(ui, &view::next_quarters(f, unix_now()));
-    ui.add_space(8.0);
     let night = day.map(view::night_spans).unwrap_or_default();
     precip_graph(ui, &hours, Some(now_frac), &night, scrub);
 }
@@ -1156,13 +1076,6 @@ mod tests {
         ));
         assert!(!clears_forecast("read timed out"));
         assert!(!clears_forecast("restoring \"Portland\""));
-    }
-
-    #[test]
-    fn strip_states() {
-        assert_eq!(strip_state(&[]), StripState::Empty);
-        assert_eq!(strip_state(&[0.0; 8]), StripState::Dry);
-        assert_eq!(strip_state(&[0.0, 0.01]), StripState::Bars);
     }
 
     #[test]

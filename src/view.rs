@@ -1,7 +1,6 @@
 //! Pure helpers the widget uses to pick hours/day tiles, judge staleness and format labels.
 use crate::clock::{civil_from_days, days_from_civil, local_now, parse_date, short_weekday};
 use crate::forecast::{Day, Forecast, Hour, Place};
-use crate::outlook::slot_start;
 use crate::wmo::precip_kind;
 
 /// Picker rows: the label, plus a county (or lat/lon) hint when two rows share a label.
@@ -219,16 +218,6 @@ pub fn vs_yesterday(f: &Forecast, today: &str) -> Option<String> {
     })
 }
 
-/// Up to 8 precipitation amounts, starting with the 15-minute slot containing `now`.
-pub fn next_quarters(f: &Forecast, now: i64) -> Vec<f32> {
-    f.quarters
-        .iter()
-        .filter(|q| slot_start(&q.time, f.utc_offset_seconds).is_some_and(|s| s + 900 > now))
-        .take(8)
-        .map(|q| q.precip)
-        .collect()
-}
-
 pub fn aqi_label(v: u16) -> &'static str {
     match v {
         0..=50 => "Good",
@@ -273,8 +262,7 @@ pub fn night_spans(d: &Day) -> Vec<(f32, f32)> {
 mod tests {
     use super::*;
     use crate::clock::{civil_from_days, days_from_civil};
-    use crate::forecast::{AqiHour, Current, Place, Quarter};
-    use crate::outlook::slot_start;
+    use crate::forecast::{AqiHour, Current, Place};
 
     #[test]
     fn rows_hint_collisions() {
@@ -587,35 +575,6 @@ mod tests {
         assert_eq!(t(44.9, 45.2).as_deref(), Some("same as yesterday"));
         f.daily = vec![day("2026-12-02", 45.0)];
         assert_eq!(vs_yesterday(&f, "2026-12-02"), None);
-    }
-
-    #[test]
-    fn next_quarters_starts_at_now() {
-        let mut f = fc();
-        let q = |time: &str, precip: f32| Quarter {
-            time: time.into(),
-            code: 0,
-            precip,
-        };
-        f.quarters = vec![
-            q("2026-12-01T23:45", 0.9),
-            q("2026-12-02T12:00", 0.1),
-            q("2026-12-02T12:15", 0.2),
-        ];
-        f.quarters.extend((0..10).map(|i| {
-            q(
-                &format!(
-                    "2026-12-02T{:02}:{:02}",
-                    12 + (15 + i * 15) / 60,
-                    (15 + i * 15) % 60
-                ),
-                0.3,
-            )
-        }));
-        let now = slot_start("2026-12-02T12:20", 0).unwrap();
-        let v = next_quarters(&f, now);
-        assert_eq!(v.len(), 8);
-        assert_eq!(v[0], 0.2);
     }
 
     #[test]
