@@ -1,34 +1,11 @@
 #!/bin/sh
-# Pull-out behaviour for the weather widget on sway, run from yambar:
-# - focused        -> close it
-# - open elsewhere -> focus it
-# - not running    -> open it as a new column at the right of the workspace
-#                     (sway's for_window rule sizes it)
-#
-# Usage: weather-toggle
+# Toggle the weather popup: close it if open, else launch it.
+# Run from the statusbar's weather item; sway's for_window rule floats and places it.
 set -eu
 
 APP_ID=me.olenik.weather
-BIN=${WEATHER_BIN:-"$HOME/.local/bin/weather"}
 
-state=$(swaymsg -t get_tree | jq -r --arg id "$APP_ID" '
-  [.. | objects | select(.app_id? == $id)] | first | if . == null then "none"
-  elif .focused then "focused" else "open" end')
-
-case $state in
-  focused) exec swaymsg -q "[app_id=$APP_ID] kill" ;;
-  open) exec swaymsg -q "[app_id=$APP_ID] focus" ;;
-esac
-
-# Focus the last top-level column of the current workspace, so the new
-# window is inserted after it, i.e. at the right edge.
-last=$(swaymsg -t get_workspaces | jq -r '.[] | select(.focused) | .name' | {
-  read -r ws
-  swaymsg -t get_tree | jq -r --arg ws "$ws" '
-    .. | objects | select(.type? == "workspace" and .name == $ws)
-    | .nodes | last | .id // empty'
-})
-if [ -n "$last" ]; then
-  swaymsg -q "[con_id=$last] focus"
+if swaymsg -t get_tree | jq -e --arg id "$APP_ID" '[.. | objects | select(.app_id? == $id)] | length > 0' >/dev/null; then
+  exec swaymsg -q "[app_id=$APP_ID] kill"
 fi
-exec "$BIN"
+exec "${WEATHER_BIN:-$HOME/.local/bin/weather}"

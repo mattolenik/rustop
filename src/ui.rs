@@ -447,7 +447,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BASE).inner_margin(12.0))
             .show(ui, |ui| {
-                // Scrolls only when the column is short. Mouse drags never scroll it
+                // Scrolls only when the window is short. Mouse drags never scroll it
                 // (egui drag-scrolls on touch only), so they stay on the graph.
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
