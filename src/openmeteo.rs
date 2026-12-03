@@ -110,7 +110,8 @@ pub fn parse_geocode(json: &str) -> Result<Vec<Candidate>, String> {
         .into_iter()
         .map(|p| Candidate {
             place: Place {
-                id: p.id,
+                osm: format!("geonames/{}", p.id),
+                county: String::new(),
                 name: p.name,
                 admin1: p.admin1,
                 country_code: p.country_code,
@@ -345,7 +346,8 @@ mod tests {
     const FIXTURE: &str = include_str!("../tests/fixtures/forecast.json");
     fn portland() -> Place {
         Place {
-            id: 5746545,
+            osm: "geonames/5746545".into(),
+            county: String::new(),
             name: "Portland".into(),
             admin1: "Oregon".into(),
             country_code: "US".into(),

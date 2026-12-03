@@ -2,6 +2,7 @@ pub mod clock;
 pub mod daemon;
 pub mod forecast;
 pub mod lock;
+pub mod nominatim;
 pub mod openmeteo;
 pub mod outlook;
 pub mod place;

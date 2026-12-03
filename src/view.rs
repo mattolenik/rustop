@@ -1,8 +1,26 @@
 //! Pure helpers the widget uses to pick hours/day tiles, judge staleness and format labels.
 use crate::clock::{civil_from_days, days_from_civil, local_now, parse_date, short_weekday};
-use crate::forecast::{Day, Forecast, Hour};
+use crate::forecast::{Day, Forecast, Hour, Place};
 use crate::outlook::slot_start;
 use crate::wmo::precip_kind;
+
+/// Picker rows: the label, plus a county (or lat/lon) hint when two rows share a label.
+pub fn place_rows(places: &[Place]) -> Vec<String> {
+    places
+        .iter()
+        .map(|p| {
+            let l = p.label();
+            if places.iter().filter(|q| q.label() == l).count() < 2 {
+                return l;
+            }
+            if p.county.is_empty() {
+                format!("{l} · {:.2}, {:.2}", p.lat, p.lon)
+            } else {
+                format!("{l} · {}", p.county)
+            }
+        })
+        .collect()
+}
 
 pub fn hours_for<'a>(f: &'a Forecast, date: &str, from_hour: Option<u8>) -> Vec<&'a Hour> {
     f.hourly
@@ -258,6 +276,32 @@ mod tests {
     use crate::forecast::{AqiHour, Current, Place, Quarter};
     use crate::outlook::slot_start;
 
+    #[test]
+    fn rows_hint_collisions() {
+        let p = |admin1: &str, county: &str, lat, lon| Place {
+            osm: "node/1".into(),
+            name: "Springfield".into(),
+            admin1: admin1.into(),
+            country_code: "US".into(),
+            lat,
+            lon,
+            county: county.into(),
+        };
+        let ps = [
+            p("Pennsylvania", "Delaware County", 0.0, 0.0),
+            p("Pennsylvania", "", 40.1, -75.2),
+            p("Illinois", "", 0.0, 0.0),
+        ];
+        assert_eq!(
+            place_rows(&ps),
+            vec![
+                "Springfield, Pennsylvania, US · Delaware County",
+                "Springfield, Pennsylvania, US · 40.10, -75.20",
+                "Springfield, Illinois, US",
+            ]
+        );
+    }
+
     fn hr(hour: u8, temp: f32, prob: u8, code: u8) -> Hour {
         Hour {
             time: format!("2026-12-03T{hour:02}:00"),
@@ -372,7 +416,8 @@ mod tests {
             aqi: None,
             aqi_hourly: vec![],
             place: Place {
-                id: 1,
+                osm: "node/1".into(),
+                county: String::new(),
                 name: "X".into(),
                 admin1: "Y".into(),
                 country_code: "US".into(),

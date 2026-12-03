@@ -105,8 +105,8 @@ mod tests {
         assert_eq!(
             choose(&parse("portland, oregon, united states").unwrap(), &c)
                 .unwrap()
-                .id,
-            5746545
+                .osm,
+            "geonames/5746545"
         );
     }
     #[test]

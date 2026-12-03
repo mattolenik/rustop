@@ -30,7 +30,8 @@ struct Fake {
 
 fn place(id: u64, admin1: &str) -> Place {
     Place {
-        id,
+        osm: format!("geonames/{id}"),
+        county: String::new(),
         name: "Portland".into(),
         admin1: admin1.into(),
         country_code: "US".into(),
@@ -149,8 +150,8 @@ const MAINE: &str = "Portland, Maine, US";
 fn watch_then_get_is_cached() {
     let (d, fake, _dir) = setup_in("cached", Timing::default(), Fake::default());
     assert_eq!(
-        d.handle(Request::Watch(OREGON.into())).place.unwrap().id,
-        5746545
+        d.handle(Request::Watch(OREGON.into())).place.unwrap().osm,
+        "geonames/5746545"
     );
     let r = get_watched(&d);
     assert_eq!((r.ok, r.watched), (true, Some(true)));

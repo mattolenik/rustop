@@ -2,12 +2,26 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Place {
-    pub id: u64,
+    pub osm: String,
     pub name: String,
     pub admin1: String,
     pub country_code: String,
     pub lat: f64,
     pub lon: f64,
+    /// Only for telling same-named places apart in the picker list.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub county: String,
+}
+
+impl Place {
+    pub fn label(&self) -> String {
+        [&self.name, &self.admin1, &self.country_code]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -106,10 +120,32 @@ pub struct Forecast {
 mod tests {
     use super::*;
     #[test]
+    fn place_json_round_trip_without_county() {
+        let mut p = Place {
+            osm: "node/1".into(),
+            name: "X".into(),
+            admin1: String::new(),
+            country_code: "US".into(),
+            lat: 0.0,
+            lon: 0.0,
+            county: String::new(),
+        };
+        let j = serde_json::to_string(&p).unwrap();
+        assert!(!j.contains("county"));
+        assert_eq!(serde_json::from_str::<Place>(&j).unwrap(), p);
+        p.county = "K".into();
+        assert!(
+            serde_json::to_string(&p)
+                .unwrap()
+                .contains("\"county\":\"K\"")
+        );
+    }
+    #[test]
     fn old_forecast_json_parses() {
         let fx = include_str!("../tests/fixtures/forecast.json");
         let place = Place {
-            id: 1,
+            osm: "node/1".into(),
+            county: String::new(),
             name: "X".into(),
             admin1: String::new(),
             country_code: "US".into(),

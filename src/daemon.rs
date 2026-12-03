@@ -36,7 +36,7 @@ impl Default for Timing {
 struct State {
     memo: HashMap<String, Place>,
     /// Forecast plus when it landed in the cache, for fetch dedupe.
-    cache: HashMap<u64, (Forecast, Instant)>,
+    cache: HashMap<String, (Forecast, Instant)>,
     watched: Option<Place>,
     pending_restore: Option<String>,
     last_restore_error: Option<String>,
@@ -111,7 +111,7 @@ impl Daemon {
     fn fetch(&self, place: &Place) -> Result<Forecast, String> {
         let asked = Instant::now();
         let _one_at_a_time = self.fetching.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((f, at)) = self.lock().cache.get(&place.id)
+        if let Some((f, at)) = self.lock().cache.get(&place.osm)
             && *at > asked
         {
             return Ok(f.clone());
@@ -120,19 +120,20 @@ impl Daemon {
         let mut s = self.lock();
         if f.aqi.is_none()
             && f.aqi_hourly.is_empty()
-            && let Some((old, _)) = s.cache.get(&place.id)
+            && let Some((old, _)) = s.cache.get(&place.osm)
         {
             f.aqi_hourly = old.aqi_hourly.clone(); // `aqi` (now) stays None: it would be stale
         }
-        s.cache.insert(place.id, (f.clone(), Instant::now()));
+        s.cache
+            .insert(place.osm.clone(), (f.clone(), Instant::now()));
         while s.cache.len() > MAX_CACHED {
-            let keep = s.watched.as_ref().map(|p| p.id);
+            let keep = s.watched.as_ref().map(|p| p.osm.clone());
             let Some(oldest) = s
                 .cache
                 .iter()
-                .filter(|(id, _)| Some(**id) != keep)
+                .filter(|(id, _)| Some(*id) != keep.as_ref())
                 .min_by_key(|(_, (f, _))| f.fetched)
-                .map(|(id, _)| *id)
+                .map(|(id, _)| id.clone())
             else {
                 break;
             };
@@ -142,7 +143,7 @@ impl Daemon {
     }
 
     fn cached_or_fetch(&self, place: &Place) -> Result<Forecast, String> {
-        let cached = self.lock().cache.get(&place.id).map(|(f, _)| f.clone());
+        let cached = self.lock().cache.get(&place.osm).map(|(f, _)| f.clone());
         cached.map_or_else(|| self.fetch(place), Ok)
     }
 
@@ -153,7 +154,7 @@ impl Daemon {
             .lock()
             .watched
             .as_ref()
-            .is_some_and(|w| w.id == place.id);
+            .is_some_and(|w| w.osm == place.osm);
         let outlook =
             crate::outlook::compute(&f.quarters, f.utc_offset_seconds, crate::clock::unix_now());
         Ok(Response {
@@ -169,7 +170,7 @@ impl Daemon {
             .lock()
             .watched
             .as_ref()
-            .is_some_and(|w| w.id == place.id)
+            .is_some_and(|w| w.osm == place.osm)
         {
             return Ok(place);
         }
