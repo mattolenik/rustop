@@ -45,8 +45,9 @@ background.
 - `~/.local/state/weather/location` becomes one JSON line
   `{"osm":"relation/237385","name":"Seattle","admin1":"Washington","country_code":"US","lat":47.6038,"lon":-122.3301}`,
   written temp-then-rename as now. Restore and background sync never call Nominatim.
-  An old plain-text file is searched once at startup (top result), then rewritten as
-  JSON; if that search fails, the existing restore error path shows it.
+  No migration (Matt): a file that isn't a valid Place JSON line (the old plain-text
+  format, or anything else) is deleted at startup and weatherd starts with nothing
+  watched, as on a first run.
 
 ### Nominatim
 
@@ -119,12 +120,10 @@ reverse geocoding, geolocation, an email in the User-Agent.
   The widget's worker gains `Req::Search(text)` / `Reply::Found(Result<Vec<Place>, String>)`
   and sends `Watch(Target::Place)` when a row is picked; search requests coalesce like
   watch (latest text wins).
-- **Restore:** `pending_restore` becomes `Saved::{Place(Place), Text(String)}`.
-  `Place` is watched with no Nominatim call. `Text` (an old plain-text file, or any
-  line that isn't a valid Place JSON) is searched through the same gate, top result
-  watched, file rewritten as JSON; a failed or empty search sets `last_restore_error`
-  and retries on the existing retry interval, and **never rewrites or deletes the
-  file**. A client watch during that still wins, as now.
+- **Restore:** `pending_restore` becomes `Option<Place>`, watched with no Nominatim
+  call; a failed forecast fetch retries on the existing interval, as now. A location
+  file that doesn't parse as a Place is deleted (decided by Matt: no migration), and
+  restore is skipped. A client watch during a pending restore still wins, as now.
 - **No lookup on Place:** `watch(Place)` never touches Nominatim, so it works while
   Nominatim is down.
 - **Gate and memo live in `Daemon`:** one blocking mutex holding the last request
