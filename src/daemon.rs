@@ -95,6 +95,9 @@ impl Daemon {
 
     fn search(&self, text: &str) -> Result<Vec<Place>, String> {
         let key = normalize(text);
+        if key.is_empty() {
+            return Ok(vec![]);
+        }
         if let Some(found) = self.lock().memo.get(&key) {
             return Ok(found.clone());
         }

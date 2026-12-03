@@ -258,6 +258,15 @@ fn search_errors_not_memoized() {
 }
 
 #[test]
+fn blank_search_skips_fetcher() {
+    let (d, fake, _dir) = setup_in("blanksearch", fast(), Fake::default());
+    let r = d.handle(Request::Search("  ".into()));
+    assert!(r.ok);
+    assert!(r.places.unwrap_or_default().is_empty());
+    assert_eq!(fake.searches.load(SeqCst), 0);
+}
+
+#[test]
 fn watch_place_skips_search() {
     let (d, fake, _dir) = setup_in("watchplace", fast(), Fake::default());
     assert_eq!(d.handle(watch(maine())).place, Some(maine()));

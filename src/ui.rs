@@ -192,6 +192,7 @@ fn escape(app: &mut App) -> EscapeAction {
             return EscapeAction::ClearPicker;
         }
         if p.matches.take().is_some() {
+            p.error = None;
             return EscapeAction::BackToText;
         }
         if p.text.is_empty() {
@@ -207,6 +208,11 @@ fn escape(app: &mut App) -> EscapeAction {
         return EscapeAction::Today;
     }
     EscapeAction::Close
+}
+
+/// egui drops focus on Escape before we see it, so these must ask for it back.
+fn refocus(a: &EscapeAction) -> bool {
+    matches!(a, EscapeAction::BackToText | EscapeAction::ClearPicker)
 }
 
 /// Re-read on an unfocused→focused edge, at most once per `FOCUS_GAP`.
@@ -280,13 +286,8 @@ impl App {
     }
 
     fn open_picker(&mut self, ctx: &egui::Context) {
-        let text = self
-            .forecast
-            .as_ref()
-            .map(|f| f.place.label())
-            .unwrap_or_default();
         self.picker = Some(Picker {
-            text,
+            text: String::new(),
             busy: false,
             error: None,
             matches: None,
@@ -352,12 +353,13 @@ impl App {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context, today: Option<&str>) {
-        // Consumed so a focused picker doesn't also see Escape and drop focus.
+        // egui already dropped focus on Escape; refocus the picker where it stays open.
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            match escape(self) {
-                EscapeAction::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                EscapeAction::BackToText => ctx.memory_mut(|m| m.request_focus(picker_id())),
-                _ => {}
+            let action = escape(self);
+            if action == EscapeAction::Close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if refocus(&action) {
+                ctx.memory_mut(|m| m.request_focus(picker_id()));
             }
             return;
         }
@@ -1394,6 +1396,32 @@ mod tests {
         assert_eq!(p.sel, 1);
         assert_eq!(list_key(&mut p, Key::Enter), Some(m[1].clone()));
         assert!(p.busy);
+    }
+
+    #[test]
+    fn escape_refocuses_picker() {
+        assert!(refocus(&EscapeAction::BackToText));
+        assert!(refocus(&EscapeAction::ClearPicker));
+        assert!(!refocus(&EscapeAction::ClosePicker));
+    }
+
+    #[test]
+    fn open_picker_starts_empty() {
+        let mut a = app();
+        a.open_picker(&egui::Context::default());
+        assert_eq!(a.picker.unwrap().text, "");
+    }
+
+    #[test]
+    fn back_to_text_clears_error() {
+        let mut a = app();
+        let mut p = picker("port");
+        p.busy = false;
+        p.matches = Some(vec![place("a")]);
+        p.error = Some("boom".into());
+        a.picker = Some(p);
+        assert_eq!(escape(&mut a), EscapeAction::BackToText);
+        assert!(a.picker.unwrap().error.is_none());
     }
 
     #[test]
