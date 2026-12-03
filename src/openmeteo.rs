@@ -1,9 +1,7 @@
 use crate::forecast::{AqiHour, Current, Day, Forecast, Hour, Place, Quarter};
-use crate::place::Candidate;
 use serde::Deserialize;
 
 pub const FORECAST_URL: &str = "https://api.open-meteo.com/v1/forecast";
-pub const GEOCODE_URL: &str = "https://geocoding-api.open-meteo.com/v1/search";
 
 pub fn forecast_query(p: &Place) -> Vec<(&'static str, String)> {
     vec![
@@ -73,54 +71,6 @@ pub fn parse_aqi(json: &str) -> Result<(Option<u16>, Vec<AqiHour>), String> {
         })
         .collect();
     Ok((r.current.us_aqi.map(clamp), hours))
-}
-
-pub fn geocode_query(city: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("name", city.into()),
-        ("count", "20".into()),
-        ("language", "en".into()),
-        ("format", "json".into()),
-    ]
-}
-
-#[derive(Deserialize)]
-struct RawGeocode {
-    #[serde(default)]
-    results: Vec<RawPlace>,
-}
-
-#[derive(Deserialize)]
-struct RawPlace {
-    id: u64,
-    name: String,
-    #[serde(default)]
-    admin1: String,
-    #[serde(default)]
-    country_code: String,
-    #[serde(default)]
-    country: String,
-    latitude: f64,
-    longitude: f64,
-}
-
-pub fn parse_geocode(json: &str) -> Result<Vec<Candidate>, String> {
-    let r: RawGeocode = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    Ok(r.results
-        .into_iter()
-        .map(|p| Candidate {
-            place: Place {
-                osm: format!("geonames/{}", p.id),
-                county: String::new(),
-                name: p.name,
-                admin1: p.admin1,
-                country_code: p.country_code,
-                lat: p.latitude,
-                lon: p.longitude,
-            },
-            country: p.country,
-        })
-        .collect())
 }
 
 // Open-Meteo sends numbers as floats or null; read all as Option<f32>.
@@ -346,7 +296,7 @@ mod tests {
     const FIXTURE: &str = include_str!("../tests/fixtures/forecast.json");
     fn portland() -> Place {
         Place {
-            osm: "geonames/5746545".into(),
+            osm: "relation/186579".into(),
             county: String::new(),
             name: "Portland".into(),
             admin1: "Oregon".into(),
@@ -416,19 +366,6 @@ mod tests {
     fn garbage_is_err() {
         assert!(parse_forecast("{}", portland(), 0).is_err());
         assert!(parse_forecast("<html>", portland(), 0).is_err());
-    }
-    #[test]
-    fn missing_admin1_is_empty() {
-        let c = parse_geocode(r#"{"results":[{"id":1,"name":"X","country_code":"SG","country":"Singapore","latitude":1.0,"longitude":2.0}]}"#).unwrap();
-        assert_eq!(c[0].place.admin1, "");
-    }
-    #[test]
-    fn no_results_is_empty() {
-        assert!(
-            parse_geocode(r#"{"generationtime_ms":0.1}"#)
-                .unwrap()
-                .is_empty()
-        );
     }
     #[test]
     fn query_has_units() {

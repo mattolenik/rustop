@@ -5,7 +5,6 @@ pub mod lock;
 pub mod nominatim;
 pub mod openmeteo;
 pub mod outlook;
-pub mod place;
 pub mod proto;
 pub mod view;
 pub mod wmo;

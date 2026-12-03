@@ -4,10 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use weather::daemon::{Daemon, Fetcher, Timing};
 use weather::forecast::{Forecast, Place};
-use weather::place::Candidate;
-use weather::{clock, lock, openmeteo, proto};
+use weather::{clock, lock, nominatim, openmeteo, proto};
 
-/// The widget's socket gives up after 45 s: geocode + forecast + AQI must fit.
+/// The widget's socket gives up after 45 s: search + forecast + AQI must fit.
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(20);
 const AQI_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -18,7 +18,11 @@ struct HttpFetcher {
 impl HttpFetcher {
     fn new() -> Result<Self, String> {
         let client = reqwest::blocking::Client::builder()
-            .user_agent("weatherd/0.1")
+            .user_agent(concat!(
+                "weatherd/",
+                env!("CARGO_PKG_VERSION"),
+                " (desktop weather daemon)"
+            ))
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Self { client })
@@ -42,13 +46,9 @@ impl HttpFetcher {
 }
 
 impl Fetcher for HttpFetcher {
-    fn geocode(&self, city: &str) -> Result<Vec<Candidate>, String> {
-        let body = self.get(
-            openmeteo::GEOCODE_URL,
-            &openmeteo::geocode_query(city),
-            TIMEOUT,
-        )?;
-        openmeteo::parse_geocode(&body)
+    fn search(&self, q: &str) -> Result<Vec<Place>, String> {
+        let body = self.get(nominatim::URL, &nominatim::query(q), SEARCH_TIMEOUT)?;
+        nominatim::parse(&body)
     }
 
     fn forecast(&self, p: &Place) -> Result<Forecast, String> {
@@ -113,16 +113,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use weather::place;
 
     #[test]
     #[ignore = "needs network"]
-    fn live_portland_oregon() {
+    fn live_seattle() {
         let f = HttpFetcher::new().unwrap();
-        let cands = f.geocode("Portland").unwrap();
-        let q = place::parse("Portland, Oregon, US").unwrap();
-        let p = place::choose(&q, &cands).unwrap();
-        let fc = f.forecast(&p).unwrap();
+        let seattle = f.search("seattle wa").unwrap().remove(0);
+        assert_eq!(seattle.osm, "relation/237385");
+        assert_eq!(seattle.label(), "Seattle, Washington, US");
+        std::thread::sleep(Duration::from_millis(1100)); // Nominatim: at most 1 request/s
+        assert_eq!(f.search("sequim wa").unwrap()[0].name, "Sequim");
+        let fc = f.forecast(&seattle).unwrap();
         assert_eq!(fc.hourly.len(), 192); // past_days=1 adds a day
         assert_eq!(fc.daily.len(), 8);
     }

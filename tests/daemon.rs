@@ -10,15 +10,16 @@ use weather::clock;
 use weather::daemon::{Daemon, Fetcher, Timing};
 use weather::forecast::{AqiHour, Current, Forecast, Place, Quarter};
 use weather::outlook::Kind;
-use weather::place::Candidate;
-use weather::proto::{Request, Response, request_at};
+use weather::proto::{Request, Response, Target, request_at};
 
 #[derive(Default)]
 struct Fake {
-    geocodes: AtomicUsize,
+    searches: AtomicUsize,
     forecasts: AtomicUsize,
+    /// Searches fail.
     fail: AtomicBool,
-    /// The first geocode call takes this and blocks until it receives.
+    fail_forecast: AtomicBool,
+    /// The first forecast call takes this and blocks until it receives.
     gate: Mutex<Option<Receiver<()>>>,
     gated: AtomicBool,
     /// AQI every forecast carries.
@@ -30,7 +31,7 @@ struct Fake {
 
 fn place(id: u64, admin1: &str) -> Place {
     Place {
-        osm: format!("geonames/{id}"),
+        osm: format!("relation/{id}"),
         county: String::new(),
         name: "Portland".into(),
         admin1: admin1.into(),
@@ -40,31 +41,41 @@ fn place(id: u64, admin1: &str) -> Place {
     }
 }
 
+fn oregon() -> Place {
+    place(1, "Oregon")
+}
+
+fn maine() -> Place {
+    place(2, "Maine")
+}
+
 impl Fetcher for Fake {
-    fn geocode(&self, _city: &str) -> Result<Vec<Candidate>, String> {
+    fn search(&self, q: &str) -> Result<Vec<Place>, String> {
+        self.searches.fetch_add(1, SeqCst);
         if self.fail.load(SeqCst) {
-            return Err("fake geocode failure".into());
+            return Err("fake search failure".into());
+        }
+        let q = q
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        Ok(if q == "nowhere" {
+            vec![]
+        } else if q.contains("maine") {
+            vec![maine(), oregon()]
+        } else {
+            vec![oregon(), maine()]
+        })
+    }
+    fn forecast(&self, p: &Place) -> Result<Forecast, String> {
+        if self.fail_forecast.load(SeqCst) {
+            return Err("fake forecast failure".into());
         }
         let gate = self.gate.lock().unwrap().take();
         if let Some(rx) = gate {
             self.gated.store(true, SeqCst);
             rx.recv().unwrap();
-        }
-        self.geocodes.fetch_add(1, SeqCst);
-        Ok(vec![
-            Candidate {
-                place: place(5746545, "Oregon"),
-                country: "United States".into(),
-            },
-            Candidate {
-                place: place(4975802, "Maine"),
-                country: "United States".into(),
-            },
-        ])
-    }
-    fn forecast(&self, p: &Place) -> Result<Forecast, String> {
-        if self.fail.load(SeqCst) {
-            return Err("fake forecast failure".into());
         }
         let n = self.forecasts.fetch_add(1, SeqCst) + 1;
         let aqi = *self.aqi.lock().unwrap();
@@ -143,36 +154,50 @@ fn poll(mut f: impl FnMut() -> bool) -> bool {
     false
 }
 
-const OREGON: &str = "Portland, Oregon, US";
-const MAINE: &str = "Portland, Maine, US";
+fn fast() -> Timing {
+    Timing {
+        search_gap: Duration::ZERO,
+        ..Default::default()
+    }
+}
+
+fn watch(p: Place) -> Request {
+    Request::Watch(Target::Place(p))
+}
+
+fn text(t: &str) -> Request {
+    Request::Watch(Target::Text(t.into()))
+}
+
+fn json_line(p: &Place) -> String {
+    serde_json::to_string(p).unwrap() + "\n"
+}
 
 #[test]
 fn watch_then_get_is_cached() {
-    let (d, fake, _dir) = setup_in("cached", Timing::default(), Fake::default());
-    assert_eq!(
-        d.handle(Request::Watch(OREGON.into())).place.unwrap().osm,
-        "geonames/5746545"
-    );
+    let (d, fake, _dir) = setup_in("cached", fast(), Fake::default());
+    assert_eq!(d.handle(text("portland")).place.unwrap().osm, "relation/1");
     let r = get_watched(&d);
     assert_eq!((r.ok, r.watched), (true, Some(true)));
     get_watched(&d);
     assert_eq!(fake.forecasts.load(SeqCst), 1);
-    assert_eq!(fake.geocodes.load(SeqCst), 1);
+    assert_eq!(fake.searches.load(SeqCst), 1);
 }
 
 #[test]
 fn spellings_share_cache() {
-    let (d, fake, _dir) = setup_in("spellings", Timing::default(), Fake::default());
-    assert!(d.handle(Request::Watch(OREGON.into())).ok);
-    let r = d.handle(Request::Get("portland , OREGON, us".into()));
+    let (d, fake, _dir) = setup_in("spellings", fast(), Fake::default());
+    assert!(d.handle(text("portland")).ok);
+    let r = d.handle(Request::Get("  PORTLAND ".into()));
     assert_eq!((r.ok, r.watched), (true, Some(true)));
     assert_eq!(fake.forecasts.load(SeqCst), 1);
+    assert_eq!(fake.searches.load(SeqCst), 1);
 }
 
 #[test]
 fn refresh_fetches_again() {
-    let (d, fake, _dir) = setup_in("refresh", Timing::default(), Fake::default());
-    assert!(d.handle(Request::Watch(OREGON.into())).ok);
+    let (d, fake, _dir) = setup_in("refresh", fast(), Fake::default());
+    assert!(d.handle(watch(oregon())).ok);
     assert!(d.handle(Request::Refresh("watched".into())).ok);
     assert_eq!(fake.forecasts.load(SeqCst), 2);
     assert_eq!(get_watched(&d).forecast.unwrap().fetched, 2);
@@ -180,87 +205,183 @@ fn refresh_fetches_again() {
 
 #[test]
 fn aqi_kept_when_refresh_lacks_it() {
-    let (d, fake, _dir) = setup_in("aqi", Timing::default(), Fake::default());
+    let (d, fake, _dir) = setup_in("aqi", fast(), Fake::default());
     *fake.aqi.lock().unwrap() = Some(42);
-    assert!(d.handle(Request::Watch(OREGON.into())).ok);
+    assert!(d.handle(watch(oregon())).ok);
     *fake.aqi.lock().unwrap() = None;
     assert!(d.handle(Request::Refresh("watched".into())).ok);
     let kept = get_watched(&d).forecast.unwrap();
     assert_eq!((kept.aqi, kept.aqi_hourly.len()), (None, 1));
     assert_eq!(
-        d.handle(Request::Get(MAINE.into())).forecast.unwrap().aqi,
+        d.handle(Request::Get("portland maine".into()))
+            .forecast
+            .unwrap()
+            .aqi,
         None
     );
 }
 
 #[test]
+fn search_returns_places() {
+    let (d, _fake, _dir) = setup_in("search", fast(), Fake::default());
+    let r = d.handle(Request::Search("portland".into()));
+    assert_eq!(r.places, Some(vec![oregon(), maine()]));
+}
+
+#[test]
+fn search_memoized_including_empty() {
+    let (d, fake, _dir) = setup_in("memo", fast(), Fake::default());
+    assert!(d.handle(Request::Search("Portland ".into())).ok);
+    assert!(d.handle(Request::Search("portland".into())).ok);
+    assert_eq!(fake.searches.load(SeqCst), 1);
+    for _ in 0..2 {
+        assert_eq!(
+            d.handle(Request::Search("nowhere".into())).places,
+            Some(vec![])
+        );
+    }
+    assert_eq!(fake.searches.load(SeqCst), 2);
+}
+
+#[test]
+fn search_errors_not_memoized() {
+    let fake = Fake {
+        fail: AtomicBool::new(true),
+        ..Default::default()
+    };
+    let (d, fake, _dir) = setup_in("searcherr", fast(), fake);
+    let r = d.handle(Request::Search("portland".into()));
+    assert_eq!(r.error.as_deref(), Some("fake search failure"));
+    fake.fail.store(false, SeqCst);
+    assert!(d.handle(Request::Search("portland".into())).ok);
+    assert_eq!(fake.searches.load(SeqCst), 2);
+}
+
+#[test]
+fn watch_place_skips_search() {
+    let (d, fake, _dir) = setup_in("watchplace", fast(), Fake::default());
+    assert_eq!(d.handle(watch(maine())).place, Some(maine()));
+    assert_eq!(fake.searches.load(SeqCst), 0);
+}
+
+#[test]
+fn watch_text_takes_top_result() {
+    let (d, _fake, _dir) = setup_in("watchtext", fast(), Fake::default());
+    assert_eq!(d.handle(text("portland")).place, Some(oregon()));
+}
+
+#[test]
 fn new_watch_evicts_and_persists() {
-    let (d, _fake, dir) = setup_in("persist", Timing::default(), Fake::default());
-    assert!(d.handle(Request::Watch(OREGON.into())).ok);
-    assert!(d.handle(Request::Watch(MAINE.into())).ok);
+    let (d, _fake, dir) = setup_in("persist", fast(), Fake::default());
+    assert!(d.handle(watch(oregon())).ok);
+    assert!(d.handle(watch(maine())).ok);
     let r = get_watched(&d);
     assert_eq!(r.forecast.unwrap().place.admin1, "Maine");
     assert_eq!(
-        std::fs::read_to_string(dir.join("state/location"))
-            .unwrap()
-            .trim(),
-        MAINE
+        std::fs::read_to_string(dir.join("state/location")).unwrap(),
+        json_line(&maine())
     );
 }
 
 #[test]
 fn get_other_place_does_not_change_watch() {
-    let (d, _fake, _dir) = setup_in("other", Timing::default(), Fake::default());
-    assert!(d.handle(Request::Watch(OREGON.into())).ok);
-    let r = d.handle(Request::Get(MAINE.into()));
+    let (d, _fake, _dir) = setup_in("other", fast(), Fake::default());
+    assert!(d.handle(watch(oregon())).ok);
+    let r = d.handle(Request::Get("portland maine".into()));
     assert_eq!((r.ok, r.watched), (true, Some(false)));
     assert_eq!(get_watched(&d).forecast.unwrap().place.admin1, "Oregon");
 }
 
 #[test]
 fn no_place_set() {
-    let (d, _fake, _dir) = setup_in("noplace", Timing::default(), Fake::default());
+    let (d, _fake, _dir) = setup_in("noplace", fast(), Fake::default());
     assert_eq!(get_watched(&d).error.as_deref(), Some("no place set"));
 }
 
 #[test]
 fn unknown_place_errors() {
-    let (d, _fake, _dir) = setup_in("unknown", Timing::default(), Fake::default());
-    assert!(!d.handle(Request::Watch("Portland, Narnia, US".into())).ok);
+    let (d, _fake, _dir) = setup_in("unknown", fast(), Fake::default());
+    assert_eq!(
+        d.handle(text("nowhere")).error.as_deref(),
+        Some("No places match \"nowhere\"")
+    );
 }
 
 #[test]
 fn restore_from_state_file() {
-    let (d, _fake, dir) = setup_in("restore", Timing::default(), Fake::default());
+    let (d, fake, dir) = setup_in("restore", fast(), Fake::default());
     std::fs::create_dir_all(dir.join("state")).unwrap();
-    std::fs::write(dir.join("state/location"), format!("{MAINE}\n")).unwrap();
+    std::fs::write(dir.join("state/location"), json_line(&maine())).unwrap();
     d.start();
     assert!(poll(|| get_watched(&d).ok));
     assert_eq!(get_watched(&d).forecast.unwrap().place.admin1, "Maine");
+    assert_eq!(fake.searches.load(SeqCst), 0);
+}
+
+#[test]
+fn old_text_file_deleted() {
+    let (d, fake, dir) = setup_in("oldfile", fast(), Fake::default());
+    let file = dir.join("state/location");
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    std::fs::write(&file, "Portland, Oregon, US\n").unwrap();
+    d.start();
+    assert!(poll(|| !file.exists()));
+    assert_eq!(get_watched(&d).error.as_deref(), Some("no place set"));
+    assert_eq!(fake.searches.load(SeqCst), 0);
 }
 
 #[test]
 fn restore_retries_after_failure() {
     let timing = Timing {
-        sync: Duration::from_secs(900),
         retry: Duration::from_millis(100),
+        ..fast()
     };
     let (d, fake, dir) = setup_in(
         "retry",
         timing,
         Fake {
-            fail: AtomicBool::new(true),
+            fail_forecast: AtomicBool::new(true),
             ..Default::default()
         },
     );
     std::fs::create_dir_all(dir.join("state")).unwrap();
-    std::fs::write(dir.join("state/location"), format!("{OREGON}\n")).unwrap();
+    std::fs::write(dir.join("state/location"), json_line(&oregon())).unwrap();
     d.start();
     assert!(poll(
-        || get_watched(&d).error.as_deref() == Some("fake geocode failure")
+        || get_watched(&d).error.as_deref() == Some("fake forecast failure")
     ));
-    fake.fail.store(false, SeqCst);
+    fake.fail_forecast.store(false, SeqCst);
     assert!(poll(|| get_watched(&d).ok));
+}
+
+#[test]
+fn gate_spaces_searches() {
+    let timing = Timing {
+        search_gap: Duration::from_millis(200),
+        ..Default::default()
+    };
+    let (d, _fake, _dir) = setup_in("gate", timing, Fake::default());
+    let t = Instant::now();
+    assert!(d.handle(Request::Search("a".into())).ok);
+    assert!(d.handle(Request::Search("b".into())).ok);
+    assert!(t.elapsed() >= Duration::from_millis(200));
+}
+
+#[test]
+fn get_not_blocked_by_search() {
+    let timing = Timing {
+        search_gap: Duration::from_secs(2),
+        ..Default::default()
+    };
+    let (d, _fake, _dir) = setup_in("gateget", timing, Fake::default());
+    assert!(d.handle(watch(oregon())).ok);
+    assert!(d.handle(Request::Search("a".into())).ok);
+    let d2 = d.clone();
+    std::thread::spawn(move || d2.handle(Request::Search("b".into())));
+    std::thread::sleep(Duration::from_millis(50)); // let it sleep in the gate
+    let t = Instant::now();
+    assert!(get_watched(&d).ok);
+    assert!(t.elapsed() < Duration::from_millis(500));
 }
 
 #[test]
@@ -268,10 +389,11 @@ fn background_sync() {
     let timing = Timing {
         sync: Duration::from_millis(150),
         retry: Duration::from_millis(150),
+        ..fast()
     };
     let (d, fake, _dir) = setup_in("sync", timing, Fake::default());
     d.start();
-    assert!(d.handle(Request::Watch(OREGON.into())).ok);
+    assert!(d.handle(watch(oregon())).ok);
     assert!(poll(|| fake.forecasts.load(SeqCst) >= 3));
 }
 
@@ -280,6 +402,7 @@ fn sync_notifies_once() {
     let timing = Timing {
         sync: Duration::from_millis(150),
         retry: Duration::from_millis(150),
+        ..fast()
     };
     let fake = Fake {
         dry_first: AtomicBool::new(true),
@@ -287,7 +410,7 @@ fn sync_notifies_once() {
     };
     let (d, fake, _dir) = setup_in("notify", timing, fake);
     d.start();
-    assert!(d.handle(Request::Watch(OREGON.into())).ok);
+    assert!(d.handle(watch(oregon())).ok);
     assert!(poll(|| fake.forecasts.load(SeqCst) >= 3));
     let n = fake.notified.lock().unwrap();
     assert_eq!(n.len(), 1, "{n:?}");
@@ -301,21 +424,20 @@ fn sync_notifies_once() {
 
 #[test]
 fn client_watch_beats_slow_restore() {
+    let (d, fake, dir) = setup_in("race", fast(), Fake::default());
+    // Warm Maine's forecast: `fetch` is one-at-a-time, so the client's watch must hit the cache.
+    assert!(d.handle(Request::Get("portland maine".into())).ok);
     let (tx, rx) = channel();
-    let fake = Fake {
-        gate: Mutex::new(Some(rx)),
-        ..Default::default()
-    };
-    let (d, fake, dir) = setup_in("race", Timing::default(), fake);
+    *fake.gate.lock().unwrap() = Some(rx);
     std::fs::create_dir_all(dir.join("state")).unwrap();
-    std::fs::write(dir.join("state/location"), format!("{OREGON}\n")).unwrap();
+    std::fs::write(dir.join("state/location"), json_line(&oregon())).unwrap();
     d.start();
     assert!(poll(|| fake.gated.load(SeqCst)));
     assert_eq!(
         get_watched(&d).error,
-        Some(format!("restoring \"{OREGON}\""))
+        Some("restoring \"Portland, Oregon, US\"".into())
     );
-    assert!(d.handle(Request::Watch(MAINE.into())).ok);
+    assert!(d.handle(watch(maine())).ok);
     tx.send(()).unwrap();
     // The restore fetches Oregon once released; then give it time to (wrongly) take over.
     assert!(poll(|| fake.forecasts.load(SeqCst) == 2));
@@ -323,7 +445,7 @@ fn client_watch_beats_slow_restore() {
     assert_eq!(get_watched(&d).forecast.unwrap().place.admin1, "Maine");
     assert_eq!(
         std::fs::read_to_string(dir.join("state/location")).unwrap(),
-        format!("{MAINE}\n")
+        json_line(&maine())
     );
 }
 
@@ -337,7 +459,7 @@ fn raw(sock: &PathBuf, line: &[u8]) -> Response {
 
 #[test]
 fn bad_requests_get_errors() {
-    let (d, _fake, dir) = setup_in("bad", Timing::default(), Fake::default());
+    let (d, _fake, dir) = setup_in("bad", fast(), Fake::default());
     let sock = dir.join("weatherd.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     let server = d.clone();
@@ -347,15 +469,15 @@ fn bad_requests_get_errors() {
     let mut long = vec![b'a'; 5000];
     long.push(b'\n');
     assert_eq!(raw(&sock, &long).error.as_deref(), Some("request too long"));
-    assert!(d.handle(Request::Watch(OREGON.into())).ok);
+    assert!(d.handle(watch(oregon())).ok);
     let r = request_at(&sock, &Request::Get("watched".into())).unwrap();
     assert_eq!((r.ok, r.watched), (true, Some(true)));
 }
 
 #[test]
 fn get_includes_outlook() {
-    let (d, _fake, _dir) = setup_in("outlook", Timing::default(), Fake::default());
-    assert!(d.handle(Request::Watch(OREGON.into())).ok);
+    let (d, _fake, _dir) = setup_in("outlook", fast(), Fake::default());
+    assert!(d.handle(watch(oregon())).ok);
     let o = get_watched(&d).outlook.unwrap();
     assert_eq!((o.kind, o.status.as_str()), (Kind::For, "light rain"));
 }

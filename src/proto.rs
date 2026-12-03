@@ -14,9 +14,18 @@ pub const RESTORING: &str = "restoring";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Request {
-    Watch(String),
+    Watch(Target),
     Get(String),
     Refresh(String),
+    Search(String),
+}
+
+/// A place picked from search results, or text the daemon searches for itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Target {
+    Place(Place),
+    Text(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -25,6 +34,8 @@ pub struct Response {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places: Option<Vec<Place>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watched: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,6 +62,12 @@ impl Response {
     pub fn place(place: Place) -> Self {
         Self {
             place: Some(place),
+            ..Self::ok()
+        }
+    }
+    pub fn places(places: Vec<Place>) -> Self {
+        Self {
+            places: Some(places),
             ..Self::ok()
         }
     }
@@ -124,12 +141,42 @@ mod tests {
     #[test]
     fn request_wire_format() {
         assert_eq!(
-            serde_json::to_string(&Request::Watch("A, B, C".into())).unwrap(),
-            r#"{"watch":"A, B, C"}"#
+            serde_json::to_string(&Request::Search("seattle wa".into())).unwrap(),
+            r#"{"search":"seattle wa"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"search":"seattle wa"}"#).unwrap(),
+            Request::Search("seattle wa".into())
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"watch":"seattle wa"}"#).unwrap(),
+            Request::Watch(Target::Text("seattle wa".into()))
+        );
+        let p = Place {
+            osm: "relation/237385".into(),
+            name: "Seattle".into(),
+            admin1: "Washington".into(),
+            country_code: "US".into(),
+            lat: 47.6,
+            lon: -122.3,
+            county: String::new(),
+        };
+        let json = serde_json::to_string(&Request::Watch(Target::Place(p.clone()))).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Request>(&json).unwrap(),
+            Request::Watch(Target::Place(p))
         );
         assert_eq!(
             serde_json::from_str::<Request>(r#"{"get":"watched"}"#).unwrap(),
             Request::Get(WATCHED.into())
+        );
+    }
+
+    #[test]
+    fn places_wire_format() {
+        assert_eq!(
+            serde_json::to_string(&Response::places(vec![])).unwrap(),
+            r#"{"ok":true,"places":[]}"#
         );
     }
 

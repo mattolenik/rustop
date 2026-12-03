@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use weather::clock::{LocalNow, local_now, parse_date, short_weekday, unix_now};
 use weather::forecast::{Day, Forecast, Hour, Place};
-use weather::proto::{NO_PLACE, RESTORING, Request, Response, WATCHED, request};
+use weather::proto::{NO_PLACE, RESTORING, Request, Response, Target, WATCHED, request};
 use weather::view::{self, Staleness};
 use weather::wmo::describe;
 
@@ -64,7 +64,7 @@ fn spawn_worker(ctx: egui::Context) -> (mpsc::Sender<Req>, mpsc::Receiver<Reply>
         while let Ok(first) = req_rx.recv() {
             let (watch, refresh) = coalesce(std::iter::once(first).chain(req_rx.try_iter()));
             if let Some(text) = watch {
-                let r = answer(request(&Request::Watch(text)), |r| r.place);
+                let r = answer(request(&Request::Watch(Target::Text(text))), |r| r.place);
                 if rep_tx.send(Reply::Watched(r)).is_err() {
                     return;
                 }
