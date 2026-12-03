@@ -12,7 +12,7 @@ use weather::wmo::describe;
 
 const TICK: Duration = Duration::from_secs(60);
 const FOCUS_GAP: Duration = Duration::from_secs(30);
-const HINT: &str = "City, State, Country";
+const HINT: &str = "Search for a place (e.g. seattle wa)";
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
@@ -20,27 +20,30 @@ const MONTHS: [&str; 12] = [
 enum Req {
     Get,
     Refresh,
-    Watch(String),
+    Search(String),
+    Watch(Place),
 }
 
 enum Reply {
     Data(Result<Forecast, String>),
+    Found(Result<Vec<Place>, String>),
     Watched(Result<Place, String>),
     /// A failed `r`; sent after the batch's `Data` so it isn't cleared by it.
     RefreshFailed(String),
 }
 
-/// A batch of queued requests: the last `Watch` wins and any `Refresh` beats `Get`.
-fn coalesce(reqs: impl IntoIterator<Item = Req>) -> (Option<String>, bool) {
-    let (mut watch, mut refresh) = (None, false);
+/// A batch of queued requests: the last `Search` and `Watch` win and any `Refresh` beats `Get`.
+fn coalesce(reqs: impl IntoIterator<Item = Req>) -> (Option<String>, Option<Place>, bool) {
+    let (mut search, mut watch, mut refresh) = (None, None, false);
     for r in reqs {
         match r {
-            Req::Watch(t) => watch = Some(t),
+            Req::Search(t) => search = Some(t),
+            Req::Watch(p) => watch = Some(p),
             Req::Refresh => refresh = true,
             Req::Get => {}
         }
     }
-    (watch, refresh)
+    (search, watch, refresh)
 }
 
 /// The reply's payload, or its error text; a socket error means the daemon is down.
@@ -62,9 +65,17 @@ fn spawn_worker(ctx: egui::Context) -> (mpsc::Sender<Req>, mpsc::Receiver<Reply>
     let (rep_tx, rep_rx) = mpsc::channel();
     std::thread::spawn(move || {
         while let Ok(first) = req_rx.recv() {
-            let (watch, refresh) = coalesce(std::iter::once(first).chain(req_rx.try_iter()));
-            if let Some(text) = watch {
-                let r = answer(request(&Request::Watch(Target::Text(text))), |r| r.place);
+            let (search, watch, refresh) =
+                coalesce(std::iter::once(first).chain(req_rx.try_iter()));
+            if let Some(text) = search {
+                let r = answer(request(&Request::Search(text)), |r| r.places);
+                if rep_tx.send(Reply::Found(r)).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+            if let Some(place) = watch {
+                let r = answer(request(&Request::Watch(Target::Place(place))), |r| r.place);
                 if rep_tx.send(Reply::Watched(r)).is_err() {
                     return;
                 }
@@ -94,6 +105,52 @@ pub struct Picker {
     text: String,
     busy: bool,
     error: Option<String>,
+    /// Search results to pick from; a busy picker with these is setting the place.
+    matches: Option<Vec<Place>>,
+    sel: usize,
+}
+
+/// A search answer: one match is picked straight away (returned to watch), several
+/// are listed, none or an error is shown under the text.
+fn found(p: &mut Picker, r: Result<Vec<Place>, String>) -> Option<Place> {
+    match r {
+        Ok(places) if places.len() == 1 => {
+            // Kept as the list so the busy picker reads "Setting place…", not "Searching…".
+            p.sel = 0;
+            p.matches.insert(places).first().cloned()
+        }
+        Ok(places) => {
+            p.busy = false;
+            if places.is_empty() {
+                p.error = Some(format!("No places match \"{}\"", p.text.trim()));
+            } else {
+                p.matches = Some(places);
+                p.sel = 0;
+            }
+            None
+        }
+        Err(e) => {
+            p.busy = false;
+            p.error = Some(e);
+            None
+        }
+    }
+}
+
+/// Up/Down move through the matches; Enter picks the selected one.
+fn list_key(p: &mut Picker, key: Key) -> Option<Place> {
+    let last = p.matches.as_ref()?.len().checked_sub(1)?;
+    match key {
+        Key::ArrowUp => p.sel = p.sel.saturating_sub(1),
+        Key::ArrowDown => p.sel = (p.sel + 1).min(last),
+        Key::Enter => {
+            p.busy = true;
+            p.error = None;
+            return p.matches.as_ref()?.get(p.sel).cloned();
+        }
+        _ => {}
+    }
+    None
 }
 
 pub struct App {
@@ -116,13 +173,14 @@ pub struct App {
 #[derive(Debug, PartialEq, Eq)]
 enum EscapeAction {
     CancelScrub,
+    BackToText,
     ClearPicker,
     ClosePicker,
     Today,
     Close,
 }
 
-/// Escape goes back one level: picker text, picker, chosen day, window.
+/// Escape goes back one level: match list, picker text, picker, chosen day, window.
 fn escape(app: &mut App) -> EscapeAction {
     if app.scrub.take().is_some() {
         app.scrub_blocked = true;
@@ -132,6 +190,9 @@ fn escape(app: &mut App) -> EscapeAction {
         if p.busy {
             // Keep the submitted text: it comes back with the error if the lookup fails.
             return EscapeAction::ClearPicker;
+        }
+        if p.matches.take().is_some() {
+            return EscapeAction::BackToText;
         }
         if p.text.is_empty() {
             app.picker = None;
@@ -155,15 +216,6 @@ fn focus_refresh_due(was: bool, now_focused: bool, last: Instant, now: Instant) 
 
 fn picker_id() -> egui::Id {
     egui::Id::unique("place-picker")
-}
-
-fn place_text(p: &Place) -> String {
-    [&p.name, &p.admin1, &p.country_code]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// "Thu Dec 03".
@@ -231,12 +283,14 @@ impl App {
         let text = self
             .forecast
             .as_ref()
-            .map(|f| place_text(&f.place))
+            .map(|f| f.place.label())
             .unwrap_or_default();
         self.picker = Some(Picker {
             text,
             busy: false,
             error: None,
+            matches: None,
+            sel: 0,
         });
         ctx.memory_mut(|m| m.request_focus(picker_id()));
         ctx.request_repaint();
@@ -257,6 +311,19 @@ impl App {
                         self.open_picker(ctx);
                     }
                     self.error = Some(e);
+                }
+                Reply::Found(r) => {
+                    if let Some(p) = &mut self.picker {
+                        match found(p, r) {
+                            Some(place) => {
+                                let _ = self.tx.send(Req::Watch(place));
+                            }
+                            None if p.error.is_some() => {
+                                ctx.memory_mut(|m| m.request_focus(picker_id()))
+                            }
+                            None => {}
+                        }
+                    }
                 }
                 Reply::Watched(Ok(_)) => self.picker = None,
                 Reply::RefreshFailed(e) => self.error = Some(format!("refresh failed: {e}")),
@@ -287,10 +354,26 @@ impl App {
     fn handle_keys(&mut self, ctx: &egui::Context, today: Option<&str>) {
         // Consumed so a focused picker doesn't also see Escape and drop focus.
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            if escape(self) == EscapeAction::Close {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            match escape(self) {
+                EscapeAction::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                EscapeAction::BackToText => ctx.memory_mut(|m| m.request_focus(picker_id())),
+                _ => {}
             }
             return;
+        }
+        // The match list takes Up/Down/Enter before day stepping sees them.
+        if let Some(p) = self
+            .picker
+            .as_mut()
+            .filter(|p| p.matches.is_some() && !p.busy)
+        {
+            for key in [Key::ArrowUp, Key::ArrowDown, Key::Enter] {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key))
+                    && let Some(place) = list_key(p, key)
+                {
+                    let _ = self.tx.send(Req::Watch(place));
+                }
+            }
         }
         if ctx.memory(|m| m.has_focus(picker_id())) {
             return;
@@ -405,7 +488,7 @@ impl App {
 
     fn place_line(&mut self, ui: &mut egui::Ui) {
         let Some(p) = &mut self.picker else {
-            let name = self.forecast.as_ref().map(|f| place_text(&f.place));
+            let name = self.forecast.as_ref().map(|f| f.place.label());
             let label = egui::Label::new(
                 RichText::new(name.as_deref().unwrap_or(if self.error.is_none() {
                     "loading…"
@@ -425,7 +508,46 @@ impl App {
             return;
         };
         if p.busy {
-            text(ui, "looking up…", 18.0, theme::OVERLAY0);
+            let what = if p.matches.is_some() {
+                "Setting place…"
+            } else {
+                "Searching…"
+            };
+            text(ui, what, 18.0, theme::OVERLAY0);
+            return;
+        }
+        if let Some(matches) = &p.matches {
+            text(ui, p.text.trim(), 18.0, theme::OVERLAY0);
+            let mut picked = None;
+            for (i, row) in view::place_rows(matches).into_iter().enumerate() {
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if i == p.sel {
+                    ui.painter().rect_filled(rect, 6.0, theme::SURFACE1);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, 6.0, theme::SURFACE0);
+                }
+                ui.painter().text(
+                    rect.left_center() + vec2(10.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    row,
+                    FontId::proportional(16.0),
+                    theme::TEXT,
+                );
+                if resp.clicked() {
+                    picked = Some(i);
+                }
+            }
+            if let Some(i) = picked {
+                p.sel = i;
+                p.busy = true;
+                p.error = None;
+                let _ = self.tx.send(Req::Watch(matches[i].clone()));
+            }
+            if let Some(e) = &p.error {
+                text(ui, e.clone(), 14.0, theme::RED);
+            }
             return;
         }
         let resp = ui.add(
@@ -435,11 +557,12 @@ impl App {
                 .font(FontId::proportional(18.0))
                 .desired_width(f32::INFINITY),
         );
-        let place = p.text.trim().to_string();
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !place.is_empty() {
+        let query = p.text.trim().to_string();
+        // Nominatim policy: search only on Enter, never as you type.
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !query.is_empty() {
             p.busy = true;
             p.error = None;
-            let _ = self.tx.send(Req::Watch(place));
+            let _ = self.tx.send(Req::Search(query));
         }
         if let Some(e) = &p.error {
             text(ui, e.clone(), 14.0, theme::RED);
@@ -989,7 +1112,7 @@ fn footer(ui: &mut egui::Ui, f: &Forecast, now_utc: i64) {
         );
         text(
             ui,
-            " · Weather data by Open-Meteo.com",
+            " · Weather data by Open-Meteo.com · © OpenStreetMap contributors",
             12.0,
             theme::OVERLAY0,
         );
@@ -1125,6 +1248,8 @@ mod tests {
             text: "Port".into(),
             busy: false,
             error: None,
+            matches: None,
+            sel: 0,
         });
         a.selected = Some("2026-12-03".into());
         assert_eq!(escape(&mut a), EscapeAction::ClearPicker);
@@ -1143,6 +1268,8 @@ mod tests {
             text: "Portland".into(),
             busy: true,
             error: None,
+            matches: None,
+            sel: 0,
         });
         escape(&mut a);
         assert_eq!(a.picker.as_ref().map(|p| p.text.as_str()), Some("Portland"));
@@ -1186,16 +1313,99 @@ mod tests {
         ));
     }
 
+    fn place(name: &str) -> Place {
+        Place {
+            osm: format!("R{name}"),
+            name: name.into(),
+            admin1: String::new(),
+            country_code: "US".into(),
+            lat: 0.0,
+            lon: 0.0,
+            county: String::new(),
+        }
+    }
+
+    fn picker(text: &str) -> Picker {
+        Picker {
+            text: text.into(),
+            busy: true,
+            error: None,
+            matches: None,
+            sel: 0,
+        }
+    }
+
     #[test]
-    fn coalesce_last_watch_and_refresh_win() {
+    fn coalesce_latest_search_and_watch() {
+        let x = place("x");
         let reqs = vec![
-            Req::Get,
-            Req::Watch("a".into()),
+            Req::Search("a".into()),
+            Req::Watch(x.clone()),
+            Req::Search("b".into()),
             Req::Refresh,
-            Req::Watch("b".into()),
-            Req::Get,
         ];
-        assert_eq!(coalesce(reqs), (Some("b".into()), true));
-        assert_eq!(coalesce(vec![Req::Get, Req::Get]), (None, false));
+        assert_eq!(coalesce(reqs), (Some("b".into()), Some(x), true));
+        assert_eq!(coalesce(vec![Req::Get, Req::Get]), (None, None, false));
+    }
+
+    #[test]
+    fn found_one_watches_it() {
+        let mut p = picker("oregon");
+        let oregon = place("Oregon");
+        assert_eq!(found(&mut p, Ok(vec![oregon.clone()])), Some(oregon));
+        assert!(p.busy);
+    }
+
+    #[test]
+    fn found_many_lists_them() {
+        let mut p = picker("x");
+        p.sel = 3;
+        let (a, b) = (place("a"), place("b"));
+        assert_eq!(found(&mut p, Ok(vec![a.clone(), b.clone()])), None);
+        assert_eq!(p.matches, Some(vec![a, b]));
+        assert_eq!((p.sel, p.busy), (0, false));
+    }
+
+    #[test]
+    fn found_none_says_so() {
+        let mut p = picker("nowhere");
+        assert_eq!(found(&mut p, Ok(vec![])), None);
+        assert_eq!(p.error.as_deref(), Some("No places match \"nowhere\""));
+        assert_eq!((p.text.as_str(), p.busy), ("nowhere", false));
+    }
+
+    #[test]
+    fn found_error_shows_it() {
+        let mut p = picker("x");
+        assert_eq!(found(&mut p, Err("x".into())), None);
+        assert_eq!(p.error.as_deref(), Some("x"));
+        assert!(!p.busy);
+    }
+
+    #[test]
+    fn list_keys_move_and_pick() {
+        let mut p = picker("x");
+        let m = vec![place("a"), place("b"), place("c")];
+        found(&mut p, Ok(m.clone()));
+        // The third Down clamps at the last row.
+        for k in [Key::ArrowDown, Key::ArrowDown, Key::ArrowDown, Key::ArrowUp] {
+            assert_eq!(list_key(&mut p, k), None);
+        }
+        assert_eq!(p.sel, 1);
+        assert_eq!(list_key(&mut p, Key::Enter), Some(m[1].clone()));
+        assert!(p.busy);
+    }
+
+    #[test]
+    fn escape_steps_back_from_list() {
+        let mut a = app();
+        let mut p = picker("port");
+        found(&mut p, Ok(vec![place("a"), place("b")]));
+        a.picker = Some(p);
+        assert_eq!(escape(&mut a), EscapeAction::BackToText);
+        let p = a.picker.as_ref().unwrap();
+        assert_eq!((p.matches.is_none(), p.text.as_str()), (true, "port"));
+        assert_eq!(escape(&mut a), EscapeAction::ClearPicker);
+        assert_eq!(escape(&mut a), EscapeAction::ClosePicker);
     }
 }
