@@ -1133,7 +1133,8 @@ fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: Color32) {
         line,
         egui::StrokeKind::Middle,
     );
-    p.line_segment([g(1.5, 1.5), g(14.5, 1.5)], line);
+    // Out by half the stroke, so the bar reaches the rectangles' outer edges (lines have no caps).
+    p.line_segment([g(0.95, 1.5), g(15.05, 1.5)], line);
     p.rect_stroke(
         rect(1.5, 3.5, 5.0, 5.5),
         1.0,
