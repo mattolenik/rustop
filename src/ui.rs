@@ -213,6 +213,9 @@ fn open_url(url: &str) {
 }
 
 pub struct App {
+    /// The detach button was used (one-way): it goes away, and Escape no longer
+    /// closes the window (the × button still does).
+    detached: bool,
     tx: mpsc::Sender<Req>,
     rx: mpsc::Receiver<Reply>,
     local: chrono_tz::Tz,
@@ -257,6 +260,7 @@ impl App {
         let _ = tx.send(Req::Expand(asked));
         start_sync(&tx);
         App {
+            detached: false,
             tx,
             rx,
             local,
@@ -375,7 +379,10 @@ impl App {
         }
         if esc {
             if self.text.is_empty() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                // A detached window is a normal app: it closes from its × button only.
+                if !self.detached {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             } else {
                 self.text.clear();
                 self.draft = None;
@@ -707,7 +714,13 @@ impl App {
             .show(ui, |ui| match self.details {
                 Some(i) => self.details_card(ui, i, zoom),
                 None => {
-                    self.quick_add(ui);
+                    // The buttons first, at the right; quick add gets the width left of them.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        if window_buttons(ui, self.detached) {
+                            self.detached = detach();
+                        }
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| self.quick_add(ui));
+                    });
                     ui.add_space(4.0);
                     self.grid(ui);
                     ui.separator();
@@ -725,6 +738,68 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+    }
+}
+
+/// Close (rightmost) and, while floating, Detach; returns true if Detach was clicked.
+fn window_buttons(ui: &mut egui::Ui, detached: bool) -> bool {
+    if icon_button(ui, "Close", close_icon).clicked() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    !detached && icon_button(ui, "Detach: move into the workspace as a column", detach_icon).clicked()
+}
+
+/// A square button that paints its own icon.
+fn icon_button(ui: &mut egui::Ui, tip: &str, icon: fn(&egui::Painter, egui::Rect, egui::Color32)) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
+    let v = ui.style().interact(&resp);
+    ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
+    icon(ui.painter(), rect.shrink(4.0), theme::TEXT);
+    resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Maps a point on a 16-unit icon grid into `r`.
+fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
+    r.min + egui::vec2(x, y) * (r.width() / 16.0)
+}
+
+/// A window under the bar, a blue arrow, a docked column (same as the weather widget's).
+fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
+    let s = r.width() / 16.0;
+    let line = egui::Stroke::new(1.5 * s, ink);
+    let arrow = egui::Stroke::new(1.5 * s, theme::BLUE);
+    let g = |x, y| grid(r, x, y);
+    let rect = |x, y, w, h| egui::Rect::from_min_size(g(x, y), egui::vec2(w, h) * s);
+    p.rect_stroke(rect(11.5, 1.5, 3.0, 13.0), s, line, egui::StrokeKind::Middle);
+    p.line_segment([g(1.5, 1.5), g(9.5, 1.5)], line);
+    p.rect_stroke(rect(1.5, 3.5, 5.0, 5.5), s, line, egui::StrokeKind::Middle);
+    p.line_segment([g(7.25, 6.25), g(10.25, 6.25)], arrow);
+    p.add(egui::Shape::line(vec![g(8.75, 4.75), g(10.25, 6.25), g(8.75, 7.75)], arrow));
+}
+
+fn close_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
+    let line = egui::Stroke::new(1.5 * r.width() / 16.0, ink);
+    let g = |x, y| grid(r, x, y);
+    p.line_segment([g(3.5, 3.5), g(12.5, 12.5)], line);
+    p.line_segment([g(12.5, 3.5), g(3.5, 12.5)], line);
+}
+
+/// Runs `fantical-detach`, which turns this popup into a tiled column (sway).
+fn detach() -> bool {
+    let bin = std::env::var_os("FANTICAL_DETACH").unwrap_or_else(|| {
+        let mut p = std::env::var_os("HOME").unwrap_or_default();
+        p.push("/.local/bin/fantical-detach");
+        p
+    });
+    match std::process::Command::new(&bin).stdin(std::process::Stdio::null()).spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+            true
+        }
+        Err(e) => {
+            eprintln!("fantical: {}: {e}", std::path::Path::new(&bin).display());
+            false
+        }
     }
 }
 
