@@ -52,7 +52,7 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Activity Monitor")
             .with_app_id(APP_ID)
-            .with_inner_size([900.0, 650.0]),
+            .with_inner_size([640.0, 1100.0]),
         ..Default::default()
     };
     eframe::run_native(

@@ -1,37 +1,16 @@
 #!/bin/sh
-# Pull-out behaviour for the activity monitor on sway, run from yambar:
-# - focused        -> close it
-# - open elsewhere -> focus it (its current sort is kept)
-# - not running    -> open it as a new column at the right of the workspace
-#                     (sway's for_window rule sizes it), sorted by $1
+# Toggle the activity monitor popup: close it if open, else launch it sorted by $1.
+# Run from the statusbar's CPU/memory items; sway's for_window rule floats and places it.
 #
 # Usage: activity-monitor-toggle [cpu|mem|name|pid]
 set -eu
 
 SORT=${1:-}
-
 APP_ID=me.olenik.activity-monitor
 BIN=${ACTIVITY_MONITOR_BIN:-"$HOME/.local/bin/activity-monitor"}
 
-state=$(swaymsg -t get_tree | jq -r --arg id "$APP_ID" '
-  [.. | objects | select(.app_id? == $id)] | first | if . == null then "none"
-  elif .focused then "focused" else "open" end')
-
-case $state in
-  focused) exec swaymsg -q "[app_id=$APP_ID] kill" ;;
-  open) exec swaymsg -q "[app_id=$APP_ID] focus" ;;
-esac
-
-# Focus the last top-level column of the current workspace, so the new
-# window is inserted after it, i.e. at the right edge.
-last=$(swaymsg -t get_workspaces | jq -r '.[] | select(.focused) | .name' | {
-  read -r ws
-  swaymsg -t get_tree | jq -r --arg ws "$ws" '
-    .. | objects | select(.type? == "workspace" and .name == $ws)
-    | .nodes | last | .id // empty'
-})
-if [ -n "$last" ]; then
-  swaymsg -q "[con_id=$last] focus"
+if swaymsg -t get_tree | jq -e --arg id "$APP_ID" '[.. | objects | select(.app_id? == $id)] | length > 0' >/dev/null; then
+  exec swaymsg -q "[app_id=$APP_ID] kill"
 fi
 if [ -n "$SORT" ]; then
   exec "$BIN" --sort "$SORT"
