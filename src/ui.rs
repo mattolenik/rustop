@@ -1088,7 +1088,7 @@ fn icon_button(
     tip: &str,
     icon: fn(&egui::Painter, egui::Rect, Color32),
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     let v = ui.style().interact(&resp);
     ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
     icon(ui.painter(), rect.shrink(4.0), theme::TEXT);
@@ -1105,8 +1105,8 @@ fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
 /// (docs/icons/detach-candidates/c2.svg).
 fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: Color32) {
     let s = r.width() / 16.0;
-    let line = Stroke::new(1.5 * s, ink);
-    let arrow = Stroke::new(1.5 * s, theme::BLUE);
+    let line = Stroke::new(1.1 * s, ink);
+    let arrow = Stroke::new(1.1 * s, theme::BLUE);
     let g = |x, y| grid(r, x, y);
     let rect = |x, y, w, h| egui::Rect::from_min_size(g(x, y), vec2(w, h) * s);
     p.rect_stroke(
