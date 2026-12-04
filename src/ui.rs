@@ -168,7 +168,8 @@ pub struct App {
     last_get: Instant,
     last_focus_get: Instant,
     focused: bool,
-    /// The detach button was used; it is one-way, so the button goes away.
+    /// The detach button was used (one-way): it becomes a × close button, and Escape
+    /// no longer closes the window.
     detached: bool,
 }
 
@@ -360,7 +361,10 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             let action = escape(self);
             if action == EscapeAction::Close {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                // A detached window is a normal app: it closes from its × button only.
+                if !self.detached {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             } else if refocus(&action) {
                 ctx.memory_mut(|m| m.request_focus(picker_id()));
             }
@@ -463,23 +467,27 @@ impl App {
 
     /// Everything above the footer; returns a clicked day's date.
     fn content(&mut self, ui: &mut egui::Ui, now: Option<&LocalNow>) -> Option<String> {
-        if self.detached {
-            self.place_line(ui);
-        } else {
-            // The button first, at the right; the place line gets the width left of it.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        // The button first, at the right; the place line gets the width left of it.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            if self.detached {
                 if ui
-                    .button("Detach")
-                    .on_hover_text("Move into the workspace as a column")
+                    .button(RichText::new("×").size(18.0))
+                    .on_hover_text("Close")
                     .clicked()
                 {
-                    self.detached = detach();
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    self.place_line(ui);
-                });
+            } else if ui
+                .button("Detach")
+                .on_hover_text("Move into the workspace as a column")
+                .clicked()
+            {
+                self.detached = detach();
+            }
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                self.place_line(ui);
             });
-        }
+        });
         if let Some(e) = self.error.as_deref().filter(|e| *e != NO_PLACE) {
             let color = if e.starts_with(RESTORING) {
                 theme::YELLOW
