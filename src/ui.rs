@@ -168,6 +168,8 @@ pub struct App {
     last_get: Instant,
     last_focus_get: Instant,
     focused: bool,
+    /// The detach button was used; it is one-way, so the button goes away.
+    detached: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -271,6 +273,7 @@ impl App {
             last_get: now,
             last_focus_get: now,
             focused: false,
+            detached: false,
         }
     }
 
@@ -460,7 +463,23 @@ impl App {
 
     /// Everything above the footer; returns a clicked day's date.
     fn content(&mut self, ui: &mut egui::Ui, now: Option<&LocalNow>) -> Option<String> {
-        self.place_line(ui);
+        if self.detached {
+            self.place_line(ui);
+        } else {
+            // The button first, at the right; the place line gets the width left of it.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui
+                    .button("Detach")
+                    .on_hover_text("Move into the workspace as a column")
+                    .clicked()
+                {
+                    self.detached = detach();
+                }
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    self.place_line(ui);
+                });
+            });
+        }
         if let Some(e) = self.error.as_deref().filter(|e| *e != NO_PLACE) {
             let color = if e.starts_with(RESTORING) {
                 theme::YELLOW
@@ -1053,6 +1072,28 @@ impl eframe::App for App {
     // egui otherwise grows the font atlas up to the GPU max (16384 under glow).
     fn raw_input_hook(&mut self, _: &egui::Context, i: &mut egui::RawInput) {
         i.max_texture_side = Some(2048);
+    }
+}
+
+/// Runs `weather-detach`, which turns this popup into a tiled column (sway).
+fn detach() -> bool {
+    let bin = std::env::var_os("WEATHER_DETACH").unwrap_or_else(|| {
+        let mut p = std::env::var_os("HOME").unwrap_or_default();
+        p.push("/.local/bin/weather-detach");
+        p
+    });
+    match std::process::Command::new(&bin)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+            true
+        }
+        Err(e) => {
+            eprintln!("weather: {}: {e}", std::path::Path::new(&bin).display());
+            false
+        }
     }
 }
 
