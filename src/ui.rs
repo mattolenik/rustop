@@ -28,6 +28,11 @@ pub struct App {
     /// The detach button was used (one-way): it goes away, and Escape no longer
     /// closes the window (the × button still does).
     detached: bool,
+    /// sway moves focus only on click, so losing focus means the user clicked off.
+    click_to_focus: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// When focus was lost, until it returns or the popup closes.
+    blurred: Option<Instant>,
+    was_focused: bool,
     sys: SystemSampler,
     snap: SystemSnapshot,
     last_sample: Instant,
@@ -74,6 +79,9 @@ impl App {
         let tree = build_tree(latest.clone(), false);
         App {
             detached: false,
+            click_to_focus: crate::sway_focus::click_to_focus(),
+            blurred: None,
+            was_focused: false,
             sys,
             snap,
             last_sample: now,
@@ -590,6 +598,17 @@ impl App {
     /// which eframe also runs while the window is hidden, replaying the last
     /// frame's input.
     fn frame(&mut self, ui: &mut egui::Ui) {
+        let focused = ui.ctx().input(|i| i.focused);
+        self.blurred = crate::sway_focus::blur_since(self.blurred, self.was_focused, focused, Instant::now());
+        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
+            let click_to_focus = self.click_to_focus.load(std::sync::atomic::Ordering::Relaxed);
+            if crate::sway_focus::closes_on_blur(click_to_focus, self.detached, Some(gone)) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if click_to_focus && !self.detached {
+                ui.ctx().request_repaint_after(crate::sway_focus::BLUR_GRACE.saturating_sub(gone));
+            }
+        }
+        self.was_focused = focused;
         // Keys act on current rows; refresh again so key changes draw this frame.
         self.refresh_rows();
         self.handle_keys(ui.ctx());

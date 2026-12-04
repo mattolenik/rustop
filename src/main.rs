@@ -2,6 +2,7 @@ mod fmt;
 mod kill;
 mod lock;
 mod procs;
+mod sway_focus;
 mod sysinfo;
 mod theme;
 mod tree;
