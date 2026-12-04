@@ -2,6 +2,7 @@ mod agenda;
 mod events;
 mod lock;
 mod quickadd;
+mod sway_focus;
 mod theme;
 mod ui;
 mod write;
