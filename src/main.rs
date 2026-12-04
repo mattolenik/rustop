@@ -1,3 +1,4 @@
+mod sway_focus;
 mod theme;
 mod ui;
 

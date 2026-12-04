@@ -171,6 +171,10 @@ pub struct App {
     /// The detach button was used (one-way): it goes away, and Escape no longer
     /// closes the window (the × button still does).
     detached: bool,
+    /// sway moves focus only on click, so losing focus means the user clicked off.
+    click_to_focus: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// When focus was lost, until it returns or the popup closes.
+    blurred: Option<Instant>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -275,6 +279,8 @@ impl App {
             last_focus_get: now,
             focused: false,
             detached: false,
+            click_to_focus: crate::sway_focus::click_to_focus(),
+            blurred: None,
         }
     }
 
@@ -346,6 +352,15 @@ impl App {
         if focus_refresh_due(self.focused, focused, self.last_focus_get, now) {
             self.last_focus_get = now;
             self.get(now);
+        }
+        self.blurred = crate::sway_focus::blur_since(self.blurred, self.focused, focused, Instant::now());
+        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
+            let click_to_focus = self.click_to_focus.load(std::sync::atomic::Ordering::Relaxed);
+            if crate::sway_focus::closes_on_blur(click_to_focus, self.detached, Some(gone)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if click_to_focus && !self.detached {
+                ctx.request_repaint_after(crate::sway_focus::BLUR_GRACE.saturating_sub(gone));
+            }
         }
         self.focused = focused;
         if now.saturating_duration_since(self.last_get) >= TICK {
