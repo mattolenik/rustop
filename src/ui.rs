@@ -168,8 +168,8 @@ pub struct App {
     last_get: Instant,
     last_focus_get: Instant,
     focused: bool,
-    /// The detach button was used (one-way): it becomes a × close button, and Escape
-    /// no longer closes the window.
+    /// The detach button was used (one-way): it goes away, and Escape no longer
+    /// closes the window (the × button still does).
     detached: bool,
 }
 
@@ -469,16 +469,17 @@ impl App {
     fn content(&mut self, ui: &mut egui::Ui, now: Option<&LocalNow>) -> Option<String> {
         // The button first, at the right; the place line gets the width left of it.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            if self.detached {
-                if icon_button(ui, "Close", close_icon).clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            } else if icon_button(
-                ui,
-                "Detach: move into the workspace as a column",
-                detach_icon,
-            )
-            .clicked()
+            // Close is rightmost; the floating popup also offers Detach beside it.
+            if icon_button(ui, "Close", close_icon).clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            if !self.detached
+                && icon_button(
+                    ui,
+                    "Detach: move into the workspace as a column",
+                    detach_icon,
+                )
+                .clicked()
             {
                 self.detached = detach();
             }
