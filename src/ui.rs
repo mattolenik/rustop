@@ -353,9 +353,12 @@ impl App {
             self.last_focus_get = now;
             self.get(now);
         }
-        self.blurred = crate::sway_focus::blur_since(self.blurred, self.focused, focused, Instant::now());
+        self.blurred =
+            crate::sway_focus::blur_since(self.blurred, self.focused, focused, Instant::now());
         if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self.click_to_focus.load(std::sync::atomic::Ordering::Relaxed);
+            let click_to_focus = self
+                .click_to_focus
+                .load(std::sync::atomic::Ordering::Relaxed);
             if crate::sway_focus::closes_on_blur(click_to_focus, self.detached, Some(gone)) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if click_to_focus && !self.detached {
@@ -1116,8 +1119,8 @@ fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
     r.min + vec2(x, y) * (r.width() / 16.0)
 }
 
-/// A window under the bar, a blue arrow, a docked column
-/// (docs/icons/detach-candidates/c2.svg).
+/// The bar across the top, a window under it, a blue arrow, a docked column;
+/// corners rounded 1 px (docs/icons/detach-candidates/c2.svg, adjusted).
 fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: Color32) {
     let s = r.width() / 16.0;
     let line = Stroke::new(1.1 * s, ink);
@@ -1125,13 +1128,18 @@ fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: Color32) {
     let g = |x, y| grid(r, x, y);
     let rect = |x, y, w, h| egui::Rect::from_min_size(g(x, y), vec2(w, h) * s);
     p.rect_stroke(
-        rect(11.5, 1.5, 3.0, 13.0),
-        s,
+        rect(11.5, 3.5, 3.0, 11.0),
+        1.0,
         line,
         egui::StrokeKind::Middle,
     );
-    p.line_segment([g(1.5, 1.5), g(9.5, 1.5)], line);
-    p.rect_stroke(rect(1.5, 3.5, 5.0, 5.5), s, line, egui::StrokeKind::Middle);
+    p.line_segment([g(1.5, 1.5), g(14.5, 1.5)], line);
+    p.rect_stroke(
+        rect(1.5, 3.5, 5.0, 5.5),
+        1.0,
+        line,
+        egui::StrokeKind::Middle,
+    );
     p.line_segment([g(7.25, 6.25), g(10.25, 6.25)], arrow);
     p.add(egui::Shape::line(
         vec![g(8.75, 4.75), g(10.25, 6.25), g(8.75, 7.75)],

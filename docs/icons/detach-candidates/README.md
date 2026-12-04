@@ -3,7 +3,7 @@
 Icons drawn and picked on 2026-12-03 for the widget's Detach button. Kept as
 candidates for other icons later.
 
-- **Chosen:** `c2.svg` (round 2 #2, "Under the bar → column"). `detach_icon` in `src/ui.rs` paints it.
+- **Chosen:** `c2.svg` (round 2 #2, "Under the bar → column"), adjusted: the bar runs across both shapes, the column starts under it, and the corners are rounded 1 px. `detach_icon` in `src/ui.rs` paints it.
 - `round1.html`: 24 candidates.
   - 1–14: Nerd Font glyphs from MesloLGM Nerd Font, listed in `nerd-font-glyphs.json`.
   - 15–19: `a1`–`a5`, window + arrow.

@@ -12,8 +12,14 @@ pub fn click_to_focus() -> Arc<AtomicBool> {
     let flag = Arc::new(AtomicBool::new(false));
     let f = Arc::clone(&flag);
     std::thread::spawn(move || {
-        if let Ok(out) = std::process::Command::new("swaymsg").args(["-r", "-t", "get_config"]).output() {
-            f.store(follows_click(&String::from_utf8_lossy(&out.stdout)), Ordering::Relaxed);
+        if let Ok(out) = std::process::Command::new("swaymsg")
+            .args(["-r", "-t", "get_config"])
+            .output()
+        {
+            f.store(
+                follows_click(&String::from_utf8_lossy(&out.stdout)),
+                Ordering::Relaxed,
+            );
         }
     });
     flag
@@ -40,13 +46,22 @@ pub const BLUR_GRACE: Duration = Duration::from_millis(150);
 
 /// Close now: focus moves only on click, the window is still a floating popup (not
 /// detached), and it has been without focus for `unfocused_for` (None while focused).
-pub fn closes_on_blur(click_to_focus: bool, detached: bool, unfocused_for: Option<Duration>) -> bool {
+pub fn closes_on_blur(
+    click_to_focus: bool,
+    detached: bool,
+    unfocused_for: Option<Duration>,
+) -> bool {
     click_to_focus && !detached && unfocused_for.is_some_and(|d| d >= BLUR_GRACE)
 }
 
 /// When focus was lost, carried across frames: set on a loss after having had focus,
 /// cleared when focus returns.
-pub fn blur_since(prev: Option<Instant>, was_focused: bool, focused: bool, now: Instant) -> Option<Instant> {
+pub fn blur_since(
+    prev: Option<Instant>,
+    was_focused: bool,
+    focused: bool,
+    now: Instant,
+) -> Option<Instant> {
     match (focused, prev) {
         (true, _) => None,
         (false, Some(t)) => Some(t),
@@ -65,8 +80,12 @@ mod tests {
         assert!(!follows_click("focus_follows_mouse yes"));
         assert!(!follows_click("focus_follows_mouse always"));
         assert!(!follows_click("# focus_follows_mouse no"));
-        assert!(!follows_click("focus_follows_mouse no\nfocus_follows_mouse yes"));
-        assert!(follows_click(r#"{"config": "set $mod Mod4\n  focus_follows_mouse no\nbar {}"}"#));
+        assert!(!follows_click(
+            "focus_follows_mouse no\nfocus_follows_mouse yes"
+        ));
+        assert!(follows_click(
+            r#"{"config": "set $mod Mod4\n  focus_follows_mouse no\nbar {}"}"#
+        ));
     }
 
     #[test]
@@ -75,7 +94,10 @@ mod tests {
         assert!(closes_on_blur(true, false, long));
         assert!(!closes_on_blur(true, false, Some(BLUR_GRACE / 2)), "a blip");
         assert!(!closes_on_blur(true, false, None), "focused");
-        assert!(!closes_on_blur(false, false, long), "focus follows the pointer");
+        assert!(
+            !closes_on_blur(false, false, long),
+            "focus follows the pointer"
+        );
         assert!(!closes_on_blur(true, true, long), "detached");
     }
 
@@ -83,9 +105,21 @@ mod tests {
     fn blur_since_tracks_one_loss() {
         let t0 = Instant::now();
         let t1 = t0 + Duration::from_millis(50);
-        assert_eq!(blur_since(None, false, false, t0), None, "never had focus yet");
+        assert_eq!(
+            blur_since(None, false, false, t0),
+            None,
+            "never had focus yet"
+        );
         assert_eq!(blur_since(None, true, false, t0), Some(t0));
-        assert_eq!(blur_since(Some(t0), false, false, t1), Some(t0), "keeps the first loss");
-        assert_eq!(blur_since(Some(t0), false, true, t1), None, "focus came back");
+        assert_eq!(
+            blur_since(Some(t0), false, false, t1),
+            Some(t0),
+            "keeps the first loss"
+        );
+        assert_eq!(
+            blur_since(Some(t0), false, true, t1),
+            None,
+            "focus came back"
+        );
     }
 }
