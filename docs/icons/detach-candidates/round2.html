@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Detach icon candidates</title>
+<style>
+@font-face { font-family: Meslo; src: local("MesloLGM Nerd Font"), url("file:///usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf"); }
+body { background:#11111b; color:#cdd6f4; font-family: Meslo, monospace; margin:24px; }
+h1 { font-size:20px; margin:0 0 4px } p.sub { color:#7f849c; margin:0 0 20px; font-size:13px }
+h2 { font-size:15px; color:#89b4fa; margin:28px 0 10px }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(330px,1fr)); gap:14px }
+.card { background:#181825; border-radius:10px; padding:12px 14px; position:relative }
+.num { position:absolute; top:10px; right:12px; color:#6c7086; font-size:12px }
+.mock { background:#1e1e2e; border-radius:6px; padding:10px 12px; display:flex; align-items:center;
+        justify-content:space-between; margin:14px 0 10px }
+.place { font-size:18px }
+.btn { background:#313244; border-radius:4px; min-width:26px; height:26px; display:inline-flex;
+       align-items:center; justify-content:center; padding:0 4px; box-sizing:border-box }
+.btn:hover { background:#45475a }
+.glyph { font-size:18px; line-height:1 } .x { font-size:18px; line-height:1 }
+.svg svg { width:16px; height:16px; display:block }
+.row { display:flex; align-items:center; gap:8px; margin-bottom:8px }
+.label { color:#6c7086; font-size:12px }
+.big { margin-left:auto; background:#1e1e2e; border-radius:6px; width:84px; height:84px; display:flex; align-items:center; justify-content:center; overflow:hidden }
+.big .glyph { font-size:52px } .big .svg svg { width:64px; height:64px }
+.title { font-size:14px; margin-top:4px } .why { color:#a6adc8; font-size:12px; margin-top:3px }
+.id { color:#6c7086; font-size:11px; margin-top:6px }
+</style></head><body>
+<h1>Detach icon candidates</h1>
+<p class="sub">Each card: the widget header at real size, the icon beside the × that replaces it after detaching, and 4× enlarged. Pick by number.</p>
+<h2>Round 2: between 19 and 24</h2><div class='grid'>
+<div class="card">
+  <div class="num">1</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="11.5" y="1.5" width="3" height="13" rx="1"/><rect x="1.5" y="1.5" width="5" height="6" rx="1"/><path d="M1.5 3.75H6.5"/><path d="M7.25 5.5H10.25 M8.75 4L10.25 5.5L8.75 7" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="11.5" y="1.5" width="3" height="13" rx="1"/><rect x="1.5" y="1.5" width="5" height="6" rx="1"/><path d="M1.5 3.75H6.5"/><path d="M7.25 5.5H10.25 M8.75 4L10.25 5.5L8.75 7" stroke="#89b4fa"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="11.5" y="1.5" width="3" height="13" rx="1"/><rect x="1.5" y="1.5" width="5" height="6" rx="1"/><path d="M1.5 3.75H6.5"/><path d="M7.25 5.5H10.25 M8.75 4L10.25 5.5L8.75 7" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="title">Titled window → column</div>
+  <div class="why">Window at the top with a title-bar line; wider arrow at its middle; column 1.5 px thinner.</div>
+  <div class="id">Round 2: between 19 and 24 · c1.svg</div>
+</div>
+<div class="card">
+  <div class="num">2</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="11.5" y="1.5" width="3" height="13" rx="1"/><path d="M1.5 1.5H9.5"/><rect x="1.5" y="3.5" width="5" height="5.5" rx="1"/><path d="M7.25 6.25H10.25 M8.75 4.75L10.25 6.25L8.75 7.75" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="11.5" y="1.5" width="3" height="13" rx="1"/><path d="M1.5 1.5H9.5"/><rect x="1.5" y="3.5" width="5" height="5.5" rx="1"/><path d="M7.25 6.25H10.25 M8.75 4.75L10.25 6.25L8.75 7.75" stroke="#89b4fa"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="11.5" y="1.5" width="3" height="13" rx="1"/><path d="M1.5 1.5H9.5"/><rect x="1.5" y="3.5" width="5" height="5.5" rx="1"/><path d="M7.25 6.25H10.25 M8.75 4.75L10.25 6.25L8.75 7.75" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="title">Under the bar → column</div>
+  <div class="why">Like 24: a bar line across the top with the window hanging under it; wider arrow.</div>
+  <div class="id">Round 2: between 19 and 24 · c2.svg</div>
+</div>
+<div class="card">
+  <div class="num">3</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="11.5" y="1.5" width="3" height="13" rx="1"/><rect x="1.5" y="1.5" width="5" height="6" rx="1"/><path d="M1.5 3.75H6.5"/><path d="M4 10.5H10.25 M8.75 9L10.25 10.5L8.75 12" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="11.5" y="1.5" width="3" height="13" rx="1"/><rect x="1.5" y="1.5" width="5" height="6" rx="1"/><path d="M1.5 3.75H6.5"/><path d="M4 10.5H10.25 M8.75 9L10.25 10.5L8.75 12" stroke="#89b4fa"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="11.5" y="1.5" width="3" height="13" rx="1"/><rect x="1.5" y="1.5" width="5" height="6" rx="1"/><path d="M1.5 3.75H6.5"/><path d="M4 10.5H10.25 M8.75 9L10.25 10.5L8.75 12" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="title">Titled window, low arrow</div>
+  <div class="why">As c1, with a longer arrow lower down, aimed at the column&#x27;s middle.</div>
+  <div class="id">Round 2: between 19 and 24 · c3.svg</div>
+</div>
+<div class="card">
+  <div class="num">4</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="10" y="1.5" width="4.5" height="13" rx="1"/><rect x="1.5" y="6" width="4" height="4" rx="1"/><path d="M7 8h1.5" stroke="#89b4fa"/><path d="M7.5 6.5L9 8l-1.5 1.5" stroke="#89b4fa" fill="none"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="10" y="1.5" width="4.5" height="13" rx="1"/><rect x="1.5" y="6" width="4" height="4" rx="1"/><path d="M7 8h1.5" stroke="#89b4fa"/><path d="M7.5 6.5L9 8l-1.5 1.5" stroke="#89b4fa" fill="none"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="10" y="1.5" width="4.5" height="13" rx="1"/><rect x="1.5" y="6" width="4" height="4" rx="1"/><path d="M7 8h1.5" stroke="#89b4fa"/><path d="M7.5 6.5L9 8l-1.5 1.5" stroke="#89b4fa" fill="none"/></svg>
+</span></span></div>
+  <div class="title">(was 19) Float into column</div>
+  <div class="why">Original, for comparison.</div>
+  <div class="id">Round 2: between 19 and 24 · ref19.svg</div>
+</div>
+<div class="card">
+  <div class="num">5</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2.75H14"/><rect x="2" y="5.25" width="6" height="8" rx="1"/><path d="M11 8H14 M12.5 6.5L14 8L12.5 9.5" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2.75H14"/><rect x="2" y="5.25" width="6" height="8" rx="1"/><path d="M11 8H14 M12.5 6.5L14 8L12.5 9.5" stroke="#89b4fa"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2.75H14"/><rect x="2" y="5.25" width="6" height="8" rx="1"/><path d="M11 8H14 M12.5 6.5L14 8L12.5 9.5" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="title">(was 24) Bar to side</div>
+  <div class="why">Original, for comparison.</div>
+  <div class="id">Round 2: between 19 and 24 · ref24.svg</div>
+</div></div>
+</body></html>

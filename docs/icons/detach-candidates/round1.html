@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Detach icon candidates</title>
+<style>
+@font-face { font-family: Meslo; src: local("MesloLGM Nerd Font"), url("file:///usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf"); }
+body { background:#11111b; color:#cdd6f4; font-family: Meslo, monospace; margin:24px; }
+h1 { font-size:20px; margin:0 0 4px } p.sub { color:#7f849c; margin:0 0 20px; font-size:13px }
+h2 { font-size:15px; color:#89b4fa; margin:28px 0 10px }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(330px,1fr)); gap:14px }
+.card { background:#181825; border-radius:10px; padding:12px 14px; position:relative }
+.num { position:absolute; top:10px; right:12px; color:#6c7086; font-size:12px }
+.mock { background:#1e1e2e; border-radius:6px; padding:10px 12px; display:flex; align-items:center;
+        justify-content:space-between; margin:14px 0 10px }
+.place { font-size:18px }
+.btn { background:#313244; border-radius:4px; min-width:26px; height:26px; display:inline-flex;
+       align-items:center; justify-content:center; padding:0 4px; box-sizing:border-box }
+.btn:hover { background:#45475a }
+.glyph { font-size:18px; line-height:1 } .x { font-size:18px; line-height:1 }
+.svg svg { width:16px; height:16px; display:block }
+.row { display:flex; align-items:center; gap:8px; margin-bottom:8px }
+.label { color:#6c7086; font-size:12px }
+.big { margin-left:auto; background:#1e1e2e; border-radius:6px; width:84px; height:84px; display:flex; align-items:center; justify-content:center; overflow:hidden }
+.big .glyph { font-size:52px } .big .svg svg { width:64px; height:64px }
+.title { font-size:14px; margin-top:4px } .why { color:#a6adc8; font-size:12px; margin-top:3px }
+.id { color:#6c7086; font-size:11px; margin-top:6px }
+</style></head><body>
+<h1>Detach icon candidates</h1>
+<p class="sub">Each card: the widget header at real size, the icon beside the × that replaces it after detaching, and 4× enlarged. Pick by number.</p>
+<h2>Nerd Font glyph</h2><div class='grid'>
+<div class="card">
+  <div class="num">1</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph"></span></span></div>
+  <div class="row"><span class="btn"><span class="glyph"></span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph"></span></span></div>
+  <div class="title">layout sidebar right dock</div>
+  <div class="why">sidebar docked right</div>
+  <div class="id">Nerd Font glyph · nf-cod-layout_sidebar_right_dock U+EC4B</div>
+</div>
+<div class="card">
+  <div class="num">2</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph">󱂫</span></span></div>
+  <div class="row"><span class="btn"><span class="glyph">󱂫</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph">󱂫</span></span></div>
+  <div class="title">dock right</div>
+  <div class="why">dock at right edge</div>
+  <div class="id">Nerd Font glyph · nf-md-dock_right U+F10AB</div>
+</div>
+<div class="card">
+  <div class="num">3</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph">󱂬</span></span></div>
+  <div class="row"><span class="btn"><span class="glyph">󱂬</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph">󱂬</span></span></div>
+  <div class="title">dock window</div>
+  <div class="why">window docked into a frame</div>
+  <div class="id">Nerd Font glyph · nf-md-dock_window U+F10AC</div>
+</div>
+<div class="card">
+  <div class="num">4</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph">󰖲</span></span></div>
+  <div class="row"><span class="btn"><span class="glyph">󰖲</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph">󰖲</span></span></div>
+  <div class="title">window restore</div>
+  <div class="why">window restore/pop out</div>
+  <div class="id">Nerd Font glyph · nf-md-window_restore U+F05B2</div>
+</div>
+<div class="card">
+  <div class="num">5</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph">󰏌</span></span></div>
+  <div class="row"><span class="btn"><span class="glyph">󰏌</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph">󰏌</span></span></div>
+  <div class="title">open in new</div>
+  <div class="why">classic open in new / pop out</div>
+  <div class="id">Nerd Font glyph · nf-md-open_in_new U+F03CC</div>
+</div>
+<div class="card">
+  <div class="num">6</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph">󰶭</span></span></div>
+  <div class="row"><span class="btn"><span class="glyph">󰶭</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph">󰶭</span></span></div>
+  <div class="title">application export</div>
+  <div class="why">app with arrow exiting</div>
+  <div class="id">Nerd Font glyph · nf-md-application_export U+F0DAD</div>
+</div>
+<div class="card">
+  <div class="num">7</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph">󰘖</span></span></div>
+  <div class="row"><span class="btn"><span class="glyph">󰘖</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph">󰘖</span></span></div>
+  <div class="title">arrow expand</div>
+  <div class="why">expand outward</div>
+  <div class="id">Nerd Font glyph · nf-md-arrow_expand U+F0616</div>
+</div>
+<div class="card">
+  <div class="num">8</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph">󰐄</span></span></div>
+  <div class="row"><span class="btn"><span class="glyph">󰐄</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph">󰐄</span></span></div>
+  <div class="title">pin off</div>
+  <div class="why">unpin / release</div>
+  <div class="id">Nerd Font glyph · nf-md-pin_off U+F0404</div>
+</div>
+<div class="card">
+  <div class="num">9</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph">󰕭</span></span></div>
+  <div class="row"><span class="btn"><span class="glyph">󰕭</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph">󰕭</span></span></div>
+  <div class="title">view column</div>
+  <div class="why">column layout</div>
+  <div class="id">Nerd Font glyph · nf-md-view_column U+F056D</div>
+</div>
+<div class="card">
+  <div class="num">10</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph">󱂪</span></span></div>
+  <div class="row"><span class="btn"><span class="glyph">󱂪</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph">󱂪</span></span></div>
+  <div class="title">dock left</div>
+  <div class="why">dock at left edge</div>
+  <div class="id">Nerd Font glyph · nf-md-dock_left U+F10AA</div>
+</div>
+<div class="card">
+  <div class="num">11</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph">󰛾</span></span></div>
+  <div class="row"><span class="btn"><span class="glyph">󰛾</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph">󰛾</span></span></div>
+  <div class="title">page layout sidebar right</div>
+  <div class="why">right sidebar layout</div>
+  <div class="id">Nerd Font glyph · nf-md-page_layout_sidebar_right U+F06FE</div>
+</div>
+<div class="card">
+  <div class="num">12</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph"></span></span></div>
+  <div class="row"><span class="btn"><span class="glyph"></span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph"></span></span></div>
+  <div class="title">multiple windows</div>
+  <div class="why">multiple windows</div>
+  <div class="id">Nerd Font glyph · nf-cod-multiple_windows U+EB23</div>
+</div>
+<div class="card">
+  <div class="num">13</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph"></span></span></div>
+  <div class="row"><span class="btn"><span class="glyph"></span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph"></span></span></div>
+  <div class="title">split horizontal</div>
+  <div class="why">split pane</div>
+  <div class="id">Nerd Font glyph · nf-cod-split_horizontal U+EB56</div>
+</div>
+<div class="card">
+  <div class="num">14</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="glyph"></span></span></div>
+  <div class="row"><span class="btn"><span class="glyph"></span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="glyph"></span></span></div>
+  <div class="title">up right from square</div>
+  <div class="why">external link box-arrow</div>
+  <div class="id">Nerd Font glyph · nf-fa-up_right_from_square U+F0B3</div>
+</div></div><h2>Drawn: window + arrow</h2><div class='grid'>
+<div class="card">
+  <div class="num">15</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="3.5" width="8" height="9" rx="1.5"/><path d="M8 8h6.5" stroke="#89b4fa"/><path d="M12 5.5l2.5 2.5-2.5 2.5" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="3.5" width="8" height="9" rx="1.5"/><path d="M8 8h6.5" stroke="#89b4fa"/><path d="M12 5.5l2.5 2.5-2.5 2.5" stroke="#89b4fa"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="3.5" width="8" height="9" rx="1.5"/><path d="M8 8h6.5" stroke="#89b4fa"/><path d="M12 5.5l2.5 2.5-2.5 2.5" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="title">Window exits right</div>
+  <div class="why">Small window with an arrow leaving toward the edge.</div>
+  <div class="id">Drawn: window + arrow · a1.svg</div>
+</div>
+<div class="card">
+  <div class="num">16</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="1.5" width="7" height="5" rx="1"/><path d="M8 8v4" stroke="#89b4fa"/><path d="M6 10.5l2 2 2-2" stroke="#89b4fa"/><path d="M1.5 9v5.5h13V9"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="1.5" width="7" height="5" rx="1"/><path d="M8 8v4" stroke="#89b4fa"/><path d="M6 10.5l2 2 2-2" stroke="#89b4fa"/><path d="M1.5 9v5.5h13V9"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="1.5" width="7" height="5" rx="1"/><path d="M8 8v4" stroke="#89b4fa"/><path d="M6 10.5l2 2 2-2" stroke="#89b4fa"/><path d="M1.5 9v5.5h13V9"/></svg>
+</span></span></div>
+  <div class="title">Card drops into frame</div>
+  <div class="why">Floating card with a down arrow into a docked bracket.</div>
+  <div class="id">Drawn: window + arrow · a2.svg</div>
+</div>
+<div class="card">
+  <div class="num">17</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9"/><path d="M7 9l7-7" stroke="#89b4fa"/><path d="M9.5 2H14v4.5" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9"/><path d="M7 9l7-7" stroke="#89b4fa"/><path d="M9.5 2H14v4.5" stroke="#89b4fa"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9"/><path d="M7 9l7-7" stroke="#89b4fa"/><path d="M9.5 2H14v4.5" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="title">Pop-out box</div>
+  <div class="why">Open box with a diagonal arrow, the familiar open-externally idiom.</div>
+  <div class="id">Drawn: window + arrow · a3.svg</div>
+</div>
+<div class="card">
+  <div class="num">18</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="4.5" width="6" height="7" rx="1"/><path d="M9 8h3" stroke="#89b4fa"/><path d="M11 6l2 2-2 2" stroke="#89b4fa"/><path d="M14.5 2v12"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="4.5" width="6" height="7" rx="1"/><path d="M9 8h3" stroke="#89b4fa"/><path d="M11 6l2 2-2 2" stroke="#89b4fa"/><path d="M14.5 2v12"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="4.5" width="6" height="7" rx="1"/><path d="M9 8h3" stroke="#89b4fa"/><path d="M11 6l2 2-2 2" stroke="#89b4fa"/><path d="M14.5 2v12"/></svg>
+</span></span></div>
+  <div class="title">Snap to edge</div>
+  <div class="why">Rectangle with an arrow toward a solid edge line.</div>
+  <div class="id">Drawn: window + arrow · a4.svg</div>
+</div>
+<div class="card">
+  <div class="num">19</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="10" y="1.5" width="4.5" height="13" rx="1"/><rect x="1.5" y="6" width="4" height="4" rx="1"/><path d="M7 8h1.5" stroke="#89b4fa"/><path d="M7.5 6.5L9 8l-1.5 1.5" stroke="#89b4fa" fill="none"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="10" y="1.5" width="4.5" height="13" rx="1"/><rect x="1.5" y="6" width="4" height="4" rx="1"/><path d="M7 8h1.5" stroke="#89b4fa"/><path d="M7.5 6.5L9 8l-1.5 1.5" stroke="#89b4fa" fill="none"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="10" y="1.5" width="4.5" height="13" rx="1"/><rect x="1.5" y="6" width="4" height="4" rx="1"/><path d="M7 8h1.5" stroke="#89b4fa"/><path d="M7.5 6.5L9 8l-1.5 1.5" stroke="#89b4fa" fill="none"/></svg>
+</span></span></div>
+  <div class="title">Float into column</div>
+  <div class="why">Small floating square pointing at a tall docked column.</div>
+  <div class="id">Drawn: window + arrow · a5.svg</div>
+</div></div><h2>Drawn: docking / layout</h2><div class='grid'>
+<div class="card">
+  <div class="num">20</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><rect x="9.5" y="4.5" width="3" height="7" fill="#89b4fa" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><rect x="9.5" y="4.5" width="3" height="7" fill="#89b4fa" stroke="#89b4fa"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><rect x="9.5" y="4.5" width="3" height="7" fill="#89b4fa" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="title">Screen Right Column</div>
+  <div class="why">Screen outline with the right column filled blue: docked column.</div>
+  <div class="id">Drawn: docking / layout · b1.svg</div>
+</div>
+<div class="card">
+  <div class="num">21</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2.75V13.25"/><rect x="2" y="2.75" width="7" height="5" rx="1"/><path d="M11 10.5L13.5 8 M11 10.5L13.5 13" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2.75V13.25"/><rect x="2" y="2.75" width="7" height="5" rx="1"/><path d="M11 10.5L13.5 8 M11 10.5L13.5 13" stroke="#89b4fa"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2.75V13.25"/><rect x="2" y="2.75" width="7" height="5" rx="1"/><path d="M11 10.5L13.5 8 M11 10.5L13.5 13" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="title">Card Into Slot</div>
+  <div class="why">Card with a chevron pointing down-right toward an edge rail.</div>
+  <div class="id">Drawn: docking / layout · b2.svg</div>
+</div>
+<div class="card">
+  <div class="num">22</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="2.75" width="6" height="10.5" rx="1"/><path d="M11 3V4 M11 7.5V8.5 M11 12V13" stroke="#89b4fa"/><path d="M14 3V13"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="2.75" width="6" height="10.5" rx="1"/><path d="M11 3V4 M11 7.5V8.5 M11 12V13" stroke="#89b4fa"/><path d="M14 3V13"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="2.75" width="6" height="10.5" rx="1"/><path d="M11 3V4 M11 7.5V8.5 M11 12V13" stroke="#89b4fa"/><path d="M14 3V13"/></svg>
+</span></span></div>
+  <div class="title">Perforated Tear-off</div>
+  <div class="why">Panel separated from the edge by a dashed perforation line.</div>
+  <div class="id">Drawn: docking / layout · b3.svg</div>
+</div>
+<div class="card">
+  <div class="num">23</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2L14 6 M6.5 5.5L10.5 9.5 M8.5 3.5L12.5 7.5 M8.5 3.5L6.5 5.5 M12.5 7.5L10.5 9.5"/><path d="M8.5 7.5L2.5 13.5" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2L14 6 M6.5 5.5L10.5 9.5 M8.5 3.5L12.5 7.5 M8.5 3.5L6.5 5.5 M12.5 7.5L10.5 9.5"/><path d="M8.5 7.5L2.5 13.5" stroke="#89b4fa"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2L14 6 M6.5 5.5L10.5 9.5 M8.5 3.5L12.5 7.5 M8.5 3.5L6.5 5.5 M12.5 7.5L10.5 9.5"/><path d="M8.5 7.5L2.5 13.5" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="title">Unpinned Pin</div>
+  <div class="why">Pin head with the needle pulled out in blue.</div>
+  <div class="id">Drawn: docking / layout · b4.svg</div>
+</div>
+<div class="card">
+  <div class="num">24</div>
+  <div class="mock"><span class="place">Seattle, Washington, US</span><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2.75H14"/><rect x="2" y="5.25" width="6" height="8" rx="1"/><path d="M11 8H14 M12.5 6.5L14 8L12.5 9.5" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="row"><span class="btn"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2.75H14"/><rect x="2" y="5.25" width="6" height="8" rx="1"/><path d="M11 8H14 M12.5 6.5L14 8L12.5 9.5" stroke="#89b4fa"/></svg>
+</span></span><span class="label">vs close</span><span class="btn"><span class="x">×</span></span>
+    <span class="big"><span class="svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="#cdd6f4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2.75H14"/><rect x="2" y="5.25" width="6" height="8" rx="1"/><path d="M11 8H14 M12.5 6.5L14 8L12.5 9.5" stroke="#89b4fa"/></svg>
+</span></span></div>
+  <div class="title">Bar To Side</div>
+  <div class="why">Bar with a hanging panel and a blue arrow moving it to the side edge.</div>
+  <div class="id">Drawn: docking / layout · b5.svg</div>
+</div></div>
+</body></html>

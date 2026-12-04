@@ -1,0 +1,86 @@
+[
+ {
+  "name": "nf-cod-layout_sidebar_right_dock",
+  "codepoint": "EC4B",
+  "char": "",
+  "why": "sidebar docked right"
+ },
+ {
+  "name": "nf-md-dock_right",
+  "codepoint": "F10AB",
+  "char": "󱂫",
+  "why": "dock at right edge"
+ },
+ {
+  "name": "nf-md-dock_window",
+  "codepoint": "F10AC",
+  "char": "󱂬",
+  "why": "window docked into a frame"
+ },
+ {
+  "name": "nf-md-window_restore",
+  "codepoint": "F05B2",
+  "char": "󰖲",
+  "why": "window restore/pop out"
+ },
+ {
+  "name": "nf-md-open_in_new",
+  "codepoint": "F03CC",
+  "char": "󰏌",
+  "why": "classic open in new / pop out"
+ },
+ {
+  "name": "nf-md-application_export",
+  "codepoint": "F0DAD",
+  "char": "󰶭",
+  "why": "app with arrow exiting"
+ },
+ {
+  "name": "nf-md-arrow_expand",
+  "codepoint": "F0616",
+  "char": "󰘖",
+  "why": "expand outward"
+ },
+ {
+  "name": "nf-md-pin_off",
+  "codepoint": "F0404",
+  "char": "󰐄",
+  "why": "unpin / release"
+ },
+ {
+  "name": "nf-md-view_column",
+  "codepoint": "F056D",
+  "char": "󰕭",
+  "why": "column layout"
+ },
+ {
+  "name": "nf-md-dock_left",
+  "codepoint": "F10AA",
+  "char": "󱂪",
+  "why": "dock at left edge"
+ },
+ {
+  "name": "nf-md-page_layout_sidebar_right",
+  "codepoint": "F06FE",
+  "char": "󰛾",
+  "why": "right sidebar layout"
+ },
+ {
+  "name": "nf-cod-multiple_windows",
+  "codepoint": "EB23",
+  "char": "",
+  "why": "multiple windows"
+ },
+ {
+  "name": "nf-cod-split_horizontal",
+  "codepoint": "EB56",
+  "char": "",
+  "why": "split pane"
+ },
+ {
+  "name": "nf-fa-up_right_from_square",
+  "codepoint": "F0B3",
+  "char": "",
+  "why": "external link box-arrow"
+ }
+]

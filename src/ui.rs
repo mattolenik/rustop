@@ -470,17 +470,15 @@ impl App {
         // The button first, at the right; the place line gets the width left of it.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             if self.detached {
-                if ui
-                    .button(RichText::new("×").size(18.0))
-                    .on_hover_text("Close")
-                    .clicked()
-                {
+                if icon_button(ui, "Close", close_icon).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-            } else if ui
-                .button("Detach")
-                .on_hover_text("Move into the workspace as a column")
-                .clicked()
+            } else if icon_button(
+                ui,
+                "Detach: move into the workspace as a column",
+                detach_icon,
+            )
+            .clicked()
             {
                 self.detached = detach();
             }
@@ -1081,6 +1079,55 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, _: &egui::Context, i: &mut egui::RawInput) {
         i.max_texture_side = Some(2048);
     }
+}
+
+/// A square button that paints its own icon, sized for the 18 px place line.
+fn icon_button(
+    ui: &mut egui::Ui,
+    tip: &str,
+    icon: fn(&egui::Painter, egui::Rect, Color32),
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+    let v = ui.style().interact(&resp);
+    ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
+    icon(ui.painter(), rect.shrink(4.0), theme::TEXT);
+    resp.on_hover_text(tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Maps a point on a 16-unit icon grid into `r`.
+fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
+    r.min + vec2(x, y) * (r.width() / 16.0)
+}
+
+/// A window under the bar, a blue arrow, a docked column
+/// (docs/icons/detach-candidates/c2.svg).
+fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: Color32) {
+    let s = r.width() / 16.0;
+    let line = Stroke::new(1.5 * s, ink);
+    let arrow = Stroke::new(1.5 * s, theme::BLUE);
+    let g = |x, y| grid(r, x, y);
+    let rect = |x, y, w, h| egui::Rect::from_min_size(g(x, y), vec2(w, h) * s);
+    p.rect_stroke(
+        rect(11.5, 1.5, 3.0, 13.0),
+        s,
+        line,
+        egui::StrokeKind::Middle,
+    );
+    p.line_segment([g(1.5, 1.5), g(9.5, 1.5)], line);
+    p.rect_stroke(rect(1.5, 3.5, 5.0, 5.5), s, line, egui::StrokeKind::Middle);
+    p.line_segment([g(7.25, 6.25), g(10.25, 6.25)], arrow);
+    p.add(egui::Shape::line(
+        vec![g(8.75, 4.75), g(10.25, 6.25), g(8.75, 7.75)],
+        arrow,
+    ));
+}
+
+fn close_icon(p: &egui::Painter, r: egui::Rect, ink: Color32) {
+    let line = Stroke::new(1.5 * r.width() / 16.0, ink);
+    let g = |x, y| grid(r, x, y);
+    p.line_segment([g(3.5, 3.5), g(12.5, 12.5)], line);
+    p.line_segment([g(12.5, 3.5), g(3.5, 12.5)], line);
 }
 
 /// Runs `weather-detach`, which turns this popup into a tiled column (sway).
