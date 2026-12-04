@@ -683,7 +683,8 @@ fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
     let g = |x, y| grid(r, x, y);
     let rect = |x, y, w, h| egui::Rect::from_min_size(g(x, y), egui::vec2(w, h) * s);
     p.rect_stroke(rect(11.5, 3.5, 3.0, 11.0), 1.0, line, egui::StrokeKind::Middle);
-    p.line_segment([g(1.5, 1.5), g(14.5, 1.5)], line);
+    // Out by half the stroke, so the bar reaches the rectangles' outer edges (lines have no caps).
+    p.line_segment([g(0.95, 1.5), g(15.05, 1.5)], line);
     p.rect_stroke(rect(1.5, 3.5, 5.0, 5.5), 1.0, line, egui::StrokeKind::Middle);
     p.line_segment([g(7.25, 6.25), g(10.25, 6.25)], arrow);
     p.add(egui::Shape::line(vec![g(8.75, 4.75), g(10.25, 6.25), g(8.75, 7.75)], arrow));
