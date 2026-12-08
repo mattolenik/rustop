@@ -1,4 +1,5 @@
 mod actions;
+mod brightness;
 mod clock;
 mod icons;
 mod lock;
@@ -33,7 +34,7 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     };
     let (tx, updates) = channel::channel::<Update>();
-    workers::spawn_all(tx.clone());
+    let brightness = workers::spawn_all(tx.clone());
     let (icon_req, icon_rx) = mpsc::channel::<String>();
     // The loader replies as Update::Icon on the same channel, so wl::run wakes and marks dirty.
     icons::spawn_loader(icon_rx, tx);
@@ -83,6 +84,9 @@ fn main() -> std::io::Result<()> {
             match a {
                 Action::Sway(cmd) => commander.run(cmd),
                 Action::Exec(argv) => actions::spawn_detached(&argv),
+                Action::Brightness(d) => {
+                    let _ = brightness.send(d);
+                }
             }
         }
     };

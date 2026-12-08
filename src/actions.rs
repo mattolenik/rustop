@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 pub enum Action {
     Sway(String),
     Exec(Vec<String>),
+    /// Brightness step in percent, for the DDC worker.
+    Brightness(i32),
 }
 
 fn exec(argv: &[&str]) -> Action {

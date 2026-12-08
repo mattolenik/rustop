@@ -72,6 +72,7 @@ pub struct BarState {
     pub mem: Option<Mem>,
     pub net: Vec<Net>,
     pub volume: Option<Volume>,
+    pub brightness: Option<u32>,
     pub weather: Option<Weather>,
     pub clock: (String, String),
 }
@@ -84,6 +85,8 @@ pub enum Update {
     Mem(Option<Mem>),
     Net(Vec<Net>),
     Volume(Option<Volume>),
+    /// Percent; `None`: no DDC/CI monitor, hide the item.
+    Brightness(Option<u32>),
     /// `None`: weatherd missing, or no place set.
     Weather(Option<Weather>),
     Tick,

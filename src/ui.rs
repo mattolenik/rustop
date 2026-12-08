@@ -46,6 +46,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         }
         Update::Net(n) => set(&mut s.net, n),
         Update::Volume(v) => set(&mut s.volume, v),
+        Update::Brightness(b) => set(&mut s.brightness, b),
         Update::Weather(w) => set(&mut s.weather, w),
         Update::Tick => set(&mut s.clock, clock::now_strings()),
         Update::Icon(..) => false, // textures live in main
@@ -276,6 +277,16 @@ fn right_side(ui: &mut Ui, s: &BarState, acts: &mut Vec<Action>) {
         match wheel(ui, &r) {
             d if d > 0.0 => acts.push(actions::vol_step(true)),
             d if d < 0.0 => acts.push(actions::vol_step(false)),
+            _ => {}
+        }
+    }
+
+    if let Some(b) = s.brightness {
+        sep(ui);
+        let r = text(ui, &format!("\u{f00df}  {b}%"), TEXT, None);
+        match wheel(ui, &r) {
+            d if d > 0.0 => acts.push(Action::Brightness(5)),
+            d if d < 0.0 => acts.push(Action::Brightness(-5)),
             _ => {}
         }
     }
