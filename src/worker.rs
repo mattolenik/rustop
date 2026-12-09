@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
@@ -85,17 +85,45 @@ fn pactl() -> Command {
     c
 }
 
+const DEADLINE: Duration = Duration::from_secs(2);
+const PENDING_TTL: Duration = Duration::from_secs(3);
+
+/// Runs a command, returning stdout on success; kills it and returns None after `dl`.
+fn exec(argv: &[String], dl: Duration) -> Option<String> {
+    let mut child = Command::new(&argv[0]).args(&argv[1..]).env("LC_MESSAGES", "C").env("LANGUAGE", "C")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut o = child.stdout.take()?;
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut b = String::new();
+        let _ = std::io::Read::read_to_string(&mut o, &mut b);
+        let _ = tx.send(b);
+    });
+    let got = rx.recv_timeout(dl).ok();
+    if got.is_none() { let _ = child.kill(); }
+    let ok = child.wait().ok()?.success();
+    got.filter(|_| ok)
+}
+
 fn run(argvs: &[Vec<String>]) {
-    for a in argvs {
-        let _ = Command::new(&a[0]).args(&a[1..]).env("LC_MESSAGES", "C")
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-            .status();
-    }
+    for a in argvs { let _ = exec(a, DEADLINE); }
 }
 
 fn out(args: &[&str]) -> Option<String> {
-    let o = pactl().args(["-f", "json"]).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    let mut a = v(&["pactl", "-f", "json"]);
+    a.extend(args.iter().map(|s| s.to_string()));
+    exec(&a, DEADLINE)
+}
+
+#[derive(Debug, PartialEq)]
+enum Fix { Keep, Done, Set(String) }
+
+/// Decides what to do with a pending profile switch on a fresh snapshot.
+fn pending_step(before: &Snapshot, card: &str, started: Instant, fresh: &Snapshot, now: Instant) -> Fix {
+    if now.duration_since(started) > PENDING_TTL || fresh.sinks.iter().any(|s| s.name == before.default_sink) {
+        return Fix::Done;
+    }
+    default_after_profile(before, fresh, card).map_or(Fix::Keep, Fix::Set)
 }
 
 fn refresh() -> Option<Snapshot> {
@@ -148,6 +176,7 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Status>) {
             ok
         };
         let mut snap = Snapshot::default();
+        let mut pending: Option<(Snapshot, String, Instant)> = None;
         let _ = st_tx.send(Status::Loading);
         if !publish(refresh(), &mut snap) { return; }
         while let Ok(first) = msg_rx.recv() {
@@ -155,14 +184,19 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Status>) {
             let down = matches!(msgs.last(), Some(Msg::Down));
             let cmds = coalesce(msgs.into_iter().filter_map(|m| if let Msg::Cmd(c) = m { Some(c) } else { None }).collect());
             for c in &cmds { run(&argvs(c, &snap)); }
-            let before = snap.clone();
-            let fresh = if down { None } else { refresh() };
-            let card = cmds.iter().rev().find_map(|c| if let Cmd::Profile(c, _) = c { Some(c) } else { None });
-            let fix = fresh.as_ref().zip(card).and_then(|(f, c)| default_after_profile(&before, f, c));
-            if let (Some(d), Some(f)) = (fix, &fresh) {
-                run(&argvs(&Cmd::DefaultSink(d), f));
-                if !publish(refresh(), &mut snap) { return; }
-                continue;
+            if let Some(card) = cmds.iter().rev().find_map(|c| if let Cmd::Profile(c, _) = c { Some(c.clone()) } else { None }) {
+                pending = Some((snap.clone(), card, Instant::now()));
+            }
+            let mut fresh = if down { None } else { refresh() };
+            let fix = fresh.as_ref().zip(pending.as_ref()).map(|(f, (b, c, t))| pending_step(b, c, *t, f, Instant::now()));
+            match (fix, &fresh) {
+                (Some(Fix::Set(d)), Some(f)) => {
+                    run(&argvs(&Cmd::DefaultSink(d), f));
+                    pending = None;
+                    fresh = refresh();
+                }
+                (Some(Fix::Done), _) => pending = None,
+                _ => {}
             }
             if !publish(fresh, &mut snap) { return; }
         }
@@ -210,6 +244,22 @@ mod tests {
         for l in ["Event 'change' on sink #68", "Event 'new' on sink-input #9", "Event 'remove' on source #3",
                   "Event 'new' on source-output #4", "Event 'change' on card #53", "Event 'change' on server #-1"] { assert!(is_relevant(l)); }
         assert!(!is_relevant("Event 'new' on client #9541"));
+    }
+    #[test] fn exec_times_out_promptly() {
+        let t = Instant::now();
+        assert_eq!(exec(&v(&["sleep", "5"]), Duration::from_millis(100)), None);
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert_eq!(exec(&v(&["echo", "hi"]), Duration::from_secs(2)), Some("hi\n".into()));
+    }
+    #[test] fn pending_waits_then_resolves_or_expires() {
+        let before = Snapshot { default_sink: "x.analog".into(), sinks: vec![dev("x.analog", "C")], ..Default::default() };
+        let none = Snapshot { default_sink: "o".into(), sinks: vec![dev("o", "D")], ..Default::default() };
+        let appeared = Snapshot { default_sink: "o".into(), sinks: vec![dev("x.iec958", "C")], ..Default::default() };
+        let t = Instant::now();
+        assert_eq!(pending_step(&before, "C", t, &none, t), Fix::Keep);
+        assert_eq!(pending_step(&before, "C", t, &appeared, t), Fix::Set("x.iec958".into()));
+        assert_eq!(pending_step(&before, "C", t, &none, t + Duration::from_secs(4)), Fix::Done);
+        assert_eq!(pending_step(&before, "C", t, &before, t), Fix::Done);
     }
     #[test] fn run_ignores_failed_command() { run(&[v(&["pactl","set-sink-volume","no-such-sink","5%"])]); }
     #[test] #[ignore] fn live_refresh() {
