@@ -22,8 +22,8 @@ running they start the service and retry.
 
 Launcher (Super+Space / Super+D / the bar's Apps button):
 
-- An empty search lists recently opened apps under Recents (hidden until you open one),
-  then every app.
+- An empty search lists the apps you opened most recently, a faint line, then every
+  other app by how often you open it.
 - Type to fuzzy-search apps, running windows, commands on `$PATH` and a web-search row.
 - Enter launches (or focuses the running app); Shift+Enter opens a second instance.
 - Up on an empty query shows past searches. `!w`, `!aw`, `!yt` etc. are DuckDuckGo bangs.
@@ -42,7 +42,7 @@ service after editing it.
 
 | Key | Default | What it does |
 |---|---|---|
-| `recent_items_count` | `6` | Apps listed under Recents; `0` hides the section |
+| `recent_items_count` | `6` | Recently opened apps listed first on an empty search; `0` lists none |
 
 Recently opened apps are kept in `$XDG_STATE_HOME/woodhouse/recents.txt`.
 

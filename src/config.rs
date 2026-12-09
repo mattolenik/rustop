@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 const DEFAULT: &str = "# Woodhouse preferences. Restart to apply: systemctl --user restart woodhouse\n\n\
-# Recently opened apps listed above the app list on an empty search (0 hides the section).\n\
+# Recently opened apps listed first, above a divider, on an empty search (0 lists none).\n\
 recent_items_count = 6\n";
 
 #[derive(Debug, PartialEq)]

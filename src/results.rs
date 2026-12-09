@@ -15,8 +15,6 @@ pub enum Row {
     Command(String),
     Run(String),
     Web(String),
-    /// A section title; never selected.
-    Header(&'static str),
 }
 
 pub struct Inputs<'a> {
@@ -26,7 +24,7 @@ pub struct Inputs<'a> {
     pub windows: &'a [Win],
     pub commands: &'a Commands,
     pub usage: &'a dyn Fn(&str) -> u32,
-    /// Apps to list above the others on an empty query, most recent first.
+    /// Apps to list first on an empty query, most recent first.
     pub recents: &'a [usize],
 }
 
@@ -37,13 +35,8 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
     if query.is_empty() {
         let mut order: Vec<usize> = (0..inp.apps.len()).collect();
         order.sort_by_key(|&i| (std::cmp::Reverse(usage(format!("app:{}", inp.apps[i].id))), inp.apps[i].name.to_lowercase()));
-        if !inp.recents.is_empty() {
-            rows.push(Row::Header("Recents"));
-            rows.extend(inp.recents.iter().map(|&i| row(i, vec![])));
-            rows.push(Row::Header("Applications"));
-        }
-        rows.extend(order.into_iter().map(|i| row(i, vec![])));
-        return rows;
+        order.retain(|i| !inp.recents.contains(i));
+        return inp.recents.iter().chain(&order).map(|&i| row(i, vec![])).collect();
     }
 
     let mut apps: Vec<(i32, u32, usize, Vec<usize>)> = Vec::new();
@@ -123,9 +116,9 @@ mod tests {
         let apps = [app("a.desktop", "A"), app("b.desktop", "B")];
         let a = |idx| Row::App { idx, running: false, hl: vec![] };
         let rows = run_with_recents("", &apps, &[], &cmds(&[]), &[], &[], &[1]);
-        assert_eq!(rows, vec![Row::Header("Recents"), a(1), Row::Header("Applications"), a(0), a(1)]);
+        assert_eq!(rows, vec![a(1), a(0)], "listed once, first");
         assert_eq!(run_with_recents("", &apps, &[], &cmds(&[]), &[], &[], &[]), vec![a(0), a(1)]);
-        assert!(!run_with_recents("b", &apps, &[], &cmds(&[]), &[], &[], &[1]).iter().any(|r| matches!(r, Row::Header(_))));
+        assert_eq!(run_with_recents("a", &apps, &[], &cmds(&[]), &[], &[], &[1])[0], Row::App { idx: 0, running: false, hl: vec![0] });
     }
 
     #[test]

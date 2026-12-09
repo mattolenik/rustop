@@ -86,7 +86,6 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         let history = d.launcher().mode == Mode::History;
         let queries = if history { d.history_queries() } else { Vec::new() };
         let n = if history { queries.len() } else { d.rows().len() };
-        let title = |i: usize| !history && matches!(d.rows().get(i), Some(Row::Header(_)));
         let mut sel = d.launcher().sel;
         let mut first = first_visible(ctx, sel);
         if n > 0 {
@@ -95,15 +94,12 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             let under = |first: usize| {
                 pos.filter(|p| list.contains(*p))
                     .map(|p| first + ((p.y - list.top()) / ROW_H) as usize)
-                    .filter(|&i| i < n.min(first + ROWS) && !title(i))
+                    .filter(|&i| i < n.min(first + ROWS))
             };
             // The wheel scrolls the list a row a notch; the row under the pointer, else the nearest one, is selected.
             if steps != 0 && pos.is_some_and(|p| card.contains(p)) {
                 first = first.saturating_add_signed(steps).min(n.saturating_sub(ROWS));
                 sel = under(first).unwrap_or(sel.clamp(first, (first + ROWS - 1).min(n - 1)));
-                if title(sel) {
-                    sel += 1; // a section title is never last
-                }
             }
             // Only a moving pointer selects, so a resting one does not undo the arrow keys.
             if moved && let Some(i) = under(first) {
@@ -115,15 +111,15 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         let mut clicked = None;
         for i in first..n.min(first + ROWS) {
             let rect = Rect::from_min_size(list.min + vec2(0.0, (i - first) as f32 * ROW_H), vec2(list.width(), ROW_H));
-            let item = match (queries.get(i), &d.rows().get(i)) {
-                (Some(q), _) => Item { icon: None, glyph: HISTORY, text: hl_job(q, &[]), tag: String::new() },
-                (None, Some(Row::Header(t))) => {
-                    p.text(pos2(rect.left() + 10.0, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, *t, FontId::proportional(FONT_SIZE - 2.0), DIM);
-                    continue;
-                }
-                (None, _) => row_item(d, &d.rows()[i], icons),
+            let item = match queries.get(i) {
+                Some(q) => Item { icon: None, glyph: HISTORY, text: hl_job(q, &[]), tag: String::new() },
+                None => row_item(d, &d.rows()[i], icons),
             };
             paint_row(&p, rect, i == sel, item);
+            if !history && i + 1 == d.recent_rows() && i + 1 < n {
+                // Faint line between the recently opened apps and the rest.
+                p.hline(rect.x_range().shrink(8.0), rect.bottom(), Stroke::new(1.0, LINE));
+            }
             if ui.interact(rect, Id::unique(("row", i)), Sense::click()).clicked() {
                 clicked = Some(i);
             }
@@ -321,7 +317,6 @@ fn row_item<'a>(d: &Daemon, row: &Row, icons: &'a HashMap<String, TextureHandle>
         Row::Command(n) => item(None, "$", hl_job(n, &[]), "command"),
         Row::Run(q) => item(None, "$", hl_job(&format!("Run {q}"), &[]), ""),
         Row::Web(q) => item(None, WEB, hl_job(&format!("Search the web for \"{q}\""), &[]), ""),
-        Row::Header(t) => item(None, "", hl_job(t, &[]), ""),
     }
 }
 

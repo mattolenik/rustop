@@ -65,6 +65,8 @@ pub struct Daemon {
     saver: Option<mpsc::Sender<History>>,
     /// How many recently opened apps head the empty query's list.
     recent_count: usize,
+    /// How many of `rows` are those recent apps.
+    recent_rows: usize,
 }
 
 impl Daemon {
@@ -96,11 +98,17 @@ impl Daemon {
             seeded: false,
             saver,
             recent_count,
+            recent_rows: 0,
         }
     }
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// How many leading rows are recently opened apps (the launcher draws a line under them).
+    pub fn recent_rows(&self) -> usize {
+        self.recent_rows
     }
 
     pub fn view(&self) -> View {
@@ -217,8 +225,7 @@ impl Daemon {
             }
             View::Launcher => {
                 let history = self.history.queries();
-                let selectable: Vec<bool> = self.rows.iter().map(|r| !matches!(r, Row::Header(_))).collect();
-                match self.launcher.key(k, &selectable, &history) {
+                match self.launcher.key(k, self.rows.len(), &history) {
                     Outcome::None => Vec::new(),
                     Outcome::Close => self.hide(),
                     Outcome::FillQuery(_) => {
@@ -257,7 +264,7 @@ impl Daemon {
     fn activate(&mut self, row: usize, new_instance: bool) -> Vec<Effect> {
         let query = self.launcher.query.trim().to_string();
         let (effect, key) = match self.rows.get(row) {
-            None | Some(Row::Header(_)) => return Vec::new(),
+            None => return Vec::new(),
             Some(Row::App { idx, .. }) => {
                 let app = &self.apps[*idx];
                 self.history.push_recent(&app.id);
@@ -338,7 +345,6 @@ impl Daemon {
             Row::Command(n) => format!("cmd:{n}"),
             Row::Run(q) => format!("run:{q}"),
             Row::Web(q) => format!("web:{q}"),
-            Row::Header(_) => return None,
         })
     }
 
@@ -364,8 +370,10 @@ impl Daemon {
         wins.sort_by_key(|w| mru.iter().position(|c| *c == w.con_id).unwrap_or(usize::MAX));
         let recents: Vec<usize> =
             self.history.recents().filter_map(|id| self.apps.iter().position(|a| a.id == id)).take(self.recent_count).collect();
+        let query = self.launcher.query.trim();
+        self.recent_rows = if query.is_empty() { recents.len() } else { 0 };
         self.rows = results::build(
-            self.launcher.query.trim(),
+            query,
             &results::Inputs {
                 apps: &self.apps,
                 running: &self.running,
@@ -377,10 +385,6 @@ impl Daemon {
         );
         if self.launcher.mode == Mode::Search {
             self.launcher.sel = self.launcher.sel.min(self.rows.len().saturating_sub(1));
-            // A section title is never last, so the row after it is there.
-            if matches!(self.rows.get(self.launcher.sel), Some(Row::Header(_))) {
-                self.launcher.sel += 1;
-            }
         }
     }
 }
@@ -597,17 +601,17 @@ mod tests {
         let mut d = daemon(vec![], None);
         d.on_msg(Msg::Apps(vec![app("firefox.desktop", "Firefox"), app("gimp.desktop", "Gimp")]));
         d.on_msg(Msg::Ctl(Cmd::Apps));
-        assert!(!d.rows().iter().any(|r| matches!(r, Row::Header(_))), "no recents yet");
+        assert_eq!(d.recent_rows(), 0, "no recents yet");
         type_query(&mut d, "gimp");
         d.on_key(Key::Enter);
         d.on_msg(Msg::Ctl(Cmd::Apps));
-        assert_eq!(d.rows()[..3], [Row::Header("Recents"), Row::App { idx: 1, running: false, hl: vec![] }, Row::Header("Applications")]);
-        assert_eq!(d.launcher.sel, 1, "the first recent, not its title");
-        d.on_key(Key::Down);
-        assert_eq!(d.launcher.sel, 3, "Down steps over the Applications title");
+        let a = |idx| Row::App { idx, running: false, hl: vec![] };
+        assert_eq!((d.rows(), d.recent_rows(), d.launcher.sel), (&[a(1), a(0)][..], 1, 0));
+        type_query(&mut d, "g");
+        assert_eq!(d.recent_rows(), 0, "only on an empty search");
         d.recent_count = 0;
-        d.on_query_edited();
-        assert!(!d.rows().iter().any(|r| matches!(r, Row::Header(_))), "0 hides the section");
+        type_query(&mut d, "");
+        assert_eq!(d.recent_rows(), 0, "0 shows none");
     }
 
     #[test]
