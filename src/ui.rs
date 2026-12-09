@@ -14,7 +14,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const SPEAKER: &str = "\u{f057e}";
 const SPEAKER_OFF: &str = "\u{f075f}";
@@ -34,13 +34,26 @@ fn volumes(s: &Snapshot) -> HashMap<String, u8> {
     sinks.chain(sources).chain(streams).collect()
 }
 
-/// Drops overrides the new snapshot has caught up with or whose target is gone.
-/// shortcut: an outside change landing in the same refresh as ours leaves the override stuck
-/// until the next change to that target; add a command sequence number if that shows up.
-fn prune(overrides: &mut HashMap<String, u8>, new: &HashMap<String, u8>) {
-    overrides.retain(|k, v| new.get(k).is_some_and(|n| n != v));
+/// How long a released slider keeps showing the user's value while the snapshot disagrees
+/// (pactl rounding, a failed command, or an outside change).
+const HOLD: Duration = Duration::from_secs(1);
+
+/// Whether a slider override stays: not once the snapshot agrees or the target is gone;
+/// yes while held; otherwise for `HOLD` after the last change.
+fn keep_override(value: u8, set_at: Instant, current: Option<u8>, held: bool, now: Instant) -> bool {
+    match current {
+        None => false,
+        Some(c) if c == value => false,
+        _ => held || now.duration_since(set_at) < HOLD,
+    }
 }
 
+/// Values the user set (with when), shown instead of the snapshot until the worker catches up.
+#[derive(Default)]
+struct Sliders {
+    set: HashMap<String, (u8, Instant)>,
+    held: Option<String>,
+}
 
 pub struct App {
     focused: bool,
@@ -56,7 +69,7 @@ pub struct App {
     /// Requested keys; None until loaded (or when there is no icon).
     icons: HashMap<String, Option<TextureHandle>>,
     /// Slider key -> value the user set, shown instead of the snapshot until the worker catches up.
-    sliders: HashMap<String, u8>,
+    sliders: Sliders,
 }
 
 impl App {
@@ -77,7 +90,7 @@ impl App {
             icon_tx,
             icon_rx,
             icons: HashMap::new(),
-            sliders: HashMap::new(),
+            sliders: Sliders::default(),
         }
     }
 
@@ -98,9 +111,6 @@ impl App {
     fn drain(&mut self, ctx: &egui::Context) {
         let mut changed = false;
         while let Ok(s) = self.rx.try_recv() {
-            if let Status::Ready(snap) = &s {
-                prune(&mut self.sliders, &volumes(snap));
-            }
             self.status = s;
             changed = true;
         }
@@ -120,6 +130,17 @@ impl App {
             if want != self.meter.as_ref().map(Meter::source) {
                 self.meter = None; // parec on the old source goes away before the new one starts
                 self.meter = want.and_then(|src| Meter::start(src, ctx.clone()));
+            }
+        }
+        if !self.sliders.set.is_empty() {
+            let now = Instant::now();
+            let vols = match &self.status { Status::Ready(s) => volumes(s), _ => HashMap::new() };
+            let held = self.sliders.held.clone();
+            self.sliders.set.retain(|k, (v, t)| keep_override(*v, *t, vols.get(k).copied(), held.as_ref() == Some(k), now));
+            // Wake up to drop released overrides the snapshot never confirms; stops once none are left.
+            let due = self.sliders.set.iter().filter(|(k, _)| held.as_ref() != Some(*k)).map(|(_, (_, t))| *t + HOLD).min();
+            if let Some(due) = due {
+                ctx.request_repaint_after(due.saturating_duration_since(now));
             }
         }
         while let Ok((key, img)) = self.icon_rx.try_recv() {
@@ -306,16 +327,23 @@ fn left<R>(ui: &mut Ui, reserve: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// Mute toggle, slider and percent; returns (mute clicked, new volume).
-fn volume_row(ui: &mut Ui, sliders: &mut HashMap<String, u8>, key: String, glyphs: [&str; 2], muted: bool, volume: u8) -> (bool, Option<u8>) {
+fn volume_row(ui: &mut Ui, sliders: &mut Sliders, key: String, glyphs: [&str; 2], muted: bool, volume: u8) -> (bool, Option<u8>) {
     ui.horizontal(|ui| {
         let (glyph, color, tip) = if muted { (glyphs[1], theme::RED, "Unmute") } else { (glyphs[0], theme::TEXT, "Mute") };
         let mute = ui.add(Button::new(RichText::new(glyph).size(18.0).color(color)).frame(false)).on_hover_text(tip).clicked();
-        let mut v = sliders.get(&key).copied().unwrap_or(volume.min(100));
+        let mut v = sliders.set.get(&key).map_or(volume.min(100), |(v, _)| *v);
         ui.spacing_mut().slider_width = (ui.available_width() - 48.0).max(40.0);
         let r = ui.add(Slider::new(&mut v, 0..=100).show_value(false));
         ui.label(format!("{v}%"));
         if r.changed() {
-            sliders.insert(key, v);
+            sliders.set.insert(key.clone(), (v, Instant::now()));
+        }
+        if r.dragged() {
+            sliders.held = Some(key);
+        } else if sliders.held.as_ref() == Some(&key) {
+            sliders.held = None;
+            // logic() already ran this frame with the slider held, so it scheduled no wake-up.
+            ui.ctx().request_repaint_after(HOLD);
         }
         (mute, r.changed().then_some(v))
     })
@@ -384,11 +412,13 @@ mod tests {
     }
 
     #[test]
-    fn overrides_persist_until_caught_up() {
-        let m = |kv: &[(&str, u8)]| kv.iter().map(|(k, v)| (k.to_string(), *v)).collect::<HashMap<_, _>>();
-        let mut o = m(&[("a", 50), ("b", 30), ("c", 10)]);
-        // a: worker lagging (or mid-drag value), keep. b: caught up. c: gone.
-        prune(&mut o, &m(&[("a", 35), ("b", 30)]));
-        assert_eq!(o, m(&[("a", 50)]));
+    fn override_keep_rules() {
+        let t = Instant::now();
+        let later = t + Duration::from_millis(1500);
+        assert!(!keep_override(50, t, Some(50), false, t), "caught up");
+        assert!(keep_override(50, t, Some(35), false, t + Duration::from_millis(500)), "lagging");
+        assert!(!keep_override(50, t, Some(56), false, later), "never confirmed");
+        assert!(keep_override(50, t, Some(35), true, later), "still dragging");
+        assert!(!keep_override(50, t, None, true, t), "target gone");
     }
 }
