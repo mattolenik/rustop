@@ -25,7 +25,8 @@ Launcher (Super+Space / Super+D / the bar's Apps button):
 - Type to fuzzy-search apps, running windows, commands on `$PATH` and a web-search row.
 - Enter launches (or focuses the running app); Shift+Enter opens a second instance.
 - Up on an empty query shows past searches. `!w`, `!aw`, `!yt` etc. are DuckDuckGo bangs.
-- Esc or a click outside closes.
+- Ctrl+Enter runs the typed text as a shell command.
+- Esc clears the typed text; Esc on an empty search closes. A click outside also closes.
 
 Switcher (Alt+Tab / Alt+Shift+Tab): windows in most-recently-used order, minimized
 ones last. A quick tap goes to the previous window; hold Alt to step, release to switch.
