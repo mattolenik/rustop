@@ -16,6 +16,21 @@ pub fn to_egui(ev: &KeyEvent, mods: Modifiers, pressed: bool) -> Vec<Event> {
     out
 }
 
+/// A held key's repeat, marked as one. Esc and Enter don't repeat: a held Esc would clear
+/// the query and then close, a held Enter would launch twice.
+pub fn repeat(ev: &KeyEvent, mods: Modifiers) -> Vec<Event> {
+    if matches!(ev.keysym, Keysym::Escape | Keysym::Return | Keysym::KP_Enter) {
+        return Vec::new();
+    }
+    let mut out = to_egui(ev, mods, true);
+    for e in &mut out {
+        if let Event::Key { repeat, .. } = e {
+            *repeat = true;
+        }
+    }
+    out
+}
+
 fn key(sym: Keysym) -> Option<Key> {
     Some(match sym {
         Keysym::Return | Keysym::KP_Enter => Key::Enter,
@@ -94,6 +109,15 @@ mod tests {
     fn shift_tab_is_tab_with_shift() {
         let e = to_egui(&ev(Keysym::ISO_Left_Tab, ""), Modifiers { shift: true, ..Default::default() }, true);
         assert!(matches!(e[..], [Event::Key { key: Key::Tab, modifiers, .. }] if modifiers.shift));
+    }
+
+    #[test]
+    fn repeats_are_marked_and_skip_esc_enter() {
+        let m = Modifiers::default();
+        assert!(matches!(repeat(&ev(Keysym::Down, ""), m)[..], [Event::Key { key: Key::ArrowDown, repeat: true, .. }]));
+        assert!(repeat(&ev(Keysym::Escape, "\u{1b}"), m).is_empty());
+        assert!(repeat(&ev(Keysym::Return, "\r"), m).is_empty());
+        assert_eq!(text(&repeat(&ev(Keysym::a, "a"), m)), Some("a"));
     }
 
     #[test]

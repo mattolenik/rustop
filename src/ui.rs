@@ -122,8 +122,10 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
     let (order, sel) = (s.order.clone(), s.sel);
     ctx.root_ui(|ui| {
         let screen = ui.max_rect();
-        let per_row = (((screen.width() * 0.8 + GAP) / (TILE_W + GAP)) as usize).clamp(1, order.len().max(1));
-        let rows = order.len().div_ceil(per_row).max(1);
+        let (per_row, shown) = grid(order.len(), sel, screen.size());
+        let first = shown.start;
+        let shown = &order[shown];
+        let rows = shown.len().div_ceil(per_row).max(1);
         let block = vec2(per_row as f32 * (TILE_W + GAP) - GAP, rows as f32 * (TILE_H + GAP) - GAP);
         let card = Rect::from_center_size(screen.center(), block + Vec2::splat(2.0 * GAP));
         if scrim(ui, screen, card) {
@@ -134,13 +136,13 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         if order.is_empty() {
             p.text(card.center(), Align2::CENTER_CENTER, "No windows", FontId::proportional(FONT_SIZE), DIM);
         }
-        for (i, con) in order.iter().enumerate() {
+        for (i, con) in shown.iter().enumerate() {
             let (r, c) = (i / per_row, i % per_row);
             // The last row may be partial: center it too.
-            let in_row = (order.len() - r * per_row).min(per_row) as f32;
+            let in_row = (shown.len() - r * per_row).min(per_row) as f32;
             let x = card.center().x - (in_row * (TILE_W + GAP) - GAP) / 2.0 + c as f32 * (TILE_W + GAP);
             let tile = Rect::from_min_size(pos2(x, card.top() + GAP + r as f32 * (TILE_H + GAP)), vec2(TILE_W, TILE_H));
-            if i == sel {
+            if first + i == sel {
                 p.rect(tile, 8.0, SURFACE0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
             }
             let Some(w) = d.snapshot().wins.iter().find(|w| w.con_id == *con) else { continue };
@@ -158,6 +160,16 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         }
     });
     fx
+}
+
+/// Switcher tiles a row, and the windows shown: rows wrap past 80 % of the output's width,
+/// and past 80 % of its height only the page holding the selection is shown.
+fn grid(n: usize, sel: usize, screen: Vec2) -> (usize, std::ops::Range<usize>) {
+    let fit = |len: f32, tile: f32| (((len * 0.8 + GAP) / (tile + GAP)) as usize).max(1);
+    let per_row = fit(screen.x, TILE_W).min(n.max(1));
+    let page = per_row * fit(screen.y, TILE_H);
+    let first = sel / page * page;
+    (per_row, first.min(n)..n.min(first + page))
 }
 
 /// Removes the key presses `map` recognises from this frame's input, in order.
@@ -300,11 +312,18 @@ fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<Strin
         }
         None => big_icon(p, icons, &icon, art.center()),
     }
-    let g = p.layout(title, FontId::proportional(20.0), TEXT, pane.width());
+    let g = p.layout_job(clipped(title, 20.0, TEXT, pane.width(), 1));
     let y = art.bottom() + 16.0;
     p.galley(pos2(pane.center().x - g.size().x / 2.0, y), g.clone(), TEXT);
-    let s = p.layout(sub, FontId::proportional(16.0), DIM, pane.width());
+    let s = p.layout_job(clipped(sub, 16.0, DIM, pane.width(), 3));
     p.galley(pos2(pane.center().x - s.size().x / 2.0, y + g.size().y + 8.0), s, DIM);
+}
+
+/// `text` wrapped at `width` to at most `rows` lines, the last one ending in "…".
+fn clipped(text: String, size: f32, color: Color32, width: f32, rows: usize) -> LayoutJob {
+    let mut job = LayoutJob::single_section(text, TextFormat::simple(FontId::proportional(size), color));
+    job.wrap = TextWrapping { max_width: width, max_rows: rows, break_anywhere: rows == 1, overflow_character: Some('…') };
+    job
 }
 
 fn big_icon(p: &Painter, icons: &HashMap<String, TextureHandle>, name: &str, center: egui::Pos2) {
@@ -354,6 +373,15 @@ mod tests {
         let job = hl_job("Firefox", &[0, 1, 4]);
         let runs: Vec<(&str, bool)> = job.sections.iter().map(|s| (&job.text[s.byte_range.start.0..s.byte_range.end.0], s.format.color == WARN)).collect();
         assert_eq!(runs, [("Fi", true), ("re", false), ("f", true), ("ox", false)]);
+    }
+
+    #[test]
+    fn switcher_grid_pages_to_the_selection() {
+        let screen = vec2(1920.0, 1080.0); // 4 tiles a row, 3 rows in 80 %
+        assert_eq!(grid(30, 13, screen), (4, 12..24));
+        assert_eq!(grid(30, 29, screen), (4, 24..30));
+        assert_eq!(grid(2, 1, screen), (2, 0..2));
+        assert_eq!(grid(0, 0, screen), (1, 0..0));
     }
 
     #[test]

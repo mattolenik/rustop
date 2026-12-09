@@ -216,7 +216,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, watch_poke: mpsc::Sen
         last_draw = Some(Instant::now());
         app.dirty = false;
 
-        let raw = raw_input((w, h), app.scale, start, std::mem::take(&mut app.events));
+        let raw = raw_input((w, h), app.scale, start, next_batch(&mut app.events));
         let mut fx = Vec::new();
         let out = ctx.run_pass(raw, |ctx| {
             for (key, img) in app.pending_icons.drain(..) {
@@ -243,7 +243,8 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, watch_poke: mpsc::Sen
         app.apply(fx);
 
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
-        let wake = (delay != Duration::MAX && app.layer.is_some()).then(|| delay.max(MIN_FRAME));
+        let queued = (app.layer.is_some() && !app.events.is_empty()).then_some(MIN_FRAME);
+        let wake = (delay != Duration::MAX && app.layer.is_some()).then(|| delay.max(MIN_FRAME)).or(queued);
         arm_repaint(&handle, &mut repaint, wake);
     }
 }
@@ -259,6 +260,25 @@ fn raw_input((w, h): (u32, u32), scale: i32, start: Instant, events: Vec<egui::E
     };
     raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale as f32);
     raw
+}
+
+/// One pass's events: up to the first key press that typed nothing (Enter, Esc, arrows…)
+/// after typed text. The UI takes keys before the TextEdit applies text, so this keeps
+/// "fi" + Enter in order; the rest stays queued for the next pass.
+fn next_batch(events: &mut Vec<egui::Event>) -> Vec<egui::Event> {
+    let mut typed = false;
+    let cut = (0..events.len())
+        .find(|&i| match &events[i] {
+            egui::Event::Text(_) => {
+                typed = true;
+                false
+            }
+            egui::Event::Key { pressed: true, .. } => typed && !matches!(events.get(i + 1), Some(egui::Event::Text(_))),
+            _ => false,
+        })
+        .unwrap_or(events.len());
+    let rest = events.split_off(cut);
+    std::mem::replace(events, rest)
 }
 
 /// Logs `res`'s error only when a streak of errors starts, not on every frame.
@@ -422,8 +442,12 @@ impl App {
     }
 
     fn key(&mut self, ev: KeyEvent, pressed: bool) {
+        self.push(keyboard::to_egui(&ev, self.mods, pressed));
+    }
+
+    fn push(&mut self, events: Vec<egui::Event>) {
         if self.layer.is_some() {
-            self.events.extend(keyboard::to_egui(&ev, self.mods, pressed));
+            self.events.extend(events);
             self.dirty = true;
         }
     }
@@ -515,7 +539,7 @@ impl KeyboardHandler for App {
         self.key(ev, true);
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, ev: KeyEvent) {
-        self.key(ev, true);
+        self.push(keyboard::repeat(&ev, self.mods));
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, ev: KeyEvent) {
         self.key(ev, false);
@@ -542,7 +566,10 @@ impl SeatHandler for App {
         }
         if cap == Capability::Keyboard && self.keyboard.is_none() {
             // Client-side repeat (sctk's calloop timer), so held arrows repeat.
-            let repeat = Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, ev| app.key(ev, true));
+            let repeat = Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, ev: KeyEvent| {
+                let events = keyboard::repeat(&ev, app.mods);
+                app.push(events);
+            });
             self.keyboard = self.seat_state.get_keyboard_with_repeat(qh, &seat, None, self.handle.clone(), repeat).ok();
         }
     }
@@ -595,3 +622,32 @@ impl Dispatch2<WlBuffer, App> for Ignore {
 
 delegate_registry!(App);
 delegate_dispatch2!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key};
+
+    fn key(key: Key) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }
+    }
+    fn text(t: &str) -> Event {
+        Event::Text(t.into())
+    }
+
+    #[test]
+    fn typed_text_lands_before_a_later_enter() {
+        let mut q = vec![key(Key::F), text("f"), key(Key::I), text("i"), key(Key::Enter), key(Key::ArrowDown)];
+        assert_eq!(next_batch(&mut q), [key(Key::F), text("f"), key(Key::I), text("i")]);
+        assert_eq!(q, [key(Key::Enter), key(Key::ArrowDown)]);
+        assert_eq!(next_batch(&mut q), [key(Key::Enter), key(Key::ArrowDown)]);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn keys_before_text_stay_in_one_pass() {
+        let mut q = vec![key(Key::Escape), key(Key::F), text("f")];
+        assert_eq!(next_batch(&mut q).len(), 3);
+        assert!(q.is_empty());
+    }
+}
