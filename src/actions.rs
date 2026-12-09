@@ -1,5 +1,4 @@
 use crate::model::ScratchWin;
-use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,12 +72,16 @@ pub fn spawn_detached(argv: &[String]) {
         eprintln!("statusbar: spawn_detached: empty argv");
         return;
     };
-    match Command::new(prog)
+    // setsid -f forks and exits, so the program reparents away from the bar and task
+    // managers don't count its memory as the bar's.
+    // shortcut: a missing `prog` is no longer logged (setsid's error goes to null); log setsid's stderr if that matters.
+    match Command::new("setsid")
+        .arg("-f")
+        .arg(prog)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0)
         .spawn()
     {
         // Reap on a throwaway thread so the child never lingers as a zombie.
