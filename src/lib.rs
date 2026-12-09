@@ -1,3 +1,4 @@
+pub mod pa;
 pub mod lock;
 pub mod sway_focus;
 pub mod theme;
