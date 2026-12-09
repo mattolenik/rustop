@@ -22,6 +22,8 @@ running they start the service and retry.
 
 Launcher (Super+Space / Super+D / the bar's Apps button):
 
+- An empty search lists recently opened apps under Recents (hidden until you open one),
+  then every app.
 - Type to fuzzy-search apps, running windows, commands on `$PATH` and a web-search row.
 - Enter launches (or focuses the running app); Shift+Enter opens a second instance.
 - Up on an empty query shows past searches. `!w`, `!aw`, `!yt` etc. are DuckDuckGo bangs.
@@ -31,6 +33,18 @@ Launcher (Super+Space / Super+D / the bar's Apps button):
 
 Switcher (Alt+Tab / Alt+Shift+Tab): windows in most-recently-used order, minimized
 ones last. A quick tap goes to the previous window; hold Alt to step, release to switch.
+
+## Configuration
+
+`$XDG_CONFIG_HOME/woodhouse/woodhouse.ini` (usually `~/.config/woodhouse/woodhouse.ini`),
+written with the defaults on first start and read when the daemon starts, so restart the
+service after editing it.
+
+| Key | Default | What it does |
+|---|---|---|
+| `recent_items_count` | `6` | Apps listed under Recents; `0` hides the section |
+
+Recently opened apps are kept in `$XDG_STATE_HOME/woodhouse/recents.txt`.
 
 ## Install
 

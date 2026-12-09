@@ -15,6 +15,8 @@ pub enum Row {
     Command(String),
     Run(String),
     Web(String),
+    /// A section title; never selected.
+    Header(&'static str),
 }
 
 pub struct Inputs<'a> {
@@ -24,6 +26,8 @@ pub struct Inputs<'a> {
     pub windows: &'a [Win],
     pub commands: &'a Commands,
     pub usage: &'a dyn Fn(&str) -> u32,
+    /// Apps to list above the others on an empty query, most recent first.
+    pub recents: &'a [usize],
 }
 
 pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
@@ -33,7 +37,13 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
     if query.is_empty() {
         let mut order: Vec<usize> = (0..inp.apps.len()).collect();
         order.sort_by_key(|&i| (std::cmp::Reverse(usage(format!("app:{}", inp.apps[i].id))), inp.apps[i].name.to_lowercase()));
-        return order.into_iter().map(|i| row(i, vec![])).collect();
+        if !inp.recents.is_empty() {
+            rows.push(Row::Header("Recents"));
+            rows.extend(inp.recents.iter().map(|&i| row(i, vec![])));
+            rows.push(Row::Header("Applications"));
+        }
+        rows.extend(order.into_iter().map(|i| row(i, vec![])));
+        return rows;
     }
 
     let mut apps: Vec<(i32, u32, usize, Vec<usize>)> = Vec::new();
@@ -99,9 +109,23 @@ mod tests {
     }
 
     fn run(q: &str, apps: &[App], wins: &[Win], c: &Commands, running: &[&str], usage: &[(&str, u32)]) -> Vec<Row> {
+        run_with_recents(q, apps, wins, c, running, usage, &[])
+    }
+
+    fn run_with_recents(q: &str, apps: &[App], wins: &[Win], c: &Commands, running: &[&str], usage: &[(&str, u32)], recents: &[usize]) -> Vec<Row> {
         let running = running.iter().map(|s| s.to_string()).collect();
         let f = |k: &str| usage.iter().find(|(n, _)| *n == k).map_or(0, |(_, v)| *v);
-        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f })
+        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, recents })
+    }
+
+    #[test]
+    fn recents_head_the_empty_query_only() {
+        let apps = [app("a.desktop", "A"), app("b.desktop", "B")];
+        let a = |idx| Row::App { idx, running: false, hl: vec![] };
+        let rows = run_with_recents("", &apps, &[], &cmds(&[]), &[], &[], &[1]);
+        assert_eq!(rows, vec![Row::Header("Recents"), a(1), Row::Header("Applications"), a(0), a(1)]);
+        assert_eq!(run_with_recents("", &apps, &[], &cmds(&[]), &[], &[], &[]), vec![a(0), a(1)]);
+        assert!(!run_with_recents("b", &apps, &[], &cmds(&[]), &[], &[], &[1]).iter().any(|r| matches!(r, Row::Header(_))));
     }
 
     #[test]

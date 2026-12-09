@@ -63,11 +63,13 @@ pub struct Daemon {
     seeded: bool,
     /// The single history writer; None disables saving.
     saver: Option<mpsc::Sender<History>>,
+    /// How many recently opened apps head the empty query's list.
+    recent_count: usize,
 }
 
 impl Daemon {
     /// `save_dir` None disables saving (tests); otherwise one writer thread saves every history clone there.
-    pub fn new(history: History, save_dir: Option<PathBuf>) -> Daemon {
+    pub fn new(history: History, save_dir: Option<PathBuf>, recent_count: usize) -> Daemon {
         let saver = save_dir.map(|dir| {
             let (tx, rx) = mpsc::channel::<History>();
             std::thread::spawn(move || {
@@ -93,6 +95,7 @@ impl Daemon {
             sched: Sched::default(),
             seeded: false,
             saver,
+            recent_count,
         }
     }
 
@@ -214,7 +217,8 @@ impl Daemon {
             }
             View::Launcher => {
                 let history = self.history.queries();
-                match self.launcher.key(k, self.rows.len(), &history) {
+                let selectable: Vec<bool> = self.rows.iter().map(|r| !matches!(r, Row::Header(_))).collect();
+                match self.launcher.key(k, &selectable, &history) {
                     Outcome::None => Vec::new(),
                     Outcome::Close => self.hide(),
                     Outcome::FillQuery(_) => {
@@ -253,9 +257,10 @@ impl Daemon {
     fn activate(&mut self, row: usize, new_instance: bool) -> Vec<Effect> {
         let query = self.launcher.query.trim().to_string();
         let (effect, key) = match self.rows.get(row) {
-            None => return Vec::new(),
+            None | Some(Row::Header(_)) => return Vec::new(),
             Some(Row::App { idx, .. }) => {
                 let app = &self.apps[*idx];
+                self.history.push_recent(&app.id);
                 let win = best_window(*idx, &self.apps, &self.snapshot.wins, &self.mru).filter(|_| !new_instance);
                 let e = match win {
                     Some(con) => self.focus(con),
@@ -333,6 +338,7 @@ impl Daemon {
             Row::Command(n) => format!("cmd:{n}"),
             Row::Run(q) => format!("run:{q}"),
             Row::Web(q) => format!("web:{q}"),
+            Row::Header(_) => return None,
         })
     }
 
@@ -356,6 +362,8 @@ impl Daemon {
         let mru = self.mru.order();
         let mut wins = self.snapshot.wins.clone();
         wins.sort_by_key(|w| mru.iter().position(|c| *c == w.con_id).unwrap_or(usize::MAX));
+        let recents: Vec<usize> =
+            self.history.recents().filter_map(|id| self.apps.iter().position(|a| a.id == id)).take(self.recent_count).collect();
         self.rows = results::build(
             self.launcher.query.trim(),
             &results::Inputs {
@@ -364,10 +372,15 @@ impl Daemon {
                 windows: &wins,
                 commands: &self.commands,
                 usage: &usage,
+                recents: &recents,
             },
         );
         if self.launcher.mode == Mode::Search {
             self.launcher.sel = self.launcher.sel.min(self.rows.len().saturating_sub(1));
+            // A section title is never last, so the row after it is there.
+            if matches!(self.rows.get(self.launcher.sel), Some(Row::Header(_))) {
+                self.launcher.sel += 1;
+            }
         }
     }
 }
@@ -402,7 +415,7 @@ mod tests {
     }
 
     fn daemon(wins: Vec<Win>, focused: Option<i64>) -> Daemon {
-        let mut d = Daemon::new(History::default(), None);
+        let mut d = Daemon::new(History::default(), None, 6);
         d.on_msg(Msg::Apps(vec![app("firefox.desktop", "Firefox")]));
         d.on_msg(Msg::Sway(Snapshot { wins, focused, ..Default::default() }));
         d
@@ -577,6 +590,24 @@ mod tests {
         type_query(&mut d, "ls -la");
         assert_eq!(d.on_key(Key::CtrlEnter), vec![Effect::Shell("ls -la".into(), None), Effect::Hide]);
         assert_eq!(d.history.count("cmd:ls"), 1);
+    }
+
+    #[test]
+    fn opened_apps_head_the_launcher_as_recents() {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Apps(vec![app("firefox.desktop", "Firefox"), app("gimp.desktop", "Gimp")]));
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        assert!(!d.rows().iter().any(|r| matches!(r, Row::Header(_))), "no recents yet");
+        type_query(&mut d, "gimp");
+        d.on_key(Key::Enter);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        assert_eq!(d.rows()[..3], [Row::Header("Recents"), Row::App { idx: 1, running: false, hl: vec![] }, Row::Header("Applications")]);
+        assert_eq!(d.launcher.sel, 1, "the first recent, not its title");
+        d.on_key(Key::Down);
+        assert_eq!(d.launcher.sel, 3, "Down steps over the Applications title");
+        d.recent_count = 0;
+        d.on_query_edited();
+        assert!(!d.rows().iter().any(|r| matches!(r, Row::Header(_))), "0 hides the section");
     }
 
     #[test]

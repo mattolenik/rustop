@@ -1,14 +1,17 @@
-//! Usage counts and query history, persisted as small text files.
+//! Usage counts, query history and recently opened apps, persisted as small text files.
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 
 const MAX_QUERIES: usize = 100;
+const MAX_RECENTS: usize = 100;
 
 #[derive(Default, Clone)]
 pub struct History {
     counts: HashMap<String, u32>,
     queries: VecDeque<String>,
+    /// App ids, most recently opened first.
+    recents: VecDeque<String>,
 }
 
 impl History {
@@ -27,7 +30,8 @@ impl History {
             .take(MAX_QUERIES)
             .map(str::to_string)
             .collect();
-        History { counts, queries }
+        let recents = read("recents.txt").lines().filter(|l| !l.is_empty()).take(MAX_RECENTS).map(str::to_string).collect();
+        History { counts, queries, recents }
     }
 
     pub fn count(&self, key: &str) -> u32 {
@@ -50,6 +54,21 @@ impl History {
         self.queries.truncate(MAX_QUERIES);
     }
 
+    /// An app was opened from the launcher.
+    pub fn push_recent(&mut self, app_id: &str) {
+        if app_id.contains(['\n', '\r']) {
+            return;
+        }
+        self.recents.retain(|x| x != app_id);
+        self.recents.push_front(app_id.to_string());
+        self.recents.truncate(MAX_RECENTS);
+    }
+
+    /// App ids, most recent first.
+    pub fn recents(&self) -> impl Iterator<Item = &str> {
+        self.recents.iter().map(String::as_str)
+    }
+
     /// Most recent first.
     pub fn queries(&self) -> Vec<String> {
         self.queries.iter().cloned().collect()
@@ -62,7 +81,9 @@ impl History {
         let tsv: String = counts.iter().map(|(k, n)| format!("{n}\t{k}\n")).collect();
         let queries: String = self.queries.iter().map(|q| format!("{q}\n")).collect();
         write_atomic(&dir.join("history.tsv"), &tsv)?;
-        write_atomic(&dir.join("queries.txt"), &queries)
+        let recents: String = self.recents.iter().map(|a| format!("{a}\n")).collect();
+        write_atomic(&dir.join("queries.txt"), &queries)?;
+        write_atomic(&dir.join("recents.txt"), &recents)
     }
 }
 
@@ -99,10 +120,14 @@ mod tests {
         h.bump("app:a.desktop");
         h.bump("app:a.desktop");
         h.push_query("fire");
+        h.push_recent("a.desktop");
+        h.push_recent("b.desktop");
+        h.push_recent("a.desktop");
         h.save(&d).unwrap();
         let h = History::load(&d);
         assert_eq!(h.count("app:a.desktop"), 2);
         assert_eq!(h.queries(), ["fire"]);
+        assert_eq!(h.recents().collect::<Vec<_>>(), ["a.desktop", "b.desktop"]);
     }
 
     #[test]
@@ -136,7 +161,7 @@ mod tests {
         h.push_query("y");
         h.save(&d).unwrap();
         let names: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(names.len(), 3, "{names:?}");
         assert!(names.iter().all(|n| !n.to_string_lossy().ends_with(".tmp")));
     }
 }
