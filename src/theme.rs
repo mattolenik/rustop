@@ -4,6 +4,7 @@ use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily};
 use std::sync::Arc;
 
 pub const BASE: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x2e);
+pub const MANTLE: Color32 = Color32::from_rgb(0x18, 0x18, 0x25);
 pub const SURFACE0: Color32 = Color32::from_rgb(0x31, 0x32, 0x44);
 pub const SURFACE1: Color32 = Color32::from_rgb(0x45, 0x47, 0x5a);
 pub const OVERLAY0: Color32 = Color32::from_rgb(0x6c, 0x70, 0x86);
@@ -22,6 +23,7 @@ pub fn apply(ctx: &egui::Context) {
     v.panel_fill = BASE;
     v.window_fill = BASE;
     v.faint_bg_color = SURFACE0;
+    v.extreme_bg_color = MANTLE;
     v.hyperlink_color = BLUE;
     v.selection.bg_fill = SURFACE1;
     v.selection.stroke.color = BLUE;
