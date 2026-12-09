@@ -72,7 +72,16 @@ pub fn listen(path: &Path, tx: Sender<Msg>) -> io::Result<()> {
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     std::thread::spawn(move || {
-        for conn in listener.incoming().flatten() {
+        for conn in listener.incoming() {
+            let conn = match conn {
+                Ok(c) => c,
+                Err(e) => {
+                    // EMFILE and friends repeat at once: don't spin on them.
+                    eprintln!("woodhouse: accept failed: {e}");
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+            };
             let tx = tx.clone();
             // One thread per connection so a silent client blocks nobody.
             std::thread::spawn(move || {
