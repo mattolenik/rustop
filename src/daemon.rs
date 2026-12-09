@@ -85,7 +85,7 @@ impl Daemon {
             mru: Mru::default(),
             running: HashSet::new(),
             launcher: Launcher::default(),
-            switcher: Switcher::open(Vec::new()),
+            switcher: Switcher::open(Vec::new(), None),
             view: View::Hidden,
             rows: Vec::new(),
             sched: Sched::default(),
@@ -183,7 +183,7 @@ impl Daemon {
                 Vec::new()
             }
             (_, _) => {
-                self.switcher = Switcher::open(self.mru.order().to_vec());
+                self.switcher = Switcher::open(self.mru.order().to_vec(), self.snapshot.focused);
                 if c == ctl::Cmd::WindowsPrev {
                     self.switcher.sel = self.switcher.order.len().saturating_sub(1);
                 }
@@ -406,10 +406,18 @@ mod tests {
     }
 
     #[test]
+    fn quick_alt_tab_from_empty_workspace_focuses_most_recent() {
+        let mut d = daemon(vec![win(1, "a", Some("1")), win(2, "b", Some("1"))], Some(1));
+        d.on_msg(Msg::Sway(Snapshot { wins: vec![win(1, "a", Some("1")), win(2, "b", Some("1"))], focused: None, ..Default::default() }));
+        d.on_msg(Msg::Ctl(Cmd::Windows));
+        assert_eq!(d.on_alt(false), vec![Effect::Sway("[con_id=1] focus".into()), Effect::Hide]);
+    }
+
+    #[test]
     fn stale_con_is_never_switched_to() {
         let mut d = daemon(vec![win(1, "a", Some("1"))], Some(1));
         d.view = View::Switcher;
-        d.switcher = Switcher::open(vec![1, 99]);
+        d.switcher = Switcher::open(vec![1, 99], Some(1));
         assert_eq!(d.on_alt(false), vec![Effect::Hide]);
     }
 

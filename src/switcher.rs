@@ -14,8 +14,9 @@ pub struct Switcher {
 }
 
 impl Switcher {
-    pub fn open(order: Vec<i64>) -> Switcher {
-        let sel = usize::from(order.len() > 1);
+    /// Selects the most recent window unless it is the focused one, then the one before it.
+    pub fn open(order: Vec<i64>, focused: Option<i64>) -> Switcher {
+        let sel = usize::from(order.len() > 1 && order.first() == focused.as_ref());
         Switcher { order, sel }
     }
 
@@ -63,18 +64,25 @@ mod tests {
 
     #[test]
     fn opens_on_second() {
-        assert_eq!(Switcher::open(vec![1, 2, 3]).sel, 1);
-        assert_eq!(Switcher::open(vec![1]).sel, 0);
+        assert_eq!(Switcher::open(vec![1, 2, 3], Some(1)).sel, 1);
+        assert_eq!(Switcher::open(vec![1], Some(1)).sel, 0);
+    }
+
+    #[test]
+    fn opens_on_first_when_it_is_not_focused() {
+        // An empty workspace (nothing focused) or a focused window that isn't the most recent.
+        assert_eq!(Switcher::open(vec![1, 2, 3], None).sel, 0);
+        assert_eq!(Switcher::open(vec![1, 2, 3], Some(2)).sel, 0);
     }
 
     #[test]
     fn quick_tap_switches_to_previous() {
-        assert_eq!(Switcher::open(vec![1, 2]).alt(false), Out::Switch(2));
+        assert_eq!(Switcher::open(vec![1, 2], Some(1)).alt(false), Out::Switch(2));
     }
 
     #[test]
     fn steps_wrap() {
-        let mut s = Switcher::open(vec![1, 2, 3]);
+        let mut s = Switcher::open(vec![1, 2, 3], Some(1));
         s.step(true);
         s.step(true);
         assert_eq!(s.sel, 0);
@@ -84,7 +92,7 @@ mod tests {
 
     #[test]
     fn selected_window_closes() {
-        let mut s = Switcher::open(vec![1, 2, 3]);
+        let mut s = Switcher::open(vec![1, 2, 3], Some(1));
         s.step(true);
         s.refresh(vec![1, 2]);
         assert_eq!(s.sel, 1);
@@ -93,13 +101,13 @@ mod tests {
 
     #[test]
     fn refresh_follows_selected_con() {
-        let mut s = Switcher::open(vec![1, 2, 3]);
+        let mut s = Switcher::open(vec![1, 2, 3], Some(1));
         s.refresh(vec![3, 2, 1]);
         assert_eq!(s.order[s.sel], 2);
     }
 
     #[test]
     fn empty_cancels() {
-        assert_eq!(Switcher::open(vec![]).alt(false), Out::Cancel);
+        assert_eq!(Switcher::open(vec![], None).alt(false), Out::Cancel);
     }
 }
