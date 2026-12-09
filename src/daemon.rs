@@ -3,7 +3,7 @@ use crate::actions::{focus_cmd, web_url};
 use crate::apps::{self, App, command_line};
 use crate::commands::Commands;
 use crate::history::History;
-use crate::launcher::{Key, Launcher, Outcome};
+use crate::launcher::{Key, Launcher, Mode, Outcome};
 use crate::results::{self, Row};
 use crate::switcher::{Out, Switcher};
 use crate::windows::{self, Mru, Snapshot, app_for_window, best_window};
@@ -91,6 +91,35 @@ impl Daemon {
         &self.rows
     }
 
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    pub fn launcher(&self) -> &Launcher {
+        &self.launcher
+    }
+
+    /// The UI edits `query` here, then calls `on_query_edited`.
+    pub fn launcher_mut(&mut self) -> &mut Launcher {
+        &mut self.launcher
+    }
+
+    pub fn switcher(&self) -> Option<&Switcher> {
+        (self.view == View::Switcher).then_some(&self.switcher)
+    }
+
+    pub fn history_queries(&self) -> Vec<String> {
+        self.history.queries()
+    }
+
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    pub fn apps(&self) -> &[App] {
+        &self.apps
+    }
+
     pub fn on_msg(&mut self, m: Msg) -> Vec<Effect> {
         match m {
             Msg::Icon(..) => {}
@@ -132,7 +161,7 @@ impl Daemon {
             (_, _) => {
                 self.switcher = Switcher::open(self.mru.order().to_vec());
                 if c == ctl::Cmd::WindowsPrev {
-                    self.switcher.step(false);
+                    self.switcher.sel = self.switcher.order.len().saturating_sub(1);
                 }
                 self.view = View::Switcher;
                 vec![Effect::Show(View::Switcher)]
@@ -271,6 +300,9 @@ impl Daemon {
                 usage: &usage,
             },
         );
+        if self.launcher.mode == Mode::Search {
+            self.launcher.sel = self.launcher.sel.min(self.rows.len().saturating_sub(1));
+        }
     }
 }
 
@@ -334,11 +366,60 @@ mod tests {
     }
 
     #[test]
-    fn closed_window_is_never_switched_to() {
+    fn stale_con_is_never_switched_to() {
+        let mut d = daemon(vec![win(1, "a", Some("1"))], Some(1));
+        d.view = View::Switcher;
+        d.switcher = Switcher::open(vec![1, 99]);
+        assert_eq!(d.on_alt(false), vec![Effect::Hide]);
+    }
+
+    #[test]
+    fn esc_clear_rebuilds_rows() {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        let empty: Vec<Row> = d.rows().iter().map(|_| Row::Run(String::new())).collect();
+        type_query(&mut d, "fire");
+        d.on_key(Key::Esc);
+        assert_eq!(d.rows().len(), empty.len());
+        assert!(matches!(d.rows()[0], Row::App { hl: ref h, .. } if h.is_empty()));
+        assert_eq!(d.launcher().query, "");
+    }
+
+    #[test]
+    fn selection_clamps_when_rows_shrink() {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Apps(vec![app("a.desktop", "Aa"), app("b.desktop", "Ab"), app("c.desktop", "Ac")]));
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "a");
+        d.on_key(Key::Down);
+        d.on_key(Key::Down);
+        assert_eq!(d.launcher().sel, 2);
+        d.on_msg(Msg::Apps(vec![app("a.desktop", "Aa")]));
+        assert_eq!((d.rows().len(), d.launcher().sel), (2, 1)); // app + web row
+    }
+
+    #[test]
+    fn windows_prev_opens_on_last() {
+        let mut d = daemon(vec![win(1, "a", Some("1")), win(2, "b", Some("1")), win(3, "c", Some("1"))], Some(1));
+        d.on_msg(Msg::Ctl(Cmd::WindowsPrev));
+        assert_eq!(d.switcher().unwrap().sel, 2);
+        d.on_msg(Msg::Ctl(Cmd::WindowsPrev));
+        assert_eq!(d.switcher().unwrap().sel, 1);
+    }
+
+    #[test]
+    fn views_replace_each_other() {
         let mut d = daemon(vec![win(1, "a", Some("1")), win(2, "b", Some("1"))], Some(1));
-        d.on_msg(Msg::Ctl(Cmd::Windows));
-        d.on_msg(Msg::Sway(Snapshot { wins: vec![win(1, "a", Some("1"))], focused: Some(1), ..Default::default() }));
-        assert_eq!(d.on_alt(false), vec![Effect::Sway("[con_id=1] focus".into()), Effect::Hide]);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "fi");
+        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Windows)), vec![Effect::Show(View::Switcher)]);
+        assert_eq!(d.view(), View::Switcher);
+        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Apps)), vec![Effect::Show(View::Launcher)]);
+        let l = d.launcher();
+        assert_eq!((l.query.as_str(), l.sel, l.mode), ("", 0, Mode::Search));
+        d.on_key(Key::Esc);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        assert_eq!(d.launcher().query, "");
     }
 
     fn hidden_firefox() -> Daemon {

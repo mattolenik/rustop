@@ -45,7 +45,10 @@ impl Launcher {
             return self.history_key(k, history);
         }
         match k {
-            Key::Up if self.query.is_empty() && self.sel == 0 => {
+            Key::Up if self.query.trim().is_empty() && self.sel == 0 => {
+                if history.is_empty() {
+                    return Outcome::None;
+                }
                 self.mode = Mode::History;
             }
             Key::Up => self.sel = self.sel.saturating_sub(1),
@@ -57,10 +60,12 @@ impl Launcher {
                 return Outcome::RunTyped(self.query.trim().to_string());
             }
             Key::CtrlEnter => {}
-            Key::Esc if self.query.is_empty() => return Outcome::Close,
+            Key::Esc if self.query.trim().is_empty() => return Outcome::Close,
             Key::Esc => {
                 self.query.clear();
                 self.edited();
+                // The daemon must rebuild rows for the cleared query.
+                return Outcome::FillQuery(String::new());
             }
         }
         Outcome::None
@@ -98,7 +103,7 @@ mod tests {
     #[test]
     fn esc_clears_then_closes() {
         let mut x = l("abc", 2);
-        assert_eq!(x.key(Key::Esc, 5, &[]), Outcome::None);
+        assert_eq!(x.key(Key::Esc, 5, &[]), Outcome::FillQuery(String::new()));
         assert_eq!((x.query.as_str(), x.sel), ("", 0));
         assert_eq!(x.key(Key::Esc, 5, &[]), Outcome::Close);
     }
@@ -119,6 +124,14 @@ mod tests {
         x.key(Key::Up, 5, &["a".into()]);
         assert_eq!(x.key(Key::Esc, 5, &["a".into()]), Outcome::None);
         assert_eq!((x.mode, x.query.as_str()), (Mode::Search, ""));
+    }
+
+    #[test]
+    fn up_with_no_history_stays_in_search() {
+        let mut x = l("  ", 0);
+        assert_eq!(x.key(Key::Up, 5, &[]), Outcome::None);
+        assert_eq!(x.mode, Mode::Search);
+        assert_eq!(x.key(Key::Esc, 5, &[]), Outcome::Close);
     }
 
     #[test]
