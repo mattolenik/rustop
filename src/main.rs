@@ -11,6 +11,10 @@ mod actions;
 #[allow(dead_code)] // used from Task 9
 mod history;
 mod lock;
+#[allow(dead_code)] // used from Task 9
+mod matcher;
+#[allow(dead_code)] // used from Task 9
+mod results;
 #[allow(dead_code)] // used from Task 7
 mod sway;
 #[allow(dead_code)] // used from Task 4

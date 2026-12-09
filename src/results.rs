@@ -1,0 +1,165 @@
+//! Merges apps, windows, commands, run and web rows for a query.
+
+use crate::apps::App;
+use crate::commands::Commands;
+use crate::matcher;
+use crate::windows::Win;
+use std::collections::HashSet;
+
+pub const MAX_COMMANDS: usize = 5;
+
+#[derive(Debug, PartialEq)]
+pub enum Row {
+    App { idx: usize, running: bool, hl: Vec<usize> },
+    Window { con_id: i64, hl: Vec<usize> },
+    Command(String),
+    Run(String),
+    Web(String),
+}
+
+pub struct Inputs<'a> {
+    pub apps: &'a [App],
+    pub running: &'a HashSet<String>,
+    pub windows: &'a [Win],
+    pub commands: &'a Commands,
+    pub usage: &'a dyn Fn(&str) -> u32,
+}
+
+pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
+    let usage = |k: String| (inp.usage)(&k);
+    let row = |idx: usize, hl| Row::App { idx, running: inp.running.contains(&inp.apps[idx].id), hl };
+    let mut rows = Vec::new();
+    if query.is_empty() {
+        let mut order: Vec<usize> = (0..inp.apps.len()).collect();
+        order.sort_by_key(|&i| (std::cmp::Reverse(usage(format!("app:{}", inp.apps[i].id))), &inp.apps[i].name));
+        return order.into_iter().map(|i| row(i, vec![])).collect();
+    }
+
+    let mut apps: Vec<(i32, u32, usize, Vec<usize>)> = Vec::new();
+    for (i, a) in inp.apps.iter().enumerate() {
+        let exec = a.exec.split_whitespace().next().and_then(|e| e.rsplit('/').next()).unwrap_or("");
+        let secondary = a.generic.iter().map(String::as_str).chain(a.keywords.iter().map(String::as_str)).chain([exec]);
+        let by_name = matcher::score(query, &a.name);
+        let other = secondary.filter_map(|t| matcher::score(query, t)).map(|m| m.score / 3).max();
+        let best = by_name.as_ref().map(|m| m.score).max(other);
+        if let Some(s) = best {
+            let hl = by_name.map(|m| m.positions).unwrap_or_default();
+            apps.push((s, usage(format!("app:{}", a.id)), i, hl));
+        }
+    }
+    apps.sort_by_key(|(s, u, i, _)| (std::cmp::Reverse(*s), std::cmp::Reverse(*u), inp.apps[*i].name.clone()));
+    rows.extend(apps.into_iter().map(|(_, _, i, hl)| row(i, hl)));
+
+    let mut wins: Vec<(i32, i64, Vec<usize>)> = inp
+        .windows
+        .iter()
+        .filter_map(|w| matcher::score(query, &w.title).map(|m| (m.score, w.con_id, m.positions)))
+        .collect();
+    wins.sort_by_key(|w| std::cmp::Reverse(w.0)); // stable: keeps most-recent order on ties
+    rows.extend(wins.into_iter().map(|(_, con_id, hl)| Row::Window { con_id, hl }));
+
+    rows.extend(inp.commands.prefix(query, MAX_COMMANDS).into_iter().map(Row::Command));
+    let mut words = query.split_whitespace();
+    if words.next().is_some_and(|w| inp.commands.contains(w)) && words.next().is_some() {
+        rows.push(Row::Run(query.into()));
+    }
+    rows.push(Row::Web(query.into()));
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn app(id: &str, name: &str) -> App {
+        App {
+            id: id.into(),
+            name: name.into(),
+            generic: None,
+            comment: None,
+            keywords: vec![],
+            exec: name.to_lowercase(),
+            icon: None,
+            terminal: false,
+            path: None,
+            wm_class: None,
+        }
+    }
+
+    fn win(con_id: i64, title: &str) -> Win {
+        Win { con_id, app_id: String::new(), title: title.into(), workspace: None, ft_ident: None, size: (1, 1) }
+    }
+
+    fn cmds(names: &[&str]) -> Commands {
+        let mut c = Commands::default();
+        c.set_dir(PathBuf::from("/d"), names.iter().map(|s| s.to_string()).collect());
+        c
+    }
+
+    fn run(q: &str, apps: &[App], wins: &[Win], c: &Commands, running: &[&str], usage: &[(&str, u32)]) -> Vec<Row> {
+        let running = running.iter().map(|s| s.to_string()).collect();
+        let f = |k: &str| usage.iter().find(|(n, _)| *n == k).map_or(0, |(_, v)| *v);
+        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f })
+    }
+
+    #[test]
+    fn web_only_when_nothing_matches() {
+        let apps = [app("a.desktop", "Alpha")];
+        assert_eq!(run("qqzzyx", &apps, &[], &cmds(&["ls"]), &[], &[]), vec![Row::Web("qqzzyx".into())]);
+    }
+
+    #[test]
+    fn section_order() {
+        let apps = [app("g.desktop", "Gimp")];
+        let wins = [win(7, "gimp notes")];
+        let rows = run("gim", &apps, &wins, &cmds(&["gimp-console"]), &[], &[]);
+        assert_eq!(
+            rows,
+            vec![
+                Row::App { idx: 0, running: false, hl: vec![0, 1, 2] },
+                Row::Window { con_id: 7, hl: vec![0, 1, 2] },
+                Row::Command("gimp-console".into()),
+                Row::Web("gim".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn run_row_for_command_with_args() {
+        let rows = run("ls -la", &[], &[], &cmds(&["ls"]), &[], &[]);
+        assert_eq!(rows, vec![Row::Run("ls -la".into()), Row::Web("ls -la".into())]);
+        let rows = run("ls", &[], &[], &cmds(&["ls"]), &[], &[]);
+        assert!(!rows.contains(&Row::Run("ls".into())));
+    }
+
+    #[test]
+    fn commands_capped() {
+        let names: Vec<String> = (0..20).map(|i| format!("g{i:02}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let rows = run("g", &[], &[], &cmds(&refs), &[], &[]);
+        assert_eq!(rows.iter().filter(|r| matches!(r, Row::Command(_))).count(), MAX_COMMANDS);
+    }
+
+    #[test]
+    fn empty_query_lists_apps_by_usage() {
+        let apps = [app("a.desktop", "A"), app("b.desktop", "B"), app("c.desktop", "C")];
+        let rows = run("", &apps, &[win(1, "x")], &cmds(&["ls"]), &[], &[("app:b.desktop", 3)]);
+        let idx: Vec<usize> = rows.iter().map(|r| match r { Row::App { idx, .. } => *idx, _ => 99 }).collect();
+        assert_eq!(idx, [1, 0, 2]);
+    }
+
+    #[test]
+    fn usage_breaks_ties() {
+        let apps = [app("a.desktop", "Foo"), app("b.desktop", "Foo")];
+        let rows = run("foo", &apps, &[], &Commands::default(), &[], &[("app:b.desktop", 2)]);
+        assert!(matches!(rows[0], Row::App { idx: 1, .. }));
+    }
+
+    #[test]
+    fn running_flag() {
+        let apps = [app("firefox.desktop", "Firefox")];
+        let rows = run("fire", &apps, &[], &Commands::default(), &["firefox.desktop"], &[]);
+        assert!(matches!(rows[0], Row::App { running: true, .. }));
+    }
+}
