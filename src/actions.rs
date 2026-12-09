@@ -55,7 +55,8 @@ pub fn mute_toggle() -> Action {
     exec(&["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"])
 }
 pub fn vol_step(up: bool) -> Action {
-    exec(&["pactl", "set-sink-volume", "@DEFAULT_SINK@", if up { "+5%" } else { "-5%" }])
+    // wpctl -l caps at 100%; pactl has no upper limit
+    exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", if up { "5%+" } else { "5%-" }])
 }
 pub fn calendar() -> Action {
     exec(&["/home/matt/.local/bin/fantical-toggle"])
@@ -121,8 +122,8 @@ mod tests {
         assert_eq!(wifi_panel(), exec(&["/home/matt/.local/bin/wifi-panel-toggle"]));
         assert_eq!(activity("cpu"), exec(&["/home/matt/.local/bin/activity-monitor-toggle", "cpu"]));
         assert_eq!(mute_toggle(), exec(&["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"]));
-        assert_eq!(vol_step(true), exec(&["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+5%"]));
-        assert_eq!(vol_step(false), exec(&["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-5%"]));
+        assert_eq!(vol_step(true), exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]));
+        assert_eq!(vol_step(false), exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%-"]));
         assert_eq!(calendar(), exec(&["/home/matt/.local/bin/fantical-toggle"]));
         assert_eq!(weather(), exec(&["/home/matt/.local/bin/weather-toggle"]));
         assert_eq!(power(), exec(&["/home/matt/.config/rofi/scripts/powermenu.sh"]));
