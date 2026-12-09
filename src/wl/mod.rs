@@ -243,8 +243,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, watch_poke: mpsc::Sen
         app.apply(fx);
 
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
-        let queued = (app.layer.is_some() && !app.events.is_empty()).then_some(MIN_FRAME);
-        let wake = (delay != Duration::MAX && app.layer.is_some()).then(|| delay.max(MIN_FRAME)).or(queued);
+        let wake = next_wake(delay, !app.events.is_empty()).filter(|_| app.layer.is_some());
         arm_repaint(&handle, &mut repaint, wake);
     }
 }
@@ -279,6 +278,13 @@ fn next_batch(events: &mut Vec<egui::Event>) -> Vec<egui::Event> {
         .unwrap_or(events.len());
     let rest = events.split_off(cut);
     std::mem::replace(events, rest)
+}
+
+/// When to draw again: egui's requested delay (`Duration::MAX`: none) or, sooner, the next
+/// frame when events wait in the queue.
+fn next_wake(delay: Duration, queued: bool) -> Option<Duration> {
+    let egui = (delay != Duration::MAX).then(|| delay.max(MIN_FRAME));
+    [egui, queued.then_some(MIN_FRAME)].into_iter().flatten().min()
 }
 
 /// Logs `res`'s error only when a streak of errors starts, not on every frame.
@@ -642,6 +648,14 @@ mod tests {
         assert_eq!(q, [key(Key::Enter), key(Key::ArrowDown)]);
         assert_eq!(next_batch(&mut q), [key(Key::Enter), key(Key::ArrowDown)]);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn queued_events_wake_on_the_next_frame() {
+        assert_eq!(next_wake(Duration::from_millis(500), true), Some(MIN_FRAME));
+        assert_eq!(next_wake(Duration::from_millis(500), false), Some(Duration::from_millis(500)));
+        assert_eq!(next_wake(Duration::MAX, false), None);
+        assert_eq!(next_wake(Duration::ZERO, false), Some(MIN_FRAME));
     }
 
     #[test]

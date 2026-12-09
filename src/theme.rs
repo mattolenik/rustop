@@ -26,6 +26,8 @@ pub fn apply(ctx: &egui::Context) {
     v.override_text_color = Some(TEXT);
     v.panel_fill = BG;
     v.window_fill = BG;
+    // A blinking cursor would repaint twice a second while the launcher sits open.
+    v.text_cursor.blink = false;
     ctx.set_visuals(v);
 
     let mut fonts = FontDefinitions::default();
