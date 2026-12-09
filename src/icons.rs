@@ -3,7 +3,7 @@ use crate::daemon::Msg;
 use egui::ColorImage;
 use resvg::tiny_skia::{Pixmap, PixmapPaint, Transform};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -101,26 +101,45 @@ pub const SIZE: u32 = 24;
 /// The large icon, shown in the switcher.
 pub const BIG: u32 = 96;
 
-/// Resolves and rasterises icons off the UI thread; one request per icon name or
-/// absolute path (cached).
+/// Resolves and rasterises icons off the UI thread, one reply per request (the UI keeps the
+/// textures and asks once per name, see `Requests`).
 pub fn spawn_loader(rx: mpsc::Receiver<String>, tx: Sender<Msg>) {
     std::thread::spawn(move || {
         let home = std::env::var("HOME").unwrap_or_default();
         let roots = [format!("{home}/.local/share/icons"), "/usr/share/icons".into()].map(PathBuf::from);
-        let mut cache: HashMap<String, (Option<ColorImage>, Option<ColorImage>)> = HashMap::new();
         for name in rx {
-            let (img, big) = cache
-                .entry(name.clone())
-                .or_insert_with(|| {
-                    let at = |size| find_icon(&name, &roots, &["breeze", "hicolor"], size).and_then(|p| load(&p, size));
-                    (at(SIZE), at(BIG))
-                })
-                .clone();
+            let at = |size| find_icon(&name, &roots, &["breeze", "hicolor"], size).and_then(|p| load(&p, size));
+            let (img, big) = (at(SIZE), at(BIG));
             if tx.send(Msg::Icon(name, img, big)).is_err() {
                 break;
             }
         }
     });
+}
+
+/// Icon names already asked for. Names that came back without an image are asked again
+/// after `retry` (an app's icons may be installed after its .desktop file).
+#[derive(Default)]
+pub struct Requests {
+    sent: HashSet<String>,
+    missing: HashSet<String>,
+}
+
+impl Requests {
+    /// Whether `name` still needs asking; it then counts as asked.
+    pub fn ask(&mut self, name: &str) -> bool {
+        self.sent.insert(name.to_string())
+    }
+
+    pub fn missing(&mut self, name: String) {
+        self.missing.insert(name);
+    }
+
+    pub fn retry(&mut self) {
+        for n in self.missing.drain() {
+            self.sent.remove(&n);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -188,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn loader_replies_and_caches() {
+    fn loader_replies() {
         use smithay_client_toolkit::reexports::calloop::channel;
         let (req_tx, req_rx) = mpsc::channel();
         let (tx, rx) = channel::channel();
@@ -196,6 +215,19 @@ mod tests {
         req_tx.send("no-such-app-xyz".into()).unwrap();
         let got = crate::test_util::drain(rx, 1, Duration::from_secs(5));
         assert_eq!(got, vec![Msg::Icon("no-such-app-xyz".into(), None, None)]);
+    }
+
+    #[test]
+    fn missing_icons_asked_again_after_retry() {
+        let mut r = Requests::default();
+        assert!(r.ask("a") && r.ask("b"));
+        assert!(!r.ask("a"));
+        r.missing("a".into());
+        assert!(!r.ask("a"), "not before a retry");
+        r.retry();
+        assert!(r.ask("a") && !r.ask("b"));
+        r.retry();
+        assert!(!r.ask("a"), "once per miss");
     }
 
     #[test]

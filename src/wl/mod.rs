@@ -10,7 +10,7 @@ mod thumbs;
 
 use crate::daemon::{Daemon, Effect, Msg, View};
 use crate::sway::ipc::Commander;
-use crate::{actions, theme, ui};
+use crate::{actions, icons, theme, ui};
 use capture::{Capture, Pool};
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use gl::Gl;
@@ -118,7 +118,7 @@ struct App {
     commander: Commander,
     watch_poke: mpsc::Sender<()>,
     icon_req: mpsc::Sender<String>,
-    requested: HashSet<String>,
+    requested: icons::Requests,
     /// Icons loaded but not yet textures (that needs the egui pass).
     pending_icons: Vec<(String, ColorImage)>,
     icons: HashMap<String, TextureHandle>,
@@ -182,7 +182,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, watch_poke: mpsc::Sen
         commander: Commander::new(),
         watch_poke,
         icon_req,
-        requested: HashSet::new(),
+        requested: icons::Requests::default(),
         pending_icons: Vec::new(),
         icons: HashMap::new(),
         ctx: egui::Context::default(),
@@ -331,11 +331,17 @@ impl App {
     fn on_msg(&mut self, m: Msg) {
         match m {
             Msg::Icon(name, small, big) => {
+                if small.is_none() {
+                    self.requested.missing(name.clone());
+                }
                 self.pending_icons.extend(big.map(|i| (ui::big_key(&name), i)));
                 self.pending_icons.extend(small.map(|i| (name, i)));
             }
             m => {
                 let new_names = matches!(m, Msg::Apps(_) | Msg::Sway(_));
+                if matches!(m, Msg::Apps(_)) {
+                    self.requested.retry(); // the new .desktop files may come with icons
+                }
                 let sway = matches!(m, Msg::Sway(_));
                 let fx = self.daemon.on_msg(m);
                 if new_names {
@@ -350,12 +356,12 @@ impl App {
         self.dirty = true;
     }
 
-    /// Asks the loader once for every app's icon and every window's.
+    /// Asks the loader once for every app's icon and every window's (missing ones again after a retry).
     fn request_icons(&mut self) {
         let d = &self.daemon;
         let apps = d.apps().iter().filter_map(|a| a.icon.clone());
         for name in apps.chain(d.snapshot().wins.iter().map(|w| ui::win_icon(w, d.apps()))) {
-            if self.requested.insert(name.clone()) {
+            if self.requested.ask(&name) {
                 let _ = self.icon_req.send(name);
             }
         }
