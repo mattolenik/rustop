@@ -350,12 +350,16 @@ impl Daemon {
     fn rebuild(&mut self) {
         let h = &self.history;
         let usage = |k: &str| h.count(k);
+        // Most recent first: results keeps this order among equal scores.
+        let mru = self.mru.order();
+        let mut wins = self.snapshot.wins.clone();
+        wins.sort_by_key(|w| mru.iter().position(|c| *c == w.con_id).unwrap_or(usize::MAX));
         self.rows = results::build(
             self.launcher.query.trim(),
             &results::Inputs {
                 apps: &self.apps,
                 running: &self.running,
-                windows: &self.snapshot.wins,
+                windows: &wins,
                 commands: &self.commands,
                 usage: &usage,
             },
@@ -487,6 +491,21 @@ mod tests {
                 _ => None,
             }
         }
+    }
+
+    #[test]
+    fn window_rows_tie_in_most_recent_order() {
+        let wins = || {
+            let mut w = vec![win(1, "a", Some("1")), win(2, "b", Some("1"))];
+            w.iter_mut().for_each(|w| w.title = "notes".into());
+            w
+        };
+        let mut d = daemon(wins(), Some(1));
+        d.on_msg(Msg::Sway(Snapshot { wins: wins(), focused: Some(2), ..Default::default() }));
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "notes");
+        let cons: Vec<i64> = d.rows().iter().filter_map(|r| if let Row::Window { con_id, .. } = r { Some(*con_id) } else { None }).collect();
+        assert_eq!(cons, [2, 1]);
     }
 
     #[test]

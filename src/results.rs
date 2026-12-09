@@ -20,6 +20,7 @@ pub enum Row {
 pub struct Inputs<'a> {
     pub apps: &'a [App],
     pub running: &'a HashSet<String>,
+    /// Most recent first.
     pub windows: &'a [Win],
     pub commands: &'a Commands,
     pub usage: &'a dyn Fn(&str) -> u32,
