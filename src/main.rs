@@ -1,6 +1,6 @@
 #[allow(dead_code)] // used from Task 3
 mod daemon;
-#[allow(dead_code)] // used from Task 5/6/7
+#[allow(dead_code)] // used from Task 6/7
 mod apps;
 #[allow(dead_code)] // used from Task 2
 mod icons;
@@ -15,6 +15,8 @@ mod lock;
 mod sway;
 #[allow(dead_code)] // used from Task 4
 mod theme;
+#[allow(dead_code)] // used from Task 6/7/9
+mod windows;
 #[cfg(test)]
 mod test_util;
 
