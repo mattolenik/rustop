@@ -86,8 +86,28 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         let history = d.launcher().mode == Mode::History;
         let queries = if history { d.history_queries() } else { Vec::new() };
         let n = if history { queries.len() } else { d.rows().len() };
-        let sel = d.launcher().sel;
-        let first = first_visible(ctx, sel);
+        let mut sel = d.launcher().sel;
+        let mut first = first_visible(ctx, sel);
+        if n > 0 {
+            let (pos, moved) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.delta() != Vec2::ZERO));
+            let steps = wheel_steps(ctx);
+            let under = |first: usize| {
+                pos.filter(|p| list.contains(*p))
+                    .map(|p| first + ((p.y - list.top()) / ROW_H) as usize)
+                    .filter(|&i| i < n.min(first + ROWS))
+            };
+            // The wheel scrolls the list a row a notch; the row under the pointer, else the nearest one, is selected.
+            if steps != 0 && pos.is_some_and(|p| card.contains(p)) {
+                first = first.saturating_add_signed(steps).min(n.saturating_sub(ROWS));
+                sel = under(first).unwrap_or(sel.clamp(first, (first + ROWS - 1).min(n - 1)));
+            }
+            // Only a moving pointer selects, so a resting one does not undo the arrow keys.
+            if moved && let Some(i) = under(first) {
+                sel = i;
+            }
+            ctx.data_mut(|m| m.insert_temp(Id::unique("first"), first));
+            d.launcher_mut().sel = sel;
+        }
         let mut clicked = None;
         for i in first..n.min(first + ROWS) {
             let rect = Rect::from_min_size(list.min + vec2(0.0, (i - first) as f32 * ROW_H), vec2(list.width(), ROW_H));
@@ -234,6 +254,34 @@ fn cursor_to_end(ctx: &egui::Context, chars: usize) {
 }
 
 /// First visible row: moves only as far as needed to keep `sel` in view.
+/// Whole rows the wheel scrolls this frame (down positive): a notch is one row, trackpad
+/// points add up to rows across frames.
+fn wheel_steps(ctx: &egui::Context) -> isize {
+    let id = Id::unique("wheel");
+    let mut acc = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+    let steps = ctx.input(|i| wheel_rows(&i.events, &mut acc));
+    ctx.data_mut(|d| d.insert_temp(id, acc));
+    steps
+}
+
+fn wheel_rows(events: &[Event], acc: &mut f32) -> isize {
+    use egui::MouseWheelUnit as U;
+    for e in events {
+        if let Event::MouseWheel { unit, delta, .. } = e {
+            // egui's delta moves the content: wheel down is negative.
+            *acc -= delta.y
+                * match unit {
+                    U::Line => 1.0,
+                    U::Point => 1.0 / ROW_H,
+                    U::Page => ROWS as f32,
+                };
+        }
+    }
+    let whole = acc.trunc();
+    *acc -= whole;
+    whole as isize
+}
+
 fn first_visible(ctx: &egui::Context, sel: usize) -> usize {
     let id = Id::unique("first");
     let first = ctx.data(|d| d.get_temp::<usize>(id)).unwrap_or(0).clamp(sel.saturating_sub(ROWS - 1), sel);
@@ -378,6 +426,17 @@ mod tests {
         let job = hl_job("Firefox", &[0, 1, 4]);
         let runs: Vec<(&str, bool)> = job.sections.iter().map(|s| (&job.text[s.byte_range.start.0..s.byte_range.end.0], s.format.color == WARN)).collect();
         assert_eq!(runs, [("Fi", true), ("re", false), ("f", true), ("ox", false)]);
+    }
+
+    #[test]
+    fn wheel_notches_are_rows_and_points_add_up() {
+        let wheel = |unit, y| Event::MouseWheel { unit, delta: vec2(0.0, y), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel };
+        let mut acc = 0.0;
+        assert_eq!(wheel_rows(&[wheel(egui::MouseWheelUnit::Line, -1.0)], &mut acc), 1);
+        assert_eq!(wheel_rows(&[wheel(egui::MouseWheelUnit::Line, 2.0)], &mut acc), -2);
+        assert_eq!(wheel_rows(&[wheel(egui::MouseWheelUnit::Point, -ROW_H * 0.75)], &mut acc), 0);
+        assert_eq!(wheel_rows(&[wheel(egui::MouseWheelUnit::Point, -ROW_H * 0.5)], &mut acc), 1);
+        assert_eq!(wheel_rows(&[], &mut acc), 0);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //!   keys press alt tap Tab sleep 300 tap Tab release alt
 //!   keys type "fire" tap Escape
 //!   keys move X Y W H click sleep 500 (absolute, in a W x H layout; left click there)
+//!   keys move X Y W H wheel 3          (three wheel notches down at the pointer)
 //!   keys step 0 press alt tap Tab release alt    (no pause between commands: Alt is up
 //!                                                 before the overlay maps)
 use smithay_client_toolkit::reexports::protocols_misc::zwp_virtual_keyboard_v1::client::{
@@ -157,6 +158,14 @@ fn main() {
                     p.button(keys.time(), BTN_LEFT, state);
                     p.frame();
                 }
+            }
+            "wheel" => {
+                // Wheel notches at the pointer, down positive.
+                let n: i32 = next("notches").parse().expect("number");
+                let p = ptr.as_ref().expect("wheel needs a move first");
+                p.axis_source(wayland_client::protocol::wl_pointer::AxisSource::Wheel);
+                p.axis_discrete(keys.time(), wayland_client::protocol::wl_pointer::Axis::VerticalScroll, 15.0 * n as f64, n);
+                p.frame();
             }
             other => panic!("unknown command {other}"),
         }
