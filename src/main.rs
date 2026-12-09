@@ -24,7 +24,7 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Volume")
             .with_app_id(APP_ID)
-            .with_inner_size([420.0, 640.0]),
+            .with_inner_size([ui::WIDTH, ui::START_HEIGHT]),
         ..Default::default()
     };
     eframe::run_native(

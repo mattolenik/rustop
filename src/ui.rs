@@ -21,6 +21,19 @@ const SPEAKER_OFF: &str = "\u{f075f}";
 const MIC: &str = "\u{f036c}";
 const MIC_OFF: &str = "\u{f036d}";
 
+pub const WIDTH: f32 = 420.0;
+/// Window height before the first frame is measured, and the bounds it is fitted within.
+pub const START_HEIGHT: f32 = 360.0;
+const MIN_HEIGHT: f32 = 120.0;
+const MAX_HEIGHT: f32 = 640.0;
+const MARGIN: f32 = 12.0;
+
+/// Window height that fits `content` (scroll content height), or None when within 1 px of `last`.
+fn fit_height(content: f32, last: f32) -> Option<f32> {
+    let h = (content + 2.0 * MARGIN).clamp(MIN_HEIGHT, MAX_HEIGHT).ceil();
+    ((h - last).abs() > 1.0).then_some(h)
+}
+
 /// Which of output, apps, microphone to draw.
 pub fn section_visible(s: &Snapshot) -> [bool; 3] {
     [!s.sinks.is_empty(), !s.streams.is_empty(), !s.sources.is_empty()]
@@ -70,6 +83,8 @@ pub struct App {
     icons: HashMap<String, Option<TextureHandle>>,
     /// Slider key -> value the user set, shown instead of the snapshot until the worker catches up.
     sliders: Sliders,
+    /// Last inner height requested from the compositor.
+    height: f32,
 }
 
 impl App {
@@ -91,6 +106,7 @@ impl App {
             icon_rx,
             icons: HashMap::new(),
             sliders: Sliders::default(),
+            height: START_HEIGHT,
         }
     }
 
@@ -161,7 +177,8 @@ impl App {
                     _ => format!("{} — {}", np.artist, np.title),
                 };
                 left(ui, 96.0, |ui| ui.add(Label::new(text).truncate()));
-                for (glyph, verb) in [("\u{f04ae}", "previous"), ("\u{f040e}", "play-pause"), ("\u{f04ad}", "next")] {
+                let play = if np.playing { "\u{f03e4}" } else { "\u{f040a}" };
+                for (glyph, verb) in [("\u{f04ae}", "previous"), (play, "play-pause"), ("\u{f04ad}", "next")] {
                     if ui.add(Button::new(RichText::new(glyph).size(18.0)).frame(false)).clicked() {
                         player::control(verb);
                     }
@@ -378,11 +395,15 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BASE).inner_margin(12.0))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.draw(ui));
-            });
+        let content = egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BASE).inner_margin(MARGIN))
+            .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.draw(ui)).content_size.y)
+            .inner;
+        // Content height doesn't depend on the window height, so one resize settles it.
+        if let Some(h) = fit_height(content, self.height) {
+            self.height = h;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(WIDTH, h)));
+        }
     }
 }
 
@@ -420,5 +441,13 @@ mod tests {
         assert!(!keep_override(50, t, Some(56), false, later), "never confirmed");
         assert!(keep_override(50, t, Some(35), true, later), "still dragging");
         assert!(!keep_override(50, t, None, true, t), "target gone");
+    }
+
+    #[test]
+    fn fits_height_with_cap_and_deadband() {
+        assert_eq!(fit_height(300.0, START_HEIGHT), Some(324.0));
+        assert_eq!(fit_height(300.5, 324.0), None, "within 1 px");
+        assert_eq!(fit_height(2000.0, 324.0), Some(MAX_HEIGHT));
+        assert_eq!(fit_height(0.0, 324.0), Some(MIN_HEIGHT));
     }
 }
