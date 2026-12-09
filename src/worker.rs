@@ -157,12 +157,12 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Status>) {
             for c in &cmds { run(&argvs(c, &snap)); }
             let before = snap.clone();
             let fresh = if down { None } else { refresh() };
-            if let (Some(f), Some(card)) = (&fresh, cmds.iter().rev().find_map(|c| match c { Cmd::Profile(c, _) => Some(c), _ => None })) {
-                if let Some(d) = default_after_profile(&before, f, card) {
-                    run(&argvs(&Cmd::DefaultSink(d), f));
-                    if !publish(refresh(), &mut snap) { return; }
-                    continue;
-                }
+            let card = cmds.iter().rev().find_map(|c| if let Cmd::Profile(c, _) = c { Some(c) } else { None });
+            let fix = fresh.as_ref().zip(card).and_then(|(f, c)| default_after_profile(&before, f, c));
+            if let (Some(d), Some(f)) = (fix, &fresh) {
+                run(&argvs(&Cmd::DefaultSink(d), f));
+                if !publish(refresh(), &mut snap) { return; }
+                continue;
             }
             if !publish(fresh, &mut snap) { return; }
         }
