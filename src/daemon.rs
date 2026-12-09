@@ -144,6 +144,8 @@ impl Daemon {
     }
 
     pub fn on_msg(&mut self, m: Msg) -> Vec<Effect> {
+        // Taken before the inputs change: an App row's idx points into the old apps.
+        let sel = self.rows.get(self.launcher.sel).and_then(|r| self.row_key(r));
         match m {
             Msg::Icon(..) => {}
             Msg::Sway(s) => {
@@ -152,17 +154,17 @@ impl Daemon {
                 self.snapshot = s;
                 self.switcher.refresh(self.mru.order().to_vec());
                 self.refresh_running();
-                self.rebuild_if_open();
+                self.rebuild_if_open(sel);
             }
             Msg::SwayGone => return vec![Effect::Exit],
             Msg::Apps(a) => {
                 self.apps = a;
                 self.refresh_running();
-                self.rebuild_if_open();
+                self.rebuild_if_open(sel);
             }
             Msg::CommandsDir(d, names) => {
                 self.commands.set_dir(d, names);
-                self.rebuild_if_open();
+                self.rebuild_if_open(sel);
             }
             Msg::Ctl(c) => return self.on_ctl(c),
         }
@@ -321,9 +323,27 @@ impl Daemon {
             .collect();
     }
 
-    fn rebuild_if_open(&mut self) {
-        if self.view == View::Launcher {
-            self.rebuild();
+    /// What a row stands for, stable across rebuilds (an App row's idx is not).
+    fn row_key(&self, r: &Row) -> Option<String> {
+        Some(match r {
+            Row::App { idx, .. } => format!("app:{}", self.apps.get(*idx)?.id),
+            Row::Window { con_id, .. } => format!("win:{con_id}"),
+            Row::Command(n) => format!("cmd:{n}"),
+            Row::Run(q) => format!("run:{q}"),
+            Row::Web(q) => format!("web:{q}"),
+        })
+    }
+
+    /// A background rebuild: keeps the row `sel` (its `row_key`) selected if it is still there.
+    fn rebuild_if_open(&mut self, sel: Option<String>) {
+        if self.view != View::Launcher {
+            return;
+        }
+        self.rebuild();
+        if self.launcher.mode == Mode::Search
+            && let Some(i) = self.rows.iter().position(|r| sel.is_some() && self.row_key(r) == sel)
+        {
+            self.launcher.sel = i;
         }
     }
 
@@ -444,6 +464,29 @@ mod tests {
         assert_eq!(d.launcher().sel, 2);
         d.on_msg(Msg::Apps(vec![app("a.desktop", "Aa")]));
         assert_eq!((d.rows().len(), d.launcher().sel), (2, 1)); // app + web row
+    }
+
+    #[test]
+    fn background_rebuild_keeps_the_selected_row() {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Apps(vec![app("b.desktop", "Ab"), app("c.desktop", "Ac")]));
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "a");
+        d.on_key(Key::Down);
+        assert_eq!(d.preview_name(), Some("Ac"));
+        d.on_msg(Msg::Apps(vec![app("a.desktop", "Aa"), app("b.desktop", "Ab"), app("c.desktop", "Ac")]));
+        assert_eq!((d.launcher().sel, d.preview_name()), (2, Some("Ac")));
+        d.on_msg(Msg::Sway(Snapshot { wins: vec![win(5, "x", Some("1"))], focused: Some(5), ..Default::default() }));
+        assert_eq!(d.preview_name(), Some("Ac"));
+    }
+
+    impl Daemon {
+        fn preview_name(&self) -> Option<&str> {
+            match self.rows.get(self.launcher.sel)? {
+                Row::App { idx, .. } => Some(&self.apps[*idx].name),
+                _ => None,
+            }
+        }
     }
 
     #[test]
