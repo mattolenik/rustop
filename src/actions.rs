@@ -33,8 +33,14 @@ fn spawn(args: &[&str], cwd: Option<&Path>) {
     if let Some(c) = cwd {
         cmd.current_dir(c);
     }
-    if let Err(e) = cmd.spawn() {
-        eprintln!("woodhouse: spawn {:?} failed: {e}", args.first());
+    match cmd.spawn() {
+        // Reap the child so exited apps don't linger as zombies of the daemon.
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => eprintln!("woodhouse: spawn {args:?} failed: {e}"),
     }
 }
 
@@ -60,6 +66,20 @@ mod tests {
     #[test]
     fn web_url_unicode() {
         assert_eq!(web_url("café"), "https://duckduckgo.com/?q=caf%C3%A9");
+    }
+
+    #[test]
+    fn spawn_shell_runs() {
+        let f = std::env::temp_dir().join(format!("wh-spawn-{}", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        spawn_shell(&format!("touch '{}'", f.display()), None);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !f.exists() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let ok = f.exists();
+        let _ = std::fs::remove_file(&f);
+        assert!(ok);
     }
 
     #[test]

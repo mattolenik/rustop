@@ -5,11 +5,15 @@ use std::path::{Path, PathBuf};
 
 /// PATH entries in order, de-duplicated, with `~/.local/bin` first if absent.
 pub fn path_dirs(path: &str, home: &Path) -> Vec<PathBuf> {
-    let mut out = vec![home.join(".local/bin")];
+    let mut out: Vec<PathBuf> = vec![];
     for d in path.split(':').filter(|d| !d.is_empty()).map(PathBuf::from) {
         if !out.contains(&d) {
             out.push(d);
         }
+    }
+    let local = home.join(".local/bin");
+    if !out.contains(&local) {
+        out.insert(0, local);
     }
     out
 }
@@ -68,6 +72,12 @@ mod tests {
     fn local_bin_prepended() {
         let got = path_dirs("/usr/bin:/bin:/usr/bin", Path::new("/h"));
         assert_eq!(got, ["/h/.local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn local_bin_keeps_path_position() {
+        let got = path_dirs("/usr/bin:/h/.local/bin", Path::new("/h"));
+        assert_eq!(got, ["/usr/bin", "/h/.local/bin"].map(PathBuf::from));
     }
 
     #[test]
