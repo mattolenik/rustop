@@ -42,9 +42,13 @@ fn walk(n: &Value, output: Option<&str>, ws: Option<&str>, s: &mut Snapshot) {
         _ => {}
     }
     let class = n["window_properties"]["class"].as_str();
-    if let (Some(id), Some(app_id)) = (n["id"].as_i64(), n["app_id"].as_str().or(class))
+    let leaf = ["nodes", "floating_nodes"].iter().all(|k| n[*k].as_array().is_none_or(|a| a.is_empty()));
+    // A window is a leaf con; split containers have children.
+    if let Some(id) = n["id"].as_i64()
         && matches!(n["type"].as_str(), Some("con" | "floating_con"))
+        && leaf
     {
+        let app_id = n["app_id"].as_str().or(class).unwrap_or("");
         let dim = |k| n["rect"][k].as_u64().unwrap_or(0) as u32;
         s.wins.push(Win {
             con_id: id,
@@ -183,6 +187,14 @@ mod tests {
     }
 
     #[test]
+    fn window_without_app_id_is_kept() {
+        let t = json!({"type":"root","id":1,"name":"root","nodes":[{"type":"con","id":5,"name":"t","app_id":null}]});
+        let s = snapshot(&t);
+        assert_eq!(s.wins.len(), 1);
+        assert_eq!(s.wins[0].app_id, "");
+    }
+
+    #[test]
     fn focus_moves_to_front() {
         let mut m = Mru::default();
         m.update(&Snapshot { seed_order: vec![1, 2, 3], ..snap(&[1, 2, 3], 1) });
@@ -228,7 +240,7 @@ mod tests {
     fn maps_by_id_class_and_steam() {
         let apps = vec![
             app("firefox.desktop", "firefox", None),
-            app("steam.desktop", "steam %U", Some("steam")),
+            app("valve-steam.desktop", "steam %U", Some("steam")),
             app("game.desktop", "steam steam://rungameid/1062090", None),
         ];
         assert_eq!(app_for_window(&win(1, "firefox"), &apps), Some(0));
