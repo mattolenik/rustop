@@ -4,6 +4,10 @@ mod daemon;
 mod apps;
 #[allow(dead_code)] // used from Task 2
 mod icons;
+#[allow(dead_code)] // used from Task 6/7/9
+mod commands;
+#[allow(dead_code)] // used from Task 9
+mod actions;
 mod lock;
 #[allow(dead_code)] // used from Task 7
 mod sway;
