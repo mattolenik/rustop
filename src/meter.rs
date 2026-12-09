@@ -34,7 +34,10 @@ impl Meter {
             read_levels(out, |f| {
                 l.store(f.to_bits(), Ordering::Relaxed);
                 ctx.request_repaint();
-            })
+            });
+            // parec is gone: drop the bar to empty instead of freezing at the last level.
+            l.store(0f32.to_bits(), Ordering::Relaxed);
+            ctx.request_repaint();
         });
         Some(Meter { child, source: source.to_string(), level })
     }
