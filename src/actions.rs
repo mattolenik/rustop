@@ -73,8 +73,8 @@ pub fn calendar(center: f32, right: f32) -> Action {
 pub fn weather(center: f32, right: f32) -> Action {
     popup("weather", &[], center, right)
 }
-pub fn power() -> Action {
-    exec(&["/home/matt/.config/rofi/scripts/powermenu.sh"])
+pub fn power(center: f32, right: f32) -> Action {
+    popup("power-button", &[], center, right)
 }
 
 pub fn spawn_detached(argv: &[String]) {
@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(vol_step(false), exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%-"]));
         assert_eq!(calendar(1.0, 2.0), pop(&["/home/matt/.local/bin/fantical-toggle"], "me.olenik.fantical"));
         assert_eq!(weather(1.0, 2.0), pop(&["/home/matt/.local/bin/weather-toggle"], "me.olenik.weather"));
-        assert_eq!(power(), exec(&["/home/matt/.config/rofi/scripts/powermenu.sh"]));
+        assert_eq!(power(1.0, 2.0), pop(&["/home/matt/.local/bin/power-button-toggle"], "me.olenik.power-button"));
     }
 
     #[test]

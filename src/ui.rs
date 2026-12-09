@@ -240,8 +240,9 @@ pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb:
 fn right_side(ui: &mut Ui, s: &BarState, acts: &mut Vec<Action>) {
     let right = ui.max_rect().right(); // popups stay inside the bar's width
     ui.add_space(PAD);
-    if text(ui, " \u{f0425} ", URGENT, None).clicked() {
-        acts.push(actions::power());
+    let r = text(ui, " \u{f0425} ", URGENT, None);
+    if r.clicked() {
+        acts.push(actions::power(r.rect.center().x, right));
     }
     gap(ui, GAP + 10.0); // yambar: left-margin 10 on the power label
 
