@@ -1,8 +1,8 @@
 #[allow(dead_code)] // used from Task 9
 mod actions;
-#[allow(dead_code)] // used from Task 6/7
+#[allow(dead_code)] // used from Task 9/10
 mod apps;
-#[allow(dead_code)] // used from Task 6/7/9
+#[allow(dead_code)] // used from Task 9/10
 mod commands;
 #[allow(dead_code)] // used from Task 3
 mod daemon;
@@ -23,7 +23,7 @@ mod test_util;
 mod theme;
 #[allow(dead_code)] // used from Task 10
 mod watch;
-#[allow(dead_code)] // used from Task 6/7/9
+#[allow(dead_code)] // used from Task 9/10
 mod windows;
 
 use std::path::PathBuf;
