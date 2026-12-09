@@ -23,6 +23,8 @@ const ROWS: usize = 12;
 const ROW_H: f32 = 36.0;
 const INPUT_H: f32 = 56.0;
 const PAD: f32 = 8.0;
+/// Space around the line under the recently opened apps (it fits in the card's bottom PAD).
+const RECENT_GAP: f32 = 4.0;
 const CARD_H: f32 = INPUT_H + ROWS as f32 * ROW_H + 3.0 * PAD;
 const QUERY: &str = "query";
 
@@ -86,16 +88,18 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         let history = d.launcher().mode == Mode::History;
         let queries = if history { d.history_queries() } else { Vec::new() };
         let n = if history { queries.len() } else { d.rows().len() };
+        let recent = if history { 0 } else { d.recent_rows() };
+        // Row `i` with `first` at the top; rows after the recent apps sit below a gap.
+        let row_rect = |first: usize, i: usize| {
+            let gap = if first < recent && i >= recent { RECENT_GAP } else { 0.0 };
+            Rect::from_min_size(list.min + vec2(0.0, (i - first) as f32 * ROW_H + gap), vec2(list.width(), ROW_H))
+        };
         let mut sel = d.launcher().sel;
         let mut first = first_visible(ctx, sel);
         if n > 0 {
             let (pos, moved) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.delta() != Vec2::ZERO));
             let steps = wheel_steps(ctx);
-            let under = |first: usize| {
-                pos.filter(|p| list.contains(*p))
-                    .map(|p| first + ((p.y - list.top()) / ROW_H) as usize)
-                    .filter(|&i| i < n.min(first + ROWS))
-            };
+            let under = |first: usize| pos.and_then(|p| (first..n.min(first + ROWS)).find(|&i| row_rect(first, i).contains(p)));
             // The wheel scrolls the list a row a notch; the row under the pointer, else the nearest one, is selected.
             if steps != 0 && pos.is_some_and(|p| card.contains(p)) {
                 first = first.saturating_add_signed(steps).min(n.saturating_sub(ROWS));
@@ -110,15 +114,15 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         }
         let mut clicked = None;
         for i in first..n.min(first + ROWS) {
-            let rect = Rect::from_min_size(list.min + vec2(0.0, (i - first) as f32 * ROW_H), vec2(list.width(), ROW_H));
+            let rect = row_rect(first, i);
             let item = match queries.get(i) {
                 Some(q) => Item { icon: None, glyph: HISTORY, text: hl_job(q, &[]), tag: String::new() },
                 None => row_item(d, &d.rows()[i], icons),
             };
             paint_row(&p, rect, i == sel, item);
-            if !history && i + 1 == d.recent_rows() && i + 1 < n {
+            if i + 1 == recent && i + 1 < n {
                 // Faint line between the recently opened apps and the rest.
-                p.hline(rect.x_range().shrink(8.0), rect.bottom(), Stroke::new(1.0, LINE));
+                p.hline(rect.x_range().shrink(8.0), rect.bottom() + RECENT_GAP / 2.0, Stroke::new(1.0, LINE));
             }
             if ui.interact(rect, Id::unique(("row", i)), Sense::click()).clicked() {
                 clicked = Some(i);
