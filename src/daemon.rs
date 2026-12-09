@@ -1,7 +1,17 @@
-//! The resident daemon; later tasks add the Daemon struct and more messages.
-use crate::{apps, ctl, windows};
+//! The resident daemon: pure state (what is shown, what to run) driven by messages and keys.
+use crate::actions::{focus_cmd, web_url};
+use crate::apps::{self, App, command_line};
+use crate::commands::Commands;
+use crate::history::History;
+use crate::launcher::{Key, Launcher, Outcome};
+use crate::results::{self, Row};
+use crate::switcher::{Out, Switcher};
+use crate::windows::{self, Mru, Snapshot, app_for_window, best_window};
+use crate::ctl;
 use egui::ColorImage;
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::mpsc;
 
 #[derive(Debug, PartialEq)]
 pub enum Msg {
@@ -13,4 +23,371 @@ pub enum Msg {
     /// A PATH directory and the executable names now in it.
     CommandsDir(PathBuf, Vec<String>),
     Ctl(ctl::Cmd),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum View {
+    Hidden,
+    Launcher,
+    Switcher,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    Show(View),
+    Hide,
+    Sway(String),
+    Shell(String, Option<PathBuf>),
+    Argv(Vec<String>),
+    /// Sway went away: the event loop should exit 0.
+    Exit,
+}
+
+pub struct Daemon {
+    apps: Vec<App>,
+    commands: Commands,
+    history: History,
+    snapshot: Snapshot,
+    mru: Mru,
+    running: HashSet<String>,
+    launcher: Launcher,
+    switcher: Switcher,
+    view: View,
+    rows: Vec<Row>,
+    /// The single history writer; None disables saving.
+    saver: Option<mpsc::Sender<History>>,
+}
+
+impl Daemon {
+    /// `save_dir` None disables saving (tests); otherwise one writer thread saves every history clone there.
+    pub fn new(history: History, save_dir: Option<PathBuf>) -> Daemon {
+        let saver = save_dir.map(|dir| {
+            let (tx, rx) = mpsc::channel::<History>();
+            std::thread::spawn(move || {
+                for h in rx {
+                    if let Err(e) = h.save(&dir) {
+                        eprintln!("woodhouse: saving history failed: {e}");
+                    }
+                }
+            });
+            tx
+        });
+        Daemon {
+            apps: Vec::new(),
+            commands: Commands::default(),
+            history,
+            snapshot: Snapshot::default(),
+            mru: Mru::default(),
+            running: HashSet::new(),
+            launcher: Launcher::default(),
+            switcher: Switcher::open(Vec::new()),
+            view: View::Hidden,
+            rows: Vec::new(),
+            saver,
+        }
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub fn on_msg(&mut self, m: Msg) -> Vec<Effect> {
+        match m {
+            Msg::Icon(..) => {}
+            Msg::Sway(s) => {
+                self.mru.update(&s);
+                self.snapshot = s;
+                self.switcher.refresh(self.mru.order().to_vec());
+                self.refresh_running();
+                self.rebuild_if_open();
+            }
+            Msg::SwayGone => return vec![Effect::Exit],
+            Msg::Apps(a) => {
+                self.apps = a;
+                self.refresh_running();
+                self.rebuild_if_open();
+            }
+            Msg::CommandsDir(d, names) => {
+                self.commands.set_dir(d, names);
+                self.rebuild_if_open();
+            }
+            Msg::Ctl(c) => return self.on_ctl(c),
+        }
+        Vec::new()
+    }
+
+    fn on_ctl(&mut self, c: ctl::Cmd) -> Vec<Effect> {
+        match (c, self.view) {
+            (ctl::Cmd::Apps, View::Launcher) => self.hide(),
+            (ctl::Cmd::Apps, _) => {
+                self.launcher = Launcher::default();
+                self.view = View::Launcher;
+                self.on_query_edited();
+                vec![Effect::Show(View::Launcher)]
+            }
+            (_, View::Switcher) => {
+                self.switcher.step(c == ctl::Cmd::Windows);
+                Vec::new()
+            }
+            (_, _) => {
+                self.switcher = Switcher::open(self.mru.order().to_vec());
+                if c == ctl::Cmd::WindowsPrev {
+                    self.switcher.step(false);
+                }
+                self.view = View::Switcher;
+                vec![Effect::Show(View::Switcher)]
+            }
+        }
+    }
+
+    pub fn on_alt(&mut self, down: bool) -> Vec<Effect> {
+        if self.view != View::Switcher {
+            return Vec::new();
+        }
+        let out = self.switcher.alt(down);
+        self.finish_switch(out)
+    }
+
+    pub fn on_key(&mut self, k: Key) -> Vec<Effect> {
+        match self.view {
+            View::Hidden => Vec::new(),
+            View::Switcher => {
+                let out = self.switcher.key(k);
+                self.finish_switch(out)
+            }
+            View::Launcher => {
+                let history = self.history.queries();
+                match self.launcher.key(k, self.rows.len(), &history) {
+                    Outcome::None => Vec::new(),
+                    Outcome::Close => self.hide(),
+                    Outcome::FillQuery(_) => {
+                        self.rebuild();
+                        Vec::new()
+                    }
+                    Outcome::Activate { row, new_instance } => self.activate(row, new_instance),
+                    Outcome::RunTyped(q) => self.run_typed(q),
+                }
+            }
+        }
+    }
+
+    /// The UI edited `launcher.query`.
+    pub fn on_query_edited(&mut self) {
+        self.launcher.edited();
+        self.rebuild();
+    }
+
+    fn finish_switch(&mut self, out: Out) -> Vec<Effect> {
+        match out {
+            Out::Stay => Vec::new(),
+            Out::Cancel => self.hide(),
+            Out::Switch(con) => {
+                // Only ever focus a con present in the latest snapshot.
+                let mut fx = match self.snapshot.wins.iter().find(|w| w.con_id == con) {
+                    Some(w) => vec![Effect::Sway(focus_cmd(con, w.workspace.is_none()))],
+                    None => Vec::new(),
+                };
+                fx.extend(self.hide());
+                fx
+            }
+        }
+    }
+
+    fn activate(&mut self, row: usize, new_instance: bool) -> Vec<Effect> {
+        let query = self.launcher.query.trim().to_string();
+        let (effect, key) = match self.rows.get(row) {
+            None => return Vec::new(),
+            Some(Row::App { idx, .. }) => {
+                let app = &self.apps[*idx];
+                let win = best_window(*idx, &self.apps, &self.snapshot.wins, &self.mru).filter(|_| !new_instance);
+                let e = match win {
+                    Some(con) => self.focus(con),
+                    None => Effect::Shell(command_line(app), app.path.clone()),
+                };
+                (e, Some(format!("app:{}", app.id)))
+            }
+            Some(Row::Window { con_id, .. }) => (self.focus(*con_id), None),
+            Some(Row::Command(n)) => (Effect::Shell(n.clone(), None), Some(cmd_key(n))),
+            Some(Row::Run(q)) => (Effect::Shell(q.clone(), None), Some(cmd_key(q))),
+            Some(Row::Web(q)) => (Effect::Argv(vec!["firefox".into(), web_url(q)]), None),
+        };
+        self.finish_launch(effect, key, &query)
+    }
+
+    fn run_typed(&mut self, q: String) -> Vec<Effect> {
+        let key = cmd_key(&q);
+        self.finish_launch(Effect::Shell(q.clone(), None), Some(key), &q)
+    }
+
+    fn finish_launch(&mut self, effect: Effect, key: Option<String>, query: &str) -> Vec<Effect> {
+        if let Some(k) = key {
+            self.history.bump(&k);
+        }
+        self.history.push_query(query);
+        if let Some(tx) = &self.saver {
+            let _ = tx.send(self.history.clone());
+        }
+        let mut fx = vec![effect];
+        fx.extend(self.hide());
+        fx
+    }
+
+    fn focus(&self, con: i64) -> Effect {
+        let hidden = self.snapshot.wins.iter().any(|w| w.con_id == con && w.workspace.is_none());
+        Effect::Sway(focus_cmd(con, hidden))
+    }
+
+    fn hide(&mut self) -> Vec<Effect> {
+        self.view = View::Hidden;
+        vec![Effect::Hide]
+    }
+
+    fn refresh_running(&mut self) {
+        self.running = self
+            .snapshot
+            .wins
+            .iter()
+            .filter_map(|w| app_for_window(w, &self.apps))
+            .map(|i| self.apps[i].id.clone())
+            .collect();
+    }
+
+    fn rebuild_if_open(&mut self) {
+        if self.view == View::Launcher {
+            self.rebuild();
+        }
+    }
+
+    fn rebuild(&mut self) {
+        let h = &self.history;
+        let usage = |k: &str| h.count(k);
+        self.rows = results::build(
+            self.launcher.query.trim(),
+            &results::Inputs {
+                apps: &self.apps,
+                running: &self.running,
+                windows: &self.snapshot.wins,
+                commands: &self.commands,
+                usage: &usage,
+            },
+        );
+    }
+}
+
+fn cmd_key(cmdline: &str) -> String {
+    format!("cmd:{}", cmdline.split_whitespace().next().unwrap_or(""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctl::Cmd;
+    use crate::windows::Win;
+
+    fn app(id: &str, name: &str) -> App {
+        App {
+            id: id.into(),
+            name: name.into(),
+            generic: None,
+            comment: None,
+            keywords: vec![],
+            exec: name.to_lowercase(),
+            icon: None,
+            terminal: false,
+            path: None,
+            wm_class: None,
+        }
+    }
+
+    fn win(id: i64, app_id: &str, ws: Option<&str>) -> Win {
+        Win { con_id: id, app_id: app_id.into(), title: String::new(), workspace: ws.map(Into::into), ft_ident: None, size: (1, 1) }
+    }
+
+    fn daemon(wins: Vec<Win>, focused: Option<i64>) -> Daemon {
+        let mut d = Daemon::new(History::default(), None);
+        d.on_msg(Msg::Apps(vec![app("firefox.desktop", "Firefox")]));
+        d.on_msg(Msg::Sway(Snapshot { wins, focused, ..Default::default() }));
+        d
+    }
+
+    fn type_query(d: &mut Daemon, q: &str) {
+        d.launcher.query = q.into();
+        d.on_query_edited();
+    }
+
+    #[test]
+    fn apps_toggles() {
+        let mut d = daemon(vec![], None);
+        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Apps)), vec![Effect::Show(View::Launcher)]);
+        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Apps)), vec![Effect::Hide]);
+    }
+
+    #[test]
+    fn repeated_alt_tab_before_focus() {
+        let wins = ["a", "b", "c", "d"].iter().zip(1..).map(|(n, i)| win(i, n, Some("1"))).collect();
+        let mut d = daemon(wins, Some(1));
+        assert_eq!(d.mru.order(), [1, 2, 3, 4]);
+        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Windows)), vec![Effect::Show(View::Switcher)]);
+        d.on_msg(Msg::Ctl(Cmd::Windows));
+        d.on_msg(Msg::Ctl(Cmd::Windows));
+        assert_eq!(d.on_alt(false), vec![Effect::Sway("[con_id=4] focus".into()), Effect::Hide]);
+    }
+
+    #[test]
+    fn closed_window_is_never_switched_to() {
+        let mut d = daemon(vec![win(1, "a", Some("1")), win(2, "b", Some("1"))], Some(1));
+        d.on_msg(Msg::Ctl(Cmd::Windows));
+        d.on_msg(Msg::Sway(Snapshot { wins: vec![win(1, "a", Some("1"))], focused: Some(1), ..Default::default() }));
+        assert_eq!(d.on_alt(false), vec![Effect::Sway("[con_id=1] focus".into()), Effect::Hide]);
+    }
+
+    fn hidden_firefox() -> Daemon {
+        let mut d = daemon(vec![win(9, "firefox", None)], None);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "fire");
+        assert!(matches!(d.rows()[0], Row::App { running: true, .. }));
+        d
+    }
+
+    #[test]
+    fn running_app_focuses() {
+        let mut d = hidden_firefox();
+        assert_eq!(d.on_key(Key::Enter), vec![Effect::Sway("[con_id=9] scratchpad show".into()), Effect::Hide]);
+    }
+
+    #[test]
+    fn shift_enter_launches_anyway() {
+        let mut d = hidden_firefox();
+        assert_eq!(d.on_key(Key::ShiftEnter), vec![Effect::Shell("firefox".into(), None), Effect::Hide]);
+    }
+
+    #[test]
+    fn web_row_opens_firefox() {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "  rust egui ");
+        assert_eq!(d.rows(), [Row::Web("rust egui".into())]);
+        assert_eq!(
+            d.on_key(Key::Enter),
+            vec![Effect::Argv(vec!["firefox".into(), "https://duckduckgo.com/?q=rust%20egui".into()]), Effect::Hide]
+        );
+        assert_eq!(d.history.queries(), ["rust egui"]);
+    }
+
+    #[test]
+    fn activation_bumps_usage() {
+        let mut d = hidden_firefox();
+        d.on_key(Key::Enter);
+        assert_eq!(d.history.count("app:firefox.desktop"), 1);
+        assert_eq!(d.history.queries(), ["fire"]);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "ls -la");
+        assert_eq!(d.on_key(Key::CtrlEnter), vec![Effect::Shell("ls -la".into(), None), Effect::Hide]);
+        assert_eq!(d.history.count("cmd:ls"), 1);
+    }
+
+    #[test]
+    fn sway_gone_exits() {
+        assert_eq!(daemon(vec![], None).on_msg(Msg::SwayGone), vec![Effect::Exit]);
+    }
 }

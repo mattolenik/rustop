@@ -1,31 +1,31 @@
-#[allow(dead_code)] // used from Task 9
+#[allow(dead_code)] // spawn_* used from Task 10
 mod actions;
-#[allow(dead_code)] // used from Task 9/10
+#[allow(dead_code)] // scan/app_dirs used from Task 10
 mod apps;
-#[allow(dead_code)] // used from Task 9/10
+#[allow(dead_code)] // path_dirs used from Task 10
 mod commands;
 #[allow(dead_code)] // listen used from Task 10
 mod ctl;
-#[allow(dead_code)] // used from Task 3
+#[allow(dead_code)] // used from Task 10
 mod daemon;
-#[allow(dead_code)] // used from Task 9
+#[allow(dead_code)] // load/state_dir used from Task 10
 mod history;
+#[allow(dead_code)] // Key constructed by the UI, used from Task 10
+mod launcher;
 #[allow(dead_code)] // used from Task 2
 mod icons;
 mod lock;
-#[allow(dead_code)] // used from Task 9
 mod matcher;
-#[allow(dead_code)] // used from Task 9
 mod results;
 #[allow(dead_code)] // used from Task 10
 mod sway;
+mod switcher;
 #[cfg(test)]
 mod test_util;
 #[allow(dead_code)] // used from Task 4
 mod theme;
 #[allow(dead_code)] // used from Task 10
 mod watch;
-#[allow(dead_code)] // used from Task 9/10
 mod windows;
 
 use std::path::PathBuf;

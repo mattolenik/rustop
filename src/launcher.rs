@@ -1,0 +1,152 @@
+//! Launcher input state machine: selection, query history browsing, key outcomes.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    Up,
+    Down,
+    Enter,
+    ShiftEnter,
+    CtrlEnter,
+    Esc,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Mode {
+    #[default]
+    Search,
+    History,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    None,
+    Close,
+    Activate { row: usize, new_instance: bool },
+    RunTyped(String),
+    FillQuery(String),
+}
+
+#[derive(Default)]
+pub struct Launcher {
+    pub query: String,
+    pub sel: usize,
+    pub mode: Mode,
+}
+
+impl Launcher {
+    /// The query changed: back to the top of the search results.
+    pub fn edited(&mut self) {
+        self.sel = 0;
+        self.mode = Mode::Search;
+    }
+
+    pub fn key(&mut self, k: Key, rows: usize, history: &[String]) -> Outcome {
+        if self.mode == Mode::History {
+            return self.history_key(k, history);
+        }
+        match k {
+            Key::Up if self.query.is_empty() && self.sel == 0 => {
+                self.mode = Mode::History;
+            }
+            Key::Up => self.sel = self.sel.saturating_sub(1),
+            Key::Down => self.sel = (self.sel + 1).min(rows.saturating_sub(1)),
+            Key::Enter | Key::ShiftEnter if rows == 0 => {}
+            Key::Enter => return Outcome::Activate { row: self.sel, new_instance: false },
+            Key::ShiftEnter => return Outcome::Activate { row: self.sel, new_instance: true },
+            Key::CtrlEnter if !self.query.trim().is_empty() => {
+                return Outcome::RunTyped(self.query.trim().to_string());
+            }
+            Key::CtrlEnter => {}
+            Key::Esc if self.query.is_empty() => return Outcome::Close,
+            Key::Esc => {
+                self.query.clear();
+                self.edited();
+            }
+        }
+        Outcome::None
+    }
+
+    fn history_key(&mut self, k: Key, history: &[String]) -> Outcome {
+        match k {
+            Key::Up => self.sel = self.sel.saturating_sub(1),
+            Key::Down => self.sel = (self.sel + 1).min(history.len().saturating_sub(1)),
+            Key::Enter | Key::ShiftEnter | Key::CtrlEnter => {
+                if let Some(q) = history.get(self.sel) {
+                    let q = q.clone();
+                    self.query = q.clone();
+                    self.edited();
+                    return Outcome::FillQuery(q);
+                }
+            }
+            Key::Esc => {
+                self.query.clear();
+                self.edited();
+            }
+        }
+        Outcome::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn l(q: &str, sel: usize) -> Launcher {
+        Launcher { query: q.into(), sel, mode: Mode::Search }
+    }
+
+    #[test]
+    fn esc_clears_then_closes() {
+        let mut x = l("abc", 2);
+        assert_eq!(x.key(Key::Esc, 5, &[]), Outcome::None);
+        assert_eq!((x.query.as_str(), x.sel), ("", 0));
+        assert_eq!(x.key(Key::Esc, 5, &[]), Outcome::Close);
+    }
+
+    #[test]
+    fn up_on_empty_opens_history() {
+        let h = vec!["first".to_string(), "second".to_string()];
+        let mut x = l("", 0);
+        assert_eq!(x.key(Key::Up, 5, &h), Outcome::None);
+        assert_eq!(x.mode, Mode::History);
+        assert_eq!(x.key(Key::Enter, 5, &h), Outcome::FillQuery("first".into()));
+        assert_eq!((x.mode, x.query.as_str()), (Mode::Search, "first"));
+    }
+
+    #[test]
+    fn history_esc_returns_to_search() {
+        let mut x = l("", 0);
+        x.key(Key::Up, 5, &["a".into()]);
+        assert_eq!(x.key(Key::Esc, 5, &["a".into()]), Outcome::None);
+        assert_eq!((x.mode, x.query.as_str()), (Mode::Search, ""));
+    }
+
+    #[test]
+    fn up_with_text_moves_selection() {
+        let mut x = l("f", 2);
+        x.key(Key::Up, 5, &[]);
+        assert_eq!((x.sel, x.mode), (1, Mode::Search));
+    }
+
+    #[test]
+    fn down_clamps() {
+        let mut x = l("f", 0);
+        for _ in 0..9 {
+            x.key(Key::Down, 3, &[]);
+        }
+        assert_eq!(x.sel, 2);
+    }
+
+    #[test]
+    fn shift_enter_new_instance() {
+        let mut x = l("f", 1);
+        assert_eq!(x.key(Key::ShiftEnter, 5, &[]), Outcome::Activate { row: 1, new_instance: true });
+        assert_eq!(x.key(Key::Enter, 5, &[]), Outcome::Activate { row: 1, new_instance: false });
+    }
+
+    #[test]
+    fn ctrl_enter_runs_typed() {
+        assert_eq!(l("ls -la", 0).key(Key::CtrlEnter, 5, &[]), Outcome::RunTyped("ls -la".into()));
+        assert_eq!(l("", 0).key(Key::CtrlEnter, 5, &[]), Outcome::None);
+    }
+}
