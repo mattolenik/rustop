@@ -1,0 +1,55 @@
+# Woodhouse
+
+A resident launcher and Alt+Tab window switcher for sway (swayfx), written in Rust with
+egui on a Wayland layer-shell overlay. It runs as a systemd user service, appears
+instantly, covers fullscreen windows, and shows live window thumbnails.
+
+Design: [docs/superpowers/specs/2026-12-08-woodhouse-design.md](docs/superpowers/specs/2026-12-08-woodhouse-design.md)
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `woodhouse daemon` | The resident process (run by systemd; a second copy exits 0) |
+| `woodhouse apps` | Show the launcher; toggles it closed if already showing |
+| `woodhouse windows` | Show the switcher, or step to the next window if showing |
+| `woodhouse windows --prev` | Same, stepping backwards |
+
+Clients talk to the daemon over `$XDG_RUNTIME_DIR/woodhouse.sock`; if it is not
+running they start the service and retry.
+
+## Keys
+
+Launcher (Super+Space / Super+D / the bar's Apps button):
+
+- Type to fuzzy-search apps, running windows, commands on `$PATH` and a web-search row.
+- Enter launches (or focuses the running app); Shift+Enter opens a second instance.
+- Up on an empty query shows past searches. `!w`, `!aw`, `!yt` etc. are DuckDuckGo bangs.
+- Esc or a click outside closes.
+
+Switcher (Alt+Tab / Alt+Shift+Tab): windows in most-recently-used order, minimized
+ones last. A quick tap goes to the previous window; hold Alt to step, release to switch.
+
+## Install
+
+```sh
+cargo install --path . --root ~/.local
+```
+
+## systemd
+
+The unit is [systemd/woodhouse.service](systemd/woodhouse.service). Copy it to
+`~/.dotfiles/config/systemd/user/` and symlink that single file into
+`~/.config/systemd/user/`, then `systemctl --user daemon-reload`. There is no
+`[Install]`: sway starts it with `exec systemctl --user start woodhouse` after its
+`include /etc/sway/config.d/*` line. Logs: `journalctl --user -u woodhouse`.
+
+## Testing
+
+```sh
+cargo test
+cargo clippy --all-targets
+```
+
+Visual and input tests run on the headless sway (`~/widgets/statusbar/scripts/headless`,
+see that repo's AGENTS.md), never on the live session.
