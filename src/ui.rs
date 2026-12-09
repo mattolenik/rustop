@@ -272,7 +272,7 @@ fn right_side(ui: &mut Ui, s: &BarState, acts: &mut Vec<Action>) {
             text(ui, &format!("\u{f057e}  {pct}"), TEXT, None)
         };
         if r.clicked() {
-            acts.push(actions::mute_toggle());
+            acts.push(actions::volume_panel());
         }
         match wheel(ui, &r) {
             d if d > 0.0 => acts.push(actions::vol_step(true)),

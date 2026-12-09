@@ -51,8 +51,8 @@ pub fn wifi_panel() -> Action {
 pub fn activity(kind: &str) -> Action {
     exec(&["/home/matt/.local/bin/activity-monitor-toggle", kind])
 }
-pub fn mute_toggle() -> Action {
-    exec(&["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"])
+pub fn volume_panel() -> Action {
+    exec(&["/home/matt/.local/bin/volume-panel-toggle"])
 }
 pub fn vol_step(up: bool) -> Action {
     // wpctl -l caps at 100%; pactl has no upper limit
@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(scratch_restore(&win(true)), sway("[con_id=7] floating disable"));
         assert_eq!(wifi_panel(), exec(&["/home/matt/.local/bin/wifi-panel-toggle"]));
         assert_eq!(activity("cpu"), exec(&["/home/matt/.local/bin/activity-monitor-toggle", "cpu"]));
-        assert_eq!(mute_toggle(), exec(&["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"]));
+        assert_eq!(volume_panel(), exec(&["/home/matt/.local/bin/volume-panel-toggle"]));
         assert_eq!(vol_step(true), exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]));
         assert_eq!(vol_step(false), exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%-"]));
         assert_eq!(calendar(), exec(&["/home/matt/.local/bin/fantical-toggle"]));
