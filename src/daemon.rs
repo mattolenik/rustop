@@ -1,5 +1,5 @@
 //! The resident daemon; later tasks add the Daemon struct and more messages.
-use crate::{apps, windows};
+use crate::{apps, ctl, windows};
 use egui::ColorImage;
 use std::path::PathBuf;
 
@@ -12,4 +12,5 @@ pub enum Msg {
     Apps(Vec<apps::App>),
     /// A PATH directory and the executable names now in it.
     CommandsDir(PathBuf, Vec<String>),
+    Ctl(ctl::Cmd),
 }

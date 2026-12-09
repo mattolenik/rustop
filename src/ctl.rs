@@ -1,0 +1,145 @@
+//! Control socket: `woodhouse apps|windows` clients talk to the resident daemon.
+use crate::daemon::Msg;
+use smithay_client_toolkit::reexports::calloop::channel::Sender;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cmd {
+    Apps,
+    Windows,
+    WindowsPrev,
+}
+
+const CMDS: [(Cmd, &str); 3] = [
+    (Cmd::Apps, "apps"),
+    (Cmd::Windows, "windows"),
+    (Cmd::WindowsPrev, "windows-prev"),
+];
+
+pub fn parse(line: &str) -> Option<Cmd> {
+    CMDS.iter().find(|(_, l)| *l == line).map(|(c, _)| *c)
+}
+
+pub fn line(cmd: Cmd) -> &'static str {
+    CMDS.iter().find(|(c, _)| *c == cmd).map_or("", |(_, l)| l)
+}
+
+pub fn socket_path() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("woodhouse.sock")
+}
+
+fn start_service() {
+    let _ = Command::new("systemctl")
+        .args(["--user", "start", "woodhouse"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+pub fn send(path: &Path, cmd: Cmd) -> io::Result<()> {
+    send_with(path, cmd, start_service)
+}
+
+/// Connects (running `start` once after the first failure, then retrying
+/// every 50 ms for up to 2 s) and writes the command line.
+fn send_with(path: &Path, cmd: Cmd, start: impl FnOnce()) -> io::Result<()> {
+    let mut stream = match UnixStream::connect(path) {
+        Ok(s) => s,
+        Err(_) => {
+            start();
+            let end = Instant::now() + Duration::from_secs(2);
+            loop {
+                match UnixStream::connect(path) {
+                    Ok(s) => break s,
+                    Err(e) if Instant::now() >= end => return Err(e),
+                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                }
+            }
+        }
+    };
+    writeln!(stream, "{}", line(cmd))
+}
+
+pub fn listen(path: &Path, tx: Sender<Msg>) -> io::Result<()> {
+    let _ = std::fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let tx = tx.clone();
+            // One thread per connection so a silent client blocks nobody.
+            std::thread::spawn(move || {
+                for l in BufReader::new(conn).lines().map_while(Result::ok) {
+                    match parse(l.trim()) {
+                        Some(c) => {
+                            let _ = tx.send(Msg::Ctl(c));
+                        }
+                        None => eprintln!("woodhouse: unknown command {l}"),
+                    }
+                }
+            });
+        }
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::drain;
+    use smithay_client_toolkit::reexports::calloop::channel;
+
+    fn sock(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("woodhouse-{name}-{}.sock", std::process::id()))
+    }
+
+    #[test]
+    fn parse_roundtrip() {
+        for (c, _) in CMDS {
+            assert_eq!(parse(line(c)), Some(c));
+        }
+        assert_eq!(parse("bogus"), None);
+    }
+
+    #[test]
+    fn listen_delivers() {
+        let p = sock("deliver");
+        let (tx, rx) = channel::channel();
+        listen(&p, tx).unwrap();
+        send_with(&p, Cmd::Windows, || panic!("must not start")).unwrap();
+        let got = drain(rx, 1, Duration::from_secs(2));
+        assert_eq!(got, vec![Msg::Ctl(Cmd::Windows)]);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn stale_socket_replaced() {
+        let p = sock("stale");
+        drop(UnixListener::bind(&p).unwrap()); // leaves the file behind
+        let (tx, rx) = channel::channel();
+        listen(&p, tx).unwrap();
+        // A silent client must not block a later one.
+        let _idle = UnixStream::connect(&p).unwrap();
+        send_with(&p, Cmd::WindowsPrev, || panic!("must not start")).unwrap();
+        assert_eq!(drain(rx, 1, Duration::from_secs(2)), vec![Msg::Ctl(Cmd::WindowsPrev)]);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn send_retries_after_start() {
+        let p = sock("retry");
+        let _ = std::fs::remove_file(&p);
+        let (tx, rx) = channel::channel();
+        let p2 = p.clone();
+        send_with(&p, Cmd::Apps, move || listen(&p2, tx).unwrap()).unwrap();
+        assert_eq!(drain(rx, 1, Duration::from_secs(2)), vec![Msg::Ctl(Cmd::Apps)]);
+        let _ = std::fs::remove_file(p);
+    }
+}

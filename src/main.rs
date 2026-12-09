@@ -4,6 +4,8 @@ mod actions;
 mod apps;
 #[allow(dead_code)] // used from Task 9/10
 mod commands;
+#[allow(dead_code)] // listen used from Task 10
+mod ctl;
 #[allow(dead_code)] // used from Task 3
 mod daemon;
 #[allow(dead_code)] // used from Task 9
@@ -42,8 +44,17 @@ fn main() -> std::io::Result<()> {
             };
             println!("woodhouse: daemon stub");
         }
-        // Task 8 wires these to the daemon.
-        ["apps"] | ["windows"] | ["windows", "--prev"] => println!("woodhouse: {}", args.join(" ")),
+        ["apps"] | ["windows"] | ["windows", "--prev"] => {
+            let cmd = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["apps"] => ctl::Cmd::Apps,
+                ["windows"] => ctl::Cmd::Windows,
+                _ => ctl::Cmd::WindowsPrev,
+            };
+            if let Err(e) = ctl::send(&ctl::socket_path(), cmd) {
+                eprintln!("woodhouse: {e}");
+                std::process::exit(1);
+            }
+        }
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);
