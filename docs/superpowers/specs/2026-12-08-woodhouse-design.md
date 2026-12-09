@@ -14,8 +14,7 @@ Woodhouse keeps everything rofi does for Matt today and adds those.
 
 Everything the sway/rofi setup does today **except the power menu** (that stays rofi):
 
-1. **Apps** — fuzzy search over `.desktop` entries with icons, ranked by use (rofi's drun
-   history ordering).
+1. **Apps** — fuzzy search over `.desktop` entries with icons, ranked by use.
 2. **Run** — commands on `$PATH`; Ctrl+Enter runs the typed text verbatim.
 3. **Web** — DuckDuckGo in Firefox (`https://duckduckgo.com/?q=<percent-encoded>`, bangs
    like `!w`, `!aw`, `!yt` pass through). A permanent "Search the web" row; when nothing
@@ -38,17 +37,19 @@ New behaviour:
 - Alfred extras not asked for: calculator, clipboard history, snippets, workflows, file
   search, plugins, configurability, desktop-entry Actions.
 - Rofi's mode tabs (Ctrl+Tab Apps → Web → Run): replaced by one merged list.
+- Importing anything from rofi (Matt, 2026-12-08): usage and query history start empty.
 
 ## Anti-goals (failure even if it "works")
 
 - Noticeable delay between keypress and the card appearing (rofi is near-instant).
-- Any CPU while hidden; holding GPU buffers while hidden.
+- CPU while hidden beyond handling sway/inotify events; full-size capture buffers or GPU
+  textures held while hidden (one-shot cache captures allocate and free within the capture).
 - Alt+Tab that doesn't go to the *previous* window on a quick tap.
 - Losing typed text or launching something other than the highlighted row.
 
 ## Constraints
 
-- sway 1.12 (wlroots 0.20), one 5120×1440 output today (`HDMI-A-1`), scale 1, AMD Navi 10.
+- swayfx 0.6.1 (sway 1.12, wlroots 0.20), one 5120×1440 output today (`HDMI-A-1`), scale 1, AMD Navi 10.
   `focus_follows_mouse no`, so the focused output and the cursor's output can differ once
   there are two.
 - Widget conventions from the `sway-widget` skill: Rust 2024, Catppuccin Mocha, MesloLGM
@@ -59,8 +60,8 @@ New behaviour:
 
 ## Approaches considered
 
-1. **Resident process on the statusbar's stack** — chosen by Matt (2026-12-08). Starts with
-   sway, stays running; `woodhouse apps` / `woodhouse windows` tell it to show. Layer-shell
+1. **Resident process on the statusbar's stack** — chosen by Matt (2026-12-08). Runs as a
+   systemd user service started by sway, stays running; `woodhouse apps` / `woodhouse windows` tell it to show. Layer-shell
    overlay like rofi (covers fullscreen windows, never appears in its own window list),
    instant to appear, tracks sway focus events for a true most-recent window order. Reuses
    the statusbar's capture, icon and sway code. Cost: ~35 MB RAM held.
@@ -86,16 +87,34 @@ key/text events, and **track modifiers** (needed for Alt release).
 
 ### Processes and commands
 
-- `woodhouse daemon` — the resident process. sway config:
-  `exec sh -c 'until /home/matt/.local/bin/woodhouse daemon; do sleep 2; done'`
-  (same restart loop as the statusbar).
+- `woodhouse daemon` — the resident process, run as **`woodhouse.service`, a systemd user
+  service** like weatherd (Matt, 2026-12-08). One process: the indexes and thumbnail cache
+  live where they're drawn (a separate weatherd-style data process would have to ship
+  images over a socket on every show). Unit kept in `~/.dotfiles/config/systemd/user/` and
+  symlinked as a single file into `~/.config/systemd/user/`, as weatherd is:
+  ```ini
+  [Unit]
+  Description=Woodhouse launcher and window switcher
+
+  [Service]
+  ExecStart=%h/.local/bin/woodhouse daemon
+  Restart=on-failure
+  RestartSec=2
+  ```
+  No `[Install]`: lingering is on, so a boot-time start would run before sway exists.
+  sway starts it instead: `exec systemctl --user start woodhouse`, placed **after** the
+  `include /etc/sway/config.d/*` line (that include imports `WAYLAND_DISPLAY`/`SWAYSOCK`
+  into the systemd user environment; `graphical-session.target` is never started here, so
+  don't depend on it). When the Wayland connection or sway IPC goes away, the daemon exits
+  **0**, so systemd doesn't restart it into a dead session; a crash restarts it. Logs to
+  stderr → `journalctl --user -u woodhouse`.
 - `woodhouse apps` — show the launcher; if it's already showing, close it (toggle).
 - `woodhouse windows` / `woodhouse windows --prev` — show the switcher, or step
   next/previous if it's already showing.
 - Clients talk to the daemon over a Unix socket at `$XDG_RUNTIME_DIR/woodhouse.sock` (one
   line per command). The client mode must not initialise Wayland/GL (it runs on every
-  keypress). If the socket doesn't answer, the client starts the daemon detached, waits
-  briefly for the socket, and resends (first show is slow; that's acceptable).
+  keypress). If the socket doesn't answer, the client runs `systemctl --user start woodhouse`,
+  waits briefly for the socket, and resends (first show is slow; that's acceptable).
 
 ### Showing: which output, and the surface
 
@@ -161,16 +180,19 @@ key/text events, and **track modifiers** (needed for Alt release).
   exclude `sway`; skip unreadable or malformed files. Icons: `breeze` then `hicolor`, exactly as the
   statusbar does (my call: matches the bar and Matt's GTK theme; rofi used Papirus-Dark),
   loaded on a worker, cached as textures.
-- **Freshness:** re-scan desktop dirs and `$PATH` on show when a directory's mtime changed
-  (worker thread; show the cached list meanwhile).
+- **Indexes kept current** (Matt, 2026-12-08): the daemon watches every applications dir
+  and every `$PATH` dir (plus `~/.local/bin`) with inotify via `libc`
+  (`IN_CREATE | IN_DELETE | IN_MOVED_TO | IN_MOVED_FROM | IN_CLOSE_WRITE | IN_ATTRIB`, no
+  new crate) on a worker thread, debounces ~500 ms, re-reads only the changed directory, and
+  swaps the index in; new apps' icons load on the icon worker. A watched dir that doesn't
+  exist yet is watched via its parent or retried on the next show. Nothing is re-scanned on
+  show.
 - **History:** usage counts per desktop ID and per command in
   `$XDG_STATE_HOME/woodhouse/history.tsv`, written to a temp file then renamed, after a
-  successful launch. On first run, seed from `~/.cache/rofi3.druncache` if it parses; else
-  start empty.
+  successful launch. Starts empty.
 - **Typed-search history, Alfred-style** (Matt, 2026-12-08): with the field empty, Up shows
   past queries as the list (most recent first); arrows move, Enter puts the query in the
-  field and searches, Esc goes back. Last 100 kept in `$XDG_STATE_HOME/woodhouse/queries.txt` (temp + rename), seeded
-  from `~/.cache/rofi-entry-history.txt` (my call).
+  field and searches, Esc goes back. Last 100 kept in `$XDG_STATE_HOME/woodhouse/queries.txt` (temp + rename). Starts empty.
 
 ### The switcher (`woodhouse windows`, bound to Alt+Tab)
 
@@ -207,14 +229,36 @@ Reuse the statusbar's capture path exactly: con → `foreign_toplevel_identifier
 → `ext_foreign_toplevel_handle` → capture source → `ext_image_copy_capture` session,
 dma-buf preferred (avoid the 2-plane DCC modifier; it fails past 2560 px), GPU downscale,
 shm fallback, per-capture timeout with the large app icon as fallback, reopen on `stopped`.
-Sessions are open only while the thumbnail is on screen: in the launcher, one session for
-the selected row; in the switcher, one per tile, paced (my call: ~15 fps each; the builder
-may lower it for non-selected tiles if many windows cost too much). Hidden scratchpad
-windows capture fine; the first frame may be stale.
+Hidden scratchpad windows capture fine; the first frame may be stale.
+
+The protocol fixes the capture buffer at the window's exact size (no scaled capture;
+swayfx adds nothing here). So (Matt, 2026-12-08):
+
+- **Shared capture buffers.** Windows are captured through a small pool of full-size
+  buffers keyed by size and format/modifier, reused from window to window (a different
+  size reallocates). Each captured frame is downscaled on the GPU and the buffer goes back
+  to the pool. The pool is freed when nothing is capturing; never one buffer per window.
+- **Thumbnail cache, in memory.** Per window (`con_id`), the latest small copy: fitted to
+  the largest size it is drawn at (~420 px wide, the launcher preview), never above 1/4 of
+  the window's size; RGBA on the CPU, ~200 KB each. Dropped on window `close`. Not on disk
+  (con ids don't survive a sway restart).
+- **When the cache refreshes:** a one-shot capture of a window when it **loses focus**
+  (shows it as last seen), rate-limited to once per window per ~2 s; one-shot captures of
+  every window, one at a time, at daemon start; and every live frame while a view is shown.
+  While hidden there is no egui surface: run the GPU downscale on a surfaceless EGL context
+  (`EGL_KHR_surfaceless_context`), else shm + CPU downscale.
+- **Showing:** the first frame of either view draws every thumbnail from the cache
+  (uploaded as textures on show, freed on hide); a window with no cache entry shows its
+  large icon. Then live capture takes over. Launcher: one live window (the selection's).
+  Switcher: live tiles **round-robin** through the pool, the selected tile first, each
+  frame requested when the previous one is done (my call; if it looks choppy, grow the
+  pool to two buffers).
 
 ### Wiring (`~/.dotfiles`, Matt may have uncommitted edits — change only these lines)
 
-- `config/sway/config`: add the daemon `exec` line; `set $menu /home/matt/.local/bin/woodhouse apps`;
+- `config/systemd/user/woodhouse.service` (new) → symlink into `~/.config/systemd/user/`,
+  `systemctl --user daemon-reload`.
+- `config/sway/config`: `exec systemctl --user start woodhouse` after the `include` line; `set $menu /home/matt/.local/bin/woodhouse apps`;
   `bindsym Mod1+Tab exec /home/matt/.local/bin/woodhouse windows`; add
   `bindsym Mod1+Shift+Tab exec /home/matt/.local/bin/woodhouse windows --prev`.
 - `~/widgets/statusbar/src/actions.rs`: the Apps button runs `woodhouse apps` (update its test).
@@ -229,8 +273,8 @@ windows capture fine; the first frame may be stale.
   usage-boost formula.
 - Module layout. Keep pure, tested modules with no egui/Wayland in them: desktop-entry
   parsing and Exec field-code stripping, the matcher and list merge/ranking, MRU tracking,
-  app ↔ window mapping, history file read/write, rofi history seeding, client/daemon
-  socket protocol.
+  app ↔ window mapping, history file read/write, inotify event → which index to
+  re-read, thumbnail fit size, client/daemon socket protocol.
 - Whether the socket and IPC event reader share the statusbar's worker pattern
   (`mpsc` + `request_repaint`) — they should.
 
@@ -241,5 +285,8 @@ windows capture fine; the first frame may be stale.
   show/hide timing (log time from socket command to first frame), cursor-output probe with
   two outputs, Alt hold/release (`wtype` isn't installed: write a small virtual-keyboard
   example alongside the statusbar's `examples/click.rs`), thumbnails of hidden scratchpad windows. Never drive the live session.
-- Idle CPU with `top` while hidden must read 0.0 %.
+- Idle CPU with `top` while hidden must read 0.0 %; `systemctl --user status woodhouse`
+  healthy; after `pkill -9 -f 'woodhouse daemon'` systemd restarts it.
+- Install a dummy `.desktop` file and a script in `~/.local/bin`: both appear on the next
+  show with no rescan.
 - Hand Matt a checklist for the things only his eyes can confirm.
