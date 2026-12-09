@@ -28,7 +28,7 @@ fn quoted(name: &str) -> String {
 }
 
 pub fn apps() -> Action {
-    exec(&["rofi", "-show", "combi"])
+    exec(&["/home/matt/.local/bin/woodhouse", "apps"])
 }
 pub fn ws_switch(name: &str) -> Action {
     Action::Sway(format!("workspace {}", quoted(name)))
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn table_matches_spec() {
-        assert_eq!(apps(), exec(&["rofi", "-show", "combi"]));
+        assert_eq!(apps(), exec(&["/home/matt/.local/bin/woodhouse", "apps"]));
         assert_eq!(ws_switch("3"), sway("workspace \"3\""));
         assert_eq!(ws_move_here("3"), sway("move container to workspace \"3\""));
         assert_eq!(ws_prev(), sway("workspace prev_on_output"));
