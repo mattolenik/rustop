@@ -1,5 +1,7 @@
 #[allow(dead_code)] // used from Task 3
 mod daemon;
+#[allow(dead_code)] // used from Task 5/6/7
+mod apps;
 #[allow(dead_code)] // used from Task 2
 mod icons;
 mod lock;
