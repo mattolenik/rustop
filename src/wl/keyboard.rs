@@ -31,6 +31,16 @@ pub fn repeat(ev: &KeyEvent, mods: Modifiers) -> Vec<Event> {
     out
 }
 
+/// Ctrl+V or Shift+Insert: paste the clipboard (no Alt, and no Ctrl with Insert).
+pub fn is_paste(sym: Keysym, mods: Modifiers) -> bool {
+    !mods.alt && ((mods.ctrl && matches!(sym, Keysym::v | Keysym::V)) || (mods.shift && !mods.ctrl && sym == Keysym::Insert))
+}
+
+/// `wl-paste` output for the one-line query: newlines stripped.
+pub fn paste_text(out: &[u8]) -> String {
+    String::from_utf8_lossy(out).replace(['\n', '\r'], "")
+}
+
 fn key(sym: Keysym) -> Option<Key> {
     Some(match sym {
         Keysym::Return | Keysym::KP_Enter => Key::Enter,
@@ -118,6 +128,23 @@ mod tests {
         assert!(repeat(&ev(Keysym::Escape, "\u{1b}"), m).is_empty());
         assert!(repeat(&ev(Keysym::Return, "\r"), m).is_empty());
         assert_eq!(text(&repeat(&ev(Keysym::a, "a"), m)), Some("a"));
+    }
+
+    #[test]
+    fn paste_chords() {
+        let m = |ctrl, shift, alt| Modifiers { ctrl, shift, alt, ..Default::default() };
+        assert!(is_paste(Keysym::v, m(true, false, false)));
+        assert!(is_paste(Keysym::V, m(true, true, false)));
+        assert!(is_paste(Keysym::Insert, m(false, true, false)));
+        assert!(!is_paste(Keysym::v, m(false, false, false)));
+        assert!(!is_paste(Keysym::v, m(true, false, true)));
+        assert!(!is_paste(Keysym::Insert, m(false, false, false)));
+        assert!(!is_paste(Keysym::Insert, m(true, true, false)));
+    }
+
+    #[test]
+    fn pasted_text_loses_newlines() {
+        assert_eq!(paste_text(b"foo\nbar\r\n"), "foobar");
     }
 
     #[test]

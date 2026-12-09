@@ -25,6 +25,8 @@ pub enum Msg {
     /// A PATH directory and the executable names now in it.
     CommandsDir(PathBuf, Vec<String>),
     Ctl(ctl::Cmd),
+    /// Clipboard text for the launcher's query (handled by the UI).
+    Paste(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -147,7 +149,7 @@ impl Daemon {
         // Taken before the inputs change: an App row's idx points into the old apps.
         let sel = self.rows.get(self.launcher.sel).and_then(|r| self.row_key(r));
         match m {
-            Msg::Icon(..) => {}
+            Msg::Icon(..) | Msg::Paste(_) => {}
             Msg::Sway(s) => {
                 self.schedule_thumbs(&s);
                 self.mru.update(&s);

@@ -116,6 +116,8 @@ struct App {
     shown_at: Option<Instant>,
     daemon: Daemon,
     commander: Commander,
+    /// For the paste worker's reply.
+    tx: channel::Sender<Msg>,
     watch_poke: mpsc::Sender<()>,
     icon_req: mpsc::Sender<String>,
     requested: icons::Requests,
@@ -136,7 +138,7 @@ struct App {
 }
 
 /// Runs until the compositor or sway goes away (`Ok`) or a protocol error (`Err`).
-pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, watch_poke: mpsc::Sender<()>, icon_req: mpsc::Sender<String>) -> Result<(), String> {
+pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<Msg>, watch_poke: mpsc::Sender<()>, icon_req: mpsc::Sender<String>) -> Result<(), String> {
     let start = Instant::now();
     let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
     let (globals, mut queue) = registry_queue_init::<App>(&conn).map_err(|e| e.to_string())?;
@@ -180,6 +182,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, watch_poke: mpsc::Sen
         shown_at: None,
         daemon,
         commander: Commander::new(),
+        tx,
         watch_poke,
         icon_req,
         requested: icons::Requests::default(),
@@ -337,6 +340,8 @@ impl App {
                 self.pending_icons.extend(big.map(|i| (ui::big_key(&name), i)));
                 self.pending_icons.extend(small.map(|i| (name, i)));
             }
+            Msg::Paste(t) if self.daemon.view() == View::Launcher => self.push(vec![egui::Event::Paste(t)]),
+            Msg::Paste(_) => {}
             m => {
                 let new_names = matches!(m, Msg::Apps(_) | Msg::Sway(_));
                 if matches!(m, Msg::Apps(_)) {
@@ -490,7 +495,27 @@ impl App {
     }
 
     fn key(&mut self, ev: KeyEvent, pressed: bool) {
+        if pressed && self.daemon.view() == View::Launcher && keyboard::is_paste(ev.keysym, self.mods) {
+            return self.paste();
+        }
         self.push(keyboard::to_egui(&ev, self.mods, pressed));
+    }
+
+    /// Reads the clipboard on a worker thread; the text comes back as `Msg::Paste`.
+    fn paste(&self) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let out = std::process::Command::new("wl-paste")
+                .args(["-n", "--type", "text"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output();
+            match out {
+                Ok(o) if o.status.success() => drop(tx.send(Msg::Paste(keyboard::paste_text(&o.stdout)))),
+                Ok(_) => {} // empty clipboard, or no text in it
+                Err(e) => eprintln!("woodhouse: wl-paste: {e}"),
+            }
+        });
     }
 
     fn push(&mut self, events: Vec<egui::Event>) {

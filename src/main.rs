@@ -43,10 +43,10 @@ fn main() -> std::io::Result<()> {
             let path = actions::child_path();
             let watch_poke = watch::spawn(apps::app_dirs(), commands::path_dirs(&path, &home), tx.clone());
             let (icon_req, icon_rx) = mpsc::channel::<String>();
-            icons::spawn_loader(icon_rx, tx);
+            icons::spawn_loader(icon_rx, tx.clone());
             let state = history::state_dir();
             let d = daemon::Daemon::new(history::History::load(&state), Some(state));
-            return wl::run(d, updates, watch_poke, icon_req).map_err(std::io::Error::other);
+            return wl::run(d, updates, tx, watch_poke, icon_req).map_err(std::io::Error::other);
         }
         ["apps"] | ["windows"] | ["windows", "--prev"] => {
             let cmd = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
