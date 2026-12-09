@@ -1,28 +1,30 @@
-#[allow(dead_code)] // used from Task 3
-mod daemon;
-#[allow(dead_code)] // used from Task 6/7
-mod apps;
-#[allow(dead_code)] // used from Task 2
-mod icons;
-#[allow(dead_code)] // used from Task 6/7/9
-mod commands;
 #[allow(dead_code)] // used from Task 9
 mod actions;
+#[allow(dead_code)] // used from Task 6/7
+mod apps;
+#[allow(dead_code)] // used from Task 6/7/9
+mod commands;
+#[allow(dead_code)] // used from Task 3
+mod daemon;
 #[allow(dead_code)] // used from Task 9
 mod history;
+#[allow(dead_code)] // used from Task 2
+mod icons;
 mod lock;
 #[allow(dead_code)] // used from Task 9
 mod matcher;
 #[allow(dead_code)] // used from Task 9
 mod results;
-#[allow(dead_code)] // used from Task 7
+#[allow(dead_code)] // used from Task 10
 mod sway;
-#[allow(dead_code)] // used from Task 4
-mod theme;
-#[allow(dead_code)] // used from Task 6/7/9
-mod windows;
 #[cfg(test)]
 mod test_util;
+#[allow(dead_code)] // used from Task 4
+mod theme;
+#[allow(dead_code)] // used from Task 10
+mod watch;
+#[allow(dead_code)] // used from Task 6/7/9
+mod windows;
 
 use std::path::PathBuf;
 
