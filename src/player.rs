@@ -9,11 +9,10 @@ pub struct NowPlaying { pub playing: bool, pub artist: String, pub title: String
 
 pub const FORMAT: &str = "{{status}}\t{{artist}}\t{{title}}";
 
-/// None for an empty line (last player went away) or a Stopped/blank-title player.
+/// None for an empty line (last player went away); a stopped player stays so it can be resumed.
 pub fn parse_line(line: &str) -> Option<NowPlaying> {
     let mut it = line.trim_end_matches(['\n', '\r']).splitn(3, '\t');
     let (status, artist, title) = (it.next()?, it.next()?, it.next()?);
-    if status == "Stopped" || (artist.is_empty() && title.is_empty()) { return None; }
     Some(NowPlaying { playing: status == "Playing", artist: artist.into(), title: title.into() })
 }
 
@@ -82,7 +81,8 @@ mod tests {
         assert_eq!(parse_line("Paused\t\tSome video\n"),
             Some(NowPlaying { playing: false, artist: "".into(), title: "Some video".into() }));
         assert_eq!(parse_line(""), None);
-        assert_eq!(parse_line("Stopped\t\t"), None);
+        assert_eq!(parse_line("Stopped\t\t"),
+            Some(NowPlaying { playing: false, artist: "".into(), title: "".into() }));
         assert_eq!(parse_line("garbage"), None);
     }
     #[test]
