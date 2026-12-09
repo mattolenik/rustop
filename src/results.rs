@@ -31,7 +31,7 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
     let mut rows = Vec::new();
     if query.is_empty() {
         let mut order: Vec<usize> = (0..inp.apps.len()).collect();
-        order.sort_by_key(|&i| (std::cmp::Reverse(usage(format!("app:{}", inp.apps[i].id))), &inp.apps[i].name));
+        order.sort_by_key(|&i| (std::cmp::Reverse(usage(format!("app:{}", inp.apps[i].id))), inp.apps[i].name.to_lowercase()));
         return order.into_iter().map(|i| row(i, vec![])).collect();
     }
 
@@ -47,7 +47,7 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
             apps.push((s, usage(format!("app:{}", a.id)), i, hl));
         }
     }
-    apps.sort_by_key(|(s, u, i, _)| (std::cmp::Reverse(*s), std::cmp::Reverse(*u), inp.apps[*i].name.clone()));
+    apps.sort_by_key(|(s, u, i, _)| (std::cmp::Reverse(*s), std::cmp::Reverse(*u), inp.apps[*i].name.to_lowercase()));
     rows.extend(apps.into_iter().map(|(_, _, i, hl)| row(i, hl)));
 
     let mut wins: Vec<(i32, i64, Vec<usize>)> = inp
@@ -154,6 +154,23 @@ mod tests {
         let apps = [app("a.desktop", "Foo"), app("b.desktop", "Foo")];
         let rows = run("foo", &apps, &[], &Commands::default(), &[], &[("app:b.desktop", 2)]);
         assert!(matches!(rows[0], Row::App { idx: 1, .. }));
+    }
+
+    #[test]
+    fn name_order_ignores_case() {
+        let apps = [app("z.desktop", "Zathura"), app("t.desktop", "thunar")];
+        let rows = run("", &apps, &[], &Commands::default(), &[], &[]);
+        assert!(matches!(rows[0], Row::App { idx: 1, .. }));
+        let rows = run("a", &[app("z.desktop", "Zata"), app("t.desktop", "tata")], &[], &Commands::default(), &[], &[]);
+        assert!(matches!(rows[0], Row::App { idx: 1, .. }), "{rows:?}");
+    }
+
+    #[test]
+    fn keyword_only_match_has_no_highlight() {
+        let mut a = app("a.desktop", "Alpha");
+        a.keywords = vec!["browser".into()];
+        let rows = run("brow", &[a], &[], &Commands::default(), &[], &[]);
+        assert_eq!(rows[0], Row::App { idx: 0, running: false, hl: vec![] });
     }
 
     #[test]
