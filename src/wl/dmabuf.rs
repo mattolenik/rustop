@@ -44,7 +44,9 @@ pub(super) struct Dmabuf {
     pub(super) image_target_texture: unsafe extern "C" fn(u32, *const c_void),
 }
 
-/// A dma-buf imported as a GL texture, with a framebuffer on it.
+/// A dma-buf imported as a GL texture, with a framebuffer on it. Invariant: freed only by
+/// `Gl::free_layer`/`free_capture` with the context current; a plain drop leaks the GL objects.
+/// (No asserting Drop: buffers still in the pool at exit drop with the process.)
 pub(super) struct Layer {
     pub(super) image: egl::Image,
     pub(super) tex: glow::Texture,

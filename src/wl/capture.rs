@@ -44,6 +44,8 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 const TIMEOUT: Duration = Duration::from_millis(1000);
 /// Least time between frame requests of one capture: still live for a thumbnail, and caps the copy cost.
 const MIN_INTERVAL: Duration = Duration::from_millis(100);
+/// Failed frames in a row (no `ready` between) after which a capture gives up.
+const MAX_FAILS: u8 = 3;
 
 pub enum CaptureState {
     Pending,
@@ -70,6 +72,11 @@ impl Globals {
             dmabuf: globals.bind(qh, 2..=4, Ignore).ok(), // create_immed is v2
         }
     }
+
+    /// Whether the toplevel with identifier `ident` is listed.
+    pub fn knows(&self, ident: &str) -> bool {
+        self.list.toplevels().iter().any(|h| self.list.info(h).is_some_and(|i| i.identifier == ident))
+    }
 }
 
 /// What a pool buffer is: dma-buf size, fourcc and modifier, or shm size and format.
@@ -84,7 +91,8 @@ enum Mem {
     Shm(Buffer),
 }
 
-/// A full-size capture buffer.
+/// A full-size capture buffer. Invariant: freed only through `destroy` (its GL objects need
+/// the context current and its wl_buffer an explicit destroy); a plain drop leaks them.
 struct Buf {
     key: Key,
     mem: Mem,
@@ -205,12 +213,14 @@ pub struct Capture {
     frame_ready: bool,
     /// When the last frame was requested.
     requested_at: Option<Instant>,
+    /// Frames failed since the last `ready`: retried, but not forever.
+    fails: u8,
     wl: Option<Wl>,
 }
 
 impl Capture {
     fn idle(con_id: i64, started: Instant) -> Self {
-        Self { con_id, waiting_since: Some(started), got_frame: false, failed: false, frame_ready: false, requested_at: None, wl: None }
+        Self { con_id, waiting_since: Some(started), got_frame: false, failed: false, frame_ready: false, requested_at: None, fails: 0, wl: None }
     }
 
     /// Starts capturing the toplevel whose identifier is `ft_ident`; `Failed` if it can't.
@@ -343,12 +353,22 @@ impl Capture {
         }
     }
 
+    /// Counts a failed frame; true once there were MAX_FAILS in a row.
+    fn failed_again(&mut self) -> bool {
+        self.fails += 1;
+        self.fails >= MAX_FAILS
+    }
+
     fn on_frame(&mut self, ev: frame::Event, pool: &mut Pool) {
+        if matches!(ev, frame::Event::Failed { .. }) && self.failed_again() {
+            return self.fail(pool); // sway keeps failing it (e.g. constraints that never settle)
+        }
         let Some(wl) = self.wl.as_mut() else { return };
         match ev {
             frame::Event::Ready => {
                 wl.frame.take().inspect(Frame::destroy);
                 wl.restarted = false;
+                self.fails = 0;
                 self.frame_ready = true; // read out in `poll`
                 self.waiting_since = None;
             }
@@ -619,6 +639,15 @@ mod tests {
         c.requested_at = Some(t0);
         assert!(!c.due(t0 + Duration::from_millis(50)), "re-requested before 100 ms");
         assert!(c.due(t0 + MIN_INTERVAL));
+    }
+
+    #[test]
+    fn repeated_failures_give_up() {
+        let mut c = Capture::idle(1, Instant::now());
+        assert!(!c.failed_again() && !c.failed_again());
+        assert!(c.failed_again(), "third failure in a row is final");
+        c.fails = 0; // as a `ready` leaves it
+        assert!(!c.failed_again());
     }
 
     #[test]

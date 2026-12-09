@@ -38,6 +38,9 @@ impl App {
                     return self.pool.clear(&mut self.gl);
                 };
                 self.oneshot = self.start(con);
+                if self.oneshot.is_none() {
+                    self.daemon.sched_mut().defer(con);
+                }
                 continue;
             };
             let con = c.con_id;
@@ -94,9 +97,10 @@ impl App {
                 return;
             }
             c.cancel(&mut self.pool);
+            self.daemon.sched_mut().unchanged(c.con_id, now);
         }
         for _ in 0..visible.len() {
-            let Some(con) = self.daemon.sched_mut().next_live(&visible, selected) else { return };
+            let Some(con) = self.daemon.sched_mut().next_live(&visible, selected, now) else { return };
             if let Some(c) = self.live.iter_mut().find(|c| c.con_id == con)
                 && c.request(&mut self.pool, &mut self.gl)
             {
@@ -119,10 +123,11 @@ impl App {
         }
     }
 
-    /// A capture of window `con` (`None`: sway named no toplevel for it).
+    /// A capture of window `con` (`None`: no foreign toplevel for it, or not listed yet).
     fn start(&self, con: i64) -> Option<Capture> {
         let w = self.daemon.snapshot().wins.iter().find(|w| w.con_id == con)?;
-        Some(Capture::start(w.ft_ident.as_deref()?, con, &self.captures, &self.qh))
+        let ident = w.ft_ident.as_deref().filter(|i| self.captures.knows(i))?;
+        Some(Capture::start(ident, con, &self.captures, &self.qh))
     }
 
     /// Caches a new thumbnail, and updates its texture while shown.

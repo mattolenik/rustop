@@ -308,6 +308,7 @@ impl Daemon {
         if !std::mem::replace(&mut self.seeded, true) {
             self.sched.seed(&s.wins.iter().map(|w| w.con_id).collect::<Vec<_>>());
         }
+        self.sched.retry_deferred();
     }
 
     fn refresh_running(&mut self) {
