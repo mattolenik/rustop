@@ -60,8 +60,11 @@ fn walk(n: &Value, output: Option<&str>, ws: Option<&str>, s: &mut Snapshot) {
         });
         if n["focused"].as_bool() == Some(true) {
             s.focused = Some(id);
-            s.focused_output = output.map(str::to_string);
         }
+    }
+    // Any focused node, an empty workspace included, names the focused output.
+    if n["focused"].as_bool() == Some(true) {
+        s.focused_output = output.map(str::to_string);
     }
     for k in ["nodes", "floating_nodes"] {
         for c in n[k].as_array().into_iter().flatten() {
@@ -184,6 +187,14 @@ mod tests {
         let s = snapshot(&t);
         assert_eq!(s.wins[0].app_id, "Steam");
         assert_eq!(s.wins[0].size, (3, 4));
+    }
+
+    #[test]
+    fn focused_empty_workspace_names_its_output() {
+        let t = json!({"type":"root","id":1,"name":"root","nodes":[{"type":"output","id":2,"name":"HEADLESS-2",
+            "nodes":[{"type":"workspace","id":3,"name":"2","focused":true,"nodes":[]}]}]});
+        let s = snapshot(&t);
+        assert_eq!((s.focused, s.focused_output.as_deref()), (None, Some("HEADLESS-2")));
     }
 
     #[test]
