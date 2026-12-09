@@ -126,6 +126,18 @@ fn pending_step(before: &Snapshot, card: &str, started: Instant, fresh: &Snapsho
     default_after_profile(before, fresh, card).map_or(Fix::Keep, Fix::Set)
 }
 
+/// What to publish after a refresh: Unreachable only when subscribe is down or two refreshes
+/// failed in a row; None keeps the last snapshot on screen.
+fn outcome(fresh: Option<Snapshot>, down: bool, fails: &mut u32) -> Option<Status> {
+    match fresh {
+        Some(s) => { *fails = 0; Some(Status::Ready(s)) }
+        None => {
+            *fails += 1;
+            (down || *fails >= 2).then_some(Status::Unreachable)
+        }
+    }
+}
+
 fn refresh() -> Option<Snapshot> {
     let l = |k| out(&["list", k]);
     parse_snapshot(&out(&["info"])?, &l("sinks")?, &l("sources")?, &l("sink-inputs")?, &l("source-outputs")?, &l("cards")?).ok()
@@ -169,8 +181,10 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Status>) {
     });
     subscribe(msg_tx);
     std::thread::spawn(move || {
-        let publish = |s: Option<Snapshot>, last: &mut Snapshot| {
-            let r = match s { Some(s) => { *last = s.clone(); Status::Ready(s) } None => Status::Unreachable };
+        let mut fails = 0;
+        let mut publish = |s: Option<Snapshot>, down: bool, last: &mut Snapshot| {
+            let Some(r) = outcome(s, down, &mut fails) else { return true };
+            if let Status::Ready(s) = &r { *last = s.clone(); }
             let ok = st_tx.send(r).is_ok();
             ctx.request_repaint();
             ok
@@ -178,7 +192,7 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Status>) {
         let mut snap = Snapshot::default();
         let mut pending: Option<(Snapshot, String, Instant)> = None;
         let _ = st_tx.send(Status::Loading);
-        if !publish(refresh(), &mut snap) { return; }
+        if !publish(refresh(), false, &mut snap) { return; }
         while let Ok(first) = msg_rx.recv() {
             let msgs: Vec<Msg> = std::iter::once(first).chain(msg_rx.try_iter()).collect();
             let down = matches!(msgs.last(), Some(Msg::Down));
@@ -198,7 +212,7 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Status>) {
                 (Some(Fix::Done), _) => pending = None,
                 _ => {}
             }
-            if !publish(fresh, &mut snap) { return; }
+            if !publish(fresh, down, &mut snap) { return; }
         }
     });
     (ctx_tx, st_rx)
@@ -260,6 +274,16 @@ mod tests {
         assert_eq!(pending_step(&before, "C", t, &appeared, t), Fix::Set("x.iec958".into()));
         assert_eq!(pending_step(&before, "C", t, &none, t + Duration::from_secs(4)), Fix::Done);
         assert_eq!(pending_step(&before, "C", t, &before, t), Fix::Done);
+    }
+    #[test] fn one_failed_refresh_keeps_last_snapshot() {
+        let mut fails = 0;
+        let s = Snapshot::default();
+        assert_eq!(outcome(Some(s.clone()), false, &mut fails), Some(Status::Ready(s.clone())));
+        assert_eq!(outcome(None, false, &mut fails), None, "first failure keeps the last snapshot");
+        assert_eq!(outcome(None, false, &mut fails), Some(Status::Unreachable), "second in a row");
+        assert_eq!(outcome(Some(s.clone()), false, &mut fails), Some(Status::Ready(s)));
+        assert_eq!(fails, 0);
+        assert_eq!(outcome(None, true, &mut fails), Some(Status::Unreachable), "subscribe down");
     }
     #[test] fn run_ignores_failed_command() { run(&[v(&["pactl","set-sink-volume","no-such-sink","5%"])]); }
     #[test] #[ignore] fn live_refresh() {
