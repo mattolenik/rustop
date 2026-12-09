@@ -60,7 +60,8 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<App>, seen: &mut HashSet<String>)
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_dir() {
+        // file_type doesn't follow symlinks: a symlinked dir could loop forever.
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
             walk(root, &p, out, seen);
         } else if p.extension().is_some_and(|x| x == "desktop") {
             let Ok(rel) = p.strip_prefix(root) else { continue };
@@ -225,6 +226,16 @@ mod tests {
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].id, "kde-x.desktop");
         assert!(apps[0].comment.is_some());
+    }
+
+    #[test]
+    fn symlinked_dir_loop_is_not_followed() {
+        let t = tree("loop");
+        fs::create_dir_all(t.0.join("sub")).unwrap();
+        fs::write(t.0.join("sub/a.desktop"), "[Desktop Entry]\nName=A\nExec=a").unwrap();
+        std::os::unix::fs::symlink(&t.0, t.0.join("sub/loop")).unwrap();
+        let apps = scan(std::slice::from_ref(&t.0));
+        assert_eq!(apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["sub-a.desktop"]);
     }
 
     #[test]
