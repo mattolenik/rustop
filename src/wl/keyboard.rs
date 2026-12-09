@@ -1,0 +1,104 @@
+//! Maps sctk (xkbcommon) key events to egui key and text events.
+
+use egui::{Event, Key};
+use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym, Modifiers};
+
+/// A key event, plus its text on a press without Ctrl/Alt (those are shortcuts, not typing).
+pub fn to_egui(ev: &KeyEvent, mods: Modifiers, pressed: bool) -> Vec<Event> {
+    let modifiers = egui::Modifiers { alt: mods.alt, ctrl: mods.ctrl, shift: mods.shift, mac_cmd: false, command: mods.ctrl };
+    let mut out = Vec::new();
+    if let Some(key) = key(ev.keysym) {
+        out.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+    }
+    if let Some(t) = ev.utf8.as_ref().filter(|t| pressed && !mods.ctrl && !mods.alt && !t.chars().any(char::is_control)) {
+        out.push(Event::Text(t.clone()));
+    }
+    out
+}
+
+fn key(sym: Keysym) -> Option<Key> {
+    Some(match sym {
+        Keysym::Return | Keysym::KP_Enter => Key::Enter,
+        Keysym::Escape => Key::Escape,
+        Keysym::Tab | Keysym::ISO_Left_Tab => Key::Tab,
+        Keysym::BackSpace => Key::Backspace,
+        Keysym::Delete | Keysym::KP_Delete => Key::Delete,
+        Keysym::Insert => Key::Insert,
+        Keysym::Home | Keysym::KP_Home => Key::Home,
+        Keysym::End | Keysym::KP_End => Key::End,
+        Keysym::Page_Up | Keysym::KP_Page_Up => Key::PageUp,
+        Keysym::Page_Down | Keysym::KP_Page_Down => Key::PageDown,
+        Keysym::Left | Keysym::KP_Left => Key::ArrowLeft,
+        Keysym::Right | Keysym::KP_Right => Key::ArrowRight,
+        Keysym::Up | Keysym::KP_Up => Key::ArrowUp,
+        Keysym::Down | Keysym::KP_Down => Key::ArrowDown,
+        // Letters and digits, for shortcuts such as Ctrl+N and Ctrl+A.
+        _ => return sym.key_char().filter(char::is_ascii_alphanumeric).and_then(|c| Key::from_name(&c.to_ascii_uppercase().to_string())),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(keysym: Keysym, utf8: &str) -> KeyEvent {
+        KeyEvent { time: 0, raw_code: 0, keysym, utf8: (!utf8.is_empty()).then(|| utf8.into()) }
+    }
+
+    fn key(e: &[Event]) -> Option<Key> {
+        e.iter().find_map(|e| match e {
+            Event::Key { key, pressed: true, .. } => Some(*key),
+            _ => None,
+        })
+    }
+
+    fn text(e: &[Event]) -> Option<&str> {
+        e.iter().find_map(|e| match e {
+            Event::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn return_is_enter() {
+        let e = to_egui(&ev(Keysym::Return, "\r"), Modifiers::default(), true);
+        assert_eq!(key(&e), Some(Key::Enter));
+        assert_eq!(text(&e), None);
+    }
+
+    #[test]
+    fn up_is_arrow_up() {
+        assert_eq!(key(&to_egui(&ev(Keysym::Up, ""), Modifiers::default(), true)), Some(Key::ArrowUp));
+    }
+
+    #[test]
+    fn letter_is_text() {
+        let e = to_egui(&ev(Keysym::a, "a"), Modifiers::default(), true);
+        assert_eq!(text(&e), Some("a"));
+        assert_eq!(key(&e), Some(Key::A));
+    }
+
+    #[test]
+    fn ctrl_letter_is_no_text() {
+        let e = to_egui(&ev(Keysym::a, "\u{1}"), Modifiers { ctrl: true, ..Default::default() }, true);
+        assert_eq!(text(&e), None);
+        assert!(matches!(e[..], [Event::Key { key: Key::A, modifiers, .. }] if modifiers.ctrl && modifiers.command));
+    }
+
+    #[test]
+    fn escape_is_escape() {
+        assert_eq!(key(&to_egui(&ev(Keysym::Escape, "\u{1b}"), Modifiers::default(), true)), Some(Key::Escape));
+    }
+
+    #[test]
+    fn shift_tab_is_tab_with_shift() {
+        let e = to_egui(&ev(Keysym::ISO_Left_Tab, ""), Modifiers { shift: true, ..Default::default() }, true);
+        assert!(matches!(e[..], [Event::Key { key: Key::Tab, modifiers, .. }] if modifiers.shift));
+    }
+
+    #[test]
+    fn release_has_no_text() {
+        let e = to_egui(&ev(Keysym::a, ""), Modifiers::default(), false);
+        assert!(matches!(e[..], [Event::Key { key: Key::A, pressed: false, .. }]));
+    }
+}

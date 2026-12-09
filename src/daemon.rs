@@ -266,7 +266,8 @@ impl Daemon {
         Effect::Sway(focus_cmd(con, hidden))
     }
 
-    fn hide(&mut self) -> Vec<Effect> {
+    /// Closes whatever is shown (also the UI's scrim click and a compositor-closed surface).
+    pub fn hide(&mut self) -> Vec<Effect> {
         self.view = View::Hidden;
         vec![Effect::Hide]
     }

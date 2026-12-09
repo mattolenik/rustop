@@ -8,7 +8,6 @@ pub const DIM: Color32 = Color32::from_rgb(0x6c, 0x70, 0x86);
 pub const ACCENT: Color32 = Color32::from_rgb(0x89, 0xb4, 0xfa);
 pub const WARN: Color32 = Color32::from_rgb(0xf9, 0xe2, 0xaf);
 pub const LINE: Color32 = Color32::from_rgb(0x45, 0x47, 0x5a);
-pub const URGENT: Color32 = Color32::from_rgb(0xf3, 0x8b, 0xa8);
 /// Dark text on highlighted backgrounds.
 pub const DARK: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x2e);
 pub const BG: Color32 = Color32::BLACK;
@@ -17,8 +16,11 @@ pub const BG: Color32 = Color32::BLACK;
 pub const FONT_SIZE: f32 = 19.0;
 
 const FONT_PATH: &str = "/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf";
+const BOLD_PATH: &str = "/usr/share/fonts/TTF/MesloLGMNerdFont-Bold.ttf";
+/// Font family for match highlights; always registered (falls back to the regular fonts).
+pub const BOLD: &str = "bold";
 
-/// Applies the dark palette and, if present, the MesloLGM Nerd Font.
+/// Applies the dark palette and, if present, the MesloLGM Nerd Font (regular and bold).
 pub fn apply(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.override_text_color = Some(TEXT);
@@ -26,18 +28,18 @@ pub fn apply(ctx: &egui::Context) {
     v.window_fill = BG;
     ctx.set_visuals(v);
 
-    if let Ok(data) = std::fs::read(FONT_PATH) {
-        let mut fonts = FontDefinitions::default();
-        fonts
-            .font_data
-            .insert("meslo".into(), Arc::new(FontData::from_owned(data)));
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            fonts
-                .families
-                .entry(family)
-                .or_default()
-                .insert(0, "meslo".into());
+    let mut fonts = FontDefinitions::default();
+    let mut bold = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    for (name, path) in [("meslo", FONT_PATH), ("meslo-bold", BOLD_PATH)] {
+        let Ok(data) = std::fs::read(path) else { continue };
+        fonts.font_data.insert(name.into(), Arc::new(FontData::from_owned(data)));
+        if name == "meslo" {
+            for family in [FontFamily::Proportional, FontFamily::Monospace] {
+                fonts.families.entry(family).or_default().insert(0, name.into());
+            }
         }
-        ctx.set_fonts(fonts);
+        bold.insert(0, name.into());
     }
+    fonts.families.insert(FontFamily::Name(BOLD.into()), bold);
+    ctx.set_fonts(fonts);
 }

@@ -1,0 +1,368 @@
+//! The launcher card and the switcher tiles, drawn each frame from the daemon's state.
+
+use crate::apps::App;
+use crate::daemon::{Daemon, Effect};
+use crate::launcher::{Key, Mode};
+use crate::results::Row;
+use crate::theme::{self, ACCENT, DARK, DIM, FONT_SIZE, LINE, TEXT, WARN};
+use crate::windows::{Win, app_for_window};
+use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
+use egui::text_edit::TextEditState;
+use egui::{Align2, Color32, Event, FontFamily, FontId, Id, Modifiers, Painter, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
+use std::collections::HashMap;
+
+/// Mocha crust (#11111b) at 40 %, premultiplied.
+const SCRIM: Color32 = Color32::from_rgba_premultiplied(7, 7, 11, 102);
+/// Mocha surface0, behind the selected switcher tile.
+const SURFACE0: Color32 = Color32::from_rgb(0x31, 0x32, 0x44);
+const UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
+const CARD_W: f32 = 1040.0;
+const LIST_W: f32 = 600.0;
+const ROWS: usize = 12;
+const ROW_H: f32 = 36.0;
+const INPUT_H: f32 = 56.0;
+const PAD: f32 = 8.0;
+const CARD_H: f32 = INPUT_H + ROWS as f32 * ROW_H + 3.0 * PAD;
+const QUERY: &str = "query";
+
+const TILE_W: f32 = 320.0;
+const THUMB_H: f32 = 200.0;
+const TILE_H: f32 = THUMB_H + 52.0;
+const GAP: f32 = 16.0;
+
+const WEB: &str = "\u{f0ac}"; // nf-fa-globe
+const HISTORY: &str = "\u{f1da}"; // nf-fa-history
+const WINDOW: &str = "\u{f2d0}"; // nf-fa-window_maximize, for icons that did not load
+
+/// Texture key of the 96 px rendering of icon `name` (the 24 px one is keyed by `name`).
+pub fn big_key(name: &str) -> String {
+    format!("big:{name}")
+}
+
+/// Icon of a window: its desktop entry's icon, else its app id.
+pub fn win_icon(w: &Win, apps: &[App]) -> String {
+    app_for_window(w, apps).and_then(|i| apps[i].icon.clone()).unwrap_or_else(|| w.app_id.clone())
+}
+
+pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumb: Option<&TextureHandle>) -> Vec<Effect> {
+    let mut fx = Vec::new();
+    // Taken before the TextEdit sees them, so arrows/Enter/Esc/Tab reach Launcher::key.
+    for k in take_keys(ctx, launcher_key) {
+        let before = d.launcher().query.clone();
+        fx.extend(d.on_key(k));
+        if d.launcher().query != before {
+            cursor_to_end(ctx, d.launcher().query.chars().count());
+        }
+    }
+    ctx.root_ui(|ui| {
+        let screen = ui.max_rect();
+        let card = Rect::from_center_size(screen.center(), vec2(CARD_W, CARD_H));
+        if scrim(ui, screen, card) {
+            fx.extend(d.hide());
+        }
+        let p = ui.painter().clone();
+        p.rect(card, 10.0, DARK, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+
+        let input = Rect::from_min_size(card.min + vec2(PAD + 12.0, PAD), vec2(CARD_W - 2.0 * PAD - 24.0, INPUT_H));
+        let edit = egui::TextEdit::singleline(&mut d.launcher_mut().query)
+            .id(Id::unique(QUERY))
+            .frame(egui::Frame::NONE)
+            .hint_text(egui::RichText::new("Search…").size(22.0))
+            .font(FontId::proportional(22.0))
+            .align(Align2::LEFT_CENTER)
+            .desired_width(f32::INFINITY);
+        let r = ui.put(input, edit);
+        r.request_focus();
+        if r.changed() {
+            d.on_query_edited();
+        }
+        let top = input.bottom() + PAD / 2.0;
+        p.hline(card.x_range().shrink(2.0), top, Stroke::new(1.0, LINE));
+        let divider = card.left() + LIST_W;
+        p.vline(divider, top..=card.bottom() - 2.0, Stroke::new(1.0, LINE));
+
+        let list = Rect::from_min_max(pos2(card.left() + PAD, top + PAD), pos2(divider - PAD, card.bottom() - PAD));
+        let history = d.launcher().mode == Mode::History;
+        let queries = if history { d.history_queries() } else { Vec::new() };
+        let n = if history { queries.len() } else { d.rows().len() };
+        let sel = d.launcher().sel;
+        let first = first_visible(ctx, sel);
+        let mut clicked = None;
+        for i in first..n.min(first + ROWS) {
+            let rect = Rect::from_min_size(list.min + vec2(0.0, (i - first) as f32 * ROW_H), vec2(list.width(), ROW_H));
+            let item = match queries.get(i) {
+                Some(q) => Item { icon: None, glyph: HISTORY, text: hl_job(q, &[]), tag: String::new() },
+                None => row_item(d, &d.rows()[i], icons),
+            };
+            paint_row(&p, rect, i == sel, item);
+            if ui.interact(rect, Id::unique(("row", i)), Sense::click()).clicked() {
+                clicked = Some(i);
+            }
+        }
+        if let Some(i) = clicked {
+            d.launcher_mut().sel = i;
+            fx.extend(d.on_key(Key::Enter));
+        }
+
+        let pane = Rect::from_min_max(pos2(divider + PAD, top + PAD), card.max - Vec2::splat(PAD)).shrink(12.0);
+        if let (false, Some(row)) = (history, d.rows().get(d.launcher().sel)) {
+            preview(&p, pane, d, row, icons, thumb);
+        }
+    });
+    fx
+}
+
+pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) -> Vec<Effect> {
+    let mut fx = Vec::new();
+    for k in take_keys(ctx, switcher_key) {
+        fx.extend(d.on_key(k));
+    }
+    let Some(s) = d.switcher() else { return fx };
+    let (order, sel) = (s.order.clone(), s.sel);
+    ctx.root_ui(|ui| {
+        let screen = ui.max_rect();
+        let per_row = (((screen.width() * 0.8 + GAP) / (TILE_W + GAP)) as usize).clamp(1, order.len().max(1));
+        let rows = order.len().div_ceil(per_row).max(1);
+        let block = vec2(per_row as f32 * (TILE_W + GAP) - GAP, rows as f32 * (TILE_H + GAP) - GAP);
+        let card = Rect::from_center_size(screen.center(), block + Vec2::splat(2.0 * GAP));
+        if scrim(ui, screen, card) {
+            fx.extend(d.hide());
+        }
+        let p = ui.painter().clone();
+        p.rect(card, 10.0, DARK, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        if order.is_empty() {
+            p.text(card.center(), Align2::CENTER_CENTER, "No windows", FontId::proportional(FONT_SIZE), DIM);
+        }
+        for (i, con) in order.iter().enumerate() {
+            let (r, c) = (i / per_row, i % per_row);
+            // The last row may be partial: center it too.
+            let in_row = (order.len() - r * per_row).min(per_row) as f32;
+            let x = card.center().x - (in_row * (TILE_W + GAP) - GAP) / 2.0 + c as f32 * (TILE_W + GAP);
+            let tile = Rect::from_min_size(pos2(x, card.top() + GAP + r as f32 * (TILE_H + GAP)), vec2(TILE_W, TILE_H));
+            if i == sel {
+                p.rect(tile, 8.0, SURFACE0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+            }
+            let Some(w) = d.snapshot().wins.iter().find(|w| w.con_id == *con) else { continue };
+            let icon = win_icon(w, d.apps());
+            let thumb_box = Rect::from_min_size(tile.min + Vec2::splat(10.0), vec2(TILE_W - 20.0, THUMB_H));
+            match thumbs.get(con) {
+                Some(t) => {
+                    p.image(t.id(), fit(t.resolution_vec2(), thumb_box), UV, Color32::WHITE);
+                }
+                None => big_icon(&p, icons, &icon, thumb_box.center()),
+            }
+            let title = if w.title.is_empty() { &w.app_id } else { &w.title };
+            let line = Rect::from_min_max(pos2(tile.left() + 6.0, thumb_box.bottom() + 4.0), pos2(tile.right() - 6.0, tile.bottom() - 4.0));
+            paint_row(&p, line, false, Item { icon: icons.get(&icon), glyph: WINDOW, text: hl_job(title, &[]), tag: String::new() });
+        }
+    });
+    fx
+}
+
+/// Removes the key presses `map` recognises from this frame's input, in order.
+fn take_keys(ctx: &egui::Context, map: fn(egui::Key, Modifiers) -> Option<Key>) -> Vec<Key> {
+    ctx.input_mut(|i| {
+        let mut out = Vec::new();
+        i.events.retain(|e| match e {
+            Event::Key { key, pressed: true, modifiers, .. } => map(*key, *modifiers).map(|k| out.push(k)).is_none(),
+            _ => true,
+        });
+        out
+    })
+}
+
+fn launcher_key(k: egui::Key, m: Modifiers) -> Option<Key> {
+    use egui::Key as K;
+    Some(match k {
+        K::Enter if m.shift => Key::ShiftEnter,
+        K::Enter if m.ctrl => Key::CtrlEnter,
+        K::Enter => Key::Enter,
+        K::Escape => Key::Esc,
+        K::ArrowUp => Key::Up,
+        K::ArrowDown => Key::Down,
+        K::Tab if m.shift => Key::Up,
+        K::Tab => Key::Down,
+        K::P if m.ctrl => Key::Up,
+        K::N if m.ctrl => Key::Down,
+        _ => return None,
+    })
+}
+
+fn switcher_key(k: egui::Key, _: Modifiers) -> Option<Key> {
+    use egui::Key as K;
+    Some(match k {
+        K::ArrowLeft | K::ArrowUp => Key::Up,
+        K::ArrowRight | K::ArrowDown => Key::Down,
+        K::Enter => Key::Enter,
+        K::Escape => Key::Esc,
+        _ => return None,
+    })
+}
+
+/// Paints the scrim; true when it was clicked outside the card.
+fn scrim(ui: &mut Ui, screen: Rect, card: Rect) -> bool {
+    ui.painter().rect_filled(screen, 0.0, SCRIM);
+    // Interacted first, so every widget added later sits above it.
+    let r = ui.interact(screen, Id::unique("scrim"), Sense::click());
+    r.clicked() && r.interact_pointer_pos().is_some_and(|p| !card.contains(p))
+}
+
+/// The query was replaced (history pick, Esc clear): put the text cursor after it.
+fn cursor_to_end(ctx: &egui::Context, chars: usize) {
+    let id = Id::unique(QUERY);
+    let mut s = TextEditState::load(ctx, id).unwrap_or_default();
+    s.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(chars))));
+    s.store(ctx, id);
+}
+
+/// First visible row: moves only as far as needed to keep `sel` in view.
+fn first_visible(ctx: &egui::Context, sel: usize) -> usize {
+    let id = Id::unique("first");
+    let first = ctx.data(|d| d.get_temp::<usize>(id)).unwrap_or(0).clamp(sel.saturating_sub(ROWS - 1), sel);
+    ctx.data_mut(|d| d.insert_temp(id, first));
+    first
+}
+
+struct Item<'a> {
+    icon: Option<&'a TextureHandle>,
+    /// Drawn where the icon goes when there is none.
+    glyph: &'static str,
+    text: LayoutJob,
+    /// Dim text at the right edge ("running", the workspace).
+    tag: String,
+}
+
+fn row_item<'a>(d: &Daemon, row: &Row, icons: &'a HashMap<String, TextureHandle>) -> Item<'a> {
+    let item = |icon: Option<&'a TextureHandle>, glyph, text, tag: &str| Item { icon, glyph, text, tag: tag.into() };
+    match row {
+        Row::App { idx, running, hl } => {
+            let a = &d.apps()[*idx];
+            let icon = a.icon.as_ref().and_then(|n| icons.get(n));
+            item(icon, WINDOW, hl_job(&a.name, hl), if *running { "running" } else { "" })
+        }
+        Row::Window { con_id, hl } => match d.snapshot().wins.iter().find(|w| w.con_id == *con_id) {
+            Some(w) => item(icons.get(&win_icon(w, d.apps())), WINDOW, hl_job(&w.title, hl), &place(w)),
+            None => item(None, WINDOW, hl_job("", &[]), ""),
+        },
+        Row::Command(n) => item(None, "$", hl_job(n, &[]), "command"),
+        Row::Run(q) => item(None, "$", hl_job(&format!("Run {q}"), &[]), ""),
+        Row::Web(q) => item(None, WEB, hl_job(&format!("Search the web for \"{q}\""), &[]), ""),
+    }
+}
+
+fn place(w: &Win) -> String {
+    w.workspace.as_ref().map_or("scratchpad".into(), |ws| format!("workspace {ws}"))
+}
+
+fn paint_row(p: &Painter, rect: Rect, selected: bool, it: Item) {
+    if selected {
+        p.rect_filled(rect.shrink2(vec2(2.0, 1.0)), 6.0, LINE);
+    }
+    let icon = Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(24.0));
+    match it.icon {
+        Some(t) => {
+            p.image(t.id(), icon, UV, Color32::WHITE);
+        }
+        None => {
+            p.text(icon.center(), Align2::CENTER_CENTER, it.glyph, FontId::proportional(FONT_SIZE), DIM);
+        }
+    }
+    let mut tag_w = 0.0;
+    if !it.tag.is_empty() {
+        let g = p.layout_no_wrap(it.tag, FontId::proportional(15.0), DIM);
+        tag_w = g.size().x + 16.0;
+        p.galley(pos2(rect.right() - 12.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, DIM);
+    }
+    let mut job = it.text;
+    job.wrap = TextWrapping::truncate_at_width((rect.width() - 56.0 - tag_w).max(10.0));
+    let g = p.layout_job(job);
+    p.galley(pos2(rect.left() + 44.0, rect.center().y - g.size().y / 2.0), g, TEXT);
+}
+
+/// The selected row's large icon (or thumbnail), name and description.
+fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<String, TextureHandle>, thumb: Option<&TextureHandle>) {
+    let (icon, title, sub) = match row {
+        Row::App { idx, .. } => {
+            let a = &d.apps()[*idx];
+            (a.icon.clone().unwrap_or_default(), a.name.clone(), a.comment.clone().or_else(|| a.generic.clone()).unwrap_or_default())
+        }
+        Row::Window { con_id, .. } => match d.snapshot().wins.iter().find(|w| w.con_id == *con_id) {
+            Some(w) => (win_icon(w, d.apps()), w.title.clone(), place(w)),
+            None => return,
+        },
+        _ => return,
+    };
+    let art = Rect::from_min_size(pane.min, vec2(pane.width(), 260.0));
+    match thumb {
+        Some(t) => {
+            p.image(t.id(), fit(t.resolution_vec2(), art), UV, Color32::WHITE);
+        }
+        None => big_icon(p, icons, &icon, art.center()),
+    }
+    let g = p.layout(title, FontId::proportional(20.0), TEXT, pane.width());
+    let y = art.bottom() + 16.0;
+    p.galley(pos2(pane.center().x - g.size().x / 2.0, y), g.clone(), TEXT);
+    let s = p.layout(sub, FontId::proportional(16.0), DIM, pane.width());
+    p.galley(pos2(pane.center().x - s.size().x / 2.0, y + g.size().y + 8.0), s, DIM);
+}
+
+fn big_icon(p: &Painter, icons: &HashMap<String, TextureHandle>, name: &str, center: egui::Pos2) {
+    let rect = Rect::from_center_size(center, Vec2::splat(96.0));
+    match icons.get(&big_key(name)) {
+        Some(t) => {
+            p.image(t.id(), rect, UV, Color32::WHITE);
+        }
+        None => {
+            p.text(center, Align2::CENTER_CENTER, WINDOW, FontId::proportional(64.0), DIM);
+        }
+    }
+}
+
+/// `size` scaled to fit inside `area`, centered.
+fn fit(size: Vec2, area: Rect) -> Rect {
+    let k = (area.width() / size.x.max(1.0)).min(area.height() / size.y.max(1.0));
+    Rect::from_center_size(area.center(), size * k)
+}
+
+/// `text` with the chars at `hl` (char indices) in bold yellow.
+fn hl_job(text: &str, hl: &[usize]) -> LayoutJob {
+    let fmt = |on: bool| match on {
+        true => TextFormat::simple(FontId::new(FONT_SIZE, FontFamily::Name(theme::BOLD.into())), WARN),
+        false => TextFormat::simple(FontId::proportional(FONT_SIZE), TEXT),
+    };
+    let mut job = LayoutJob::default();
+    let (mut run, mut on) = (String::new(), false);
+    for (i, c) in text.chars().enumerate() {
+        let h = hl.contains(&i);
+        if h != on && !run.is_empty() {
+            job.append(&std::mem::take(&mut run), 0.0, fmt(on));
+        }
+        on = h;
+        run.push(c);
+    }
+    job.append(&run, 0.0, fmt(on));
+    job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlight_runs() {
+        let job = hl_job("Firefox", &[0, 1, 4]);
+        let runs: Vec<(&str, bool)> = job.sections.iter().map(|s| (&job.text[s.byte_range.start.0..s.byte_range.end.0], s.format.color == WARN)).collect();
+        assert_eq!(runs, [("Fi", true), ("re", false), ("f", true), ("ox", false)]);
+    }
+
+    #[test]
+    fn launcher_keys() {
+        let (none, shift, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::CTRL);
+        assert_eq!(launcher_key(egui::Key::Enter, shift), Some(Key::ShiftEnter));
+        assert_eq!(launcher_key(egui::Key::Enter, ctrl), Some(Key::CtrlEnter));
+        assert_eq!(launcher_key(egui::Key::Tab, shift), Some(Key::Up));
+        assert_eq!(launcher_key(egui::Key::N, ctrl), Some(Key::Down));
+        assert_eq!(launcher_key(egui::Key::N, none), None); // typing "n"
+    }
+}
