@@ -161,11 +161,18 @@ script while the popup is still open and focused.
 4. **Verify**: `cargo test`, `cargo clippy --all-targets` warning-free,
    `cargo build --release`. Launch briefly (`timeout 8 ~/.local/bin/<name>`) to catch
    panics and log time to first frame; check idle CPU with `top -p $(pgrep <name>)`.
+   **Test windows off screen**: anything that opens windows, clicks, or checks
+   placement runs on the headless sway from `~/widgets/statusbar/scripts/headless`
+   (`start`, `eval "$(… env)"`, run the bar or widget, `click X [Y]`, `grim` to look,
+   `stop`). It copies the live output and `me.olenik.*` rules; `~/widgets/statusbar/AGENTS.md`
+   has the details. Never move Matt's cursor or click on the live session (`swaymsg seat
+   … cursor` included).
 5. **Install and wire** (section above).
 6. **Hand-off checklist.** You can't see the screen, so list the visual and
-   click-through checks for Matt rather than claiming them. Ask before doing anything
-   that drives his live desktop beyond a brief launch — moving focus between his
-   windows or clicking things was rejected once.
+   click-through checks for Matt rather than claiming them, beyond what the headless
+   sway showed. Ask before doing anything that drives his live desktop beyond a brief
+   launch: moving focus between his windows, clicking things, or moving his cursor was
+   rejected.
 7. **Commit** in the widget repo (conventional subjects: `feat:`, `fix:`, `perf:`).
    If Matt wants it on GitHub: `gh repo create mattolenik/<name> --private --source .
    --remote origin --push`.
