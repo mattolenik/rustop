@@ -6,12 +6,14 @@ use crate::history::History;
 use crate::launcher::{Key, Launcher, Mode, Outcome};
 use crate::results::{self, Row};
 use crate::switcher::{Out, Switcher};
+use crate::thumbs::Sched;
 use crate::windows::{self, Mru, Snapshot, app_for_window, best_window};
 use crate::ctl;
 use egui::ColorImage;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::time::Instant;
 
 #[derive(Debug, PartialEq)]
 pub enum Msg {
@@ -54,6 +56,9 @@ pub struct Daemon {
     switcher: Switcher,
     view: View,
     rows: Vec<Row>,
+    sched: Sched,
+    /// The first sway snapshot queued every window for a thumbnail.
+    seeded: bool,
     /// The single history writer; None disables saving.
     saver: Option<mpsc::Sender<History>>,
 }
@@ -83,6 +88,8 @@ impl Daemon {
             switcher: Switcher::open(Vec::new()),
             view: View::Hidden,
             rows: Vec::new(),
+            sched: Sched::default(),
+            seeded: false,
             saver,
         }
     }
@@ -120,10 +127,27 @@ impl Daemon {
         &self.apps
     }
 
+    pub fn sched_mut(&mut self) -> &mut Sched {
+        &mut self.sched
+    }
+
+    /// The window the launcher previews: the selected window row's, or a running app's best one.
+    pub fn preview_con(&self) -> Option<i64> {
+        if self.view != View::Launcher || self.launcher.mode == Mode::History {
+            return None;
+        }
+        match self.rows.get(self.launcher.sel)? {
+            Row::Window { con_id, .. } => Some(*con_id),
+            Row::App { idx, running: true, .. } => best_window(*idx, &self.apps, &self.snapshot.wins, &self.mru),
+            _ => None,
+        }
+    }
+
     pub fn on_msg(&mut self, m: Msg) -> Vec<Effect> {
         match m {
             Msg::Icon(..) => {}
             Msg::Sway(s) => {
+                self.schedule_thumbs(&s);
                 self.mru.update(&s);
                 self.snapshot = s;
                 self.switcher.refresh(self.mru.order().to_vec());
@@ -270,6 +294,20 @@ impl Daemon {
     pub fn hide(&mut self) -> Vec<Effect> {
         self.view = View::Hidden;
         vec![Effect::Hide]
+    }
+
+    /// Thumbnail one-shots: every window at start, a window that lost focus; forgets closed ones.
+    fn schedule_thumbs(&mut self, s: &Snapshot) {
+        let has = |con: i64| s.wins.iter().any(|w| w.con_id == con);
+        for w in self.snapshot.wins.iter().filter(|w| !has(w.con_id)) {
+            self.sched.forget(w.con_id);
+        }
+        if let Some(x) = self.snapshot.focused.filter(|x| s.focused != Some(*x) && has(*x)) {
+            self.sched.focus_lost(x, Instant::now());
+        }
+        if !std::mem::replace(&mut self.seeded, true) {
+            self.sched.seed(&s.wins.iter().map(|w| w.con_id).collect::<Vec<_>>());
+        }
     }
 
     fn refresh_running(&mut self) {
@@ -466,6 +504,19 @@ mod tests {
         type_query(&mut d, "ls -la");
         assert_eq!(d.on_key(Key::CtrlEnter), vec![Effect::Shell("ls -la".into(), None), Effect::Hide]);
         assert_eq!(d.history.count("cmd:ls"), 1);
+    }
+
+    #[test]
+    fn thumbnails_scheduled_from_sway() {
+        let wins = || vec![win(1, "a", Some("1")), win(2, "b", Some("1"))];
+        let mut d = daemon(wins(), Some(1));
+        let drain = |d: &mut Daemon| std::iter::from_fn(|| d.sched_mut().next_oneshot()).collect::<Vec<_>>();
+        assert_eq!(drain(&mut d), [1, 2], "seeded at start");
+        d.on_msg(Msg::Sway(Snapshot { wins: wins(), focused: Some(2), ..Default::default() }));
+        assert_eq!(drain(&mut d), [1], "lost focus");
+        d.sched_mut().focus_lost(2, Instant::now());
+        d.on_msg(Msg::Sway(Snapshot { wins: vec![win(1, "a", Some("1"))], focused: Some(1), ..Default::default() }));
+        assert_eq!(drain(&mut d), [] as [i64; 0], "closed: forgotten");
     }
 
     #[test]

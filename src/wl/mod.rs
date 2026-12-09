@@ -1,13 +1,17 @@
 //! The overlay: a layer surface made on demand on the output under the pointer, keyboard and
-//! pointer input, and the egui loop that drives the daemon.
+//! pointer input, and the egui loop that drives the daemon. Window thumbnails: `thumbs`.
 
+mod capture;
+mod dmabuf;
 mod gl;
 mod input;
 mod keyboard;
+mod thumbs;
 
 use crate::daemon::{Daemon, Effect, Msg, View};
 use crate::sway::ipc::Commander;
 use crate::{actions, theme, ui};
+use capture::{Capture, Pool};
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use gl::Gl;
 use smithay_client_toolkit::{
@@ -24,6 +28,7 @@ use smithay_client_toolkit::{
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
+    shm::Shm,
     seat::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
@@ -51,15 +56,16 @@ const MIN_FRAME: Duration = Duration::from_millis(16);
 /// How long the output probes wait for `wl_pointer.enter` before using sway's focused output.
 const PROBE_WAIT: Duration = Duration::from_millis(100);
 
-/// Replaces the pending repaint timer with one firing after `delay` (none if `None`).
-fn arm_repaint(handle: &LoopHandle<App>, slot: &mut Option<RegistrationToken>, delay: Option<Duration>) {
+/// Replaces the pending timer in `slot` with one firing after `delay` (none if `None`); it
+/// wakes the loop, and asks for a repaint if `repaint`.
+fn arm(handle: &LoopHandle<App>, slot: &mut Option<RegistrationToken>, delay: Option<Duration>, repaint: bool) {
     if let Some(t) = slot.take() {
         handle.remove(t);
     }
     *slot = delay.and_then(|d| {
         handle
-            .insert_source(Timer::from_duration(d), |_, _, app| {
-                app.dirty = true;
+            .insert_source(Timer::from_duration(d), move |_, _, app| {
+                app.dirty |= repaint;
                 TimeoutAction::Drop
             })
             .ok()
@@ -116,13 +122,24 @@ struct App {
     /// Icons loaded but not yet textures (that needs the egui pass).
     pending_icons: Vec<(String, ColorImage)>,
     icons: HashMap<String, TextureHandle>,
+    ctx: egui::Context,
+    captures: capture::Globals,
+    pool: Pool,
+    /// The one-shot capture running while hidden.
+    oneshot: Option<Capture>,
+    /// The live captures while shown, and windows whose capture failed during this show.
+    live: Vec<Capture>,
+    dead: HashSet<i64>,
+    /// The latest thumbnail of each window, and their textures while shown.
+    cache: HashMap<i64, ColorImage>,
+    thumbs: HashMap<i64, TextureHandle>,
 }
 
 /// Runs until the compositor or sway goes away (`Ok`) or a protocol error (`Err`).
 pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, watch_poke: mpsc::Sender<()>, icon_req: mpsc::Sender<String>) -> Result<(), String> {
     let start = Instant::now();
     let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
-    let (globals, queue) = registry_queue_init::<App>(&conn).map_err(|e| e.to_string())?;
+    let (globals, mut queue) = registry_queue_init::<App>(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
     let probe_kit = match (globals.bind::<WpViewporter, _, _>(&qh, 1..=1, Ignore), globals.bind::<PixelManager, _, _>(&qh, 1..=1, Ignore)) {
         (Ok(v), Ok(m)) => {
@@ -168,7 +185,17 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, watch_poke: mpsc::Sen
         requested: HashSet::new(),
         pending_icons: Vec::new(),
         icons: HashMap::new(),
+        ctx: egui::Context::default(),
+        captures: capture::Globals::bind(&globals, &qh),
+        pool: Pool::new(Shm::bind(&globals, &qh).map_err(|e| e.to_string())?),
+        oneshot: None,
+        live: Vec::new(),
+        dead: HashSet::new(),
+        cache: HashMap::new(),
+        thumbs: HashMap::new(),
     };
+    // The toplevel list, before sway's first snapshot asks for captures by identifier.
+    queue.roundtrip(&mut app).map_err(|e| e.to_string())?;
     WaylandSource::new(conn, queue).insert(handle.clone()).map_err(|e| e.to_string())?;
     handle
         .insert_source(updates, |ev, _, app| {
@@ -178,16 +205,17 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, watch_poke: mpsc::Sen
         })
         .map_err(|e| e.to_string())?;
 
-    let ctx = egui::Context::default();
+    let ctx = app.ctx.clone();
     theme::apply(&ctx);
     // Warm-up: build the font atlas now, not on the first show; Gl keeps it for the first paint.
     let out = ctx.run_pass(raw_input((1920, 1080), 1, start, Vec::new()), |ctx| {
-        ui::launcher(ctx, &mut app.daemon, &app.icons, None);
+        ui::launcher(ctx, &mut app.daemon, &app.icons, &HashMap::new());
     });
     let _ = app.gl.paint([1, 1], 1.0, &[], &mut { out.textures_delta });
     eprintln!("woodhouse: ready after {} ms", start.elapsed().as_millis());
 
     let mut repaint: Option<RegistrationToken> = None;
+    let mut thumb_timer: Option<RegistrationToken> = None;
     let mut last_draw: Option<Instant> = None;
     let mut paint_failing = false;
     let mut shows = 0u64;
@@ -206,11 +234,13 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, watch_poke: mpsc::Sen
                 }
             };
         }
+        let wake = app.pump_thumbs();
+        arm(&handle, &mut thumb_timer, wake, false);
         let (Some((w, h)), true) = (app.size, app.dirty) else { continue };
         // Pace to ~60 Hz without frame callbacks.
         let since = last_draw.map_or(MIN_FRAME, |t: Instant| t.elapsed());
         if since < MIN_FRAME {
-            arm_repaint(&handle, &mut repaint, Some(MIN_FRAME - since));
+            arm(&handle, &mut repaint, Some(MIN_FRAME - since), true);
             continue;
         }
         last_draw = Some(Instant::now());
@@ -224,8 +254,8 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, watch_poke: mpsc::Sen
                 app.icons.insert(key, tex);
             }
             fx = match app.daemon.view() {
-                View::Launcher => ui::launcher(ctx, &mut app.daemon, &app.icons, None),
-                View::Switcher => ui::switcher(ctx, &mut app.daemon, &app.icons, &HashMap::new()),
+                View::Launcher => ui::launcher(ctx, &mut app.daemon, &app.icons, &app.thumbs),
+                View::Switcher => ui::switcher(ctx, &mut app.daemon, &app.icons, &app.thumbs),
                 View::Hidden => Vec::new(),
             };
         });
@@ -244,7 +274,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, watch_poke: mpsc::Sen
 
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         let wake = next_wake(delay, !app.events.is_empty()).filter(|_| app.layer.is_some());
-        arm_repaint(&handle, &mut repaint, wake);
+        arm(&handle, &mut repaint, wake, true);
     }
 }
 
@@ -306,9 +336,13 @@ impl App {
             }
             m => {
                 let new_names = matches!(m, Msg::Apps(_) | Msg::Sway(_));
+                let sway = matches!(m, Msg::Sway(_));
                 let fx = self.daemon.on_msg(m);
                 if new_names {
                     self.request_icons();
+                }
+                if sway {
+                    self.prune_thumbs();
                 }
                 self.apply(fx);
             }
@@ -342,6 +376,7 @@ impl App {
 
     fn show(&mut self) {
         self.dirty = true;
+        self.show_thumbs();
         if self.layer.is_some() {
             // A view change on the open surface. Its keyboard focus makes `mods` current: a quick
             // Alt+Tab from the launcher may have released Alt before the switcher arrived.
@@ -437,6 +472,7 @@ impl App {
         self.probes.clear();
         self.kick = None;
         self.gl.close(); // before the wl_surface goes
+        self.hide_thumbs();
         self.layer = None;
         self.size = None;
         self.events.clear();

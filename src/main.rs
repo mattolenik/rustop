@@ -14,6 +14,7 @@ mod switcher;
 #[cfg(test)]
 mod test_util;
 mod theme;
+mod thumbs;
 mod ui;
 mod watch;
 mod windows;

@@ -45,7 +45,7 @@ pub fn win_icon(w: &Win, apps: &[App]) -> String {
     app_for_window(w, apps).and_then(|i| apps[i].icon.clone()).unwrap_or_else(|| w.app_id.clone())
 }
 
-pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumb: Option<&TextureHandle>) -> Vec<Effect> {
+pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) -> Vec<Effect> {
     let mut fx = Vec::new();
     // Taken before the TextEdit sees them, so arrows/Enter/Esc/Tab reach Launcher::key.
     for k in take_keys(ctx, launcher_key) {
@@ -107,7 +107,7 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
 
         let pane = Rect::from_min_max(pos2(divider + PAD, top + PAD), card.max - Vec2::splat(PAD)).shrink(12.0);
         if let (false, Some(row)) = (history, d.rows().get(d.launcher().sel)) {
-            preview(&p, pane, d, row, icons, thumb);
+            preview(&p, pane, d, row, icons, thumbs);
         }
     });
     fx
@@ -160,6 +160,11 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         }
     });
     fx
+}
+
+/// Which of `n` switcher tiles are on screen (logical size `w`x`h`), as `switcher` pages them.
+pub fn tiles_shown(n: usize, sel: usize, (w, h): (u32, u32)) -> std::ops::Range<usize> {
+    grid(n, sel, vec2(w as f32, h as f32)).1
 }
 
 /// Switcher tiles a row, and the windows shown: rows wrap past 80 % of the output's width,
@@ -292,17 +297,17 @@ fn paint_row(p: &Painter, rect: Rect, selected: bool, it: Item) {
     p.galley(pos2(rect.left() + 44.0, rect.center().y - g.size().y / 2.0), g, TEXT);
 }
 
-/// The selected row's large icon (or thumbnail), name and description.
-fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<String, TextureHandle>, thumb: Option<&TextureHandle>) {
-    let (icon, title, sub) = match row {
-        Row::App { idx, .. } => {
+/// The selected row's window thumbnail with its title and place, else its large icon,
+/// name and description.
+fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) {
+    let win = d.preview_con().and_then(|c| d.snapshot().wins.iter().find(|w| w.con_id == c));
+    let thumb = win.and_then(|w| thumbs.get(&w.con_id));
+    let (icon, title, sub) = match (row, win) {
+        (Row::App { idx, .. }, _) if thumb.is_none() => {
             let a = &d.apps()[*idx];
             (a.icon.clone().unwrap_or_default(), a.name.clone(), a.comment.clone().or_else(|| a.generic.clone()).unwrap_or_default())
         }
-        Row::Window { con_id, .. } => match d.snapshot().wins.iter().find(|w| w.con_id == *con_id) {
-            Some(w) => (win_icon(w, d.apps()), w.title.clone(), place(w)),
-            None => return,
-        },
+        (Row::App { .. } | Row::Window { .. }, Some(w)) => (win_icon(w, d.apps()), w.title.clone(), place(w)),
         _ => return,
     };
     let art = Rect::from_min_size(pane.min, vec2(pane.width(), 260.0));
