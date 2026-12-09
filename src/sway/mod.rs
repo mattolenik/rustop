@@ -1,4 +1,4 @@
 pub mod ipc;
 pub mod tree;
 
-pub use ipc::{Commander, spawn_worker};
+pub use ipc::{Commander, open_popup, spawn_worker};

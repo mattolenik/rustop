@@ -84,6 +84,7 @@ fn main() -> std::io::Result<()> {
             match a {
                 Action::Sway(cmd) => commander.run(cmd),
                 Action::Exec(argv) => actions::spawn_detached(&argv),
+                Action::Popup { argv, app_id, center, right } => sway::open_popup(argv, app_id, center, right),
                 Action::Brightness(d) => {
                     let _ = brightness.send(d);
                 }

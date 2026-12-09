@@ -38,6 +38,14 @@ pub fn scratch(tree: &Value) -> Vec<ScratchWin> {
     out
 }
 
+/// Width of container `id` as sway has laid it out (pending state, so criteria have applied).
+pub fn width_of(n: &Value, id: i64) -> Option<f64> {
+    if n["id"].as_i64() == Some(id) {
+        return n["rect"]["width"].as_f64();
+    }
+    children(n).find_map(|c| width_of(c, id))
+}
+
 fn children(n: &Value) -> impl Iterator<Item = &Value> {
     ["nodes", "floating_nodes"]
         .into_iter()

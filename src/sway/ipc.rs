@@ -17,6 +17,7 @@ pub const GET_TREE: u32 = 4;
 pub const GET_BINDING_STATE: u32 = 12;
 const EVENT_BIT: u32 = 0x8000_0000;
 const EV_MODE: u32 = EVENT_BIT | 2;
+const EV_WINDOW: u32 = EVENT_BIT | 3;
 
 pub fn encode(kind: u32, payload: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(14 + payload.len());
@@ -141,6 +142,54 @@ fn session(
     }
 }
 
+/// Left edge for a popup `width` wide centred under bar x `center`, kept 10 px inside the
+/// bar's edges like the old fixed rules. `move position` x is relative to the output.
+pub fn popup_x(center: f32, width: f32, right: f32) -> i64 {
+    (center - width / 2.0).min(right - 10.0 - width).max(10.0).round() as i64
+}
+
+/// Runs a popup toggle and moves the `app_id` window it opens under bar x `center`.
+/// The toggle may close the popup instead: no window appears and this gives up after 5 s.
+/// sway's for_window rule still floats and sizes it, and places it when opened by a key.
+pub fn open_popup(argv: Vec<String>, app_id: String, center: f32, right: f32) {
+    std::thread::spawn(move || {
+        if let Err(e) = place_popup(&argv, &app_id, center, right) {
+            eprintln!("statusbar: placing {app_id}: {e}");
+        }
+    });
+}
+
+fn place_popup(argv: &[String], app_id: &str, center: f32, right: f32) -> io::Result<()> {
+    let path = socket_path().ok_or_else(|| io::Error::other("no sway socket"))?;
+    let mut ev = Conn::connect(&path)?;
+    ev.request(SUBSCRIBE, r#"["window"]"#)?; // before launching, so the new event can't be missed
+    crate::actions::spawn_detached(argv);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let id = loop {
+        let Some(left) = deadline.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) else {
+            return Ok(());
+        };
+        ev.0.set_read_timeout(Some(left))?;
+        let (kind, body) = match ev.read_event() {
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Ok(()),
+            r => r?,
+        };
+        let Ok(v) = serde_json::from_slice::<Value>(&body) else { continue };
+        let c = &v["container"];
+        if kind == EV_WINDOW && v["change"] == "new" && c["app_id"] == app_id
+            && let Some(id) = c["id"].as_i64()
+        {
+            break id;
+        }
+    };
+    // sway applies for_window before it sends "new", so the tree has the popup's final width.
+    let mut q = Conn::connect(&path)?;
+    let w = tree::width_of(&q.json(GET_TREE)?, id).ok_or_else(|| io::Error::other("window gone"))?;
+    let x = popup_x(center, w as f32, right);
+    q.request(RUN_COMMAND, &format!("[con_id={id}] move position {x} 0"))?;
+    Ok(())
+}
+
 /// Runs sway commands on its own thread; `run` never blocks the caller.
 pub struct Commander(mpsc::Sender<String>);
 
@@ -184,6 +233,13 @@ mod tests {
         assert_eq!(b.len(), 14);
         assert!(b.starts_with(b"i3-ipc"));
         assert_eq!(decode_header(b[..14].try_into().unwrap()), Some((0, 4)));
+    }
+
+    #[test]
+    fn popup_x_centres_and_clamps() {
+        assert_eq!(popup_x(1000.0, 380.0, 5120.0), 810); // centred
+        assert_eq!(popup_x(5050.0, 380.0, 5120.0), 4730); // right edge 10 px in
+        assert_eq!(popup_x(50.0, 380.0, 5120.0), 10); // left edge 10 px in
     }
 
     #[test]

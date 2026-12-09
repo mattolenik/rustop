@@ -238,6 +238,7 @@ pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb:
 
 /// Drawn right to left, so items come in reverse order.
 fn right_side(ui: &mut Ui, s: &BarState, acts: &mut Vec<Action>) {
+    let right = ui.max_rect().right(); // popups stay inside the bar's width
     ui.add_space(PAD);
     if text(ui, " \u{f0425} ", URGENT, None).clicked() {
         acts.push(actions::power());
@@ -250,14 +251,15 @@ fn right_side(ui: &mut Ui, s: &BarState, acts: &mut Vec<Action>) {
     gap(ui, 21.0);
     let d = text(ui, &format!("  {date}"), DIM, None);
     if t.clicked() || d.clicked() {
-        acts.push(actions::calendar());
+        acts.push(actions::calendar(t.rect.union(d.rect).center().x, right));
     }
 
     sep(ui);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let (label, st) = weather::label(s.weather.as_ref(), now);
-    if text(ui, &label, if st == weather::Staleness::Old { DIM } else { TEXT }, None).clicked() {
-        acts.push(actions::weather());
+    let r = text(ui, &label, if st == weather::Staleness::Old { DIM } else { TEXT }, None);
+    if r.clicked() {
+        acts.push(actions::weather(r.rect.center().x, right));
     }
 
     if let Some(v) = &s.volume {
@@ -272,7 +274,7 @@ fn right_side(ui: &mut Ui, s: &BarState, acts: &mut Vec<Action>) {
             text(ui, &format!("\u{f057e}  {pct}"), TEXT, None)
         };
         if r.clicked() {
-            acts.push(actions::volume_panel());
+            acts.push(actions::volume_panel(r.rect.center().x, right));
         }
         match wheel(ui, &r) {
             d if d > 0.0 => acts.push(actions::vol_step(true)),
@@ -298,7 +300,7 @@ fn right_side(ui: &mut Ui, s: &BarState, acts: &mut Vec<Action>) {
         gap(ui, 21.0);
         let b = text(ui, &mem, TEXT, None);
         if a.clicked() || b.clicked() {
-            acts.push(actions::activity("mem"));
+            acts.push(actions::activity("mem", a.rect.union(b.rect).center().x, right));
         }
     }
 
@@ -307,7 +309,7 @@ fn right_side(ui: &mut Ui, s: &BarState, acts: &mut Vec<Action>) {
         let r = text(ui, &format!("\u{f0ee0} {c:2}%"), TEXT, None);
         record("cpu", r.rect);
         if r.clicked() {
-            acts.push(actions::activity("cpu"));
+            acts.push(actions::activity("cpu", r.rect.center().x, right));
         }
     }
 
@@ -326,8 +328,9 @@ fn right_side(ui: &mut Ui, s: &BarState, acts: &mut Vec<Action>) {
         sep(ui);
     }
     for (label, fg) in items {
-        if text(ui, &label, fg, None).clicked() {
-            acts.push(actions::wifi_panel());
+        let r = text(ui, &label, fg, None);
+        if r.clicked() {
+            acts.push(actions::wifi_panel(r.rect.center().x, right));
         }
     }
 }
@@ -429,7 +432,9 @@ mod tests {
     fn clicks_map_to_actions() {
         let hidden = ScratchWin { con_id: 9, app_id: "foot".into(), shown: false, ..Default::default() };
         let s = state(vec![hidden.clone()]);
-        assert!(click(&s, "cpu", PointerButton::Primary).contains(&actions::activity("cpu")));
+        let acts = click(&s, "cpu", PointerButton::Primary);
+        let cpu_x = test_rects::get("cpu").unwrap().center().x;
+        assert!(acts.contains(&actions::activity("cpu", cpu_x, 2560.0)));
         assert!(click(&s, "ws:2", PointerButton::Secondary).contains(&actions::ws_move_here("2")));
         assert!(click(&s, "scratch:9", PointerButton::Primary).contains(&actions::scratch_click(&hidden)));
     }

@@ -7,6 +7,16 @@ pub enum Action {
     Exec(Vec<String>),
     /// Brightness step in percent, for the DDC worker.
     Brightness(i32),
+    /// Run a popup's toggle script; the window it opens is moved centred under bar x `center`,
+    /// kept inside a bar `right` px wide.
+    Popup { argv: Vec<String>, app_id: String, center: f32, right: f32 },
+}
+
+/// `~/.local/bin/<name>-toggle args…`, whose window has app id `me.olenik.<name>`.
+fn popup(name: &str, args: &[&str], center: f32, right: f32) -> Action {
+    let mut argv = vec![format!("/home/matt/.local/bin/{name}-toggle")];
+    argv.extend(args.iter().map(|s| s.to_string()));
+    Action::Popup { argv, app_id: format!("me.olenik.{name}"), center, right }
 }
 
 fn exec(argv: &[&str]) -> Action {
@@ -44,24 +54,24 @@ pub fn scratch_restore(w: &ScratchWin) -> Action {
     let verb = if w.shown { "floating disable" } else { "scratchpad show, floating disable" };
     Action::Sway(format!("[con_id={}] {verb}", w.con_id))
 }
-pub fn wifi_panel() -> Action {
-    exec(&["/home/matt/.local/bin/wifi-panel-toggle"])
+pub fn wifi_panel(center: f32, right: f32) -> Action {
+    popup("wifi-panel", &[], center, right)
 }
-pub fn activity(kind: &str) -> Action {
-    exec(&["/home/matt/.local/bin/activity-monitor-toggle", kind])
+pub fn activity(kind: &str, center: f32, right: f32) -> Action {
+    popup("activity-monitor", &[kind], center, right)
 }
-pub fn volume_panel() -> Action {
-    exec(&["/home/matt/.local/bin/volume-panel-toggle"])
+pub fn volume_panel(center: f32, right: f32) -> Action {
+    popup("volume-panel", &[], center, right)
 }
 pub fn vol_step(up: bool) -> Action {
     // wpctl -l caps at 100%; pactl has no upper limit
     exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", if up { "5%+" } else { "5%-" }])
 }
-pub fn calendar() -> Action {
-    exec(&["/home/matt/.local/bin/fantical-toggle"])
+pub fn calendar(center: f32, right: f32) -> Action {
+    popup("fantical", &[], center, right)
 }
-pub fn weather() -> Action {
-    exec(&["/home/matt/.local/bin/weather-toggle"])
+pub fn weather(center: f32, right: f32) -> Action {
+    popup("weather", &[], center, right)
 }
 pub fn power() -> Action {
     exec(&["/home/matt/.config/rofi/scripts/powermenu.sh"])
@@ -101,6 +111,10 @@ mod tests {
     fn exec(v: &[&str]) -> Action {
         Action::Exec(v.iter().map(|s| s.to_string()).collect())
     }
+    fn pop(argv: &[&str], app_id: &str) -> Action {
+        let argv = argv.iter().map(|s| s.to_string()).collect();
+        Action::Popup { argv, app_id: app_id.into(), center: 1.0, right: 2.0 }
+    }
     fn sway(s: &str) -> Action {
         Action::Sway(s.to_string())
     }
@@ -122,13 +136,16 @@ mod tests {
         assert_eq!(scratch_click(&win(true)), sway("[con_id=7] focus"));
         assert_eq!(scratch_restore(&win(false)), sway("[con_id=7] scratchpad show, floating disable"));
         assert_eq!(scratch_restore(&win(true)), sway("[con_id=7] floating disable"));
-        assert_eq!(wifi_panel(), exec(&["/home/matt/.local/bin/wifi-panel-toggle"]));
-        assert_eq!(activity("cpu"), exec(&["/home/matt/.local/bin/activity-monitor-toggle", "cpu"]));
-        assert_eq!(volume_panel(), exec(&["/home/matt/.local/bin/volume-panel-toggle"]));
+        let wifi = pop(&["/home/matt/.local/bin/wifi-panel-toggle"], "me.olenik.wifi-panel");
+        assert_eq!(wifi_panel(1.0, 2.0), wifi);
+        let act = pop(&["/home/matt/.local/bin/activity-monitor-toggle", "cpu"], "me.olenik.activity-monitor");
+        assert_eq!(activity("cpu", 1.0, 2.0), act);
+        let vol = pop(&["/home/matt/.local/bin/volume-panel-toggle"], "me.olenik.volume-panel");
+        assert_eq!(volume_panel(1.0, 2.0), vol);
         assert_eq!(vol_step(true), exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]));
         assert_eq!(vol_step(false), exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%-"]));
-        assert_eq!(calendar(), exec(&["/home/matt/.local/bin/fantical-toggle"]));
-        assert_eq!(weather(), exec(&["/home/matt/.local/bin/weather-toggle"]));
+        assert_eq!(calendar(1.0, 2.0), pop(&["/home/matt/.local/bin/fantical-toggle"], "me.olenik.fantical"));
+        assert_eq!(weather(1.0, 2.0), pop(&["/home/matt/.local/bin/weather-toggle"], "me.olenik.weather"));
         assert_eq!(power(), exec(&["/home/matt/.config/rofi/scripts/powermenu.sh"]));
     }
 
