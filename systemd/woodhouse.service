@@ -5,3 +5,4 @@ Description=Woodhouse launcher and window switcher
 ExecStart=%h/.local/bin/woodhouse daemon
 Restart=on-failure
 RestartSec=2
+KillMode=process
