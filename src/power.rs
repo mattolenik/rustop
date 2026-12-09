@@ -68,6 +68,11 @@ pub fn can_hibernate() -> Option<String> {
 /// Errors only if setsid can't start; setsid forks and exits at once, so it is never waited on.
 pub fn run(argv: &[&str]) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
+    // setsid -f succeeds even when the program is missing, so check first or it fails silently.
+    let prog = argv.first().copied().unwrap_or_default();
+    if !on_path(prog, &std::env::var("PATH").unwrap_or_default()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{prog} is not installed")));
+    }
     Command::new("setsid")
         .arg("-f")
         .args(argv)
@@ -76,6 +81,14 @@ pub fn run(argv: &[&str]) -> std::io::Result<()> {
         .stderr(Stdio::null())
         .spawn()
         .map(drop)
+}
+
+/// Whether `prog` is an executable file in one of `path`'s directories.
+fn on_path(prog: &str, path: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    !prog.is_empty()
+        && std::env::split_paths(path)
+            .any(|d| d.join(prog).metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
 #[cfg(test)]
@@ -93,5 +106,14 @@ mod tests {
     #[test]
     fn run_starts_setsid() {
         assert!(run(&["true"]).is_ok());
+    }
+
+    #[test]
+    fn run_refuses_a_missing_program() {
+        let e = run(&["no-such-locker-xyz"]).unwrap_err();
+        assert_eq!(e.to_string(), "no-such-locker-xyz is not installed");
+        assert!(!on_path("sh", "/nonexistent"));
+        assert!(on_path("sh", "/nonexistent:/usr/bin"));
+        assert!(!on_path("", "/usr/bin"));
     }
 }
