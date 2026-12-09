@@ -1,0 +1,33 @@
+# Agent rules for statusbar
+
+Matt's live bar runs on his real sway. Test anything that draws, clicks, or places windows
+off screen, on the headless sway from `scripts/headless`. Never move his cursor or click on
+the live session, `swaymsg seat … cursor` included.
+
+## Headless sway
+
+`scripts/headless start` starts a sway with one 5120×1440 output, like the live one. It copies
+the live config's font, borders, gaps and `me.olenik.*` window rules, so popups size and place
+as they do live. It has its own `XDG_RUNTIME_DIR`, so the bar's and the popups' single-instance
+locks never collide with the live ones. Audio uses the real PipeWire/Pulse sockets.
+
+```sh
+scripts/headless start
+eval "$(scripts/headless env)"          # this shell now talks only to the headless sway
+cargo build --release && (target/release/statusbar >/dev/null 2>&1 &)
+grim -g "2560,0 2560x48" bar.png         # look at the right half of the bar
+scripts/headless click 4900              # left click at output x 4900, y 20 (the bar is y 0–47)
+swaymsg -t get_tree | jq '.. | objects | select(.app_id? == "me.olenik.fantical") | .rect'
+scripts/headless stop                    # the bar and popups inside it exit with it
+```
+
+- Item positions differ from the live bar (the data differs): screenshot the bar first and
+  read the x of the item to click.
+- The headless seat has no input devices, so `swaymsg seat - cursor …` reaches no client.
+  `click` uses `examples/click.rs`, which clicks through a wlroots virtual pointer.
+- Popups launched from the headless bar are the installed `~/.local/bin/<name>-toggle` and
+  binaries, and they inherit the headless env.
+- Don't `pkill -f` a pattern containing `statusbar-headless`: it matches your own shell.
+  Use `scripts/headless stop`.
+- Wait for a popup to be gone before clicking its item again: a toggle that still sees the
+  closing window kills it instead of opening a new one.
