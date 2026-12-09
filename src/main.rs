@@ -40,7 +40,7 @@ fn main() -> std::io::Result<()> {
             ctl::listen(&ctl::socket_path(), tx.clone())?;
             sway::worker::spawn(tx.clone());
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-            let path = std::env::var("PATH").unwrap_or_default();
+            let path = actions::child_path();
             let watch_poke = watch::spawn(apps::app_dirs(), commands::path_dirs(&path, &home), tx.clone());
             let (icon_req, icon_rx) = mpsc::channel::<String>();
             icons::spawn_loader(icon_rx, tx);
