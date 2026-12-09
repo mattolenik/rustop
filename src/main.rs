@@ -1,0 +1,37 @@
+#[allow(dead_code)] // used from Task 3
+mod daemon;
+#[allow(dead_code)] // used from Task 2
+mod icons;
+mod lock;
+#[allow(dead_code)] // used from Task 7
+mod sway;
+#[allow(dead_code)] // used from Task 4
+mod theme;
+#[cfg(test)]
+mod test_util;
+
+use std::path::PathBuf;
+
+const USAGE: &str = "usage: woodhouse daemon | apps | windows [--prev]";
+
+fn main() -> std::io::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["daemon"] => {
+            let dir = std::env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            let Some(_lock) = lock::acquire(&dir.join("woodhouse.lock"))? else {
+                return Ok(());
+            };
+            println!("woodhouse: daemon stub");
+        }
+        // Task 8 wires these to the daemon.
+        ["apps"] | ["windows"] | ["windows", "--prev"] => println!("woodhouse: {}", args.join(" ")),
+        _ => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    }
+    Ok(())
+}
