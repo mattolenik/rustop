@@ -23,17 +23,18 @@ impl Meter {
             });
         }
         let mut child = cmd.spawn().ok()?;
-        let mut out = child.stdout.take()?;
+        let Some(out) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
         let level = Arc::new(AtomicU32::new(0));
         let l = level.clone();
         std::thread::spawn(move || {
-            let mut buf = [0u8; 1280]; // 40 ms of f32le mono at 8 kHz
-            // shortcut: a short read is treated as a chunk, fine for a meter.
-            while let Ok(n) = out.read(&mut buf) {
-                if n == 0 { break; }
-                l.store(level_fraction(peak(&buf[..n])).to_bits(), Ordering::Relaxed);
+            read_levels(out, |f| {
+                l.store(f.to_bits(), Ordering::Relaxed);
                 ctx.request_repaint();
-            }
+            })
         });
         Some(Meter { child, source: source.to_string(), level })
     }
@@ -45,6 +46,15 @@ impl Drop for Meter {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// Reads whole 1280-byte chunks (40 ms of f32le mono at 8 kHz; read_exact keeps samples aligned
+/// across short pipe reads) and reports each chunk's level until EOF or error.
+fn read_levels(mut r: impl Read, mut on_level: impl FnMut(f32)) {
+    let mut buf = [0u8; 1280];
+    while r.read_exact(&mut buf).is_ok() {
+        on_level(level_fraction(peak(&buf)));
     }
 }
 
@@ -73,6 +83,23 @@ mod tests {
         let b: Vec<u8> = [0.5f32, -0.75, 0.1].iter().flat_map(|f| f.to_le_bytes()).collect();
         assert_eq!(peak(&b), 0.75);
         assert_eq!(peak(&[]), 0.0);
+    }
+    #[test]
+    fn read_levels_survives_odd_sized_reads() {
+        struct Odd(Vec<u8>);
+        impl Read for Odd {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                let n = 3.min(b.len()).min(self.0.len());
+                b[..n].copy_from_slice(&self.0[..n]);
+                self.0.drain(..n);
+                Ok(n)
+            }
+        }
+        let mut data: Vec<u8> = std::iter::repeat_n(0.5f32, 320).flat_map(|f| f.to_le_bytes()).collect();
+        data.extend(std::iter::repeat_n(0.25f32, 320).flat_map(|f| f.to_le_bytes()));
+        let mut got = vec![];
+        read_levels(Odd(data), |l| got.push(l));
+        assert_eq!(got, vec![level_fraction(0.5), level_fraction(0.25)]);
     }
     #[test]
     fn level_mapping() {
