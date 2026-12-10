@@ -4,7 +4,14 @@
 
 **Goal:** A resident Alfred-style launcher (apps, commands, open windows, web search) and a hold-and-release Alt+Tab switcher with live thumbnails, for Matt's swayfx desktop, replacing rofi there.
 
-**Architecture:** One process, `woodhouse daemon`, run as a systemd user service started by sway. It keeps the app/command indexes (inotify-fresh), the window most-recent order (sway IPC events) and a small per-window thumbnail cache. `woodhouse apps|windows` is a tiny client that writes one line to a Unix socket. On show, the daemon maps a full-output layer-shell overlay on the output under the cursor and draws egui on it with egui_glow; on hide it destroys the surface and frees capture buffers.
+> **Changed 2026-12-10:** woodhouse is no longer a systemd service. sway starts one daemon per
+> session (`exec /home/matt/.local/bin/woodhouse daemon`), the lock and socket are
+> `$XDG_RUNTIME_DIR/woodhouse-$WAYLAND_DISPLAY.{lock,sock}`, a client with no daemon starts
+> `woodhouse daemon` itself, and launched apps get the daemon's own (sway's) environment.
+> `systemd/woodhouse.service` is gone. The steps below are kept as they were run; see the
+> spec for the current design.
+
+**Architecture:** One process, `woodhouse daemon`, started by sway (originally a systemd user service; see the note above). It keeps the app/command indexes (inotify-fresh), the window most-recent order (sway IPC events) and a small per-window thumbnail cache. `woodhouse apps|windows` is a tiny client that writes one line to a Unix socket. On show, the daemon maps a full-output layer-shell overlay on the output under the cursor and draws egui on it with egui_glow; on hide it destroys the surface and frees capture buffers.
 
 **Tech Stack:** Rust 2024; `smithay-client-toolkit` 0.21 (layer shell, seat, keyboard via xkbcommon, pointer, outputs, foreign-toplevel list); `wayland-protocols` 0.32 (ext-image-copy-capture, ext-image-capture-source, linux-dmabuf); `egui` + `egui_glow` 0.38; `khronos-egl` + `wayland-egl`; `serde_json`; `resvg`; `libc`.
 
@@ -14,7 +21,7 @@
 
 - Rust 2024, egui/egui_glow **0.38**, the statusbar's exact dependency versions; a new dependency needs a reason in the commit message. Dev-dependencies for test tools are fine.
 - Catppuccin Mocha + `/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf` (copy `theme.rs`). Look carried from rofi: 2 px accent `#89b4fa` border, 10 px radius, selected row on `#45475a`, match highlight bold `#f9e2af`.
-- Single instance: `flock` on `$XDG_RUNTIME_DIR/woodhouse.lock`; a second `daemon` exits 0 silently. Socket: `$XDG_RUNTIME_DIR/woodhouse.sock`.
+- One instance per compositor: `flock` on `$XDG_RUNTIME_DIR/woodhouse-$WAYLAND_DISPLAY.lock`; a second `daemon` on the same compositor exits 0 silently. Socket: `$XDG_RUNTIME_DIR/woodhouse-$WAYLAND_DISPLAY.sock`.
 - Never block the event-loop thread on disk, subprocesses or sway IPC; never panic on data files or user input; skip unreadable files.
 - Idle while hidden: 0.0 % CPU in `top`; no full-size capture buffers and no GPU textures held while hidden.
 - State files in `$XDG_STATE_HOME/woodhouse/` (default `~/.local/state/woodhouse/`), written to a temp file then `rename`d. Nothing imported from rofi.

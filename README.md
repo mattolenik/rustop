@@ -1,7 +1,7 @@
 # Woodhouse
 
 A resident launcher and Alt+Tab window switcher for sway (swayfx), written in Rust with
-egui on a Wayland layer-shell overlay. It runs as a systemd user service, appears
+egui on a Wayland layer-shell overlay. Sway starts one daemon per session; it appears
 instantly, covers fullscreen windows, and shows live window thumbnails.
 
 Design: [docs/superpowers/specs/2026-12-08-woodhouse-design.md](docs/superpowers/specs/2026-12-08-woodhouse-design.md)
@@ -10,13 +10,13 @@ Design: [docs/superpowers/specs/2026-12-08-woodhouse-design.md](docs/superpowers
 
 | Command | What it does |
 |---|---|
-| `woodhouse daemon` | The resident process (run by systemd; a second copy exits 0) |
+| `woodhouse daemon` | The resident process (run by sway; a second copy on the same compositor exits 0) |
 | `woodhouse apps` | Show the launcher; toggles it closed if already showing |
 | `woodhouse windows` | Show the switcher, or step to the next window if showing |
 | `woodhouse windows --prev` | Same, stepping backwards |
 
-Clients talk to the daemon over `$XDG_RUNTIME_DIR/woodhouse.sock`; if it is not
-running they start the service and retry.
+Clients talk to their compositor's daemon over `$XDG_RUNTIME_DIR/woodhouse-$WAYLAND_DISPLAY.sock`;
+if it is not running they start `woodhouse daemon` themselves and retry.
 
 ## Features
 
@@ -101,8 +101,8 @@ Switcher: Alt+Tab / Alt+Shift+Tab to step while Alt is held, release Alt to swit
 ## Configuration
 
 `$XDG_CONFIG_HOME/woodhouse/woodhouse.ini` (usually `~/.config/woodhouse/woodhouse.ini`),
-written with the defaults on first start and read when the daemon starts, so restart the
-service after editing it.
+written with the defaults on first start and read when the daemon starts, so restart it after editing
+(`pkill -f 'woodhouse daemon'`; the next `apps`/`windows` starts it again).
 
 | Key | Default | What it does |
 |---|---|---|
@@ -116,13 +116,11 @@ Recently opened apps are kept in `$XDG_STATE_HOME/woodhouse/recents.txt`.
 cargo install --path . --root ~/.local
 ```
 
-## systemd
+## Starting
 
-The unit is [systemd/woodhouse.service](systemd/woodhouse.service). Copy it to
-`~/.dotfiles/config/systemd/user/` and symlink that single file into
-`~/.config/systemd/user/`, then `systemctl --user daemon-reload`. There is no
-`[Install]`: sway starts it with `exec systemctl --user start woodhouse` after its
-`include /etc/sway/config.d/*` line. Logs: `journalctl --user -u woodhouse`.
+sway starts it with `exec /home/matt/.local/bin/woodhouse daemon`, so each sway (the local
+session, the headless VNC one) has its own daemon with that sway's environment. If it dies,
+the next `apps`/`windows` starts it again. Its stderr goes wherever sway's does.
 
 ## Testing
 

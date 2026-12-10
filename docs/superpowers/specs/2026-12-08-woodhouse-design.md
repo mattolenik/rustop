@@ -53,15 +53,15 @@ New behaviour:
   `focus_follows_mouse no`, so the focused output and the cursor's output can differ once
   there are two.
 - Widget conventions from the `sway-widget` skill: Rust 2024, Catppuccin Mocha, MesloLGM
-  Nerd Font, single instance via `flock` on `$XDG_RUNTIME_DIR/woodhouse.lock`, never block
+  Nerd Font, one instance per compositor via `flock` on `$XDG_RUNTIME_DIR/woodhouse-$WAYLAND_DISPLAY.lock`, never block
   the UI thread, never panic on data files, ~0 % idle CPU, minimal dependencies (each with
   a reason), install with `cargo install --path . --root ~/.local`.
 - sway's `exec` PATH lacks `~/.local/bin` (the statusbar exec line uses an absolute path).
 
 ## Approaches considered
 
-1. **Resident process on the statusbar's stack** — chosen by Matt (2026-12-08). Runs as a
-   systemd user service started by sway, stays running; `woodhouse apps` / `woodhouse windows` tell it to show. Layer-shell
+1. **Resident process on the statusbar's stack** — chosen by Matt (2026-12-08). Started by sway
+   (one per sway session), stays running; `woodhouse apps` / `woodhouse windows` tell it to show. Layer-shell
    overlay like rofi (covers fullscreen windows, never appears in its own window list),
    instant to appear, tracks sway focus events for a true most-recent window order. Reuses
    the statusbar's capture, icon and sway code. Cost: ~35 MB RAM held.
@@ -87,34 +87,26 @@ key/text events, and **track modifiers** (needed for Alt release).
 
 ### Processes and commands
 
-- `woodhouse daemon` — the resident process, run as **`woodhouse.service`, a systemd user
-  service** like weatherd (Matt, 2026-12-08). One process: the indexes and thumbnail cache
-  live where they're drawn (a separate weatherd-style data process would have to ship
-  images over a socket on every show). Unit kept in `~/.dotfiles/config/systemd/user/` and
-  symlinked as a single file into `~/.config/systemd/user/`, as weatherd is:
-  ```ini
-  [Unit]
-  Description=Woodhouse launcher and window switcher
-
-  [Service]
-  ExecStart=%h/.local/bin/woodhouse daemon
-  Restart=on-failure
-  RestartSec=2
-  ```
-  No `[Install]`: lingering is on, so a boot-time start would run before sway exists.
-  sway starts it instead: `exec systemctl --user start woodhouse`, placed **after** the
-  `include /etc/sway/config.d/*` line (that include imports `WAYLAND_DISPLAY`/`SWAYSOCK`
-  into the systemd user environment; `graphical-session.target` is never started here, so
-  don't depend on it). When the Wayland connection or sway IPC goes away, the daemon exits
-  **0**, so systemd doesn't restart it into a dead session; a crash restarts it. Logs to
-  stderr → `journalctl --user -u woodhouse`.
+- `woodhouse daemon` — the resident process, one per sway session, started by sway with
+  `exec /home/matt/.local/bin/woodhouse daemon`. One process: the indexes and thumbnail
+  cache live where they're drawn (a separate weatherd-style data process would have to ship
+  images over a socket on every show). It inherits sway's environment (`WAYLAND_DISPLAY`,
+  `SWAYSOCK`, `PATH`…) and passes it on to the apps it launches. When the Wayland
+  connection or sway IPC goes away, the daemon exits **0**. Logs go to sway's stderr.
+  (Until 2026-12-10 it was a systemd user service, `woodhouse.service`, started by
+  `exec systemctl --user start woodhouse`. A user service has one environment, so it was
+  bound to one compositor, and a second sway, the headless VNC desktop, got the first one's
+  launcher. It also had to read sway's environment from `/proc/<sway pid>/environ` for the
+  apps it launched.)
 - `woodhouse apps` — show the launcher; if it's already showing, close it (toggle).
 - `woodhouse windows` / `woodhouse windows --prev` — show the switcher, or step
   next/previous if it's already showing.
-- Clients talk to the daemon over a Unix socket at `$XDG_RUNTIME_DIR/woodhouse.sock` (one
-  line per command). The client mode must not initialise Wayland/GL (it runs on every
-  keypress). If the socket doesn't answer, the client runs `systemctl --user start woodhouse`,
-  waits briefly for the socket, and resends (first show is slow; that's acceptable).
+- Clients talk to their compositor's daemon over a Unix socket at
+  `$XDG_RUNTIME_DIR/woodhouse-$WAYLAND_DISPLAY.sock` (one line per command). The client mode
+  must not initialise Wayland/GL (it runs on every keypress). If the socket doesn't answer,
+  the client starts `woodhouse daemon` itself (inheriting the client's, i.e. sway's,
+  environment), waits briefly for the socket, and resends (first show is slow; that's
+  acceptable). This is also what restarts a crashed daemon.
 
 ### Showing: which output, and the surface
 
@@ -256,9 +248,7 @@ swayfx adds nothing here). So (Matt, 2026-12-08):
 
 ### Wiring (`~/.dotfiles`, Matt may have uncommitted edits — change only these lines)
 
-- `config/systemd/user/woodhouse.service` (new) → symlink into `~/.config/systemd/user/`,
-  `systemctl --user daemon-reload`.
-- `config/sway/config`: `exec systemctl --user start woodhouse` after the `include` line; `set $menu /home/matt/.local/bin/woodhouse apps`;
+- `config/sway/config`: `exec /home/matt/.local/bin/woodhouse daemon`; `set $menu /home/matt/.local/bin/woodhouse apps`;
   `bindsym Mod1+Tab exec /home/matt/.local/bin/woodhouse windows`; add
   `bindsym Mod1+Shift+Tab exec /home/matt/.local/bin/woodhouse windows --prev`.
 - `~/widgets/statusbar/src/actions.rs`: the Apps button runs `woodhouse apps` (update its test).
@@ -285,8 +275,8 @@ swayfx adds nothing here). So (Matt, 2026-12-08):
   show/hide timing (log time from socket command to first frame), cursor-output probe with
   two outputs, Alt hold/release (`wtype` isn't installed: write a small virtual-keyboard
   example alongside the statusbar's `examples/click.rs`), thumbnails of hidden scratchpad windows. Never drive the live session.
-- Idle CPU with `top` while hidden must read 0.0 %; `systemctl --user status woodhouse`
-  healthy; after `pkill -9 -f 'woodhouse daemon'` systemd restarts it.
+- Idle CPU with `top` while hidden must read 0.0 %; after
+  `pkill -9 -f 'woodhouse daemon'` the next `woodhouse apps` starts it again.
 - Install a dummy `.desktop` file and a script in `~/.local/bin`: both appear on the next
   show with no rescan.
 - Hand Matt a checklist for the things only his eyes can confirm.

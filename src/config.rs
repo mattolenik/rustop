@@ -2,7 +2,7 @@
 //! when the daemon starts.
 use std::path::{Path, PathBuf};
 
-const DEFAULT: &str = "# Woodhouse preferences. Restart to apply: systemctl --user restart woodhouse\n\n\
+const DEFAULT: &str = "# Woodhouse preferences. Restart to apply: pkill -f 'woodhouse daemon'\n\n\
 # Recently opened apps listed first, above a divider, on an empty search (0 lists none).\n\
 recent_items_count = 6\n";
 

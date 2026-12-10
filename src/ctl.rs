@@ -32,20 +32,18 @@ pub fn socket_path() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("woodhouse.sock")
+        .join(format!("woodhouse-{}.sock", std::env::var("WAYLAND_DISPLAY").unwrap_or_default()))
 }
 
-fn start_service() {
-    let _ = Command::new("systemctl")
-        .args(["--user", "start", "woodhouse"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+/// Starts a daemon for this client's compositor; it inherits sway's env and stderr from us.
+fn start_daemon() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).spawn();
+    }
 }
 
 pub fn send(path: &Path, cmd: Cmd) -> io::Result<()> {
-    send_with(path, cmd, start_service)
+    send_with(path, cmd, start_daemon)
 }
 
 /// Connects (running `start` once after the first failure, then retrying

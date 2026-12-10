@@ -35,14 +35,16 @@ fn main() -> std::io::Result<()> {
             let dir = std::env::var_os("XDG_RUNTIME_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir);
-            let Some(_lock) = lock::acquire(&dir.join("woodhouse.lock"))? else {
+            // One daemon per compositor: a second sway (the VNC desktop) shares XDG_RUNTIME_DIR.
+            let lock_name = format!("woodhouse-{}.lock", std::env::var("WAYLAND_DISPLAY").unwrap_or_default());
+            let Some(_lock) = lock::acquire(&dir.join(lock_name))? else {
                 return Ok(());
             };
             let (tx, updates) = channel::channel::<daemon::Msg>();
             ctl::listen(&ctl::socket_path(), tx.clone())?;
             sway::worker::spawn(tx.clone());
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-            let path = actions::child_path();
+            let path = std::env::var("PATH").unwrap_or_default();
             let watch_poke = watch::spawn(apps::app_dirs(), commands::path_dirs(&path, &home), tx.clone());
             let (icon_req, icon_rx) = mpsc::channel::<String>();
             icons::spawn_loader(icon_rx, tx.clone());
