@@ -133,18 +133,34 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
     rows
 }
 
-/// A dmenu's lines matching `q`, best first (the script's order on ties); all of them when empty.
+/// A dmenu's lines matching `q` (all of them when empty): lines holding it as a substring
+/// first, earliest match first, then lines holding its letters in order; the script's order on
+/// ties. Linear per line: a script may hand over 50 000 of them, and this runs per keystroke.
 fn dmenu_rows(q: &str, items: &[String]) -> Vec<Row> {
     if q.is_empty() {
         return (0..items.len()).map(|idx| Row::Dmenu { idx, hl: Vec::new() }).collect();
     }
-    let mut hits: Vec<(i32, usize, Vec<usize>)> = items
+    let ql: Vec<char> = q.chars().flat_map(char::to_lowercase).collect();
+    let mut hits: Vec<(usize, usize, Vec<usize>)> = items
         .iter()
         .enumerate()
-        .filter(|(_, t)| matcher::is_subsequence(q, t))
-        .filter_map(|(i, t)| matcher::score(q, t).map(|m| (m.score, i, m.positions)))
+        .filter_map(|(i, t)| {
+            let tl: Vec<char> = t.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
+            if let Some(at) = tl.windows(ql.len()).position(|w| w == ql.as_slice()) {
+                return Some((at, i, (at..at + ql.len()).collect()));
+            }
+            // Letters in order, each at its first chance.
+            let mut pos = Vec::with_capacity(ql.len());
+            let mut j = 0;
+            for &c in &ql {
+                j += tl[j..].iter().position(|&x| x == c)?;
+                pos.push(j);
+                j += 1;
+            }
+            Some((usize::MAX, i, pos))
+        })
         .collect();
-    hits.sort_by_key(|(s, i, _)| (std::cmp::Reverse(*s), *i));
+    hits.sort_by_key(|(at, i, _)| (*at, *i));
     hits.into_iter().map(|(_, idx, hl)| Row::Dmenu { idx, hl }).collect()
 }
 
@@ -399,6 +415,23 @@ mod tests {
         assert_eq!(rows[0], Row::Snippet { idx: 0, hl: vec![0, 1, 2] }, "the exact name leads: {rows:?}");
         let rows = build("si", &Inputs { apps: &apps, ..inp(&c) });
         assert!(matches!(rows[0], Row::App { .. }), "a partial one does not");
+    }
+
+    #[test]
+    fn dmenu_rows_substring_first_and_cheap() {
+        let items: Vec<String> = ["mozilla/firefox", "fire.txt", "f-i-r-e", "nothing"].iter().map(|s| s.to_string()).collect();
+        let rows = dmenu_rows("fire", &items);
+        assert_eq!(rows, [
+            Row::Dmenu { idx: 1, hl: vec![0, 1, 2, 3] },
+            Row::Dmenu { idx: 0, hl: vec![8, 9, 10, 11] },
+            Row::Dmenu { idx: 2, hl: vec![0, 2, 4, 6] },
+        ], "a substring at the start, then later, then scattered letters");
+        let many: Vec<String> = (0..50_000).map(|i| format!("/home/user/projects/some/deep/path/file-{i:05}.rs")).collect();
+        let t = std::time::Instant::now();
+        dmenu_rows("lorem", &many);
+        dmenu_rows("pth", &many);
+        // Timed only when optimized, as the daemon runs: a debug build is ~6x slower.
+        assert!(cfg!(debug_assertions) || t.elapsed() < std::time::Duration::from_millis(150), "{:?}", t.elapsed());
     }
 
     #[test]

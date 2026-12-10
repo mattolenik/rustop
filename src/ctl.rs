@@ -25,6 +25,20 @@ const CMDS: [(Cmd, &str); 4] = [
 /// `woodhouse dmenu` takes at most this many lines, and bytes, from stdin.
 pub const MAX_DMENU_ITEMS: usize = 50_000;
 const MAX_DMENU_BYTES: usize = 8 << 20;
+/// The daemon keeps at most this many bytes of a dmenu line (whatever the client sent).
+pub const MAX_DMENU_LINE: usize = 4096;
+
+/// `l` cut to `MAX_DMENU_LINE` bytes, on a char boundary.
+fn cap_line(mut l: String) -> String {
+    if l.len() > MAX_DMENU_LINE {
+        let mut end = MAX_DMENU_LINE;
+        while !l.is_char_boundary(end) {
+            end -= 1;
+        }
+        l.truncate(end);
+    }
+    l
+}
 
 /// Where the daemon answers a dmenu: the chosen line, or None (cancelled).
 pub struct Reply(pub std::sync::mpsc::Sender<Option<String>>);
@@ -133,7 +147,7 @@ fn connect(path: &Path, start: impl FnOnce()) -> io::Result<UnixStream> {
 /// nothing when cancelled). A client that went away just misses the answer.
 fn serve_dmenu(first: String, lines: std::io::Lines<BufReader<UnixStream>>, mut conn: UnixStream, tx: &Sender<Msg>) {
     let prompt = first.strip_prefix("dmenu\t").unwrap_or("").to_string();
-    let items = lines.map_while(Result::ok).take(MAX_DMENU_ITEMS).collect();
+    let items = lines.map_while(Result::ok).take(MAX_DMENU_ITEMS).map(cap_line).collect();
     let (rtx, rrx) = std::sync::mpsc::channel();
     if tx.send(Msg::Dmenu(Dmenu { prompt, items, reply: Reply(rtx) })).is_err() {
         return;
@@ -227,6 +241,27 @@ mod tests {
         let _daemon = fake_daemon(&p, None);
         assert_eq!(dmenu_with(&p, "", b"a\n", || panic!("must not start")).unwrap(), None);
         let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn dmenu_client_gone_does_not_hang_the_server() {
+        let p = sock("dmenu-gone");
+        let (tx, rx) = channel::channel();
+        listen(&p, tx).unwrap();
+        let mut c = UnixStream::connect(&p).unwrap();
+        c.write_all(b"dmenu\tx\na\n").unwrap();
+        c.shutdown(std::net::Shutdown::Write).unwrap();
+        let got = drain(rx, 1, Duration::from_secs(2));
+        drop(c); // the script was killed
+        let Some(Msg::Dmenu(d)) = got.into_iter().next() else { panic!("no dmenu") };
+        d.reply.0.send(Some("a".into())).unwrap(); // the answer goes nowhere, quietly
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn dmenu_server_caps_line_length() {
+        assert_eq!(cap_line("x".repeat(10_000)).len(), MAX_DMENU_LINE);
+        assert_eq!(cap_line("é".repeat(5_000)).chars().count(), MAX_DMENU_LINE / 2, "cut on a char boundary");
     }
 
     #[test]

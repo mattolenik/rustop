@@ -90,6 +90,8 @@ pub struct Daemon {
     home: PathBuf,
     /// The file worker's latest accepted hits, and the request they answer.
     files: Vec<crate::files::Hit>,
+    /// The query `files` answers: Enter and Tab act on them only while it is the current one.
+    files_for: String,
     files_seq: u64,
     /// Requests sent; the query last asked about; the request the UI has not taken yet.
     file_reqs: u64,
@@ -136,6 +138,7 @@ impl Daemon {
             image_asked: None,
             home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
             files: Vec::new(),
+            files_for: String::new(),
             files_seq: 0,
             file_reqs: 0,
             file_query: None,
@@ -283,8 +286,8 @@ impl Daemon {
         match m {
             Msg::Icon(..) | Msg::Paste(_) | Msg::ClipImage(..) => {}
             // Newest answer wins; one for an older query is fine until then (no flicker).
-            Msg::Files { seq, hits, .. } if seq > self.files_seq => {
-                (self.files_seq, self.files) = (seq, hits);
+            Msg::Files { seq, query, hits } if seq > self.files_seq => {
+                (self.files_seq, self.files, self.files_for) = (seq, hits, query);
                 self.rebuild_if_open(sel);
             }
             Msg::Files { .. } => {}
@@ -315,10 +318,7 @@ impl Daemon {
             Msg::Dmenu(m) => {
                 self.answer_dmenu(None);
                 self.dmenu = Some(m);
-                self.launcher = Launcher::default();
-                self.view = View::Launcher;
-                self.cursor_reset = true;
-                self.on_query_edited();
+                self.reset_launcher("");
                 return vec![Effect::Show(View::Launcher)];
             }
         }
@@ -333,18 +333,12 @@ impl Daemon {
         match (c, self.view) {
             (ctl::Cmd::Clipboard, View::Launcher) if self.launcher.query.starts_with(';') => self.hide(),
             (ctl::Cmd::Clipboard, _) => {
-                self.launcher = Launcher { query: ";".into(), ..Launcher::default() };
-                self.view = View::Launcher;
-                self.cursor_reset = true;
-                self.on_query_edited();
+                self.reset_launcher(";");
                 vec![Effect::Show(View::Launcher)]
             }
             (ctl::Cmd::Apps, View::Launcher) => self.hide(),
             (ctl::Cmd::Apps, _) => {
-                self.launcher = Launcher::default();
-                self.cursor_reset = true;
-                self.view = View::Launcher;
-                self.on_query_edited();
+                self.reset_launcher("");
                 vec![Effect::Show(View::Launcher)]
             }
             (_, View::Switcher) => {
@@ -412,6 +406,17 @@ impl Daemon {
         }
     }
 
+    /// A fresh launcher: no rows from a previous show's file search.
+    fn reset_launcher(&mut self, query: &str) {
+        self.launcher = Launcher { query: query.into(), ..Launcher::default() };
+        self.files.clear();
+        self.files_for.clear();
+        self.file_query = None;
+        self.view = View::Launcher;
+        self.cursor_reset = true;
+        self.on_query_edited();
+    }
+
     /// The UI edited `launcher.query`.
     pub fn on_query_edited(&mut self) {
         self.launcher.edited();
@@ -432,10 +437,16 @@ impl Daemon {
         };
     }
 
+    /// The file behind `Row::File(i)`, if it answers the query now typed (older hits stay on
+    /// screen until the new ones come, but are not acted on).
+    fn current_file(&self, i: usize) -> Option<&crate::files::Hit> {
+        self.files.get(i).filter(|_| self.files_for == self.launcher.query.trim())
+    }
+
     /// Tab on a directory row: its path, with a slash, becomes the query.
     fn complete_dir(&mut self) -> bool {
         let Some(Row::File(i)) = self.rows.get(self.launcher.sel) else { return false };
-        let Some(h) = self.files.get(*i).filter(|h| h.dir) else { return false };
+        let Some(h) = self.current_file(*i).filter(|h| h.dir) else { return false };
         let p = crate::files::tilde(&h.path, &self.home);
         self.launcher.query = if p.ends_with('/') { p } else { format!("{p}/") };
         self.cursor_reset = true;
@@ -446,7 +457,7 @@ impl Daemon {
     /// Alt+Enter: a file's path to the clipboard.
     fn alt_activate(&mut self, row: usize) -> Vec<Effect> {
         let Some(Row::File(i)) = self.rows.get(row) else { return Vec::new() };
-        let Some(path) = self.files.get(*i).map(|h| h.path.to_string_lossy().into_owned()) else { return Vec::new() };
+        let Some(path) = self.current_file(*i).map(|h| h.path.to_string_lossy().into_owned()) else { return Vec::new() };
         let mut fx = vec![Effect::Copy(ClipData::Text(path))];
         fx.extend(self.hide());
         fx
@@ -511,7 +522,7 @@ impl Daemon {
                 (Effect::Copy(ClipData::Text(text.clone())), Some(format!("snip:{name}")))
             }
             Some(Row::File(i)) => {
-                let Some(h) = self.files.get(*i) else { return Vec::new() };
+                let Some(h) = self.current_file(*i) else { return Vec::new() };
                 let target = if new_instance { h.path.parent().unwrap_or(&h.path) } else { &h.path };
                 (Effect::Argv(vec!["xdg-open".into(), target.to_string_lossy().into_owned()]), None)
             }
@@ -623,7 +634,8 @@ impl Daemon {
 
     /// A background rebuild: keeps the row `sel` (its `row_key`) selected if it is still there.
     fn rebuild_if_open(&mut self, sel: Option<String>) {
-        if self.view != View::Launcher {
+        // A script's menu depends on none of the background updates.
+        if self.view != View::Launcher || self.dmenu.is_some() {
             return;
         }
         self.rebuild();
@@ -959,6 +971,32 @@ mod tests {
         let third = dmenu(&mut d, &["c"]);
         d.on_msg(Msg::Ctl(Cmd::Windows));
         assert_eq!(third.try_recv().unwrap(), None, "the switcher replaces it");
+    }
+
+    #[test]
+    fn stale_file_hits_are_shown_but_not_acted_on() {
+        let (mut d, s) = browsing("/usr/s");
+        d.on_msg(Msg::Files { seq: s, query: "/usr/s".into(), hits: vec![hit("/usr/share", true)] });
+        type_query(&mut d, "/usr/sx");
+        assert_eq!(d.rows(), [Row::File(0)], "no flicker while the new answer is coming");
+        assert_eq!(d.on_key(Key::Enter), vec![], "but Enter does not open the old hit");
+        assert_eq!(d.on_key(Key::AltEnter), vec![]);
+        d.on_key(Key::Tab);
+        assert_eq!(d.launcher.query, "/usr/sx", "nor does Tab complete it");
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "/usr/sx");
+        assert!(d.rows().is_empty(), "a new show starts without old hits");
+    }
+
+    #[test]
+    fn dmenu_ignores_background_rebuilds() {
+        let mut d = daemon(vec![], None);
+        let _rx = dmenu(&mut d, &["alpha", "beta"]);
+        d.launcher.sel = 1;
+        d.on_msg(Msg::Sway(Snapshot::default()));
+        assert_eq!(d.launcher.sel, 1);
+        assert_eq!(d.rows().len(), 2);
     }
 
     #[test]
