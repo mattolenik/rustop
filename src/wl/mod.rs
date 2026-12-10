@@ -42,7 +42,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use wayland_client::{
     Connection, QueueHandle,
     globals::registry_queue_init,
-    protocol::{wl_output, wl_pointer, wl_seat, wl_surface},
+    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
 };
 
 const HEIGHT: u32 = 48;
@@ -90,6 +90,7 @@ struct App {
     layer: LayerSurface,
     conn: Connection,
     pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
     /// For the menu's popup grab: the seat, and the serial of the last button press on the bar.
     seat: Option<wl_seat::WlSeat>,
     press_serial: Option<u32>,
@@ -172,6 +173,7 @@ pub fn run(
         menu: None,
         layer,
         pointer: None,
+        keyboard: None,
         seat: None,
         press_serial: None,
         size: None,
@@ -388,7 +390,10 @@ impl SeatHandler for App {
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
         if cap == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
-            self.seat = Some(seat);
+            self.seat = Some(seat.clone());
+        }
+        if cap == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = Some(seat.get_keyboard(qh, menu::Keys));
         }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
@@ -396,6 +401,11 @@ impl SeatHandler for App {
             && let Some(p) = self.pointer.take()
         {
             p.release();
+        }
+        if cap == Capability::Keyboard
+            && let Some(k) = self.keyboard.take()
+        {
+            k.release();
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}

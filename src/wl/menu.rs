@@ -1,9 +1,29 @@
 //! The tray menu: an xdg_popup under a tray icon, with a pointer grab so a click elsewhere
-//! closes it. It shares the GL popup surface with the preview, so only one is open at a time.
+//! closes it, as does Escape. It shares the GL popup surface with the preview, so only one is open at a time.
 
 use super::{App, preview::positioner};
-use smithay_client_toolkit::shell::xdg::popup::Popup;
-use wayland_client::QueueHandle;
+use smithay_client_toolkit::{
+    dispatch2::Dispatch2,
+    shell::{WaylandSurface, wlr_layer::KeyboardInteractivity, xdg::popup::Popup},
+};
+use wayland_client::{
+    Connection, QueueHandle, WEnum,
+    protocol::wl_keyboard::{Event, KeyState, WlKeyboard},
+};
+
+/// evdev KEY_ESC; wl_keyboard sends evdev codes.
+const KEY_ESC: u32 = 1;
+
+/// User data for the seat's keyboard. The bar takes focus only while the menu is open.
+pub(super) struct Keys;
+
+impl Dispatch2<WlKeyboard, App> for Keys {
+    fn event(&self, app: &mut App, _: &WlKeyboard, ev: Event, _: &Connection, _: &QueueHandle<App>) {
+        if let Event::Key { key: KEY_ESC, state: WEnum::Value(KeyState::Pressed), .. } = ev {
+            app.close_menu();
+        }
+    }
+}
 
 pub(super) struct Menu {
     pub(super) addr: String,
@@ -31,6 +51,9 @@ impl App {
         let Some(pos) = positioner(&self.xdg, anchor, requested) else { return };
         let surface = self.compositor.create_surface(qh);
         let Ok(popup) = Popup::from_surface(None, &pos, qh, surface, &self.xdg) else { return };
+        // Focus the bar before the grab: wlroots ignores focus changes during it and sends the
+        // popup's keys to whatever had focus.
+        self.set_keyboard(KeyboardInteractivity::Exclusive);
         self.layer.get_popup(popup.xdg_popup());
         if let (Some(seat), Some(serial)) = (&self.seat, self.press_serial) {
             popup.xdg_popup().grab(seat, serial);
@@ -49,7 +72,13 @@ impl App {
             gl.close_popup();
         }
         self.menu = None;
+        self.set_keyboard(KeyboardInteractivity::None); // sway refocuses the previous window
         self.dirty = true;
+    }
+
+    fn set_keyboard(&self, k: KeyboardInteractivity) {
+        self.layer.set_keyboard_interactivity(k);
+        self.layer.commit();
     }
 
     /// Draws the open menu; `draw` returns the size the menu needs, or `None` to close it.
