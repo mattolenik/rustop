@@ -10,6 +10,7 @@ pub enum Action {
     /// Run a popup's toggle script; the window it opens is moved centred under bar x `center`,
     /// kept inside a bar `right` px wide.
     Popup { argv: Vec<String>, app_id: String, center: f32, right: f32 },
+    Tray(crate::tray::Cmd),
 }
 
 /// `~/.local/bin/<name>-toggle args…`, whose window has app id `me.olenik.<name>`.

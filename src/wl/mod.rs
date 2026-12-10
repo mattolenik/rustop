@@ -3,6 +3,7 @@
 mod capture;
 mod dmabuf;
 mod gl;
+mod menu;
 mod preview;
 pub mod input;
 
@@ -67,6 +68,8 @@ fn arm_repaint(handle: &LoopHandle<App>, slot: &mut Option<RegistrationToken>, d
 pub struct Frame {
     /// Hovered scratchpad icon: its rect, con_id and foreign-toplevel identifier.
     pub hover_rect: Option<(egui::Rect, i64, Option<String>)>,
+    /// Tray icon right-clicked: its rect and address, to open (or close) its menu.
+    pub menu: Option<(egui::Rect, String)>,
 }
 
 
@@ -83,9 +86,13 @@ struct App {
     // (dropping the last Connection disconnects the display and destroys all proxies).
     gl: Option<Gl>,
     preview: Option<Preview>,
+    menu: Option<menu::Menu>,
     layer: LayerSurface,
     conn: Connection,
     pointer: Option<wl_pointer::WlPointer>,
+    /// For the menu's popup grab: the seat, and the serial of the last button press on the bar.
+    seat: Option<wl_seat::WlSeat>,
+    press_serial: Option<u32>,
     /// Logical size from the last configure; `None` until the first one.
     size: Option<(u32, u32)>,
     scale: i32,
@@ -127,10 +134,12 @@ fn until_minute(now: Duration) -> Duration {
 }
 
 /// `draw` draws the bar; `draw_popup(ctx, con_id, thumbnail)` draws the preview of window
-/// `con_id`, returning false once that window is gone.
+/// `con_id`, returning false once that window is gone; `draw_menu(ctx, addr)` draws tray item
+/// `addr`'s menu, returning the size it needs, or `None` to close it.
 pub fn run(
     mut draw: impl FnMut(&egui::Context, &mut Frame) + 'static,
     mut draw_popup: impl FnMut(&egui::Context, i64, Option<egui::load::SizedTexture>) -> bool + 'static,
+    mut draw_menu: impl FnMut(&egui::Context, &str) -> Option<egui::Vec2> + 'static,
     updates: channel::Channel<Update>,
     on_update: impl FnMut(Update) -> bool + 'static,
 ) -> Result<(), String> {
@@ -160,8 +169,11 @@ pub fn run(
         conn: conn.clone(),
         gl: None,
         preview: None,
+        menu: None,
         layer,
         pointer: None,
+        seat: None,
+        press_serial: None,
         size: None,
         scale: 1,
         events: Vec::new(),
@@ -240,8 +252,14 @@ pub fn run(
         let res = app.gl.as_mut().map_or(Ok(()), |gl| gl.paint(size_px, out.pixels_per_point, &prims, &mut tex));
         log_streak(&mut paint_failing, res);
         let now = Instant::now();
-        let hover_wake = app.update_preview(frame.hover_rect.take(), now, &qh);
+        if let Some((rect, addr)) = frame.menu.take() {
+            app.toggle_menu(rect, addr, &qh);
+        }
+        // The preview and the menu share the popup context and GL surface: one at a time.
+        let hover = frame.hover_rect.take().filter(|_| app.menu.is_none());
+        let hover_wake = app.update_preview(hover, now, &qh);
         let capture_wake = app.draw_preview(&popup_ctx, &mut draw_popup, raw_time(start));
+        app.draw_menu(&popup_ctx, &mut draw_menu, raw_time(start));
 
         frames += 1;
         if frames == 1 {
@@ -282,6 +300,7 @@ impl App {
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &LayerSurface) {
         self.close_preview(); // its parent is gone
+        self.close_menu();
         // Keep the GL context and painters (egui won't resend its font atlas); only the
         // bar's EGL surface goes, before the layer's wl_surface does.
         if let Some(gl) = &mut self.gl {
@@ -340,7 +359,13 @@ impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for ev in events {
             if &ev.surface == self.layer.wl_surface() {
+                if let PointerEventKind::Press { serial, .. } = ev.kind {
+                    self.press_serial = Some(serial);
+                }
                 self.events.extend(input::pointer_to_egui(ev));
+                self.dirty = true;
+            } else if let Some(m) = self.menu.as_mut().filter(|m| &ev.surface == m.popup.wl_surface()) {
+                m.events.extend(input::pointer_to_egui(ev));
                 self.dirty = true;
             } else if self.preview.as_ref().is_some_and(|p| &ev.surface == p.popup.wl_surface()) {
                 match ev.kind {
@@ -363,6 +388,7 @@ impl SeatHandler for App {
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
         if cap == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            self.seat = Some(seat);
         }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {

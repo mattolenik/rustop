@@ -17,6 +17,7 @@ eval "$(scripts/headless env)"          # this shell now talks only to the headl
 cargo build --release && (target/release/statusbar >/dev/null 2>&1 &)
 grim -g "2560,0 2560x48" bar.png         # look at the right half of the bar
 scripts/headless click 4900              # left click at output x 4900, y 20 (the bar is y 0–47)
+scripts/headless click 4900 20 right     # right (or middle) click
 swaymsg -t get_tree | jq '.. | objects | select(.app_id? == "me.olenik.fantical") | .rect'
 scripts/headless stop                    # the bar and popups inside it exit with it
 ```
@@ -29,5 +30,11 @@ scripts/headless stop                    # the bar and popups inside it exit wit
   binaries, and they inherit the headless env.
 - Don't `pkill -f` a pattern containing `statusbar-headless`: it matches your own shell.
   Use `scripts/headless stop`.
+- The bar is the system tray's StatusNotifierWatcher. The headless env keeps the live session
+  bus, so a headless bar would take that role for Matt's live tray apps. For tray tests run a
+  private bus first: `dbus-daemon --session --fork --address=unix:path=$DIR/bus` and export
+  `DBUS_SESSION_BUS_ADDRESS` to it for the bar and the test apps.
+- If `scripts/headless env` fails, the headless sway is gone: stop there, or `grim` and
+  `swaymsg` fall through to the live session.
 - Wait for a popup to be gone before clicking its item again: a toggle that still sees the
   closing window kills it instead of opening a new one.

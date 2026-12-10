@@ -1,5 +1,5 @@
-//! Left click on scripts/headless's sway through a virtual pointer: `click X [Y]`, in output
-//! pixels. The headless seat has no input devices, so this is how tests reach the bar.
+//! Click on scripts/headless's sway through a virtual pointer: `click X [Y [left|right|middle]]`,
+//! in output pixels. The headless seat has no input devices, so this is how tests reach the bar.
 //! Run it only with that sway's WAYLAND_DISPLAY (`scripts/headless click` does).
 use smithay_client_toolkit::reexports::protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1 as Manager,
@@ -11,6 +11,8 @@ use wayland_client::protocol::{wl_pointer::ButtonState, wl_registry::WlRegistry,
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 
 const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
 /// scripts/headless's single output.
 const OUTPUT: (u32, u32) = (5120, 1440);
 
@@ -23,8 +25,16 @@ delegate_noop!(S: Manager);
 delegate_noop!(S: Pointer);
 
 fn main() {
-    let args: Vec<u32> = std::env::args().skip(1).map(|a| a.parse().expect("usage: click X [Y]")).collect();
-    let (x, y) = (*args.first().expect("usage: click X [Y]"), args.get(1).copied().unwrap_or(20));
+    const USAGE: &str = "usage: click X [Y [left|right|middle]]";
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let num = |i: usize, default: Option<u32>| args.get(i).map_or(default, |a| a.parse().ok()).expect(USAGE);
+    let (x, y) = (num(0, None), num(1, Some(20)));
+    let button = match args.get(2).map_or("left", String::as_str) {
+        "left" => BTN_LEFT,
+        "right" => BTN_RIGHT,
+        "middle" => BTN_MIDDLE,
+        _ => panic!("{USAGE}"),
+    };
     let conn = Connection::connect_to_env().expect("no WAYLAND_DISPLAY");
     let (globals, mut q) = registry_queue_init::<S>(&conn).expect("registry");
     let qh = q.handle();
@@ -36,9 +46,9 @@ fn main() {
     std::thread::sleep(Duration::from_millis(300));
     p.motion_absolute(0, x, y, OUTPUT.0, OUTPUT.1);
     p.frame();
-    p.button(0, BTN_LEFT, ButtonState::Pressed);
+    p.button(0, button, ButtonState::Pressed);
     p.frame();
-    p.button(0, BTN_LEFT, ButtonState::Released);
+    p.button(0, button, ButtonState::Released);
     p.frame();
     q.roundtrip(&mut S).expect("roundtrip");
     std::thread::sleep(Duration::from_millis(100)); // let the bar read the events before the device goes

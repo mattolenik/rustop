@@ -8,6 +8,7 @@ mod net;
 mod sway;
 mod sys;
 mod theme;
+mod tray;
 mod ui;
 mod volume;
 mod weather;
@@ -35,6 +36,7 @@ fn main() -> std::io::Result<()> {
     };
     let (tx, updates) = channel::channel::<Update>();
     let brightness = workers::spawn_all(tx.clone());
+    let tray = tray::spawn_worker(tx.clone());
     let (icon_req, icon_rx) = mpsc::channel::<String>();
     // The loader replies as Update::Icon on the same channel, so wl::run wakes and marks dirty.
     icons::spawn_loader(icon_rx, tx);
@@ -71,6 +73,19 @@ fn main() -> std::io::Result<()> {
         }
     };
 
+    let shared = state.clone();
+    let tray_menu = tray.clone();
+    let draw_menu = move |ctx: &egui::Context, addr: &str| {
+        let (bar, _, _) = &*shared.borrow();
+        let item = bar.tray.iter().find(|t| t.addr == addr)?;
+        let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &item.menu));
+        if let Some(id) = clicked {
+            let _ = tray_menu.send(tray::Cmd::MenuClick { addr: addr.to_string(), id });
+            return None;
+        }
+        Some(size)
+    };
+
     let commander = sway::Commander::new();
     let mut textures: HashMap<String, TextureHandle> = HashMap::new();
     let shared = state.clone();
@@ -80,13 +95,20 @@ fn main() -> std::io::Result<()> {
             let tex = ctx.load_texture(format!("icon:{id}"), img, TextureOptions::LINEAR);
             textures.insert(id, tex);
         }
-        for a in ctx.root_ui(|ui| ui::bar(ui, bar, &textures, frame)) {
+        let acts = ctx.root_ui(|ui| ui::bar(ui, bar, &textures, frame));
+        if let Some((_, addr)) = &frame.menu {
+            let _ = tray.send(tray::Cmd::MenuOpened(addr.clone()));
+        }
+        for a in acts {
             match a {
                 Action::Sway(cmd) => commander.run(cmd),
                 Action::Exec(argv) => actions::spawn_detached(&argv),
                 Action::Popup { argv, app_id, center, right } => sway::open_popup(argv, app_id, center, right),
                 Action::Brightness(d) => {
                     let _ = brightness.send(d);
+                }
+                Action::Tray(cmd) => {
+                    let _ = tray.send(cmd);
                 }
             }
         }
@@ -102,5 +124,5 @@ fn main() -> std::io::Result<()> {
         ctx.root_ui(|ui| ui::preview(ui, w, big_icons.get(&w.app_id), thumb));
         true
     };
-    wl::run(draw, draw_popup, updates, on_update).map_err(std::io::Error::other)
+    wl::run(draw, draw_popup, draw_menu, updates, on_update).map_err(std::io::Error::other)
 }

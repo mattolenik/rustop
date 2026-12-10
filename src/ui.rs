@@ -1,8 +1,8 @@
 //! The bar: draws `BarState` and maps clicks and scrolls to actions.
 use crate::actions::{self, Action};
-use crate::model::{BarState, Mem, Net, ScratchWin, Update};
+use crate::model::{BarState, Mem, Net, ScratchWin, TrayEntry, Update};
 use crate::theme::{ACCENT, DARK, DIM, FONT_SIZE, LINE, TEXT, URGENT, WARN};
-use crate::{clock, icons, net, weather, wl};
+use crate::{clock, icons, net, tray, weather, wl};
 use egui::{Color32, Event, FontId, Layout, Rect, Response, Sense, TextureHandle, Ui, UiBuilder, pos2, vec2};
 use std::collections::HashMap;
 
@@ -49,6 +49,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         Update::Brightness(b) => set(&mut s.brightness, b),
         Update::Weather(w) => set(&mut s.weather, w),
         Update::Tick => set(&mut s.clock, clock::now_strings()),
+        Update::Tray(t) => set(&mut s.tray, t),
         Update::Icon(..) => false, // textures live in main
     }
 }
@@ -70,6 +71,16 @@ fn text(ui: &mut Ui, s: &str, fg: Color32, bg: Option<Color32>) -> Response {
     }
     ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, fg);
     resp
+}
+
+/// A clickable icon with a space's padding each side, or `fallback` text until it loads.
+fn icon_item(ui: &mut Ui, tex: Option<&TextureHandle>, fallback: &str) -> Response {
+    let Some(tex) = tex else { return text(ui, &format!(" {fallback} "), TEXT, None) };
+    let side = icons::SIZE as f32;
+    let (rect, r) = ui.allocate_exact_size(vec2(side + 2.0 * text_width(ui, " "), ui.available_height()), Sense::click());
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    ui.painter().image(tex.id(), Rect::from_center_size(rect.center(), vec2(side, side)), uv, Color32::WHITE);
+    r
 }
 
 fn sep(ui: &mut Ui) -> Response {
@@ -95,12 +106,13 @@ fn truncate(s: &str, max: usize) -> String {
 
 pub fn bar(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame) -> Vec<Action> {
     frame.hover_rect = None;
+    frame.menu = None;
     let mut acts = Vec::new();
     let full = ui.max_rect();
     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
     let right = ui
         .scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(egui::Align::Center)), |ui| {
-            right_side(ui, s, &mut acts)
+            right_side(ui, s, icons, frame, &mut acts)
         })
         .response
         .rect;
@@ -164,18 +176,8 @@ fn left_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, 
         gap(ui, 6.0);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let space = text_width(ui, " ");
             for w in &s.sway.scratch {
-                let r = match icons.get(&w.app_id) {
-                    Some(tex) => {
-                        let side = icons::SIZE as f32;
-                        let (rect, r) = ui.allocate_exact_size(vec2(side + 2.0 * space, ui.available_height()), Sense::click());
-                        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                        ui.painter().image(tex.id(), Rect::from_center_size(rect.center(), vec2(side, side)), uv, Color32::WHITE);
-                        r
-                    }
-                    None => text(ui, &format!(" {} ", icons::fallback_glyph(&w.app_id)), TEXT, None),
-                };
+                let r = icon_item(ui, icons.get(&w.app_id), icons::fallback_glyph(&w.app_id));
                 record(&format!("scratch:{}", w.con_id), r.rect);
                 if w.shown {
                     let line = Rect::from_min_max(pos2(r.rect.left(), r.rect.bottom() - 2.0), r.rect.max);
@@ -237,7 +239,7 @@ pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb:
 }
 
 /// Drawn right to left, so items come in reverse order.
-fn right_side(ui: &mut Ui, s: &BarState, acts: &mut Vec<Action>) {
+fn right_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>) {
     let right = ui.max_rect().right(); // popups stay inside the bar's width
     ui.add_space(PAD);
     let r = text(ui, " \u{f0425} ", URGENT, None);
@@ -334,6 +336,69 @@ fn right_side(ui: &mut Ui, s: &BarState, acts: &mut Vec<Action>) {
             acts.push(actions::wifi_panel(r.rect.center().x, right));
         }
     }
+
+    if !s.tray.is_empty() {
+        sep(ui);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for t in s.tray.iter().rev() {
+                let r = icon_item(ui, icons.get(&format!("tray:{}", t.addr)), icons::fallback_glyph(""));
+                record(&format!("tray:{}", t.addr), r.rect);
+                let (x, y) = (r.rect.center().x as i32, r.rect.bottom() as i32);
+                let activate = |secondary| Action::Tray(tray::Cmd::Activate { addr: t.addr.clone(), x, y, secondary });
+                if t.has_menu && (r.secondary_clicked() || (r.clicked() && t.is_menu)) {
+                    frame.menu = Some((r.rect, t.addr.clone()));
+                } else if r.clicked() {
+                    acts.push(activate(false));
+                } else if r.middle_clicked() {
+                    acts.push(activate(true));
+                }
+            }
+        });
+    }
+}
+
+const MENU_FONT: f32 = 16.0;
+const MENU_ROW: f32 = 30.0;
+const MENU_SEP: f32 = 9.0;
+const MENU_PAD: f32 = 6.0;
+const MENU_INDENT: f32 = 18.0;
+const MENU_CHECK: f32 = 24.0;
+
+/// A tray menu filling the popup; returns the size it needs and the row clicked.
+pub fn menu(ui: &mut Ui, entries: &[TrayEntry]) -> (egui::Vec2, Option<i32>) {
+    let full = ui.max_rect();
+    ui.painter().rect_stroke(full.shrink(0.5), 0.0, (1.0, LINE), egui::StrokeKind::Inside);
+    let check_w = if entries.iter().any(|e| e.checked.is_some()) { MENU_CHECK } else { 0.0 };
+    let (mut y, mut w, mut clicked) = (full.top() + MENU_PAD, 0.0f32, None);
+    for e in entries {
+        if e.separator {
+            ui.painter().hline(full.left() + MENU_PAD..=full.right() - MENU_PAD, y + MENU_SEP / 2.0, (1.0, LINE));
+            y += MENU_SEP;
+            continue;
+        }
+        let live = e.enabled && !e.header;
+        let row = Rect::from_min_size(pos2(full.left() + MENU_PAD, y), vec2(full.width() - 2.0 * MENU_PAD, MENU_ROW));
+        let r = ui.interact(row, ui.scope_id().with(("tray-row", e.id)), if live { Sense::click() } else { Sense::hover() });
+        record(&format!("menu:{}", e.id), row);
+        if live && r.hovered() {
+            ui.painter().rect_filled(row, 4.0, LINE);
+        }
+        let x = row.left() + MENU_PAD + e.depth as f32 * MENU_INDENT;
+        let font = FontId::proportional(MENU_FONT);
+        if e.checked == Some(true) {
+            ui.painter().text(pos2(x, row.center().y), egui::Align2::LEFT_CENTER, "\u{f012c}", font.clone(), ACCENT);
+        }
+        let galley = ui.painter().layout_no_wrap(e.label.clone(), font, if live { TEXT } else { DIM });
+        let text_x = x + check_w;
+        w = w.max(text_x + galley.size().x + 2.0 * MENU_PAD - full.left());
+        ui.painter().galley(pos2(text_x, row.center().y - galley.size().y / 2.0), galley, TEXT);
+        if live && r.clicked() {
+            clicked = Some(e.id);
+        }
+        y += MENU_ROW;
+    }
+    (vec2(w.max(160.0).ceil(), (y + MENU_PAD - full.top()).ceil()), clicked)
 }
 
 /// Test hook: each item's rect from the last pass, by key ("cpu", "ws:2", "scratch:9", "scratch").
@@ -438,6 +503,70 @@ mod tests {
         assert!(acts.contains(&actions::activity("cpu", cpu_x, 2560.0)));
         assert!(click(&s, "ws:2", PointerButton::Secondary).contains(&actions::ws_move_here("2")));
         assert!(click(&s, "scratch:9", PointerButton::Primary).contains(&actions::scratch_click(&hidden)));
+    }
+
+    fn tray_state() -> BarState {
+        let mut s = state(Vec::new());
+        let menu = vec![TrayEntry { id: 4, label: "Quit".into(), enabled: true, ..Default::default() }];
+        s.tray = vec![crate::model::TrayItem { addr: ":1.5/StatusNotifierItem".into(), has_menu: true, menu, ..Default::default() }];
+        s
+    }
+
+    /// Clicks tray item `:1.5` with `button`; returns the actions and the menu request.
+    fn click_tray(button: PointerButton) -> (Vec<Action>, Option<String>) {
+        let s = tray_state();
+        let ctx = egui::Context::default();
+        test_rects::clear();
+        pass(&ctx, &s, Vec::new());
+        let pos = test_rects::get("tray::1.5/StatusNotifierItem").expect("tray rect").center();
+        let btn = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::default() };
+        let mut frame = wl::Frame::default();
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(2560.0, 48.0))),
+            events: vec![Event::PointerMoved(pos), btn(true), btn(false)],
+            ..Default::default()
+        };
+        let mut acts = Vec::new();
+        let _ = ctx.run_pass(raw, |ctx| acts = ctx.root_ui(|ui| bar(ui, &s, &HashMap::new(), &mut frame)));
+        (acts, frame.menu.map(|m| m.1))
+    }
+
+    #[test]
+    fn tray_clicks() {
+        let (acts, menu) = click_tray(PointerButton::Primary);
+        assert!(menu.is_none());
+        assert!(matches!(&acts[..], [Action::Tray(tray::Cmd::Activate { secondary: false, .. })]));
+        let (acts, menu) = click_tray(PointerButton::Secondary);
+        assert!(acts.is_empty());
+        assert_eq!(menu.as_deref(), Some(":1.5/StatusNotifierItem"));
+        let (acts, _) = click_tray(PointerButton::Middle);
+        assert!(matches!(&acts[..], [Action::Tray(tray::Cmd::Activate { secondary: true, .. })]));
+    }
+
+    #[test]
+    fn menu_click_returns_row_and_skips_disabled() {
+        let rows = vec![
+            TrayEntry { id: 1, label: "Off".into(), ..Default::default() },
+            TrayEntry { id: 2, separator: true, ..Default::default() },
+            TrayEntry { id: 3, label: "Quit".into(), enabled: true, ..Default::default() },
+        ];
+        let click = |key: &str| {
+            let ctx = egui::Context::default();
+            let screen = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 200.0)));
+            test_rects::clear();
+            let mut size = egui::Vec2::ZERO;
+            let _ = ctx.run_pass(RawInput { screen_rect: screen, ..Default::default() }, |ctx| size = ctx.root_ui(|ui| menu(ui, &rows)).0);
+            let pos = test_rects::get(key).unwrap().center();
+            let btn = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
+            let raw = RawInput { screen_rect: screen, events: vec![Event::PointerMoved(pos), btn(true), btn(false)], ..Default::default() };
+            let mut got = None;
+            let _ = ctx.run_pass(raw, |ctx| got = ctx.root_ui(|ui| menu(ui, &rows)).1);
+            (got, size)
+        };
+        let (got, size) = click("menu:3");
+        assert_eq!(got, Some(3));
+        assert_eq!(size.y, 2.0 * MENU_PAD + 2.0 * MENU_ROW + MENU_SEP);
+        assert_eq!(click("menu:1").0, None);
     }
 
     #[test]

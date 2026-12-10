@@ -65,6 +65,31 @@ pub struct Outlook {
     pub at: i64,
 }
 
+/// A StatusNotifierItem shown in the tray; `addr` is its D-Bus address, its icon is `Update::Icon("tray:<addr>")`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrayItem {
+    pub addr: String,
+    pub title: String,
+    /// Left click opens the menu instead of activating.
+    pub is_menu: bool,
+    pub has_menu: bool,
+    pub menu: Vec<TrayEntry>,
+}
+
+/// One row of a tray menu, submenus flattened in order with their `depth`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrayEntry {
+    pub id: i32,
+    pub label: String,
+    pub depth: u8,
+    pub enabled: bool,
+    pub separator: bool,
+    /// A submenu's title row: not clickable, its children follow at `depth + 1`.
+    pub header: bool,
+    /// Checkmark or radio state.
+    pub checked: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BarState {
     pub sway: SwayState,
@@ -75,6 +100,7 @@ pub struct BarState {
     pub brightness: Option<u32>,
     pub weather: Option<Weather>,
     pub clock: (String, String),
+    pub tray: Vec<TrayItem>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +116,7 @@ pub enum Update {
     /// `None`: weatherd missing, or no place set.
     Weather(Option<Weather>),
     Tick,
+    Tray(Vec<TrayItem>),
     /// A loaded app icon at bar and preview size (None if none was found), from the icon loader.
     Icon(String, Option<egui::ColorImage>, Option<egui::ColorImage>),
 }

@@ -61,7 +61,7 @@ impl ProvidesBoundGlobal<XdgWmBase, 6> for WmBase {
 }
 
 /// Places a `w`x`h` popup centred under `anchor` (bar-surface coordinates), kept on screen.
-fn positioner(xdg: &WmBase, anchor: egui::Rect, (w, h): (u32, u32)) -> Option<XdgPositioner> {
+pub(super) fn positioner(xdg: &WmBase, anchor: egui::Rect, (w, h): (u32, u32)) -> Option<XdgPositioner> {
     let pos = XdgPositioner::new(xdg).ok()?;
     pos.set_size(w as i32, h as i32);
     pos.set_anchor_rect(anchor.min.x as i32, anchor.min.y as i32, anchor.width().max(1.0) as i32, anchor.height().max(1.0) as i32);
@@ -146,6 +146,9 @@ impl App {
 
     /// Ends the capture and destroys the popup (its EGL surface and the capture's GL side first).
     pub(super) fn close_preview(&mut self) {
+        if self.preview.is_none() {
+            return; // the GL popup surface may be the menu's
+        }
         if let Some(gl) = &mut self.gl {
             gl.free_thumb();
             gl.close_popup();
@@ -214,17 +217,22 @@ impl App {
 
 impl PopupHandler for App {
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup, cfg: PopupConfigure) {
-        let (Some(p), Some(gl)) = (self.preview.as_mut().filter(|p| &p.popup == popup), &mut self.gl) else { return };
+        let size = match (&mut self.preview, &mut self.menu) {
+            (Some(p), _) if &p.popup == popup => &mut p.size,
+            (_, Some(m)) if &m.popup == popup => &mut m.size,
+            _ => return,
+        };
+        let Some(gl) = &mut self.gl else { return };
         let (w, h) = (cfg.width.max(1) as u32, cfg.height.max(1) as u32);
         let px = (w as i32 * self.scale, h as i32 * self.scale);
-        let res = if p.size.is_some() {
+        let res = if size.is_some() {
             gl.resize_popup(px.0, px.1);
             Ok(())
         } else {
             gl.open_popup(popup.wl_surface(), px.0, px.1)
         };
         match res {
-            Ok(()) => p.size = Some((w, h)),
+            Ok(()) => *size = Some((w, h)),
             Err(e) => eprintln!("statusbar: popup GL: {e}"),
         }
         self.dirty = true;
@@ -233,6 +241,9 @@ impl PopupHandler for App {
     fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
         if self.preview.as_ref().is_some_and(|p| &p.popup == popup) {
             self.close_preview();
+        }
+        if self.menu.as_ref().is_some_and(|m| &m.popup == popup) {
+            self.close_menu();
         }
     }
 }

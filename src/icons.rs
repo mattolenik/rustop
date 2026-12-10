@@ -53,16 +53,15 @@ pub fn find_desktop(app_id: &str, app_dirs: &[PathBuf]) -> Option<PathBuf> {
 
 /// Icon files of `name` under one theme dir, as (size, path); size 0 = scalable.
 fn theme_candidates(theme_dir: &Path, name: &str) -> Vec<(u32, PathBuf)> {
-    // Layouts: <theme>/<size>/apps (hicolor: 48x48), <theme>/apps/<size> (breeze).
+    // Layouts: <theme>/<size>/<context> (hicolor: 48x48/apps), <theme>/<context>/<size> (breeze: apps/48).
+    // Every context, not only apps: tray icons live in status/, panel/ and the like.
     let mut dirs = Vec::new();
-    for sub in fs::read_dir(theme_dir).into_iter().flatten().flatten() {
-        let s = sub.file_name().to_string_lossy().into_owned();
-        if s == "apps" {
-            for sz in fs::read_dir(sub.path()).into_iter().flatten().flatten() {
-                dirs.push((sz.file_name().to_string_lossy().into_owned(), sz.path()));
-            }
-        } else {
-            dirs.push((s, sub.path().join("apps")));
+    for top in fs::read_dir(theme_dir).into_iter().flatten().flatten() {
+        let t = top.file_name().to_string_lossy().into_owned();
+        let top_is_size = t == "scalable" || t.starts_with(|c: char| c.is_ascii_digit());
+        for sub in fs::read_dir(top.path()).into_iter().flatten().flatten() {
+            let size = if top_is_size { t.clone() } else { sub.file_name().to_string_lossy().into_owned() };
+            dirs.push((size, sub.path()));
         }
     }
     let mut out = Vec::new();
@@ -242,6 +241,16 @@ mod tests {
         let t = tree("hi");
         let got = find_icon("firefox", &[t.0.join("icons")], &["breeze", "hicolor"], 24);
         assert_eq!(got, Some(t.0.join("icons/hicolor/48x48/apps/firefox.png")));
+    }
+
+    #[test]
+    fn icon_found_in_breeze_status_context() {
+        let t = tree("ctx");
+        let dir = t.0.join("icons/breeze/status/22");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("nm-signal-75.svg"), SVG).unwrap();
+        let got = find_icon("nm-signal-75", &[t.0.join("icons")], &["breeze", "hicolor"], 24);
+        assert_eq!(got, Some(dir.join("nm-signal-75.svg")));
     }
 
     #[test]
