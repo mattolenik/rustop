@@ -39,8 +39,8 @@ pub fn warm() {
 pub fn fetch_rates() {
     std::thread::spawn(|| {
         loop {
-            let out = std::process::Command::new("curl").args(["-sfL", "--max-time", "20", ECB_URL]).output();
-            match out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()) {
+            let got = attohttpc::get(ECB_URL).timeout(Duration::from_secs(20)).send().and_then(|r| r.error_for_status()?.text());
+            match got {
                 // numbat keeps whatever it is given, so only rates that parse.
                 Ok(xml) if xml.contains("currency=") => {
                     Context::set_exchange_rates(&xml);
@@ -48,7 +48,7 @@ pub fn fetch_rates() {
                     return;
                 }
                 Ok(_) => eprintln!("woodhouse: calculator: no exchange rates from {ECB_URL}; retrying in a minute"),
-                Err(e) => eprintln!("woodhouse: calculator: curl: {e}; retrying in a minute"),
+                Err(e) => eprintln!("woodhouse: calculator: {ECB_URL}: {e}; retrying in a minute"),
             }
             std::thread::sleep(Duration::from_secs(60));
         }

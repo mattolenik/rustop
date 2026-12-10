@@ -17,8 +17,9 @@ resvg = { version = "0.46", default-features = false }
 libc = "0.2"
 rust-ini = "0.21.3"
 # The launcher's calculator: functions, units and conversions. Its own exchange-rate fetch
-# stays off: calc::fetch_rates downloads them with curl instead.
+# stays off: calc::fetch_rates downloads them on a background thread instead.
 numbat = { version = "1.24.0", default-features = false }
+attohttpc = { version = "0.27", default-features = false, features = ["tls-rustls-webpki-roots"] }
 
 [dev-dependencies]
 # examples/keys.rs: the us keymap and keycodes for the headless sway's virtual keyboard.

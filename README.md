@@ -30,7 +30,7 @@ Launcher (Super+Space / Super+D / the bar's Apps button):
   Enter copies it to the clipboard, and the row below searches the web for it instead.
   Text needs an operator, a call or a conversion to count, so `42` or `e` search as usual;
   a leading `=` always calculates (`=e`, `=5 km`) and lists nothing else. Currencies
-  (`10 USD -> EUR`) use the ECB's daily rates, downloaded with `curl` when the daemon starts.
+  (`10 USD -> EUR`) use the ECB's daily rates, downloaded when the daemon starts.
 - Enter launches (or focuses the running app); Shift+Enter opens a second instance.
 - Up on an empty query shows past searches. `!w`, `!aw`, `!yt` etc. are DuckDuckGo bangs.
 - Ctrl+Enter runs the typed text as a shell command.
