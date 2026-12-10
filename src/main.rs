@@ -1,5 +1,6 @@
 mod actions;
 mod apps;
+mod calc;
 mod commands;
 mod config;
 mod ctl;

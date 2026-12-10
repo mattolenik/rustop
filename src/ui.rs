@@ -35,6 +35,7 @@ const GAP: f32 = 16.0;
 
 const WEB: &str = "\u{f0ac}"; // nf-fa-globe
 const HISTORY: &str = "\u{f1da}"; // nf-fa-history
+const CALC: &str = "\u{f1ec}"; // nf-fa-calculator
 const WINDOW: &str = "\u{f2d0}"; // nf-fa-window_maximize, for icons that did not load
 
 /// Texture key of the 96 px rendering of icon `name` (the 24 px one is keyed by `name`).
@@ -321,6 +322,7 @@ fn row_item<'a>(d: &Daemon, row: &Row, icons: &'a HashMap<String, TextureHandle>
         Row::Command(n) => item(None, "$", hl_job(n, &[]), "command"),
         Row::Run(q) => item(None, "$", hl_job(&format!("Run {q}"), &[]), ""),
         Row::Web(q) => item(None, WEB, hl_job(&format!("Search the web for \"{q}\""), &[]), ""),
+        Row::Calc(v) => item(None, CALC, hl_job(&format!("= {v}"), &[]), "Enter copies"),
     }
 }
 

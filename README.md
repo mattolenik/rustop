@@ -25,6 +25,8 @@ Launcher (Super+Space / Super+D / the bar's Apps button):
 - An empty search lists the apps you opened most recently, a faint line, then every
   other app by how often you open it.
 - Type to fuzzy-search apps, running windows, commands on `$PATH` and a web-search row.
+- Arithmetic such as `3*3+2` shows its result as the first row (`+ - * / % ^`, parentheses);
+  Enter copies it to the clipboard, and the row below searches the web for it instead.
 - Enter launches (or focuses the running app); Shift+Enter opens a second instance.
 - Up on an empty query shows past searches. `!w`, `!aw`, `!yt` etc. are DuckDuckGo bangs.
 - Ctrl+Enter runs the typed text as a shell command.

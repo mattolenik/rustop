@@ -15,6 +15,8 @@ pub enum Row {
     Command(String),
     Run(String),
     Web(String),
+    /// The query's arithmetic result; Enter copies it.
+    Calc(String),
 }
 
 pub struct Inputs<'a> {
@@ -37,6 +39,10 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
         order.sort_by_key(|&i| (std::cmp::Reverse(usage(format!("app:{}", inp.apps[i].id))), inp.apps[i].name.to_lowercase()));
         order.retain(|i| !inp.recents.contains(i));
         return inp.recents.iter().chain(&order).map(|&i| row(i, vec![])).collect();
+    }
+    // An expression gets its result, with a web search just below for when it was not meant.
+    if let Some(v) = crate::calc::eval(query) {
+        return vec![Row::Calc(v), Row::Web(query.into())];
     }
 
     let mut apps: Vec<(i32, u32, usize, Vec<usize>)> = Vec::new();
@@ -119,6 +125,12 @@ mod tests {
         assert_eq!(rows, vec![a(1), a(0)], "listed once, first");
         assert_eq!(run_with_recents("", &apps, &[], &cmds(&[]), &[], &[], &[]), vec![a(0), a(1)]);
         assert_eq!(run_with_recents("a", &apps, &[], &cmds(&[]), &[], &[], &[1])[0], Row::App { idx: 0, running: false, hl: vec![0] });
+    }
+
+    #[test]
+    fn expression_gets_result_then_web() {
+        let apps = [app("a.desktop", "Alpha")];
+        assert_eq!(run("3*3+2", &apps, &[], &cmds(&["ls"]), &[], &[]), vec![Row::Calc("11".into()), Row::Web("3*3+2".into())]);
     }
 
     #[test]

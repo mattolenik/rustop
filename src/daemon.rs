@@ -279,6 +279,8 @@ impl Daemon {
             Some(Row::Command(n)) => (Effect::Shell(n.clone(), None), Some(cmd_key(n))),
             Some(Row::Run(q)) => (Effect::Shell(q.clone(), None), Some(cmd_key(q))),
             Some(Row::Web(q)) => (Effect::Argv(vec!["firefox".into(), web_url(q)]), None),
+            // `--`: a negative result is not an option.
+            Some(Row::Calc(v)) => (Effect::Argv(vec!["wl-copy".into(), "--".into(), v.clone()]), None),
         };
         self.finish_launch(effect, key, &query)
     }
@@ -345,6 +347,7 @@ impl Daemon {
             Row::Command(n) => format!("cmd:{n}"),
             Row::Run(q) => format!("run:{q}"),
             Row::Web(q) => format!("web:{q}"),
+            Row::Calc(v) => format!("calc:{v}"),
         })
     }
 
@@ -569,6 +572,18 @@ mod tests {
     fn shift_enter_launches_anyway() {
         let mut d = hidden_firefox();
         assert_eq!(d.on_key(Key::ShiftEnter), vec![Effect::Shell("firefox".into(), None), Effect::Hide]);
+    }
+
+    #[test]
+    fn calc_row_copies_and_web_is_one_down() {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "2-5");
+        assert_eq!(d.on_key(Key::Enter), vec![Effect::Argv(vec!["wl-copy".into(), "--".into(), "-3".into()]), Effect::Hide]);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "2-5");
+        d.on_key(Key::Down);
+        assert!(matches!(&d.on_key(Key::Enter)[0], Effect::Argv(a) if a[0] == "firefox"));
     }
 
     #[test]
