@@ -16,7 +16,8 @@ serde_json = "1"
 resvg = { version = "0.46", default-features = false }
 libc = "0.2"
 rust-ini = "0.21.3"
-# The launcher's calculator: functions, units and conversions. No exchange-rate fetching.
+# The launcher's calculator: functions, units and conversions. Its own exchange-rate fetch
+# stays off: calc::fetch_rates downloads them with curl instead.
 numbat = { version = "1.24.0", default-features = false }
 
 [dev-dependencies]
