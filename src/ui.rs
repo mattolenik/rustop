@@ -1,7 +1,7 @@
 //! The bar: draws `BarState` and maps clicks and scrolls to actions.
 use crate::actions::{self, Action};
 use crate::model::{BarState, Mem, Net, ScratchWin, TrayEntry, Update};
-use crate::theme::{ACCENT, DARK, DIM, FONT_SIZE, LINE, TEXT, URGENT, WARN};
+use crate::theme::{ACCENT, BG, DARK, DIM, FONT_SIZE, LINE, SURFACE0, TEXT, URGENT, WARN};
 use crate::{clock, icons, net, tray, weather, wl};
 use egui::{Color32, Event, FontId, Layout, Rect, Response, Sense, TextureHandle, Ui, UiBuilder, pos2, vec2};
 use std::collections::HashMap;
@@ -378,22 +378,28 @@ fn right_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>,
     }
 }
 
-const MENU_FONT: f32 = 16.0;
-const MENU_ROW: f32 = 30.0;
+// Sizes and colours copied from ~/widgets/power-button so the menu looks like the other widgets.
+const MENU_FONT: f32 = 15.0;
+/// A 34 px row plus power-button's 2 px gap; the hover fill covers the 34.
+const MENU_ROW: f32 = 36.0;
 const MENU_SEP: f32 = 9.0;
-const MENU_PAD: f32 = 6.0;
+const MENU_PAD: f32 = 8.0;
+/// sway's `default_border pixel 4` in `child_border #000000`, which popup windows get and xdg popups don't.
+const MENU_BORDER: f32 = 4.0;
 const MENU_INDENT: f32 = 18.0;
 const MENU_CHECK: f32 = 24.0;
 
 /// A tray menu filling the popup; returns the size it needs and the row clicked.
 pub fn menu(ui: &mut Ui, entries: &[TrayEntry]) -> (egui::Vec2, Option<i32>) {
-    let full = ui.max_rect();
-    ui.painter().rect_stroke(full.shrink(0.5), 0.0, (1.0, LINE), egui::StrokeKind::Inside);
+    let outer = ui.max_rect();
+    ui.painter().rect_filled(outer, 0.0, BG);
+    let full = outer.shrink(MENU_BORDER);
+    ui.painter().rect_filled(full, 0.0, DARK);
     let check_w = if entries.iter().any(|e| e.checked.is_some()) { MENU_CHECK } else { 0.0 };
     let (mut y, mut w, mut clicked) = (full.top() + MENU_PAD, 0.0f32, None);
     for e in entries {
         if e.separator {
-            ui.painter().hline(full.left() + MENU_PAD..=full.right() - MENU_PAD, y + MENU_SEP / 2.0, (1.0, LINE));
+            ui.painter().hline(full.left() + MENU_PAD..=full.right() - MENU_PAD, y + MENU_SEP / 2.0, (1.0, SURFACE0));
             y += MENU_SEP;
             continue;
         }
@@ -402,7 +408,7 @@ pub fn menu(ui: &mut Ui, entries: &[TrayEntry]) -> (egui::Vec2, Option<i32>) {
         let r = ui.interact(row, ui.scope_id().with(("tray-row", e.id)), if live { Sense::click() } else { Sense::hover() });
         record(&format!("menu:{}", e.id), row);
         if live && r.hovered() {
-            ui.painter().rect_filled(row, 4.0, LINE);
+            ui.painter().rect_filled(row.shrink2(vec2(0.0, 1.0)), 2.0, LINE);
         }
         let x = row.left() + MENU_PAD + e.depth as f32 * MENU_INDENT;
         let font = FontId::proportional(MENU_FONT);
@@ -418,7 +424,7 @@ pub fn menu(ui: &mut Ui, entries: &[TrayEntry]) -> (egui::Vec2, Option<i32>) {
         }
         y += MENU_ROW;
     }
-    (vec2(w.max(160.0).ceil(), (y + MENU_PAD - full.top()).ceil()), clicked)
+    (vec2(w.max(200.0 - 2.0 * MENU_BORDER) + 2.0 * MENU_BORDER, y + MENU_PAD - outer.top() + MENU_BORDER).ceil(), clicked)
 }
 
 /// Test hook: each item's rect from the last pass, by key ("cpu", "ws:2", "scratch:9", "scratch").
@@ -585,7 +591,7 @@ mod tests {
         };
         let (got, size) = click("menu:3");
         assert_eq!(got, Some(3));
-        assert_eq!(size.y, 2.0 * MENU_PAD + 2.0 * MENU_ROW + MENU_SEP);
+        assert_eq!(size.y, 2.0 * (MENU_BORDER + MENU_PAD) + 2.0 * MENU_ROW + MENU_SEP);
         assert_eq!(click("menu:1").0, None);
     }
 

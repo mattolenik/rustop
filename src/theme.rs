@@ -9,8 +9,10 @@ pub const ACCENT: Color32 = Color32::from_rgb(0x89, 0xb4, 0xfa);
 pub const WARN: Color32 = Color32::from_rgb(0xf9, 0xe2, 0xaf);
 pub const LINE: Color32 = Color32::from_rgb(0x45, 0x47, 0x5a);
 pub const URGENT: Color32 = Color32::from_rgb(0xf3, 0x8b, 0xa8);
-/// Dark text on highlighted backgrounds.
+/// Catppuccin base: dark text on highlighted backgrounds, and the widgets' window fill.
 pub const DARK: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x2e);
+/// Catppuccin surface0: the widgets' separators.
+pub const SURFACE0: Color32 = Color32::from_rgb(0x31, 0x32, 0x44);
 pub const BG: Color32 = Color32::BLACK;
 
 /// Bar text size; matched by eye to yambar's `MesloLGM Nerd Font:size=19` (see task 11 report).
