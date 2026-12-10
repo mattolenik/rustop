@@ -1,19 +1,25 @@
 //! Preferences in `$XDG_CONFIG_HOME/woodhouse/woodhouse.ini` (parsed by rust-ini), read once
 //! when the daemon starts.
+use crate::clipboard::Limits;
 use std::path::{Path, PathBuf};
 
 const DEFAULT: &str = "# Woodhouse preferences. Restart to apply: pkill -f 'woodhouse daemon'\n\n\
 # Recently opened apps listed first, above a divider, on an empty search (0 lists none).\n\
-recent_items_count = 6\n";
+recent_items_count = 6\n\n\
+# Clipboard history: how many entries to keep (pinned ones count but are never dropped; 0 turns\n\
+# recording off), and for how many days.\n\
+clipboard_max_items = 200\n\
+clipboard_days = 30\n";
 
 #[derive(Debug, PartialEq)]
 pub struct Config {
     pub recent_items_count: usize,
+    pub clipboard: Limits,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { recent_items_count: 6 }
+        Config { recent_items_count: 6, clipboard: Limits { max_items: 200, days: 30 } }
     }
 }
 
@@ -60,6 +66,14 @@ pub fn parse(text: &str) -> Config {
                 Ok(n) => c.recent_items_count = n,
                 Err(_) => eprintln!("woodhouse: woodhouse.ini: recent_items_count: not a count: {v}"),
             },
+            "clipboard_max_items" => match v.parse() {
+                Ok(n) => c.clipboard.max_items = n,
+                Err(_) => eprintln!("woodhouse: woodhouse.ini: clipboard_max_items: not a count: {v}"),
+            },
+            "clipboard_days" => match v.parse() {
+                Ok(n) => c.clipboard.days = n,
+                Err(_) => eprintln!("woodhouse: woodhouse.ini: clipboard_days: not a count: {v}"),
+            },
             _ => eprintln!("woodhouse: woodhouse.ini: unknown key {k}"),
         }
     }
@@ -75,6 +89,14 @@ mod tests {
         assert_eq!(parse("# x\n; y\n  recent_items_count =  10 \n[other]\nrecent_items_count = 3\n").recent_items_count, 10);
         assert_eq!(parse("recent_items_count = -1\nbogus\n"), Config::default());
         assert_eq!(parse(DEFAULT), Config::default());
+    }
+
+    #[test]
+    fn clipboard_keys_parse() {
+        let c = parse("clipboard_max_items = 50\nclipboard_days = 7\n");
+        assert_eq!(c.clipboard, Limits { max_items: 50, days: 7 });
+        assert_eq!(Config::default().clipboard, Limits { max_items: 200, days: 30 });
+        assert_eq!(parse("clipboard_days = soon\n").clipboard, Config::default().clipboard);
     }
 
     #[test]

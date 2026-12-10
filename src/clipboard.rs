@@ -1,8 +1,464 @@
-//! Clipboard contents: what is copied and recorded.
-use std::sync::Arc;
+//! Clipboard contents and the clipboard history: what was copied, newest first, pins kept.
+//! Small texts live in memory; big texts and images are read from disk when used.
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::hash::{Hash, Hasher};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClipData {
     Text(String),
     Png(Arc<[u8]>),
+}
+
+/// Offers bigger than these are not recorded.
+pub const MAX_TEXT: usize = 1 << 20;
+pub const MAX_PNG: usize = 16 << 20;
+/// Texts up to this size are kept in memory.
+const INLINE: usize = 64 << 10;
+/// Characters of a text kept for listing and search.
+const PREVIEW: usize = 200;
+const DAY_MS: u64 = 86_400_000;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    /// 0: record nothing.
+    pub max_items: usize,
+    pub days: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Text,
+    Png { w: u32, h: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// When it was copied, in unix ms; unique and increasing.
+    pub id: u64,
+    pub kind: Kind,
+    /// A text's start with whitespace collapsed; empty for images.
+    pub preview: String,
+    /// The whole text when it is small; else it is read from disk.
+    pub body: Option<Arc<str>>,
+    hash: u64,
+    pub pinned: bool,
+}
+
+impl Entry {
+    fn file(&self) -> String {
+        let ext = if self.kind == Kind::Text { "txt" } else { "png" };
+        format!("{}-{:016x}.{ext}", self.id, self.hash)
+    }
+}
+
+/// A change for the writer thread to make in the clipboard directory.
+#[derive(Debug, PartialEq)]
+pub enum FsOp {
+    Write(String, Arc<[u8]>),
+    Remove(String),
+}
+
+pub struct Store {
+    /// Newest first.
+    entries: Vec<Entry>,
+    limits: Limits,
+    dir: Option<PathBuf>,
+    /// Holding `dir`'s lock: only one daemon records into a directory.
+    recording: bool,
+    _lock: Option<File>,
+}
+
+/// Width and height from a PNG's IHDR chunk.
+pub fn png_size(b: &[u8]) -> Option<(u32, u32)> {
+    if b.len() < 24 || &b[..8] != b"\x89PNG\r\n\x1a\n" || &b[12..16] != b"IHDR" {
+        return None;
+    }
+    let n = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap_or_default());
+    Some((n(16), n(20)))
+}
+
+fn preview(t: &str) -> String {
+    let mut out = String::new();
+    for w in t.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+        if out.chars().count() >= PREVIEW {
+            break;
+        }
+    }
+    out.chars().take(PREVIEW).collect()
+}
+
+fn hash(b: &[u8]) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    b.hash(&mut h);
+    h.finish()
+}
+
+impl Store {
+    /// In memory only (no directory): tests, and when the state dir is unusable.
+    pub fn empty(limits: Limits) -> Store {
+        Store { entries: Vec::new(), limits, dir: None, recording: true, _lock: None }
+    }
+
+    /// Reads `dir` (made 0700); entries past `days` are deleted. Without `dir`'s lock (another
+    /// daemon records there) it lists and copies but records nothing.
+    pub fn load(dir: &Path, limits: Limits, now_ms: u64) -> Store {
+        let mut s = Store::empty(limits);
+        if let Err(e) = secure_dir(dir) {
+            eprintln!("woodhouse: clipboard history off: {}: {e}", dir.display());
+            s.recording = false;
+            return s;
+        }
+        s.dir = Some(dir.to_path_buf());
+        match crate::lock::acquire(&dir.join("lock")) {
+            Ok(Some(f)) => s._lock = Some(f),
+            Ok(None) => {
+                eprintln!("woodhouse: another woodhouse records the clipboard into {}; not recording", dir.display());
+                s.recording = false;
+            }
+            Err(e) => {
+                eprintln!("woodhouse: clipboard lock: {e}; not recording");
+                s.recording = false;
+            }
+        }
+        let pins: HashSet<u64> = fs::read_to_string(dir.join("pins")).unwrap_or_default().lines().filter_map(|l| l.parse().ok()).collect();
+        for f in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let Some((stem, ext)) = name.rsplit_once('.') else { continue };
+            let Some((Ok(id), Ok(hash))) = stem.split_once('-').map(|(i, h)| (i.parse::<u64>(), u64::from_str_radix(h, 16))) else { continue };
+            let pinned = pins.contains(&id);
+            if !pinned && now_ms.saturating_sub(id) > limits.days * DAY_MS {
+                let _ = fs::remove_file(f.path());
+                continue;
+            }
+            let entry = match ext {
+                "txt" => read_text_entry(&f.path(), id, hash, pinned),
+                "png" => read_head(&f.path(), 24).ok().and_then(|b| png_size(&b)).map(|(w, h)| Entry {
+                    id, kind: Kind::Png { w, h }, preview: String::new(), body: None, hash, pinned,
+                }),
+                _ => None,
+            };
+            s.entries.extend(entry);
+        }
+        s.entries.sort_by_key(|e| std::cmp::Reverse(e.id));
+        s
+    }
+
+    /// Pinned ones first, each part newest first.
+    pub fn ordered(&self) -> Vec<&Entry> {
+        let (mut pinned, rest): (Vec<&Entry>, Vec<&Entry>) = self.entries.iter().partition(|e| e.pinned);
+        pinned.extend(rest);
+        pinned
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.id == id)
+    }
+
+    /// The file holding `e`'s data, when it is not in memory.
+    pub fn body_path(&self, e: &Entry) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(e.file()))
+    }
+
+    /// `e`'s data, from memory or disk. Reads a file: not on the event loop.
+    pub fn read_body(&self, e: &Entry) -> io::Result<ClipData> {
+        if let Some(b) = &e.body {
+            return Ok(ClipData::Text(b.to_string()));
+        }
+        let path = self.body_path(e).ok_or_else(|| io::Error::other("not stored"))?;
+        let b = fs::read(path)?;
+        Ok(match e.kind {
+            Kind::Text => ClipData::Text(String::from_utf8_lossy(&b).into_owned()),
+            Kind::Png { .. } => ClipData::Png(Arc::from(b)),
+        })
+    }
+
+    /// A copy seen on the clipboard: newest first; a repeat moves up and keeps its pin.
+    pub fn record(&mut self, d: ClipData, now_ms: u64) -> Vec<FsOp> {
+        if !self.recording || self.limits.max_items == 0 {
+            return Vec::new();
+        }
+        let (bytes, kind, preview_text, body): (Arc<[u8]>, Kind, String, Option<Arc<str>>) = match &d {
+            ClipData::Text(t) if t.trim().is_empty() || t.len() > MAX_TEXT => return Vec::new(),
+            ClipData::Text(t) => (Arc::from(t.as_bytes()), Kind::Text, preview(t), (t.len() <= INLINE).then(|| Arc::from(t.as_str()))),
+            ClipData::Png(b) if b.len() > MAX_PNG => return Vec::new(),
+            ClipData::Png(b) => match png_size(b) {
+                Some((w, h)) => (b.clone(), Kind::Png { w, h }, String::new(), None),
+                None => return Vec::new(),
+            },
+        };
+        let hash = hash(&bytes);
+        let mut ops = Vec::new();
+        let mut pinned = false;
+        if let Some(i) = self.entries.iter().position(|e| e.hash == hash && e.kind == kind) {
+            let old = self.entries.remove(i);
+            pinned = old.pinned;
+            ops.push(FsOp::Remove(old.file()));
+        }
+        let id = now_ms.max(self.entries.iter().map(|e| e.id + 1).max().unwrap_or(0));
+        let e = Entry { id, kind, preview: preview_text, body, hash, pinned };
+        ops.push(FsOp::Write(e.file(), bytes));
+        self.entries.insert(0, e);
+        ops.extend(self.prune(now_ms));
+        if pinned {
+            ops.push(self.pins_op());
+        }
+        ops
+    }
+
+    pub fn toggle_pin(&mut self, id: u64) -> Vec<FsOp> {
+        match self.entries.iter_mut().find(|e| e.id == id) {
+            Some(e) if self.recording => {
+                e.pinned = !e.pinned;
+                vec![self.pins_op()]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn remove(&mut self, id: u64) -> Vec<FsOp> {
+        match self.entries.iter().position(|e| e.id == id) {
+            Some(i) if self.recording => {
+                let e = self.entries.remove(i);
+                let mut ops = vec![FsOp::Remove(e.file())];
+                if e.pinned {
+                    ops.push(self.pins_op());
+                }
+                ops
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn pins_op(&self) -> FsOp {
+        let ids: String = self.entries.iter().filter(|e| e.pinned).map(|e| format!("{}\n", e.id)).collect();
+        FsOp::Write("pins".into(), Arc::from(ids.into_bytes()))
+    }
+
+    /// Unpinned entries past `days` or beyond `max_items` (pins count toward it, never dropped).
+    fn prune(&mut self, now_ms: u64) -> Vec<FsOp> {
+        let room = self.limits.max_items.saturating_sub(self.entries.iter().filter(|e| e.pinned).count());
+        let mut kept = 0;
+        let mut ops = Vec::new();
+        self.entries.retain(|e| {
+            let keep = e.pinned || (kept < room && now_ms.saturating_sub(e.id) <= self.limits.days * DAY_MS);
+            if !e.pinned && keep {
+                kept += 1;
+            }
+            if !keep {
+                ops.push(FsOp::Remove(e.file()));
+            }
+            keep
+        });
+        ops
+    }
+}
+
+fn read_head(path: &Path, n: u64) -> io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    File::open(path)?.take(n).read_to_end(&mut b)?;
+    Ok(b)
+}
+
+fn read_text_entry(path: &Path, id: u64, hash: u64, pinned: bool) -> Option<Entry> {
+    let len = fs::metadata(path).ok()?.len() as usize;
+    let head = read_head(path, (INLINE as u64).max(4096)).ok()?;
+    let text = String::from_utf8_lossy(&head);
+    let body = (len <= INLINE).then(|| Arc::from(text.as_ref()));
+    Some(Entry { id, kind: Kind::Text, preview: preview(&text), body, hash, pinned })
+}
+
+/// Makes `dir` (0700), or tightens an existing one to 0700.
+fn secure_dir(dir: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+/// Applies `ops` in `dir`: files are written 0600 to a temp name, then renamed.
+pub fn write_ops(dir: &Path, ops: Vec<FsOp>) -> io::Result<()> {
+    secure_dir(dir)?;
+    for op in ops {
+        match op {
+            FsOp::Write(name, bytes) => {
+                let tmp = dir.join(format!(".{name}.tmp"));
+                let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+                f.write_all(&bytes)?;
+                fs::rename(&tmp, dir.join(name))?;
+            }
+            FsOp::Remove(name) => match fs::remove_file(dir.join(name)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            },
+        }
+    }
+    Ok(())
+}
+
+/// The one thread that writes the clipboard directory.
+pub fn spawn_writer(dir: PathBuf) -> mpsc::Sender<Vec<FsOp>> {
+    let (tx, rx) = mpsc::channel::<Vec<FsOp>>();
+    std::thread::spawn(move || {
+        for ops in rx {
+            if let Err(e) = write_ops(&dir, ops) {
+                eprintln!("woodhouse: clipboard history: {e}");
+            }
+        }
+    });
+    tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    const DAY: u64 = 86_400_000;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("woodhouse-clip-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn store(max_items: usize) -> Store {
+        Store::empty(Limits { max_items, days: 30 })
+    }
+
+    fn text(s: &str) -> ClipData {
+        ClipData::Text(s.into())
+    }
+
+    /// A PNG header (signature + IHDR) for a `w`x`h` image, padded to `len` bytes.
+    fn png(w: u32, h: u32, len: usize) -> ClipData {
+        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        b.extend(w.to_be_bytes());
+        b.extend(h.to_be_bytes());
+        b.resize(len.max(b.len()), 7);
+        ClipData::Png(Arc::from(b))
+    }
+
+    fn previews(s: &Store) -> Vec<&str> {
+        s.ordered().iter().map(|e| e.preview.as_str()).collect()
+    }
+
+    fn apply(dir: &Path, ops: Vec<FsOp>) {
+        write_ops(dir, ops).unwrap();
+    }
+
+    #[test]
+    fn record_dedupes_to_top_keeping_the_pin() {
+        let mut s = store(10);
+        s.record(text("a"), 1);
+        s.record(text("b"), 2);
+        let a = s.ordered()[1].id;
+        s.toggle_pin(a);
+        s.record(text("c"), 3);
+        s.record(text("a"), 4);
+        assert_eq!(previews(&s), ["a", "c", "b"]);
+        assert!(s.ordered()[0].pinned && s.ordered()[0].id > a, "re-copied: new id, still pinned");
+    }
+
+    #[test]
+    fn prune_by_count_keeps_pins() {
+        let mut s = store(2);
+        s.record(text("p"), 1);
+        let p = s.ordered()[0].id;
+        s.toggle_pin(p);
+        for (i, t) in ["a", "b", "c"].iter().enumerate() {
+            s.record(text(t), 2 + i as u64);
+        }
+        assert_eq!(previews(&s), ["p", "c"], "two in all, the pin kept");
+    }
+
+    #[test]
+    fn prune_by_age() {
+        let mut s = store(10);
+        s.record(text("old"), 1);
+        s.record(text("new"), 31 * DAY);
+        assert_eq!(previews(&s), ["new"]);
+    }
+
+    #[test]
+    fn whitespace_only_and_oversize_are_ignored() {
+        let mut s = store(10);
+        assert!(s.record(text(" \n\t"), 1).is_empty());
+        assert!(s.record(text(&"x".repeat(MAX_TEXT + 1)), 2).is_empty());
+        assert!(s.record(png(1, 1, MAX_PNG + 1), 3).is_empty());
+        assert!(s.ordered().is_empty());
+    }
+
+    #[test]
+    fn zero_max_items_records_nothing() {
+        let mut s = store(0);
+        assert!(s.record(text("a"), 1).is_empty());
+        assert!(s.ordered().is_empty());
+    }
+
+    #[test]
+    fn large_bodies_stay_on_disk() {
+        let mut s = store(10);
+        s.record(text(&"y".repeat(INLINE + 1)), 1);
+        s.record(png(640, 480, 100), 2);
+        let o = s.ordered();
+        assert_eq!((o[0].kind.clone(), o[0].body.is_none()), (Kind::Png { w: 640, h: 480 }, true));
+        assert_eq!((o[1].kind.clone(), o[1].body.is_none(), o[1].preview.chars().count()), (Kind::Text, true, PREVIEW));
+        s.record(text("small"), 3);
+        assert_eq!(s.ordered()[0].body.as_deref(), Some("small"));
+    }
+
+    #[test]
+    fn preview_collapses_whitespace() {
+        let mut s = store(10);
+        s.record(text("  a\n\n  b\tc  "), 1);
+        assert_eq!(previews(&s), ["a b c"]);
+    }
+
+    #[test]
+    fn png_size_reads_ihdr() {
+        let ClipData::Png(b) = png(3, 4, 0) else { unreachable!() };
+        assert_eq!(png_size(&b), Some((3, 4)));
+        assert_eq!(png_size(b"GIF89a"), None);
+    }
+
+    #[test]
+    fn roundtrip_through_files() {
+        let d = tmp("roundtrip");
+        let mut s = store(10);
+        apply(&d, s.record(text("one"), 1));
+        apply(&d, s.record(png(2, 2, 50), 2));
+        apply(&d, s.record(text("two"), 3));
+        let one = s.ordered()[2].id;
+        apply(&d, s.toggle_pin(one));
+        let two = s.ordered()[1].id;
+        apply(&d, s.remove(two));
+        let back = Store::load(&d, Limits { max_items: 10, days: 30 }, 4);
+        assert_eq!(previews(&back), previews(&s));
+        assert!(back.ordered()[0].pinned);
+        assert_eq!(back.read_body(back.ordered()[1]).unwrap(), png(2, 2, 50));
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&d), 0o700);
+        for f in std::fs::read_dir(&d).unwrap().flatten().filter(|f| f.file_name() != "lock") {
+            assert_eq!(mode(&f.path()), 0o600, "{:?}", f.file_name());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_second_store_on_the_dir_does_not_record() {
+        let d = tmp("lock");
+        let mut a = Store::load(&d, Limits { max_items: 10, days: 30 }, 1);
+        let mut b = Store::load(&d, Limits { max_items: 10, days: 30 }, 1);
+        assert!(!a.record(text("a"), 2).is_empty());
+        assert!(b.record(text("b"), 2).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
