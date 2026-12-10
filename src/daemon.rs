@@ -93,6 +93,7 @@ pub struct Daemon {
     file_reqs: u64,
     file_query: Option<String>,
     file_req: Option<crate::files::Request>,
+    snippets: Vec<(String, String)>,
 }
 
 impl Daemon {
@@ -135,7 +136,18 @@ impl Daemon {
             file_reqs: 0,
             file_query: None,
             file_req: None,
+            snippets: Vec::new(),
         }
+    }
+
+    /// Snippets from woodhouse.ini: name, text.
+    pub fn with_snippets(mut self, snippets: Vec<(String, String)>) -> Daemon {
+        self.snippets = snippets;
+        self
+    }
+
+    pub fn snippet(&self, idx: usize) -> Option<&(String, String)> {
+        self.snippets.get(idx)
     }
 
     /// The file request for the current query, once: the UI hands it to the file worker.
@@ -449,6 +461,10 @@ impl Daemon {
             Some(Row::Web(q)) => (Effect::Argv(vec!["firefox".into(), web_url(q)]), None),
             // `--`: a negative result is not an option.
             Some(Row::Calc(v)) => (Effect::Copy(ClipData::Text(v.clone())), None),
+            Some(Row::Snippet { idx, .. }) => {
+                let Some((name, text)) = self.snippets.get(*idx) else { return Vec::new() };
+                (Effect::Copy(ClipData::Text(text.clone())), Some(format!("snip:{name}")))
+            }
             Some(Row::File(i)) => {
                 let Some(h) = self.files.get(*i) else { return Vec::new() };
                 let target = if new_instance { h.path.parent().unwrap_or(&h.path) } else { &h.path };
@@ -552,6 +568,7 @@ impl Daemon {
             Row::Clip { id, .. } => format!("clip:{id}"),
             Row::Emoji { e, .. } => crate::emoji::key(e),
             Row::File(i) => format!("file:{}", self.files.get(*i)?.path.display()),
+            Row::Snippet { idx, .. } => format!("snip:{}", self.snippets.get(*idx)?.0),
         })
     }
 
@@ -603,6 +620,7 @@ impl Daemon {
                 recents: &recents,
                 clips: &clips,
                 files: file_req.is_some().then_some(self.files.len()),
+                snippets: &self.snippets,
             },
         );
         if self.launcher.mode == Mode::Search {
@@ -837,6 +855,14 @@ mod tests {
         d.on_msg(Msg::Ctl(Cmd::Apps));
         type_query(&mut d, "f");
         assert_eq!(first(&d), "Gnome Files", "picked twice after typing fi");
+    }
+
+    #[test]
+    fn snippet_enter_copies() {
+        let mut d = daemon(vec![], None).with_snippets(vec![("sig".into(), "Matt\nSent".into())]);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "sig");
+        assert_eq!(d.on_key(Key::Enter), vec![Effect::Copy(ClipData::Text("Matt\nSent".into())), Effect::Hide]);
     }
 
     #[test]

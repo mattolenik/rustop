@@ -38,6 +38,7 @@ const WEB: &str = "\u{f0ac}"; // nf-fa-globe
 const HISTORY: &str = "\u{f1da}"; // nf-fa-history
 const CALC: &str = "\u{f1ec}"; // nf-fa-calculator
 const POWER: &str = "\u{f011}"; // nf-fa-power_off
+const SNIPPET: &str = "\u{f0c5}"; // nf-fa-copy
 const FOLDER: &str = "\u{f07b}"; // nf-fa-folder
 const FILE: &str = "\u{f15b}"; // nf-fa-file
 const SMILE: &str = "\u{f118}"; // nf-fa-smile_o, for emoji egui cannot draw
@@ -384,6 +385,10 @@ fn row_item<'a>(ctx: &egui::Context, d: &Daemon, row: &Row, icons: &'a HashMap<S
             let glyph = if crate::emoji::drawable(e, |c| ctx.fonts_mut(|f| f.has_glyph(&font, c))) { e } else { SMILE };
             item(None, glyph, hl_job(crate::emoji::name(e), hl), &crate::emoji::shortcode(e).map(|c| format!(":{c}:")).unwrap_or_default())
         }
+        Row::Snippet { idx, hl } => match d.snippet(*idx) {
+            Some((name, _)) => item(None, SNIPPET, hl_job(name, hl), "snippet"),
+            None => item(None, SNIPPET, hl_job("", &[]), ""),
+        },
         Row::File(i) => match d.file(*i) {
             Some(h) => {
                 let name = h.path.file_name().map_or_else(|| h.path.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -442,6 +447,14 @@ fn paint_row(p: &Painter, rect: Rect, selected: bool, it: Item) {
 fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) {
     if let Row::Clip { id, .. } = row {
         return clip_preview(p, pane, d, *id, icons);
+    }
+    if let Row::Snippet { idx, .. } = row {
+        if let Some((_, text)) = d.snippet(*idx) {
+            let mut job = LayoutJob::single_section(text.clone(), TextFormat::simple(FontId::monospace(15.0), TEXT));
+            job.wrap = TextWrapping { max_width: pane.width(), max_rows: 16, break_anywhere: true, overflow_character: Some('…') };
+            p.galley(pane.min, p.layout_job(job), TEXT);
+        }
+        return;
     }
     if let Row::File(i) = row {
         let Some(h) = d.file(*i) else { return };

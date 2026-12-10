@@ -9,17 +9,22 @@ recent_items_count = 6\n\n\
 # Clipboard history: how many entries to keep (pinned ones count but are never dropped; 0 turns\n\
 # recording off), and for how many days.\n\
 clipboard_max_items = 200\n\
-clipboard_days = 30\n";
+clipboard_days = 30\n\n\
+# Snippets: type a name, Enter copies its text (\\n is a new line).\n\
+[snippets]\n\
+# shrug = ¯\\_(ツ)_/¯\n";
 
 #[derive(Debug, PartialEq)]
 pub struct Config {
     pub recent_items_count: usize,
     pub clipboard: Limits,
+    /// `[snippets]`: name, then the text Enter copies.
+    pub snippets: Vec<(String, String)>,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { recent_items_count: 6, clipboard: Limits { max_items: 200, days: 30 } }
+        Config { recent_items_count: 6, clipboard: Limits { max_items: 200, days: 30 }, snippets: Vec::new() }
     }
 }
 
@@ -53,7 +58,10 @@ pub fn load(path: &Path) -> Config {
 /// Keys outside a section; unknown keys and bad values are reported and skipped.
 pub fn parse(text: &str) -> Config {
     let mut c = Config::default();
-    let ini = match ini::Ini::load_from_str(text) {
+    // Values as written: no quote stripping, and `\` kept (so `¯\_(ツ)_/¯` survives); only a
+    // snippet's `\n` is turned into a newline below.
+    let opt = ini::ParseOption { enabled_quote: false, enabled_escape: false, ..Default::default() };
+    let ini = match ini::Ini::load_from_str_opt(text, opt) {
         Ok(ini) => ini,
         Err(e) => {
             eprintln!("woodhouse: woodhouse.ini: {e}");
@@ -77,6 +85,9 @@ pub fn parse(text: &str) -> Config {
             _ => eprintln!("woodhouse: woodhouse.ini: unknown key {k}"),
         }
     }
+    if let Some(sec) = ini.section(Some("snippets")) {
+        c.snippets = sec.iter().map(|(k, v)| (k.to_string(), v.replace("\\n", "\n"))).collect();
+    }
     c
 }
 
@@ -97,6 +108,17 @@ mod tests {
         assert_eq!(c.clipboard, Limits { max_items: 50, days: 7 });
         assert_eq!(Config::default().clipboard, Limits { max_items: 200, days: 30 });
         assert_eq!(parse("clipboard_days = soon\n").clipboard, Config::default().clipboard);
+    }
+
+    #[test]
+    fn snippets_section_parses() {
+        let c = parse("recent_items_count = 3\n[snippets]\nsig = Matt\\nSent from my desk\nshrug = ¯\\_(ツ)_/¯\nquote = \"as is\"\n");
+        assert_eq!(c.recent_items_count, 3);
+        assert_eq!(c.snippets, [
+            ("sig".to_string(), "Matt\nSent from my desk".to_string()),
+            ("shrug".to_string(), "¯\\_(ツ)_/¯".to_string()),
+            ("quote".to_string(), "\"as is\"".to_string()),
+        ]);
     }
 
     #[test]

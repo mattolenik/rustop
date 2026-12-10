@@ -26,6 +26,8 @@ pub enum Row {
     Emoji { e: &'static str, hl: Vec<usize> },
     /// The file worker's hit at this index (`Daemon::file`).
     File(usize),
+    /// `snippets[idx]`; `hl` indexes its name.
+    Snippet { idx: usize, hl: Vec<usize> },
 }
 
 pub struct Inputs<'a> {
@@ -43,6 +45,8 @@ pub struct Inputs<'a> {
     pub clips: &'a [&'a Entry],
     /// Some when the query asks for files: the worker's latest hits.
     pub files: Option<usize>,
+    /// Name and text.
+    pub snippets: &'a [(String, String)],
 }
 
 pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
@@ -76,6 +80,10 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
         return vec![Row::Calc(v), Row::Web(query.into())];
     }
 
+    // A snippet named exactly what was typed is what was meant.
+    if let Some(i) = inp.snippets.iter().position(|(n, _)| n.eq_ignore_ascii_case(query)) {
+        rows.push(Row::Snippet { idx: i, hl: (0..query.chars().count()).collect() });
+    }
     let mut apps: Vec<(u32, i32, u32, usize, Vec<usize>)> = Vec::new();
     for (i, a) in inp.apps.iter().enumerate() {
         let exec = a.exec.split_whitespace().next().and_then(|e| e.rsplit('/').next()).unwrap_or("");
@@ -100,6 +108,13 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
         .collect();
     wins.sort_by_key(|w| std::cmp::Reverse(w.0)); // stable: keeps most-recent order on ties
     rows.extend(wins.into_iter().map(|(_, con_id, hl)| Row::Window { con_id, hl }));
+    if query.chars().count() >= 2 {
+        let mut snips: Vec<(i32, usize, Vec<usize>)> =
+            inp.snippets.iter().enumerate().filter_map(|(i, (n, _))| matcher::score(query, n).map(|m| (m.score, i, m.positions))).collect();
+        snips.retain(|(_, i, _)| !inp.snippets[*i].0.eq_ignore_ascii_case(query));
+        snips.sort_by_key(|(s, i, _)| (std::cmp::Reverse(*s), *i));
+        rows.extend(snips.into_iter().map(|(_, idx, hl)| Row::Snippet { idx, hl }));
+    }
     rows.extend(system_rows(query));
 
     rows.extend(inp.commands.prefix(query, MAX_COMMANDS).into_iter().map(Row::Command));
@@ -197,7 +212,7 @@ mod tests {
     fn run_all(q: &str, apps: &[App], wins: &[Win], c: &Commands, running: &[&str], usage: &[(&str, u32)], recents: &[usize], clips: &[&Entry]) -> Vec<Row> {
         let running = running.iter().map(|s| s.to_string()).collect();
         let f = |k: &str| usage.iter().find(|(n, _)| *n == k).map_or(0, |(_, v)| *v);
-        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, adaptive: &|_| 0, recents, clips, files: None })
+        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, adaptive: &|_| 0, recents, clips, files: None, snippets: &[] })
     }
 
     fn clip_store(texts: &[&str]) -> crate::clipboard::Store {
@@ -341,10 +356,27 @@ mod tests {
         let apps = [app("ff.desktop", "Firefox"), app("files.desktop", "Gnome Files")];
         let running = HashSet::new();
         let ad = |k: &str| u32::from(k == "app:files.desktop") * 190;
-        let rows = build("fi", &Inputs { apps: &apps, running: &running, windows: &[], commands: &cmds(&[]), usage: &|_| 0, adaptive: &ad, recents: &[], clips: &[], files: None });
+        let rows = build("fi", &Inputs { apps: &apps, running: &running, windows: &[], commands: &cmds(&[]), usage: &|_| 0, adaptive: &ad, recents: &[], clips: &[], files: None, snippets: &[] });
         assert!(matches!(rows[0], Row::App { idx: 1, .. }), "{rows:?}");
         let rows = run("fi", &apps, &[], &cmds(&[]), &[], &[]);
         assert!(matches!(rows[0], Row::App { idx: 0, .. }), "without it, the match decides: {rows:?}");
+    }
+
+    #[test]
+    fn snippet_rows_after_windows() {
+        let snippets = [("sig".to_string(), "Matt".to_string()), ("address".to_string(), "1 Main St".to_string())];
+        let running = HashSet::new();
+        let inp = |s| Inputs { apps: &[], running: &running, windows: &[], commands: s, usage: &|_| 0, adaptive: &|_| 0, recents: &[], clips: &[], files: None, snippets: &snippets };
+        let c = cmds(&["signal"]);
+        let rows = build("sig", &inp(&c));
+        assert_eq!(rows[0], Row::Snippet { idx: 0, hl: vec![0, 1, 2] });
+        assert!(rows.iter().position(|r| matches!(r, Row::Command(_))).is_some_and(|c| c > 0), "{rows:?}");
+        assert!(!build("s", &inp(&c)).iter().any(|r| matches!(r, Row::Snippet { .. })), "two characters at least");
+        let apps = [app("s.desktop", "Signal")];
+        let rows = build("SIG", &Inputs { apps: &apps, ..inp(&c) });
+        assert_eq!(rows[0], Row::Snippet { idx: 0, hl: vec![0, 1, 2] }, "the exact name leads: {rows:?}");
+        let rows = build("si", &Inputs { apps: &apps, ..inp(&c) });
+        assert!(matches!(rows[0], Row::App { .. }), "a partial one does not");
     }
 
     #[test]
