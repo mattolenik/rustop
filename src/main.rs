@@ -36,7 +36,7 @@ fn main() -> std::io::Result<()> {
                 .map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir);
             // One daemon per compositor: a second sway (the VNC desktop) shares XDG_RUNTIME_DIR.
-            let lock_name = format!("woodhouse-{}.lock", std::env::var("WAYLAND_DISPLAY").unwrap_or_default());
+            let lock_name = format!("woodhouse-{}.lock", ctl::display_tag(&std::env::var("WAYLAND_DISPLAY").unwrap_or_default()));
             let Some(_lock) = lock::acquire(&dir.join(lock_name))? else {
                 return Ok(());
             };

@@ -32,7 +32,12 @@ pub fn socket_path() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join(format!("woodhouse-{}.sock", std::env::var("WAYLAND_DISPLAY").unwrap_or_default()))
+        .join(format!("woodhouse-{}.sock", display_tag(&std::env::var("WAYLAND_DISPLAY").unwrap_or_default())))
+}
+
+/// The compositor's name for socket and lock files: `WAYLAND_DISPLAY` may be an absolute path.
+pub fn display_tag(display: &str) -> &str {
+    display.rsplit('/').next().unwrap_or(display)
 }
 
 /// Starts a daemon for this client's compositor; it inherits sway's env and stderr from us.
@@ -105,6 +110,13 @@ mod tests {
 
     fn sock(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("woodhouse-{name}-{}.sock", std::process::id()))
+    }
+
+    #[test]
+    fn display_tag_is_a_file_name() {
+        assert_eq!(display_tag("wayland-1"), "wayland-1");
+        assert_eq!(display_tag("/run/user/1000/x/run/wayland-1"), "wayland-1");
+        assert_eq!(display_tag(""), "");
     }
 
     #[test]
