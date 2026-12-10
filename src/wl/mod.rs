@@ -2,6 +2,7 @@
 //! pointer input, and the egui loop that drives the daemon. Window thumbnails: `thumbs`.
 
 mod capture;
+mod clip;
 mod dmabuf;
 mod gl;
 mod input;
@@ -126,6 +127,7 @@ struct App {
     icons: HashMap<String, TextureHandle>,
     ctx: egui::Context,
     captures: capture::Globals,
+    clip: clip::Clip,
     pool: Pool,
     /// The one-shot capture running while hidden.
     oneshot: Option<Capture>,
@@ -190,6 +192,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
         icons: HashMap::new(),
         ctx: egui::Context::default(),
         captures: capture::Globals::bind(&globals, &qh),
+        clip: clip::Clip::bind(&globals, &qh),
         pool: Pool::new(Shm::bind(&globals, &qh).map_err(|e| e.to_string())?),
         oneshot: None,
         live: Vec::new(),
@@ -199,6 +202,9 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
     };
     // The toplevel list, before sway's first snapshot asks for captures by identifier.
     queue.roundtrip(&mut app).map_err(|e| e.to_string())?;
+    if let Some(seat) = app.seat_state.seats().next() {
+        app.clip.attach(&seat, &qh);
+    }
     WaylandSource::new(conn, queue).insert(handle.clone()).map_err(|e| e.to_string())?;
     handle
         .insert_source(updates, |ev, _, app| {
@@ -380,6 +386,7 @@ impl App {
                 Effect::Sway(cmd) => self.commander.run(cmd),
                 Effect::Shell(cmd, cwd) => actions::spawn_shell(&cmd, cwd.as_deref()),
                 Effect::Argv(argv) => actions::spawn_argv(&argv),
+                Effect::Copy(d) => self.clip.copy(d, &self.qh),
                 Effect::Exit => self.exit = true,
             }
         }
@@ -632,7 +639,9 @@ impl SeatHandler for App {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seat_state
     }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.clip.attach(&seat, qh);
+    }
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
         if cap == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();

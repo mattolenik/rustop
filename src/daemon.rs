@@ -1,6 +1,7 @@
 //! The resident daemon: pure state (what is shown, what to run) driven by messages and keys.
 use crate::actions::{focus_cmd, web_url};
 use crate::apps::{self, App, command_line};
+use crate::clipboard::ClipData;
 use crate::commands::Commands;
 use crate::history::History;
 use crate::launcher::{Key, Launcher, Mode, Outcome};
@@ -43,6 +44,8 @@ pub enum Effect {
     Sway(String),
     Shell(String, Option<PathBuf>),
     Argv(Vec<String>),
+    /// Put this on the clipboard.
+    Copy(ClipData),
     /// Sway went away: the event loop should exit 0.
     Exit,
 }
@@ -283,7 +286,7 @@ impl Daemon {
             Some(Row::Run(q)) => (Effect::Shell(q.clone(), None), Some(cmd_key(q))),
             Some(Row::Web(q)) => (Effect::Argv(vec!["firefox".into(), web_url(q)]), None),
             // `--`: a negative result is not an option.
-            Some(Row::Calc(v)) => (Effect::Argv(vec!["wl-copy".into(), "--".into(), v.clone()]), None),
+            Some(Row::Calc(v)) => (Effect::Copy(ClipData::Text(v.clone())), None),
             Some(Row::System { idx, .. }) => {
                 let a = &crate::system::ACTIONS[*idx];
                 if a.confirm.is_some() && armed != Some(*idx) {
@@ -628,7 +631,7 @@ mod tests {
         let mut d = daemon(vec![], None);
         d.on_msg(Msg::Ctl(Cmd::Apps));
         type_query(&mut d, "2-5");
-        assert_eq!(d.on_key(Key::Enter), vec![Effect::Argv(vec!["wl-copy".into(), "--".into(), "-3".into()]), Effect::Hide]);
+        assert_eq!(d.on_key(Key::Enter), vec![Effect::Copy(ClipData::Text("-3".into())), Effect::Hide]);
         d.on_msg(Msg::Ctl(Cmd::Apps));
         type_query(&mut d, "2-5");
         d.on_key(Key::Down);
