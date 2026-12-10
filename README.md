@@ -26,6 +26,8 @@ The bar item lives in `~/widgets/statusbar` (`src/notif.rs`).
 
 ## Testing
 
-`cargo test`. Off screen: the statusbar's `scripts/headless` sway, with a private
+`cargo test`. `examples/key.rs` is a virtual keyboard for the headless sway, which has no
+input devices: `cargo build --release --example key`, then `target/release/examples/key 800 300`
+holds a keyboard for 800 ms and presses Escape at 300 ms. Off screen: the statusbar's `scripts/headless` sway, with a private
 `dbus-daemon` (`DBUS_SESSION_BUS_ADDRESS`) so the test daemon doesn't compete for the live
 session's bus name; see `~/widgets/statusbar/AGENTS.md`.

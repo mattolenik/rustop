@@ -1,6 +1,7 @@
 //! The layer surface (bubbles or panel), event loop and egui render loop.
 //! Adapted from ~/widgets/statusbar/src/wl/mod.rs.
 
+mod backdrop;
 mod gl;
 mod input;
 
@@ -67,9 +68,12 @@ struct App {
     compositor: CompositorState,
     layer_shell: LayerShell,
     activation: Option<ActivationState>,
+    backdrop_globals: Option<backdrop::Globals>,
     // Field order is drop order: EGL state, then its wl_surface, then the connection.
     gl: Option<Gl>,
     layer: Option<LayerSurface>,
+    /// Under the panel while it is open: a click on it closes the panel.
+    backdrop: Option<backdrop::Backdrop>,
     conn: Connection,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -97,10 +101,10 @@ fn create_layer(app: &App, qh: &QueueHandle<App>, mode: Mode) -> LayerSurface {
     layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
     layer.set_margin(0, MARGIN_RIGHT, 0, 0);
     layer.set_size(WIDTH, app.want_h[mode as usize].max(1));
-    // The panel takes the keyboard when it opens (for Escape) and gives it up on a click
-    // elsewhere; bubbles never take it.
+    // The panel holds the keyboard while open, for Escape (sway drops an on-demand surface's
+    // focus as soon as it resizes); the backdrop closes it on a click elsewhere. Bubbles never take it.
     layer.set_keyboard_interactivity(match mode {
-        Mode::Panel => KeyboardInteractivity::OnDemand,
+        Mode::Panel => KeyboardInteractivity::Exclusive,
         _ => KeyboardInteractivity::None,
     });
     layer.set_buffer_scale(app.scale as u32).ok();
@@ -122,8 +126,10 @@ pub fn run(ctx: Ctx, wake: PingSource) -> Result<(), String> {
         compositor: CompositorState::bind(&globals, &qh).map_err(|e| e.to_string())?,
         layer_shell: LayerShell::bind(&globals, &qh).map_err(|e| e.to_string())?,
         activation: ActivationState::bind(&globals, &qh).ok(),
+        backdrop_globals: backdrop::Globals::bind(&globals, &qh),
         gl: None,
         layer: None,
+        backdrop: None,
         conn: conn.clone(),
         pointer: None,
         keyboard: None,
@@ -260,6 +266,11 @@ impl App {
         }
         self.size = None;
         self.events.clear();
+        self.layer = None;
+        self.backdrop = None;
+        if mode == Mode::Panel {
+            self.backdrop = self.backdrop_globals.as_ref().map(|g| backdrop::Backdrop::new(g, &self.compositor, &self.layer_shell, qh));
+        }
         self.layer = (mode != Mode::Hidden).then(|| create_layer(self, qh, mode));
         self.mode = mode;
         self.retry_at = None;
@@ -337,6 +348,11 @@ impl LayerShellHandler for App {
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
+        if let (Some(b), Some(g)) = (&self.backdrop, &self.backdrop_globals)
+            && b.layer.wl_surface() == layer.wl_surface()
+        {
+            return b.configure(g, cfg.new_size.0, cfg.new_size.1);
+        }
         if !self.ours(layer.wl_surface()) {
             return;
         }
@@ -379,6 +395,10 @@ impl CompositorHandler for App {
 impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for ev in events {
+            let on_backdrop = self.backdrop.as_ref().is_some_and(|b| b.layer.wl_surface() == &ev.surface);
+            if on_backdrop && matches!(ev.kind, PointerEventKind::Press { .. }) {
+                self.close_panel();
+            }
             if !self.ours(&ev.surface) {
                 continue;
             }

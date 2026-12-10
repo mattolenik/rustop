@@ -17,7 +17,7 @@ icon. Sway starts it at login. (Matt's asks.)
   signals; replaces_id, expire_timeout, urgency, actions, images.
 - Bubbles that never take focus and don't show up as windows (layer-shell).
 - A panel that looks and acts like the other widgets: Catppuccin Mocha, Meslo, toggled by
-  clicking the bar item, Escape closes it, it doesn't close when it loses focus.
+  clicking the bar item; Escape or a click anywhere else closes it (Matt, 2026-12-10).
 - Idle at 0 % CPU. Nothing redraws unless a notification arrives, expires or is clicked.
 
 ## Non-goals
@@ -77,8 +77,13 @@ icon. Sway starts it at login. (Matt's asks.)
   same as the other popups. It exists only while there is something to show. In bubble
   mode it is sized to the stack (at most 5 bubbles, newest on top), its input region
   covers only the bubbles, and it never takes the keyboard. In panel mode it is
-  recreated with on-demand keyboard focus, up to 900 px tall, and scrolls. Opening the
-  panel hides the bubbles.
+  recreated with exclusive keyboard focus (for Escape), up to 900 px tall, and scrolls.
+  Opening the panel hides the bubbles.
+- **Click-off:** under the panel sits a transparent backdrop layer surface covering the
+  screen below the bar (one 1×1 pixel stretched with `wp_viewporter`). A press on it closes
+  the panel, and that click doesn't reach the window under it. The bar stays clickable. Keyboard
+  focus loss (the other popups' rule) doesn't work here: sway drops an on-demand layer
+  surface's focus as soon as it resizes, about 1 ms after opening.
 - **Bar:** an item at the far right, after power: `󰂚 N` in the accent colour when there
   are notifications, `󰂜` dimmed when there are none, `󰂛` dimmed when do-not-disturb is
   on. Left click runs `notifications-toggle`, right click runs `notifications-toggle

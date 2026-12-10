@@ -18,3 +18,7 @@ zbus = "5"
 
 [profile.release]
 strip = true
+
+[dev-dependencies]
+# examples/key.rs: a virtual keyboard for the headless sway, which has no input devices.
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
