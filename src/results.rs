@@ -102,7 +102,7 @@ mod tests {
     }
 
     fn win(con_id: i64, title: &str) -> Win {
-        Win { con_id, app_id: String::new(), title: title.into(), workspace: None, ft_ident: None, size: (1, 1) }
+        Win { con_id, app_id: String::new(), title: title.into(), workspace: None, ft_ident: None, size: (1, 1), on_screen: None }
     }
 
     fn cmds(names: &[&str]) -> Commands {

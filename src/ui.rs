@@ -61,7 +61,7 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
     ctx.root_ui(|ui| {
         let screen = ui.max_rect();
         let card = Rect::from_center_size(screen.center(), vec2(CARD_W, CARD_H));
-        if scrim(ui, screen, card) {
+        if scrim(ui, screen, card, None) {
             fx.extend(d.hide());
         }
         let p = ui.painter().clone();
@@ -157,10 +157,20 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         let rows = shown.len().div_ceil(per_row).max(1);
         let block = vec2(per_row as f32 * (TILE_W + GAP) - GAP, rows as f32 * (TILE_H + GAP) - GAP);
         let card = Rect::from_center_size(screen.center(), block + Vec2::splat(2.0 * GAP));
-        if scrim(ui, screen, card) {
+        // The selected window itself, when it is on this output: left undimmed and outlined.
+        let snap = d.snapshot();
+        let radius = snap.corner_radius;
+        let hole = snap.wins.iter().find(|w| order.get(sel) == Some(&w.con_id)).and_then(|w| w.on_screen.as_ref())
+            .filter(|(o, _)| Some(o) == snap.focused_output.as_ref())
+            .map(|(_, [x, y, w, h])| Rect::from_min_size(pos2(*x as f32, *y as f32), vec2(*w as f32, *h as f32)).intersect(screen))
+            .filter(|r| r.is_positive());
+        if scrim(ui, screen, card, hole) {
             fx.extend(d.hide());
         }
         let p = ui.painter().clone();
+        if let Some(h) = hole {
+            p.rect_stroke(h, radius, Stroke::new(4.0, ACCENT), StrokeKind::Inside);
+        }
         p.rect(card, 10.0, DARK, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
         if order.is_empty() {
             p.text(card.center(), Align2::CENTER_CENTER, "No windows", FontId::proportional(FONT_SIZE), DIM);
@@ -246,9 +256,22 @@ fn switcher_key(k: egui::Key, _: Modifiers) -> Option<Key> {
     })
 }
 
-/// Paints the scrim; true when it was clicked outside the card.
-fn scrim(ui: &mut Ui, screen: Rect, card: Rect) -> bool {
-    ui.painter().rect_filled(screen, 0.0, SCRIM);
+/// Paints the scrim, except over `hole`; true when it was clicked outside the card.
+fn scrim(ui: &mut Ui, screen: Rect, card: Rect, hole: Option<Rect>) -> bool {
+    match hole {
+        Some(h) => {
+            let (s, p) = (screen, ui.painter());
+            for r in [
+                Rect::from_x_y_ranges(s.x_range(), s.top()..=h.top()),
+                Rect::from_x_y_ranges(s.x_range(), h.bottom()..=s.bottom()),
+                Rect::from_x_y_ranges(s.left()..=h.left(), h.y_range()),
+                Rect::from_x_y_ranges(h.right()..=s.right(), h.y_range()),
+            ] {
+                p.rect_filled(r, 0.0, SCRIM);
+            }
+        }
+        None => _ = ui.painter().rect_filled(screen, 0.0, SCRIM),
+    }
     // Interacted first, so every widget added later sits above it.
     let r = ui.interact(screen, Id::unique("scrim"), Sense::click());
     r.clicked() && r.interact_pointer_pos().is_some_and(|p| !card.contains(p))

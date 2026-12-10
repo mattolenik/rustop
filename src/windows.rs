@@ -12,6 +12,8 @@ pub struct Win {
     pub workspace: Option<String>,
     pub ft_ident: Option<String>,
     pub size: (u32, u32),
+    /// Output and x, y, w, h on it, when sway shows the window (current workspace, not a hidden tab).
+    pub on_screen: Option<(String, [i32; 4])>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -20,11 +22,13 @@ pub struct Snapshot {
     pub focused: Option<i64>,
     pub focused_output: Option<String>,
     pub seed_order: Vec<i64>,
+    /// swayfx's `corner_radius`; 0 when the config does not set it.
+    pub corner_radius: f32,
 }
 
 pub fn snapshot(tree: &Value) -> Snapshot {
     let mut s = Snapshot::default();
-    walk(tree, None, None, &mut s);
+    walk(tree, None, (0, 0), None, &mut s);
     seed(tree, &mut s.seed_order);
     s.seed_order.retain({
         let ids: HashSet<i64> = s.wins.iter().map(|w| w.con_id).collect();
@@ -33,11 +37,12 @@ pub fn snapshot(tree: &Value) -> Snapshot {
     s
 }
 
-fn walk(n: &Value, output: Option<&str>, ws: Option<&str>, s: &mut Snapshot) {
-    let (mut output, mut ws) = (output, ws);
+fn walk(n: &Value, output: Option<&str>, origin: (i64, i64), ws: Option<&str>, s: &mut Snapshot) {
+    let (mut output, mut origin, mut ws) = (output, origin, ws);
     let name = n["name"].as_str();
+    let rect = |k| n["rect"][k].as_i64().unwrap_or(0);
     match n["type"].as_str() {
-        Some("output") => output = name,
+        Some("output") => (output, origin) = (name, (rect("x"), rect("y"))),
         Some("workspace") => ws = name,
         _ => {}
     }
@@ -49,14 +54,16 @@ fn walk(n: &Value, output: Option<&str>, ws: Option<&str>, s: &mut Snapshot) {
         && leaf
     {
         let app_id = n["app_id"].as_str().or(class).unwrap_or("");
-        let dim = |k| n["rect"][k].as_u64().unwrap_or(0) as u32;
         s.wins.push(Win {
             con_id: id,
             app_id: app_id.to_string(),
             title: name.unwrap_or("").to_string(),
             workspace: ws.filter(|w| *w != "__i3_scratch").map(str::to_string),
             ft_ident: n["foreign_toplevel_identifier"].as_str().map(str::to_string),
-            size: (dim("width"), dim("height")),
+            size: (rect("width") as u32, rect("height") as u32),
+            on_screen: output.filter(|_| n["visible"].as_bool() == Some(true)).map(|o| {
+                (o.to_string(), [(rect("x") - origin.0) as i32, (rect("y") - origin.1) as i32, rect("width") as i32, rect("height") as i32])
+            }),
         });
         if n["focused"].as_bool() == Some(true) {
             s.focused = Some(id);
@@ -68,9 +75,15 @@ fn walk(n: &Value, output: Option<&str>, ws: Option<&str>, s: &mut Snapshot) {
     }
     for k in ["nodes", "floating_nodes"] {
         for c in n[k].as_array().into_iter().flatten() {
-            walk(c, output, ws, s);
+            walk(c, output, origin, ws, s);
         }
     }
+}
+
+/// The last `corner_radius N` in a sway config's text (swayfx), else 0.
+/// shortcut: reads the main config only (sway's get_config does not expand `include`), and not `$vars`.
+pub fn corner_radius(config: &str) -> f32 {
+    config.lines().filter_map(|l| l.trim().strip_prefix("corner_radius")?.trim().parse().ok()).next_back().unwrap_or(0.0)
 }
 
 /// `focus` arrays depth-first, most recent first; ids repeat (a shown scratchpad window), first wins.
@@ -155,7 +168,7 @@ mod tests {
         snapshot(&serde_json::from_str(include_str!("../tests/fixtures/tree.json")).unwrap())
     }
     fn win(id: i64, app_id: &str) -> Win {
-        Win { con_id: id, app_id: app_id.into(), title: String::new(), workspace: Some("1".into()), ft_ident: None, size: (1, 1) }
+        Win { con_id: id, app_id: app_id.into(), title: String::new(), workspace: Some("1".into()), ft_ident: None, size: (1, 1), on_screen: None }
     }
     fn snap(ids: &[i64], focused: i64) -> Snapshot {
         Snapshot { wins: ids.iter().map(|i| win(*i, "x")).collect(), focused: Some(focused), ..Default::default() }
@@ -176,6 +189,8 @@ mod tests {
         assert!(by("term3").ft_ident.is_some());
         assert_eq!(s.focused, Some(by("term2").con_id));
         assert_eq!(s.focused_output.as_deref(), Some("HEADLESS-1"));
+        assert_eq!(by("term2").on_screen, Some(("HEADLESS-1".into(), [1276, 176, 2568, 1088])));
+        assert_eq!((by("term1").on_screen.as_ref(), by("term4").on_screen.as_ref()), (None, None));
         assert_eq!(s.seed_order.len(), 3); // root focus skips the scratchpad output
         assert_eq!(s.seed_order[0], by("term2").con_id);
     }
@@ -187,6 +202,25 @@ mod tests {
         let s = snapshot(&t);
         assert_eq!(s.wins[0].app_id, "Steam");
         assert_eq!(s.wins[0].size, (3, 4));
+    }
+
+    #[test]
+    fn corner_radius_from_config() {
+        assert_eq!(corner_radius("gaps 0\n  corner_radius 8\nsmart_corner_radius disable\n"), 8.0);
+        assert_eq!(corner_radius("corner_radius 4\ncorner_radius 12"), 12.0);
+        assert_eq!(corner_radius("# corner_radius 8\ncorner_radius $r\n"), 0.0);
+        assert_eq!(corner_radius(""), 0.0);
+    }
+
+    #[test]
+    fn on_screen_is_relative_to_its_output() {
+        let t = json!({"type":"root","id":1,"name":"root","nodes":[{"type":"output","id":2,"name":"DP-2",
+            "rect":{"x":2560,"y":0},"nodes":[{"type":"workspace","id":3,"name":"2","nodes":[
+                {"type":"con","id":5,"name":"a","app_id":"a","visible":true,"rect":{"x":2600,"y":48,"width":10,"height":20}},
+                {"type":"con","id":6,"name":"b","app_id":"b","visible":false,"rect":{"x":2600,"y":48,"width":10,"height":20}}]}]}]});
+        let s = snapshot(&t);
+        assert_eq!(s.wins[0].on_screen, Some(("DP-2".into(), [40, 48, 10, 20])));
+        assert_eq!(s.wins[1].on_screen, None);
     }
 
     #[test]

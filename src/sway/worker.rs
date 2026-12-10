@@ -1,7 +1,7 @@
 //! Background thread: a Sway snapshot at start and after every window/workspace event.
-use super::ipc::{Conn, GET_TREE, SUBSCRIBE, socket_path};
+use super::ipc::{Conn, GET_CONFIG, GET_TREE, SUBSCRIBE, socket_path};
 use crate::daemon::Msg;
-use crate::windows::snapshot;
+use crate::windows::{corner_radius, snapshot};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,12 @@ fn spawn_at(path: PathBuf, tx: Sender<Msg>) {
 fn tree(q: &mut Conn) -> io::Result<crate::windows::Snapshot> {
     let (_, body) = q.request(GET_TREE, "")?;
     let v = serde_json::from_slice(&body).map_err(io::Error::other)?;
-    Ok(snapshot(&v))
+    let mut s = snapshot(&v);
+    // Fetched with every snapshot, so a `swaymsg reload` is picked up too.
+    let (_, body) = q.request(GET_CONFIG, "")?;
+    let c: serde_json::Value = serde_json::from_slice(&body).map_err(io::Error::other)?;
+    s.corner_radius = corner_radius(c["config"].as_str().unwrap_or(""));
+    Ok(s)
 }
 
 fn session(path: &Path, tx: &Sender<Msg>) -> io::Result<()> {

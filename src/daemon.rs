@@ -418,7 +418,7 @@ mod tests {
     }
 
     fn win(id: i64, app_id: &str, ws: Option<&str>) -> Win {
-        Win { con_id: id, app_id: app_id.into(), title: String::new(), workspace: ws.map(Into::into), ft_ident: None, size: (1, 1) }
+        Win { con_id: id, app_id: app_id.into(), title: String::new(), workspace: ws.map(Into::into), ft_ident: None, size: (1, 1), on_screen: None }
     }
 
     fn daemon(wins: Vec<Win>, focused: Option<i64>) -> Daemon {

@@ -8,6 +8,7 @@ const MAGIC: &[u8; 6] = b"i3-ipc";
 pub const RUN_COMMAND: u32 = 0;
 pub const SUBSCRIBE: u32 = 2;
 pub const GET_TREE: u32 = 4;
+pub const GET_CONFIG: u32 = 9;
 
 pub fn encode(kind: u32, payload: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(14 + payload.len());
