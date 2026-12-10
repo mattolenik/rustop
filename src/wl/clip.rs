@@ -1,9 +1,12 @@
 //! The clipboard through ext-data-control-v1: setting it (copies), and the selection offers
 //! (recorded by the clipboard history).
 use super::App;
-use crate::clipboard::ClipData;
+use crate::clipboard::{ClipData, MAX_PNG, MAX_TEXT};
+use crate::daemon::Msg;
 use smithay_client_toolkit::dispatch2::Dispatch2;
-use std::io::Write;
+use smithay_client_toolkit::reexports::calloop::channel;
+use std::io::{Read, Write};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 use wayland_client::backend::ObjectData;
 use wayland_client::globals::GlobalList;
@@ -16,6 +19,11 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_source_v1::{self as source, ExtDataControlSourceV1 as Source},
 };
 
+/// KeePassXC and `wl-copy --sensitive` mark secrets with this type: never read those.
+const SECRET_HINT: &str = "x-kde-passwordManagerHint";
+/// How long a source may go silent while we read its data.
+const READ_TIMEOUT_MS: i32 = 2000;
+
 const TEXT_MIMES: [&str; 5] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT", "STRING"];
 const PNG_MIMES: [&str; 1] = ["image/png"];
 
@@ -25,6 +33,67 @@ pub fn offer_mimes(d: &ClipData) -> &'static [&'static str] {
         ClipData::Text(_) => &TEXT_MIMES,
         ClipData::Png(_) => &PNG_MIMES,
     }
+}
+
+/// The type to read an offer as: UTF-8 text first, then PNG; None for secrets and the rest.
+pub fn choose_mime(mimes: &[String]) -> Option<&str> {
+    if mimes.iter().any(|m| m == SECRET_HINT) {
+        return None;
+    }
+    ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "image/png"]
+        .into_iter()
+        .find(|want| mimes.iter().any(|m| m == want))
+        .and_then(|want| mimes.iter().find(|m| *m == want))
+        .map(String::as_str)
+}
+
+/// All of `fd` up to `cap` bytes; None past the cap, on an error, or after the source went
+/// silent for `READ_TIMEOUT_MS`.
+fn read_capped(fd: OwnedFd, cap: usize) -> Option<Vec<u8>> {
+    let mut f = std::fs::File::from(fd);
+    let mut out = Vec::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd for the duration of the call.
+        if unsafe { libc::poll(&mut p, 1, READ_TIMEOUT_MS) } <= 0 {
+            return None;
+        }
+        match f.read(&mut buf) {
+            Ok(0) => return Some(out),
+            Ok(n) if out.len() + n <= cap => out.extend_from_slice(&buf[..n]),
+            Ok(_) => return None,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Asks the selection's owner for its data as `mime` and reads it on a thread; the result
+/// comes back as `Msg::Clip`.
+fn receive(offer: &Offer, mime: &str, conn: &Connection, tx: channel::Sender<Msg>) {
+    let mut fds = [0; 2];
+    // SAFETY: pipe2 fills both fds on success; each is owned exactly once below.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return;
+    }
+    let (r, w) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    offer.receive(mime.to_string(), w.as_fd());
+    drop(w); // ours closed, so EOF comes when the source closes its end
+    let _ = conn.flush();
+    let png = mime == "image/png";
+    std::thread::spawn(move || {
+        let data = read_capped(r, if png { MAX_PNG } else { MAX_TEXT });
+        let clip = match data {
+            Some(b) if png => ClipData::Png(Arc::from(b)),
+            Some(b) => match String::from_utf8(b) {
+                Ok(t) => ClipData::Text(t),
+                Err(_) => return,
+            },
+            None => return,
+        };
+        let _ = tx.send(Msg::Clip(clip));
+    });
 }
 
 fn bytes(d: &ClipData) -> Arc<[u8]> {
@@ -106,10 +175,18 @@ impl Dispatch2<Manager, App> for DeviceData {
 }
 
 impl Dispatch2<Device, App> for DeviceData {
-    fn event(&self, app: &mut App, proxy: &Device, ev: device::Event, _: &Connection, _: &QueueHandle<App>) {
+    fn event(&self, app: &mut App, proxy: &Device, ev: device::Event, conn: &Connection, _: &QueueHandle<App>) {
         let clip = &mut app.clip;
         match ev {
             device::Event::Selection { id } => {
+                if let Some(o) = &id
+                    && app.daemon.clip_recording()
+                    && let Some(data) = o.data::<OfferData>()
+                    && let Ok(mimes) = data.0.lock()
+                    && let Some(mime) = choose_mime(&mimes)
+                {
+                    receive(o, mime, conn, app.tx.clone());
+                }
                 if let Some(old) = std::mem::replace(&mut clip.offer, id) {
                     old.destroy();
                 }
@@ -165,6 +242,38 @@ impl Dispatch2<Source, App> for SourceData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn m(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn choose_mime_prefers_utf8_text() {
+        assert_eq!(choose_mime(&m(&["text/html", "text/plain", "text/plain;charset=utf-8"])), Some("text/plain;charset=utf-8"));
+        assert_eq!(choose_mime(&m(&["STRING", "UTF8_STRING", "text/plain"])), Some("UTF8_STRING"));
+        assert_eq!(choose_mime(&m(&["image/png", "text/plain"])), Some("text/plain"), "text wins over an image");
+    }
+
+    #[test]
+    fn password_hint_skips() {
+        assert_eq!(choose_mime(&m(&["text/plain", "x-kde-passwordManagerHint"])), None);
+    }
+
+    #[test]
+    fn image_only_offer_and_nothing_usable() {
+        assert_eq!(choose_mime(&m(&["image/png", "image/jpeg"])), Some("image/png"));
+        assert_eq!(choose_mime(&m(&["image/jpeg", "text/uri-list"])), None);
+    }
+
+    #[test]
+    fn read_capped_stops_over_the_cap() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        std::thread::spawn(move || w.write_all(&[1u8; 100]));
+        assert_eq!(read_capped(r.into(), 50), None);
+        let (r, mut w) = std::io::pipe().unwrap();
+        std::thread::spawn(move || w.write_all(b"hi"));
+        assert_eq!(read_capped(r.into(), 50), Some(b"hi".to_vec()));
+    }
 
     #[test]
     fn offer_mimes_by_kind() {

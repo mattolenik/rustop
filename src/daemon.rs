@@ -1,7 +1,7 @@
 //! The resident daemon: pure state (what is shown, what to run) driven by messages and keys.
 use crate::actions::{focus_cmd, web_url};
 use crate::apps::{self, App, command_line};
-use crate::clipboard::ClipData;
+use crate::clipboard::{self, ClipData, FsOp};
 use crate::commands::Commands;
 use crate::history::History;
 use crate::launcher::{Key, Launcher, Mode, Outcome};
@@ -28,6 +28,8 @@ pub enum Msg {
     Ctl(ctl::Cmd),
     /// Clipboard text for the launcher's query (handled by the UI).
     Paste(String),
+    /// A new clipboard selection, for the history.
+    Clip(ClipData),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,6 +72,9 @@ pub struct Daemon {
     recent_count: usize,
     /// How many of `rows` are those recent apps.
     recent_rows: usize,
+    clips: clipboard::Store,
+    /// The clipboard directory's writer; None: nothing saved (tests).
+    clip_saver: Option<mpsc::Sender<Vec<FsOp>>>,
 }
 
 impl Daemon {
@@ -102,6 +107,29 @@ impl Daemon {
             saver,
             recent_count,
             recent_rows: 0,
+            clips: clipboard::Store::empty(clipboard::Limits { max_items: 200, days: 30 }),
+            clip_saver: None,
+        }
+    }
+
+    /// The clipboard history and its writer.
+    pub fn with_clipboard(mut self, clips: clipboard::Store, saver: Option<mpsc::Sender<Vec<FsOp>>>) -> Daemon {
+        (self.clips, self.clip_saver) = (clips, saver);
+        self
+    }
+
+    pub fn clips(&self) -> &clipboard::Store {
+        &self.clips
+    }
+
+    /// Whether new selections should be read for the history at all.
+    pub fn clip_recording(&self) -> bool {
+        self.clips.recording()
+    }
+
+    fn save_clips(&self, ops: Vec<FsOp>) {
+        if let (false, Some(tx)) = (ops.is_empty(), &self.clip_saver) {
+            let _ = tx.send(ops);
         }
     }
 
@@ -164,6 +192,11 @@ impl Daemon {
         let sel = self.rows.get(self.launcher.sel).and_then(|r| self.row_key(r));
         match m {
             Msg::Icon(..) | Msg::Paste(_) => {}
+            Msg::Clip(c) => {
+                let ops = self.clips.record(c, clipboard::now_ms());
+                self.save_clips(ops);
+                self.rebuild_if_open(sel);
+            }
             Msg::Sway(s) => {
                 self.schedule_thumbs(&s);
                 self.mru.update(&s);
@@ -483,6 +516,13 @@ mod tests {
         d.on_msg(Msg::Ctl(Cmd::Apps));
         type_query(&mut d, "lock");
         assert_eq!(d.on_key(Key::Enter), vec![argv(&["swaylock", "-f", "-c", "000000"]), Effect::Hide]);
+    }
+
+    #[test]
+    fn clip_msg_records() {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Clip(ClipData::Text("hello".into())));
+        assert_eq!(d.clips().ordered()[0].preview, "hello");
     }
 
     #[test]

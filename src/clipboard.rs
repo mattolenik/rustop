@@ -152,6 +152,11 @@ impl Store {
         s
     }
 
+    /// Records new selections (has the directory's lock and a non-zero `max_items`).
+    pub fn recording(&self) -> bool {
+        self.recording && self.limits.max_items > 0
+    }
+
     /// Pinned ones first, each part newest first.
     pub fn ordered(&self) -> Vec<&Entry> {
         let (mut pinned, rest): (Vec<&Entry>, Vec<&Entry>) = self.entries.iter().partition(|e| e.pinned);
@@ -260,6 +265,10 @@ impl Store {
         });
         ops
     }
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 fn read_head(path: &Path, n: u64) -> io::Result<Vec<u8>> {

@@ -55,7 +55,11 @@ fn main() -> std::io::Result<()> {
             system::probe_hibernate();
             calc::fetch_rates();
             let cfg = config::load(&config::path());
-            let d = daemon::Daemon::new(history::History::load(&state), Some(state), cfg.recent_items_count);
+            let clip_dir = state.join("clipboard");
+            let clips = clipboard::Store::load(&clip_dir, cfg.clipboard, clipboard::now_ms());
+            let clip_saver = clipboard::spawn_writer(clip_dir);
+            let d = daemon::Daemon::new(history::History::load(&state), Some(state), cfg.recent_items_count)
+                .with_clipboard(clips, Some(clip_saver));
             return wl::run(d, updates, tx, watch_poke, icon_req).map_err(std::io::Error::other);
         }
         ["apps"] | ["windows"] | ["windows", "--prev"] => {
