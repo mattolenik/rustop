@@ -38,6 +38,8 @@ const WEB: &str = "\u{f0ac}"; // nf-fa-globe
 const HISTORY: &str = "\u{f1da}"; // nf-fa-history
 const CALC: &str = "\u{f1ec}"; // nf-fa-calculator
 const POWER: &str = "\u{f011}"; // nf-fa-power_off
+const FOLDER: &str = "\u{f07b}"; // nf-fa-folder
+const FILE: &str = "\u{f15b}"; // nf-fa-file
 const SMILE: &str = "\u{f118}"; // nf-fa-smile_o, for emoji egui cannot draw
 const PASTE: &str = "\u{f0ea}"; // nf-fa-paste
 const IMAGE: &str = "\u{f03e}"; // nf-fa-image
@@ -251,12 +253,13 @@ fn launcher_key(k: egui::Key, m: Modifiers) -> Option<Key> {
     Some(match k {
         K::Enter if m.shift => Key::ShiftEnter,
         K::Enter if m.ctrl => Key::CtrlEnter,
+        K::Enter if m.alt => Key::AltEnter,
         K::Enter => Key::Enter,
         K::Escape => Key::Esc,
         K::ArrowUp => Key::Up,
         K::ArrowDown => Key::Down,
         K::Tab if m.shift => Key::Up,
-        K::Tab => Key::Down,
+        K::Tab => Key::Tab,
         K::S if m.ctrl => Key::Pin,
         K::D if m.ctrl => Key::Delete,
         K::P if m.ctrl => Key::Up,
@@ -381,6 +384,15 @@ fn row_item<'a>(ctx: &egui::Context, d: &Daemon, row: &Row, icons: &'a HashMap<S
             let glyph = if crate::emoji::drawable(e, |c| ctx.fonts_mut(|f| f.has_glyph(&font, c))) { e } else { SMILE };
             item(None, glyph, hl_job(crate::emoji::name(e), hl), &crate::emoji::shortcode(e).map(|c| format!(":{c}:")).unwrap_or_default())
         }
+        Row::File(i) => match d.file(*i) {
+            Some(h) => {
+                let name = h.path.file_name().map_or_else(|| h.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                let text = if h.dir { format!("{name}/") } else { name };
+                let parent = h.path.parent().map(|p| crate::files::tilde(p, d.home())).unwrap_or_default();
+                item(None, if h.dir { FOLDER } else { FILE }, hl_job(&text, &h.hl), &parent)
+            }
+            None => item(None, FILE, hl_job("", &[]), ""),
+        },
         Row::System { idx, hl } => {
             let a = &crate::system::ACTIONS[*idx];
             let armed = d.launcher().armed == Some(*idx);
@@ -412,7 +424,10 @@ fn paint_row(p: &Painter, rect: Rect, selected: bool, it: Item) {
     }
     let mut tag_w = 0.0;
     if !it.tag.is_empty() {
-        let g = p.layout_no_wrap(it.tag, FontId::proportional(15.0), DIM);
+        // At most 40 % of the row: a long path keeps its end.
+        let font = FontId::proportional(15.0);
+        let fits = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), DIM).size().x <= rect.width() * 0.4;
+        let g = p.layout_no_wrap(elide_start(&it.tag, fits), font.clone(), DIM);
         tag_w = g.size().x + 16.0;
         p.galley(pos2(rect.right() - 12.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, DIM);
     }
@@ -427,6 +442,17 @@ fn paint_row(p: &Painter, rect: Rect, selected: bool, it: Item) {
 fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) {
     if let Row::Clip { id, .. } = row {
         return clip_preview(p, pane, d, *id, icons);
+    }
+    if let Row::File(i) = row {
+        let Some(h) = d.file(*i) else { return };
+        let art = Rect::from_min_size(pane.min, vec2(pane.width(), 200.0));
+        p.text(art.center(), Align2::CENTER_CENTER, if h.dir { FOLDER } else { FILE }, FontId::proportional(64.0), DIM);
+        let name = h.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let g = p.layout_job(clipped(name, 20.0, TEXT, pane.width(), 2));
+        p.galley(pos2(pane.center().x - g.size().x / 2.0, art.bottom() + 8.0), g.clone(), TEXT);
+        let s = p.layout_job(clipped(crate::files::tilde(&h.path, d.home()), 15.0, DIM, pane.width(), 4));
+        p.galley(pos2(pane.center().x - s.size().x / 2.0, art.bottom() + 16.0 + g.size().y), s, DIM);
+        return;
     }
     let win = d.preview_con().and_then(|c| d.snapshot().wins.iter().find(|w| w.con_id == c));
     let thumb = win.and_then(|w| thumbs.get(&w.con_id));
@@ -472,6 +498,18 @@ fn clip_preview(p: &Painter, pane: Rect, d: &Daemon, id: u64, icons: &HashMap<St
             p.galley(pane.min, p.layout_job(job), TEXT);
         }
     }
+}
+
+/// `text`, or its end after "…" when it does not fit.
+fn elide_start(text: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(text) {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    (1..chars.len())
+        .map(|i| format!("…{}", chars[i..].iter().collect::<String>()))
+        .find(|t| fits(t))
+        .unwrap_or_else(|| "…".into())
 }
 
 /// `text` wrapped at `width` to at most `rows` lines, the last one ending in "…".
@@ -522,6 +560,13 @@ fn hl_job(text: &str, hl: &[usize]) -> LayoutJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elide_start_keeps_the_end() {
+        let fits = |t: &str| t.chars().count() <= 8;
+        assert_eq!(elide_start("short", fits), "short");
+        assert_eq!(elide_start("~/widgets/woodhouse/src", fits), "…use/src");
+    }
 
     #[test]
     fn highlight_runs() {

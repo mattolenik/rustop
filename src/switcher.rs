@@ -46,8 +46,8 @@ impl Switcher {
     pub fn key(&mut self, k: Key) -> Out {
         match k {
             Key::Up => self.step(false),
-            Key::Down => self.step(true),
-            Key::Enter | Key::ShiftEnter | Key::CtrlEnter => return self.commit(),
+            Key::Down | Key::Tab => self.step(true),
+            Key::Enter | Key::ShiftEnter | Key::CtrlEnter | Key::AltEnter => return self.commit(),
             Key::Esc => return Out::Cancel,
             Key::Pin | Key::Delete => {}
         }

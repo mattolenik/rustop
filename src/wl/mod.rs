@@ -128,6 +128,8 @@ struct App {
     ctx: egui::Context,
     captures: capture::Globals,
     clip: clip::Clip,
+    /// The file worker's requests.
+    files: mpsc::Sender<crate::files::Request>,
     pool: Pool,
     /// The one-shot capture running while hidden.
     oneshot: Option<Capture>,
@@ -156,6 +158,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
             None
         }
     };
+    let files_tx = crate::files::spawn(tx.clone(), std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default());
     let mut event_loop: EventLoop<App> = EventLoop::try_new().map_err(|e| e.to_string())?;
     let handle = event_loop.handle();
     let mut app = App {
@@ -193,6 +196,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
         ctx: egui::Context::default(),
         captures: capture::Globals::bind(&globals, &qh),
         clip: clip::Clip::bind(&globals, &qh),
+        files: files_tx,
         pool: Pool::new(Shm::bind(&globals, &qh).map_err(|e| e.to_string())?),
         oneshot: None,
         live: Vec::new(),
@@ -280,6 +284,9 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
             shows += 1;
         }
         app.apply(fx);
+        if let Some(r) = app.daemon.take_file_request() {
+            let _ = app.files.send(r);
+        }
         if let Some((id, path)) = app.daemon.take_image_request() {
             let tx = app.tx.clone();
             std::thread::spawn(move || {

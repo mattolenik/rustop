@@ -24,6 +24,8 @@ pub enum Row {
     Clip { id: u64, hl: Vec<usize> },
     /// An emoji; `hl` indexes its name.
     Emoji { e: &'static str, hl: Vec<usize> },
+    /// The file worker's hit at this index (`Daemon::file`).
+    File(usize),
 }
 
 pub struct Inputs<'a> {
@@ -37,6 +39,8 @@ pub struct Inputs<'a> {
     pub recents: &'a [usize],
     /// The clipboard history, as listed (pins first, newest first).
     pub clips: &'a [&'a Entry],
+    /// Some when the query asks for files: the worker's latest hits.
+    pub files: Option<usize>,
 }
 
 pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
@@ -48,6 +52,10 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
         order.sort_by_key(|&i| (std::cmp::Reverse(usage(format!("app:{}", inp.apps[i].id))), inp.apps[i].name.to_lowercase()));
         order.retain(|i| !inp.recents.contains(i));
         return inp.recents.iter().chain(&order).map(|&i| row(i, vec![])).collect();
+    }
+    // Paths and `'` searches list files, and nothing else.
+    if let Some(n) = inp.files {
+        return (0..n).map(Row::File).collect();
     }
     // `;` lists the clipboard history, and nothing else.
     if let Some(rest) = query.strip_prefix(';') {
@@ -185,7 +193,7 @@ mod tests {
     fn run_all(q: &str, apps: &[App], wins: &[Win], c: &Commands, running: &[&str], usage: &[(&str, u32)], recents: &[usize], clips: &[&Entry]) -> Vec<Row> {
         let running = running.iter().map(|s| s.to_string()).collect();
         let f = |k: &str| usage.iter().find(|(n, _)| *n == k).map_or(0, |(_, v)| *v);
-        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, recents, clips })
+        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, recents, clips, files: None })
     }
 
     fn clip_store(texts: &[&str]) -> crate::clipboard::Store {

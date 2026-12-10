@@ -30,6 +30,8 @@ pub enum Msg {
     Paste(String),
     /// A new clipboard selection, for the history.
     Clip(ClipData),
+    /// The file worker's answer to request `seq` (for `query`).
+    Files { seq: u64, query: String, hits: Vec<crate::files::Hit> },
     /// A clipboard image decoded for the preview (handled by the UI).
     ClipImage(u64, ColorImage),
 }
@@ -83,6 +85,14 @@ pub struct Daemon {
     cursor_reset: bool,
     /// The clipboard image last asked to be decoded for the preview.
     image_asked: Option<u64>,
+    home: PathBuf,
+    /// The file worker's latest accepted hits, and the request they answer.
+    files: Vec<crate::files::Hit>,
+    files_seq: u64,
+    /// Requests sent; the query last asked about; the request the UI has not taken yet.
+    file_reqs: u64,
+    file_query: Option<String>,
+    file_req: Option<crate::files::Request>,
 }
 
 impl Daemon {
@@ -119,7 +129,27 @@ impl Daemon {
             clip_saver: None,
             cursor_reset: false,
             image_asked: None,
+            home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
+            files: Vec::new(),
+            files_seq: 0,
+            file_reqs: 0,
+            file_query: None,
+            file_req: None,
         }
+    }
+
+    /// The file request for the current query, once: the UI hands it to the file worker.
+    pub fn take_file_request(&mut self) -> Option<crate::files::Request> {
+        self.file_req.take()
+    }
+
+    /// The file behind `Row::File(i)`.
+    pub fn file(&self, i: usize) -> Option<&crate::files::Hit> {
+        self.files.get(i)
+    }
+
+    pub fn home(&self) -> &std::path::Path {
+        &self.home
     }
 
     /// The selected clipboard image's file, once per image: the UI decodes it for the preview.
@@ -218,6 +248,12 @@ impl Daemon {
         let sel = self.rows.get(self.launcher.sel).and_then(|r| self.row_key(r));
         match m {
             Msg::Icon(..) | Msg::Paste(_) | Msg::ClipImage(..) => {}
+            // Newest answer wins; one for an older query is fine until then (no flicker).
+            Msg::Files { seq, hits, .. } if seq > self.files_seq => {
+                (self.files_seq, self.files) = (seq, hits);
+                self.rebuild_if_open(sel);
+            }
+            Msg::Files { .. } => {}
             Msg::Clip(c) => {
                 let ops = self.clips.record(c, clipboard::now_ms());
                 self.save_clips(ops);
@@ -288,6 +324,9 @@ impl Daemon {
     }
 
     pub fn on_key(&mut self, k: Key) -> Vec<Effect> {
+        if self.view == View::Launcher && k == Key::Tab && self.complete_dir() {
+            return Vec::new();
+        }
         match self.view {
             View::Hidden => Vec::new(),
             View::Switcher => {
@@ -311,6 +350,7 @@ impl Daemon {
                         Vec::new()
                     }
                     Outcome::Activate { row, new_instance } => self.activate(row, new_instance, armed),
+                    Outcome::AltActivate { row } => self.alt_activate(row),
                     // The clipboard and emoji lists have no command line to run.
                     Outcome::RunTyped(_) if self.launcher.query.starts_with([';', ':']) => Vec::new(),
                     Outcome::RunTyped(q) => self.run_typed(q),
@@ -337,6 +377,26 @@ impl Daemon {
             Some(i) => i,
             None => sel.min(self.rows.len().saturating_sub(1)),
         };
+    }
+
+    /// Tab on a directory row: its path, with a slash, becomes the query.
+    fn complete_dir(&mut self) -> bool {
+        let Some(Row::File(i)) = self.rows.get(self.launcher.sel) else { return false };
+        let Some(h) = self.files.get(*i).filter(|h| h.dir) else { return false };
+        let p = crate::files::tilde(&h.path, &self.home);
+        self.launcher.query = if p.ends_with('/') { p } else { format!("{p}/") };
+        self.cursor_reset = true;
+        self.on_query_edited();
+        true
+    }
+
+    /// Alt+Enter: a file's path to the clipboard.
+    fn alt_activate(&mut self, row: usize) -> Vec<Effect> {
+        let Some(Row::File(i)) = self.rows.get(row) else { return Vec::new() };
+        let Some(path) = self.files.get(*i).map(|h| h.path.to_string_lossy().into_owned()) else { return Vec::new() };
+        let mut fx = vec![Effect::Copy(ClipData::Text(path))];
+        fx.extend(self.hide());
+        fx
     }
 
     /// The selected clipboard entry, if a clipboard row is selected.
@@ -389,6 +449,11 @@ impl Daemon {
             Some(Row::Web(q)) => (Effect::Argv(vec!["firefox".into(), web_url(q)]), None),
             // `--`: a negative result is not an option.
             Some(Row::Calc(v)) => (Effect::Copy(ClipData::Text(v.clone())), None),
+            Some(Row::File(i)) => {
+                let Some(h) = self.files.get(*i) else { return Vec::new() };
+                let target = if new_instance { h.path.parent().unwrap_or(&h.path) } else { &h.path };
+                (Effect::Argv(vec!["xdg-open".into(), target.to_string_lossy().into_owned()]), None)
+            }
             Some(Row::Clip { id, .. }) => {
                 let Some(e) = self.clips.get(*id) else { return Vec::new() };
                 let effect = match (&e.body, self.clips.body_path(e)) {
@@ -481,6 +546,7 @@ impl Daemon {
             Row::System { idx, .. } => format!("sys:{idx}"),
             Row::Clip { id, .. } => format!("clip:{id}"),
             Row::Emoji { e, .. } => crate::emoji::key(e),
+            Row::File(i) => format!("file:{}", self.files.get(*i)?.path.display()),
         })
     }
 
@@ -509,6 +575,14 @@ impl Daemon {
         let query = self.launcher.query.trim();
         self.recent_rows = if query.is_empty() { recents.len() } else { 0 };
         let clips = self.clips.ordered();
+        let file_req = crate::files::request(query, &self.home);
+        if file_req.is_none() {
+            self.file_query = None;
+        } else if self.file_query.as_deref() != Some(query) {
+            self.file_reqs += 1;
+            self.file_query = Some(query.to_string());
+            self.file_req = file_req.clone().map(|r| (self.file_reqs, query.to_string(), r));
+        }
         self.rows = results::build(
             query,
             &results::Inputs {
@@ -519,6 +593,7 @@ impl Daemon {
                 usage: &usage,
                 recents: &recents,
                 clips: &clips,
+                files: file_req.is_some().then_some(self.files.len()),
             },
         );
         if self.launcher.mode == Mode::Search {
@@ -685,6 +760,57 @@ mod tests {
         d.on_msg(Msg::Ctl(Cmd::Apps));
         type_query(&mut d, ":");
         assert_eq!(d.rows()[0], Row::Emoji { e: "👍", hl: vec![] }, "used ones first");
+    }
+
+    fn hit(p: &str, dir: bool) -> crate::files::Hit {
+        crate::files::Hit { path: p.into(), dir, hl: vec![] }
+    }
+
+    fn browsing(q: &str) -> (Daemon, u64) {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, q);
+        let (seq, query, req) = d.take_file_request().expect("a file query asks the worker");
+        assert_eq!((query.as_str(), req), (q, crate::files::Req::Browse("/usr".into(), "s".into())));
+        assert_eq!(d.take_file_request(), None, "asked once per query");
+        (d, seq)
+    }
+
+    #[test]
+    fn stale_file_reply_ignored() {
+        let (mut d, s1) = browsing("/usr/s");
+        type_query(&mut d, "/usr/sh");
+        let (s2, ..) = d.take_file_request().unwrap();
+        d.on_msg(Msg::Files { seq: s2, query: "/usr/sh".into(), hits: vec![hit("/usr/share", true)] });
+        d.on_msg(Msg::Files { seq: s1, query: "/usr/s".into(), hits: vec![hit("/usr/sbin", true), hit("/usr/src", true)] });
+        assert_eq!(d.rows(), [Row::File(0)]);
+        assert_eq!(d.file(0).unwrap().path, std::path::Path::new("/usr/share"));
+    }
+
+    #[test]
+    fn tab_completes_a_dir_else_moves_down() {
+        let (mut d, s) = browsing("/usr/s");
+        d.on_msg(Msg::Files { seq: s, query: "/usr/s".into(), hits: vec![hit("/usr/share", true), hit("/usr/sbin.txt", false)] });
+        d.on_key(Key::Tab);
+        assert_eq!(d.launcher.query, "/usr/share/");
+        assert!(d.take_cursor_reset());
+        let (mut d, s) = browsing("/usr/s");
+        d.on_msg(Msg::Files { seq: s, query: "/usr/s".into(), hits: vec![hit("/usr/a.txt", false), hit("/usr/b.txt", false)] });
+        d.on_key(Key::Tab);
+        assert_eq!((d.launcher.query.as_str(), d.launcher.sel), ("/usr/s", 1));
+    }
+
+    #[test]
+    fn file_keys() {
+        let (mut d, s) = browsing("/usr/s");
+        d.on_msg(Msg::Files { seq: s, query: "/usr/s".into(), hits: vec![hit("/usr/share/x.txt", false)] });
+        assert_eq!(d.on_key(Key::AltEnter), vec![Effect::Copy(ClipData::Text("/usr/share/x.txt".into())), Effect::Hide]);
+        let (mut d, s) = browsing("/usr/s");
+        d.on_msg(Msg::Files { seq: s, query: "/usr/s".into(), hits: vec![hit("/usr/share/x.txt", false)] });
+        assert_eq!(d.on_key(Key::ShiftEnter), vec![argv(&["xdg-open", "/usr/share"]), Effect::Hide]);
+        let (mut d, s) = browsing("/usr/s");
+        d.on_msg(Msg::Files { seq: s, query: "/usr/s".into(), hits: vec![hit("/usr/share/x.txt", false)] });
+        assert_eq!(d.on_key(Key::Enter), vec![argv(&["xdg-open", "/usr/share/x.txt"]), Effect::Hide]);
     }
 
     #[test]

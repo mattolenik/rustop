@@ -8,6 +8,10 @@ pub enum Key {
     ShiftEnter,
     CtrlEnter,
     Esc,
+    /// Tab: completes a selected directory, else Down.
+    Tab,
+    /// Alt+Enter: the selected row's second action (a file's path to the clipboard).
+    AltEnter,
     /// Ctrl+S: pin or unpin the selected clipboard entry.
     Pin,
     /// Ctrl+D: delete the selected clipboard entry.
@@ -26,6 +30,8 @@ pub enum Outcome {
     None,
     Close,
     Activate { row: usize, new_instance: bool },
+    /// Alt+Enter on `row`.
+    AltActivate { row: usize },
     RunTyped(String),
     FillQuery(String),
 }
@@ -59,8 +65,9 @@ impl Launcher {
                 self.mode = Mode::History;
             }
             Key::Up => self.sel = self.sel.saturating_sub(1),
-            Key::Down => self.sel = (self.sel + 1).min(rows.saturating_sub(1)),
-            Key::Enter | Key::ShiftEnter if rows == 0 => {}
+            Key::Down | Key::Tab => self.sel = (self.sel + 1).min(rows.saturating_sub(1)),
+            Key::Enter | Key::ShiftEnter | Key::AltEnter if rows == 0 => {}
+            Key::AltEnter => return Outcome::AltActivate { row: self.sel },
             Key::Enter => return Outcome::Activate { row: self.sel, new_instance: false },
             Key::ShiftEnter => return Outcome::Activate { row: self.sel, new_instance: true },
             Key::CtrlEnter if !self.query.trim().is_empty() => {
@@ -83,8 +90,8 @@ impl Launcher {
     fn history_key(&mut self, k: Key, history: &[String]) -> Outcome {
         match k {
             Key::Up => self.sel = self.sel.saturating_sub(1),
-            Key::Down => self.sel = (self.sel + 1).min(history.len().saturating_sub(1)),
-            Key::Enter | Key::ShiftEnter | Key::CtrlEnter => {
+            Key::Down | Key::Tab => self.sel = (self.sel + 1).min(history.len().saturating_sub(1)),
+            Key::Enter | Key::ShiftEnter | Key::CtrlEnter | Key::AltEnter => {
                 if let Some(q) = history.get(self.sel) {
                     let q = q.clone();
                     self.query = q.clone();

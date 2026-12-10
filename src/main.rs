@@ -4,6 +4,7 @@ mod calc;
 mod clipboard;
 mod commands;
 mod emoji;
+mod files;
 mod config;
 mod ctl;
 mod daemon;
