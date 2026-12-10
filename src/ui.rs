@@ -141,7 +141,9 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
                 // Faint line between the recently opened apps and the rest.
                 p.hline(rect.x_range().shrink(8.0), rect.bottom() + RECENT_GAP / 2.0, Stroke::new(1.0, LINE));
             }
-            if ui.interact(rect, Id::unique(("row", i)), Sense::click()).clicked() {
+            let r = ui.interact(rect, Id::unique(("row", i)), Sense::click());
+            // A double-click's second click is not a second Enter: it must not confirm a power-off.
+            if r.clicked() && !r.double_clicked() && !r.triple_clicked() {
                 clicked = Some(i);
             }
         }

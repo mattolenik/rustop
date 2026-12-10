@@ -295,6 +295,7 @@ impl Daemon {
                 self.finish_switch(out)
             }
             View::Launcher if matches!(k, Key::Pin | Key::Delete) => {
+                self.launcher.armed = None;
                 self.clip_key(k);
                 Vec::new()
             }
@@ -324,14 +325,31 @@ impl Daemon {
         self.rebuild();
     }
 
-    /// Ctrl+S / Ctrl+D on a clipboard row: pin or delete it; the selection keeps its place.
+    /// Ctrl+S / Ctrl+D on a clipboard row: pin or delete it. A pinned entry stays selected
+    /// where it moved to; after a delete the selection keeps its place.
     fn clip_key(&mut self, k: Key) {
-        let Some(Row::Clip { id, .. }) = self.rows.get(self.launcher.sel) else { return };
-        let ops = if k == Key::Pin { self.clips.toggle_pin(*id) } else { self.clips.remove(*id) };
+        let Some(&Row::Clip { id, .. }) = self.rows.get(self.launcher.sel) else { return };
+        let ops = if k == Key::Pin { self.clips.toggle_pin(id) } else { self.clips.remove(id) };
         self.save_clips(ops);
         let sel = self.launcher.sel;
         self.rebuild();
-        self.launcher.sel = sel.min(self.rows.len().saturating_sub(1));
+        self.launcher.sel = match self.rows.iter().position(|r| matches!(r, Row::Clip { id: i, .. } if *i == id)) {
+            Some(i) => i,
+            None => sel.min(self.rows.len().saturating_sub(1)),
+        };
+    }
+
+    /// The selected clipboard entry, if a clipboard row is selected.
+    pub fn selected_clip(&self) -> Option<u64> {
+        match self.rows.get(self.launcher.sel) {
+            Some(Row::Clip { id, .. }) if self.view == View::Launcher => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// A decoded image arrived for an entry no longer selected: ask again for the one that is.
+    pub fn image_dropped(&mut self) {
+        self.image_asked = None;
     }
 
     fn finish_switch(&mut self, out: Out) -> Vec<Effect> {
@@ -617,13 +635,14 @@ mod tests {
         let mut d = clip_launcher(&["a", "b", "c"]);
         d.on_key(Key::Down); // "b"
         assert_eq!(d.on_key(Key::Pin), vec![]);
-        assert!(matches!(d.rows()[0], Row::Clip { .. }));
         assert_eq!(d.clips().ordered()[0].preview, "b");
-        d.on_key(Key::Down);
-        d.on_key(Key::Down); // "a", the last
+        assert_eq!(d.launcher.sel, 0, "the selection follows the pinned entry");
+        d.on_key(Key::Pin);
+        assert!(!d.clips().ordered().iter().any(|e| e.pinned), "a second Ctrl+S unpins the same entry");
+        d.launcher.sel = 2; // "a", the last
         d.on_key(Key::Delete);
         let left: Vec<&str> = d.clips().ordered().iter().map(|e| e.preview.as_str()).collect();
-        assert_eq!(left, ["b", "c"]);
+        assert_eq!(left, ["c", "b"], "unpinned, b is back in its place");
         assert_eq!(d.launcher.sel, 1, "clamped to the new last row");
     }
 

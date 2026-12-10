@@ -354,8 +354,9 @@ impl App {
                 self.pending_icons.extend(big.map(|i| (ui::big_key(&name), i)));
                 self.pending_icons.extend(small.map(|i| (name, i)));
             }
+            // One clipboard image at a time, the selected entry's; a late one for another is dropped.
+            Msg::ClipImage(id, _) if self.daemon.selected_clip() != Some(id) => self.daemon.image_dropped(),
             Msg::ClipImage(id, img) => {
-                // One clipboard image at a time: only the selected entry's preview.
                 self.icons.retain(|k, _| !k.starts_with("clip:"));
                 self.pending_icons.push((ui::clip_key(id), img));
                 self.dirty = true;
@@ -401,7 +402,7 @@ impl App {
                 Effect::Shell(cmd, cwd) => actions::spawn_shell(&cmd, cwd.as_deref()),
                 Effect::Argv(argv) => actions::spawn_argv(&argv),
                 Effect::Copy(d) => self.clip.copy(d, &self.qh),
-                Effect::CopyFile(p, kind) => self.clip.copy_file(p, &kind, &self.qh),
+                Effect::CopyFile(p, kind) => self.clip.copy_file(&p, &kind, &self.qh),
                 Effect::Exit => self.exit = true,
             }
         }

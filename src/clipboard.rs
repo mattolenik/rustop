@@ -2,7 +2,6 @@
 //! Small texts live in memory; big texts and images are read from disk when used.
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -100,10 +99,9 @@ fn preview(t: &str) -> String {
     out.chars().take(PREVIEW).collect()
 }
 
+/// FNV-1a: stable across Rust versions (it is in every entry's file name).
 fn hash(b: &[u8]) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
-    b.hash(&mut h);
-    h.finish()
+    b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &x| (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3))
 }
 
 impl Store {
@@ -136,12 +134,20 @@ impl Store {
         let pins: HashSet<u64> = fs::read_to_string(dir.join("pins")).unwrap_or_default().lines().filter_map(|l| l.parse().ok()).collect();
         for f in fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') && name.ends_with(".tmp") {
+                if s.recording {
+                    let _ = fs::remove_file(f.path()); // a write cut short
+                }
+                continue;
+            }
             let Some((stem, ext)) = name.rsplit_once('.') else { continue };
             let Some((Ok(id), Ok(hash))) = stem.split_once('-').map(|(i, h)| (i.parse::<u64>(), u64::from_str_radix(h, 16))) else { continue };
             let pinned = pins.contains(&id);
             let at = f.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(id, |d| d.as_millis() as u64);
-            if !pinned && now_ms.saturating_sub(at) > limits.days * DAY_MS {
-                let _ = fs::remove_file(f.path());
+            if !pinned && now_ms.saturating_sub(at) > limits.days.saturating_mul(DAY_MS) {
+                if s.recording {
+                    let _ = fs::remove_file(f.path());
+                }
                 continue;
             }
             let entry = match ext {
@@ -264,7 +270,7 @@ impl Store {
         let mut kept = 0;
         let mut ops = Vec::new();
         self.entries.retain(|e| {
-            let keep = e.pinned || (kept < room && now_ms.saturating_sub(e.at) <= self.limits.days * DAY_MS);
+            let keep = e.pinned || (kept < room && now_ms.saturating_sub(e.at) <= self.limits.days.saturating_mul(DAY_MS));
             if !e.pinned && keep {
                 kept += 1;
             }
@@ -312,32 +318,46 @@ fn secure_dir(dir: &Path) -> io::Result<()> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 }
 
-/// Applies `ops` in `dir`: files are written 0600 to a temp name, then renamed.
+/// Applies `ops` in `dir`: files are written 0600 to a temp name, then renamed. Every op is
+/// tried (a failed one must not keep later removals from happening); the first error is returned.
 pub fn write_ops(dir: &Path, ops: Vec<FsOp>) -> io::Result<()> {
     secure_dir(dir)?;
+    let mut first = Ok(());
     for op in ops {
-        match op {
-            FsOp::Write(name, bytes) => {
-                let tmp = dir.join(format!(".{name}.tmp"));
+        if let Err(e) = apply_op(dir, op)
+            && first.is_ok()
+        {
+            first = Err(e);
+        }
+    }
+    first
+}
+
+fn apply_op(dir: &Path, op: FsOp) -> io::Result<()> {
+    let at = |ms: u64| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+    match op {
+        FsOp::Write(name, bytes) => {
+            let tmp = dir.join(format!(".{name}.tmp"));
+            let written = (|| {
                 let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
                 f.write_all(&bytes)?;
                 // The name starts with the entry's id, its first `at`: the mtime says the same.
                 if let Some(ms) = name.split('-').next().and_then(|i| i.parse::<u64>().ok()) {
-                    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))?;
+                    f.set_modified(at(ms))?;
                 }
-                fs::rename(&tmp, dir.join(name))?;
+                fs::rename(&tmp, dir.join(&name))
+            })();
+            if written.is_err() {
+                let _ = fs::remove_file(&tmp);
             }
-            FsOp::Touch(name, at) => {
-                let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(at);
-                File::options().write(true).open(dir.join(name))?.set_modified(t)?;
-            }
-            FsOp::Remove(name) => match fs::remove_file(dir.join(name)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            },
+            written
         }
+        FsOp::Touch(name, ms) => File::options().write(true).open(dir.join(name))?.set_modified(at(ms)),
+        FsOp::Remove(name) => match fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
     }
-    Ok(())
 }
 
 /// The one thread that writes the clipboard directory.
@@ -503,6 +523,44 @@ mod tests {
             assert_eq!(mode(&f.path()), 0o600, "{:?}", f.file_name());
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn failed_write_leaves_no_temp_and_load_cleans_old_ones() {
+        let d = tmp("tmpfiles");
+        write_ops(&d, vec![]).unwrap();
+        std::fs::write(d.join(".7-00.txt.tmp"), "half").unwrap();
+        // A directory where the file should go: the rename fails after the temp is written.
+        std::fs::create_dir(d.join("8-00.txt")).unwrap();
+        assert!(write_ops(&d, vec![FsOp::Write("8-00.txt".into(), Arc::from(&b"x"[..]))]).is_err());
+        assert!(!d.join(".8-00.txt.tmp").exists(), "a failed write cleans up");
+        Store::load(&d, Limits { max_items: 9, days: 9 }, 1);
+        assert!(!d.join(".7-00.txt.tmp").exists(), "load removes leftovers");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn one_failed_op_does_not_stop_the_rest() {
+        let d = tmp("batch");
+        write_ops(&d, vec![FsOp::Write("1-00.txt".into(), Arc::from(&b"x"[..]))]).unwrap();
+        let r = write_ops(&d, vec![FsOp::Touch("gone.txt".into(), 5), FsOp::Remove("1-00.txt".into())]);
+        assert!(r.is_err());
+        assert!(!d.join("1-00.txt").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn huge_days_do_not_overflow() {
+        let mut s = Store::empty(Limits { max_items: 9, days: u64::MAX });
+        s.record(text("a"), 1);
+        s.record(text("b"), u64::MAX / 2);
+        assert_eq!(s.ordered().len(), 2);
+    }
+
+    #[test]
+    fn content_hash_is_stable() {
+        assert_eq!(hash(b""), 0xcbf2_9ce4_8422_2325, "FNV-1a offset basis");
+        assert_eq!(hash(b"a"), 0xaf63_dc4c_8601_ec8c);
     }
 
     #[test]

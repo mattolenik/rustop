@@ -2,12 +2,13 @@
 //! (recorded by the clipboard history).
 use super::App;
 use crate::clipboard::{ClipData, Kind, MAX_PNG, MAX_TEXT};
-use std::path::PathBuf;
+use std::path::Path;
 use crate::daemon::Msg;
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::reexports::calloop::channel;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use wayland_client::backend::ObjectData;
 use wayland_client::globals::GlobalList;
@@ -79,7 +80,8 @@ fn read_capped(fd: OwnedFd, cap: usize) -> Option<Vec<u8>> {
 
 /// Asks the selection's owner for its data as `mime` and reads it on a thread; the result
 /// comes back as `Msg::Clip`.
-fn receive(offer: &Offer, mime: &str, conn: &Connection, tx: channel::Sender<Msg>) {
+fn receive(offer: &Offer, mime: &str, conn: &Connection, tx: channel::Sender<Msg>, seq: Arc<AtomicU64>) {
+    let mine = seq.load(Ordering::SeqCst);
     let mut fds = [0; 2];
     // SAFETY: pipe2 fills both fds on success; each is owned exactly once below.
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -100,7 +102,9 @@ fn receive(offer: &Offer, mime: &str, conn: &Connection, tx: channel::Sender<Msg
             },
             None => return,
         };
-        let _ = tx.send(Msg::Clip(clip));
+        if seq.load(Ordering::SeqCst) == mine {
+            let _ = tx.send(Msg::Clip(clip));
+        }
     });
 }
 
@@ -118,6 +122,9 @@ pub struct Clip {
     source: Option<Source>,
     /// The current selection offer (destroyed when the next one arrives).
     offer: Option<Offer>,
+    /// Counts selections: a read that finishes after a newer selection arrived is dropped, so a
+    /// slow image cannot land above the text copied after it.
+    seq: Arc<AtomicU64>,
 }
 
 impl Clip {
@@ -126,7 +133,7 @@ impl Clip {
         if manager.is_none() {
             eprintln!("woodhouse: no ext-data-control; copying with wl-copy, no clipboard history");
         }
-        Clip { manager, device: None, source: None, offer: None }
+        Clip { manager, device: None, source: None, offer: None, seq: Arc::default() }
     }
 
     /// Makes the data device for `seat` (once).
@@ -141,9 +148,13 @@ impl Clip {
         self.offer(Payload::Bytes(bytes(&d)), mimes, qh);
     }
 
-    /// Offers `path`'s contents, read when a paste asks for them.
-    pub fn copy_file(&mut self, path: PathBuf, kind: &Kind, qh: &QueueHandle<App>) {
-        self.offer(Payload::File(path), kind_mimes(kind), qh);
+    /// Offers `path`'s contents, read when a paste asks for them (from a handle opened now, so
+    /// deleting the entry later does not break pasting it).
+    pub fn copy_file(&mut self, path: &Path, kind: &Kind, qh: &QueueHandle<App>) {
+        match Payload::open(path) {
+            Ok(p) => self.offer(p, kind_mimes(kind), qh),
+            Err(e) => eprintln!("woodhouse: {}: {e}", path.display()),
+        }
     }
 
     fn offer(&mut self, data: Payload, mimes: &'static [&'static str], qh: &QueueHandle<App>) {
@@ -187,19 +198,38 @@ pub struct DeviceData;
 pub struct OfferData(pub Mutex<Vec<String>>);
 pub struct SourceData(Payload);
 
-/// What a copy offers: bytes in memory, or a stored entry's file.
+/// What a copy offers: bytes in memory, or a stored entry's open file.
 #[derive(Clone)]
 enum Payload {
     Bytes(Arc<[u8]>),
-    File(PathBuf),
+    File(Arc<std::fs::File>),
 }
 
 impl Payload {
-    /// Reads a file: call on a worker thread.
+    fn open(path: &Path) -> std::io::Result<Payload> {
+        std::fs::File::open(path).map(|f| Payload::File(Arc::new(f)))
+    }
+
+    /// The whole contents (a file from its start, so every paste gets it all): call on a worker thread.
     fn read(&self) -> Option<Arc<[u8]>> {
+        use std::os::unix::fs::FileExt;
         match self {
             Payload::Bytes(b) => Some(b.clone()),
-            Payload::File(p) => std::fs::read(p).map(Arc::from).map_err(|e| eprintln!("woodhouse: {}: {e}", p.display())).ok(),
+            Payload::File(f) => {
+                let mut out = Vec::new();
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    match f.read_at(&mut buf, out.len() as u64) {
+                        Ok(0) => return Some(Arc::from(out)),
+                        Ok(n) => out.extend_from_slice(&buf[..n]),
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(e) => {
+                            eprintln!("woodhouse: reading a clipboard entry: {e}");
+                            return None;
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -213,13 +243,14 @@ impl Dispatch2<Device, App> for DeviceData {
         let clip = &mut app.clip;
         match ev {
             device::Event::Selection { id } => {
+                clip.seq.fetch_add(1, Ordering::SeqCst);
                 if let Some(o) = &id
                     && app.daemon.clip_recording()
                     && let Some(data) = o.data::<OfferData>()
                     && let Ok(mimes) = data.0.lock()
                     && let Some(mime) = choose_mime(&mimes)
                 {
-                    receive(o, mime, conn, app.tx.clone());
+                    receive(o, mime, conn, app.tx.clone(), clip.seq.clone());
                 }
                 if let Some(old) = std::mem::replace(&mut clip.offer, id) {
                     old.destroy();
@@ -309,6 +340,16 @@ mod tests {
         let (r, mut w) = std::io::pipe().unwrap();
         std::thread::spawn(move || w.write_all(b"hi"));
         assert_eq!(read_capped(r.into(), 50), Some(b"hi".to_vec()));
+    }
+
+    #[test]
+    fn a_copied_file_still_pastes_after_it_is_deleted() {
+        let p = std::env::temp_dir().join(format!("woodhouse-payload-{}", std::process::id()));
+        std::fs::write(&p, b"kept").unwrap();
+        let pay = Payload::open(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(pay.read().as_deref(), Some(&b"kept"[..]));
+        assert_eq!(pay.read().as_deref(), Some(&b"kept"[..]), "every paste reads it whole");
     }
 
     #[test]

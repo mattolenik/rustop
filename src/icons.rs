@@ -99,6 +99,11 @@ pub fn load(path: &Path, size: u32) -> Option<ColorImage> {
 
 /// A PNG scaled down (never up) to fit `max_w`x`max_h`, aspect kept. Decodes: not on the event loop.
 pub fn decode_fit(data: &[u8], max_w: u32, max_h: u32) -> Option<ColorImage> {
+    // A small file can claim a huge image: refuse past 64 megapixels before decoding.
+    let (w, h) = crate::clipboard::png_size(data)?;
+    if u64::from(w) * u64::from(h) > 64 << 20 {
+        return None;
+    }
     let png = Pixmap::decode_png(data).ok()?;
     let k = (max_w as f32 / png.width() as f32).min(max_h as f32 / png.height() as f32).min(1.0);
     let (w, h) = (((png.width() as f32 * k).round() as u32).max(1), ((png.height() as f32 * k).round() as u32).max(1));
@@ -166,6 +171,10 @@ mod tests {
         assert_eq!(img.resolution(), [200, 50], "aspect kept, never upscaled past the box");
         assert_eq!(decode_fit(&png, 1000, 1000).unwrap().resolution(), [400, 100], "small images stay small");
         assert!(decode_fit(b"not a png", 10, 10).is_none());
+        let mut huge = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        huge.extend(100_000u32.to_be_bytes());
+        huge.extend(100_000u32.to_be_bytes());
+        assert!(decode_fit(&huge, 10, 10).is_none(), "refused before decoding 10 gigapixels");
     }
     use std::time::Duration;
 
