@@ -31,6 +31,8 @@ pub struct Launcher {
     pub query: String,
     pub sel: usize,
     pub mode: Mode,
+    /// The `system::ACTIONS` index a first Enter armed; any key or edit disarms.
+    pub armed: Option<usize>,
 }
 
 impl Launcher {
@@ -38,6 +40,7 @@ impl Launcher {
     pub fn edited(&mut self) {
         self.sel = 0;
         self.mode = Mode::Search;
+        self.armed = None;
     }
 
     pub fn key(&mut self, k: Key, rows: usize, history: &[String]) -> Outcome {
@@ -97,7 +100,7 @@ mod tests {
     use super::*;
 
     fn l(q: &str, sel: usize) -> Launcher {
-        Launcher { query: q.into(), sel, mode: Mode::Search }
+        Launcher { query: q.into(), sel, mode: Mode::Search, armed: None }
     }
 
     #[test]

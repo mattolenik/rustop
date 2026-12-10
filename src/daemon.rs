@@ -224,6 +224,8 @@ impl Daemon {
                 self.finish_switch(out)
             }
             View::Launcher => {
+                // Any key disarms; Enter on the armed row is the confirmation.
+                let armed = self.launcher.armed.take();
                 let history = self.history.queries();
                 match self.launcher.key(k, self.rows.len(), &history) {
                     Outcome::None => Vec::new(),
@@ -232,7 +234,7 @@ impl Daemon {
                         self.rebuild();
                         Vec::new()
                     }
-                    Outcome::Activate { row, new_instance } => self.activate(row, new_instance),
+                    Outcome::Activate { row, new_instance } => self.activate(row, new_instance, armed),
                     Outcome::RunTyped(q) => self.run_typed(q),
                 }
             }
@@ -261,7 +263,8 @@ impl Daemon {
         }
     }
 
-    fn activate(&mut self, row: usize, new_instance: bool) -> Vec<Effect> {
+    /// `armed`: the system action the previous Enter armed, if any.
+    fn activate(&mut self, row: usize, new_instance: bool, armed: Option<usize>) -> Vec<Effect> {
         let query = self.launcher.query.trim().to_string();
         let (effect, key) = match self.rows.get(row) {
             None => return Vec::new(),
@@ -281,6 +284,14 @@ impl Daemon {
             Some(Row::Web(q)) => (Effect::Argv(vec!["firefox".into(), web_url(q)]), None),
             // `--`: a negative result is not an option.
             Some(Row::Calc(v)) => (Effect::Argv(vec!["wl-copy".into(), "--".into(), v.clone()]), None),
+            Some(Row::System { idx, .. }) => {
+                let a = &crate::system::ACTIONS[*idx];
+                if a.confirm.is_some() && armed != Some(*idx) {
+                    self.launcher.armed = Some(*idx);
+                    return Vec::new();
+                }
+                (Effect::Argv(a.argv.iter().map(|s| s.to_string()).collect()), Some(format!("sys:{}", a.name)))
+            }
         };
         self.finish_launch(effect, key, &query)
     }
@@ -348,6 +359,7 @@ impl Daemon {
             Row::Run(q) => format!("run:{q}"),
             Row::Web(q) => format!("web:{q}"),
             Row::Calc(v) => format!("calc:{v}"),
+            Row::System { idx, .. } => format!("sys:{idx}"),
         })
     }
 
@@ -431,6 +443,43 @@ mod tests {
     fn type_query(d: &mut Daemon, q: &str) {
         d.launcher.query = q.into();
         d.on_query_edited();
+    }
+
+    fn argv(a: &[&str]) -> Effect {
+        Effect::Argv(a.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn destructive_needs_second_enter() {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "poweroff");
+        assert!(matches!(d.rows()[d.launcher.sel], Row::System { idx: 5, .. }), "{:?}", d.rows());
+        assert_eq!(d.on_key(Key::Enter), vec![]);
+        assert_eq!(d.launcher.armed, Some(5), "the action, not the row");
+        assert_eq!(d.on_key(Key::Enter), vec![argv(&["systemctl", "poweroff"]), Effect::Hide]);
+    }
+
+    #[test]
+    fn moving_or_typing_disarms() {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "reboot");
+        d.on_key(Key::Enter);
+        d.on_key(Key::Down);
+        d.on_key(Key::Up);
+        assert_eq!(d.launcher.armed, None);
+        assert_eq!(d.on_key(Key::Enter), vec![], "armed again, not run");
+        type_query(&mut d, "reboo");
+        assert_eq!(d.launcher.armed, None);
+    }
+
+    #[test]
+    fn lock_runs_at_once() {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "lock");
+        assert_eq!(d.on_key(Key::Enter), vec![argv(&["swaylock", "-f", "-c", "000000"]), Effect::Hide]);
     }
 
     #[test]

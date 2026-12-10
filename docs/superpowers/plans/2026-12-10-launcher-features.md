@@ -191,3 +191,19 @@ shortcodes, no network). PNG decode through `resvg::tiny_skia::Pixmap::decode_pn
 - [ ] Whole-branch review by a fresh agent; fix what it finds; commit; push.
 </content>
 </invoke>
+
+## Rulings from the plan review (binding; they override the tasks above)
+
+1. **Ctrl+Enter by mode** — clipboard and emoji: nothing; paths and find: runs the typed text as now; dmenu: returns the typed text. Copying a file's path is **Alt+Enter** (`Key::AltEnter`), not Ctrl+Enter.
+2. **Clipboard image preview** — `Daemon::take_image_request() -> Option<(u64, PathBuf)>` polled by `wl/mod.rs` like file requests; decode on a thread; texture made in `wl/mod.rs` and passed to `ui::launcher` as `clip_image: Option<(u64, &TextureHandle)>`.
+3. **`Cmd::Clipboard`** gets its own `on_ctl` arm before the switcher arms; every show of the launcher puts the text cursor at the end of the query.
+4. **ext-data-control** — override `event_created_child` for the device's `data_offer` (sctk's default panics); offers carry `Mutex<Vec<String>>` user data for their mime events; destroy the previous selection offer on each new `selection`; handle `selection(None)` and `finished`; the reader thread uses `poll` with a 2 s timeout; the device is made in `new_seat`. The startup `selection` is recorded (tested).
+5. **Hibernate** is in (spec): `systemctl hibernate`, listed only when logind's `CanHibernate` answers `yes` (asked once on a thread at start). `Launcher.armed` holds the **action index**, so a background rebuild that reorders rows cannot misfire.
+6. **Clipboard memory** — text bodies over 64 KiB and all PNGs stay on disk; memory holds a 200-char preview, the size and the PNG dimensions. Copying an on-disk entry serves the file from the source's writer thread (`Effect::CopyFile(PathBuf, ClipKind)`). `MAX_IMAGE_BYTES` is dropped.
+7. **One recorder per state dir** — `clipboard/lock` (flock); a daemon without it does not record (logs once) but still lists and copies. Headless runs use scratch `XDG_STATE_HOME`/`XDG_CONFIG_HOME` (the harness does).
+8. **Privacy** — dmenu never writes History; Pin/Delete ignore key repeat; files are created 0600 with `OpenOptions::mode`, the dir chmod'ed 0700 before writing; the README says which password managers are skipped (KeePassXC, `wl-copy --sensitive`) and which are not.
+9. **Adaptive ranking** needs a decayed use ≥ 1.5 (two picks) to count; the key → score map is built once per rebuild. A re-copied pinned entry keeps its pin.
+10. **Snippets** parse with escapes off; only `\n` becomes a newline, so `¯\_(ツ)_/¯` survives (in the test).
+11. **Emoji** — ZWJ sequences, flags and keycaps are checked in the headless screenshot and filtered out if egui draws them as pieces.
+12. **dmenu** caps input at 50 000 lines / 8 MiB; Enter with no rows prints the typed text.
+13. **Hints** — on an empty query the prefix list wins; `config::DEFAULT` gains the new keys and still parses to `Config::default()`.

@@ -17,6 +17,8 @@ pub enum Row {
     Web(String),
     /// The query's arithmetic result; Enter copies it.
     Calc(String),
+    /// `system::ACTIONS[idx]`.
+    System { idx: usize, hl: Vec<usize> },
 }
 
 pub struct Inputs<'a> {
@@ -71,6 +73,7 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
         .collect();
     wins.sort_by_key(|w| std::cmp::Reverse(w.0)); // stable: keeps most-recent order on ties
     rows.extend(wins.into_iter().map(|(_, con_id, hl)| Row::Window { con_id, hl }));
+    rows.extend(system_rows(query));
 
     rows.extend(inp.commands.prefix(query, MAX_COMMANDS).into_iter().map(Row::Command));
     let mut words = query.split_whitespace();
@@ -79,6 +82,30 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
     }
     rows.push(Row::Web(query.into()));
     rows
+}
+
+/// Session commands whose name or an alias matches from a word start; two characters at least,
+/// so a stray letter never offers to power off.
+fn system_rows(query: &str) -> Vec<Row> {
+    if query.chars().count() < 2 {
+        return Vec::new();
+    }
+    let at_word = |t: &str, m: &matcher::Match| m.positions.first().is_some_and(|&p| p == 0 || !t.chars().nth(p - 1).is_some_and(char::is_alphanumeric));
+    let hit = |t: &str| matcher::score(query, t).filter(|m| at_word(t, m));
+    let mut out: Vec<(i32, usize, Vec<usize>)> = crate::system::ACTIONS
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| crate::system::listed(a))
+        .filter_map(|(i, a)| {
+            let alias = a.aliases.iter().filter_map(|t| hit(t)).map(|m| m.score / 2).max();
+            match hit(a.name) {
+                Some(m) if alias.is_none_or(|s| m.score >= s) => Some((m.score, i, m.positions)),
+                _ => alias.map(|s| (s, i, Vec::new())),
+            }
+        })
+        .collect();
+    out.sort_by_key(|(s, i, _)| (std::cmp::Reverse(*s), *i));
+    out.into_iter().map(|(_, idx, hl)| Row::System { idx, hl }).collect()
 }
 
 #[cfg(test)]
@@ -164,6 +191,30 @@ mod tests {
                 Row::Web("gim".into()),
             ]
         );
+    }
+
+    #[test]
+    fn system_rows_after_windows() {
+        let apps = [app("l.desktop", "Lockdown")];
+        let rows = run("lock", &apps, &[win(7, "lock notes")], &cmds(&["lockfile"]), &[], &[]);
+        let at = |f: &dyn Fn(&Row) -> bool| rows.iter().position(f).unwrap();
+        let sys = at(&|r| matches!(r, Row::System { idx: 0, .. }));
+        assert!(at(&|r| matches!(r, Row::App { .. })) < sys && at(&|r| matches!(r, Row::Window { .. })) < sys);
+        assert!(sys < at(&|r| matches!(r, Row::Command(_))), "{rows:?}");
+    }
+
+    #[test]
+    fn system_alias_matches() {
+        let rows = run("shutdown", &[], &[], &cmds(&[]), &[], &[]);
+        assert!(matches!(rows[0], Row::System { idx: 5, .. }), "{rows:?}");
+    }
+
+    #[test]
+    fn no_system_rows_for_one_char_or_mid_word() {
+        let sys = |q| run(q, &[], &[], &cmds(&[]), &[], &[]).into_iter().filter(|r| matches!(r, Row::System { .. })).count();
+        assert_eq!(sys("l"), 0);
+        assert_eq!(sys("ock"), 0, "must start at a word");
+        assert_eq!(sys("hibernate"), 0, "only when logind allows it");
     }
 
     #[test]

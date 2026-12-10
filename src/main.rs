@@ -13,6 +13,7 @@ mod matcher;
 mod results;
 mod sway;
 mod switcher;
+mod system;
 #[cfg(test)]
 mod test_util;
 mod theme;
@@ -50,6 +51,7 @@ fn main() -> std::io::Result<()> {
             icons::spawn_loader(icon_rx, tx.clone());
             let state = history::state_dir();
             calc::warm();
+            system::probe_hibernate();
             calc::fetch_rates();
             let cfg = config::load(&config::path());
             let d = daemon::Daemon::new(history::History::load(&state), Some(state), cfg.recent_items_count);
