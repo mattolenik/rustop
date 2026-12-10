@@ -160,6 +160,16 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         if let (false, Some(row)) = (history, d.rows().get(d.launcher().sel)) {
             preview(&p, pane, d, row, icons, thumbs);
         }
+        let foot = match d.rows().get(d.launcher().sel) {
+            _ if history => "Enter use · Esc back",
+            _ if d.launcher().query.trim().is_empty() && d.dmenu_prompt().is_none() => PREFIXES,
+            Some(row) => keys_hint(row, matches!(row, Row::System { idx, .. } if crate::system::ACTIONS[*idx].confirm.is_some())),
+            None => "",
+        };
+        let mut job = clipped(foot.to_string(), 14.0, DIM, pane.width(), 2);
+        job.halign = egui::Align::Center;
+        let g = p.layout_job(job);
+        p.galley(pos2(pane.center().x, pane.bottom() - g.size().y), g, DIM);
     });
     fx
 }
@@ -515,6 +525,25 @@ fn clip_preview(p: &Painter, pane: Rect, d: &Daemon, id: u64, icons: &HashMap<St
     }
 }
 
+/// The prefixes, shown at the foot of the right pane on an empty query.
+const PREFIXES: &str = "= calculate   : emoji   ; clipboard\n~ or / browse files   ' find files";
+
+/// The selected row's keys, for the foot of the right pane; `confirm`: a system command that
+/// needs a second Enter.
+fn keys_hint(row: &Row, confirm: bool) -> &'static str {
+    match row {
+        Row::App { .. } => "Enter open · Shift+Enter new window",
+        Row::Window { .. } => "Enter focus",
+        Row::File(_) => "Enter open · Shift+Enter folder\nAlt+Enter copy path · Tab complete",
+        Row::Clip { .. } => "Enter copy · Ctrl+S pin · Ctrl+D delete",
+        Row::System { .. } if confirm => "Enter twice to confirm",
+        Row::Command(_) | Row::Run(_) | Row::System { .. } => "Enter run",
+        Row::Web(_) => "Enter search",
+        Row::Calc(_) | Row::Emoji { .. } | Row::Snippet { .. } => "Enter copy",
+        Row::Dmenu { .. } => "Enter choose · Ctrl+Enter the typed text",
+    }
+}
+
 /// `text`, or its end after "…" when it does not fit.
 fn elide_start(text: &str, fits: impl Fn(&str) -> bool) -> String {
     if fits(text) {
@@ -575,6 +604,15 @@ fn hl_job(text: &str, hl: &[usize]) -> LayoutJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_hints_by_row() {
+        assert_eq!(keys_hint(&Row::File(0), false), "Enter open · Shift+Enter folder\nAlt+Enter copy path · Tab complete");
+        assert_eq!(keys_hint(&Row::Clip { id: 1, hl: vec![] }, false), "Enter copy · Ctrl+S pin · Ctrl+D delete");
+        assert_eq!(keys_hint(&Row::System { idx: 5, hl: vec![] }, true), "Enter twice to confirm");
+        assert_eq!(keys_hint(&Row::System { idx: 0, hl: vec![] }, false), "Enter run");
+        assert!(PREFIXES.contains("; clipboard") && PREFIXES.contains(": emoji"));
+    }
 
     #[test]
     fn elide_start_keeps_the_end() {

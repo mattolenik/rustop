@@ -14,6 +14,8 @@ Design: [docs/superpowers/specs/2026-12-08-woodhouse-design.md](docs/superpowers
 | `woodhouse apps` | Show the launcher; toggles it closed if already showing |
 | `woodhouse windows` | Show the switcher, or step to the next window if showing |
 | `woodhouse windows --prev` | Same, stepping backwards |
+| `woodhouse clipboard` | Show the clipboard history (the launcher with `;` typed); sway binds it to Super+Shift+V |
+| `woodhouse dmenu [-p PROMPT]` | Show stdin's lines in the launcher and print the chosen one (see [dmenu](#dmenu-for-scripts)) |
 
 Clients talk to their compositor's daemon over `$XDG_RUNTIME_DIR/woodhouse-$WAYLAND_DISPLAY.sock`;
 if it is not running they start `woodhouse daemon` themselves and retry.
@@ -25,16 +27,31 @@ if it is not running they start `woodhouse daemon` themselves and retry.
 Super+Space, Super+D or the bar's Apps button opens it. An empty search lists the apps
 you opened most recently (`recent_items_count`, see [Configuration](#configuration)),
 a faint line, then every other app by how often you open it. The pane on the right
-shows the selected app's icon and description. Hover selects a row, a click opens it,
-and the wheel scrolls the list.
+shows the selected app's icon and description, and at its foot the prefixes below (on an
+empty search) or the selected row's keys. Hover selects a row, a click opens it, and the
+wheel scrolls the list.
 
-![The launcher on an empty search: five recent apps above a divider, then the rest](docs/screenshots/launcher.png)
+![The launcher on an empty search: five recent apps above a divider, then the rest, and the prefixes](docs/screenshots/launcher.png)
+
+| Typed first | Lists |
+|---|---|
+| `=` | [The calculator](#calculator) only |
+| `:` | [Emoji](#emoji) |
+| `;` | [The clipboard history](#clipboard-history) |
+| `~` or `/` | [Files in a folder](#files) |
+| `'` | [Files found by name](#files) |
 
 ### Search
 
-Typing fuzzy-searches installed apps, running windows (by title), commands on `$PATH`,
-and ends with a row that searches the web with DuckDuckGo in Firefox. Matched letters
-are highlighted. `!w`, `!aw`, `!yt` and other DuckDuckGo bangs work in the web row.
+Typing fuzzy-searches installed apps, running windows (by title), [snippets](#snippets),
+[session commands](#session-commands), commands on `$PATH`, and ends with a row that
+searches the web with DuckDuckGo in Firefox. Matched letters are highlighted. `!w`, `!aw`,
+`!yt` and other DuckDuckGo bangs work in the web row.
+
+Apps you open often rank higher, and that fades: a use counts half as much after 30
+days. Woodhouse also learns what you type for what: once you have picked an app twice
+after typing the start of a word (`fi` → Files), that app leads whenever you type it again;
+the habit fades over a few weeks if you stop.
 
 ![Searching "nvim": the Neovim app, two open nvim windows, the nvim command and a web search](docs/screenshots/search.png)
 
@@ -66,6 +83,74 @@ minute until it works. Until they arrive, currency text searches the web.
 
 ![10 USD -> EUR: the result in euros, then a web-search row](docs/screenshots/currency.png)
 
+### Clipboard history
+
+Woodhouse keeps what you copy: text (up to 1 MiB) and PNG images (up to 16 MiB), newest
+first, with pinned entries at the top. `;` (or `woodhouse clipboard`, Super+Shift+V) lists
+it; words after the `;` filter it. Enter copies an entry back, Ctrl+S pins or unpins it,
+Ctrl+D deletes it. The right pane shows the whole text or the image. Copying something
+again moves it to the top.
+
+![The clipboard history: a pinned note at the top, then four entries; the note shown whole on the right](docs/screenshots/clipboard.png)
+
+Entries are kept for `clipboard_days` (30) up to `clipboard_max_items` (200); pinned ones
+stay. They live in `$XDG_STATE_HOME/woodhouse/clipboard/` (files 0600, folder 0700).
+Copies that a password manager marks as secret (`x-kde-passwordManagerHint`, as KeePassXC
+and `wl-copy --sensitive` do) are never read or stored; managers that do not mark them
+(Bitwarden, browsers) are recorded like anything else, so set `clipboard_max_items = 0`
+if that matters to you. Only the primary clipboard is kept, not the middle-click selection.
+
+### Emoji
+
+`:` then a name or a GitHub shortcode (`:tada`, `:thumbs`, `:red heart`) lists emoji; Enter
+copies one. A bare `:` lists the ones you use first. They are drawn in one colour here;
+the copy is the real emoji. Ones egui cannot draw (very new ones, families and other joined
+sequences) show a smiley but copy fine.
+
+![:heart lists red heart, heart suit, smiling face with heart-eyes and more, with their shortcodes](docs/screenshots/emoji.png)
+
+### Files
+
+`~/…` or `/…` lists that folder, the last part filtering it (folders first; hidden ones
+only once you type a dot). Tab goes into the selected folder. `'` then words finds files
+by name: in your home folder with `fd` (it skips hidden and git-ignored files unless the
+search has a dot), elsewhere with plocate's database. Enter opens with the default app,
+Shift+Enter opens the containing folder, Alt+Enter copies the path, and Ctrl+Enter runs
+the typed text as a command.
+
+![~/ lists Documents, Downloads, Music and the other folders, then files](docs/screenshots/files.png)
+
+### Session commands
+
+Lock, Log out, Suspend, Hibernate (when the system supports it), Reboot, Power off and
+Reload sway appear when you type their names (or `shutdown`, `restart`, `sleep`, `logout`…).
+Log out, Reboot and Power off need a second Enter; any other key cancels.
+
+![reboot: the Reboot row saying "Enter again to reboot"](docs/screenshots/system.png)
+
+### Snippets
+
+Text you paste often goes in the `[snippets]` section of
+[woodhouse.ini](#configuration), one `name = text` per line (`\n` starts a new line).
+Typing a snippet's name lists it (an exact name comes first); Enter copies the text.
+
+```ini
+[snippets]
+sig = Matt\nSent from my desk
+shrug = ¯\_(ツ)_/¯
+```
+
+### dmenu for scripts
+
+`woodhouse dmenu` works like `dmenu` or `rofi -dmenu`: it shows the lines it reads on
+stdin, prints the one you choose and exits 0. Enter with nothing matching, or Ctrl+Enter,
+prints what you typed instead; Esc prints nothing and exits 1. It keeps no search
+history. Up to 50 000 lines.
+
+```sh
+choice=$(printf 'Wi-Fi\nBluetooth\nDisplays\n' | woodhouse dmenu -p 'Settings') && echo "$choice"
+```
+
 ### Search history
 
 Up on an empty search lists past searches, most recent first; Up and Down step through
@@ -88,9 +173,12 @@ Launcher:
 
 | Key | What it does |
 |---|---|
-| Enter | Launch the app (or focus it if running), switch to the window, run the command, search the web, or copy the calculator result |
-| Shift+Enter | Open a second instance of a running app |
-| Ctrl+Enter | Run the typed text as a shell command |
+| Enter | Launch the app (or focus it if running), switch to the window, run the command, search the web, open the file, or copy the calculator result, emoji, snippet or clipboard entry |
+| Shift+Enter | Open a second instance of a running app; open a file's folder |
+| Ctrl+Enter | Run the typed text as a shell command (in dmenu: print it) |
+| Alt+Enter | Copy a file's path |
+| Tab | Go into the selected folder; elsewhere the same as Down |
+| Ctrl+S / Ctrl+D | Pin or unpin / delete a clipboard entry |
 | Up / Down | Move the selection; Up on an empty search shows past searches |
 | Ctrl+V, Shift+Insert | Paste the clipboard into the search |
 | Esc | Clear the typed text; on an empty search, close |
@@ -107,8 +195,13 @@ written with the defaults on first start and read when the daemon starts, so res
 | Key | Default | What it does |
 |---|---|---|
 | `recent_items_count` | `6` | Recently opened apps listed first on an empty search; `0` lists none |
+| `clipboard_max_items` | `200` | Clipboard entries kept (pinned ones count but are never dropped); `0` records nothing |
+| `clipboard_days` | `30` | Days an unpinned clipboard entry is kept |
+| `[snippets]` | | `name = text` lines, see [Snippets](#snippets) |
 
-Recently opened apps are kept in `$XDG_STATE_HOME/woodhouse/recents.txt`.
+Recently opened apps, usage and search history are kept in `$XDG_STATE_HOME/woodhouse/`
+(`recents.txt`, `history.tsv`, `adaptive.tsv`, `queries.txt`), the clipboard history in
+its `clipboard/` folder.
 
 ## Install
 
