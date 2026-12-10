@@ -47,6 +47,7 @@ fn main() -> std::io::Result<()> {
             let (icon_req, icon_rx) = mpsc::channel::<String>();
             icons::spawn_loader(icon_rx, tx.clone());
             let state = history::state_dir();
+            calc::warm();
             let cfg = config::load(&config::path());
             let d = daemon::Daemon::new(history::History::load(&state), Some(state), cfg.recent_items_count);
             return wl::run(d, updates, tx, watch_poke, icon_req).map_err(std::io::Error::other);

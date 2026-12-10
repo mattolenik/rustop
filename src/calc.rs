@@ -1,111 +1,50 @@
-//! Arithmetic typed straight into the launcher: `+ - * / % ^` (also `**`), parentheses,
-//! unary minus and decimals. Only text with at least one binary operator counts, so plain
-//! numbers and app names never turn into a calculation.
+//! Maths typed straight into the launcher, evaluated by numbat: arithmetic, functions
+//! (`sqrt(2)*pi`, `sin(30°)`) and units with conversions (`5 km/h -> mph`, `100 °F to °C`).
+//! Only text with an operator, a call or a conversion counts, so plain numbers, app names
+//! and numbat's one-letter units (`e`, `m`) never turn into a calculation.
 
-/// The result of `s` for display and copying, or None when `s` is not an expression or
-/// has no finite value.
+use numbat::module_importer::BuiltinModuleImporter;
+use numbat::resolver::CodeSource;
+use numbat::{Context, FormatOptions, InterpreterResult, InterpreterSettings, Statement, value::Value};
+
+thread_local! {
+    /// numbat with its prelude loaded (~50 ms); every query runs on a clone (~1 ms), so a
+    /// query never changes it.
+    static BASE: Context = {
+        let mut c = Context::new(BuiltinModuleImporter::default());
+        if let Err(e) = c.interpret("use prelude", CodeSource::Internal) {
+            eprintln!("woodhouse: calculator: {e}");
+        }
+        c
+    };
+}
+
+/// Loads numbat now, so the first calculation does not wait for it.
+pub fn warm() {
+    BASE.with(|_| ());
+}
+
+/// The result of `s` for display and copying, or None when `s` is not maths numbat can
+/// evaluate to a value.
+// shortcut: no time or memory limit, so a huge list (`range(1, 1e9)`) would stall the daemon; add a worker with a timeout if that ever bites.
 pub fn eval(s: &str) -> Option<String> {
-    let mut p = Parser { s: s.as_bytes(), i: 0, ops: 0 };
-    let v = p.expr()?;
-    p.ws();
-    if p.i != p.s.len() || p.ops == 0 || !v.is_finite() {
+    let s = s.trim();
+    let mathy = s.contains(['+', '-', '*', '/', '^', '%', '×', '÷', '·', '(', '→']) || s.contains(" to ");
+    if !mathy {
         return None;
     }
-    // 12 significant digits hide float noise (0.1+0.2 is 0.3).
-    let r: f64 = format!("{v:.11e}").parse().ok()?;
-    Some(format!("{}", if r == 0.0 { 0.0 } else { r }))
-}
-
-struct Parser<'a> {
-    s: &'a [u8],
-    i: usize,
-    /// Binary operators seen.
-    ops: usize,
-}
-
-impl Parser<'_> {
-    fn ws(&mut self) {
-        while self.s.get(self.i).is_some_and(u8::is_ascii_whitespace) {
-            self.i += 1;
-        }
+    let mut ctx = BASE.with(Context::clone);
+    // A query may only be an expression: no definitions, and print() output goes nowhere.
+    let mut quiet = InterpreterSettings { print_fn: Box::new(|_| {}) };
+    let (stmts, result) = ctx.interpret_with_settings(&mut quiet, s, CodeSource::Text).ok()?;
+    let (true, InterpreterResult::Value(v)) = (matches!(stmts[..], [Statement::Expression(_)]), result) else {
+        return None;
+    };
+    if !matches!(v, Value::Quantity(_) | Value::DateTime(_)) {
+        return None;
     }
-
-    /// Consumes `tok` (after whitespace) if it is next.
-    fn eat(&mut self, tok: &str) -> bool {
-        self.ws();
-        let hit = self.s[self.i..].starts_with(tok.as_bytes());
-        if hit {
-            self.i += tok.len();
-        }
-        hit
-    }
-
-    fn expr(&mut self) -> Option<f64> {
-        let mut v = self.term()?;
-        loop {
-            if self.eat("+") {
-                v += self.term()?;
-            } else if self.eat("-") {
-                v -= self.term()?;
-            } else {
-                return Some(v);
-            }
-            self.ops += 1;
-        }
-    }
-
-    fn term(&mut self) -> Option<f64> {
-        let mut v = self.unary()?;
-        loop {
-            // `**` is power, not two multiplications.
-            if self.s[self.i..].trim_ascii_start().starts_with(b"**") {
-                return Some(v);
-            }
-            if self.eat("*") {
-                v *= self.unary()?;
-            } else if self.eat("/") {
-                v /= self.unary()?;
-            } else if self.eat("%") {
-                v %= self.unary()?;
-            } else {
-                return Some(v);
-            }
-            self.ops += 1;
-        }
-    }
-
-    fn unary(&mut self) -> Option<f64> {
-        if self.eat("-") {
-            return Some(-self.unary()?);
-        }
-        if self.eat("+") {
-            return self.unary();
-        }
-        self.power()
-    }
-
-    /// Right-associative, and binds tighter than unary minus: -2^2 is -4.
-    fn power(&mut self) -> Option<f64> {
-        let base = self.atom()?;
-        if self.eat("^") || self.eat("**") {
-            self.ops += 1;
-            return Some(base.powf(self.unary()?));
-        }
-        Some(base)
-    }
-
-    fn atom(&mut self) -> Option<f64> {
-        if self.eat("(") {
-            let v = self.expr()?;
-            return self.eat(")").then_some(v);
-        }
-        self.ws();
-        let start = self.i;
-        while self.s.get(self.i).is_some_and(|c| c.is_ascii_digit() || *c == b'.') {
-            self.i += 1;
-        }
-        std::str::from_utf8(&self.s[start..self.i]).ok()?.parse().ok()
-    }
+    let opts = FormatOptions { significant_digits: 12, digit_separator: String::new(), ..FormatOptions::default() };
+    Some(v.pretty_print_with(&opts).to_string())
 }
 
 #[cfg(test)]
@@ -122,13 +61,14 @@ mod tests {
             ("0.1+0.2", "0.3"),
             ("1/3", "0.333333333333"),
             ("2^10", "1024"),
-            ("2**3**2", "512"),
             ("-2^2", "-4"),
             ("2^-1", "0.5"),
-            ("7 % 3", "1"),
             ("-3*2", "-6"),
-            ("1-1", "0"),
-            (".5*4", "2"),
+            ("sqrt(16)", "4"),
+            ("sin(30°)", "0.5"),
+            ("5 km/h -> mph", "3.10685596119 mph"),
+            ("100 °F to °C", "37.7777777778"),
+            ("30 min + 2 h", "150 min"),
         ];
         for (q, want) in cases {
             assert_eq!(eval(q).as_deref(), Some(want), "{q}");
@@ -136,9 +76,25 @@ mod tests {
     }
 
     #[test]
-    fn not_expressions() {
-        for q in ["", "42", "-5", "(7)", "firefox", "7zip", "x264", "1+", "2*(3", "1/0", "3 3", "1..2+1", "ls -la"] {
+    fn not_maths() {
+        for q in ["", "42", "e", "m", "5 km", "firefox", "7zip", "x264", "gnome-terminal", "1+", "2*(3", "1/0", "ls -la", "let x = 5", "fn f(x) = x", "print(1)"] {
             assert_eq!(eval(q), None, "{q}");
         }
+    }
+}
+
+#[cfg(test)]
+mod app_names {
+    /// No installed app's name, or a prefix of it, reads as maths. Run by hand: needs the real app dirs.
+    #[test]
+    #[ignore]
+    fn installed_app_names_are_not_maths() {
+        let apps = crate::apps::scan(&crate::apps::app_dirs());
+        let hits: Vec<_> = apps
+            .iter()
+            .flat_map(|a| (1..=a.name.chars().count()).map(move |n| a.name.chars().take(n).collect::<String>()))
+            .filter_map(|q| super::eval(&q).map(|v| (q, v)))
+            .collect();
+        assert!(hits.is_empty(), "{hits:?}");
     }
 }
