@@ -1199,6 +1199,7 @@ dependencies = [
  "wayland-client",
  "wayland-egl",
  "wayland-protocols",
+ "zbus",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 //! Starts every data worker on the shared update channel.
 use crate::model::Update;
-use crate::{brightness, net, sway, sys, volume, weather};
+use crate::{brightness, net, notif, sway, sys, volume, weather};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 
 /// Returns the brightness worker's step sender.
@@ -10,5 +10,6 @@ pub fn spawn_all(tx: Sender<Update>) -> std::sync::mpsc::Sender<i32> {
     net::spawn_worker(tx.clone());
     volume::spawn_worker(tx.clone());
     weather::spawn_worker(tx.clone());
+    notif::spawn_worker(tx.clone());
     brightness::spawn_worker(tx)
 }

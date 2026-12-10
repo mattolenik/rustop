@@ -101,6 +101,8 @@ pub struct BarState {
     pub weather: Option<Weather>,
     pub clock: (String, String),
     pub tray: Vec<TrayItem>,
+    /// Notification count and do-not-disturb, from ~/widgets/notifications; `None` until it answers.
+    pub notifications: Option<(u32, bool)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +119,7 @@ pub enum Update {
     Weather(Option<Weather>),
     Tick,
     Tray(Vec<TrayItem>),
+    Notifications(Option<(u32, bool)>),
     /// A loaded app icon at bar and preview size (None if none was found), from the icon loader.
     Icon(String, Option<egui::ColorImage>, Option<egui::ColorImage>),
 }

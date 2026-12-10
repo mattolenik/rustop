@@ -78,6 +78,12 @@ pub fn power(center: f32, right: f32) -> Action {
     popup("power-button", &[], center, right)
 }
 
+/// Toggles the notifications panel (`dnd`: do-not-disturb) over D-Bus; the panel places itself.
+pub fn notifications(dnd: bool) -> Action {
+    let script = "/home/matt/.local/bin/notifications-toggle";
+    if dnd { exec(&[script, "dnd"]) } else { exec(&[script]) }
+}
+
 pub fn spawn_detached(argv: &[String]) {
     let Some((prog, args)) = argv.split_first() else {
         eprintln!("statusbar: spawn_detached: empty argv");
@@ -148,6 +154,8 @@ mod tests {
         assert_eq!(calendar(1.0, 2.0), pop(&["/home/matt/.local/bin/fantical-toggle"], "me.olenik.fantical"));
         assert_eq!(weather(1.0, 2.0), pop(&["/home/matt/.local/bin/weather-toggle"], "me.olenik.weather"));
         assert_eq!(power(1.0, 2.0), pop(&["/home/matt/.local/bin/power-button-toggle"], "me.olenik.power-button"));
+        assert_eq!(notifications(false), Action::Exec(vec!["/home/matt/.local/bin/notifications-toggle".into()]));
+        assert_eq!(notifications(true), Action::Exec(vec!["/home/matt/.local/bin/notifications-toggle".into(), "dnd".into()]));
     }
 
     #[test]

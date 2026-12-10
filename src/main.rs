@@ -5,6 +5,7 @@ mod icons;
 mod lock;
 mod model;
 mod net;
+mod notif;
 mod sway;
 mod sys;
 mod theme;

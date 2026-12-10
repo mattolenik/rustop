@@ -50,6 +50,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         Update::Weather(w) => set(&mut s.weather, w),
         Update::Tick => set(&mut s.clock, clock::now_strings()),
         Update::Tray(t) => set(&mut s.tray, t),
+        Update::Notifications(n) => set(&mut s.notifications, n),
         Update::Icon(..) => false, // textures live in main
     }
 }
@@ -238,10 +239,29 @@ pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb:
     p.with_clip_rect(full.shrink2(vec2(PREVIEW_PAD, 0.0))).galley(pos2(x, title_y - title.size().y / 2.0), title, TEXT);
 }
 
+/// The notifications item: `󰂚 N` (accent) with notifications, `󰂜` (dim) without, `󰂛` (dim) in
+/// do-not-disturb, plus the count if any.
+pub fn notifications_label(state: Option<(u32, bool)>) -> (String, Color32) {
+    let (n, dnd) = state.unwrap_or_default();
+    let glyph = match (dnd, n) {
+        (true, _) => "\u{f009b}",
+        (false, 0) => "\u{f009c}",
+        _ => "\u{f009a}",
+    };
+    let label = if n > 0 { format!(" {glyph} {n} ") } else { format!(" {glyph} ") };
+    (label, if n > 0 && !dnd { ACCENT } else { DIM })
+}
+
 /// Drawn right to left, so items come in reverse order.
 fn right_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>) {
     let right = ui.max_rect().right(); // popups stay inside the bar's width
     ui.add_space(PAD);
+    let (label, color) = notifications_label(s.notifications);
+    let r = text(ui, &label, color, None);
+    if r.clicked() || r.secondary_clicked() {
+        acts.push(actions::notifications(r.secondary_clicked()));
+    }
+    gap(ui, GAP);
     let r = text(ui, " \u{f0425} ", URGENT, None);
     if r.clicked() {
         acts.push(actions::power(r.rect.center().x, right));
@@ -603,5 +623,19 @@ mod tests {
         pass(&ctx, &state(Vec::new()), Vec::new());
         assert!(test_rects::get("cpu").is_some());
         assert!(test_rects::get("scratch").is_none());
+    }
+}
+
+#[cfg(test)]
+mod notif_tests {
+    use super::*;
+    use crate::theme::DIM;
+
+    #[test]
+    fn notifications_label_shows_count_and_dnd() {
+        assert_eq!(notifications_label(None), (" \u{f009c} ".into(), DIM));
+        assert_eq!(notifications_label(Some((0, false))), (" \u{f009c} ".into(), DIM));
+        assert_eq!(notifications_label(Some((3, false))), (" \u{f009a} 3 ".into(), ACCENT));
+        assert_eq!(notifications_label(Some((3, true))), (" \u{f009b} 3 ".into(), DIM));
     }
 }
