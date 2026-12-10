@@ -28,7 +28,8 @@ Launcher (Super+Space / Super+D / the bar's Apps button):
 - Maths shows its result as the first row: `3*3+2`, `sqrt(2)*pi`, `sin(30°)`,
   `5 km/h -> mph`, `100 °F to °C`, `30 min + 2 h` ([numbat](https://numbat.dev/) syntax).
   Enter copies it to the clipboard, and the row below searches the web for it instead.
-  Text needs an operator, a call or a conversion to count, so `42` or `e` search as usual.
+  Text needs an operator, a call or a conversion to count, so `42` or `e` search as usual;
+  a leading `=` always calculates (`=e`, `=5 km`) and lists nothing else.
 - Enter launches (or focuses the running app); Shift+Enter opens a second instance.
 - Up on an empty query shows past searches. `!w`, `!aw`, `!yt` etc. are DuckDuckGo bangs.
 - Ctrl+Enter runs the typed text as a shell command.

@@ -1,7 +1,8 @@
 //! Maths typed straight into the launcher, evaluated by numbat: arithmetic, functions
 //! (`sqrt(2)*pi`, `sin(30°)`) and units with conversions (`5 km/h -> mph`, `100 °F to °C`).
 //! Only text with an operator, a call or a conversion counts, so plain numbers, app names
-//! and numbat's one-letter units (`e`, `m`) never turn into a calculation.
+//! and numbat's one-letter units (`e`, `m`) never turn into a calculation; a leading `=`
+//! skips that check.
 
 use numbat::module_importer::BuiltinModuleImporter;
 use numbat::resolver::CodeSource;
@@ -28,9 +29,12 @@ pub fn warm() {
 /// evaluate to a value.
 // shortcut: no time or memory limit, so a huge list (`range(1, 1e9)`) would stall the daemon; add a worker with a timeout if that ever bites.
 pub fn eval(s: &str) -> Option<String> {
-    let s = s.trim();
+    let (s, forced) = match s.trim().strip_prefix('=') {
+        Some(rest) => (rest.trim(), true),
+        None => (s.trim(), false),
+    };
     let mathy = s.contains(['+', '-', '*', '/', '^', '%', '×', '÷', '·', '(', '→']) || s.contains(" to ");
-    if !mathy {
+    if !forced && !mathy {
         return None;
     }
     let mut ctx = BASE.with(Context::clone);
@@ -73,6 +77,15 @@ mod tests {
         for (q, want) in cases {
             assert_eq!(eval(q).as_deref(), Some(want), "{q}");
         }
+    }
+
+    #[test]
+    fn equals_prefix_forces_maths() {
+        assert_eq!(eval("=e").as_deref(), Some("2.71828182846"));
+        assert_eq!(eval(" = 42").as_deref(), Some("42"));
+        assert_eq!(eval("=3*3+2").as_deref(), Some("11"));
+        assert_eq!(eval("=firefox"), None);
+        assert_eq!(eval("="), None);
     }
 
     #[test]

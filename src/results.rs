@@ -40,6 +40,10 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
         order.retain(|i| !inp.recents.contains(i));
         return inp.recents.iter().chain(&order).map(|&i| row(i, vec![])).collect();
     }
+    // `=` asks for maths only: its result, or nothing while it does not evaluate.
+    if query.starts_with('=') {
+        return crate::calc::eval(query).map(Row::Calc).into_iter().collect();
+    }
     // An expression gets its result, with a web search just below for when it was not meant.
     if let Some(v) = crate::calc::eval(query) {
         return vec![Row::Calc(v), Row::Web(query.into())];
@@ -131,6 +135,13 @@ mod tests {
     fn expression_gets_result_then_web() {
         let apps = [app("a.desktop", "Alpha")];
         assert_eq!(run("3*3+2", &apps, &[], &cmds(&["ls"]), &[], &[]), vec![Row::Calc("11".into()), Row::Web("3*3+2".into())]);
+    }
+
+    #[test]
+    fn equals_prefix_is_calculation_only() {
+        let apps = [app("e.desktop", "Eye of GNOME")];
+        assert_eq!(run("=e", &apps, &[], &cmds(&[]), &[], &[]), vec![Row::Calc("2.71828182846".into())]);
+        assert_eq!(run("=3*", &apps, &[], &cmds(&[]), &[], &[]), vec![]);
     }
 
     #[test]
