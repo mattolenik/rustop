@@ -487,7 +487,12 @@ impl Daemon {
 
     fn finish_launch(&mut self, effect: Effect, key: Option<String>, query: &str) -> Vec<Effect> {
         if let Some(k) = key {
-            self.history.bump(&k);
+            let now = crate::history::now_secs();
+            self.history.bump(&k, now);
+            // Only apps are ranked by what was typed before picking them.
+            if k.starts_with("app:") {
+                self.history.adapt(query, &k, now);
+            }
         }
         self.history.push_query(query);
         if let Some(tx) = &self.saver {
@@ -565,7 +570,10 @@ impl Daemon {
 
     fn rebuild(&mut self) {
         let h = &self.history;
-        let usage = |k: &str| h.count(k);
+        let now = crate::history::now_secs();
+        let usage = |k: &str| (h.frecency(k, now) * 100.0) as u32;
+        let adapted = h.adaptive(self.launcher.query.trim(), now);
+        let adaptive = |k: &str| adapted.get(k).map_or(0, |u| (u * 100.0) as u32);
         // Most recent first: results keeps this order among equal scores.
         let mru = self.mru.order();
         let mut wins = self.snapshot.wins.clone();
@@ -591,6 +599,7 @@ impl Daemon {
                 windows: &wins,
                 commands: &self.commands,
                 usage: &usage,
+                adaptive: &adaptive,
                 recents: &recents,
                 clips: &clips,
                 files: file_req.is_some().then_some(self.files.len()),
@@ -755,7 +764,7 @@ mod tests {
         d.on_msg(Msg::Ctl(Cmd::Apps));
         type_query(&mut d, ":thumbs");
         assert_eq!(d.on_key(Key::Enter), vec![Effect::Copy(ClipData::Text("👍".into())), Effect::Hide]);
-        assert!(d.history.count("emoji:👍") > 0);
+        assert!(d.history.frecency("emoji:👍", crate::history::now_secs()) > 0.0);
         assert!(d.history.queries().is_empty(), "emoji searches stay out of the search history");
         d.on_msg(Msg::Ctl(Cmd::Apps));
         type_query(&mut d, ":");
@@ -811,6 +820,23 @@ mod tests {
         let (mut d, s) = browsing("/usr/s");
         d.on_msg(Msg::Files { seq: s, query: "/usr/s".into(), hits: vec![hit("/usr/share/x.txt", false)] });
         assert_eq!(d.on_key(Key::Enter), vec![argv(&["xdg-open", "/usr/share/x.txt"]), Effect::Hide]);
+    }
+
+    #[test]
+    fn two_picks_teach_the_query() {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Apps(vec![app("firefox.desktop", "Firefox"), app("files.desktop", "Gnome Files")]));
+        let first = |d: &Daemon| match &d.rows()[0] { Row::App { idx, .. } => d.apps()[*idx].name.clone(), r => format!("{r:?}") };
+        for _ in 0..2 {
+            d.on_msg(Msg::Ctl(Cmd::Apps));
+            type_query(&mut d, "fi");
+            assert_eq!(first(&d), "Firefox");
+            d.on_key(Key::Down);
+            d.on_key(Key::Enter);
+        }
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, "f");
+        assert_eq!(first(&d), "Gnome Files", "picked twice after typing fi");
     }
 
     #[test]
@@ -990,12 +1016,12 @@ mod tests {
     fn activation_bumps_usage() {
         let mut d = hidden_firefox();
         d.on_key(Key::Enter);
-        assert_eq!(d.history.count("app:firefox.desktop"), 1);
+        assert!((d.history.frecency("app:firefox.desktop", crate::history::now_secs()) - 1.0).abs() < 1e-3);
         assert_eq!(d.history.queries(), ["fire"]);
         d.on_msg(Msg::Ctl(Cmd::Apps));
         type_query(&mut d, "ls -la");
         assert_eq!(d.on_key(Key::CtrlEnter), vec![Effect::Shell("ls -la".into(), None), Effect::Hide]);
-        assert_eq!(d.history.count("cmd:ls"), 1);
+        assert!((d.history.frecency("cmd:ls", crate::history::now_secs()) - 1.0).abs() < 1e-3);
     }
 
     #[test]

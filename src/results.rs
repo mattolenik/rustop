@@ -35,6 +35,8 @@ pub struct Inputs<'a> {
     pub windows: &'a [Win],
     pub commands: &'a Commands,
     pub usage: &'a dyn Fn(&str) -> u32,
+    /// How strongly the typed query led to picking this key before (0: never).
+    pub adaptive: &'a dyn Fn(&str) -> u32,
     /// Apps to list first on an empty query, most recent first.
     pub recents: &'a [usize],
     /// The clipboard history, as listed (pins first, newest first).
@@ -74,7 +76,7 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
         return vec![Row::Calc(v), Row::Web(query.into())];
     }
 
-    let mut apps: Vec<(i32, u32, usize, Vec<usize>)> = Vec::new();
+    let mut apps: Vec<(u32, i32, u32, usize, Vec<usize>)> = Vec::new();
     for (i, a) in inp.apps.iter().enumerate() {
         let exec = a.exec.split_whitespace().next().and_then(|e| e.rsplit('/').next()).unwrap_or("");
         let secondary = a.generic.iter().map(String::as_str).chain(a.keywords.iter().map(String::as_str)).chain([exec]);
@@ -83,11 +85,13 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
         let best = by_name.as_ref().map(|m| m.score).max(other);
         if let Some(s) = best {
             let hl = by_name.map(|m| m.positions).unwrap_or_default();
-            apps.push((s, usage(format!("app:{}", a.id)), i, hl));
+            let key = format!("app:{}", a.id);
+            apps.push(((inp.adaptive)(&key), s, usage(key), i, hl));
         }
     }
-    apps.sort_by_key(|(s, u, i, _)| (std::cmp::Reverse(*s), std::cmp::Reverse(*u), inp.apps[*i].name.to_lowercase()));
-    rows.extend(apps.into_iter().map(|(_, _, i, hl)| row(i, hl)));
+    // What was picked after typing this before comes first, then the best match, then use.
+    apps.sort_by_key(|(ad, s, u, i, _)| (std::cmp::Reverse(*ad), std::cmp::Reverse(*s), std::cmp::Reverse(*u), inp.apps[*i].name.to_lowercase()));
+    rows.extend(apps.into_iter().map(|(_, _, _, i, hl)| row(i, hl)));
 
     let mut wins: Vec<(i32, i64, Vec<usize>)> = inp
         .windows
@@ -193,7 +197,7 @@ mod tests {
     fn run_all(q: &str, apps: &[App], wins: &[Win], c: &Commands, running: &[&str], usage: &[(&str, u32)], recents: &[usize], clips: &[&Entry]) -> Vec<Row> {
         let running = running.iter().map(|s| s.to_string()).collect();
         let f = |k: &str| usage.iter().find(|(n, _)| *n == k).map_or(0, |(_, v)| *v);
-        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, recents, clips, files: None })
+        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, adaptive: &|_| 0, recents, clips, files: None })
     }
 
     fn clip_store(texts: &[&str]) -> crate::clipboard::Store {
@@ -330,6 +334,17 @@ mod tests {
         let rows = run("", &apps, &[win(1, "x")], &cmds(&["ls"]), &[], &[("app:b.desktop", 3)]);
         let idx: Vec<usize> = rows.iter().map(|r| match r { Row::App { idx, .. } => *idx, _ => 99 }).collect();
         assert_eq!(idx, [1, 0, 2]);
+    }
+
+    #[test]
+    fn adaptive_beats_match_score() {
+        let apps = [app("ff.desktop", "Firefox"), app("files.desktop", "Gnome Files")];
+        let running = HashSet::new();
+        let ad = |k: &str| u32::from(k == "app:files.desktop") * 190;
+        let rows = build("fi", &Inputs { apps: &apps, running: &running, windows: &[], commands: &cmds(&[]), usage: &|_| 0, adaptive: &ad, recents: &[], clips: &[], files: None });
+        assert!(matches!(rows[0], Row::App { idx: 1, .. }), "{rows:?}");
+        let rows = run("fi", &apps, &[], &cmds(&[]), &[], &[]);
+        assert!(matches!(rows[0], Row::App { idx: 0, .. }), "without it, the match decides: {rows:?}");
     }
 
     #[test]
