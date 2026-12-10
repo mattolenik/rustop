@@ -5,6 +5,12 @@ pub struct Match {
     pub positions: Vec<usize>,
 }
 
+/// Whether every char of `q` occurs in `t` in order, ignoring case: a cheap test before `score`.
+pub fn is_subsequence(q: &str, t: &str) -> bool {
+    let mut t = t.chars().flat_map(char::to_lowercase);
+    q.chars().flat_map(char::to_lowercase).all(|c| t.any(|x| x == c))
+}
+
 /// Best-scoring alignment (DP over query x text); texts are short names, so O(q*n^2) is fine.
 pub fn score(query: &str, text: &str) -> Option<Match> {
     let lower = |c: char| c.to_lowercase().next().unwrap_or(c);

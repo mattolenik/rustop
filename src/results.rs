@@ -28,6 +28,8 @@ pub enum Row {
     File(usize),
     /// `snippets[idx]`; `hl` indexes its name.
     Snippet { idx: usize, hl: Vec<usize> },
+    /// A dmenu item.
+    Dmenu { idx: usize, hl: Vec<usize> },
 }
 
 pub struct Inputs<'a> {
@@ -47,11 +49,16 @@ pub struct Inputs<'a> {
     pub files: Option<usize>,
     /// Name and text.
     pub snippets: &'a [(String, String)],
+    /// Some while a script's dmenu is shown: its lines are the only rows.
+    pub dmenu: Option<&'a [String]>,
 }
 
 pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
     let usage = |k: String| (inp.usage)(&k);
     let row = |idx: usize, hl| Row::App { idx, running: inp.running.contains(&inp.apps[idx].id), hl };
+    if let Some(items) = inp.dmenu {
+        return dmenu_rows(query, items);
+    }
     let mut rows = Vec::new();
     if query.is_empty() {
         let mut order: Vec<usize> = (0..inp.apps.len()).collect();
@@ -124,6 +131,21 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
     }
     rows.push(Row::Web(query.into()));
     rows
+}
+
+/// A dmenu's lines matching `q`, best first (the script's order on ties); all of them when empty.
+fn dmenu_rows(q: &str, items: &[String]) -> Vec<Row> {
+    if q.is_empty() {
+        return (0..items.len()).map(|idx| Row::Dmenu { idx, hl: Vec::new() }).collect();
+    }
+    let mut hits: Vec<(i32, usize, Vec<usize>)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| matcher::is_subsequence(q, t))
+        .filter_map(|(i, t)| matcher::score(q, t).map(|m| (m.score, i, m.positions)))
+        .collect();
+    hits.sort_by_key(|(s, i, _)| (std::cmp::Reverse(*s), *i));
+    hits.into_iter().map(|(_, idx, hl)| Row::Dmenu { idx, hl }).collect()
 }
 
 /// Entries containing every word of `q` (any case), as listed; `hl` marks the first word.
@@ -212,7 +234,7 @@ mod tests {
     fn run_all(q: &str, apps: &[App], wins: &[Win], c: &Commands, running: &[&str], usage: &[(&str, u32)], recents: &[usize], clips: &[&Entry]) -> Vec<Row> {
         let running = running.iter().map(|s| s.to_string()).collect();
         let f = |k: &str| usage.iter().find(|(n, _)| *n == k).map_or(0, |(_, v)| *v);
-        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, adaptive: &|_| 0, recents, clips, files: None, snippets: &[] })
+        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, adaptive: &|_| 0, recents, clips, files: None, snippets: &[], dmenu: None })
     }
 
     fn clip_store(texts: &[&str]) -> crate::clipboard::Store {
@@ -356,7 +378,7 @@ mod tests {
         let apps = [app("ff.desktop", "Firefox"), app("files.desktop", "Gnome Files")];
         let running = HashSet::new();
         let ad = |k: &str| u32::from(k == "app:files.desktop") * 190;
-        let rows = build("fi", &Inputs { apps: &apps, running: &running, windows: &[], commands: &cmds(&[]), usage: &|_| 0, adaptive: &ad, recents: &[], clips: &[], files: None, snippets: &[] });
+        let rows = build("fi", &Inputs { apps: &apps, running: &running, windows: &[], commands: &cmds(&[]), usage: &|_| 0, adaptive: &ad, recents: &[], clips: &[], files: None, snippets: &[], dmenu: None });
         assert!(matches!(rows[0], Row::App { idx: 1, .. }), "{rows:?}");
         let rows = run("fi", &apps, &[], &cmds(&[]), &[], &[]);
         assert!(matches!(rows[0], Row::App { idx: 0, .. }), "without it, the match decides: {rows:?}");
@@ -366,7 +388,7 @@ mod tests {
     fn snippet_rows_after_windows() {
         let snippets = [("sig".to_string(), "Matt".to_string()), ("address".to_string(), "1 Main St".to_string())];
         let running = HashSet::new();
-        let inp = |s| Inputs { apps: &[], running: &running, windows: &[], commands: s, usage: &|_| 0, adaptive: &|_| 0, recents: &[], clips: &[], files: None, snippets: &snippets };
+        let inp = |s| Inputs { apps: &[], running: &running, windows: &[], commands: s, usage: &|_| 0, adaptive: &|_| 0, recents: &[], clips: &[], files: None, snippets: &snippets, dmenu: None };
         let c = cmds(&["signal"]);
         let rows = build("sig", &inp(&c));
         assert_eq!(rows[0], Row::Snippet { idx: 0, hl: vec![0, 1, 2] });

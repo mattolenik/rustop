@@ -21,12 +21,6 @@ pub fn drawable(e: &str, has_glyph: impl Fn(char) -> bool) -> bool {
     !chars.contains(&'\u{200d}') && chars.iter().all(|&c| has_glyph(c))
 }
 
-/// Whether every char of `q` occurs in `t` in order, ignoring case: a cheap test before scoring.
-fn subsequence(q: &str, t: &str) -> bool {
-    let mut t = t.chars().flat_map(char::to_lowercase);
-    q.chars().flat_map(char::to_lowercase).all(|c| t.any(|x| x == c))
-}
-
 /// Emoji matching `q` by name or shortcode, best first (ties: more used first), with the
 /// matched positions in the name. Empty `q`: the used ones by use, then the table in order.
 pub fn search(q: &str, usage: &dyn Fn(&str) -> u32) -> Vec<(&'static str, Vec<usize>)> {
@@ -39,8 +33,8 @@ pub fn search(q: &str, usage: &dyn Fn(&str) -> u32) -> Vec<(&'static str, Vec<us
     }
     let mut hits: Vec<(i32, u32, &'static str, Vec<usize>)> = emojis::iter()
         .filter_map(|e| {
-            let by_name = subsequence(q, e.name()).then(|| matcher::score(q, e.name())).flatten();
-            let by_code = e.shortcodes().filter(|c| subsequence(q, c)).filter_map(|c| matcher::score(q, c)).map(|m| m.score).max();
+            let by_name = matcher::is_subsequence(q, e.name()).then(|| matcher::score(q, e.name())).flatten();
+            let by_code = e.shortcodes().filter(|c| matcher::is_subsequence(q, c)).filter_map(|c| matcher::score(q, c)).map(|m| m.score).max();
             let best = by_name.as_ref().map(|m| m.score).max(by_code)?;
             let hl = by_name.filter(|m| m.score == best).map(|m| m.positions).unwrap_or_default();
             Some((best, usage(&key(e.as_str())), e.as_str(), hl))
