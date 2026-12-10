@@ -18,27 +18,84 @@ Design: [docs/superpowers/specs/2026-12-08-woodhouse-design.md](docs/superpowers
 Clients talk to the daemon over `$XDG_RUNTIME_DIR/woodhouse.sock`; if it is not
 running they start the service and retry.
 
+## Features
+
+### Launcher
+
+Super+Space, Super+D or the bar's Apps button opens it. An empty search lists the apps
+you opened most recently (`recent_items_count`, see [Configuration](#configuration)),
+a faint line, then every other app by how often you open it. The pane on the right
+shows the selected app's icon and description. Hover selects a row, a click opens it,
+and the wheel scrolls the list.
+
+![The launcher on an empty search: five recent apps above a divider, then the rest](docs/screenshots/launcher.png)
+
+### Search
+
+Typing fuzzy-searches installed apps, running windows (by title), commands on `$PATH`,
+and ends with a row that searches the web with DuckDuckGo in Firefox. Matched letters
+are highlighted. `!w`, `!aw`, `!yt` and other DuckDuckGo bangs work in the web row.
+
+![Searching "nvim": the Neovim app, two open nvim windows, the nvim command and a web search](docs/screenshots/search.png)
+
+### Running apps and windows
+
+Enter on an app that is already running focuses it, bringing it out of the scratchpad
+if it was hidden; Shift+Enter opens a second instance. A running window's row shows its
+workspace, and the right pane a live thumbnail of it.
+
+![The "nvim calc.rs" window selected, with a live thumbnail of it](docs/screenshots/window.png)
+
+### Calculator
+
+Maths shows its result as the first row, evaluated by [numbat](https://numbat.dev/):
+arithmetic (`3*3+2`), functions (`sqrt(2)*pi`, `sin(30°)`) and units with conversions
+(`5 km/h -> mph`, `100 °F to °C`, `30 min + 2 h`). Enter copies the result to the
+clipboard; the row below searches the web for the text instead.
+
+![5 km/h -> mph: the result 3.10685596119 mph, then a web-search row](docs/screenshots/calc.png)
+
+Text needs an operator, a call or a conversion to count, so `42`, `e` or an app name
+search as usual. A leading `=` always calculates (`=e`, `=5 km`) and lists nothing else.
+
+![=sqrt(2)*pi: only the result row](docs/screenshots/equals.png)
+
+Currencies (`10 USD -> EUR`) use the European Central Bank's daily rates (29
+currencies), downloaded in the background when the daemon starts and retried every
+minute until it works. Until they arrive, currency text searches the web.
+
+![10 USD -> EUR: the result in euros, then a web-search row](docs/screenshots/currency.png)
+
+### Search history
+
+Up on an empty search lists past searches, most recent first; Up and Down step through
+them, Enter puts one back in the search box, and Esc returns to the search.
+
+![Up on an empty search: five past searches](docs/screenshots/history.png)
+
+### Window switcher
+
+Alt+Tab (Alt+Shift+Tab backwards) shows every window as a live thumbnail, most recently
+used first and minimized ones last. Hold Alt and press Tab to step; release Alt to
+switch. A quick Alt+Tab goes straight to the previous window.
+
+![The window switcher with three window thumbnails, the second selected](docs/screenshots/switcher.png)
+
 ## Keys
 
-Launcher (Super+Space / Super+D / the bar's Apps button):
+Launcher:
 
-- An empty search lists the apps you opened most recently, a faint line, then every
-  other app by how often you open it.
-- Type to fuzzy-search apps, running windows, commands on `$PATH` and a web-search row.
-- Maths shows its result as the first row: `3*3+2`, `sqrt(2)*pi`, `sin(30°)`,
-  `5 km/h -> mph`, `100 °F to °C`, `30 min + 2 h` ([numbat](https://numbat.dev/) syntax).
-  Enter copies it to the clipboard, and the row below searches the web for it instead.
-  Text needs an operator, a call or a conversion to count, so `42` or `e` search as usual;
-  a leading `=` always calculates (`=e`, `=5 km`) and lists nothing else. Currencies
-  (`10 USD -> EUR`) use the ECB's daily rates, downloaded when the daemon starts.
-- Enter launches (or focuses the running app); Shift+Enter opens a second instance.
-- Up on an empty query shows past searches. `!w`, `!aw`, `!yt` etc. are DuckDuckGo bangs.
-- Ctrl+Enter runs the typed text as a shell command.
-- Ctrl+V or Shift+Insert pastes the clipboard into the search.
-- Esc clears the typed text; Esc on an empty search closes. A click outside also closes.
+| Key | What it does |
+|---|---|
+| Enter | Launch the app (or focus it if running), switch to the window, run the command, search the web, or copy the calculator result |
+| Shift+Enter | Open a second instance of a running app |
+| Ctrl+Enter | Run the typed text as a shell command |
+| Up / Down | Move the selection; Up on an empty search shows past searches |
+| Ctrl+V, Shift+Insert | Paste the clipboard into the search |
+| Esc | Clear the typed text; on an empty search, close |
+| Click outside | Close |
 
-Switcher (Alt+Tab / Alt+Shift+Tab): windows in most-recently-used order, minimized
-ones last. A quick tap goes to the previous window; hold Alt to step, release to switch.
+Switcher: Alt+Tab / Alt+Shift+Tab to step while Alt is held, release Alt to switch.
 
 ## Configuration
 
