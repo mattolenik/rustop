@@ -383,6 +383,8 @@ impl Daemon {
                 fx.extend(self.hide());
                 return fx;
             }
+            // Emoji searches are not worth remembering: an empty query keeps them out of history.
+            Some(Row::Emoji { e, .. }) => return self.finish_launch(Effect::Copy(ClipData::Text(e.to_string())), Some(crate::emoji::key(e)), ""),
             Some(Row::System { idx, .. }) => {
                 let a = &crate::system::ACTIONS[*idx];
                 if a.confirm.is_some() && armed != Some(*idx) {
@@ -460,6 +462,7 @@ impl Daemon {
             Row::Calc(v) => format!("calc:{v}"),
             Row::System { idx, .. } => format!("sys:{idx}"),
             Row::Clip { id, .. } => format!("clip:{id}"),
+            Row::Emoji { e, .. } => crate::emoji::key(e),
         })
     }
 
@@ -650,6 +653,19 @@ mod tests {
         assert_eq!(d.take_image_request(), None, "still the image on screen");
         assert!(d.clips().get(id).is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn emoji_enter_copies_and_counts() {
+        let mut d = daemon(vec![], None);
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, ":thumbs");
+        assert_eq!(d.on_key(Key::Enter), vec![Effect::Copy(ClipData::Text("👍".into())), Effect::Hide]);
+        assert!(d.history.count("emoji:👍") > 0);
+        assert!(d.history.queries().is_empty(), "emoji searches stay out of the search history");
+        d.on_msg(Msg::Ctl(Cmd::Apps));
+        type_query(&mut d, ":");
+        assert_eq!(d.rows()[0], Row::Emoji { e: "👍", hl: vec![] }, "used ones first");
     }
 
     #[test]

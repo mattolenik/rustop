@@ -22,6 +22,8 @@ pub enum Row {
     System { idx: usize, hl: Vec<usize> },
     /// A clipboard history entry; `hl` indexes its preview.
     Clip { id: u64, hl: Vec<usize> },
+    /// An emoji; `hl` indexes its name.
+    Emoji { e: &'static str, hl: Vec<usize> },
 }
 
 pub struct Inputs<'a> {
@@ -50,6 +52,10 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
     // `;` lists the clipboard history, and nothing else.
     if let Some(rest) = query.strip_prefix(';') {
         return clip_rows(rest, inp.clips);
+    }
+    // `:` searches emoji, and nothing else.
+    if let Some(rest) = query.strip_prefix(':') {
+        return crate::emoji::search(rest, inp.usage).into_iter().map(|(e, hl)| Row::Emoji { e, hl }).collect();
     }
     // `=` asks for maths only: its result, or nothing while it does not evaluate.
     if query.starts_with('=') {
@@ -210,6 +216,13 @@ mod tests {
         assert!(matches!(&rows[0], Row::Clip { hl, .. } if hl == &vec![4, 5, 6, 7, 8]));
         let rows = run_all("; PIE ap", &[], &[], &cmds(&[]), &[], &[], &[], &s.ordered());
         assert_eq!(clip_ids(&rows), [1], "every word, any case");
+    }
+
+    #[test]
+    fn emoji_prefix_lists_emoji_only() {
+        let rows = run(":tada", &[app("t.desktop", "Tada")], &[], &cmds(&[]), &[], &[]);
+        assert_eq!(rows[0], Row::Emoji { e: "🎉", hl: vec![] });
+        assert!(rows.iter().all(|r| matches!(r, Row::Emoji { .. })));
     }
 
     #[test]

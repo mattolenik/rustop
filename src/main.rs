@@ -3,6 +3,7 @@ mod apps;
 mod calc;
 mod clipboard;
 mod commands;
+mod emoji;
 mod config;
 mod ctl;
 mod daemon;

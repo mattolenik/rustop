@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-egui = "0.38"
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
 egui_glow = "0.38"
 smithay-client-toolkit = { version = "0.21.1", features = ["calloop"] }
 wayland-client = "0.31"
@@ -20,6 +20,7 @@ rust-ini = "0.21.3"
 # stays off: calc::fetch_rates downloads them on a background thread instead.
 numbat = { version = "1.24.0", default-features = false }
 attohttpc = { version = "0.27", default-features = false, features = ["tls-rustls-webpki-roots"] }
+emojis = "0.9"
 
 [dev-dependencies]
 # examples/keys.rs: the us keymap and keycodes for the headless sway's virtual keyboard.

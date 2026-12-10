@@ -38,6 +38,7 @@ const WEB: &str = "\u{f0ac}"; // nf-fa-globe
 const HISTORY: &str = "\u{f1da}"; // nf-fa-history
 const CALC: &str = "\u{f1ec}"; // nf-fa-calculator
 const POWER: &str = "\u{f011}"; // nf-fa-power_off
+const SMILE: &str = "\u{f118}"; // nf-fa-smile_o, for emoji egui cannot draw
 const PASTE: &str = "\u{f0ea}"; // nf-fa-paste
 const IMAGE: &str = "\u{f03e}"; // nf-fa-image
 const WINDOW: &str = "\u{f2d0}"; // nf-fa-window_maximize, for icons that did not load
@@ -133,7 +134,7 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             let rect = row_rect(first, i);
             let item = match queries.get(i) {
                 Some(q) => Item { icon: None, glyph: HISTORY, text: hl_job(q, &[]), tag: String::new() },
-                None => row_item(d, &d.rows()[i], icons),
+                None => row_item(ctx, d, &d.rows()[i], icons),
             };
             paint_row(&p, rect, i == sel, item);
             if i + 1 == recent && i + 1 < n {
@@ -347,7 +348,7 @@ struct Item<'a> {
     tag: String,
 }
 
-fn row_item<'a>(d: &Daemon, row: &Row, icons: &'a HashMap<String, TextureHandle>) -> Item<'a> {
+fn row_item<'a>(ctx: &egui::Context, d: &Daemon, row: &Row, icons: &'a HashMap<String, TextureHandle>) -> Item<'a> {
     let item = |icon: Option<&'a TextureHandle>, glyph, text, tag: &str| Item { icon, glyph, text, tag: tag.into() };
     match row {
         Row::App { idx, running, hl } => {
@@ -373,6 +374,11 @@ fn row_item<'a>(d: &Daemon, row: &Row, icons: &'a HashMap<String, TextureHandle>
             }
             None => item(None, PASTE, hl_job("", &[]), ""),
         },
+        Row::Emoji { e, hl } => {
+            let font = FontId::proportional(FONT_SIZE);
+            let glyph = if crate::emoji::drawable(e, |c| ctx.fonts_mut(|f| f.has_glyph(&font, c))) { e } else { SMILE };
+            item(None, glyph, hl_job(crate::emoji::name(e), hl), &crate::emoji::shortcode(e).map(|c| format!(":{c}:")).unwrap_or_default())
+        }
         Row::System { idx, hl } => {
             let a = &crate::system::ACTIONS[*idx];
             let armed = d.launcher().armed == Some(*idx);
