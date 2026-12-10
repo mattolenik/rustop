@@ -1,6 +1,7 @@
 //! Merges apps, windows, commands, run and web rows for a query.
 
 use crate::apps::App;
+use crate::clipboard::Entry;
 use crate::commands::Commands;
 use crate::matcher;
 use crate::windows::Win;
@@ -19,6 +20,8 @@ pub enum Row {
     Calc(String),
     /// `system::ACTIONS[idx]`.
     System { idx: usize, hl: Vec<usize> },
+    /// A clipboard history entry; `hl` indexes its preview.
+    Clip { id: u64, hl: Vec<usize> },
 }
 
 pub struct Inputs<'a> {
@@ -30,6 +33,8 @@ pub struct Inputs<'a> {
     pub usage: &'a dyn Fn(&str) -> u32,
     /// Apps to list first on an empty query, most recent first.
     pub recents: &'a [usize],
+    /// The clipboard history, as listed (pins first, newest first).
+    pub clips: &'a [&'a Entry],
 }
 
 pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
@@ -41,6 +46,10 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
         order.sort_by_key(|&i| (std::cmp::Reverse(usage(format!("app:{}", inp.apps[i].id))), inp.apps[i].name.to_lowercase()));
         order.retain(|i| !inp.recents.contains(i));
         return inp.recents.iter().chain(&order).map(|&i| row(i, vec![])).collect();
+    }
+    // `;` lists the clipboard history, and nothing else.
+    if let Some(rest) = query.strip_prefix(';') {
+        return clip_rows(rest, inp.clips);
     }
     // `=` asks for maths only: its result, or nothing while it does not evaluate.
     if query.starts_with('=') {
@@ -82,6 +91,26 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
     }
     rows.push(Row::Web(query.into()));
     rows
+}
+
+/// Entries containing every word of `q` (any case), as listed; `hl` marks the first word.
+fn clip_rows(q: &str, clips: &[&Entry]) -> Vec<Row> {
+    let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+    clips
+        .iter()
+        .filter_map(|e| {
+            if words.is_empty() {
+                return Some(Row::Clip { id: e.id, hl: Vec::new() });
+            }
+            let lower = e.preview.to_lowercase();
+            if !words.iter().all(|w| lower.contains(w.as_str())) {
+                return None;
+            }
+            // Char positions of the first word; lowercasing can change byte lengths, so count chars.
+            let start = lower.find(words[0].as_str()).map(|b| lower[..b].chars().count())?;
+            Some(Row::Clip { id: e.id, hl: (start..start + words[0].chars().count()).collect() })
+        })
+        .collect()
 }
 
 /// Session commands whose name or an alias matches from a word start; two characters at least,
@@ -143,9 +172,50 @@ mod tests {
     }
 
     fn run_with_recents(q: &str, apps: &[App], wins: &[Win], c: &Commands, running: &[&str], usage: &[(&str, u32)], recents: &[usize]) -> Vec<Row> {
+        run_all(q, apps, wins, c, running, usage, recents, &[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_all(q: &str, apps: &[App], wins: &[Win], c: &Commands, running: &[&str], usage: &[(&str, u32)], recents: &[usize], clips: &[&Entry]) -> Vec<Row> {
         let running = running.iter().map(|s| s.to_string()).collect();
         let f = |k: &str| usage.iter().find(|(n, _)| *n == k).map_or(0, |(_, v)| *v);
-        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, recents })
+        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, recents, clips })
+    }
+
+    fn clip_store(texts: &[&str]) -> crate::clipboard::Store {
+        let mut s = crate::clipboard::Store::empty(crate::clipboard::Limits { max_items: 50, days: 30 });
+        for (i, t) in texts.iter().enumerate() {
+            s.record(crate::clipboard::ClipData::Text(t.to_string()), 1 + i as u64);
+        }
+        s
+    }
+
+    fn clip_ids(rows: &[Row]) -> Vec<u64> {
+        rows.iter().filter_map(|r| match r { Row::Clip { id, .. } => Some(*id), _ => None }).collect()
+    }
+
+    #[test]
+    fn clip_prefix_lists_all_newest_first() {
+        let s = clip_store(&["one", "two", "three"]);
+        let rows = run_all(";", &[], &[], &cmds(&[]), &[], &[], &[], &s.ordered());
+        assert_eq!(clip_ids(&rows), [3, 2, 1]);
+        assert_eq!(rows.len(), 3, "nothing but the clipboard");
+    }
+
+    #[test]
+    fn clip_query_filters_text() {
+        let s = clip_store(&["apple pie", "banana", "pineapple"]);
+        let rows = run_all("; apple", &[], &[], &cmds(&[]), &[], &[], &[], &s.ordered());
+        assert_eq!(clip_ids(&rows), [3, 1], "newest first");
+        assert!(matches!(&rows[0], Row::Clip { hl, .. } if hl == &vec![4, 5, 6, 7, 8]));
+        let rows = run_all("; PIE ap", &[], &[], &cmds(&[]), &[], &[], &[], &s.ordered());
+        assert_eq!(clip_ids(&rows), [1], "every word, any case");
+    }
+
+    #[test]
+    fn clip_prefix_is_not_calculated() {
+        let s = clip_store(&["1+1"]);
+        assert_eq!(clip_ids(&run_all(";1+1", &[], &[], &cmds(&[]), &[], &[], &[], &s.ordered())), [1]);
     }
 
     #[test]

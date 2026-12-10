@@ -280,6 +280,14 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
             shows += 1;
         }
         app.apply(fx);
+        if let Some((id, path)) = app.daemon.take_image_request() {
+            let tx = app.tx.clone();
+            std::thread::spawn(move || {
+                if let Some(img) = std::fs::read(&path).ok().and_then(|b| icons::decode_fit(&b, 420, 260)) {
+                    let _ = tx.send(Msg::ClipImage(id, img));
+                }
+            });
+        }
 
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         let wake = next_wake(delay, !app.events.is_empty()).filter(|_| app.layer.is_some());
@@ -346,6 +354,12 @@ impl App {
                 self.pending_icons.extend(big.map(|i| (ui::big_key(&name), i)));
                 self.pending_icons.extend(small.map(|i| (name, i)));
             }
+            Msg::ClipImage(id, img) => {
+                // One clipboard image at a time: only the selected entry's preview.
+                self.icons.retain(|k, _| !k.starts_with("clip:"));
+                self.pending_icons.push((ui::clip_key(id), img));
+                self.dirty = true;
+            }
             Msg::Paste(t) if self.daemon.view() == View::Launcher => self.push(vec![egui::Event::Paste(t)]),
             Msg::Paste(_) => {}
             m => {
@@ -387,6 +401,7 @@ impl App {
                 Effect::Shell(cmd, cwd) => actions::spawn_shell(&cmd, cwd.as_deref()),
                 Effect::Argv(argv) => actions::spawn_argv(&argv),
                 Effect::Copy(d) => self.clip.copy(d, &self.qh),
+                Effect::CopyFile(p, kind) => self.clip.copy_file(p, &kind, &self.qh),
                 Effect::Exit => self.exit = true,
             }
         }

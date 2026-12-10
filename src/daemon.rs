@@ -30,6 +30,8 @@ pub enum Msg {
     Paste(String),
     /// A new clipboard selection, for the history.
     Clip(ClipData),
+    /// A clipboard image decoded for the preview (handled by the UI).
+    ClipImage(u64, ColorImage),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +50,8 @@ pub enum Effect {
     Argv(Vec<String>),
     /// Put this on the clipboard.
     Copy(ClipData),
+    /// Put this file's contents on the clipboard (a stored entry too big to keep in memory).
+    CopyFile(PathBuf, clipboard::Kind),
     /// Sway went away: the event loop should exit 0.
     Exit,
 }
@@ -75,6 +79,10 @@ pub struct Daemon {
     clips: clipboard::Store,
     /// The clipboard directory's writer; None: nothing saved (tests).
     clip_saver: Option<mpsc::Sender<Vec<FsOp>>>,
+    /// The query was set by the daemon: the UI moves the text cursor to its end.
+    cursor_reset: bool,
+    /// The clipboard image last asked to be decoded for the preview.
+    image_asked: Option<u64>,
 }
 
 impl Daemon {
@@ -109,7 +117,25 @@ impl Daemon {
             recent_rows: 0,
             clips: clipboard::Store::empty(clipboard::Limits { max_items: 200, days: 30 }),
             clip_saver: None,
+            cursor_reset: false,
+            image_asked: None,
         }
+    }
+
+    /// The selected clipboard image's file, once per image: the UI decodes it for the preview.
+    pub fn take_image_request(&mut self) -> Option<(u64, PathBuf)> {
+        let Some(Row::Clip { id, .. }) = self.rows.get(self.launcher.sel).filter(|_| self.view == View::Launcher) else { return None };
+        let e = self.clips.get(*id).filter(|e| matches!(e.kind, clipboard::Kind::Png { .. }))?;
+        if self.image_asked == Some(e.id) {
+            return None;
+        }
+        self.image_asked = Some(e.id);
+        Some((e.id, self.clips.body_path(e)?))
+    }
+
+    /// True once after the daemon replaced the query (the UI then puts the cursor at its end).
+    pub fn take_cursor_reset(&mut self) -> bool {
+        std::mem::take(&mut self.cursor_reset)
     }
 
     /// The clipboard history and its writer.
@@ -191,7 +217,7 @@ impl Daemon {
         // Taken before the inputs change: an App row's idx points into the old apps.
         let sel = self.rows.get(self.launcher.sel).and_then(|r| self.row_key(r));
         match m {
-            Msg::Icon(..) | Msg::Paste(_) => {}
+            Msg::Icon(..) | Msg::Paste(_) | Msg::ClipImage(..) => {}
             Msg::Clip(c) => {
                 let ops = self.clips.record(c, clipboard::now_ms());
                 self.save_clips(ops);
@@ -222,9 +248,18 @@ impl Daemon {
 
     fn on_ctl(&mut self, c: ctl::Cmd) -> Vec<Effect> {
         match (c, self.view) {
+            (ctl::Cmd::Clipboard, View::Launcher) if self.launcher.query.starts_with(';') => self.hide(),
+            (ctl::Cmd::Clipboard, _) => {
+                self.launcher = Launcher { query: ";".into(), ..Launcher::default() };
+                self.view = View::Launcher;
+                self.cursor_reset = true;
+                self.on_query_edited();
+                vec![Effect::Show(View::Launcher)]
+            }
             (ctl::Cmd::Apps, View::Launcher) => self.hide(),
             (ctl::Cmd::Apps, _) => {
                 self.launcher = Launcher::default();
+                self.cursor_reset = true;
                 self.view = View::Launcher;
                 self.on_query_edited();
                 vec![Effect::Show(View::Launcher)]
@@ -259,6 +294,10 @@ impl Daemon {
                 let out = self.switcher.key(k);
                 self.finish_switch(out)
             }
+            View::Launcher if matches!(k, Key::Pin | Key::Delete) => {
+                self.clip_key(k);
+                Vec::new()
+            }
             View::Launcher => {
                 // Any key disarms; Enter on the armed row is the confirmation.
                 let armed = self.launcher.armed.take();
@@ -271,6 +310,8 @@ impl Daemon {
                         Vec::new()
                     }
                     Outcome::Activate { row, new_instance } => self.activate(row, new_instance, armed),
+                    // The clipboard and emoji lists have no command line to run.
+                    Outcome::RunTyped(_) if self.launcher.query.starts_with([';', ':']) => Vec::new(),
                     Outcome::RunTyped(q) => self.run_typed(q),
                 }
             }
@@ -281,6 +322,16 @@ impl Daemon {
     pub fn on_query_edited(&mut self) {
         self.launcher.edited();
         self.rebuild();
+    }
+
+    /// Ctrl+S / Ctrl+D on a clipboard row: pin or delete it; the selection keeps its place.
+    fn clip_key(&mut self, k: Key) {
+        let Some(Row::Clip { id, .. }) = self.rows.get(self.launcher.sel) else { return };
+        let ops = if k == Key::Pin { self.clips.toggle_pin(*id) } else { self.clips.remove(*id) };
+        self.save_clips(ops);
+        let sel = self.launcher.sel;
+        self.rebuild();
+        self.launcher.sel = sel.min(self.rows.len().saturating_sub(1));
     }
 
     fn finish_switch(&mut self, out: Out) -> Vec<Effect> {
@@ -320,6 +371,18 @@ impl Daemon {
             Some(Row::Web(q)) => (Effect::Argv(vec!["firefox".into(), web_url(q)]), None),
             // `--`: a negative result is not an option.
             Some(Row::Calc(v)) => (Effect::Copy(ClipData::Text(v.clone())), None),
+            Some(Row::Clip { id, .. }) => {
+                let Some(e) = self.clips.get(*id) else { return Vec::new() };
+                let effect = match (&e.body, self.clips.body_path(e)) {
+                    (Some(b), _) => Effect::Copy(ClipData::Text(b.to_string())),
+                    (None, Some(p)) => Effect::CopyFile(p, e.kind.clone()),
+                    (None, None) => return Vec::new(),
+                };
+                // Not a search worth remembering, and no usage to count.
+                let mut fx = vec![effect];
+                fx.extend(self.hide());
+                return fx;
+            }
             Some(Row::System { idx, .. }) => {
                 let a = &crate::system::ACTIONS[*idx];
                 if a.confirm.is_some() && armed != Some(*idx) {
@@ -396,6 +459,7 @@ impl Daemon {
             Row::Web(q) => format!("web:{q}"),
             Row::Calc(v) => format!("calc:{v}"),
             Row::System { idx, .. } => format!("sys:{idx}"),
+            Row::Clip { id, .. } => format!("clip:{id}"),
         })
     }
 
@@ -423,6 +487,7 @@ impl Daemon {
             self.history.recents().filter_map(|id| self.apps.iter().position(|a| a.id == id)).take(self.recent_count).collect();
         let query = self.launcher.query.trim();
         self.recent_rows = if query.is_empty() { recents.len() } else { 0 };
+        let clips = self.clips.ordered();
         self.rows = results::build(
             query,
             &results::Inputs {
@@ -432,6 +497,7 @@ impl Daemon {
                 commands: &self.commands,
                 usage: &usage,
                 recents: &recents,
+                clips: &clips,
             },
         );
         if self.launcher.mode == Mode::Search {
@@ -516,6 +582,74 @@ mod tests {
         d.on_msg(Msg::Ctl(Cmd::Apps));
         type_query(&mut d, "lock");
         assert_eq!(d.on_key(Key::Enter), vec![argv(&["swaylock", "-f", "-c", "000000"]), Effect::Hide]);
+    }
+
+    fn clip_launcher(texts: &[&str]) -> Daemon {
+        let mut d = daemon(vec![], None);
+        for t in texts {
+            d.on_msg(Msg::Clip(ClipData::Text(t.to_string())));
+        }
+        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Clipboard)), vec![Effect::Show(View::Launcher)]);
+        d
+    }
+
+    #[test]
+    fn clipboard_cmd_opens_with_the_prefix() {
+        let mut d = clip_launcher(&["a", "b"]);
+        assert_eq!(d.launcher.query, ";");
+        assert_eq!(d.rows().len(), 2);
+        assert!(d.take_cursor_reset());
+        assert!(!d.take_cursor_reset());
+    }
+
+    #[test]
+    fn clip_enter_copies_without_history() {
+        let mut d = clip_launcher(&["a", "b"]);
+        assert_eq!(d.on_key(Key::Enter), vec![Effect::Copy(ClipData::Text("b".into())), Effect::Hide]);
+        assert!(d.history.queries().is_empty());
+    }
+
+    #[test]
+    fn pin_and_delete_keys() {
+        let mut d = clip_launcher(&["a", "b", "c"]);
+        d.on_key(Key::Down); // "b"
+        assert_eq!(d.on_key(Key::Pin), vec![]);
+        assert!(matches!(d.rows()[0], Row::Clip { .. }));
+        assert_eq!(d.clips().ordered()[0].preview, "b");
+        d.on_key(Key::Down);
+        d.on_key(Key::Down); // "a", the last
+        d.on_key(Key::Delete);
+        let left: Vec<&str> = d.clips().ordered().iter().map(|e| e.preview.as_str()).collect();
+        assert_eq!(left, ["b", "c"]);
+        assert_eq!(d.launcher.sel, 1, "clamped to the new last row");
+    }
+
+    #[test]
+    fn ctrl_enter_does_nothing_in_clipboard() {
+        let mut d = clip_launcher(&["a"]);
+        assert_eq!(d.on_key(Key::CtrlEnter), vec![]);
+    }
+
+    #[test]
+    fn image_request_once_per_selected_image() {
+        let dir = std::env::temp_dir().join(format!("woodhouse-imgreq-{}", std::process::id()));
+        let store = clipboard::Store::load(&dir, clipboard::Limits { max_items: 9, days: 9 }, clipboard::now_ms());
+        let mut d = daemon(vec![], None).with_clipboard(store, None);
+        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x02".to_vec();
+        b.resize(40, 0);
+        d.on_msg(Msg::Clip(ClipData::Png(std::sync::Arc::from(b))));
+        d.on_msg(Msg::Clip(ClipData::Text("t".into())));
+        d.on_msg(Msg::Ctl(Cmd::Clipboard));
+        assert_eq!(d.take_image_request(), None, "the text is selected");
+        d.on_key(Key::Down);
+        let (id, path) = d.take_image_request().expect("the image is selected");
+        assert!(path.starts_with(&dir) && path.extension().is_some_and(|e| e == "png"));
+        assert_eq!(d.take_image_request(), None, "asked once");
+        d.on_key(Key::Up);
+        d.on_key(Key::Down);
+        assert_eq!(d.take_image_request(), None, "still the image on screen");
+        assert!(d.clips().get(id).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -12,9 +12,11 @@ pub enum Cmd {
     Apps,
     Windows,
     WindowsPrev,
+    Clipboard,
 }
 
-const CMDS: [(Cmd, &str); 3] = [
+const CMDS: [(Cmd, &str); 4] = [
+    (Cmd::Clipboard, "clipboard"),
     (Cmd::Apps, "apps"),
     (Cmd::Windows, "windows"),
     (Cmd::WindowsPrev, "windows-prev"),

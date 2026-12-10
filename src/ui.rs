@@ -1,6 +1,7 @@
 //! The launcher card and the switcher tiles, drawn each frame from the daemon's state.
 
 use crate::apps::App;
+use crate::clipboard::Kind;
 use crate::daemon::{Daemon, Effect};
 use crate::launcher::{Key, Mode};
 use crate::results::Row;
@@ -37,11 +38,18 @@ const WEB: &str = "\u{f0ac}"; // nf-fa-globe
 const HISTORY: &str = "\u{f1da}"; // nf-fa-history
 const CALC: &str = "\u{f1ec}"; // nf-fa-calculator
 const POWER: &str = "\u{f011}"; // nf-fa-power_off
+const PASTE: &str = "\u{f0ea}"; // nf-fa-paste
+const IMAGE: &str = "\u{f03e}"; // nf-fa-image
 const WINDOW: &str = "\u{f2d0}"; // nf-fa-window_maximize, for icons that did not load
 
 /// Texture key of the 96 px rendering of icon `name` (the 24 px one is keyed by `name`).
 pub fn big_key(name: &str) -> String {
     format!("big:{name}")
+}
+
+/// Texture key of clipboard entry `id`'s decoded image.
+pub fn clip_key(id: u64) -> String {
+    format!("clip:{id}")
 }
 
 /// Icon of a window: its desktop entry's icon, else its app id.
@@ -51,6 +59,9 @@ pub fn win_icon(w: &Win, apps: &[App]) -> String {
 
 pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) -> Vec<Effect> {
     let mut fx = Vec::new();
+    if d.take_cursor_reset() {
+        cursor_to_end(ctx, d.launcher().query.chars().count());
+    }
     // Taken before the TextEdit sees them, so arrows/Enter/Esc/Tab reach Launcher::key.
     for k in take_keys(ctx, launcher_key) {
         let before = d.launcher().query.clone();
@@ -243,6 +254,8 @@ fn launcher_key(k: egui::Key, m: Modifiers) -> Option<Key> {
         K::ArrowDown => Key::Down,
         K::Tab if m.shift => Key::Up,
         K::Tab => Key::Down,
+        K::S if m.ctrl => Key::Pin,
+        K::D if m.ctrl => Key::Delete,
         K::P if m.ctrl => Key::Up,
         K::N if m.ctrl => Key::Down,
         _ => return None,
@@ -350,6 +363,16 @@ fn row_item<'a>(d: &Daemon, row: &Row, icons: &'a HashMap<String, TextureHandle>
         Row::Run(q) => item(None, "$", hl_job(&format!("Run {q}"), &[]), ""),
         Row::Web(q) => item(None, WEB, hl_job(&format!("Search the web for \"{q}\""), &[]), ""),
         Row::Calc(v) => item(None, CALC, hl_job(&format!("= {v}"), &[]), "Enter copies"),
+        Row::Clip { id, hl } => match d.clips().get(*id) {
+            Some(e) => {
+                let tag = if e.pinned { "pinned".into() } else { crate::clipboard::age(e.at, crate::clipboard::now_ms()) };
+                match e.kind {
+                    Kind::Png { w, h } => item(None, IMAGE, hl_job(&format!("Image {w}×{h}"), &[]), &tag),
+                    Kind::Text => item(None, PASTE, hl_job(&e.preview, hl), &tag),
+                }
+            }
+            None => item(None, PASTE, hl_job("", &[]), ""),
+        },
         Row::System { idx, hl } => {
             let a = &crate::system::ACTIONS[*idx];
             let armed = d.launcher().armed == Some(*idx);
@@ -394,6 +417,9 @@ fn paint_row(p: &Painter, rect: Rect, selected: bool, it: Item) {
 /// The selected row's window thumbnail with its title and place, else its large icon,
 /// name and description.
 fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) {
+    if let Row::Clip { id, .. } = row {
+        return clip_preview(p, pane, d, *id, icons);
+    }
     let win = d.preview_con().and_then(|c| d.snapshot().wins.iter().find(|w| w.con_id == c));
     let thumb = win.and_then(|w| thumbs.get(&w.con_id));
     let (icon, title, sub) = match (row, win) {
@@ -416,6 +442,28 @@ fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<Strin
     p.galley(pos2(pane.center().x - g.size().x / 2.0, y), g.clone(), TEXT);
     let s = p.layout_job(clipped(sub, 16.0, DIM, pane.width(), 3));
     p.galley(pos2(pane.center().x - s.size().x / 2.0, y + g.size().y + 8.0), s, DIM);
+}
+
+/// A clipboard entry: its text wrapped to the pane, or its image.
+fn clip_preview(p: &Painter, pane: Rect, d: &Daemon, id: u64, icons: &HashMap<String, TextureHandle>) {
+    let Some(e) = d.clips().get(id) else { return };
+    match e.kind {
+        Kind::Png { .. } => match icons.get(&clip_key(id)) {
+            Some(t) => {
+                let art = Rect::from_min_size(pane.min, vec2(pane.width(), 260.0));
+                p.image(t.id(), fit(t.resolution_vec2(), art), UV, Color32::WHITE);
+            }
+            None => {
+                p.text(pane.center_top() + vec2(0.0, 130.0), Align2::CENTER_CENTER, IMAGE, FontId::proportional(64.0), DIM);
+            }
+        },
+        Kind::Text => {
+            let text = e.body.as_deref().map_or_else(|| format!("{}…", e.preview), str::to_string);
+            let mut job = LayoutJob::single_section(text, TextFormat::simple(FontId::monospace(15.0), TEXT));
+            job.wrap = TextWrapping { max_width: pane.width(), max_rows: 16, break_anywhere: true, overflow_character: Some('…') };
+            p.galley(pane.min, p.layout_job(job), TEXT);
+        }
+    }
 }
 
 /// `text` wrapped at `width` to at most `rows` lines, the last one ending in "…".

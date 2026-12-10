@@ -1,7 +1,8 @@
 //! The clipboard through ext-data-control-v1: setting it (copies), and the selection offers
 //! (recorded by the clipboard history).
 use super::App;
-use crate::clipboard::{ClipData, MAX_PNG, MAX_TEXT};
+use crate::clipboard::{ClipData, Kind, MAX_PNG, MAX_TEXT};
+use std::path::PathBuf;
 use crate::daemon::Msg;
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::reexports::calloop::channel;
@@ -32,6 +33,13 @@ pub fn offer_mimes(d: &ClipData) -> &'static [&'static str] {
     match d {
         ClipData::Text(_) => &TEXT_MIMES,
         ClipData::Png(_) => &PNG_MIMES,
+    }
+}
+
+fn kind_mimes(k: &Kind) -> &'static [&'static str] {
+    match k {
+        Kind::Text => &TEXT_MIMES,
+        Kind::Png { .. } => &PNG_MIMES,
     }
 }
 
@@ -129,11 +137,20 @@ impl Clip {
     }
 
     pub fn copy(&mut self, d: ClipData, qh: &QueueHandle<App>) {
-        let (Some(m), Some(dev)) = (&self.manager, &self.device) else {
-            return wl_copy(&d);
-        };
         let mimes = offer_mimes(&d);
-        let src = m.create_data_source(qh, SourceData(bytes(&d)));
+        self.offer(Payload::Bytes(bytes(&d)), mimes, qh);
+    }
+
+    /// Offers `path`'s contents, read when a paste asks for them.
+    pub fn copy_file(&mut self, path: PathBuf, kind: &Kind, qh: &QueueHandle<App>) {
+        self.offer(Payload::File(path), kind_mimes(kind), qh);
+    }
+
+    fn offer(&mut self, data: Payload, mimes: &'static [&'static str], qh: &QueueHandle<App>) {
+        let (Some(m), Some(dev)) = (&self.manager, &self.device) else {
+            return wl_copy(data, mimes[0]);
+        };
+        let src = m.create_data_source(qh, SourceData(data));
         for mime in mimes {
             src.offer(mime.to_string());
         }
@@ -145,9 +162,9 @@ impl Clip {
 }
 
 /// Without ext-data-control: `wl-copy` with the data on stdin (no argv size limit).
-fn wl_copy(d: &ClipData) {
-    let (data, mime) = (bytes(d), offer_mimes(d)[0]);
+fn wl_copy(data: Payload, mime: &'static str) {
     std::thread::spawn(move || {
+        let Some(data) = data.read() else { return };
         let child = std::process::Command::new("wl-copy")
             .args(["--type", mime])
             .stdin(std::process::Stdio::piped())
@@ -168,7 +185,24 @@ pub struct DeviceData;
 /// The MIME types an offer announced (they arrive before its `selection`).
 #[derive(Default)]
 pub struct OfferData(pub Mutex<Vec<String>>);
-pub struct SourceData(Arc<[u8]>);
+pub struct SourceData(Payload);
+
+/// What a copy offers: bytes in memory, or a stored entry's file.
+#[derive(Clone)]
+enum Payload {
+    Bytes(Arc<[u8]>),
+    File(PathBuf),
+}
+
+impl Payload {
+    /// Reads a file: call on a worker thread.
+    fn read(&self) -> Option<Arc<[u8]>> {
+        match self {
+            Payload::Bytes(b) => Some(b.clone()),
+            Payload::File(p) => std::fs::read(p).map(Arc::from).map_err(|e| eprintln!("woodhouse: {}: {e}", p.display())).ok(),
+        }
+    }
+}
 
 impl Dispatch2<Manager, App> for DeviceData {
     fn event(&self, _: &mut App, _: &Manager, _: <Manager as Proxy>::Event, _: &Connection, _: &QueueHandle<App>) {}
@@ -225,7 +259,9 @@ impl Dispatch2<Source, App> for SourceData {
             source::Event::Send { fd, .. } => {
                 let data = self.0.clone();
                 std::thread::spawn(move || {
-                    let _ = std::fs::File::from(fd).write_all(&data);
+                    if let Some(b) = data.read() {
+                        let _ = std::fs::File::from(fd).write_all(&b);
+                    }
                 });
             }
             source::Event::Cancelled => {

@@ -8,6 +8,10 @@ pub enum Key {
     ShiftEnter,
     CtrlEnter,
     Esc,
+    /// Ctrl+S: pin or unpin the selected clipboard entry.
+    Pin,
+    /// Ctrl+D: delete the selected clipboard entry.
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -63,6 +67,8 @@ impl Launcher {
                 return Outcome::RunTyped(self.query.trim().to_string());
             }
             Key::CtrlEnter => {}
+            // The daemon acts on these before asking here.
+            Key::Pin | Key::Delete => {}
             Key::Esc if self.query.trim().is_empty() => return Outcome::Close,
             Key::Esc => {
                 self.query.clear();
@@ -90,6 +96,7 @@ impl Launcher {
                 self.query.clear();
                 self.edited();
             }
+            Key::Pin | Key::Delete => {}
         }
         Outcome::None
     }

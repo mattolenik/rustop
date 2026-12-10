@@ -38,8 +38,10 @@ pub enum Kind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
-    /// When it was copied, in unix ms; unique and increasing.
+    /// When it was first copied, in unix ms; unique, and part of its file's name for good.
     pub id: u64,
+    /// When it was last copied (unix ms; its file's mtime): the list's order.
+    pub at: u64,
     pub kind: Kind,
     /// A text's start with whitespace collapsed; empty for images.
     pub preview: String,
@@ -61,6 +63,8 @@ impl Entry {
 pub enum FsOp {
     Write(String, Arc<[u8]>),
     Remove(String),
+    /// Set the file's mtime to this unix ms (a re-copy).
+    Touch(String, u64),
 }
 
 pub struct Store {
@@ -135,20 +139,21 @@ impl Store {
             let Some((stem, ext)) = name.rsplit_once('.') else { continue };
             let Some((Ok(id), Ok(hash))) = stem.split_once('-').map(|(i, h)| (i.parse::<u64>(), u64::from_str_radix(h, 16))) else { continue };
             let pinned = pins.contains(&id);
-            if !pinned && now_ms.saturating_sub(id) > limits.days * DAY_MS {
+            let at = f.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(id, |d| d.as_millis() as u64);
+            if !pinned && now_ms.saturating_sub(at) > limits.days * DAY_MS {
                 let _ = fs::remove_file(f.path());
                 continue;
             }
             let entry = match ext {
-                "txt" => read_text_entry(&f.path(), id, hash, pinned),
+                "txt" => read_text_entry(&f.path(), id, at, hash, pinned),
                 "png" => read_head(&f.path(), 24).ok().and_then(|b| png_size(&b)).map(|(w, h)| Entry {
-                    id, kind: Kind::Png { w, h }, preview: String::new(), body: None, hash, pinned,
+                    id, at, kind: Kind::Png { w, h }, preview: String::new(), body: None, hash, pinned,
                 }),
                 _ => None,
             };
             s.entries.extend(entry);
         }
-        s.entries.sort_by_key(|e| std::cmp::Reverse(e.id));
+        s.entries.sort_by_key(|e| std::cmp::Reverse(e.at));
         s
     }
 
@@ -173,7 +178,8 @@ impl Store {
         self.dir.as_ref().map(|d| d.join(e.file()))
     }
 
-    /// `e`'s data, from memory or disk. Reads a file: not on the event loop.
+    /// `e`'s data, from memory or disk (copies serve the file themselves; tests read it here).
+    #[cfg(test)]
     pub fn read_body(&self, e: &Entry) -> io::Result<ClipData> {
         if let Some(b) = &e.body {
             return Ok(ClipData::Text(b.to_string()));
@@ -201,21 +207,25 @@ impl Store {
             },
         };
         let hash = hash(&bytes);
-        let mut ops = Vec::new();
-        let mut pinned = false;
-        if let Some(i) = self.entries.iter().position(|e| e.hash == hash && e.kind == kind) {
-            let old = self.entries.remove(i);
-            pinned = old.pinned;
-            ops.push(FsOp::Remove(old.file()));
-        }
-        let id = now_ms.max(self.entries.iter().map(|e| e.id + 1).max().unwrap_or(0));
-        let e = Entry { id, kind, preview: preview_text, body, hash, pinned };
-        ops.push(FsOp::Write(e.file(), bytes));
-        self.entries.insert(0, e);
+        let at = now_ms.max(self.entries.iter().map(|e| e.at + 1).max().unwrap_or(0));
+        // A repeat keeps its entry and file (a paste may be reading it right now) and moves up.
+        let mut ops = match self.entries.iter().position(|e| e.hash == hash && e.kind == kind) {
+            Some(i) => {
+                let mut e = self.entries.remove(i);
+                e.at = at;
+                let op = FsOp::Touch(e.file(), at);
+                self.entries.insert(0, e);
+                vec![op]
+            }
+            None => {
+                let id = at.max(self.entries.iter().map(|e| e.id + 1).max().unwrap_or(0));
+                let e = Entry { id, at, kind, preview: preview_text, body, hash, pinned: false };
+                let op = FsOp::Write(e.file(), bytes);
+                self.entries.insert(0, e);
+                vec![op]
+            }
+        };
         ops.extend(self.prune(now_ms));
-        if pinned {
-            ops.push(self.pins_op());
-        }
         ops
     }
 
@@ -254,7 +264,7 @@ impl Store {
         let mut kept = 0;
         let mut ops = Vec::new();
         self.entries.retain(|e| {
-            let keep = e.pinned || (kept < room && now_ms.saturating_sub(e.id) <= self.limits.days * DAY_MS);
+            let keep = e.pinned || (kept < room && now_ms.saturating_sub(e.at) <= self.limits.days * DAY_MS);
             if !e.pinned && keep {
                 kept += 1;
             }
@@ -264,6 +274,17 @@ impl Store {
             keep
         });
         ops
+    }
+}
+
+/// How long ago `id_ms` was, for a row's tag: `now`, `5m`, `3h`, `2d`.
+pub fn age(id_ms: u64, now_ms: u64) -> String {
+    let min = now_ms.saturating_sub(id_ms) / 60_000;
+    match min {
+        0 => "now".into(),
+        1..60 => format!("{min}m"),
+        60..1440 => format!("{}h", min / 60),
+        _ => format!("{}d", min / 1440),
     }
 }
 
@@ -277,12 +298,12 @@ fn read_head(path: &Path, n: u64) -> io::Result<Vec<u8>> {
     Ok(b)
 }
 
-fn read_text_entry(path: &Path, id: u64, hash: u64, pinned: bool) -> Option<Entry> {
+fn read_text_entry(path: &Path, id: u64, at: u64, hash: u64, pinned: bool) -> Option<Entry> {
     let len = fs::metadata(path).ok()?.len() as usize;
     let head = read_head(path, (INLINE as u64).max(4096)).ok()?;
     let text = String::from_utf8_lossy(&head);
     let body = (len <= INLINE).then(|| Arc::from(text.as_ref()));
-    Some(Entry { id, kind: Kind::Text, preview: preview(&text), body, hash, pinned })
+    Some(Entry { id, at, kind: Kind::Text, preview: preview(&text), body, hash, pinned })
 }
 
 /// Makes `dir` (0700), or tightens an existing one to 0700.
@@ -300,7 +321,15 @@ pub fn write_ops(dir: &Path, ops: Vec<FsOp>) -> io::Result<()> {
                 let tmp = dir.join(format!(".{name}.tmp"));
                 let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
                 f.write_all(&bytes)?;
+                // The name starts with the entry's id, its first `at`: the mtime says the same.
+                if let Some(ms) = name.split('-').next().and_then(|i| i.parse::<u64>().ok()) {
+                    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))?;
+                }
                 fs::rename(&tmp, dir.join(name))?;
+            }
+            FsOp::Touch(name, at) => {
+                let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(at);
+                File::options().write(true).open(dir.join(name))?.set_modified(t)?;
             }
             FsOp::Remove(name) => match fs::remove_file(dir.join(name)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -370,9 +399,12 @@ mod tests {
         let a = s.ordered()[1].id;
         s.toggle_pin(a);
         s.record(text("c"), 3);
-        s.record(text("a"), 4);
+        let ops = s.record(text("a"), 4);
         assert_eq!(previews(&s), ["a", "c", "b"]);
-        assert!(s.ordered()[0].pinned && s.ordered()[0].id > a, "re-copied: new id, still pinned");
+        let e = s.ordered()[0];
+        assert!(e.pinned && e.id == a && e.at == 4, "re-copied: same entry and file, moved up, still pinned");
+        assert!(ops.iter().all(|o| matches!(o, FsOp::Touch(..) | FsOp::Write(..))) && !ops.iter().any(|o| matches!(o, FsOp::Remove(_))),
+            "a copy being served from its file must keep that file: {ops:?}");
     }
 
     #[test]
@@ -431,6 +463,16 @@ mod tests {
     }
 
     #[test]
+    fn age_tags() {
+        let min = 60_000;
+        assert_eq!(age(100, 100 + 30_000), "now");
+        assert_eq!(age(0, 5 * min), "5m");
+        assert_eq!(age(0, 3 * 60 * min), "3h");
+        assert_eq!(age(0, 2 * DAY), "2d");
+        assert_eq!(age(10, 0), "now", "a clock that went back");
+    }
+
+    #[test]
     fn png_size_reads_ihdr() {
         let ClipData::Png(b) = png(3, 4, 0) else { unreachable!() };
         assert_eq!(png_size(&b), Some((3, 4)));
@@ -448,8 +490,10 @@ mod tests {
         apply(&d, s.toggle_pin(one));
         let two = s.ordered()[1].id;
         apply(&d, s.remove(two));
-        let back = Store::load(&d, Limits { max_items: 10, days: 30 }, 4);
+        apply(&d, s.record(png(2, 2, 50), 5)); // re-copied: moves up, kept across a reload
+        let back = Store::load(&d, Limits { max_items: 10, days: 30 }, 6);
         assert_eq!(previews(&back), previews(&s));
+        assert_eq!(back.ordered().iter().map(|e| (e.id, e.at)).collect::<Vec<_>>(), s.ordered().iter().map(|e| (e.id, e.at)).collect::<Vec<_>>());
         assert!(back.ordered()[0].pinned);
         assert_eq!(back.read_body(back.ordered()[1]).unwrap(), png(2, 2, 50));
         use std::os::unix::fs::PermissionsExt;

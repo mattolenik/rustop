@@ -28,7 +28,7 @@ use smithay_client_toolkit::reexports::calloop::channel;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-const USAGE: &str = "usage: woodhouse daemon | apps | windows [--prev]";
+const USAGE: &str = "usage: woodhouse daemon | apps | clipboard | windows [--prev]";
 
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -62,9 +62,10 @@ fn main() -> std::io::Result<()> {
                 .with_clipboard(clips, Some(clip_saver));
             return wl::run(d, updates, tx, watch_poke, icon_req).map_err(std::io::Error::other);
         }
-        ["apps"] | ["windows"] | ["windows", "--prev"] => {
+        ["apps"] | ["clipboard"] | ["windows"] | ["windows", "--prev"] => {
             let cmd = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
                 ["apps"] => ctl::Cmd::Apps,
+                ["clipboard"] => ctl::Cmd::Clipboard,
                 ["windows"] => ctl::Cmd::Windows,
                 _ => ctl::Cmd::WindowsPrev,
             };

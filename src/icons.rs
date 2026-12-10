@@ -97,6 +97,17 @@ pub fn load(path: &Path, size: u32) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_premultiplied([size as usize; 2], src.data()))
 }
 
+/// A PNG scaled down (never up) to fit `max_w`x`max_h`, aspect kept. Decodes: not on the event loop.
+pub fn decode_fit(data: &[u8], max_w: u32, max_h: u32) -> Option<ColorImage> {
+    let png = Pixmap::decode_png(data).ok()?;
+    let k = (max_w as f32 / png.width() as f32).min(max_h as f32 / png.height() as f32).min(1.0);
+    let (w, h) = (((png.width() as f32 * k).round() as u32).max(1), ((png.height() as f32 * k).round() as u32).max(1));
+    let mut out = Pixmap::new(w, h)?;
+    let paint = PixmapPaint { quality: resvg::tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+    out.draw_pixmap(0, 0, png.as_ref(), &paint, Transform::from_scale(k, k), None);
+    Some(ColorImage::from_rgba_premultiplied([w as usize, h as usize], out.data()))
+}
+
 pub const SIZE: u32 = 24;
 /// The large icon, shown in the switcher.
 pub const BIG: u32 = 96;
@@ -145,6 +156,17 @@ impl Requests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_fit_scales_into_the_box() {
+        let mut p = Pixmap::new(400, 100).unwrap();
+        p.fill(resvg::tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        let png = p.encode_png().unwrap();
+        let img = decode_fit(&png, 200, 200).unwrap();
+        assert_eq!(img.resolution(), [200, 50], "aspect kept, never upscaled past the box");
+        assert_eq!(decode_fit(&png, 1000, 1000).unwrap().resolution(), [400, 100], "small images stay small");
+        assert!(decode_fit(b"not a png", 10, 10).is_none());
+    }
     use std::time::Duration;
 
     // 1x1 red PNG

@@ -22,6 +22,10 @@ pub fn repeat(ev: &KeyEvent, mods: Modifiers) -> Vec<Event> {
     if matches!(ev.keysym, Keysym::Escape | Keysym::Return | Keysym::KP_Enter) {
         return Vec::new();
     }
+    // Ctrl+S / Ctrl+D pin and delete clipboard entries: one per press, never a burst.
+    if mods.ctrl && matches!(ev.keysym, Keysym::s | Keysym::S | Keysym::d | Keysym::D) {
+        return Vec::new();
+    }
     let mut out = to_egui(ev, mods, true);
     for e in &mut out {
         if let Event::Key { repeat, .. } = e {
@@ -128,6 +132,9 @@ mod tests {
         assert!(repeat(&ev(Keysym::Escape, "\u{1b}"), m).is_empty());
         assert!(repeat(&ev(Keysym::Return, "\r"), m).is_empty());
         assert_eq!(text(&repeat(&ev(Keysym::a, "a"), m)), Some("a"));
+        let ctrl = Modifiers { ctrl: true, ..m };
+        assert!(repeat(&ev(Keysym::d, "d"), ctrl).is_empty(), "a held Ctrl+D would delete a burst");
+        assert!(repeat(&ev(Keysym::s, "s"), ctrl).is_empty());
     }
 
     #[test]

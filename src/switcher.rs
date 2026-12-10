@@ -49,6 +49,7 @@ impl Switcher {
             Key::Down => self.step(true),
             Key::Enter | Key::ShiftEnter | Key::CtrlEnter => return self.commit(),
             Key::Esc => return Out::Cancel,
+            Key::Pin | Key::Delete => {}
         }
         Out::Stay
     }
