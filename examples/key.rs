@@ -1,5 +1,7 @@
-//! Press and release one key on scripts/headless's sway through a virtual keyboard: `key [CODE]`,
-//! an evdev code (default 1, Escape). Like examples/click, run it only with that sway's WAYLAND_DISPLAY.
+//! Press and release one key on scripts/headless's sway through a virtual keyboard:
+//! `key [CODE [WAIT_MS]]`, an evdev code (default 1, Escape), pressed WAIT_MS (default 300) after
+//! the keyboard appears. A long wait lets a test act while a keyboard is plugged in, as on a real seat.
+//! Like examples/click, run it only with that sway's WAYLAND_DISPLAY.
 use smithay_client_toolkit::reexports::protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1 as Manager,
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1 as Keyboard,
@@ -21,7 +23,8 @@ delegate_noop!(S: Manager);
 delegate_noop!(S: Keyboard);
 
 fn main() {
-    let code: u32 = std::env::args().nth(1).map_or(Some(1), |a| a.parse().ok()).expect("usage: key [EVDEV_CODE]");
+    let arg = |i: usize, default: u64| std::env::args().nth(i).map_or(Some(default), |a| a.parse().ok()).expect("usage: key [CODE [WAIT_MS]]");
+    let (code, wait) = (arg(1, 1) as u32, arg(2, 300));
     let conn = Connection::connect_to_env().expect("no WAYLAND_DISPLAY");
     let (globals, mut q) = registry_queue_init::<S>(&conn).expect("registry");
     let qh = q.handle();
@@ -33,7 +36,7 @@ fn main() {
     kb.keymap(1, file.as_fd(), KEYMAP.len() as u32); // 1 = xkb_v1
     q.roundtrip(&mut S).expect("roundtrip");
     // The seat gains a keyboard now; give the bar time to bind its wl_keyboard.
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(wait));
     kb.key(0, code, KeyState::Pressed.into());
     kb.key(0, code, KeyState::Released.into());
     q.roundtrip(&mut S).expect("roundtrip");

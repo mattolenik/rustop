@@ -1,5 +1,5 @@
 #!/bin/sh
-# Off-screen sway for testing the bar and its popups: start | stop | env | click X [Y [BUTTON]] | key [CODE].
+# Off-screen sway for testing the bar and its popups: start | stop | env | click X [Y [BUTTON]] | key [CODE [WAIT_MS]].
 # Never touches the live session. It gets its own XDG_RUNTIME_DIR, so the bar's and the
 # popups' single-instance locks don't collide with the live ones.
 set -eu
@@ -58,14 +58,15 @@ click)
   "$root/target/release/examples/click" "${2:?x}" "${3:-20}" ${4:+"$4"}
   ;;
 key)
-  # Press one key (an evdev code, default 1: Escape) through examples/key's virtual keyboard.
+  # Press one key (an evdev code, default 1: Escape) through examples/key's virtual keyboard,
+  # WAIT_MS after plugging it in (run it in the background with a long wait to have a keyboard present).
   . "$dir/env"
   root="$(cd "$(dirname "$0")/.." && pwd)"
   cargo build -q --release --example key --manifest-path "$root/Cargo.toml"
-  "$root/target/release/examples/key" ${2:+"$2"}
+  "$root/target/release/examples/key" ${2:+"$2"} ${3:+"$3"}
   ;;
 *)
-  echo "usage: $0 start|stop|env|click X [Y [left|right|middle]]|key [CODE]" >&2
+  echo "usage: $0 start|stop|env|click X [Y [left|right|middle]]|key [CODE [WAIT_MS]]" >&2
   exit 2
   ;;
 esac
