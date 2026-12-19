@@ -95,15 +95,21 @@ fn run(argv: &[&str], timeout: Duration) -> Result<String, String> {
     }
 }
 
+/// `bluetoothctl show`'s result as BlueZ's state, bluetoothd being active.
+fn bluez_from_show(res: Result<String, String>) -> Bluez {
+    match res {
+        Ok(out) => bt::parse_show(&out).map_or(Bluez::NoController, Bluez::Adapter),
+        Err(e) if e.contains("No default controller") => Bluez::NoController,
+        Err(_) => Bluez::NotResponding,
+    }
+}
+
 fn snapshot() -> Snapshot {
     let rfkill = bt::read_rfkill(Path::new("/sys/class/rfkill"));
     let bluez = if run(&["systemctl", "is-active", "--quiet", "bluetooth"], TIMEOUT).is_err() {
         Bluez::NotRunning
     } else {
-        match run(&["bluetoothctl", "show"], TIMEOUT).ok().as_deref().and_then(bt::parse_show) {
-            Some(a) => Bluez::Adapter(a),
-            None => Bluez::NoController,
-        }
+        bluez_from_show(run(&["bluetoothctl", "show"], TIMEOUT))
     };
     Snapshot { rfkill, bluez }
 }
@@ -155,6 +161,17 @@ mod tests {
         // LC_ALL would override LC_MESSAGES=C; the test process may well have it set.
         let out = run(&["sh", "-c", "echo \"[$LC_ALL]\""], Duration::from_secs(1)).unwrap();
         assert_eq!(out, "[]\n");
+    }
+
+    #[test]
+    fn show_failure_is_not_responding_unless_no_controller() {
+        let on = include_str!("testdata/show_on.txt").to_owned();
+        assert!(matches!(bluez_from_show(Ok(on)), Bluez::Adapter(_)));
+        assert_eq!(bluez_from_show(Ok(String::new())), Bluez::NoController);
+        assert_eq!(bluez_from_show(Ok("No default controller available\n".into())), Bluez::NoController);
+        assert_eq!(bluez_from_show(Err("bluetoothctl show: No default controller available".into())), Bluez::NoController);
+        assert_eq!(bluez_from_show(Err("bluetoothctl show: timed out".into())), Bluez::NotResponding);
+        assert_eq!(bluez_from_show(Err("bluetoothctl show: exit status: 1".into())), Bluez::NotResponding);
     }
 
     #[test]

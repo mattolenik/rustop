@@ -51,6 +51,8 @@ pub fn parse_show(out: &str) -> Option<Adapter> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Bluez {
     NotRunning,
+    /// bluetoothd is active but `bluetoothctl show` failed or timed out.
+    NotResponding,
     NoController,
     Adapter(Adapter),
 }
@@ -107,6 +109,7 @@ pub fn status(s: &Snapshot, since_unblock: Option<Duration>) -> Status {
             "Bluetooth service isn't running: sudo systemctl enable --now bluetooth",
             Tone::Warn,
         ),
+        Bluez::NotResponding => st(Switch::On, "Bluetooth service isn't responding", Tone::Warn),
         Bluez::NoController => st(Switch::On, "No Bluetooth adapter", Tone::Bad),
         Bluez::Adapter(a) if !a.powered => match since_unblock {
             Some(t) if t < POWER_UP => st(Switch::On, "Turning on…", Tone::Text),
@@ -209,6 +212,9 @@ mod tests {
         let s = status(&snap(false, false, Bluez::NotRunning), None);
         assert_eq!((s.switch, s.tone), (Switch::On, Tone::Warn));
         assert!(s.line.contains("sudo systemctl enable --now bluetooth"), "{}", s.line);
+
+        let s = status(&snap(false, false, Bluez::NotResponding), None);
+        assert_eq!((s.switch, s.line.as_str(), s.tone), (Switch::On, "Bluetooth service isn't responding", Tone::Warn));
 
         let s = status(&snap(false, false, Bluez::NoController), None);
         assert_eq!((s.switch, s.line.as_str(), s.tone), (Switch::On, "No Bluetooth adapter", Tone::Bad));
