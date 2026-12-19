@@ -1,7 +1,8 @@
 //! Wi-Fi (nmcli) and wired (carrier) status.
-use crate::model::{Net, Update};
+use crate::model::{Bt, Net, Update};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::ffi::OsString;
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -56,6 +57,20 @@ pub fn signal_glyph(signal: u8) -> &'static str {
     }
 }
 
+/// Copied from bluetooth-panel/src/bt.rs `read_rfkill`: the first `type == bluetooth`
+/// entry under `root` (`/sys/class/rfkill`).
+pub fn bt_state(root: &Path) -> Bt {
+    let read = |d: &Path, f: &str| std::fs::read_to_string(d.join(f)).ok().map(|s| s.trim().to_owned());
+    let Ok(entries) = std::fs::read_dir(root) else { return Bt::Hidden };
+    let mut dirs: Vec<_> = entries.filter_map(|e| Some(e.ok()?.path())).collect();
+    dirs.sort();
+    match dirs.iter().find(|d| read(d, "type").as_deref() == Some("bluetooth")) {
+        None => Bt::Hidden,
+        Some(d) if read(d, "soft").as_deref() == Some("0") && read(d, "hard").as_deref() == Some("0") => Bt::On,
+        Some(_) => Bt::Off,
+    }
+}
+
 fn wifi_state(out: Result<String, String>) -> Net {
     match out {
         Err(_) => Net::Hidden,
@@ -81,6 +96,7 @@ fn run_nmcli() -> Result<String, String> {
 pub fn spawn_worker(tx: Sender<Update>) {
     std::thread::spawn(move || {
         let mut last: Option<Vec<Net>> = None;
+        let mut last_bt: Option<Bt> = None;
         loop {
             let wired = match std::fs::read_to_string(WIRED_CARRIER) {
                 Ok(s) if s.trim() == "1" => Net::Wired,
@@ -90,6 +106,15 @@ pub fn spawn_worker(tx: Sender<Update>) {
             if last.as_ref() != Some(&now) {
                 last = Some(now.clone());
                 if tx.send(Update::Net(now)).is_err() {
+                    return;
+                }
+            }
+            // shortcut: Bluetooth's rfkill state is polled every 5 s with the network; read
+            // `rfkill event` instead if the lag after a bluetooth-panel toggle bothers Matt.
+            let bt = bt_state(Path::new("/sys/class/rfkill"));
+            if last_bt != Some(bt) {
+                last_bt = Some(bt);
+                if tx.send(Update::Bluetooth(bt)).is_err() {
                     return;
                 }
             }
@@ -126,6 +151,38 @@ mod tests {
         assert_eq!(signal_glyph(50), "󰤥");
         assert_eq!(signal_glyph(25), "󰤢");
         assert_eq!(signal_glyph(24), "󰤟");
+    }
+
+    /// A fake `/sys/class/rfkill`: (dir name, type, soft, hard).
+    fn fake_rfkill(name: &str, entries: &[(&str, &str, &str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("statusbar-rfkill-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (dir, ty, soft, hard) in entries {
+            let d = root.join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in [("type", ty), ("soft", soft), ("hard", hard)] {
+                std::fs::write(d.join(f), format!("{v}\n")).unwrap();
+            }
+        }
+        root
+    }
+
+    #[test]
+    fn bt_state_from_rfkill() {
+        let cases = [
+            ("on", "0", "0", Bt::On),
+            ("soft", "1", "0", Bt::Off),
+            ("hard", "0", "1", Bt::Off),
+        ];
+        for (name, soft, hard, want) in cases {
+            let root = fake_rfkill(name, &[("rfkill0", "wlan", "0", "0"), ("rfkill2", "bluetooth", soft, hard)]);
+            assert_eq!(bt_state(&root), want, "{name}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+        let root = fake_rfkill("none", &[("rfkill0", "wlan", "0", "0")]);
+        assert_eq!(bt_state(&root), Bt::Hidden);
+        assert_eq!(bt_state(&root.join("missing")), Bt::Hidden);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

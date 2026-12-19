@@ -61,6 +61,9 @@ pub fn wifi_panel(center: f32, right: f32) -> Action {
 pub fn activity(kind: &str, center: f32, right: f32) -> Action {
     popup("activity-monitor", &[kind], center, right)
 }
+pub fn bluetooth_panel(center: f32, right: f32) -> Action {
+    popup("bluetooth-panel", &[], center, right)
+}
 pub fn volume_panel(center: f32, right: f32) -> Action {
     popup("volume-panel", &[], center, right)
 }
@@ -154,6 +157,8 @@ mod tests {
         assert_eq!(calendar(1.0, 2.0), pop(&["/home/matt/.local/bin/fantical-toggle"], "me.olenik.fantical"));
         assert_eq!(weather(1.0, 2.0), pop(&["/home/matt/.local/bin/weather-toggle"], "me.olenik.weather"));
         assert_eq!(power(1.0, 2.0), pop(&["/home/matt/.local/bin/power-button-toggle"], "me.olenik.power-button"));
+        let bt = pop(&["/home/matt/.local/bin/bluetooth-panel-toggle"], "me.olenik.bluetooth-panel");
+        assert_eq!(bluetooth_panel(1.0, 2.0), bt);
         assert_eq!(notifications(false), Action::Exec(vec!["/home/matt/.local/bin/notifications-toggle".into()]));
         assert_eq!(notifications(true), Action::Exec(vec!["/home/matt/.local/bin/notifications-toggle".into(), "dnd".into()]));
     }

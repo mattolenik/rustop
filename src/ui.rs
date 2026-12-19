@@ -1,6 +1,6 @@
 //! The bar: draws `BarState` and maps clicks and scrolls to actions.
 use crate::actions::{self, Action};
-use crate::model::{BarState, Mem, Net, ScratchWin, TrayEntry, Update};
+use crate::model::{BarState, Bt, Mem, Net, ScratchWin, TrayEntry, Update};
 use crate::theme::{ACCENT, BG, DARK, DIM, FONT_SIZE, LINE, SURFACE0, TEXT, URGENT, WARN};
 use crate::{clock, icons, net, tray, weather, wl};
 use egui::{Color32, Event, FontId, Layout, Rect, Response, Sense, TextureHandle, Ui, UiBuilder, pos2, vec2};
@@ -45,6 +45,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
             changed
         }
         Update::Net(n) => set(&mut s.net, n),
+        Update::Bluetooth(b) => set(&mut s.bt, b),
         Update::Volume(v) => set(&mut s.volume, v),
         Update::Brightness(b) => set(&mut s.brightness, b),
         Update::Weather(w) => set(&mut s.weather, w),
@@ -354,6 +355,19 @@ fn right_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>,
         let r = text(ui, &label, fg, None);
         if r.clicked() {
             acts.push(actions::wifi_panel(r.rect.center().x, right));
+        }
+    }
+
+    let bt = match s.bt {
+        Bt::On => Some(("\u{f00af}", TEXT)),
+        Bt::Off => Some(("\u{f00b2}", DIM)),
+        Bt::Hidden => None,
+    };
+    if let Some((glyph, fg)) = bt {
+        sep(ui);
+        let r = text(ui, glyph, fg, None);
+        if r.clicked() {
+            acts.push(actions::bluetooth_panel(r.rect.center().x, right));
         }
     }
 

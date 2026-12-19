@@ -90,12 +90,23 @@ pub struct TrayEntry {
     pub checked: Option<bool>,
 }
 
+/// Bluetooth's rfkill block: On = not blocked. Whether BlueZ is ready is the panel's business.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Bt {
+    /// No Bluetooth rfkill entry.
+    #[default]
+    Hidden,
+    Off,
+    On,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BarState {
     pub sway: SwayState,
     pub cpu: Option<u8>,
     pub mem: Option<Mem>,
     pub net: Vec<Net>,
+    pub bt: Bt,
     pub volume: Option<Volume>,
     pub brightness: Option<u32>,
     pub weather: Option<Weather>,
@@ -112,6 +123,7 @@ pub enum Update {
     Cpu(Option<u8>),
     Mem(Option<Mem>),
     Net(Vec<Net>),
+    Bluetooth(Bt),
     Volume(Option<Volume>),
     /// Percent; `None`: no DDC/CI monitor, hide the item.
     Brightness(Option<u32>),
