@@ -5,6 +5,7 @@ use super::dmabuf::*;
 use egui::ColorImage;
 use egui_glow::glow::{self, HasContext};
 use khronos_egl as egl;
+use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 use wayland_client::{Connection, Proxy, protocol::wl_surface::WlSurface};
@@ -30,6 +31,8 @@ pub struct Gl {
     pending: egui::TexturesDelta,
     /// dma-buf capture support, or why there is none.
     dmabuf: Result<Dmabuf, String>,
+    /// `same_gpu` per capture device: it reads sysfs, and the answer doesn't change.
+    same_gpu: HashMap<u64, bool>,
 }
 
 fn err(what: &'static str) -> impl Fn(egl::Error) -> String {
@@ -77,7 +80,7 @@ impl Gl {
             Ok(_) => eprintln!("woodhouse: thumbnails: dma-buf, GPU downscale (surfaceless context while hidden)"),
             Err(e) => eprintln!("woodhouse: thumbnails: shm, CPU downscale: {e}"),
         }
-        Ok(Gl { egl, display, config, context, target: None, painter, pending: Default::default(), dmabuf })
+        Ok(Gl { egl, display, config, context, target: None, painter, pending: Default::default(), dmabuf, same_gpu: HashMap::new() })
     }
 
     /// Creates the EGL surface on `s` (which must outlive it, see `close`).
@@ -148,7 +151,7 @@ impl Gl {
     /// (still ours in fdinfo), but frees an imported dma-buf once it is released.
     pub fn alloc_capture(&mut self, dev: u64, w: u32, h: u32, fourcc: u32, modifier: u64) -> Result<CaptureBuf, String> {
         let rdev = self.dmabuf.as_ref().map_err(Clone::clone)?.rdev;
-        if !same_gpu(dev, rdev) {
+        if !*self.same_gpu.entry(dev).or_insert_with(|| same_gpu(dev, rdev)) {
             return Err(format!("capture device {dev:#x} is not on our render node's GPU ({rdev:#x})"));
         }
         let (fd, stride, offset) = self.gbm_alloc(w, h, fourcc, modifier)?;

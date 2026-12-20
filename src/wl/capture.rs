@@ -46,6 +46,8 @@ const TIMEOUT: Duration = Duration::from_millis(1000);
 const MIN_INTERVAL: Duration = Duration::from_millis(100);
 /// Failed frames in a row (no `ready` between) after which a capture gives up.
 const MAX_FAILS: u8 = 3;
+/// Idle capture buffers kept while shown, so live captures of windows of different sizes reuse theirs.
+const MAX_IDLE_BYTES: usize = 128 << 20;
 
 pub enum CaptureState {
     Pending,
@@ -86,6 +88,13 @@ enum Key {
     Shm(u32, u32, Format),
 }
 
+impl Key {
+    fn bytes(self) -> usize {
+        let (Key::Dma(w, h, ..) | Key::Shm(w, h, _)) = self;
+        w as usize * h as usize * 4
+    }
+}
+
 enum Mem {
     Dma(WlBuffer, CaptureBuf),
     Shm(Buffer),
@@ -107,11 +116,11 @@ impl Buf {
     }
 }
 
-/// The capture buffers not in flight. Taking a buffer of a size it lacks frees the others
-/// first, so it holds one buffer per size in flight.
+/// The capture buffers not in flight, up to MAX_IDLE_BYTES; all freed on hide.
 pub struct Pool {
     pub shm: Shm,
     slots: Option<SlotPool>,
+    /// Oldest first.
     free: Vec<Buf>,
     /// Modifiers already named in the log.
     logged: HashSet<u64>,
@@ -122,12 +131,14 @@ impl Pool {
         Pool { shm, slots: None, free: Vec::new(), logged: HashSet::new() }
     }
 
-    /// The idle buffer for `key`, after freeing the idle ones of other keys.
+    /// The idle buffer for `key`, else `None` after freeing the oldest idle ones that leave
+    /// no room for a new `key` buffer.
     fn reuse(&mut self, key: Key, gl: &mut Gl) -> Option<Buf> {
         if let Some(i) = self.free.iter().position(|b| b.key == key) {
-            return Some(self.free.swap_remove(i));
+            return Some(self.free.remove(i));
         }
-        self.free.drain(..).for_each(|b| destroy(b, gl));
+        let sizes: Vec<usize> = self.free.iter().map(|b| b.key.bytes()).collect();
+        self.free.drain(..evict_count(&sizes, key.bytes(), MAX_IDLE_BYTES)).for_each(|b| destroy(b, gl));
         None
     }
 
@@ -168,6 +179,12 @@ impl Pool {
         self.free.drain(..).for_each(|b| destroy(b, gl));
         self.slots = None;
     }
+}
+
+/// How many of the oldest `idle` buffers (sizes, oldest first) to free so that the rest plus
+/// `incoming` fit in `cap`.
+fn evict_count(idle: &[usize], incoming: usize, cap: usize) -> usize {
+    (0..idle.len()).find(|&n| idle[n..].iter().sum::<usize>() + incoming <= cap).unwrap_or(idle.len())
 }
 
 fn destroy(b: Buf, gl: &mut Gl) {
@@ -629,6 +646,13 @@ mod tests {
         assert_eq!(to_rgba(&px, Format::Xrgb8888), [bgra]);
         assert_eq!(to_rgba(&px, Format::Abgr8888), [rgba]);
         assert_eq!(to_rgba(&px, Format::Xbgr8888), [rgba]);
+    }
+
+    #[test]
+    fn evict_only_what_overflows() {
+        assert_eq!(evict_count(&[10, 10, 10], 10, 40), 0);
+        assert_eq!(evict_count(&[10, 10, 10], 25, 40), 2);
+        assert_eq!(evict_count(&[], 50, 40), 0);
     }
 
     #[test]
