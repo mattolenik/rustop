@@ -1,5 +1,6 @@
 //! sway IPC (i3-ipc framing) client and the command runner.
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -36,7 +37,7 @@ impl Conn {
         UnixStream::connect(path).map(Conn)
     }
 
-    fn read_msg(&mut self) -> io::Result<(u32, Vec<u8>)> {
+    pub fn read_msg(&mut self) -> io::Result<(u32, Vec<u8>)> {
         let mut h = [0u8; 14];
         self.0.read_exact(&mut h)?;
         let (len, kind) = decode_header(&h)
@@ -51,8 +52,17 @@ impl Conn {
         self.read_msg()
     }
 
-    pub fn read_event(&mut self) -> io::Result<(u32, Vec<u8>)> {
-        self.read_msg()
+    /// True when another frame is already queued (never blocks).
+    pub fn pending(&self) -> io::Result<bool> {
+        let mut p = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        match unsafe { libc::poll(&mut p, 1, 0) } {
+            -1 => Err(io::Error::last_os_error()),
+            n => Ok(n > 0),
+        }
     }
 }
 
@@ -60,7 +70,10 @@ pub fn socket_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("SWAYSOCK") {
         return Some(p.into());
     }
-    let out = std::process::Command::new("sway").arg("--get-socketpath").output().ok()?;
+    let out = std::process::Command::new("sway")
+        .arg("--get-socketpath")
+        .output()
+        .ok()?;
     let s = String::from_utf8(out.stdout).ok()?;
     Some(s.trim().into()).filter(|p: &PathBuf| !p.as_os_str().is_empty())
 }
@@ -105,6 +118,16 @@ mod tests {
         assert_eq!(b.len(), 14);
         assert!(b.starts_with(b"i3-ipc"));
         assert_eq!(decode_header(b[..14].try_into().unwrap()), Some((0, 4)));
+    }
+
+    #[test]
+    fn pending_sees_queued_frames() -> io::Result<()> {
+        let (a, mut b) = UnixStream::pair()?;
+        let c = Conn(a);
+        assert!(!c.pending()?);
+        b.write_all(&encode(0x80000003, b"{}"))?;
+        assert!(c.pending()?);
+        Ok(())
     }
 
     #[test]
