@@ -814,9 +814,16 @@ impl App {
                     ui.separator();
                     // The footer first, at the bottom; the list gets the height above it.
                     ui.with_layout(egui::Layout::bottom_up(Align::Max), |ui| {
-                        if icon_button(ui, "Calendars", gear_icon).clicked() {
-                            self.settings = true;
-                        }
+                        let row = egui::vec2(ui.available_width(), 32.0);
+                        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(Align::Center), |ui| {
+                            if icon_button(ui, "Calendars", gear_icon).clicked() {
+                                self.settings = true;
+                            }
+                            if icon_button(ui, "Sync now", refresh_icon).clicked() {
+                                start_sync(&self.tx);
+                                self.last_sync = std::time::Instant::now();
+                            }
+                        });
                         ui.separator();
                         ui.with_layout(egui::Layout::top_down(Align::Min), |ui| self.list(ui));
                     });
@@ -889,10 +896,20 @@ fn close_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
     p.line_segment([g(12.5, 3.5), g(3.5, 12.5)], line);
 }
 
-/// The Nerd Font cog (md-cog), centred by its ink: the glyph sits off-centre in its line box.
-fn gear_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
-    let g = p.layout_no_wrap("\u{f0493}".into(), FontId::proportional(r.width() * 0.75), ink);
+/// A Nerd Font glyph, centred by its ink: it sits off-centre in its line box.
+fn glyph(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, ch: char) {
+    let g = p.layout_no_wrap(ch.into(), FontId::proportional(r.width() * 0.75), ink);
     p.galley(r.center() - g.mesh_bounds.center().to_vec2(), g, ink);
+}
+
+/// md-cog
+fn gear_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
+    glyph(p, r, ink, '\u{f0493}');
+}
+
+/// md-refresh
+fn refresh_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
+    glyph(p, r, ink, '\u{f0450}');
 }
 
 /// Runs `fantical-detach`, which turns this popup into a tiled column (sway).
