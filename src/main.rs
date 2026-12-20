@@ -41,6 +41,17 @@ fn save_layout(l: &layout::Layout) {
     }
 }
 
+/// The focused window and its workspace, to give the keyboard back to.
+fn focus_to_restore(s: &model::SwayState) -> Option<(i64, String)> {
+    Some((s.focused?, s.workspaces.iter().find(|w| w.focused)?.name.clone()))
+}
+
+/// The command that refocuses `saved`, unless sway has moved to another workspace since.
+/// (sway's `workspace=__focused__` matches nothing while the workspace itself has focus.)
+fn refocus((id, ws): (i64, String), s: &model::SwayState) -> Option<String> {
+    s.workspaces.iter().any(|w| w.focused && w.name == ws).then(|| format!("[con_id={id}] focus"))
+}
+
 fn main() -> std::io::Result<()> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -65,11 +76,25 @@ fn main() -> std::io::Result<()> {
         Vec::<(String, ColorImage)>::new(),
     )));
 
+    let commander = sway::Commander::new();
     let shared = state.clone();
     let mut requested = HashSet::new();
+    let focus_commander = commander.clone();
+    let mut saved_focus = None;
     let on_update = move |u: Update| {
         let (bar, pending, pending_big) = &mut *shared.borrow_mut();
         match u {
+            // A click in one of the bar's popups leaves sway's focus on the workspace.
+            Update::Keyboard(true) => {
+                saved_focus = focus_to_restore(&bar.sway);
+                false
+            }
+            Update::Keyboard(false) => {
+                if let Some(cmd) = saved_focus.take().and_then(|f| refocus(f, &bar.sway)) {
+                    focus_commander.run(cmd);
+                }
+                false
+            }
             Update::Icon(id, img, big) => {
                 if let Some(big) = big {
                     pending_big.push((id.clone(), big));
@@ -99,10 +124,8 @@ fn main() -> std::io::Result<()> {
             let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &ui::bar_menu(a)));
             let Some(id) = clicked else { return Some(size) };
             let close = ui::bar_menu_click(a, id);
-            if !close {
-                save_layout(&a.layout);
-            }
-            return if close { None } else { Some(size) };
+            save_layout(&a.layout);
+            return (!close).then_some(size);
         }
         let (bar, _, _) = &*shared.borrow();
         let item = bar.tray.iter().find(|t| t.addr == addr)?;
@@ -114,7 +137,6 @@ fn main() -> std::io::Result<()> {
         Some(size)
     };
 
-    let commander = sway::Commander::new();
     let mut textures: HashMap<String, TextureHandle> = HashMap::new();
     let shared = state.clone();
     let draw = move |ctx: &egui::Context, frame: &mut wl::Frame| {
@@ -124,16 +146,7 @@ fn main() -> std::io::Result<()> {
             textures.insert(id, tex);
         }
         let acts = ctx.root_ui(|ui| ui::bar(ui, bar, &mut arrange.borrow_mut(), &textures, frame));
-        if let Some((_, addr)) = &frame.menu {
-            if addr == ui::BAR_MENU {
-                // Another process may have edited the file since the last open.
-                if let Some(l) = layout::load(&layout::path()) {
-                    arrange.borrow_mut().layout = l;
-                }
-            } else {
-                let _ = tray.send(tray::Cmd::MenuOpened(addr.clone()));
-            }
-        }
+        // Saved before the reload below can replace the layout.
         for a in acts {
             match a {
                 Action::Sway(cmd) => commander.run(cmd),
@@ -146,6 +159,16 @@ fn main() -> std::io::Result<()> {
                     let _ = tray.send(cmd);
                 }
                 Action::SaveLayout => save_layout(&arrange.borrow().layout),
+            }
+        }
+        if let Some((_, addr)) = &frame.menu {
+            if addr == ui::BAR_MENU {
+                // Another process may have edited the file since the last open.
+                if let Some(l) = layout::load(&layout::path()) {
+                    arrange.borrow_mut().layout = l;
+                }
+            } else {
+                let _ = tray.send(tray::Cmd::MenuOpened(addr.clone()));
             }
         }
     };
@@ -165,7 +188,22 @@ fn main() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::lock_name;
+    use super::{focus_to_restore, lock_name, refocus};
+    use crate::model::{SwayState, Workspace};
+
+    #[test]
+    fn refocus_only_on_the_same_workspace() {
+        let on = |name: &str, focused| SwayState {
+            workspaces: vec![Workspace { name: "1".into(), focused: name == "1", ..Default::default() }, Workspace { name: "2".into(), focused: name == "2", ..Default::default() }],
+            focused,
+            ..Default::default()
+        };
+        assert_eq!(focus_to_restore(&on("1", None)), None); // nothing focused to remember
+        let saved = focus_to_restore(&on("1", Some(7))).unwrap();
+        // The workspace itself has focus now (after a click in a popup).
+        assert_eq!(refocus(saved.clone(), &on("1", None)).as_deref(), Some("[con_id=7] focus"));
+        assert_eq!(refocus(saved, &on("2", None)), None);
+    }
 
     #[test]
     fn lock_name_has_no_slashes() {

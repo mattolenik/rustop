@@ -109,6 +109,7 @@ fn snapshot(q: &mut Conn, mode: &str, prev: &mut Vec<ScratchWin>) -> io::Result<
         workspaces: tree::workspaces(&ws),
         mode: mode.to_string(),
         title: tree::focused_title(&t),
+        focused: tree::focused_id(&t),
         scratch: prev.clone(),
     })
 }
@@ -191,6 +192,7 @@ fn place_popup(argv: &[String], app_id: &str, center: f32, right: f32) -> io::Re
 }
 
 /// Runs sway commands on its own thread; `run` never blocks the caller.
+#[derive(Clone)]
 pub struct Commander(mpsc::Sender<String>);
 
 impl Commander {

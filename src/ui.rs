@@ -41,7 +41,13 @@ fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
 /// Stores `u`; true when the bar's visible text or colours changed.
 pub fn apply(s: &mut BarState, u: Update) -> bool {
     match u {
-        Update::Sway(w) => set(&mut s.sway, w),
+        Update::Sway(mut w) => {
+            // The focused window's id isn't drawn: no redraw for focus moving between same-titled windows.
+            let focused = std::mem::replace(&mut w.focused, s.sway.focused);
+            let changed = set(&mut s.sway, w);
+            s.sway.focused = focused;
+            changed
+        }
         Update::Cpu(c) => set(&mut s.cpu, c),
         Update::Mem(m) => {
             let shown = |m: &Mem| (format_mem(m), swap_color(m));
@@ -57,7 +63,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         Update::Tick => set(&mut s.clock, clock::now_strings()),
         Update::Tray(t) => set(&mut s.tray, t),
         Update::Notifications(n) => set(&mut s.notifications, n),
-        Update::Icon(..) => false, // textures live in main
+        Update::Icon(..) | Update::Keyboard(_) => false, // handled in main
     }
 }
 
@@ -155,7 +161,6 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
     } else if a.on {
         ui.ctx().request_repaint(); // the jiggle
     }
-    frame.keyboard = a.on;
     let full = ui.max_rect();
     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
     // Registered first, so every item drawn later sits on top and takes its own clicks.
@@ -171,6 +176,7 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
     if right.inner {
         acts.push(Action::SaveLayout);
     }
+    frame.keyboard = a.on;
     let right = right.response.rect;
     let left = Rect::from_min_max(full.min, pos2(right.left() - GAP, full.max.y));
     ui.scope_builder(UiBuilder::new().max_rect(left).layout(Layout::left_to_right(egui::Align::Center)), |ui| {
@@ -346,6 +352,11 @@ fn right_side(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String
         drawn.push((item, Rect::from_x_y_ranges(x1..=x0, ui.max_rect().y_range()), start, next_shape(ui)));
     }
     drawn.reverse();
+    if drawn.is_empty() {
+        // Nothing to jiggle: don't hold the keyboard for it.
+        a.on = false;
+        return a.drag.take().is_some();
+    }
     let ended = a.on && drag(ui, a, &mut drawn, right);
     if a.on {
         let t = ui.input(|i| i.time);
@@ -382,7 +393,7 @@ fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], right: f32) -> bool {
     let dx = (pos.x - d.grab - rect.left()).min(right - PAD - rect.right()).max(drawn[0].1.left() - rect.left());
     drawn[k].1 = rect.translate(vec2(dx, 0.0));
     // Repainted last, on a backing, so it covers the items it passes over.
-    ui.painter().rect_filled(drawn[k].1, 0.0, BG);
+    ui.painter().rect_filled(drawn[k].1.expand2(vec2(8.0, 0.0)), 0.0, BG);
     let lifted = ui.ctx().graphics_mut(|g| {
         let list = g.entry(ui.layer_id());
         let mut shapes = Vec::new();
@@ -580,7 +591,7 @@ const MENU_BORDER: f32 = 4.0;
 const MENU_INDENT: f32 = 18.0;
 const MENU_CHECK: f32 = 24.0;
 
-/// A tray menu filling the popup; returns the size it needs and the row clicked.
+/// A menu (a tray item's, or the bar's) filling the popup; returns the size it needs and the row clicked.
 pub fn menu(ui: &mut Ui, entries: &[TrayEntry]) -> (egui::Vec2, Option<i32>) {
     let outer = ui.max_rect();
     ui.painter().rect_filled(outer, 0.0, BG);
@@ -640,6 +651,7 @@ mod tests {
     use crate::actions;
     use crate::model::{ScratchWin, Workspace};
     use crate::theme::{DIM, WARN};
+    use crate::wl::escape;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 
     fn mem(used: f32, total: f32, swap: f32, swap_total: f32) -> Mem {
@@ -659,6 +671,10 @@ mod tests {
         assert!(apply(&mut s, Update::Cpu(None)));
         assert!(apply(&mut s, Update::Mem(None)));
         assert!(s.cpu.is_none() && s.mem.is_none());
+        // Focus moving to a window with the same title: stored, no redraw.
+        let sw = crate::model::SwayState { focused: Some(4), ..Default::default() };
+        assert!(!apply(&mut s, Update::Sway(sw)));
+        assert_eq!(s.sway.focused, Some(4));
     }
 
     #[test]
@@ -924,10 +940,6 @@ mod tests {
         assert!(test_rects::get("scratch").is_none());
     }
 
-    fn escape() -> Event {
-        Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::default() }
-    }
-
     #[test]
     fn rearrange_mode_swallows_clicks_and_ends_on_escape() {
         let s = state(Vec::new());
@@ -939,7 +951,7 @@ mod tests {
         let pos = test_rects::get("item:cpu").unwrap().center();
         let btn = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
         let (acts, _) = pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(pos), btn(true), btn(false)]);
-        // No popup. (From Task 5 on, a press and release here is a zero-length drag and saves the layout.)
+        // No popup. (A press and release here is a zero-length drag, which saves the layout.)
         assert!(!acts.iter().any(|a| matches!(a, Action::Popup { .. })), "{acts:?}");
         // The left side still works.
         let ws = test_rects::get("ws:2").unwrap().center();
@@ -954,6 +966,34 @@ mod tests {
         for i in Item::ALL { a.layout.toggle(i); }
         pass_with(&ctx, &s, &mut a, vec![escape()]);
         assert!(!a.on);
+    }
+
+    #[test]
+    fn rearrange_mode_ends_with_nothing_to_rearrange() {
+        let s = state(Vec::new());
+        let ctx = egui::Context::default();
+        let mut a = Arrange { on: true, ..Default::default() };
+        for i in Item::ALL { a.layout.toggle(i); }
+        pass_with(&ctx, &s, &mut a, Vec::new());
+        let (_, frame) = pass_with(&ctx, &s, &mut a, Vec::new());
+        assert!(!a.on && !frame.keyboard);
+    }
+
+    #[test]
+    fn only_the_left_button_lifts() {
+        let s = state(Vec::new());
+        for button in [PointerButton::Secondary, PointerButton::Middle] {
+            let ctx = egui::Context::default();
+            let mut a = Arrange { on: true, ..Default::default() };
+            test_rects::clear();
+            pass_with(&ctx, &s, &mut a, Vec::new());
+            let at = test_rects::get("item:cpu").unwrap().center();
+            let btn = |pressed| Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::default() };
+            let (mut acts, _) = pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(at), btn(true)]);
+            assert!(a.drag.is_none(), "{button:?}");
+            acts.extend(pass_with(&ctx, &s, &mut a, vec![btn(false)]).0);
+            assert!(a.drag.is_none() && !acts.contains(&Action::SaveLayout), "{button:?} {acts:?}");
+        }
     }
 
     #[test]

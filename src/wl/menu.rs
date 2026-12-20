@@ -1,11 +1,13 @@
-//! The tray menu: an xdg_popup under a tray icon, with a pointer grab so a click elsewhere
-//! closes it, as does Escape. It shares the GL popup surface with the preview, so only one is open at a time.
+//! The menus (a tray item's, or the bar's own): an xdg_popup under the click, with a pointer grab
+//! so a click elsewhere closes it, as does Escape. It shares the GL popup surface with the
+//! preview, so only one is open at a time.
 
 use super::{App, preview::positioner};
 use smithay_client_toolkit::{
     dispatch2::Dispatch2,
     shell::{WaylandSurface, wlr_layer::KeyboardInteractivity, xdg::popup::Popup},
 };
+use std::time::Duration;
 use wayland_client::{
     Connection, QueueHandle, WEnum,
     protocol::wl_keyboard::{Event, KeyState, WlKeyboard},
@@ -44,7 +46,7 @@ pub(super) struct Menu {
 }
 
 impl App {
-    /// Opens tray item `addr`'s menu under `anchor`, or closes it if it is the one open.
+    /// Opens the menu at `addr` (a tray item's, or the bar's) under `anchor`, or closes it if it is the one open.
     pub(super) fn toggle_menu(&mut self, anchor: egui::Rect, addr: String, qh: &QueueHandle<Self>) {
         let same = self.menu.as_ref().is_some_and(|m| m.addr == addr);
         self.close_menu();
@@ -58,7 +60,7 @@ impl App {
         let Ok(popup) = Popup::from_surface(None, &pos, qh, surface, &self.xdg) else { return };
         // Focus the bar before the grab: wlroots ignores focus changes during it and sends the
         // popup's keys to whatever had focus.
-        self.set_keyboard(KeyboardInteractivity::Exclusive);
+        self.hold_keyboard(true);
         self.layer.get_popup(popup.xdg_popup());
         if let (Some(seat), Some(serial)) = (&self.seat, self.press_serial) {
             popup.xdg_popup().grab(seat, serial);
@@ -68,7 +70,8 @@ impl App {
         self.menu = Some(Menu { addr, anchor, popup, requested, size: None, events: Vec::new(), tex: Default::default(), paint_failing: false });
     }
 
-    /// Destroys the popup (its EGL surface first).
+    /// Destroys the popup (its EGL surface first). The bar pass this asks for gives the keyboard
+    /// back, unless that pass starts rearranging (the menu's Rearrange row).
     pub(super) fn close_menu(&mut self) {
         if self.menu.is_none() {
             return;
@@ -77,24 +80,34 @@ impl App {
             gl.close_popup();
         }
         self.menu = None;
-        self.sync_keyboard(); // at None, sway refocuses the previous window
         self.dirty = true;
     }
 
     /// The bar holds the keyboard while a menu is open or it is rearranging.
-    pub(super) fn sync_keyboard(&self) {
-        self.set_keyboard(if self.menu.is_some() || self.rearranging { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
+    pub(super) fn sync_keyboard(&mut self) {
+        self.hold_keyboard(self.menu.is_some() || self.rearranging);
     }
 
-    fn set_keyboard(&self, k: KeyboardInteractivity) {
-        self.layer.set_keyboard_interactivity(k);
+    /// Takes or gives back the keyboard, and tells `on_update`. After a click in a popup sway's
+    /// focus is on the workspace, not the window, so on release main refocuses the window.
+    fn hold_keyboard(&mut self, on: bool) {
+        if on == self.holds_keyboard {
+            return;
+        }
+        self.holds_keyboard = on;
+        self.layer.set_keyboard_interactivity(if on { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
         self.layer.commit();
+        self.dirty |= (self.on_update)(crate::model::Update::Keyboard(on));
     }
 
     /// Draws the open menu; `draw` returns the size the menu needs, or `None` to close it.
-    pub(super) fn draw_menu(&mut self, ctx: &egui::Context, draw: &mut dyn FnMut(&egui::Context, &str) -> Option<egui::Vec2>, time: Option<f64>) {
-        let (Some(m), Some(gl)) = (&mut self.menu, &mut self.gl) else { return };
-        let Some((w, h)) = m.size else { return };
+    /// Returns a wake after input: a click acts after its pass built the rows (and the bar
+    /// drew), so both need another pass to show it. Closing wakes too, for the bar pass that
+    /// gives back the keyboard.
+    pub(super) fn draw_menu(&mut self, ctx: &egui::Context, draw: &mut dyn FnMut(&egui::Context, &str) -> Option<egui::Vec2>, time: Option<f64>) -> Option<Duration> {
+        let (Some(m), Some(gl)) = (&mut self.menu, &mut self.gl) else { return None };
+        let Some((w, h)) = m.size else { return None };
+        let wake = (!m.events.is_empty()).then_some(super::MIN_FRAME);
         let mut raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
             max_texture_side: Some(2048),
@@ -106,7 +119,10 @@ impl App {
         let mut want = None;
         let out = ctx.run_pass(raw, |ctx| want = draw(ctx, &m.addr));
         m.tex.append(out.textures_delta);
-        let Some(want) = want.map(|v| (v.x as u32, v.y as u32)) else { return self.close_menu() };
+        let Some(want) = want.map(|v| (v.x as u32, v.y as u32)) else {
+            self.close_menu();
+            return Some(super::MIN_FRAME);
+        };
         if want != m.requested {
             // Paint nothing until the compositor sizes it: no frame at the wrong size.
             if let Some(pos) = positioner(&self.xdg, m.anchor, want) {
@@ -114,10 +130,11 @@ impl App {
                 m.popup.wl_surface().commit();
                 m.requested = want;
             }
-            return;
+            return wake;
         }
         let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
         let size_px = [w * self.scale as u32, h * self.scale as u32];
         super::log_streak(&mut m.paint_failing, gl.paint_popup(size_px, out.pixels_per_point, &prims, &mut m.tex));
+        wake
     }
 }

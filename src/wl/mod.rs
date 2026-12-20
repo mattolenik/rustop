@@ -68,7 +68,7 @@ fn arm_repaint(handle: &LoopHandle<App>, slot: &mut Option<RegistrationToken>, d
 pub struct Frame {
     /// Hovered scratchpad icon: its rect, con_id and foreign-toplevel identifier.
     pub hover_rect: Option<(egui::Rect, i64, Option<String>)>,
-    /// Tray icon right-clicked: its rect and address, to open (or close) its menu.
+    /// A menu to open (or close): the rect it hangs from and its address, a tray item's or `ui::BAR_MENU`.
     pub menu: Option<(egui::Rect, String)>,
     /// Rearranging: the bar holds the keyboard, for Escape.
     pub keyboard: bool,
@@ -105,6 +105,8 @@ struct App {
     on_popup: bool,
     /// The last bar pass's `Frame::keyboard`.
     rearranging: bool,
+    /// The layer's keyboard interactivity is Exclusive.
+    holds_keyboard: bool,
     dirty: bool,
     /// Set by a handler that hit an unrecoverable error; `run` returns it.
     fatal: Option<String>,
@@ -139,8 +141,9 @@ fn until_minute(now: Duration) -> Duration {
 }
 
 /// `draw` draws the bar; `draw_popup(ctx, con_id, thumbnail)` draws the preview of window
-/// `con_id`, returning false once that window is gone; `draw_menu(ctx, addr)` draws tray item
-/// `addr`'s menu, returning the size it needs, or `None` to close it.
+/// `con_id`, returning false once that window is gone; `draw_menu(ctx, addr)` draws the menu at
+/// `addr` (a tray item's, or the bar's), returning the size it needs, or `None` to close it.
+/// `on_update` also gets `Update::Keyboard` when the bar takes or gives back the keyboard.
 pub fn run(
     mut draw: impl FnMut(&egui::Context, &mut Frame) + 'static,
     mut draw_popup: impl FnMut(&egui::Context, i64, Option<egui::load::SizedTexture>) -> bool + 'static,
@@ -186,6 +189,7 @@ pub fn run(
         hover_since: None,
         on_popup: false,
         rearranging: false,
+        holds_keyboard: false,
         dirty: true,
         fatal: None,
         handle: handle.clone(),
@@ -259,18 +263,18 @@ pub fn run(
         let res = app.gl.as_mut().map_or(Ok(()), |gl| gl.paint(size_px, out.pixels_per_point, &prims, &mut tex));
         log_streak(&mut paint_failing, res);
         let now = Instant::now();
-        if frame.keyboard != app.rearranging {
-            app.rearranging = frame.keyboard;
-            app.sync_keyboard();
-        }
+        app.rearranging = frame.keyboard;
         if let Some((rect, addr)) = frame.menu.take() {
             app.toggle_menu(rect, addr, &qh);
         }
+        // After the bar pass, not after the menu's: a click on Rearrange closes the menu before
+        // the bar sees the mode, and the bar would give the keyboard back only to take it again.
+        app.sync_keyboard();
         // The preview and the menu share the popup context and GL surface: one at a time.
         let hover = frame.hover_rect.take().filter(|_| app.menu.is_none());
         let hover_wake = app.update_preview(hover, now, &qh);
         let capture_wake = app.draw_preview(&popup_ctx, &mut draw_popup, raw_time(start));
-        app.draw_menu(&popup_ctx, &mut draw_menu, raw_time(start));
+        let menu_wake = app.draw_menu(&popup_ctx, &mut draw_menu, raw_time(start));
 
         frames += 1;
         if frames == 1 {
@@ -281,7 +285,7 @@ pub fn run(
         }
 
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
-        let wake = [(delay != Duration::MAX).then(|| delay.max(MIN_FRAME)), hover_wake, capture_wake].into_iter().flatten().min();
+        let wake = [(delay != Duration::MAX).then(|| delay.max(MIN_FRAME)), hover_wake, capture_wake, menu_wake].into_iter().flatten().min();
         arm_repaint(&handle, &mut repaint, wake);
     }
 }
@@ -301,7 +305,7 @@ fn raw_time(start: Instant) -> Option<f64> {
 }
 
 /// Ends rearranging in the next bar pass.
-fn escape() -> egui::Event {
+pub(crate) fn escape() -> egui::Event {
     egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }
 }
 
@@ -322,6 +326,9 @@ impl LayerShellHandler for App {
             self.rearranging = false;
         }
         self.close_menu();
+        if std::mem::take(&mut self.holds_keyboard) {
+            self.dirty |= (self.on_update)(Update::Keyboard(false));
+        }
         // Keep the GL context and painters (egui won't resend its font atlas); only the
         // bar's EGL surface goes, before the layer's wl_surface does.
         if let Some(gl) = &mut self.gl {

@@ -20,16 +20,21 @@ pub fn workspaces(json: &Value) -> Vec<Workspace> {
         .collect()
 }
 
-pub fn focused_title(tree: &Value) -> Option<String> {
+/// The focused window's node; none while a workspace itself has focus.
+fn focused(tree: &Value) -> Option<&Value> {
     if tree["focused"].as_bool() == Some(true) && tree["type"] != "workspace" {
-        let name = tree["name"].as_str()?.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
-        return Some(if name.chars().count() > MAX_TITLE {
-            name.chars().take(MAX_TITLE - 1).chain(['…']).collect()
-        } else {
-            name
-        });
+        return Some(tree);
     }
-    children(tree).find_map(focused_title)
+    children(tree).find_map(focused)
+}
+
+pub fn focused_title(tree: &Value) -> Option<String> {
+    let name = focused(tree)?["name"].as_str()?.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    Some(if name.chars().count() > MAX_TITLE { name.chars().take(MAX_TITLE - 1).chain(['…']).collect() } else { name })
+}
+
+pub fn focused_id(tree: &Value) -> Option<i64> {
+    focused(tree)?["id"].as_i64()
 }
 
 pub fn scratch(tree: &Value) -> Vec<ScratchWin> {
@@ -138,11 +143,13 @@ mod tests {
         let r = focused_title(&t).unwrap();
         assert!(r.chars().count() <= 80 && !r.contains(char::is_control) && r.ends_with('…'));
         assert_eq!(focused_title(&tree()).as_deref(), Some("terminal"));
+        assert_eq!(focused_id(&tree()), Some(60));
     }
 
     #[test]
     fn focused_title_none_when_workspace_focused() {
         let t = json!({"type":"root","nodes":[{"type":"workspace","focused":true,"name":"1","nodes":[]}]});
         assert_eq!(focused_title(&t), None);
+        assert_eq!(focused_id(&t), None);
     }
 }
