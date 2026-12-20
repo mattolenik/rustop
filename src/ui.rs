@@ -22,10 +22,12 @@ const RESYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Fastmail can't push calendar changes, so pull them: local data shows at once,
 /// and the worker reloads when the sync (~1.5 s) brings in edits/deletes made elsewhere.
-fn start_sync(tx: &mpsc::Sender<Req>) {
+/// With `meta`, calendar names and colours are pulled too (the sync button; ~1 s more).
+fn start_sync(tx: &mpsc::Sender<Req>, meta: bool) {
     let tx = tx.clone();
     std::thread::spawn(move || {
-        if write::sync_now() {
+        // `|`, not `||`: the metasync runs whether or not the event sync succeeded.
+        if write::sync_now() | (meta && write::metasync_now()) {
             let _ = tx.send(Req::Load);
         }
     });
@@ -267,7 +269,7 @@ impl App {
         let asked = wanted_range(today, today, month);
         let _ = tx.send(Req::Load);
         let _ = tx.send(Req::Expand(asked));
-        start_sync(&tx);
+        start_sync(&tx, false);
         App {
             detached: false,
             click_to_focus: crate::sway_focus::click_to_focus(),
@@ -781,7 +783,7 @@ impl App {
         self.today = Utc::now().with_timezone(&self.local).date_naive();
         let focused = ctx.input(|i| i.viewport().focused) == Some(true);
         if should_resync(self.focused, focused, self.last_sync.elapsed()) {
-            start_sync(&self.tx);
+            start_sync(&self.tx, false);
             self.last_sync = std::time::Instant::now();
         }
         self.blurred = crate::sway_focus::blur_since(self.blurred, self.focused, focused, std::time::Instant::now());
@@ -819,8 +821,8 @@ impl App {
                             if icon_button(ui, "Calendars", gear_icon).clicked() {
                                 self.settings = true;
                             }
-                            if icon_button(ui, "Sync now", refresh_icon).clicked() {
-                                start_sync(&self.tx);
+                            if icon_button(ui, "Sync now, with calendar names and colours", refresh_icon).clicked() {
+                                start_sync(&self.tx, true);
                                 self.last_sync = std::time::Instant::now();
                             }
                         });

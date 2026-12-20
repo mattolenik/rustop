@@ -117,27 +117,38 @@ fn sync_args(ids: &[String], hidden: &BTreeSet<String>) -> Option<Vec<String>> {
     (!shown.is_empty()).then(|| shown.iter().map(|id| format!("fastmail_cal/{id}")).collect())
 }
 
-fn vdirsyncer_sync() -> Option<std::process::Command> {
+/// `vdirsyncer sync` or `vdirsyncer metasync`, limited to the shown calendars.
+fn vdirsyncer(sub: &str) -> Option<std::process::Command> {
     use std::process::{Command, Stdio};
     let ids: Vec<String> = events::calendar_dirs(&events::data_root())
         .iter()
         .filter_map(|d| Some(d.file_name()?.to_string_lossy().into_owned()))
         .collect();
     let mut cmd = Command::new("vdirsyncer");
-    cmd.arg("sync").args(sync_args(&ids, &events::read_hidden())?);
+    cmd.arg(sub).args(sync_args(&ids, &events::read_hidden())?);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     Some(cmd)
 }
 
 pub fn sync_in_background() {
-    if let Some(mut cmd) = vdirsyncer_sync() {
+    if let Some(mut cmd) = vdirsyncer("sync") {
         let _ = cmd.spawn();
     }
 }
 
-/// Runs `vdirsyncer sync` and waits; true if it succeeded (false offline or if missing).
+/// Runs it and waits; true if it succeeded (false offline or if missing).
+fn run(sub: &str) -> bool {
+    vdirsyncer(sub).is_some_and(|mut cmd| cmd.status().is_ok_and(|s| s.success()))
+}
+
+/// Events.
 pub fn sync_now() -> bool {
-    vdirsyncer_sync().is_some_and(|mut cmd| cmd.status().is_ok_and(|s| s.success()))
+    run("sync")
+}
+
+/// Calendar names and colours, which `sync` leaves alone.
+pub fn metasync_now() -> bool {
+    run("metasync")
 }
 
 pub fn create(d: &Draft, cal: &Calendar, local: chrono_tz::Tz) -> std::io::Result<String> {
