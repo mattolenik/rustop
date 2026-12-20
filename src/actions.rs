@@ -64,6 +64,9 @@ pub fn activity(kind: &str, center: f32, right: f32) -> Action {
 pub fn bluetooth_panel(center: f32, right: f32) -> Action {
     popup("bluetooth-panel", &[], center, right)
 }
+pub fn airdrop_panel(center: f32, right: f32) -> Action {
+    popup("airdrop-panel", &[], center, right)
+}
 pub fn volume_panel(center: f32, right: f32) -> Action {
     popup("volume-panel", &[], center, right)
 }
@@ -159,6 +162,8 @@ mod tests {
         assert_eq!(power(1.0, 2.0), pop(&["/home/matt/.local/bin/power-button-toggle"], "me.olenik.power-button"));
         let bt = pop(&["/home/matt/.local/bin/bluetooth-panel-toggle"], "me.olenik.bluetooth-panel");
         assert_eq!(bluetooth_panel(1.0, 2.0), bt);
+        let airdrop = pop(&["/home/matt/.local/bin/airdrop-panel-toggle"], "me.olenik.airdrop-panel");
+        assert_eq!(airdrop_panel(1.0, 2.0), airdrop);
         assert_eq!(notifications(false), Action::Exec(vec!["/home/matt/.local/bin/notifications-toggle".into()]));
         assert_eq!(notifications(true), Action::Exec(vec!["/home/matt/.local/bin/notifications-toggle".into(), "dnd".into()]));
     }

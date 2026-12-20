@@ -369,6 +369,13 @@ fn right_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>,
         if r.clicked() {
             acts.push(actions::bluetooth_panel(r.rect.center().x, right));
         }
+        // AirDrop (owly) wakes receivers over Bluetooth, so its item shares that state:
+        // grey while Bluetooth is off, hidden with no adapter. The panel says if it's ready.
+        sep(ui);
+        let r = text(ui, "\u{f1720}", fg, None);
+        if r.clicked() {
+            acts.push(actions::airdrop_panel(r.rect.center().x, right));
+        }
     }
 
     if !s.tray.is_empty() {
