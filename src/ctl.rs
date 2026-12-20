@@ -1,7 +1,8 @@
 //! Control socket: `woodhouse apps|windows` clients talk to the resident daemon.
 use crate::daemon::Msg;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -42,11 +43,23 @@ pub fn display_tag(display: &str) -> &str {
     display.rsplit('/').next().unwrap_or(display)
 }
 
-/// Starts a daemon for this client's compositor; it inherits sway's env and stderr from us.
+/// Sway's `exec` line for the daemon, or None when the path can't be single-quoted safely.
+fn sway_exec(exe: &Path) -> Option<String> {
+    let p = exe.to_str().filter(|p| !p.contains('\''))?;
+    Some(format!("exec '{p}' daemon"))
+}
+
+/// Starts a daemon for this client's compositor. Sway is asked to spawn it so it outlives the
+/// client's terminal; otherwise it is spawned detached from us.
 fn start_daemon() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = Command::new(exe).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).spawn();
+    let Ok(exe) = std::env::current_exe() else { return };
+    if let (Some(cmd), Some(sock)) = (sway_exec(&exe), crate::sway::ipc::socket_path()) {
+        use crate::sway::ipc::{Conn, RUN_COMMAND};
+        if Conn::connect(&sock).and_then(|mut c| c.request(RUN_COMMAND, &cmd)).is_ok() {
+            return;
+        }
     }
+    let _ = Command::new(exe).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).process_group(0).current_dir("/").spawn();
 }
 
 pub fn send(path: &Path, cmd: Cmd) -> io::Result<()> {
@@ -73,6 +86,9 @@ fn send_with(path: &Path, cmd: Cmd, start: impl FnOnce()) -> io::Result<()> {
     writeln!(stream, "{}", line(cmd))
 }
 
+/// Control lines are short; a client sending more is cut off.
+const MAX_CMD_BYTES: u64 = 256;
+
 pub fn listen(path: &Path, tx: Sender<Msg>) -> io::Result<()> {
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
@@ -90,7 +106,8 @@ pub fn listen(path: &Path, tx: Sender<Msg>) -> io::Result<()> {
             let tx = tx.clone();
             // One thread per connection so a silent client blocks nobody.
             std::thread::spawn(move || {
-                for l in BufReader::new(conn).lines().map_while(Result::ok) {
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
+                for l in BufReader::new((&conn).take(MAX_CMD_BYTES)).lines().map_while(Result::ok) {
                     match parse(l.trim()) {
                         Some(c) => {
                             let _ = tx.send(Msg::Ctl(c));
@@ -137,6 +154,27 @@ mod tests {
         send_with(&p, Cmd::Windows, || panic!("must not start")).unwrap();
         let got = drain(rx, 1, Duration::from_secs(2));
         assert_eq!(got, vec![Msg::Ctl(Cmd::Windows)]);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn sway_exec_quotes_or_refuses() {
+        assert_eq!(sway_exec(Path::new("/home/u/.local/bin/woodhouse")), Some("exec '/home/u/.local/bin/woodhouse' daemon".into()));
+        assert_eq!(sway_exec(Path::new("/tmp/it's/woodhouse")), None);
+    }
+
+    #[test]
+    fn endless_line_is_cut_off() {
+        let p = sock("endless");
+        let (tx, _rx) = channel::channel();
+        listen(&p, tx).unwrap();
+        let mut c = UnixStream::connect(&p).unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(c.write_all(&[b'x'; 1 << 20]));
+        });
+        let r = done_rx.recv_timeout(Duration::from_secs(3)).expect("write blocked");
+        assert!(r.is_err());
         let _ = std::fs::remove_file(p);
     }
 
