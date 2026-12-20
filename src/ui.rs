@@ -41,13 +41,7 @@ fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
 /// Stores `u`; true when the bar's visible text or colours changed.
 pub fn apply(s: &mut BarState, u: Update) -> bool {
     match u {
-        Update::Sway(mut w) => {
-            // The focused window's id isn't drawn: no redraw for focus moving between same-titled windows.
-            let focused = std::mem::replace(&mut w.focused, s.sway.focused);
-            let changed = set(&mut s.sway, w);
-            s.sway.focused = focused;
-            changed
-        }
+        Update::Sway(w) => set(&mut s.sway, w),
         Update::Cpu(c) => set(&mut s.cpu, c),
         Update::Mem(m) => {
             let shown = |m: &Mem| (format_mem(m), swap_color(m));
@@ -63,7 +57,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         Update::Tick => set(&mut s.clock, clock::now_strings()),
         Update::Tray(t) => set(&mut s.tray, t),
         Update::Notifications(n) => set(&mut s.notifications, n),
-        Update::Icon(..) | Update::Keyboard(_) => false, // handled in main
+        Update::Icon(..) | Update::KeyboardReleased => false, // handled in main
     }
 }
 
@@ -671,10 +665,6 @@ mod tests {
         assert!(apply(&mut s, Update::Cpu(None)));
         assert!(apply(&mut s, Update::Mem(None)));
         assert!(s.cpu.is_none() && s.mem.is_none());
-        // Focus moving to a window with the same title: stored, no redraw.
-        let sw = crate::model::SwayState { focused: Some(4), ..Default::default() };
-        assert!(!apply(&mut s, Update::Sway(sw)));
-        assert_eq!(s.sway.focused, Some(4));
     }
 
     #[test]

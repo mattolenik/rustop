@@ -143,7 +143,7 @@ fn until_minute(now: Duration) -> Duration {
 /// `draw` draws the bar; `draw_popup(ctx, con_id, thumbnail)` draws the preview of window
 /// `con_id`, returning false once that window is gone; `draw_menu(ctx, addr)` draws the menu at
 /// `addr` (a tray item's, or the bar's), returning the size it needs, or `None` to close it.
-/// `on_update` also gets `Update::Keyboard` when the bar takes or gives back the keyboard.
+/// `on_update` also gets `Update::KeyboardReleased` when the bar gives back the keyboard.
 pub fn run(
     mut draw: impl FnMut(&egui::Context, &mut Frame) + 'static,
     mut draw_popup: impl FnMut(&egui::Context, i64, Option<egui::load::SizedTexture>) -> bool + 'static,
@@ -327,7 +327,7 @@ impl LayerShellHandler for App {
         }
         self.close_menu();
         if std::mem::take(&mut self.holds_keyboard) {
-            self.dirty |= (self.on_update)(Update::Keyboard(false));
+            self.dirty |= (self.on_update)(Update::KeyboardReleased);
         }
         // Keep the GL context and painters (egui won't resend its font atlas); only the
         // bar's EGL surface goes, before the layer's wl_surface does.

@@ -109,7 +109,6 @@ fn snapshot(q: &mut Conn, mode: &str, prev: &mut Vec<ScratchWin>) -> io::Result<
         workspaces: tree::workspaces(&ws),
         mode: mode.to_string(),
         title: tree::focused_title(&t),
-        focused: tree::focused_id(&t),
         scratch: prev.clone(),
     })
 }
@@ -191,8 +190,26 @@ fn place_popup(argv: &[String], app_id: &str, center: f32, right: f32) -> io::Re
     Ok(())
 }
 
+/// Focuses the window on top of sway's focus stack on the focused workspace. After a click in
+/// one of the bar's popups sway gives keyboard focus back to the workspace node, not to a window.
+/// The stack is already right while the bar holds the keyboard, so it doesn't matter whether
+/// sway handles this before or after the bar's release.
+pub fn refocus() {
+    std::thread::spawn(|| {
+        let r = (|| {
+            let mut q = Conn::connect(&socket_path().ok_or_else(|| io::Error::other("no sway socket"))?)?;
+            if let Some(id) = tree::focus_inactive(&q.json(GET_TREE)?) {
+                q.request(RUN_COMMAND, &format!("[con_id={id}] focus"))?;
+            }
+            io::Result::Ok(())
+        })();
+        if let Err(e) = r {
+            eprintln!("statusbar: refocus: {e}");
+        }
+    });
+}
+
 /// Runs sway commands on its own thread; `run` never blocks the caller.
-#[derive(Clone)]
 pub struct Commander(mpsc::Sender<String>);
 
 impl Commander {

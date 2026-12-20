@@ -22,8 +22,6 @@ pub struct SwayState {
     pub workspaces: Vec<Workspace>,
     pub mode: String,
     pub title: Option<String>,
-    /// The focused window's con_id.
-    pub focused: Option<i64>,
     pub scratch: Vec<ScratchWin>,
 }
 
@@ -136,6 +134,6 @@ pub enum Update {
     Notifications(Option<(u32, bool)>),
     /// A loaded app icon at bar and preview size (None if none was found), from the icon loader.
     Icon(String, Option<egui::ColorImage>, Option<egui::ColorImage>),
-    /// From the bar itself: it took (true) or gave back (false) the keyboard.
-    Keyboard(bool),
+    /// From the bar itself: it gave back the keyboard.
+    KeyboardReleased,
 }

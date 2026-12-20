@@ -88,8 +88,8 @@ impl App {
         self.hold_keyboard(self.menu.is_some() || self.rearranging);
     }
 
-    /// Takes or gives back the keyboard, and tells `on_update`. After a click in a popup sway's
-    /// focus is on the workspace, not the window, so on release main refocuses the window.
+    /// Takes or gives back the keyboard; a release goes to `on_update`, which refocuses a window
+    /// (after a click in a popup sway's focus is on the workspace).
     fn hold_keyboard(&mut self, on: bool) {
         if on == self.holds_keyboard {
             return;
@@ -97,7 +97,9 @@ impl App {
         self.holds_keyboard = on;
         self.layer.set_keyboard_interactivity(if on { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
         self.layer.commit();
-        self.dirty |= (self.on_update)(crate::model::Update::Keyboard(on));
+        if !on {
+            self.dirty |= (self.on_update)(crate::model::Update::KeyboardReleased);
+        }
     }
 
     /// Draws the open menu; `draw` returns the size the menu needs, or `None` to close it.
