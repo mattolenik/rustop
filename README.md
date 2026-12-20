@@ -15,7 +15,6 @@ Design: [docs/superpowers/specs/2026-12-08-woodhouse-design.md](docs/superpowers
 | `woodhouse windows` | Show the switcher, or step to the next window if showing |
 | `woodhouse windows --prev` | Same, stepping backwards |
 | `woodhouse clipboard` | Show the clipboard history (the launcher with `;` typed); sway binds it to Super+Shift+V |
-| `woodhouse dmenu [-p PROMPT]` | Show stdin's lines in the launcher and print the chosen one (see [dmenu](#dmenu-for-scripts)) |
 
 Clients talk to their compositor's daemon over `$XDG_RUNTIME_DIR/woodhouse-$WAYLAND_DISPLAY.sock`;
 if it is not running they start `woodhouse daemon` themselves and retry.
@@ -140,17 +139,6 @@ sig = Matt\nSent from my desk
 shrug = ¯\_(ツ)_/¯
 ```
 
-### dmenu for scripts
-
-`woodhouse dmenu` works like `dmenu` or `rofi -dmenu`: it shows the lines it reads on
-stdin, prints the one you choose and exits 0. Enter with nothing matching, or Ctrl+Enter,
-prints what you typed instead; Esc prints nothing and exits 1. It keeps no search
-history. Up to 50 000 lines.
-
-```sh
-choice=$(printf 'Wi-Fi\nBluetooth\nDisplays\n' | woodhouse dmenu -p 'Settings') && echo "$choice"
-```
-
 ### Search history
 
 Up on an empty search lists past searches, most recent first; Up and Down step through
@@ -175,7 +163,7 @@ Launcher:
 |---|---|
 | Enter | Launch the app (or focus it if running), switch to the window, run the command, search the web, open the file, or copy the calculator result, emoji, snippet or clipboard entry |
 | Shift+Enter | Open a second instance of a running app; open a file's folder |
-| Ctrl+Enter | Run the typed text as a shell command (in dmenu: print it) |
+| Ctrl+Enter | Run the typed text as a shell command |
 | Alt+Enter | Copy a file's path |
 | Tab | Go into the selected folder; elsewhere the same as Down |
 | Ctrl+S / Ctrl+D | Pin or unpin / delete a clipboard entry |

@@ -30,7 +30,7 @@ use smithay_client_toolkit::reexports::calloop::channel;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-const USAGE: &str = "usage: woodhouse daemon | apps | clipboard | windows [--prev] | dmenu [-p PROMPT]";
+const USAGE: &str = "usage: woodhouse daemon | apps | clipboard | windows [--prev]";
 
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -75,24 +75,6 @@ fn main() -> std::io::Result<()> {
             if let Err(e) = ctl::send(&ctl::socket_path(), cmd) {
                 eprintln!("woodhouse: {e}");
                 std::process::exit(1);
-            }
-        }
-        ["dmenu"] | ["dmenu", "-p", _] => {
-            use std::io::{Read, Write};
-            let prompt = args.get(2).cloned().unwrap_or_default();
-            let mut input = Vec::new();
-            std::io::stdin().read_to_end(&mut input)?;
-            match ctl::dmenu(&ctl::socket_path(), &prompt, &input) {
-                Ok(Some(line)) => {
-                    let mut out = std::io::stdout();
-                    writeln!(out, "{line}")?;
-                    out.flush()?;
-                }
-                Ok(None) => std::process::exit(1),
-                Err(e) => {
-                    eprintln!("woodhouse: {e}");
-                    std::process::exit(1);
-                }
             }
         }
         _ => {

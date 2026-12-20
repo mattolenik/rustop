@@ -84,11 +84,10 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         p.rect(card, 10.0, DARK, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
 
         let input = Rect::from_min_size(card.min + vec2(PAD + 12.0, PAD), vec2(CARD_W - 2.0 * PAD - 24.0, INPUT_H));
-        let hint = d.dmenu_prompt().filter(|p| !p.is_empty()).unwrap_or("Search…").to_string();
         let edit = egui::TextEdit::singleline(&mut d.launcher_mut().query)
             .id(Id::unique(QUERY))
             .frame(egui::Frame::NONE)
-            .hint_text(egui::RichText::new(hint).size(22.0))
+            .hint_text(egui::RichText::new("Search…").size(22.0))
             .font(FontId::proportional(22.0))
             .align(Align2::LEFT_CENTER)
             .desired_width(f32::INFINITY);
@@ -162,7 +161,7 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         }
         let foot = match d.rows().get(d.launcher().sel) {
             _ if history => "Enter use · Esc back",
-            _ if d.launcher().query.trim().is_empty() && d.dmenu_prompt().is_none() => PREFIXES,
+            _ if d.launcher().query.trim().is_empty() => PREFIXES,
             Some(row) => keys_hint(row, matches!(row, Row::System { idx, .. } if crate::system::ACTIONS[*idx].confirm.is_some())),
             None => "",
         };
@@ -396,7 +395,6 @@ fn row_item<'a>(ctx: &egui::Context, d: &Daemon, row: &Row, icons: &'a HashMap<S
             let glyph = if crate::emoji::drawable(e, |c| ctx.fonts_mut(|f| f.has_glyph(&font, c))) { e } else { SMILE };
             item(None, glyph, hl_job(crate::emoji::name(e), hl), &crate::emoji::shortcode(e).map(|c| format!(":{c}:")).unwrap_or_default())
         }
-        Row::Dmenu { idx, hl } => item(None, "›", hl_job(d.dmenu_item(*idx).unwrap_or(""), hl), ""),
         Row::Snippet { idx, hl } => match d.snippet(*idx) {
             Some((name, _)) => item(None, SNIPPET, hl_job(name, hl), "snippet"),
             None => item(None, SNIPPET, hl_job("", &[]), ""),
@@ -540,7 +538,6 @@ fn keys_hint(row: &Row, confirm: bool) -> &'static str {
         Row::Command(_) | Row::Run(_) | Row::System { .. } => "Enter run",
         Row::Web(_) => "Enter search",
         Row::Calc(_) | Row::Emoji { .. } | Row::Snippet { .. } => "Enter copy",
-        Row::Dmenu { .. } => "Enter choose · Ctrl+Enter the typed text",
     }
 }
 

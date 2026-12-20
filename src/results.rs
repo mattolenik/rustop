@@ -28,8 +28,6 @@ pub enum Row {
     File(usize),
     /// `snippets[idx]`; `hl` indexes its name.
     Snippet { idx: usize, hl: Vec<usize> },
-    /// A dmenu item.
-    Dmenu { idx: usize, hl: Vec<usize> },
 }
 
 pub struct Inputs<'a> {
@@ -49,16 +47,11 @@ pub struct Inputs<'a> {
     pub files: Option<usize>,
     /// Name and text.
     pub snippets: &'a [(String, String)],
-    /// Some while a script's dmenu is shown: its lines are the only rows.
-    pub dmenu: Option<&'a [String]>,
 }
 
 pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
     let usage = |k: String| (inp.usage)(&k);
     let row = |idx: usize, hl| Row::App { idx, running: inp.running.contains(&inp.apps[idx].id), hl };
-    if let Some(items) = inp.dmenu {
-        return dmenu_rows(query, items);
-    }
     let mut rows = Vec::new();
     if query.is_empty() {
         let mut order: Vec<usize> = (0..inp.apps.len()).collect();
@@ -131,37 +124,6 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
     }
     rows.push(Row::Web(query.into()));
     rows
-}
-
-/// A dmenu's lines matching `q` (all of them when empty): lines holding it as a substring
-/// first, earliest match first, then lines holding its letters in order; the script's order on
-/// ties. Linear per line: a script may hand over 50 000 of them, and this runs per keystroke.
-fn dmenu_rows(q: &str, items: &[String]) -> Vec<Row> {
-    if q.is_empty() {
-        return (0..items.len()).map(|idx| Row::Dmenu { idx, hl: Vec::new() }).collect();
-    }
-    let ql: Vec<char> = q.chars().flat_map(char::to_lowercase).collect();
-    let mut hits: Vec<(usize, usize, Vec<usize>)> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, t)| {
-            let tl: Vec<char> = t.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
-            if let Some(at) = tl.windows(ql.len()).position(|w| w == ql.as_slice()) {
-                return Some((at, i, (at..at + ql.len()).collect()));
-            }
-            // Letters in order, each at its first chance.
-            let mut pos = Vec::with_capacity(ql.len());
-            let mut j = 0;
-            for &c in &ql {
-                j += tl[j..].iter().position(|&x| x == c)?;
-                pos.push(j);
-                j += 1;
-            }
-            Some((usize::MAX, i, pos))
-        })
-        .collect();
-    hits.sort_by_key(|(at, i, _)| (*at, *i));
-    hits.into_iter().map(|(_, idx, hl)| Row::Dmenu { idx, hl }).collect()
 }
 
 /// Entries containing every word of `q` (any case), as listed; `hl` marks the first word.
@@ -250,7 +212,7 @@ mod tests {
     fn run_all(q: &str, apps: &[App], wins: &[Win], c: &Commands, running: &[&str], usage: &[(&str, u32)], recents: &[usize], clips: &[&Entry]) -> Vec<Row> {
         let running = running.iter().map(|s| s.to_string()).collect();
         let f = |k: &str| usage.iter().find(|(n, _)| *n == k).map_or(0, |(_, v)| *v);
-        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, adaptive: &|_| 0, recents, clips, files: None, snippets: &[], dmenu: None })
+        build(q, &Inputs { apps, running: &running, windows: wins, commands: c, usage: &f, adaptive: &|_| 0, recents, clips, files: None, snippets: &[] })
     }
 
     fn clip_store(texts: &[&str]) -> crate::clipboard::Store {
@@ -394,7 +356,7 @@ mod tests {
         let apps = [app("ff.desktop", "Firefox"), app("files.desktop", "Gnome Files")];
         let running = HashSet::new();
         let ad = |k: &str| u32::from(k == "app:files.desktop") * 190;
-        let rows = build("fi", &Inputs { apps: &apps, running: &running, windows: &[], commands: &cmds(&[]), usage: &|_| 0, adaptive: &ad, recents: &[], clips: &[], files: None, snippets: &[], dmenu: None });
+        let rows = build("fi", &Inputs { apps: &apps, running: &running, windows: &[], commands: &cmds(&[]), usage: &|_| 0, adaptive: &ad, recents: &[], clips: &[], files: None, snippets: &[] });
         assert!(matches!(rows[0], Row::App { idx: 1, .. }), "{rows:?}");
         let rows = run("fi", &apps, &[], &cmds(&[]), &[], &[]);
         assert!(matches!(rows[0], Row::App { idx: 0, .. }), "without it, the match decides: {rows:?}");
@@ -404,7 +366,7 @@ mod tests {
     fn snippet_rows_after_windows() {
         let snippets = [("sig".to_string(), "Matt".to_string()), ("address".to_string(), "1 Main St".to_string())];
         let running = HashSet::new();
-        let inp = |s| Inputs { apps: &[], running: &running, windows: &[], commands: s, usage: &|_| 0, adaptive: &|_| 0, recents: &[], clips: &[], files: None, snippets: &snippets, dmenu: None };
+        let inp = |s| Inputs { apps: &[], running: &running, windows: &[], commands: s, usage: &|_| 0, adaptive: &|_| 0, recents: &[], clips: &[], files: None, snippets: &snippets };
         let c = cmds(&["signal"]);
         let rows = build("sig", &inp(&c));
         assert_eq!(rows[0], Row::Snippet { idx: 0, hl: vec![0, 1, 2] });
@@ -415,23 +377,6 @@ mod tests {
         assert_eq!(rows[0], Row::Snippet { idx: 0, hl: vec![0, 1, 2] }, "the exact name leads: {rows:?}");
         let rows = build("si", &Inputs { apps: &apps, ..inp(&c) });
         assert!(matches!(rows[0], Row::App { .. }), "a partial one does not");
-    }
-
-    #[test]
-    fn dmenu_rows_substring_first_and_cheap() {
-        let items: Vec<String> = ["mozilla/firefox", "fire.txt", "f-i-r-e", "nothing"].iter().map(|s| s.to_string()).collect();
-        let rows = dmenu_rows("fire", &items);
-        assert_eq!(rows, [
-            Row::Dmenu { idx: 1, hl: vec![0, 1, 2, 3] },
-            Row::Dmenu { idx: 0, hl: vec![8, 9, 10, 11] },
-            Row::Dmenu { idx: 2, hl: vec![0, 2, 4, 6] },
-        ], "a substring at the start, then later, then scattered letters");
-        let many: Vec<String> = (0..50_000).map(|i| format!("/home/user/projects/some/deep/path/file-{i:05}.rs")).collect();
-        let t = std::time::Instant::now();
-        dmenu_rows("lorem", &many);
-        dmenu_rows("pth", &many);
-        // Timed only when optimized, as the daemon runs: a debug build is ~6x slower.
-        assert!(cfg!(debug_assertions) || t.elapsed() < std::time::Duration::from_millis(150), "{:?}", t.elapsed());
     }
 
     #[test]

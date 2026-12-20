@@ -30,8 +30,6 @@ pub enum Msg {
     Paste(String),
     /// A new clipboard selection, for the history.
     Clip(ClipData),
-    /// `woodhouse dmenu`: show these lines, answer with the chosen one.
-    Dmenu(ctl::Dmenu),
     /// The file worker's answer to request `seq` (for `query`).
     Files { seq: u64, query: String, hits: Vec<crate::files::Hit> },
     /// A clipboard image decoded for the preview (handled by the UI).
@@ -98,8 +96,6 @@ pub struct Daemon {
     file_query: Option<String>,
     file_req: Option<crate::files::Request>,
     snippets: Vec<(String, String)>,
-    /// A script's menu while it is shown; it gets an answer when the launcher closes.
-    dmenu: Option<ctl::Dmenu>,
 }
 
 impl Daemon {
@@ -144,25 +140,7 @@ impl Daemon {
             file_query: None,
             file_req: None,
             snippets: Vec::new(),
-            dmenu: None,
         }
-    }
-
-    /// The prompt of the dmenu being shown.
-    pub fn dmenu_prompt(&self) -> Option<&str> {
-        self.dmenu.as_ref().map(|d| d.prompt.as_str())
-    }
-
-    pub fn dmenu_item(&self, idx: usize) -> Option<&str> {
-        self.dmenu.as_ref()?.items.get(idx).map(String::as_str)
-    }
-
-    /// Answers the dmenu, if one is open (None: cancelled), and closes the launcher.
-    fn answer_dmenu(&mut self, answer: Option<String>) -> Vec<Effect> {
-        if let Some(d) = self.dmenu.take() {
-            let _ = d.reply.0.send(answer);
-        }
-        self.hide()
     }
 
     /// Snippets from woodhouse.ini: name, text.
@@ -315,21 +293,11 @@ impl Daemon {
                 self.rebuild_if_open(sel);
             }
             Msg::Ctl(c) => return self.on_ctl(c),
-            Msg::Dmenu(m) => {
-                self.answer_dmenu(None);
-                self.dmenu = Some(m);
-                self.reset_launcher("");
-                return vec![Effect::Show(View::Launcher)];
-            }
         }
         Vec::new()
     }
 
     fn on_ctl(&mut self, c: ctl::Cmd) -> Vec<Effect> {
-        // Anything else asked for replaces a script's menu.
-        if let Some(d) = self.dmenu.take() {
-            let _ = d.reply.0.send(None);
-        }
         match (c, self.view) {
             (ctl::Cmd::Clipboard, View::Launcher) if self.launcher.query.starts_with(';') => self.hide(),
             (ctl::Cmd::Clipboard, _) => {
@@ -382,13 +350,7 @@ impl Daemon {
             View::Launcher => {
                 // Any key disarms; Enter on the armed row is the confirmation.
                 let armed = self.launcher.armed.take();
-                let typed = self.launcher.query.trim().to_string();
-                if self.dmenu.is_some() && (k == Key::CtrlEnter || (k == Key::Enter && self.rows.is_empty())) {
-                    // dmenu's way: the typed text when nothing matches, or on demand.
-                    return if typed.is_empty() { Vec::new() } else { self.answer_dmenu(Some(typed)) };
-                }
-                // A script's menu has no search history.
-                let history = if self.dmenu.is_some() { Vec::new() } else { self.history.queries() };
+                let history = self.history.queries();
                 match self.launcher.key(k, self.rows.len(), &history) {
                     Outcome::None => Vec::new(),
                     Outcome::Close => self.hide(),
@@ -513,10 +475,6 @@ impl Daemon {
             Some(Row::Web(q)) => (Effect::Argv(vec!["firefox".into(), web_url(q)]), None),
             // `--`: a negative result is not an option.
             Some(Row::Calc(v)) => (Effect::Copy(ClipData::Text(v.clone())), None),
-            Some(Row::Dmenu { idx, .. }) => {
-                let item = self.dmenu_item(*idx).map(str::to_string);
-                return self.answer_dmenu(item);
-            }
             Some(Row::Snippet { idx, .. }) => {
                 let Some((name, text)) = self.snippets.get(*idx) else { return Vec::new() };
                 (Effect::Copy(ClipData::Text(text.clone())), Some(format!("snip:{name}")))
@@ -582,9 +540,6 @@ impl Daemon {
 
     /// Closes whatever is shown (also the UI's scrim click and a compositor-closed surface).
     pub fn hide(&mut self) -> Vec<Effect> {
-        if let Some(d) = self.dmenu.take() {
-            let _ = d.reply.0.send(None);
-        }
         self.view = View::Hidden;
         vec![Effect::Hide]
     }
@@ -628,14 +583,12 @@ impl Daemon {
             Row::Emoji { e, .. } => crate::emoji::key(e),
             Row::File(i) => format!("file:{}", self.files.get(*i)?.path.display()),
             Row::Snippet { idx, .. } => format!("snip:{}", self.snippets.get(*idx)?.0),
-            Row::Dmenu { idx, .. } => format!("dmenu:{idx}"),
         })
     }
 
     /// A background rebuild: keeps the row `sel` (its `row_key`) selected if it is still there.
     fn rebuild_if_open(&mut self, sel: Option<String>) {
-        // A script's menu depends on none of the background updates.
-        if self.view != View::Launcher || self.dmenu.is_some() {
+        if self.view != View::Launcher {
             return;
         }
         self.rebuild();
@@ -661,7 +614,7 @@ impl Daemon {
         let query = self.launcher.query.trim();
         self.recent_rows = if query.is_empty() { recents.len() } else { 0 };
         let clips = self.clips.ordered();
-        let file_req = if self.dmenu.is_some() { None } else { crate::files::request(query, &self.home) };
+        let file_req = crate::files::request(query, &self.home);
         if file_req.is_none() {
             self.file_query = None;
         } else if self.file_query.as_deref() != Some(query) {
@@ -682,7 +635,6 @@ impl Daemon {
                 clips: &clips,
                 files: file_req.is_some().then_some(self.files.len()),
                 snippets: &self.snippets,
-                dmenu: self.dmenu.as_ref().map(|d| d.items.as_slice()),
             },
         );
         if self.launcher.mode == Mode::Search {
@@ -927,52 +879,6 @@ mod tests {
         assert_eq!(d.on_key(Key::Enter), vec![Effect::Copy(ClipData::Text("Matt\nSent".into())), Effect::Hide]);
     }
 
-    fn dmenu(d: &mut Daemon, items: &[&str]) -> std::sync::mpsc::Receiver<Option<String>> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let m = ctl::Dmenu { prompt: "pick".into(), items: items.iter().map(|s| s.to_string()).collect(), reply: ctl::Reply(tx) };
-        assert_eq!(d.on_msg(Msg::Dmenu(m)), vec![Effect::Show(View::Launcher)]);
-        rx
-    }
-
-    #[test]
-    fn dmenu_enter_replies_and_keeps_no_history() {
-        let mut d = daemon(vec![], None);
-        let rx = dmenu(&mut d, &["alpha", "beta", "gamma"]);
-        assert_eq!(d.rows().len(), 3);
-        assert_eq!(d.dmenu_prompt(), Some("pick"));
-        type_query(&mut d, "bt");
-        assert_eq!(d.rows(), [Row::Dmenu { idx: 1, hl: vec![0, 2] }]);
-        assert_eq!(d.on_key(Key::Enter), vec![Effect::Hide]);
-        assert_eq!(rx.try_recv().unwrap().as_deref(), Some("beta"));
-        assert!(d.history.queries().is_empty() && d.dmenu_prompt().is_none());
-    }
-
-    #[test]
-    fn dmenu_typed_text_when_nothing_matches_or_ctrl_enter() {
-        let mut d = daemon(vec![], None);
-        let rx = dmenu(&mut d, &["alpha"]);
-        type_query(&mut d, "zzz");
-        d.on_key(Key::Enter);
-        assert_eq!(rx.try_recv().unwrap().as_deref(), Some("zzz"));
-        let rx = dmenu(&mut d, &["alpha"]);
-        type_query(&mut d, "al");
-        assert_eq!(d.on_key(Key::CtrlEnter), vec![Effect::Hide]);
-        assert_eq!(rx.try_recv().unwrap().as_deref(), Some("al"));
-    }
-
-    #[test]
-    fn dmenu_cancel_and_replace_reply_none() {
-        let mut d = daemon(vec![], None);
-        let first = dmenu(&mut d, &["a"]);
-        let second = dmenu(&mut d, &["b"]);
-        assert_eq!(first.try_recv().unwrap(), None, "a second dmenu cancels the first");
-        d.on_key(Key::Esc);
-        assert_eq!(second.try_recv().unwrap(), None);
-        let third = dmenu(&mut d, &["c"]);
-        d.on_msg(Msg::Ctl(Cmd::Windows));
-        assert_eq!(third.try_recv().unwrap(), None, "the switcher replaces it");
-    }
-
     #[test]
     fn stale_file_hits_are_shown_but_not_acted_on() {
         let (mut d, s) = browsing("/usr/s");
@@ -987,16 +893,6 @@ mod tests {
         d.on_msg(Msg::Ctl(Cmd::Apps));
         type_query(&mut d, "/usr/sx");
         assert!(d.rows().is_empty(), "a new show starts without old hits");
-    }
-
-    #[test]
-    fn dmenu_ignores_background_rebuilds() {
-        let mut d = daemon(vec![], None);
-        let _rx = dmenu(&mut d, &["alpha", "beta"]);
-        d.launcher.sel = 1;
-        d.on_msg(Msg::Sway(Snapshot::default()));
-        assert_eq!(d.launcher.sel, 1);
-        assert_eq!(d.rows().len(), 2);
     }
 
     #[test]
