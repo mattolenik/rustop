@@ -151,6 +151,22 @@ pub fn metasync_now() -> bool {
     run("metasync")
 }
 
+/// Runs `vdirsyncer discover` for every pair and says yes to each "create it?" prompt,
+/// so a calendar added on the server gets its local folder. True if it succeeded.
+// shortcut: yes is right only while every pair has `collections = ["from b"]`, where the only
+// thing to create is a local folder; with "from a" it would create calendars on the server.
+pub fn discover_now() -> bool {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("vdirsyncer");
+    cmd.arg("discover").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    let Ok(mut child) = cmd.spawn() else { return false };
+    // More answers than there will be prompts; 200 bytes fit the pipe, so this cannot block.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all("y\n".repeat(100).as_bytes());
+    }
+    child.wait().is_ok_and(|s| s.success())
+}
+
 pub fn create(d: &Draft, cal: &Calendar, local: chrono_tz::Tz) -> std::io::Result<String> {
     let uid = uuid::Uuid::new_v4().to_string();
     save(&cal.dir, &uid, &to_ics(d, &uid, local, Utc::now()))?;

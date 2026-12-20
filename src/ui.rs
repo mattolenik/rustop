@@ -8,6 +8,7 @@ use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, Offset, TimeZ
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Key, Margin, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 /// The list covers this many days past the later of today and the selected day.
@@ -30,6 +31,22 @@ fn start_sync(tx: &mpsc::Sender<Req>, meta: bool) {
         if write::sync_now() | (meta && write::metasync_now()) {
             let _ = tx.send(Req::Load);
         }
+    });
+}
+
+/// The settings button: find calendars added on the server, then fetch their events,
+/// names and colours. `busy` is set for as long as it runs (several seconds).
+fn start_discover(tx: &mpsc::Sender<Req>, busy: &Arc<AtomicBool>, ctx: egui::Context) {
+    let (tx, busy) = (tx.clone(), busy.clone());
+    busy.store(true, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        if write::discover_now() {
+            write::sync_now();
+            write::metasync_now();
+            let _ = tx.send(Req::Load);
+        }
+        busy.store(false, Ordering::Relaxed);
+        ctx.request_repaint();
     });
 }
 
@@ -252,6 +269,8 @@ pub struct App {
     last_sync: std::time::Instant,
     /// The calendar checklist is showing; `hidden` holds the ids unchecked in it.
     settings: bool,
+    /// The settings' discover button is at work.
+    discovering: Arc<AtomicBool>,
     hidden: std::collections::BTreeSet<String>,
     /// Id of the calendar picked in settings for a quick add without a `#tag`.
     default: String,
@@ -296,6 +315,7 @@ impl App {
             focused: false,
             last_sync: std::time::Instant::now(),
             settings: false,
+            discovering: Arc::default(),
             hidden: events::read_hidden(),
             default: events::read_default(),
         }
@@ -761,6 +781,13 @@ impl App {
                 if ui.checkbox(&mut on, label(c)).changed() {
                     self.toggle(c.id());
                 }
+            }
+            ui.add_space(6.0);
+            let busy = self.discovering.load(Ordering::Relaxed);
+            let text = if busy { "Discovering…" } else { "Discover new calendars" };
+            let tip = "Look for calendars added on the server, and fetch them";
+            if ui.add_enabled(!busy, egui::Button::new(RichText::new(text).size(14.5))).on_hover_text(tip).clicked() {
+                start_discover(&self.tx, &self.discovering, ui.ctx().clone());
             }
             ui.add_space(12.0);
             heading(ui, "Default calendar", "Where a quick add without a #tag goes.");
