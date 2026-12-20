@@ -492,9 +492,11 @@ fn parse_inner(text: &str, now: NaiveDateTime, sp: &mut Vec<Span>) -> Result<Dra
     if let Some((a, e, ta, tb)) = time_range(&l) {
         let end = to_time(tb, None)?;
         let ap_end = if let T::Ap(_, _, Some(c)) = tb { Some(c) } else { None };
+        // A bare start hour beside a 24-hour (or word) end is 24-hour too.
+        let ta = match (ta, ap_end) { (T::Ap(h, m, None), None) => T::H24(h, m), _ => ta };
         let mut start = to_time(ta, ap_end)?;
-        if ap_end.is_some() && !matches!(ta, T::Ap(_, _, Some(_))) && start > end {
-            start = to_time(ta, Some(b'a'))?;
+        if let Some(c) = ap_end && !matches!(ta, T::Ap(_, _, Some(_))) && start > end {
+            start = to_time(ta, Some(if c == b'a' { b'p' } else { b'a' }))?;
         }
         start_time = Some(start);
         end_time = Some(end);
@@ -569,10 +571,18 @@ fn parse_inner(text: &str, now: NaiveDateTime, sp: &mut Vec<Span>) -> Result<Dra
             })
         })
     }) {
-        start_date = Some(resolve(da, today)?);
-        end_date = Some(resolve(db, today)?);
+        let ed = resolve(db, today)?;
+        start_date = Some(match (da, db) {
+            // A year typed only on the end date dates the start too: its last occurrence up to the end.
+            (D::Md(m, d, None) | D::Slash(m, d, None), D::Md(_, _, Some(_)) | D::Slash(_, _, Some(_))) => {
+                let c = safe_date(ed.year(), m, d)?;
+                if c <= ed { c } else { safe_date(ed.year() - 1, m, d)? }
+            }
+            _ => resolve(da, today)?,
+        });
+        end_date = Some(ed);
         cut(&mut s, &mut l, a, e, SpanKind::Date, sp);
-    } else if let Some((a, e, (mo, d1, d2))) = scan(&l, |b, i| {
+    } else if let Some((a, e, (mo, d1, d2, y))) = scan(&l, |b, i| {
         let (w, e) = alpha(b, i);
         let mo = lookup(&MONTHS, w)?;
         let j = ws1(b, if b.get(e) == Some(&b'.') { e + 1 } else { e })?;
@@ -580,9 +590,10 @@ fn parse_inner(text: &str, now: NaiveDateTime, sp: &mut Vec<Span>) -> Result<Dra
         let j = ws(b, j);
         let j = ws(b, first_lit(b, j, &["-", "–"])?);
         let (d2, e) = digs(b, j, 1, 2)?;
-        eok(b, e).then_some((e, (mo, d1, d2)))
+        let (y, e) = year_tail(b, e).filter(|x| eok(b, x.1)).map_or((None, e), |(y, k)| (Some(y), k));
+        eok(b, e).then_some((e, (mo, d1, d2, y)))
     }) {
-        let sd = year_fill(mo, d1, None, today)?;
+        let sd = year_fill(mo, d1, y, today)?;
         start_date = Some(sd);
         end_date = Some(safe_date(sd.year(), sd.month(), d2)?);
         cut(&mut s, &mut l, a, e, SpanKind::Date, sp);
@@ -654,6 +665,7 @@ fn parse_inner(text: &str, now: NaiveDateTime, sp: &mut Vec<Span>) -> Result<Dra
         let sd = start_date.unwrap_or(if st > now.time() { today } else { today.succ_opt().ok_or("date out of range")? });
         let start = sd.and_time(st);
         let end = match end_time {
+            None if end_date.is_some() => return Err("a date range with a time needs an end time".into()),
             None => start.checked_add_signed(duration.unwrap_or(TimeDelta::hours(1))).ok_or("date out of range")?,
             Some(et) => {
                 let e = end_date.unwrap_or(sd).and_time(et);
@@ -825,6 +837,30 @@ mod tests {
         // must not panic; the checked add guards any overflow.
         assert!(parse("x tomorrow 3pm for 99999999 hours", now()).is_ok());
         assert!(parse("x tomorrow 3pm for 999999999 hours", now()).is_ok());
+    }
+    #[test]
+    fn bare_start_hour_in_range() {
+        timed("Lunch 12-12:30", t(2026, 11, 28, 12, 0), t(2026, 11, 28, 12, 30));
+        timed("Lunch 12-13:00", t(2026, 11, 28, 12, 0), t(2026, 11, 28, 13, 0));
+        timed("Meet 13-14:30", t(2026, 11, 28, 13, 0), t(2026, 11, 28, 14, 30));
+        timed("Meet 9-17:00", t(2026, 11, 29, 9, 0), t(2026, 11, 29, 17, 0));
+        timed("Party sat 10-2am", t(2026, 11, 28, 22, 0), t(2026, 11, 29, 2, 0));
+        timed("Party sat 10pm-2am", t(2026, 11, 28, 22, 0), t(2026, 11, 29, 2, 0));
+        timed("Party sat 11-12am", t(2026, 11, 28, 23, 0), t(2026, 11, 29, 0, 0));
+    }
+    #[test]
+    fn date_range_with_one_time_errors() {
+        for x in ["Trip dec 20 - dec 27 9am", "Conference jan 12-14 9am"] {
+            assert_eq!(parse(x, now()).unwrap_err(), "a date range with a time needs an end time", "{x}");
+        }
+        timed("Trip dec 20 - dec 27 9am-5pm", t(2026, 12, 20, 9, 0), t(2026, 12, 27, 17, 0));
+    }
+    #[test]
+    fn year_after_day_range() {
+        for x in ["Conference jan 12-14, 2028", "Conference jan 12-14 2028", "Conference jan 12 - jan 14, 2028"] {
+            assert_eq!(allday(x, d(2028, 1, 12), d(2028, 1, 14)).title, "Conference", "{x}");
+        }
+        allday("Trip dec 28 - jan 3, 2027", d(2026, 12, 28), d(2027, 1, 3));
     }
     // ---- spans ----
     fn spans_of(input: &str) -> (Result<Draft, String>, Vec<Span>) {
