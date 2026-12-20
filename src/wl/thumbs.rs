@@ -149,6 +149,7 @@ impl App {
 
     /// On show: textures for every cached thumbnail; a running one-shot goes back in the queue.
     pub(super) fn show_thumbs(&mut self) {
+        self.pool.shown = true;
         if let Some(c) = self.oneshot.take() {
             self.daemon.sched_mut().seed(&[c.con_id]);
             c.stop(&mut self.pool);
@@ -166,6 +167,7 @@ impl App {
             c.stop(&mut self.pool);
         }
         self.dead.clear();
+        self.pool.shown = false;
         self.pool.clear(&mut self.gl);
         self.thumbs.clear();
         // No paint comes while hidden: hand egui's texture frees to GL now.

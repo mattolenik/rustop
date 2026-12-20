@@ -116,9 +116,12 @@ impl Buf {
     }
 }
 
-/// The capture buffers not in flight, up to MAX_IDLE_BYTES; all freed on hide.
+/// The capture buffers not in flight: while shown, up to MAX_IDLE_BYTES of full-size layers
+/// at the time of a miss; while hidden, only the last key's. All freed on hide.
 pub struct Pool {
     pub shm: Shm,
+    /// The overlay is shown (set by `show_thumbs`/`hide_thumbs`).
+    pub shown: bool,
     slots: Option<SlotPool>,
     /// Oldest first.
     free: Vec<Buf>,
@@ -128,7 +131,7 @@ pub struct Pool {
 
 impl Pool {
     pub fn new(shm: Shm) -> Pool {
-        Pool { shm, slots: None, free: Vec::new(), logged: HashSet::new() }
+        Pool { shm, shown: false, slots: None, free: Vec::new(), logged: HashSet::new() }
     }
 
     /// The idle buffer for `key`, else `None` after freeing the oldest idle ones that leave
@@ -138,7 +141,8 @@ impl Pool {
             return Some(self.free.remove(i));
         }
         let sizes: Vec<usize> = self.free.iter().map(|b| b.key.bytes()).collect();
-        self.free.drain(..evict_count(&sizes, key.bytes(), MAX_IDLE_BYTES)).for_each(|b| destroy(b, gl));
+        let cap = if self.shown { MAX_IDLE_BYTES } else { 0 };
+        self.free.drain(..evict_count(&sizes, key.bytes(), cap)).for_each(|b| destroy(b, gl));
         None
     }
 
