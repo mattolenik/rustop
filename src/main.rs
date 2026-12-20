@@ -30,12 +30,17 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 
+/// WAYLAND_DISPLAY may be a full socket path.
+fn lock_name(display: &str) -> String {
+    format!("statusbar-{}.lock", display.replace('/', "_"))
+}
+
 fn main() -> std::io::Result<()> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     // One bar per compositor: a second sway (the VNC desktop) shares XDG_RUNTIME_DIR.
-    let lock_name = format!("statusbar-{}.lock", std::env::var("WAYLAND_DISPLAY").unwrap_or_default());
+    let lock_name = lock_name(&std::env::var("WAYLAND_DISPLAY").unwrap_or_default());
     let Some(_lock) = lock::acquire(&dir.join(lock_name))? else {
         return Ok(());
     };
@@ -131,4 +136,15 @@ fn main() -> std::io::Result<()> {
         true
     };
     wl::run(draw, draw_popup, draw_menu, updates, on_update).map_err(std::io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lock_name;
+
+    #[test]
+    fn lock_name_has_no_slashes() {
+        assert_eq!(lock_name("wayland-1"), "statusbar-wayland-1.lock");
+        assert_eq!(lock_name("/run/user/1000/x/wayland-1"), "statusbar-_run_user_1000_x_wayland-1.lock");
+    }
 }
