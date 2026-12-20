@@ -595,12 +595,12 @@ mod tests {
             let screen = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 200.0)));
             test_rects::clear();
             let mut size = egui::Vec2::ZERO;
-            let _ = ctx.run_pass(RawInput { screen_rect: screen, ..Default::default() }, |ctx| size = ctx.root_ui(|ui| menu(ui, &rows)).0);
+            ctx.run_pass(RawInput { screen_rect: screen, ..Default::default() }, |ctx| size = ctx.root_ui(|ui| menu(ui, &rows)).0).textures_delta.clear();
             let pos = test_rects::get(key).unwrap().center();
             let btn = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
             let raw = RawInput { screen_rect: screen, events: vec![Event::PointerMoved(pos), btn(true), btn(false)], ..Default::default() };
             let mut got = None;
-            let _ = ctx.run_pass(raw, |ctx| got = ctx.root_ui(|ui| menu(ui, &rows)).1);
+            ctx.run_pass(raw, |ctx| got = ctx.root_ui(|ui| menu(ui, &rows)).1).textures_delta.clear();
             (got, size)
         };
         let (got, size) = click("menu:3");
