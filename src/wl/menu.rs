@@ -14,13 +14,18 @@ use wayland_client::{
 /// evdev KEY_ESC; wl_keyboard sends evdev codes.
 const KEY_ESC: u32 = 1;
 
-/// User data for the seat's keyboard. The bar takes focus only while the menu is open.
+/// User data for the seat's keyboard. The bar takes focus only while the menu is open or it is rearranging.
 pub(super) struct Keys;
 
 impl Dispatch2<WlKeyboard, App> for Keys {
     fn event(&self, app: &mut App, _: &WlKeyboard, ev: Event, _: &Connection, _: &QueueHandle<App>) {
         if let Event::Key { key: KEY_ESC, state: WEnum::Value(KeyState::Pressed), .. } = ev {
-            app.close_menu();
+            if app.menu.is_some() {
+                app.close_menu();
+            } else if app.rearranging {
+                app.events.push(super::escape());
+                app.dirty = true;
+            }
         }
     }
 }
@@ -72,8 +77,13 @@ impl App {
             gl.close_popup();
         }
         self.menu = None;
-        self.set_keyboard(KeyboardInteractivity::None); // sway refocuses the previous window
+        self.sync_keyboard(); // at None, sway refocuses the previous window
         self.dirty = true;
+    }
+
+    /// The bar holds the keyboard while a menu is open or it is rearranging.
+    pub(super) fn sync_keyboard(&self) {
+        self.set_keyboard(if self.menu.is_some() || self.rearranging { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
     }
 
     fn set_keyboard(&self, k: KeyboardInteractivity) {

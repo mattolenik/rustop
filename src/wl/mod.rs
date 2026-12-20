@@ -70,6 +70,8 @@ pub struct Frame {
     pub hover_rect: Option<(egui::Rect, i64, Option<String>)>,
     /// Tray icon right-clicked: its rect and address, to open (or close) its menu.
     pub menu: Option<(egui::Rect, String)>,
+    /// Rearranging: the bar holds the keyboard, for Escape.
+    pub keyboard: bool,
 }
 
 
@@ -101,6 +103,8 @@ struct App {
     /// Scratch icon under the pointer and since when, while no preview is open.
     hover_since: Option<(i64, Instant)>,
     on_popup: bool,
+    /// The last bar pass's `Frame::keyboard`.
+    rearranging: bool,
     dirty: bool,
     /// Set by a handler that hit an unrecoverable error; `run` returns it.
     fatal: Option<String>,
@@ -181,6 +185,7 @@ pub fn run(
         events: Vec::new(),
         hover_since: None,
         on_popup: false,
+        rearranging: false,
         dirty: true,
         fatal: None,
         handle: handle.clone(),
@@ -254,6 +259,10 @@ pub fn run(
         let res = app.gl.as_mut().map_or(Ok(()), |gl| gl.paint(size_px, out.pixels_per_point, &prims, &mut tex));
         log_streak(&mut paint_failing, res);
         let now = Instant::now();
+        if frame.keyboard != app.rearranging {
+            app.rearranging = frame.keyboard;
+            app.sync_keyboard();
+        }
         if let Some((rect, addr)) = frame.menu.take() {
             app.toggle_menu(rect, addr, &qh);
         }
@@ -291,6 +300,11 @@ fn raw_time(start: Instant) -> Option<f64> {
     Some(start.elapsed().as_secs_f64())
 }
 
+/// Ends rearranging in the next bar pass.
+fn escape() -> egui::Event {
+    egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }
+}
+
 impl App {
     fn resize_gl(&mut self) {
         let (Some(gl), Some((w, h))) = (&self.gl, self.size) else { return };
@@ -302,6 +316,11 @@ impl App {
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &LayerSurface) {
         self.close_preview(); // its parent is gone
+        // The new layer starts without the keyboard, so the UI must stop rearranging too.
+        if self.rearranging {
+            self.events.push(escape());
+            self.rearranging = false;
+        }
         self.close_menu();
         // Keep the GL context and painters (egui won't resend its font atlas); only the
         // bar's EGL surface goes, before the layer's wl_surface does.

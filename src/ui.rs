@@ -142,6 +142,13 @@ pub fn bar_menu_click(a: &mut Arrange, id: i32) -> bool {
 pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame) -> Vec<Action> {
     frame.hover_rect = None;
     frame.menu = None;
+    if a.on && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        a.on = false;
+        a.drag = None;
+    } else if a.on {
+        ui.ctx().request_repaint(); // the jiggle
+    }
+    frame.keyboard = a.on;
     let mut acts = Vec::new();
     let full = ui.max_rect();
     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
@@ -153,7 +160,8 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
     }
     let right = ui
         .scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(egui::Align::Center)), |ui| {
-            right_side(ui, s, a, icons, frame, &mut acts)
+            // Rearranging: the items' clicks, wheel steps and tray menus go nowhere.
+            if a.on { right_side(ui, s, a, icons, &mut wl::Frame::default(), &mut Vec::new()) } else { right_side(ui, s, a, icons, frame, &mut acts) }
         })
         .response
         .rect;
@@ -797,6 +805,57 @@ mod tests {
         pass(&ctx, &state(Vec::new()), Vec::new());
         assert!(test_rects::get("cpu").is_some());
         assert!(test_rects::get("scratch").is_none());
+    }
+
+    fn escape() -> Event {
+        Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::default() }
+    }
+
+    #[test]
+    fn rearrange_mode_swallows_clicks_and_ends_on_escape() {
+        let s = state(Vec::new());
+        let ctx = egui::Context::default();
+        let mut a = Arrange { on: true, ..Default::default() };
+        test_rects::clear();
+        let (_, frame) = pass_with(&ctx, &s, &mut a, Vec::new());
+        assert!(frame.keyboard);
+        let pos = test_rects::get("item:cpu").unwrap().center();
+        let btn = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
+        let (acts, _) = pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(pos), btn(true), btn(false)]);
+        // No popup. (From Task 5 on, a press and release here is a zero-length drag and saves the layout.)
+        assert!(!acts.iter().any(|a| matches!(a, Action::Popup { .. })), "{acts:?}");
+        // The left side still works.
+        let ws = test_rects::get("ws:2").unwrap().center();
+        let btn = |pressed| Event::PointerButton { pos: ws, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
+        let (acts, _) = pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(ws), btn(true), btn(false)]);
+        assert!(acts.contains(&actions::ws_switch("2")));
+
+        let (_, frame) = pass_with(&ctx, &s, &mut a, vec![escape()]);
+        assert!(!a.on && !frame.keyboard);
+        // Nothing to drag at all: Escape still ends the mode.
+        let mut a = Arrange { on: true, ..Default::default() };
+        for i in Item::ALL { a.layout.toggle(i); }
+        pass_with(&ctx, &s, &mut a, vec![escape()]);
+        assert!(!a.on);
+    }
+
+    #[test]
+    fn only_rearrange_mode_repaints_continuously() {
+        let s = state(Vec::new());
+        let delay = |on: bool| {
+            let ctx = egui::Context::default();
+            let mut a = Arrange { on, ..Default::default() };
+            let raw = || RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(2560.0, 48.0))), ..Default::default() };
+            let mut last = std::time::Duration::ZERO;
+            for _ in 0..3 { // egui asks for a second pass on its own first frame
+                let mut out = ctx.run_pass(raw(), |ctx| { ctx.root_ui(|ui| bar(ui, &s, &mut a, &HashMap::new(), &mut wl::Frame::default())); });
+                out.textures_delta.clear();
+                last = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            last
+        };
+        assert_eq!(delay(false), std::time::Duration::MAX);
+        assert_eq!(delay(true), std::time::Duration::ZERO);
     }
 }
 
