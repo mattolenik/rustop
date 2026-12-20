@@ -53,9 +53,11 @@ mod tests {
     use smithay_client_toolkit::reexports::calloop::channel;
     use std::io::{Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    fn serve(mut s: UnixStream) {
+    fn serve(mut s: UnixStream, snapshots: Arc<AtomicUsize>) {
         let tree = include_str!("../../tests/fixtures/tree.json");
         loop {
             let mut h = [0u8; 14];
@@ -69,9 +71,16 @@ mod tests {
                 s.write_all(&encode(SUBSCRIBE, br#"{"success":true}"#))
                     .unwrap();
                 s.write_all(&encode(0x8000_0003, b"{}")).unwrap(); // one window event
+                // hold the connection open until the event's snapshot was served
+                while snapshots.load(Ordering::SeqCst) < 2 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 return; // then close
             }
             s.write_all(&encode(kind, tree.as_bytes())).unwrap();
+            if kind == GET_CONFIG {
+                snapshots.fetch_add(1, Ordering::SeqCst);
+            }
         }
     }
 
@@ -81,21 +90,19 @@ mod tests {
             std::env::temp_dir().join(format!("woodhouse-worker-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let l = UnixListener::bind(&path).unwrap();
+        let snapshots = Arc::new(AtomicUsize::new(0));
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
-                std::thread::spawn(move || serve(s));
+                let n = snapshots.clone();
+                std::thread::spawn(move || serve(s, n));
             }
         });
         let (tx, rx) = channel::channel();
         spawn_at(path.clone(), tx);
-        // a close right behind the event may swallow the second snapshot
         let got = drain(rx, 3, Duration::from_secs(2));
         let _ = std::fs::remove_file(&path);
         assert!(
-            matches!(
-                got[..],
-                [Msg::Sway(_), Msg::SwayGone] | [Msg::Sway(_), Msg::Sway(_), Msg::SwayGone]
-            ),
+            matches!(got[..], [Msg::Sway(_), Msg::Sway(_), Msg::SwayGone]),
             "{got:?}"
         );
     }
