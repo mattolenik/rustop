@@ -138,10 +138,10 @@ pub fn spawn_decoder(rx: mpsc::Receiver<(u64, PathBuf)>, tx: Sender<Msg>) {
     std::thread::spawn(move || {
         while let Ok(first) = rx.recv() {
             let (id, path) = newest(first, &rx);
-            if let Some(img) = fs::read(&path).ok().and_then(|b| decode_fit(&b, 420, 260)) {
-                if tx.send(Msg::ClipImage(id, img)).is_err() {
-                    break;
-                }
+            if let Some(img) = fs::read(&path).ok().and_then(|b| decode_fit(&b, 420, 260))
+                && tx.send(Msg::ClipImage(id, img)).is_err()
+            {
+                break;
             }
         }
     });
