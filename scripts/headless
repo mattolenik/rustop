@@ -17,7 +17,7 @@ case "${1:-}" in
 start)
   if alive; then exit 0; fi
   mkdir -p "$dir/run" && chmod 700 "$dir/run"
-  rm -f "$dir/env"
+  rm -f "$dir/env" "$dir/layout.json"
   # Same output as the live desktop, plus the live popup rules so placement matches.
   {
     echo 'xwayland disable'
@@ -25,8 +25,8 @@ start)
     echo 'swaybg_command -'
     grep -E '^(font|default_(floating_)?border|gaps|for_window \[app_id="me\.olenik\.)' "$HOME/.config/sway/config"
     # Audio stays on the real session's sockets, so the volume item shows.
-    printf 'exec sh -c '\''printf "export XDG_RUNTIME_DIR=%%s WAYLAND_DISPLAY=%%s SWAYSOCK=%%s PIPEWIRE_RUNTIME_DIR=%s PULSE_SERVER=unix:%s/pulse/native\\n" "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$SWAYSOCK" > %s/env.tmp && mv %s/env.tmp %s/env'\''\n' \
-      "$real_run" "$real_run" "$dir" "$dir" "$dir"
+    printf 'exec sh -c '\''printf "export XDG_RUNTIME_DIR=%%s WAYLAND_DISPLAY=%%s SWAYSOCK=%%s PIPEWIRE_RUNTIME_DIR=%s PULSE_SERVER=unix:%s/pulse/native STATUSBAR_LAYOUT=%s/layout.json\\n" "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$SWAYSOCK" > %s/env.tmp && mv %s/env.tmp %s/env'\''\n' \
+      "$real_run" "$real_run" "$dir" "$dir" "$dir" "$dir"
   } >"$dir/sway.config"
   env -u WAYLAND_DISPLAY -u SWAYSOCK XDG_RUNTIME_DIR="$dir/run" \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 \

@@ -39,3 +39,5 @@ scripts/headless stop                    # the bar and popups inside it exit wit
   `swaymsg` fall through to the live session.
 - Wait for a popup to be gone before clicking its item again: a toggle that still sees the
   closing window kills it instead of opening a new one.
+- The headless `env` sets `STATUSBAR_LAYOUT=$dir/layout.json` (deleted on `start`): a headless
+  bar saves its layout there, never to `~/.config/statusbar/layout.json`.

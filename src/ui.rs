@@ -67,8 +67,12 @@ fn text_width(ui: &Ui, s: &str) -> f32 {
 
 /// One full-height clickable text item, optionally on a filled background.
 fn text(ui: &mut Ui, s: &str, fg: Color32, bg: Option<Color32>) -> Response {
+    text_sensing(ui, s, fg, bg, Sense::click())
+}
+
+fn text_sensing(ui: &mut Ui, s: &str, fg: Color32, bg: Option<Color32>, sense: Sense) -> Response {
     let galley = ui.painter().layout_no_wrap(s.to_owned(), font(), fg);
-    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, ui.available_height()), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, ui.available_height()), sense);
     if let Some(bg) = bg {
         ui.painter().rect_filled(rect, 0.0, bg);
     }
@@ -86,8 +90,9 @@ fn icon_item(ui: &mut Ui, tex: Option<&TextureHandle>, fallback: &str) -> Respon
     r
 }
 
+/// Hover only, so a right-click on a divider reaches the bar's background.
 fn sep(ui: &mut Ui) -> Response {
-    text(ui, "\u{2502}", LINE, None)
+    text_sensing(ui, "\u{2502}", LINE, None, Sense::hover())
 }
 
 /// Extra space on top of the usual item gap, so the total gap is `px`.
@@ -107,12 +112,45 @@ fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_owned() } else { s.chars().take(max - 1).chain(['…']).collect() }
 }
 
+/// The context menu's reserved address: tray addresses are D-Bus names, so it can't collide.
+pub const BAR_MENU: &str = "bar";
+
+/// Row 0 starts or ends rearranging; the item rows' ids follow `Item::ALL`, so they survive a reorder.
+pub fn bar_menu(a: &Arrange) -> Vec<TrayEntry> {
+    let row = |id, label: &str, checked| TrayEntry { id, label: label.into(), enabled: true, checked, ..Default::default() };
+    let mut rows = vec![row(0, if a.on { "Done" } else { "Rearrange" }, None), TrayEntry { separator: true, ..Default::default() }];
+    for &item in &a.layout.order {
+        let id = 1 + Item::ALL.iter().position(|&i| i == item).unwrap_or_default() as i32;
+        rows.push(row(id, item.name(), Some(!a.layout.hidden.contains(&item))));
+    }
+    rows
+}
+
+/// True when the menu should close.
+pub fn bar_menu_click(a: &mut Arrange, id: i32) -> bool {
+    if id == 0 {
+        a.on = !a.on;
+        a.drag = None;
+        return true;
+    }
+    if let Some(&item) = usize::try_from(id - 1).ok().and_then(|n| Item::ALL.get(n)) {
+        a.layout.toggle(item);
+    }
+    false
+}
+
 pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame) -> Vec<Action> {
     frame.hover_rect = None;
     frame.menu = None;
     let mut acts = Vec::new();
     let full = ui.max_rect();
     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+    // Registered first, so every item drawn later sits on top and takes its own clicks.
+    let background = ui.interact(full, ui.scope_id().with("bar-background"), Sense::click());
+    if background.secondary_clicked() {
+        let x = background.interact_pointer_pos().map_or(full.center().x, |p| p.x);
+        frame.menu = Some((Rect::from_x_y_ranges(x..=x, full.y_range()), BAR_MENU.into()));
+    }
     let right = ui
         .scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(egui::Align::Center)), |ui| {
             right_side(ui, s, a, icons, frame, &mut acts)
@@ -202,7 +240,8 @@ fn left_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, 
     if let Some(title) = &s.sway.title {
         sep(ui);
         gap(ui, 10.0);
-        text(ui, &truncate(title, TITLE_MAX), TEXT, None);
+        let r = text_sensing(ui, &truncate(title, TITLE_MAX), TEXT, None, Sense::hover());
+        record("title", r.rect);
     }
 }
 
@@ -570,6 +609,62 @@ mod tests {
         assert!(x.is_sorted(), "{x:?}");
         assert!(test_rects::get("item:bluetooth").is_none());
         assert!(test_rects::get("item:airdrop").is_some()); // AirDrop doesn't need the Bluetooth item
+    }
+
+    #[test]
+    fn bar_menu_rows_and_clicks() {
+        let mut a = Arrange::default();
+        let rows = bar_menu(&a);
+        assert_eq!(rows.len(), 14);
+        assert_eq!((rows[0].id, rows[0].label.as_str(), rows[0].checked), (0, "Rearrange", None));
+        assert!(rows[1].separator);
+        assert_eq!((rows[2].label.as_str(), rows[2].checked), ("Tray", Some(true)));
+        assert_eq!(rows[3].label, "AirDrop");
+        let cpu = rows.iter().find(|r| r.label == "CPU").unwrap().id;
+
+        assert!(!bar_menu_click(&mut a, cpu)); // a tick leaves the menu open
+        assert!(a.layout.hidden.contains(&Item::Cpu));
+        assert_eq!(bar_menu(&a).iter().find(|r| r.label == "CPU").unwrap().checked, Some(false));
+        // Ids name items, not rows: they survive a reorder.
+        a.layout.swap(Item::Cpu, Item::Tray);
+        assert_eq!(bar_menu(&a)[2].id, cpu);
+
+        assert!(bar_menu_click(&mut a, 0)); // Rearrange closes it
+        assert!(a.on);
+        assert_eq!(bar_menu(&a)[0].label, "Done");
+        assert!(bar_menu_click(&mut a, 0));
+        assert!(!a.on);
+        assert!(!bar_menu_click(&mut a, 99));
+    }
+
+    /// Right-clicks at `pos` and returns the menu the bar asked for.
+    fn right_click_at(s: &BarState, a: &mut Arrange, pos: Pos2) -> Option<(Rect, String)> {
+        let ctx = egui::Context::default();
+        pass_with(&ctx, s, a, Vec::new());
+        let btn = |pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::default() };
+        pass_with(&ctx, s, a, vec![Event::PointerMoved(pos), btn(true), btn(false)]).1.menu
+    }
+
+    #[test]
+    fn right_click_on_empty_area_opens_the_bar_menu() {
+        let mut s = state(Vec::new());
+        s.sway.title = Some("a window".into());
+        let mut a = Arrange::default();
+        test_rects::clear();
+        pass_with(&egui::Context::default(), &s, &mut a, Vec::new());
+        let cpu = test_rects::get("item:cpu").unwrap();
+        // The stretch between the title and the right side.
+        let (rect, addr) = right_click_at(&s, &mut a, egui::pos2(cpu.left() - 300.0, 24.0)).unwrap();
+        assert_eq!(addr, BAR_MENU);
+        assert_eq!((rect.left(), rect.width()), (cpu.left() - 300.0, 0.0));
+        // On an item: not empty area, even though CPU ignores right-clicks.
+        assert_eq!(right_click_at(&s, &mut a, cpu.center()), None);
+        // The title counts as empty.
+        let title = test_rects::get("title").unwrap().center();
+        assert_eq!(right_click_at(&s, &mut a, title).map(|m| m.1), Some(BAR_MENU.to_string()));
+        // With every item hidden the right-hand area is all empty.
+        for i in Item::ALL { a.layout.toggle(i); }
+        assert!(right_click_at(&s, &mut a, cpu.center()).is_some());
     }
 
     #[test]

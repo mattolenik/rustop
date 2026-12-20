@@ -83,9 +83,23 @@ fn main() -> std::io::Result<()> {
         }
     };
 
+    let arrange = Rc::new(RefCell::new(Arrange { layout: layout::load(&layout::path()).unwrap_or_default(), ..Default::default() }));
     let shared = state.clone();
     let tray_menu = tray.clone();
+    let menu_arrange = arrange.clone();
     let draw_menu = move |ctx: &egui::Context, addr: &str| {
+        if addr == ui::BAR_MENU {
+            let a = &mut *menu_arrange.borrow_mut();
+            let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &ui::bar_menu(a)));
+            let Some(id) = clicked else { return Some(size) };
+            let close = ui::bar_menu_click(a, id);
+            if !close {
+                if let Err(e) = layout::save(&layout::path(), &a.layout) {
+                    eprintln!("statusbar: saving layout: {e}");
+                }
+            }
+            return if close { None } else { Some(size) };
+        }
         let (bar, _, _) = &*shared.borrow();
         let item = bar.tray.iter().find(|t| t.addr == addr)?;
         let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &item.menu));
@@ -96,7 +110,6 @@ fn main() -> std::io::Result<()> {
         Some(size)
     };
 
-    let arrange = Rc::new(RefCell::new(Arrange::default()));
     let commander = sway::Commander::new();
     let mut textures: HashMap<String, TextureHandle> = HashMap::new();
     let shared = state.clone();
@@ -108,7 +121,14 @@ fn main() -> std::io::Result<()> {
         }
         let acts = ctx.root_ui(|ui| ui::bar(ui, bar, &mut arrange.borrow_mut(), &textures, frame));
         if let Some((_, addr)) = &frame.menu {
-            let _ = tray.send(tray::Cmd::MenuOpened(addr.clone()));
+            if addr == ui::BAR_MENU {
+                // Another process may have edited the file since the last open.
+                if let Some(l) = layout::load(&layout::path()) {
+                    arrange.borrow_mut().layout = l;
+                }
+            } else {
+                let _ = tray.send(tray::Cmd::MenuOpened(addr.clone()));
+            }
         }
         for a in acts {
             match a {
