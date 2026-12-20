@@ -413,6 +413,29 @@ mod tests {
     }
 
     #[test]
+    fn old_open_ended_rules_still_show() {
+        // Daily since 2015 is ~4350 repeats in: past SLOW_RULE_LIMIT, so it needs EXPAND_LIMIT.
+        let s = store(&[
+            wrap(
+                "BEGIN:VEVENT\r\nUID:d\r\nSUMMARY:Daily\r\nDTSTART;TZID=America/Los_Angeles:20150101T090000\r\nDTEND;TZID=America/Los_Angeles:20150101T100000\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n",
+            ),
+            wrap(
+                "BEGIN:VEVENT\r\nUID:y\r\nSUMMARY:Birthday\r\nDTSTART;VALUE=DATE:19501202\r\nDTEND;VALUE=DATE:19501203\r\nRRULE:FREQ=YEARLY\r\nEND:VEVENT\r\n",
+            ),
+        ]);
+        let o = occurrences(&s, d(2026, 12, 1), d(2026, 12, 3), LA);
+        let got: Vec<_> = o.iter().map(|o| (o.start, o.title.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (dt(2026, 12, 1, 9, 0), "Daily"),
+                (dt(2026, 12, 2, 0, 0), "Birthday"),
+                (dt(2026, 12, 2, 9, 0), "Daily")
+            ]
+        );
+    }
+
+    #[test]
     fn all_day_exclusive_end() {
         let s = store(&[wrap(
             "BEGIN:VEVENT\r\nUID:a\r\nSUMMARY:Trip\r\nDTSTART;VALUE=DATE:20261220\r\nDTEND;VALUE=DATE:20261228\r\nEND:VEVENT\r\n",
