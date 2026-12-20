@@ -173,7 +173,7 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
     fx
 }
 
-pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) -> Vec<Effect> {
+pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>, output: Option<&str>) -> Vec<Effect> {
     let mut fx = Vec::new();
     for k in take_keys(ctx, switcher_key) {
         fx.extend(d.on_key(k));
@@ -192,7 +192,7 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         let snap = d.snapshot();
         let radius = snap.corner_radius;
         let hole = snap.wins.iter().find(|w| order.get(sel) == Some(&w.con_id)).and_then(|w| w.on_screen.as_ref())
-            .filter(|(o, _)| Some(o) == snap.focused_output.as_ref())
+            .filter(|(o, _)| Some(o.as_str()) == output)
             .map(|(_, [x, y, w, h])| Rect::from_min_size(pos2(*x as f32, *y as f32), vec2(*w as f32, *h as f32)).intersect(screen))
             .filter(|r| r.is_positive());
         if scrim(ui, screen, card, hole) {

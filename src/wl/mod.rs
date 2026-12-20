@@ -110,6 +110,8 @@ struct App {
     /// Logical size from the visible surface's last configure; `None` while it has none.
     size: Option<(u32, u32)>,
     scale: i32,
+    /// Name of the output the overlay is mapped on; the switcher outlines the window only there.
+    mapped_output: Option<String>,
     events: Vec<egui::Event>,
     dirty: bool,
     exit: bool,
@@ -181,6 +183,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
         mods: Modifiers::default(),
         size: None,
         scale: 1,
+        mapped_output: None,
         events: Vec::new(),
         dirty: false,
         exit: false,
@@ -268,7 +271,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
             }
             fx = match app.daemon.view() {
                 View::Launcher => ui::launcher(ctx, &mut app.daemon, &app.icons, &app.thumbs),
-                View::Switcher => ui::switcher(ctx, &mut app.daemon, &app.icons, &app.thumbs),
+                View::Switcher => ui::switcher(ctx, &mut app.daemon, &app.icons, &app.thumbs, app.mapped_output.as_deref()),
                 View::Hidden => Vec::new(),
             };
         });
@@ -495,6 +498,7 @@ impl App {
 
     /// Creates the visible surface on `o` (`None`: the compositor picks).
     fn map(&mut self, o: Option<wl_output::WlOutput>) {
+        self.mapped_output = o.as_ref().and_then(|o| self.output_state.info(o)).and_then(|i| i.name);
         self.scale = o.as_ref().and_then(|o| self.output_state.info(o)).map_or(1, |i| i.scale_factor.max(1));
         let surface = self.compositor.create_surface(&self.qh);
         let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("woodhouse"), o.as_ref());
