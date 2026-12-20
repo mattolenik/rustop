@@ -32,7 +32,9 @@ fn main() -> std::io::Result<()> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let Some(_lock) = lock::acquire(&dir.join("statusbar.lock"))? else {
+    // One bar per compositor: a second sway (the VNC desktop) shares XDG_RUNTIME_DIR.
+    let lock_name = format!("statusbar-{}.lock", std::env::var("WAYLAND_DISPLAY").unwrap_or_default());
+    let Some(_lock) = lock::acquire(&dir.join(lock_name))? else {
         return Ok(());
     };
     let (tx, updates) = channel::channel::<Update>();

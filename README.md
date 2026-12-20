@@ -2,7 +2,7 @@
 
 A status bar for sway, written in Rust with egui (layer-shell, EGL). It replaces yambar:
 workspaces, title, scratchpad (app icons with hover previews), CPU, memory, volume,
-network, clock, power and a system tray. Single instance (flock on `$XDG_RUNTIME_DIR/statusbar.lock`).
+network, clock, power and a system tray. One instance per compositor (flock on `$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.lock`).
 
 The tray speaks StatusNotifierItem and DBusMenu (the `system-tray` crate). The bar runs the
 StatusNotifierWatcher when no one else does, and draws the menus itself. Start the bar before

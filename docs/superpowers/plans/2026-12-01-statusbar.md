@@ -14,7 +14,7 @@
 
 - Rust edition 2024. Install: `cargo install --path . --root ~/.local`.
 - Dependencies are limited to the stack above. Any other crate needs a reason in its commit message.
-- Single instance: exclusive `flock` on `$XDG_RUNTIME_DIR/statusbar.lock`; a second launch exits 0 silently.
+- Single instance: exclusive `flock` on `$XDG_RUNTIME_DIR/statusbar.lock`; a second launch exits 0 silently. (Since 2026-12-10 the lock is per compositor, `statusbar-$WAYLAND_DISPLAY.lock`; see the spec.)
 - Layer surface: namespace `statusbar`, layer Top, anchor top|left|right, width 0, height 48, exclusive zone 48, `KeyboardInteractivity::None`.
 - Layout: left/right padding 17 px, 10 px between items. Font `/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf`, sized to match yambar's `size=19` (fontconfig points). Background `#000000`.
 - Palette: fg `cdd6f4`, dim `6c7086`, accent `89b4fa`, warn `f9e2af`, line `45475a`, urgent/power `f38ba8`, dark text on highlights `1e1e2e`.

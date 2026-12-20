@@ -39,8 +39,10 @@ meant to be a general yambar replacement.
 ## Constraints
 
 - sway 1.12 (wlroots 0.20.2), single 5120×1440 output, AMD Navi 10 GPU, scale 1.
-- Rust 2024; `cargo install --path . --root ~/.local`; single instance via `flock` on
-  `$XDG_RUNTIME_DIR/statusbar.lock` (copy `lock.rs` from the sway-widget skill assets).
+- Rust 2024; `cargo install --path . --root ~/.local`; one instance per compositor via
+  `flock` on `$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.lock` (copy `lock.rs` from the
+  sway-widget skill assets). Per compositor since 2026-12-10, so the headless VNC sway, which
+  shares `XDG_RUNTIME_DIR`, gets its own bar; it was `statusbar.lock` before.
 - Minimal dependencies, each with a reason (list below).
 - egui **0.38** (Matt's call, 2026-12-01; the other widgets are on 0.37).
 
