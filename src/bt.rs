@@ -25,8 +25,6 @@ pub struct Adapter {
     pub alias: String,
     pub powered: bool,
     pub power_state: String,
-    /// The controller has LE advertising instances, which owly's wake advert needs.
-    pub le_adv: bool,
 }
 
 pub fn parse_show(out: &str) -> Option<Adapter> {
@@ -36,15 +34,10 @@ pub fn parse_show(out: &str) -> Option<Adapter> {
     let field = |key: &str| {
         out.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix(':').map(str::trim))
     };
-    // "SupportedInstances: 0x06 (6)": the decimal in parentheses.
-    let instances = field("SupportedInstances")
-        .and_then(|v| v.rsplit_once('(')?.1.strip_suffix(')')?.parse::<u32>().ok())
-        .unwrap_or(0);
     Some(Adapter {
         alias: field("Alias").or(field("Name")).unwrap_or_default().to_owned(),
         powered: field("Powered") == Some("yes"),
         power_state: field("PowerState").unwrap_or_default().to_owned(),
-        le_adv: instances > 0,
     })
 }
 
@@ -115,12 +108,7 @@ pub fn status(s: &Snapshot, since_unblock: Option<Duration>) -> Status {
             Some(t) if t < POWER_UP => st(Switch::On, "Turning on…", Tone::Text),
             _ => Status { power_button: true, ..st(Switch::On, "Adapter is off", Tone::Warn) },
         },
-        Bluez::Adapter(a) if !a.le_adv => st(
-            Switch::On,
-            "This adapter can't advertise; AirDrop sends won't wake receivers",
-            Tone::Warn,
-        ),
-        Bluez::Adapter(_) => st(Switch::On, "● Ready for AirDrop", Tone::Good),
+        Bluez::Adapter(_) => st(Switch::On, "● On", Tone::Good),
     }
 }
 
@@ -129,8 +117,8 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn adapter(powered: bool, le_adv: bool) -> Bluez {
-        Bluez::Adapter(Adapter { alias: "host".into(), powered, power_state: String::new(), le_adv })
+    fn adapter(powered: bool) -> Bluez {
+        Bluez::Adapter(Adapter { alias: "host".into(), powered, power_state: String::new() })
     }
     fn snap(soft: bool, hard: bool, bluez: Bluez) -> Snapshot {
         Snapshot { rfkill: Some(Rfkill { soft, hard }), bluez }
@@ -157,8 +145,8 @@ mod tests {
     fn show_on_parses() {
         let a = parse_show(include_str!("testdata/show_on.txt")).unwrap();
         assert_eq!(
-            (a.alias.as_str(), a.powered, a.power_state.as_str(), a.le_adv),
-            ("cachyos-x8664", true, "on", true)
+            (a.alias.as_str(), a.powered, a.power_state.as_str()),
+            ("cachyos-x8664", true, "on")
         );
     }
 
@@ -172,14 +160,6 @@ mod tests {
     fn show_garbage_is_none() {
         assert!(parse_show("").is_none());
         assert!(parse_show("No default controller available\n").is_none());
-    }
-
-    #[test]
-    fn show_without_advertising_section_has_no_le_adv() {
-        let a = parse_show("Controller 00:11:22:33:44:55 (public)\n\tAlias: x\n\tPowered: yes\n").unwrap();
-        assert!(!a.le_adv);
-        let zero = "Controller 00:11:22:33:44:55 (public)\n\tPowered: yes\nAdvertising Features:\n\tSupportedInstances: 0x00 (0)\n";
-        assert!(!parse_show(zero).unwrap().le_adv);
     }
 
     #[test]
@@ -219,26 +199,22 @@ mod tests {
         let s = status(&snap(false, false, Bluez::NoController), None);
         assert_eq!((s.switch, s.line.as_str(), s.tone), (Switch::On, "No Bluetooth adapter", Tone::Bad));
 
-        let s = status(&snap(false, false, adapter(false, true)), secs(1));
+        let s = status(&snap(false, false, adapter(false)), secs(1));
         assert_eq!((s.switch, s.line.as_str(), s.power_button), (Switch::On, "Turning on…", false));
 
-        let s = status(&snap(false, false, adapter(false, true)), secs(5));
+        let s = status(&snap(false, false, adapter(false)), secs(5));
         assert_eq!((s.switch, s.line.as_str(), s.power_button), (Switch::On, "Adapter is off", true));
 
-        let s = status(&snap(false, false, adapter(false, true)), None);
+        let s = status(&snap(false, false, adapter(false)), None);
         assert_eq!((s.line.as_str(), s.power_button), ("Adapter is off", true));
 
-        let s = status(&snap(false, false, adapter(true, false)), None);
-        assert_eq!((s.switch, s.tone), (Switch::On, Tone::Warn));
-        assert!(s.line.contains("can't advertise"), "{}", s.line);
-
-        let s = status(&snap(false, false, adapter(true, true)), None);
-        assert_eq!((s.switch, s.line.as_str(), s.tone), (Switch::On, "● Ready for AirDrop", Tone::Good));
+        let s = status(&snap(false, false, adapter(true)), None);
+        assert_eq!((s.switch, s.line.as_str(), s.tone), (Switch::On, "● On", Tone::Good));
     }
 
     #[test]
     fn soft_block_wins_over_bluez_state() {
-        let s = status(&snap(true, false, adapter(true, true)), None);
+        let s = status(&snap(true, false, adapter(true)), None);
         assert_eq!((s.switch, s.line.as_str()), (Switch::Off, "Off"));
     }
 

@@ -1,9 +1,9 @@
 # bluetooth-panel
 
 A small Bluetooth popup for the sway desktop (Rust + eframe, Catppuccin Mocha). It
-switches Bluetooth on and off (the rfkill block) and says whether owly can use it
-for AirDrop: owly's `send` wakes Apple receivers with a BLE advert through BlueZ.
-Design: `docs/superpowers/specs/2026-12-10-bluetooth-panel-design.md`.
+switches Bluetooth on and off (the rfkill block) and says whether the adapter came
+up, or why not. Design: `docs/superpowers/specs/2026-12-10-bluetooth-panel-design.md`;
+the AirDrop readiness line it describes moved to `~/widgets/airdrop-panel`.
 
 ## Opening it
 
