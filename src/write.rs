@@ -126,19 +126,15 @@ fn vdirsyncer(sub: &str) -> Option<std::process::Command> {
         .collect();
     let mut cmd = Command::new("vdirsyncer");
     cmd.arg(sub).args(sync_args(&ids, &events::read_hidden())?);
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // stderr is inherited: why a sync failed lands in the launcher's log.
+    cmd.stdin(Stdio::null()).stdout(Stdio::null());
     Some(cmd)
 }
 
-pub fn sync_in_background() {
-    if let Some(mut cmd) = vdirsyncer("sync") {
-        let _ = cmd.spawn();
-    }
-}
-
-/// Runs it and waits; true if it succeeded (false offline or if missing).
+/// Runs it and waits; true if it succeeded or there was nothing to sync (every
+/// calendar hidden), false offline or if vdirsyncer is missing.
 fn run(sub: &str) -> bool {
-    vdirsyncer(sub).is_some_and(|mut cmd| cmd.status().is_ok_and(|s| s.success()))
+    vdirsyncer(sub).is_none_or(|mut cmd| cmd.status().is_ok_and(|s| s.success()))
 }
 
 /// Events.
@@ -167,10 +163,10 @@ pub fn discover_now() -> bool {
     child.wait().is_ok_and(|s| s.success())
 }
 
+/// Writes the event's file and returns its uid; the caller starts the sync.
 pub fn create(d: &Draft, cal: &Calendar, local: chrono_tz::Tz) -> std::io::Result<String> {
     let uid = uuid::Uuid::new_v4().to_string();
     save(&cal.dir, &uid, &to_ics(d, &uid, local, Utc::now()))?;
-    sync_in_background();
     Ok(uid)
 }
 

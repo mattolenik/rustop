@@ -4,7 +4,7 @@ use crate::agenda::{self, Day};
 use crate::events::{self, Occurrence, Store};
 use crate::quickadd::{self, Draft, Span, SpanKind};
 use crate::{theme, write};
-use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
+use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone, Timelike, Utc};
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Key, Margin, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use std::process::{Command, Stdio};
@@ -24,13 +24,15 @@ const RESYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 /// Fastmail can't push calendar changes, so pull them: local data shows at once,
 /// and the worker reloads when the sync (~1.5 s) brings in edits/deletes made elsewhere.
 /// With `meta`, calendar names and colours are pulled too (the sync button; ~1 s more).
-fn start_sync(tx: &mpsc::Sender<Req>, meta: bool) {
-    let tx = tx.clone();
+/// `failed` ends up saying whether this run failed.
+fn start_sync(tx: &mpsc::Sender<Req>, failed: &Arc<AtomicBool>, meta: bool) {
+    let (tx, failed) = (tx.clone(), failed.clone());
     std::thread::spawn(move || {
         // `|`, not `||`: the metasync runs whether or not the event sync succeeded.
-        if write::sync_now() | (meta && write::metasync_now()) {
-            let _ = tx.send(Req::Load);
-        }
+        failed.store(!write::sync_now() | (meta && !write::metasync_now()), Ordering::Relaxed);
+        // Sent even after a failure (one bad calendar fails the run, the rest synced), and
+        // after the flag is set: the worker's reply is the repaint that shows it.
+        let _ = tx.send(Req::Load);
     });
 }
 
@@ -48,6 +50,11 @@ fn start_discover(tx: &mpsc::Sender<Req>, busy: &Arc<AtomicBool>, ctx: egui::Con
         busy.store(false, Ordering::Relaxed);
         ctx.request_repaint();
     });
+}
+
+/// From `now` on the local clock to a second past midnight, when "today" changes.
+fn until_tomorrow(now: NaiveTime) -> std::time::Duration {
+    std::time::Duration::from_secs(u64::from(86_401 - now.num_seconds_from_midnight()))
 }
 
 /// Sync again when focus comes back, unless we synced recently.
@@ -267,6 +274,8 @@ pub struct App {
     /// The popup can stay open for hours: these keep "today" and the data fresh.
     focused: bool,
     last_sync: std::time::Instant,
+    /// The last sync failed: the footer's refresh icon is red until one succeeds.
+    sync_failed: Arc<AtomicBool>,
     /// The calendar checklist is showing; `hidden` holds the ids unchecked in it.
     settings: bool,
     /// The settings' discover button is at work.
@@ -288,7 +297,8 @@ impl App {
         let asked = wanted_range(today, today, month);
         let _ = tx.send(Req::Load);
         let _ = tx.send(Req::Expand(asked));
-        start_sync(&tx, false);
+        let sync_failed = Arc::default();
+        start_sync(&tx, &sync_failed, false);
         App {
             detached: false,
             click_to_focus: crate::sway_focus::click_to_focus(),
@@ -314,6 +324,7 @@ impl App {
             scroll_to_row: false,
             focused: false,
             last_sync: std::time::Instant::now(),
+            sync_failed,
             settings: false,
             discovering: Arc::default(),
             hidden: events::read_hidden(),
@@ -393,6 +404,8 @@ impl App {
                 self.highlight = None;
                 self.new_uid = Some(uid);
                 let _ = self.tx.send(Req::Load);
+                start_sync(&self.tx, &self.sync_failed, false);
+                self.last_sync = std::time::Instant::now();
             }
             Err(e) => self.write_error = Some(format!("could not save: {e}")),
         }
@@ -807,10 +820,13 @@ impl App {
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.receive();
-        self.today = Utc::now().with_timezone(&self.local).date_naive();
+        let now = Utc::now().with_timezone(&self.local);
+        self.today = now.date_naive();
+        // Frames are drawn only on input: without this a window left open overnight keeps yesterday.
+        ctx.request_repaint_after(until_tomorrow(now.time()));
         let focused = ctx.input(|i| i.viewport().focused) == Some(true);
         if should_resync(self.focused, focused, self.last_sync.elapsed()) {
-            start_sync(&self.tx, false);
+            start_sync(&self.tx, &self.sync_failed, false);
             self.last_sync = std::time::Instant::now();
         }
         self.blurred = crate::sway_focus::blur_since(self.blurred, self.focused, focused, std::time::Instant::now());
@@ -848,8 +864,10 @@ impl App {
                             if icon_button(ui, "Calendars", gear_icon).clicked() {
                                 self.settings = true;
                             }
-                            if icon_button(ui, "Sync now, with calendar names and colours", refresh_icon).clicked() {
-                                start_sync(&self.tx, true);
+                            let failed = self.sync_failed.load(Ordering::Relaxed);
+                            let tip = if failed { "Last sync failed; click to retry" } else { "Sync now, with calendar names and colours" };
+                            if icon_button(ui, tip, if failed { refresh_failed_icon } else { refresh_icon }).clicked() {
+                                start_sync(&self.tx, &self.sync_failed, true);
                                 self.last_sync = std::time::Instant::now();
                             }
                         });
@@ -939,6 +957,11 @@ fn gear_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
 /// md-refresh
 fn refresh_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
     glyph(p, r, ink, '\u{f0450}');
+}
+
+/// The refresh icon in red: the last sync failed.
+fn refresh_failed_icon(p: &egui::Painter, r: egui::Rect, _: egui::Color32) {
+    refresh_icon(p, r, theme::RED);
 }
 
 /// Runs `fantical-detach`, which turns this popup into a tiled column (sway).
@@ -1112,6 +1135,13 @@ mod tests {
         assert!(!should_resync(false, true, short)); // just synced on open
         assert!(!should_resync(true, true, long)); // still focused: no repeat every frame
         assert!(!should_resync(true, false, long)); // losing focus
+    }
+
+    #[test]
+    fn next_repaint_lands_just_past_midnight() {
+        let secs = |h, m, s| until_tomorrow(NaiveTime::from_hms_opt(h, m, s).unwrap()).as_secs();
+        assert_eq!(secs(23, 59, 30), 31);
+        assert_eq!(secs(0, 0, 0), 86_401);
     }
 
     #[test]
