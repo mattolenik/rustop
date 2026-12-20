@@ -78,6 +78,36 @@ pub(super) fn read_capped(fd: OwnedFd, cap: usize) -> Option<Vec<u8>> {
     }
 }
 
+/// Writes all of `data` to `fd`; errors if the reader takes nothing for `timeout_ms`.
+fn write_timed(fd: OwnedFd, data: &[u8], timeout_ms: i32) -> std::io::Result<()> {
+    let mut f = std::fs::File::from(fd);
+    // SAFETY: fcntl on an fd we own; O_NONBLOCK lets a full pipe return WouldBlock to the poll.
+    unsafe {
+        let fl = libc::fcntl(f.as_raw_fd(), libc::F_GETFL);
+        if fl < 0 || libc::fcntl(f.as_raw_fd(), libc::F_SETFL, fl | libc::O_NONBLOCK) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    let mut rest = data;
+    while !rest.is_empty() {
+        let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+        // SAFETY: one valid pollfd for the duration of the call.
+        match unsafe { libc::poll(&mut p, 1, timeout_ms) } {
+            0 => return Err(std::io::ErrorKind::TimedOut.into()),
+            n if n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted => {
+                return Err(std::io::Error::last_os_error())
+            }
+            _ => {}
+        }
+        match f.write(rest) {
+            Ok(n) => rest = &rest[n..],
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// Asks the selection's owner for its data as `mime` and reads it on a thread; the result
 /// comes back as `Msg::Clip`.
 fn receive(offer: &Offer, mime: &str, conn: &Connection, tx: channel::Sender<Msg>, seq: Arc<AtomicU64>) {
@@ -291,7 +321,7 @@ impl Dispatch2<Source, App> for SourceData {
                 let data = self.0.clone();
                 std::thread::spawn(move || {
                     if let Some(b) = data.read() {
-                        let _ = std::fs::File::from(fd).write_all(&b);
+                        let _ = write_timed(fd, &b, READ_TIMEOUT_MS);
                     }
                 });
             }
@@ -330,6 +360,14 @@ mod tests {
     fn image_only_offer_and_nothing_usable() {
         assert_eq!(choose_mime(&m(&["image/png", "image/jpeg"])), Some("image/png"));
         assert_eq!(choose_mime(&m(&["image/jpeg", "text/uri-list"])), None);
+    }
+
+    #[test]
+    fn stalled_reader_times_out() {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let t = std::time::Instant::now();
+        assert!(write_timed(a.into(), &vec![0; 16 << 20], 200).is_err());
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]
