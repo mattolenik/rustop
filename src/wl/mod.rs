@@ -123,6 +123,7 @@ struct App {
     tx: channel::Sender<Msg>,
     watch_poke: mpsc::Sender<()>,
     icon_req: mpsc::Sender<String>,
+    image_req: mpsc::Sender<(u64, std::path::PathBuf)>,
     requested: icons::Requests,
     /// Icons loaded but not yet textures (that needs the egui pass).
     pending_icons: Vec<(String, ColorImage)>,
@@ -144,7 +145,7 @@ struct App {
 }
 
 /// Runs until the compositor or sway goes away (`Ok`) or a protocol error (`Err`).
-pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<Msg>, watch_poke: mpsc::Sender<()>, icon_req: mpsc::Sender<String>) -> Result<(), String> {
+pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<Msg>, watch_poke: mpsc::Sender<()>, icon_req: mpsc::Sender<String>, image_req: mpsc::Sender<(u64, std::path::PathBuf)>) -> Result<(), String> {
     let start = Instant::now();
     let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
     let (globals, mut queue) = registry_queue_init::<App>(&conn).map_err(|e| e.to_string())?;
@@ -193,6 +194,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
         tx,
         watch_poke,
         icon_req,
+        image_req,
         requested: icons::Requests::default(),
         pending_icons: Vec::new(),
         icons: HashMap::new(),
@@ -294,13 +296,8 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
         if let Some(r) = app.daemon.take_file_request() {
             let _ = app.files.send(r);
         }
-        if let Some((id, path)) = app.daemon.take_image_request() {
-            let tx = app.tx.clone();
-            std::thread::spawn(move || {
-                if let Some(img) = std::fs::read(&path).ok().and_then(|b| icons::decode_fit(&b, 420, 260)) {
-                    let _ = tx.send(Msg::ClipImage(id, img));
-                }
-            });
+        if let Some(r) = app.daemon.take_image_request() {
+            let _ = app.image_req.send(r);
         }
 
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);

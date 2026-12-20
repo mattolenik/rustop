@@ -52,6 +52,8 @@ fn main() -> std::io::Result<()> {
             let watch_poke = watch::spawn(apps::app_dirs(), commands::path_dirs(&path, &home), tx.clone());
             let (icon_req, icon_rx) = mpsc::channel::<String>();
             icons::spawn_loader(icon_rx, tx.clone());
+            let (image_req, image_rx) = mpsc::channel();
+            icons::spawn_decoder(image_rx, tx.clone());
             let state = history::state_dir();
             calc::warm();
             system::probe_hibernate();
@@ -70,7 +72,7 @@ fn main() -> std::io::Result<()> {
             let d = daemon::Daemon::new(history::History::load(&state), save_dir, cfg.recent_items_count)
                 .with_clipboard(clips, Some(clip_saver))
                 .with_snippets(cfg.snippets);
-            return wl::run(d, updates, tx, watch_poke, icon_req).map_err(std::io::Error::other);
+            return wl::run(d, updates, tx, watch_poke, icon_req, image_req).map_err(std::io::Error::other);
         }
         ["apps"] | ["clipboard"] | ["windows"] | ["windows", "--prev"] => {
             let cmd = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {

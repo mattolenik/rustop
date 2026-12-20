@@ -133,6 +133,25 @@ pub fn spawn_loader(rx: mpsc::Receiver<String>, tx: Sender<Msg>) {
     });
 }
 
+/// Clipboard image previews decode on one thread; a request that others overtook is skipped.
+pub fn spawn_decoder(rx: mpsc::Receiver<(u64, PathBuf)>, tx: Sender<Msg>) {
+    std::thread::spawn(move || {
+        while let Ok(first) = rx.recv() {
+            let (id, path) = newest(first, &rx);
+            if let Some(img) = fs::read(&path).ok().and_then(|b| decode_fit(&b, 420, 260)) {
+                if tx.send(Msg::ClipImage(id, img)).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+}
+
+/// The latest request queued behind `first`: the selection has moved on from the older ones.
+fn newest<T>(first: T, rx: &mpsc::Receiver<T>) -> T {
+    rx.try_iter().last().unwrap_or(first)
+}
+
 /// Icon names already asked for. Names that came back without an image are asked again
 /// after `retry` (an app's icons may be installed after its .desktop file).
 #[derive(Default)]
@@ -235,6 +254,16 @@ mod tests {
         let p = t.0.join("a.svg");
         fs::write(&p, "<svg").unwrap();
         assert!(load(&p, 24).is_none());
+    }
+
+    #[test]
+    fn newest_skips_to_the_last_queued() {
+        let (tx, rx) = mpsc::channel();
+        for i in 1..=3 {
+            tx.send(i).unwrap();
+        }
+        assert_eq!(newest(0, &rx), 3);
+        assert_eq!(newest(7, &rx), 7, "nothing queued");
     }
 
     #[test]
