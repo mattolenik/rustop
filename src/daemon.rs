@@ -265,8 +265,13 @@ impl Daemon {
             Msg::Icon(..) | Msg::Paste(_) | Msg::ClipImage(..) => {}
             // Newest answer wins; one for an older query is fine until then (no flicker).
             Msg::Files { seq, query, hits } if seq > self.files_seq => {
+                // A reply for a new query starts at its top hit, not the stale row's key.
+                let fresh = query != self.files_for;
                 (self.files_seq, self.files, self.files_for) = (seq, hits, query);
-                self.rebuild_if_open(sel);
+                if fresh {
+                    self.launcher.sel = 0;
+                }
+                self.rebuild_if_open(if fresh { None } else { sel });
             }
             Msg::Files { .. } => {}
             Msg::Clip(c) => {
@@ -826,6 +831,16 @@ mod tests {
         d.on_msg(Msg::Files { seq: s1, query: "/usr/s".into(), hits: vec![hit("/usr/sbin", true), hit("/usr/src", true)] });
         assert_eq!(d.rows(), [Row::File(0)]);
         assert_eq!(d.file(0).unwrap().path, std::path::Path::new("/usr/share"));
+    }
+
+    #[test]
+    fn new_query_reply_selects_its_top_hit() {
+        let (mut d, s1) = browsing("/usr/s");
+        d.on_msg(Msg::Files { seq: s1, query: "/usr/s".into(), hits: vec![hit("/usr/sbin", true), hit("/usr/share", true)] });
+        type_query(&mut d, "/usr/sh"); // row 0 is now the stale /usr/sbin
+        let (s2, ..) = d.take_file_request().unwrap();
+        d.on_msg(Msg::Files { seq: s2, query: "/usr/sh".into(), hits: vec![hit("/usr/share", true), hit("/usr/sbin", true)] });
+        assert_eq!(d.launcher.sel, 0);
     }
 
     #[test]

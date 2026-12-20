@@ -41,8 +41,10 @@ pub fn request(q: &str, home: &Path) -> Option<Req> {
     if q.ends_with('/') || q == "~" {
         return Some(Req::Browse(path.components().collect(), String::new()));
     }
-    let seg = path.file_name()?.to_string_lossy().into_owned();
-    Some(Req::Browse(path.parent()?.to_path_buf(), seg))
+    // Split on the text, not the Path: `Path::file_name` drops a trailing `.`.
+    let (head, seg) = q.rsplit_once('/')?;
+    let Some(Req::Browse(dir, _)) = request(&format!("{head}/"), home) else { return None };
+    Some(Req::Browse(dir, seg.to_string()))
 }
 
 /// `dir`'s entries matching `seg`: hidden ones only when `seg` starts with a dot; with no
@@ -186,6 +188,10 @@ mod tests {
         assert_eq!(request("~/a/", &home()), b("/home/u/a", ""));
         assert_eq!(request("/usr/sh", &home()), b("/usr", "sh"));
         assert_eq!(request("/", &home()), b("/", ""));
+        assert_eq!(request("~/.", &home()), b("/home/u", "."));
+        assert_eq!(request("/etc/.", &home()), b("/etc", "."));
+        assert_eq!(request("~/", &home()), b("/home/u", ""));
+        assert_eq!(request("/sh", &home()), b("/", "sh"));
         assert_eq!(request("'notes  plan", &home()), Some(Req::Find("notes plan".into())));
         assert_eq!(request("'", &home()), None);
         assert_eq!(request("~user", &home()), None, "not someone else's home");
