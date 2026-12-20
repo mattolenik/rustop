@@ -147,16 +147,20 @@ impl App {
         self.dirty = true;
     }
 
-    /// On show: textures for every cached thumbnail; a running one-shot goes back in the queue.
+    /// On show: a running one-shot goes back in the queue.
     pub(super) fn show_thumbs(&mut self) {
         self.pool.shown = true;
         if let Some(c) = self.oneshot.take() {
             self.daemon.sched_mut().seed(&[c.con_id]);
             c.stop(&mut self.pool);
         }
-        for (con, img) in &self.cache {
-            if !self.thumbs.contains_key(con) {
-                self.thumbs.insert(*con, self.ctx.load_texture(format!("thumb:{con}"), img.clone(), TextureOptions::LINEAR));
+    }
+
+    /// Uploads textures for the visible windows' cached thumbnails that have none yet.
+    pub(super) fn ensure_textures(&mut self) {
+        for con in self.visible_thumbs().0 {
+            if let (false, Some(img)) = (self.thumbs.contains_key(&con), self.cache.get(&con)) {
+                self.thumbs.insert(con, self.ctx.load_texture(format!("thumb:{con}"), img.clone(), TextureOptions::LINEAR));
             }
         }
     }

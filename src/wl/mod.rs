@@ -263,6 +263,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
         app.dirty = false;
 
         let raw = raw_input((w, h), app.scale, start, next_batch(&mut app.events));
+        app.ensure_textures();
         let mut fx = Vec::new();
         let out = ctx.run_pass(raw, |ctx| {
             for (key, img) in app.pending_icons.drain(..) {
