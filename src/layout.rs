@@ -1,8 +1,5 @@
 //! The right side's item order and visibility, and the JSON file that keeps them.
 
-// Later tasks use the items not yet referenced.
-#![allow(dead_code)]
-
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

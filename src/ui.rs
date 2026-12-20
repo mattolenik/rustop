@@ -2,8 +2,9 @@
 use crate::actions::{self, Action};
 use crate::model::{BarState, Bt, Mem, Net, ScratchWin, TrayEntry, Update};
 use crate::theme::{ACCENT, BG, DARK, DIM, FONT_SIZE, LINE, SURFACE0, TEXT, URGENT, WARN};
-use crate::layout::{Arrange, Item};
+use crate::layout::{Arrange, Drag, Item};
 use crate::{clock, icons, net, tray, weather, wl};
+use egui::layers::ShapeIdx;
 use egui::{Color32, Event, FontId, Layout, Rect, Response, Sense, TextureHandle, Ui, UiBuilder, pos2, vec2};
 use std::collections::HashMap;
 
@@ -142,14 +143,16 @@ pub fn bar_menu_click(a: &mut Arrange, id: i32) -> bool {
 pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame) -> Vec<Action> {
     frame.hover_rect = None;
     frame.menu = None;
+    let mut acts = Vec::new();
     if a.on && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         a.on = false;
-        a.drag = None;
+        if a.drag.take().is_some() {
+            acts.push(Action::SaveLayout);
+        }
     } else if a.on {
         ui.ctx().request_repaint(); // the jiggle
     }
     frame.keyboard = a.on;
-    let mut acts = Vec::new();
     let full = ui.max_rect();
     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
     // Registered first, so every item drawn later sits on top and takes its own clicks.
@@ -158,13 +161,14 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
         let x = background.interact_pointer_pos().map_or(full.center().x, |p| p.x);
         frame.menu = Some((Rect::from_x_y_ranges(x..=x, full.y_range()), BAR_MENU.into()));
     }
-    let right = ui
-        .scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(egui::Align::Center)), |ui| {
-            // Rearranging: the items' clicks, wheel steps and tray menus go nowhere.
-            if a.on { right_side(ui, s, a, icons, &mut wl::Frame::default(), &mut Vec::new()) } else { right_side(ui, s, a, icons, frame, &mut acts) }
-        })
-        .response
-        .rect;
+    let right = ui.scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(egui::Align::Center)), |ui| {
+        // Rearranging: the items' clicks, wheel steps and tray menus go nowhere.
+        if a.on { right_side(ui, s, a, icons, &mut wl::Frame::default(), &mut Vec::new()) } else { right_side(ui, s, a, icons, frame, &mut acts) }
+    });
+    if right.inner {
+        acts.push(Action::SaveLayout);
+    }
+    let right = right.response.rect;
     let left = Rect::from_min_max(full.min, pos2(right.left() - GAP, full.max.y));
     ui.scope_builder(UiBuilder::new().max_rect(left).layout(Layout::left_to_right(egui::Align::Center)), |ui| {
         ui.set_clip_rect(left);
@@ -315,19 +319,67 @@ fn shows(item: Item, s: &BarState) -> bool {
     }
 }
 
-/// Drawn right to left, so items come in reverse order.
-fn right_side(ui: &mut Ui, s: &BarState, a: &Arrange, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>) {
+/// An item as drawn: its rect and the range of its shapes in the layer's paint list.
+type Drawn = (Item, Rect, ShapeIdx, ShapeIdx);
+
+fn next_shape(ui: &Ui) -> ShapeIdx {
+    ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx())
+}
+
+/// Drawn right to left, so items come in reverse order. True when a drag ended.
+fn right_side(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>) -> bool {
     let right = ui.max_rect().right(); // popups stay inside the bar's width
     ui.add_space(PAD);
     let items: Vec<Item> = a.layout.visible().filter(|&i| shows(i, s)).collect();
+    let mut drawn: Vec<Drawn> = Vec::new();
     for (n, &item) in items.iter().rev().enumerate() {
         if n > 0 {
             sep(ui);
         }
-        let x0 = ui.cursor().right();
+        let (x0, start) = (ui.cursor().right(), next_shape(ui));
         draw_item(ui, item, s, icons, frame, acts, right);
-        record(&format!("item:{}", item.id()), Rect::from_min_max(pos2(ui.cursor().right(), ui.max_rect().top()), pos2(x0, ui.max_rect().bottom())));
+        // The cursor has already stepped past the gap to the next item.
+        let x1 = ui.cursor().right() + ui.spacing().item_spacing.x;
+        drawn.push((item, Rect::from_x_y_ranges(x1..=x0, ui.max_rect().y_range()), start, next_shape(ui)));
     }
+    drawn.reverse();
+    let ended = a.on && drag(ui, a, &mut drawn, right);
+    for (item, rect, ..) in &drawn {
+        record(&format!("item:{}", item.id()), *rect);
+    }
+    ended
+}
+
+/// Rearrange mode: a press lifts an item, which then follows the pointer within the right side
+/// and swaps places with a neighbour once past its centre. `drawn` runs left to right; the lifted
+/// item's rect is moved to where it is painted. True when a drag ended.
+fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], right: f32) -> bool {
+    for &(item, rect, ..) in drawn.iter() {
+        let r = ui.interact(rect, ui.scope_id().with(("drag", item.id())), Sense::drag());
+        if let (true, Some(p)) = (r.drag_started_by(egui::PointerButton::Primary), ui.input(|i| i.pointer.press_origin())) {
+            a.drag = Some(Drag { item, grab: p.x - rect.left() });
+        }
+    }
+    let Some(d) = a.drag else { return false };
+    let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+    let (Some(pos), true, Some(k)) = (pos, down, drawn.iter().position(|e| e.0 == d.item)) else {
+        a.drag = None;
+        return true;
+    };
+    let (_, rect, start, end) = drawn[k];
+    // Relative to the item's own edges, so a clamped edge lands exactly on its limit.
+    let dx = (pos.x - d.grab - rect.left()).min(right - PAD - rect.right()).max(drawn[0].1.left() - rect.left());
+    ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).transform_range(start, end, egui::emath::TSTransform::from_translation(vec2(dx, 0.0))));
+    drawn[k].1 = rect.translate(vec2(dx, 0.0));
+    let c = drawn[k].1.center().x;
+    if k > 0 && c < drawn[k - 1].1.center().x {
+        a.layout.swap(d.item, drawn[k - 1].0);
+    } else if let Some(&(next, r, ..)) = drawn.get(k + 1)
+        && c > r.center().x
+    {
+        a.layout.swap(d.item, next);
+    }
+    false
 }
 
 fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>, right: f32) {
@@ -608,6 +660,10 @@ mod tests {
         let x = xs(&["item:airdrop", "item:bluetooth", "item:cpu", "item:weather", "item:clock", "item:power", "item:notifications"]);
         assert!(x.is_sorted(), "{x:?}");
         assert!(test_rects::get("item:volume").is_none()); // nothing to show
+        // An item's rect is its own extent, without the gaps beside it.
+        assert_eq!(test_rects::get("item:cpu"), test_rects::get("cpu"));
+        let (cpu, weather) = (test_rects::get("item:cpu").unwrap(), test_rects::get("item:weather").unwrap());
+        assert!(weather.left() - cpu.right() > 2.0 * GAP, "{cpu:?} {weather:?}");
 
         a.layout.swap(Item::Cpu, Item::Clock);
         a.layout.toggle(Item::Bluetooth);
@@ -856,6 +912,87 @@ mod tests {
         };
         assert_eq!(delay(false), std::time::Duration::MAX);
         assert_eq!(delay(true), std::time::Duration::ZERO);
+    }
+
+    fn press(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() }
+    }
+    fn centre(key: &str) -> f32 { test_rects::get(key).unwrap().center().x }
+    fn close(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+    fn order(a: &Arrange) -> Vec<&'static str> {
+        a.layout.visible().map(|i| i.id()).filter(|i| ["cpu", "weather", "clock"].contains(i)).collect()
+    }
+    /// Rearrange mode with CPU lifted at its centre; returns the context and that centre.
+    fn lifted(s: &BarState, a: &mut Arrange) -> (egui::Context, Pos2) {
+        let ctx = egui::Context::default();
+        a.on = true;
+        test_rects::clear();
+        pass_with(&ctx, s, a, Vec::new());
+        let at = test_rects::get("item:cpu").unwrap().center();
+        pass_with(&ctx, s, a, vec![Event::PointerMoved(at), press(at, true)]);
+        assert_eq!(a.drag.map(|d| d.item), Some(Item::Cpu));
+        (ctx, at)
+    }
+
+    #[test]
+    fn drag_follows_the_pointer_and_swaps_past_a_neighbours_centre() {
+        let s = state(Vec::new());
+        let mut a = Arrange::default();
+        let (ctx, at) = lifted(&s, &mut a);
+        let weather = test_rects::get("item:weather").unwrap();
+        // Short of the neighbour's centre: the item follows, the order holds.
+        // (Grabbed at its centre, so the lifted item's centre is the pointer's x.)
+        let near = egui::pos2(weather.center().x - 5.0, at.y);
+        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(near)]);
+        assert!(close(centre("item:cpu"), near.x));
+        assert_eq!(order(&a), ["cpu", "weather", "clock"]);
+        // Past it: they swap, and the item stays under the pointer.
+        let past = egui::pos2(weather.center().x + 5.0, at.y);
+        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(past)]);
+        assert_eq!(order(&a), ["weather", "cpu", "clock"]);
+        pass_with(&ctx, &s, &mut a, Vec::new());
+        assert!(close(centre("item:cpu"), past.x));
+        assert_eq!(order(&a), ["weather", "cpu", "clock"]); // no swap back
+        // Release: it settles into its slot and the layout is saved.
+        let (acts, _) = pass_with(&ctx, &s, &mut a, vec![press(past, false)]);
+        assert_eq!(acts, vec![Action::SaveLayout]);
+        assert!(a.drag.is_none() && a.on);
+        pass_with(&ctx, &s, &mut a, Vec::new());
+        assert!(centre("item:cpu") > centre("item:weather"));
+    }
+
+    #[test]
+    fn drag_is_clamped_to_the_right_side() {
+        let s = state(Vec::new());
+        let mut a = Arrange::default();
+        let (ctx, at) = lifted(&s, &mut a);
+        let left_edge = test_rects::get("item:cpu").unwrap().left();
+        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(100.0, at.y))]);
+        assert!(close(test_rects::get("item:cpu").unwrap().left(), left_edge)); // CPU was already leftmost
+        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(2559.0, at.y))]);
+        assert!(test_rects::get("item:cpu").unwrap().right() <= 2560.0 - PAD);
+    }
+
+    #[test]
+    fn drag_ends_cleanly_when_interrupted() {
+        // The pointer leaves the bar.
+        let s = state(Vec::new());
+        let mut a = Arrange::default();
+        let (ctx, _) = lifted(&s, &mut a);
+        let (acts, _) = pass_with(&ctx, &s, &mut a, vec![Event::PointerGone]);
+        assert!(a.drag.is_none() && acts.contains(&Action::SaveLayout));
+        // The dragged item stops having anything to show.
+        let mut a = Arrange::default();
+        let (ctx, _) = lifted(&s, &mut a);
+        let mut gone = s.clone();
+        gone.cpu = None;
+        pass_with(&ctx, &gone, &mut a, Vec::new());
+        assert!(a.drag.is_none());
+        // Escape drops it and leaves the mode.
+        let mut a = Arrange::default();
+        let (ctx, _) = lifted(&s, &mut a);
+        let (acts, _) = pass_with(&ctx, &s, &mut a, vec![escape()]);
+        assert!(a.drag.is_none() && !a.on && acts.contains(&Action::SaveLayout));
     }
 }
 

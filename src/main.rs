@@ -35,6 +35,12 @@ fn lock_name(display: &str) -> String {
     format!("statusbar-{}.lock", display.replace('/', "_"))
 }
 
+fn save_layout(l: &layout::Layout) {
+    if let Err(e) = layout::save(&layout::path(), l) {
+        eprintln!("statusbar: saving layout: {e}");
+    }
+}
+
 fn main() -> std::io::Result<()> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -94,9 +100,7 @@ fn main() -> std::io::Result<()> {
             let Some(id) = clicked else { return Some(size) };
             let close = ui::bar_menu_click(a, id);
             if !close {
-                if let Err(e) = layout::save(&layout::path(), &a.layout) {
-                    eprintln!("statusbar: saving layout: {e}");
-                }
+                save_layout(&a.layout);
             }
             return if close { None } else { Some(size) };
         }
@@ -141,6 +145,7 @@ fn main() -> std::io::Result<()> {
                 Action::Tray(cmd) => {
                     let _ = tray.send(cmd);
                 }
+                Action::SaveLayout => save_layout(&arrange.borrow().layout),
             }
         }
     };

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Off-screen sway for testing the bar and its popups: start | stop | env | click X [Y [BUTTON]] | key [CODE [WAIT_MS]].
+# Off-screen sway for testing the bar and its popups: start | stop | env | click X [Y [BUTTON]] | drag X1 X2 [Y] | key [CODE [WAIT_MS]].
 # Never touches the live session. It gets its own XDG_RUNTIME_DIR, so the bar's and the
 # popups' single-instance locks don't collide with the live ones.
 set -eu
@@ -49,13 +49,18 @@ stop)
 env)
   cat "$dir/env"
   ;;
-click)
-  # Click (left, or BUTTON: right|middle) at output coordinates (the bar is y 0–47). The seat has no devices, so
-  # examples/click makes a virtual pointer; `swaymsg seat - cursor` would reach no client.
+click | drag)
+  # Click (left, or BUTTON: right|middle) at output coordinates (the bar is y 0–47), or drag: left press
+  # at X1, ten moves 20 ms apart to X2, release. The seat has no devices, so examples/click makes a
+  # virtual pointer; `swaymsg seat - cursor` would reach no client.
   . "$dir/env"
   root="$(cd "$(dirname "$0")/.." && pwd)"
   cargo build -q --release --example click --manifest-path "$root/Cargo.toml"
-  "$root/target/release/examples/click" "${2:?x}" "${3:-20}" ${4:+"$4"}
+  if [ "$1" = drag ]; then
+    "$root/target/release/examples/click" drag "${2:?x1}" "${3:?x2}" "${4:-20}"
+  else
+    "$root/target/release/examples/click" "${2:?x}" "${3:-20}" ${4:+"$4"}
+  fi
   ;;
 key)
   # Press one key (an evdev code, default 1: Escape) through examples/key's virtual keyboard,
@@ -66,7 +71,7 @@ key)
   "$root/target/release/examples/key" ${2:+"$2"} ${3:+"$3"}
   ;;
 *)
-  echo "usage: $0 start|stop|env|click X [Y [left|right|middle]]|key [CODE [WAIT_MS]]" >&2
+  echo "usage: $0 start|stop|env|click X [Y [left|right|middle]]|drag X1 X2 [Y]|key [CODE [WAIT_MS]]" >&2
   exit 2
   ;;
 esac

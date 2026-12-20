@@ -18,6 +18,7 @@ cargo build --release && (target/release/statusbar >/dev/null 2>&1 &)
 grim -g "2560,0 2560x48" bar.png         # look at the right half of the bar
 scripts/headless click 4900              # left click at output x 4900, y 20 (the bar is y 0–47)
 scripts/headless click 4900 20 right     # right (or middle) click
+scripts/headless drag 4700 4900          # left press at x 4700, move to 4900 in ten steps, release
 scripts/headless key                     # press Escape (or another evdev key code)
 swaymsg -t get_tree | jq '.. | objects | select(.app_id? == "me.olenik.fantical") | .rect'
 scripts/headless stop                    # the bar and popups inside it exit with it

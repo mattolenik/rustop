@@ -11,6 +11,8 @@ pub enum Action {
     /// kept inside a bar `right` px wide.
     Popup { argv: Vec<String>, app_id: String, center: f32, right: f32 },
     Tray(crate::tray::Cmd),
+    /// A drag in rearrange mode ended: write the layout to its file.
+    SaveLayout,
 }
 
 /// `~/.local/bin/<name>-toggle args…`, whose window has app id `me.olenik.<name>`.
