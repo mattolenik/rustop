@@ -238,6 +238,7 @@ mod tests {
         assert!((h.adaptive("f", T)["app:a.desktop"] - 1.9).abs() < 1e-6);
         assert_eq!(h.queries(), ["fire"]);
         assert_eq!(h.recents().collect::<Vec<_>>(), ["a.desktop", "b.desktop"]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -249,6 +250,7 @@ mod tests {
         assert_eq!(h.frecency("app:a", T), 3.0, "the old two-column file keeps its counts");
         assert_eq!(h.counts.len(), 1);
         assert!(h.queries().is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     const T: u64 = 1_800_000_000;
@@ -326,5 +328,6 @@ mod tests {
         let names: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names.len(), 4, "{names:?}");
         assert!(names.iter().all(|n| !n.to_string_lossy().ends_with(".tmp")));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

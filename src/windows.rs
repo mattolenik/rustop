@@ -11,7 +11,6 @@ pub struct Win {
     /// None = hidden in the scratchpad.
     pub workspace: Option<String>,
     pub ft_ident: Option<String>,
-    pub size: (u32, u32),
     /// Output and x, y, w, h on it, when sway shows the window (current workspace, not a hidden tab).
     pub on_screen: Option<(String, [i32; 4])>,
 }
@@ -60,7 +59,6 @@ fn walk(n: &Value, output: Option<&str>, origin: (i64, i64), ws: Option<&str>, s
             title: name.unwrap_or("").to_string(),
             workspace: ws.filter(|w| *w != "__i3_scratch").map(str::to_string),
             ft_ident: n["foreign_toplevel_identifier"].as_str().map(str::to_string),
-            size: (rect("width") as u32, rect("height") as u32),
             on_screen: output.filter(|_| n["visible"].as_bool() == Some(true)).map(|o| {
                 (o.to_string(), [(rect("x") - origin.0) as i32, (rect("y") - origin.1) as i32, rect("width") as i32, rect("height") as i32])
             }),
@@ -168,7 +166,7 @@ mod tests {
         snapshot(&serde_json::from_str(include_str!("../tests/fixtures/tree.json")).unwrap())
     }
     fn win(id: i64, app_id: &str) -> Win {
-        Win { con_id: id, app_id: app_id.into(), title: String::new(), workspace: Some("1".into()), ft_ident: None, size: (1, 1), on_screen: None }
+        Win { con_id: id, app_id: app_id.into(), title: String::new(), workspace: Some("1".into()), ft_ident: None, on_screen: None }
     }
     fn snap(ids: &[i64], focused: i64) -> Snapshot {
         Snapshot { wins: ids.iter().map(|i| win(*i, "x")).collect(), focused: Some(focused), ..Default::default() }
@@ -201,7 +199,6 @@ mod tests {
             "app_id":null,"window_properties":{"class":"Steam"},"rect":{"width":3,"height":4}}]});
         let s = snapshot(&t);
         assert_eq!(s.wins[0].app_id, "Steam");
-        assert_eq!(s.wins[0].size, (3, 4));
     }
 
     #[test]

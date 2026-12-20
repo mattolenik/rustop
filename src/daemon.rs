@@ -45,7 +45,7 @@ pub enum View {
 
 #[derive(Debug, PartialEq)]
 pub enum Effect {
-    Show(View),
+    Show,
     Hide,
     Sway(String),
     Shell(String, Option<PathBuf>),
@@ -307,12 +307,12 @@ impl Daemon {
             (ctl::Cmd::Clipboard, View::Launcher) if self.launcher.query.starts_with(';') => self.hide(),
             (ctl::Cmd::Clipboard, _) => {
                 self.reset_launcher(";");
-                vec![Effect::Show(View::Launcher)]
+                vec![Effect::Show]
             }
             (ctl::Cmd::Apps, View::Launcher) => self.hide(),
             (ctl::Cmd::Apps, _) => {
                 self.reset_launcher("");
-                vec![Effect::Show(View::Launcher)]
+                vec![Effect::Show]
             }
             (_, View::Switcher) => {
                 self.switcher.step(c == ctl::Cmd::Windows);
@@ -324,7 +324,7 @@ impl Daemon {
                     self.switcher.sel = self.switcher.order.len().saturating_sub(1);
                 }
                 self.view = View::Switcher;
-                vec![Effect::Show(View::Switcher)]
+                vec![Effect::Show]
             }
         }
     }
@@ -478,7 +478,6 @@ impl Daemon {
             Some(Row::Command(n)) => (Effect::Shell(n.clone(), None), None),
             Some(Row::Run(q)) => (Effect::Shell(q.clone(), None), None),
             Some(Row::Web(q)) => (Effect::Argv(vec!["firefox".into(), web_url(q)]), None),
-            // `--`: a negative result is not an option.
             Some(Row::Calc(v)) => (Effect::Copy(ClipData::Text(v.clone())), None),
             Some(Row::Snippet { idx, .. }) => {
                 let Some((_, text)) = self.snippets.get(*idx) else { return Vec::new() };
@@ -669,7 +668,7 @@ mod tests {
     }
 
     fn win(id: i64, app_id: &str, ws: Option<&str>) -> Win {
-        Win { con_id: id, app_id: app_id.into(), title: String::new(), workspace: ws.map(Into::into), ft_ident: None, size: (1, 1), on_screen: None }
+        Win { con_id: id, app_id: app_id.into(), title: String::new(), workspace: ws.map(Into::into), ft_ident: None, on_screen: None }
     }
 
     fn daemon(wins: Vec<Win>, focused: Option<i64>) -> Daemon {
@@ -726,7 +725,7 @@ mod tests {
         for t in texts {
             d.on_msg(Msg::Clip(ClipData::Text(t.to_string())));
         }
-        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Clipboard)), vec![Effect::Show(View::Launcher)]);
+        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Clipboard)), vec![Effect::Show]);
         d
     }
 
@@ -915,7 +914,7 @@ mod tests {
     #[test]
     fn apps_toggles() {
         let mut d = daemon(vec![], None);
-        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Apps)), vec![Effect::Show(View::Launcher)]);
+        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Apps)), vec![Effect::Show]);
         assert_eq!(d.on_msg(Msg::Ctl(Cmd::Apps)), vec![Effect::Hide]);
     }
 
@@ -924,7 +923,7 @@ mod tests {
         let wins = ["a", "b", "c", "d"].iter().zip(1..).map(|(n, i)| win(i, n, Some("1"))).collect();
         let mut d = daemon(wins, Some(1));
         assert_eq!(d.mru.order(), [1, 2, 3, 4]);
-        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Windows)), vec![Effect::Show(View::Switcher)]);
+        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Windows)), vec![Effect::Show]);
         d.on_msg(Msg::Ctl(Cmd::Windows));
         d.on_msg(Msg::Ctl(Cmd::Windows));
         assert_eq!(d.on_alt(false), vec![Effect::Sway("[con_id=4] focus".into()), Effect::Hide]);
@@ -1023,9 +1022,9 @@ mod tests {
         let mut d = daemon(vec![win(1, "a", Some("1")), win(2, "b", Some("1"))], Some(1));
         d.on_msg(Msg::Ctl(Cmd::Apps));
         type_query(&mut d, "fi");
-        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Windows)), vec![Effect::Show(View::Switcher)]);
+        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Windows)), vec![Effect::Show]);
         assert_eq!(d.view(), View::Switcher);
-        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Apps)), vec![Effect::Show(View::Launcher)]);
+        assert_eq!(d.on_msg(Msg::Ctl(Cmd::Apps)), vec![Effect::Show]);
         let l = d.launcher();
         assert_eq!((l.query.as_str(), l.sel, l.mode), ("", 0, Mode::Search));
         d.on_key(Key::Esc);

@@ -270,6 +270,7 @@ mod tests {
             matches!(got.last(), Some(Msg::CommandsDir(p, n)) if *p == d && n.contains(&"newcmd".to_string())),
             "{got:?}"
         );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -287,6 +288,7 @@ mod tests {
             matches!(got.last(), Some(Msg::Apps(a)) if a.iter().any(|a| a.id == "x.desktop")),
             "{got:?}"
         );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -307,6 +309,7 @@ mod tests {
             matches!(got.last(), Some(Msg::CommandsDir(_, n)) if n.len() == 50),
             "{got:?}"
         );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -322,6 +325,7 @@ mod tests {
             matches!(got.last(), Some(Msg::CommandsDir(p, n)) if *p == d && n.contains(&"late".to_string())),
             "{got:?}"
         );
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
 
     #[test]
@@ -342,6 +346,7 @@ mod tests {
             matches!(got.last(), Some(Msg::Apps(a)) if a.iter().any(|a| a.id == "sub-y.desktop")),
             "{got:?}"
         );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -360,5 +365,6 @@ mod tests {
             matches!(got.last(), Some(Msg::CommandsDir(p, n)) if *p == d && n.contains(&"again".to_string())),
             "{got:?}"
         );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

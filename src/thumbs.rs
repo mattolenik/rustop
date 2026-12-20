@@ -120,6 +120,16 @@ mod tests {
     }
 
     #[test]
+    fn fit_is_at_most_a_quarter() {
+        for w in (1..4000).step_by(97) {
+            for h in (1..4000).step_by(97) {
+                let (fw, fh) = fit(w, h);
+                assert!(fw <= (w / 4).max(1) && fh <= (h / 4).max(1), "{w}x{h} -> {fw}x{fh}");
+            }
+        }
+    }
+
+    #[test]
     fn oneshot_rate_limited() {
         let t = Instant::now();
         let mut s = Sched::default();

@@ -407,7 +407,7 @@ impl App {
     fn apply(&mut self, fx: Vec<Effect>) {
         for e in fx {
             match e {
-                Effect::Show(_) => self.show(),
+                Effect::Show => self.show(),
                 Effect::Hide => self.hide(),
                 Effect::Sway(cmd) => self.commander.run(cmd),
                 Effect::Shell(cmd, cwd) => actions::spawn_shell(&cmd, cwd.as_deref()),

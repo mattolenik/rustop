@@ -29,14 +29,6 @@ const READ_TIMEOUT_MS: i32 = 2000;
 const TEXT_MIMES: [&str; 5] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT", "STRING"];
 const PNG_MIMES: [&str; 1] = ["image/png"];
 
-/// The MIME types a copy of `d` is offered as.
-pub fn offer_mimes(d: &ClipData) -> &'static [&'static str] {
-    match d {
-        ClipData::Text(_) => &TEXT_MIMES,
-        ClipData::Png(_) => &PNG_MIMES,
-    }
-}
-
 fn kind_mimes(k: &Kind) -> &'static [&'static str] {
     match k {
         Kind::Text => &TEXT_MIMES,
@@ -174,7 +166,10 @@ impl Clip {
     }
 
     pub fn copy(&mut self, d: ClipData, qh: &QueueHandle<App>) {
-        let mimes = offer_mimes(&d);
+        let mimes = kind_mimes(&match d {
+            ClipData::Text(_) => Kind::Text,
+            ClipData::Png(_) => Kind::Png { w: 0, h: 0 },
+        });
         self.offer(Payload::Bytes(bytes(&d)), mimes, qh);
     }
 
@@ -405,9 +400,9 @@ mod tests {
     }
 
     #[test]
-    fn offer_mimes_by_kind() {
-        assert_eq!(offer_mimes(&ClipData::Text("x".into()))[0], "text/plain;charset=utf-8");
-        assert!(offer_mimes(&ClipData::Text("x".into())).contains(&"UTF8_STRING"));
-        assert_eq!(offer_mimes(&ClipData::Png(Arc::from(&b"\x89PNG"[..]))), ["image/png"]);
+    fn kind_mimes_by_kind() {
+        assert_eq!(kind_mimes(&Kind::Text)[0], "text/plain;charset=utf-8");
+        assert!(kind_mimes(&Kind::Text).contains(&"UTF8_STRING"));
+        assert_eq!(kind_mimes(&Kind::Png { w: 0, h: 0 }), ["image/png"]);
     }
 }
