@@ -212,7 +212,7 @@ mod tests {
             repeat: Some(Repeat::Daily), until: Some(d(2027, 6, 1)), calendar_tag: None, alarm: None, location: None, notes: None };
         dr.title = "Standup".into();
         let ics = crate::write::to_ics(&dr, "u", LA, chrono::Utc::now());
-        let cal = crate::events::Calendar { name: "A".into(), color: None, dir: Default::default(), read_only: false };
+        let cal = crate::events::Calendar { name: "A".into(), color: None, dir: Default::default(), read_only: false, hidden: false };
         let s = crate::events::from_texts(vec![cal], vec![(0, ics)]);
         let o = crate::events::occurrences(&s, d(2026, 12, 1), d(2026, 12, 2), LA);
         let w = repeat_text(o[0].rrule.as_deref().unwrap(), LA);

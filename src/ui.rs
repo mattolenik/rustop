@@ -59,7 +59,7 @@ fn spawn_worker(ctx: egui::Context, local: chrono_tz::Tz) -> (mpsc::Sender<Req>,
             for req in std::iter::once(first).chain(req_rx.try_iter()) {
                 match req {
                     Req::Load => {
-                        let s = Arc::new(events::load(&events::data_root()));
+                        let s = Arc::new(events::load(&events::data_root(), &events::read_hidden()));
                         store = Some(s.clone());
                         let _ = rep_tx.send(Reply::Store(s));
                     }
@@ -248,6 +248,9 @@ pub struct App {
     /// The popup can stay open for hours: these keep "today" and the data fresh.
     focused: bool,
     last_sync: std::time::Instant,
+    /// The calendar checklist is showing; `hidden` holds the ids unchecked in it.
+    settings: bool,
+    hidden: std::collections::BTreeSet<String>,
 }
 
 impl App {
@@ -288,6 +291,8 @@ impl App {
             scroll_to_row: false,
             focused: false,
             last_sync: std::time::Instant::now(),
+            settings: false,
+            hidden: events::read_hidden(),
         }
     }
 
@@ -377,9 +382,10 @@ impl App {
                 i.key_pressed(Key::ArrowDown),
             )
         });
-        if self.details.is_some() {
+        if self.details.is_some() || self.settings {
             if esc {
                 self.details = None;
+                self.settings = false;
             }
             return;
         }
@@ -636,11 +642,7 @@ impl App {
         let mut back = false;
         ui.set_opacity(t);
         egui::Frame::new().inner_margin((1.0 - t) * 30.0).show(ui, |ui| {
-            let b = egui::Button::new(RichText::new("‹ Back").size(14.5).color(theme::BLUE)).frame(false);
-            if ui.add(b).clicked() {
-                back = true;
-            }
-            ui.add_space(6.0);
+            back = back_button(ui);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let band = self.color(o.cal);
                 let ink = theme::on_color(band);
@@ -703,6 +705,48 @@ impl App {
         }
     }
 
+    /// Check or uncheck a calendar. The file is the truth for the loader and the sync,
+    /// so the checkbox moves only once it is written.
+    fn toggle(&mut self, id: String) {
+        let mut hidden = self.hidden.clone();
+        if !hidden.remove(&id) {
+            hidden.insert(id);
+        }
+        match events::write_hidden(&hidden) {
+            Ok(()) => {
+                self.hidden = hidden;
+                self.write_error = None;
+                let _ = self.tx.send(Req::Load);
+            }
+            Err(e) => self.write_error = Some(format!("could not save: {e}")),
+        }
+    }
+
+    fn settings_view(&mut self, ui: &mut egui::Ui) {
+        if back_button(ui) {
+            self.settings = false;
+        }
+        ui.label(RichText::new("Calendars").family(theme::bold()).size(16.5));
+        ui.label(RichText::new("Unchecked calendars are not shown or synced here.").size(13.0).color(theme::OVERLAY0));
+        ui.add_space(4.0);
+        let Some(store) = self.store.clone() else { return };
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for c in &store.calendars {
+                let (id, font) = (c.id(), FontId::proportional(15.0));
+                let mut on = !self.hidden.contains(&id);
+                let mut label = LayoutJob::default();
+                label.append("● ", 0.0, TextFormat::simple(font.clone(), theme::cal_color(c.color)));
+                label.append(&c.name, 0.0, TextFormat::simple(font, theme::TEXT));
+                if ui.checkbox(&mut on, label).changed() {
+                    self.toggle(id);
+                }
+            }
+            if let Some(e) = &self.write_error {
+                ui.label(RichText::new(format!("↳ {e}")).color(theme::YELLOW));
+            }
+        });
+    }
+
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.receive();
@@ -728,6 +772,7 @@ impl App {
             .frame(egui::Frame::new().fill(theme::BASE).inner_margin(12.0))
             .show(ui, |ui| match self.details {
                 Some(i) => self.details_card(ui, i, zoom),
+                None if self.settings => self.settings_view(ui),
                 None => {
                     // The buttons first, at the right; quick add gets the width left of them.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -740,6 +785,12 @@ impl App {
                     self.grid(ui);
                     ui.separator();
                     self.list(ui);
+                    // Over the list's corner, so the list keeps its full height.
+                    let corner = Rect::from_min_max(ui.max_rect().max - vec2(28.0, 28.0), ui.max_rect().max);
+                    let gear = egui::Button::new(RichText::new("\u{f0493}").size(16.0)); // md-cog
+                    if ui.put(corner, gear).on_hover_text("Calendars").clicked() {
+                        self.settings = true;
+                    }
                 }
             });
         let want = wanted_range(self.today, self.sel, self.month);
@@ -754,6 +805,14 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
     }
+}
+
+/// The way out of the details card and the settings; true when clicked.
+fn back_button(ui: &mut egui::Ui) -> bool {
+    let b = egui::Button::new(RichText::new("‹ Back").size(14.5).color(theme::BLUE)).frame(false);
+    let clicked = ui.add(b).clicked();
+    ui.add_space(6.0);
+    clicked
 }
 
 /// Close (rightmost) and, while floating, Detach; returns true if Detach was clicked.

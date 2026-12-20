@@ -8,6 +8,7 @@ use calcard::icalendar::{
     ICalendarParameterName, ICalendarProperty, ICalendarValue,
 };
 use chrono::{NaiveDate, NaiveDateTime};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 // shortcut: per-file occurrence cap from DTSTART onward; raise if an old daily event stops showing
@@ -33,6 +34,15 @@ pub struct Calendar {
     pub color: Option<[u8; 3]>,
     pub dir: PathBuf,
     pub read_only: bool,
+    /// Unchecked in settings: listed there, but not loaded, shown, synced or written to.
+    pub hidden: bool,
+}
+
+impl Calendar {
+    /// The directory name, which is also vdirsyncer's collection name.
+    pub fn id(&self) -> String {
+        self.dir.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    }
 }
 
 pub struct Occurrence {
@@ -77,7 +87,27 @@ fn parse_color(s: &str) -> Option<[u8; 3]> {
     Some([b(0)?, b(2)?, b(4)?])
 }
 
-pub fn load(root: &Path) -> Store {
+fn hidden_path() -> PathBuf {
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    PathBuf::from(home).join(".config/fantical/hidden")
+}
+
+/// Ids of the calendars unchecked in settings, one per line; a new calendar is shown.
+pub fn read_hidden() -> BTreeSet<String> {
+    std::fs::read_to_string(hidden_path()).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+pub fn write_hidden(hidden: &BTreeSet<String>) -> std::io::Result<()> {
+    let path = hidden_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, hidden.iter().map(|id| format!("{id}\n")).collect::<String>())?;
+    std::fs::rename(tmp, path)
+}
+
+pub fn calendar_dirs(root: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
         .into_iter()
         .flatten()
@@ -86,6 +116,11 @@ pub fn load(root: &Path) -> Store {
         .filter(|p| p.is_dir())
         .collect();
     dirs.sort();
+    dirs
+}
+
+pub fn load(root: &Path, hidden: &BTreeSet<String>) -> Store {
+    let dirs = calendar_dirs(root);
     let mut cals: Vec<(Calendar, Vec<String>)> = dirs
         .into_iter()
         .map(|dir| {
@@ -98,10 +133,12 @@ pub fn load(root: &Path) -> Store {
             let name = read("displayname")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .unwrap_or(id);
+                .unwrap_or(id.clone());
             let color = read("color").and_then(|s| parse_color(&s));
+            let is_hidden = hidden.contains(&id);
             let texts = std::fs::read_dir(&dir)
                 .into_iter()
+                .filter(|_| !is_hidden) // a hidden calendar's events are never read
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
@@ -116,6 +153,7 @@ pub fn load(root: &Path) -> Store {
                     color,
                     dir,
                     read_only,
+                    hidden: is_hidden,
                 },
                 texts,
             )
@@ -266,18 +304,18 @@ pub fn occurrences(
     out
 }
 
-/// Pick the calendar a `#tag` names. Only writable calendars are candidates.
+/// Pick the calendar a `#tag` names. Only writable, shown calendars are candidates.
 pub fn resolve<'a>(tag: Option<&str>, calendars: &'a [Calendar]) -> Result<&'a Calendar, String> {
     let Some(tag) = tag else {
         return calendars
             .iter()
-            .find(|c| !c.read_only && c.name == "Matt Olenik")
+            .find(|c| !c.hidden && !c.read_only && c.name == "Matt Olenik")
             .ok_or_else(|| "no writable calendars".to_string());
     };
     let t = tag.to_lowercase();
     let rules: [fn(&str, &str) -> bool; 3] = [|n, t| n == t, |n, t| n.starts_with(t), |n, t| n.contains(t)];
     let hits = |ro: bool, rule: fn(&str, &str) -> bool| -> Vec<&'a Calendar> {
-        calendars.iter().filter(|c| c.read_only == ro && rule(&c.name.to_lowercase(), &t)).collect()
+        calendars.iter().filter(|c| !c.hidden && c.read_only == ro && rule(&c.name.to_lowercase(), &t)).collect()
     };
     for ro in [false, true] {
         for rule in rules {
@@ -312,6 +350,7 @@ mod tests {
             color: None,
             dir: PathBuf::new(),
             read_only: false,
+            hidden: false,
         }
     }
     fn wrap(body: &str) -> String {
@@ -404,7 +443,7 @@ mod tests {
 
     #[test]
     fn load_missing_root() {
-        let s = load(Path::new("/nonexistent"));
+        let s = load(Path::new("/nonexistent"), &BTreeSet::new());
         assert!(s.calendars.is_empty());
         assert!(occurrences(&s, d(2026, 1, 1), d(2027, 1, 1), LA).is_empty());
     }
@@ -416,11 +455,27 @@ mod tests {
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/displayname"), "Holidays in United States\n").unwrap();
         std::fs::write(root.join("a/color"), "#711A76FF").unwrap();
-        let s = load(&root);
+        let s = load(&root, &BTreeSet::new());
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(s.calendars.len(), 1);
         assert!(s.calendars[0].read_only);
         assert_eq!(s.calendars[0].color, Some([0x71, 0x1A, 0x76]));
+    }
+
+    #[test]
+    fn hidden_calendar_is_listed_but_not_loaded() {
+        let root = std::env::temp_dir().join(format!("fantical-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ev = |uid: &str| wrap(&format!("BEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:{uid}\r\nDTSTART:20261201T100000Z\r\nEND:VEVENT\r\n"));
+        for id in ["a", "b"] {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+            std::fs::write(root.join(id).join("e.ics"), ev(id)).unwrap();
+        }
+        let s = load(&root, &BTreeSet::from(["b".to_string()]));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(s.calendars.iter().map(|c| (c.id(), c.hidden)).collect::<Vec<_>>(), [("a".into(), false), ("b".into(), true)]);
+        let o = occurrences(&s, d(2026, 12, 1), d(2026, 12, 2), LA);
+        assert_eq!(o.iter().map(|o| o.title.as_str()).collect::<Vec<_>>(), ["a"]);
     }
 
     /// Compares against `khal list` over the real data: `cargo test -- --ignored matches_khal --nocapture`.
@@ -430,7 +485,7 @@ mod tests {
         use std::collections::BTreeMap;
         let today = chrono::Local::now().date_naive();
         let t0 = std::time::Instant::now();
-        let store = load(&data_root());
+        let store = load(&data_root(), &read_hidden());
         println!("load: {:?}", t0.elapsed());
         let occ = occurrences(&store, today, today + chrono::Days::new(42), local_tz());
         println!(
@@ -531,5 +586,10 @@ mod tests {
         assert_eq!(r(Some("zzz")), Err("no calendar matching #zzz".into()));
         assert!(r(Some("a")).unwrap_err().starts_with("#a is ambiguous: "));
         assert_eq!(resolve(None, &[]).map(|c| &c.name), Err("no writable calendars".into()));
+        // Hidden calendars are not candidates, by tag or as the default.
+        let cals: Vec<Calendar> = ["Matt Olenik", "Family"].iter().map(|n| Calendar { hidden: true, ..cal(n) }).collect();
+        let r = |t: Option<&str>| resolve(t, &cals).map(|c| c.name.as_str());
+        assert_eq!(r(Some("fam")), Err("no calendar matching #fam".into()));
+        assert_eq!(r(None), Err("no writable calendars".into()));
     }
 }

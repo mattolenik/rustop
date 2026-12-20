@@ -1,9 +1,10 @@
 //! Writing new events: Draft -> .ics text -> file in the calendar dir.
 //! Hand-written ICS (not calcard's builder): the output is tiny and fixed-shape,
 //! and escaping + folding is ~20 lines versus the builder's nested component types.
-use crate::events::Calendar;
+use crate::events::{self, Calendar};
 use crate::quickadd::{Draft, Repeat, When};
 use chrono::{DateTime, NaiveDateTime, TimeDelta, TimeZone, Utc};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -105,20 +106,38 @@ pub fn save(dir: &Path, uid: &str, ics: &str) -> std::io::Result<PathBuf> {
     Ok(dest)
 }
 
-fn vdirsyncer_sync() -> std::process::Command {
+/// What to pass `vdirsyncer sync` so it skips the hidden calendars: nothing when none
+/// is hidden, and None (don't sync) when all are, since no arguments means everything.
+// shortcut: the pair name is the one in Matt's vdirsyncer config, read it from there if it changes
+fn sync_args(ids: &[String], hidden: &BTreeSet<String>) -> Option<Vec<String>> {
+    let (skip, shown): (Vec<_>, Vec<_>) = ids.iter().partition(|id| hidden.contains(*id));
+    if skip.is_empty() {
+        return Some(Vec::new());
+    }
+    (!shown.is_empty()).then(|| shown.iter().map(|id| format!("fastmail_cal/{id}")).collect())
+}
+
+fn vdirsyncer_sync() -> Option<std::process::Command> {
     use std::process::{Command, Stdio};
+    let ids: Vec<String> = events::calendar_dirs(&events::data_root())
+        .iter()
+        .filter_map(|d| Some(d.file_name()?.to_string_lossy().into_owned()))
+        .collect();
     let mut cmd = Command::new("vdirsyncer");
-    cmd.arg("sync").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    cmd
+    cmd.arg("sync").args(sync_args(&ids, &events::read_hidden())?);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    Some(cmd)
 }
 
 pub fn sync_in_background() {
-    let _ = vdirsyncer_sync().spawn();
+    if let Some(mut cmd) = vdirsyncer_sync() {
+        let _ = cmd.spawn();
+    }
 }
 
 /// Runs `vdirsyncer sync` and waits; true if it succeeded (false offline or if missing).
 pub fn sync_now() -> bool {
-    vdirsyncer_sync().status().is_ok_and(|s| s.success())
+    vdirsyncer_sync().is_some_and(|mut cmd| cmd.status().is_ok_and(|s| s.success()))
 }
 
 pub fn create(d: &Draft, cal: &Calendar, local: chrono_tz::Tz) -> std::io::Result<String> {
@@ -145,7 +164,7 @@ mod tests {
         Draft { title: title.into(), when, repeat: None, until: None, calendar_tag: None, alarm: None, location: None, notes: None }
     }
     fn cal() -> Calendar {
-        Calendar { name: "A".into(), color: None, dir: PathBuf::new(), read_only: false }
+        Calendar { name: "A".into(), color: None, dir: PathBuf::new(), read_only: false, hidden: false }
     }
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap()
@@ -191,6 +210,16 @@ mod tests {
         let o = back(ics, d(2026, 12, 5), d(2026, 12, 6));
         assert_eq!(o[0].title, title);
         assert_eq!(o[0].description.as_deref(), Some("line1\nline2"));
+    }
+
+    #[test]
+    fn sync_skips_hidden_calendars() {
+        let ids = ["a".to_string(), "b".to_string()];
+        let hide = |h: &[&str]| sync_args(&ids, &h.iter().map(|s| s.to_string()).collect());
+        assert_eq!(hide(&[]), Some(vec![]));
+        assert_eq!(hide(&["gone"]), Some(vec![])); // a stale id hides nothing
+        assert_eq!(hide(&["b"]), Some(vec!["fastmail_cal/a".to_string()]));
+        assert_eq!(hide(&["a", "b"]), None);
     }
 
     #[test]
