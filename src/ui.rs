@@ -812,13 +812,14 @@ impl App {
                     ui.add_space(4.0);
                     self.grid(ui);
                     ui.separator();
-                    self.list(ui);
-                    // Over the list's corner, so the list keeps its full height.
-                    let corner = Rect::from_min_max(ui.max_rect().max - vec2(28.0, 28.0), ui.max_rect().max);
-                    let gear = egui::Button::new(RichText::new("\u{f0493}").size(16.0)); // md-cog
-                    if ui.put(corner, gear).on_hover_text("Calendars").clicked() {
-                        self.settings = true;
-                    }
+                    // The footer first, at the bottom; the list gets the height above it.
+                    ui.with_layout(egui::Layout::bottom_up(Align::Max), |ui| {
+                        if icon_button(ui, "Calendars", gear_icon).clicked() {
+                            self.settings = true;
+                        }
+                        ui.separator();
+                        ui.with_layout(egui::Layout::top_down(Align::Min), |ui| self.list(ui));
+                    });
                 }
             });
         let want = wanted_range(self.today, self.sel, self.month);
@@ -886,6 +887,12 @@ fn close_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
     let g = |x, y| grid(r, x, y);
     p.line_segment([g(3.5, 3.5), g(12.5, 12.5)], line);
     p.line_segment([g(12.5, 3.5), g(3.5, 12.5)], line);
+}
+
+/// The Nerd Font cog (md-cog), centred by its ink: the glyph sits off-centre in its line box.
+fn gear_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
+    let g = p.layout_no_wrap("\u{f0493}".into(), FontId::proportional(r.width() * 0.75), ink);
+    p.galley(r.center() - g.mesh_bounds.center().to_vec2(), g, ink);
 }
 
 /// Runs `fantical-detach`, which turns this popup into a tiled column (sway).
