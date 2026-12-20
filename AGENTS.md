@@ -41,3 +41,5 @@ scripts/headless stop                    # the bar and popups inside it exit wit
   closing window kills it instead of opening a new one.
 - The headless `env` sets `STATUSBAR_LAYOUT=$dir/layout.json` (deleted on `start`): a headless
   bar saves its layout there, never to `~/.config/statusbar/layout.json`.
+- Another session may be using the default headless sway (and stop it under you): set
+  `STATUSBAR_HEADLESS_DIR` to a directory of your own under `/run/user/$UID` first.

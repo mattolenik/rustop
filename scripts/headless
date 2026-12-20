@@ -5,7 +5,7 @@
 set -eu
 # Not $XDG_RUNTIME_DIR: that is the headless one once `env` has been sourced.
 real_run="/run/user/$(id -u)"
-dir="$real_run/statusbar-headless"
+dir="${STATUSBAR_HEADLESS_DIR:-$real_run/statusbar-headless}"
 
 # A pid file can outlive its sway and the pid be reused (even by the live sway).
 alive() {
