@@ -110,7 +110,7 @@ impl Store {
         Store { entries: Vec::new(), limits, dir: None, recording: true, _lock: None }
     }
 
-    /// Reads `dir` (made 0700); entries past `days` are deleted. Without `dir`'s lock (another
+    /// Reads `dir` (made 0700); unpinned entries past `days` or `max_items` are deleted. Without `dir`'s lock (another
     /// daemon records there) it lists and copies but records nothing.
     pub fn load(dir: &Path, limits: Limits, now_ms: u64) -> Store {
         let mut s = Store::empty(limits);
@@ -143,13 +143,7 @@ impl Store {
             let Some((stem, ext)) = name.rsplit_once('.') else { continue };
             let Some((Ok(id), Ok(hash))) = stem.split_once('-').map(|(i, h)| (i.parse::<u64>(), u64::from_str_radix(h, 16))) else { continue };
             let pinned = pins.contains(&id);
-            let at = f.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(id, |d| d.as_millis() as u64);
-            if !pinned && now_ms.saturating_sub(at) > limits.days.saturating_mul(DAY_MS) {
-                if s.recording {
-                    let _ = fs::remove_file(f.path());
-                }
-                continue;
-            }
+            let at = f.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(id, |d| d.as_millis() as u64).min(now_ms); // a future mtime must not outrank everything
             let entry = match ext {
                 "txt" => read_text_entry(&f.path(), id, at, hash, pinned),
                 "png" => read_head(&f.path(), 24).ok().and_then(|b| png_size(&b)).map(|(w, h)| Entry {
@@ -160,6 +154,10 @@ impl Store {
             s.entries.extend(entry);
         }
         s.entries.sort_by_key(|e| std::cmp::Reverse(e.at));
+        let ops = s.prune(now_ms);
+        if s.recording {
+            let _ = write_ops(dir, ops);
+        }
         s
     }
 
@@ -570,6 +568,50 @@ mod tests {
         let mut b = Store::load(&d, Limits { max_items: 10, days: 30 }, 1);
         assert!(!a.record(text("a"), 2).is_empty());
         assert!(b.record(text("b"), 2).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn load_applies_count_limit_and_keeps_pins() {
+        let d = tmp("count");
+        let mut s = Store::load(&d, Limits { max_items: 200, days: 30 }, 1);
+        apply(&d, s.record(text("a"), 2));
+        apply(&d, s.record(text("b"), 3));
+        apply(&d, s.record(text("pinned"), 4));
+        let p = s.ordered()[0].id;
+        apply(&d, s.toggle_pin(p));
+        drop(s); // releases the dir's lock
+        let back = Store::load(&d, Limits { max_items: 0, days: 30 }, 10);
+        assert_eq!(previews(&back), ["pinned"]);
+        let files = std::fs::read_dir(&d).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().ends_with(".txt")).count();
+        assert_eq!(files, 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn load_without_lock_deletes_nothing() {
+        let d = tmp("nolock");
+        let mut a = Store::load(&d, Limits { max_items: 10, days: 30 }, 1);
+        apply(&d, a.record(text("a"), 2));
+        apply(&d, a.record(text("b"), 3));
+        let _b = Store::load(&d, Limits { max_items: 0, days: 30 }, 10);
+        let files = std::fs::read_dir(&d).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().ends_with(".txt")).count();
+        assert_eq!(files, 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn future_mtime_is_clamped() {
+        let d = tmp("future");
+        let mut s = Store::load(&d, Limits { max_items: 10, days: 30 }, 1);
+        apply(&d, s.record(text("a"), 2));
+        drop(s);
+        let now = 1_000_000_000_000;
+        let f = std::fs::read_dir(&d).unwrap().flatten().find(|f| f.file_name().to_string_lossy().ends_with(".txt")).unwrap();
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(now + DAY);
+        std::fs::File::options().write(true).open(f.path()).unwrap().set_modified(t).unwrap();
+        let back = Store::load(&d, Limits { max_items: 10, days: 30 }, now);
+        assert_eq!(back.ordered()[0].at, now);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
