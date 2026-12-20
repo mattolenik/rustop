@@ -8,6 +8,11 @@ The tray speaks StatusNotifierItem and DBusMenu (the `system-tray` crate). The b
 StatusNotifierWatcher when no one else does, and draws the menus itself. Start the bar before
 tray apps: many only look for a watcher at startup. Apps on the old X11 tray need `snixembed`.
 
+Right-click an empty part of the bar for its menu: tick the right-side items to show or hide
+them, or pick Rearrange. In rearrange mode the items jiggle and can be dragged to a new place
+among the right-side items; Escape (or Done in the menu) ends it. The order and the hidden items
+are kept in `$XDG_CONFIG_HOME/statusbar/layout.json` (`~/.config/statusbar/layout.json`).
+
 ## Build and install
 
     cargo install --path . --root ~/.local

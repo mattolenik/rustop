@@ -5,7 +5,7 @@ use crate::theme::{ACCENT, BG, DARK, DIM, FONT_SIZE, LINE, SURFACE0, TEXT, URGEN
 use crate::layout::{Arrange, Drag, Item};
 use crate::{clock, icons, net, tray, weather, wl};
 use egui::layers::ShapeIdx;
-use egui::{Color32, Event, FontId, Layout, Rect, Response, Sense, TextureHandle, Ui, UiBuilder, pos2, vec2};
+use egui::{Color32, Event, FontId, Layout, Pos2, Rect, Response, Sense, Shape, TextureHandle, Ui, UiBuilder, pos2, vec2};
 use std::collections::HashMap;
 
 const PAD: f32 = 17.0;
@@ -14,6 +14,9 @@ const GAP: f32 = 20.0;
 const TITLE_MAX: usize = 80;
 const PREVIEW_TITLE_MAX: usize = 60;
 const PREVIEW_PAD: f32 = 10.0;
+const JIGGLE_DEG: f32 = 2.0;
+const JIGGLE_MAX_PX: f32 = 2.0;
+const JIGGLE_HZ: f64 = 4.0;
 
 #[cfg(test)]
 use test_rects::record;
@@ -344,6 +347,14 @@ fn right_side(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String
     }
     drawn.reverse();
     let ended = a.on && drag(ui, a, &mut drawn, right);
+    if a.on {
+        let t = ui.input(|i| i.time);
+        for (n, &(item, rect, start, end)) in drawn.iter().enumerate() {
+            if a.drag.is_none_or(|d| d.item != item) {
+                move_shapes(ui, (start, end), rect.center(), jiggle_angle(t, n, rect.width()), 0.0);
+            }
+        }
+    }
     for (item, rect, ..) in &drawn {
         record(&format!("item:{}", item.id()), *rect);
     }
@@ -369,8 +380,22 @@ fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], right: f32) -> bool {
     let (_, rect, start, end) = drawn[k];
     // Relative to the item's own edges, so a clamped edge lands exactly on its limit.
     let dx = (pos.x - d.grab - rect.left()).min(right - PAD - rect.right()).max(drawn[0].1.left() - rect.left());
-    ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).transform_range(start, end, egui::emath::TSTransform::from_translation(vec2(dx, 0.0))));
     drawn[k].1 = rect.translate(vec2(dx, 0.0));
+    // Repainted last, on a backing, so it covers the items it passes over.
+    ui.painter().rect_filled(drawn[k].1, 0.0, BG);
+    let lifted = ui.ctx().graphics_mut(|g| {
+        let list = g.entry(ui.layer_id());
+        let mut shapes = Vec::new();
+        for i in start.0..end.0 {
+            list.mutate_shape(ShapeIdx(i), |c| shapes.push((c.clip_rect, std::mem::replace(&mut c.shape, Shape::Noop))));
+        }
+        let from = list.next_idx();
+        for (clip, shape) in shapes {
+            list.add(clip, shape);
+        }
+        (from, list.next_idx())
+    });
+    move_shapes(ui, lifted, rect.center(), 0.0, dx);
     let c = drawn[k].1.center().x;
     if k > 0 && c < drawn[k - 1].1.center().x {
         a.layout.swap(d.item, drawn[k - 1].0);
@@ -380,6 +405,42 @@ fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], right: f32) -> bool {
         a.layout.swap(d.item, next);
     }
     false
+}
+
+/// The `index`-th drawn item's tilt at `t` seconds, in radians. Neighbours rock opposite ways,
+/// and a wide item turns less, so its ends move at most `JIGGLE_MAX_PX`.
+fn jiggle_angle(t: f64, index: usize, width: f32) -> f32 {
+    let amp = JIGGLE_DEG.to_radians().min(JIGGLE_MAX_PX / (width / 2.0));
+    let a = amp * (t * JIGGLE_HZ * std::f64::consts::TAU).sin() as f32;
+    if index % 2 == 0 { a } else { -a }
+}
+
+/// Turns the shapes in `start..end` by `angle` about `pivot` as one rigid piece, then shifts them
+/// `dx` across. Other kinds of shape than these are only shifted.
+fn move_shapes(ui: &Ui, (start, end): (ShapeIdx, ShapeIdx), pivot: Pos2, angle: f32, dx: f32) {
+    let rot = egui::emath::Rot2::from_angle(angle);
+    let turn = |p: Pos2| pivot + rot * (p - pivot);
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(ui.layer_id());
+        for i in start.0..end.0 {
+            list.mutate_shape(ShapeIdx(i), |c| {
+                match &mut c.shape {
+                    Shape::Text(t) => {
+                        t.pos = turn(t.pos);
+                        t.angle += angle;
+                    }
+                    Shape::Rect(r) => {
+                        r.rect = r.rect.translate(turn(r.rect.center()) - r.rect.center());
+                        r.angle += angle;
+                    }
+                    Shape::Mesh(m) => std::sync::Arc::make_mut(m).rotate(rot, pivot),
+                    Shape::LineSegment { points, .. } => *points = points.map(turn),
+                    _ => {}
+                }
+                c.shape.translate(vec2(dx, 0.0));
+            });
+        }
+    });
 }
 
 fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>, right: f32) {
@@ -993,6 +1054,21 @@ mod tests {
         let (ctx, _) = lifted(&s, &mut a);
         let (acts, _) = pass_with(&ctx, &s, &mut a, vec![escape()]);
         assert!(a.drag.is_none() && !a.on && acts.contains(&Action::SaveLayout));
+    }
+
+    #[test]
+    fn jiggle_is_small_and_out_of_phase() {
+        let max = JIGGLE_DEG.to_radians();
+        for i in 0..200 {
+            let t = i as f64 * 0.013;
+            let narrow = jiggle_angle(t, 0, 24.0);
+            let wide = jiggle_angle(t, 0, 300.0);
+            assert!(narrow.abs() <= max + 1e-6);
+            assert!((wide.abs() * 150.0) <= JIGGLE_MAX_PX + 1e-3, "a wide item's ends swing too far");
+            assert_eq!(jiggle_angle(t, 1, 24.0), -narrow);
+        }
+        // It actually moves.
+        assert!((0..50).any(|i| jiggle_angle(i as f64 * 0.013, 0, 24.0).abs() > max / 2.0));
     }
 }
 
