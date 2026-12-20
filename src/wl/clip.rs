@@ -371,6 +371,20 @@ mod tests {
     }
 
     #[test]
+    fn draining_reader_gets_every_byte() {
+        use std::io::Read;
+        let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let data: Vec<u8> = (0..4 << 20).map(|i| (i % 251) as u8).collect();
+        let reader = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            b.read_to_end(&mut got).unwrap();
+            got
+        });
+        assert!(write_timed(a.into(), &data, 2000).is_ok());
+        assert!(reader.join().unwrap() == data);
+    }
+
+    #[test]
     fn read_capped_stops_over_the_cap() {
         let (r, mut w) = std::io::pipe().unwrap();
         std::thread::spawn(move || w.write_all(&[1u8; 100]));
