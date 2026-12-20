@@ -58,7 +58,7 @@ pub fn clip_key(id: u64) -> String {
 
 /// Icon of a window: its desktop entry's icon, else its app id.
 pub fn win_icon(w: &Win, apps: &[App]) -> String {
-    app_for_window(w, apps).and_then(|i| apps[i].icon.clone()).unwrap_or_else(|| w.app_id.clone())
+    app_for_window(w, apps).and_then(|i| apps[i].icon.clone()).unwrap_or_else(|| if w.app_id.starts_with('/') { String::new() } else { w.app_id.clone() })
 }
 
 pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) -> Vec<Effect> {

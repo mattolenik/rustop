@@ -71,7 +71,17 @@ pub fn find_icon(name: &str, roots: &[PathBuf], themes: &[&str], size: u32) -> O
 }
 
 /// Rasterise an SVG or PNG into a `size`x`size` image, scaled to fit.
+/// Icons are tiny; refuse huge files and PNGs that would decode to a huge bitmap.
+fn icon_ok(len: u64, head: &[u8]) -> bool {
+    len <= 4 << 20 && crate::clipboard::png_size(head).is_none_or(|(w, h)| w <= 4096 && h <= 4096)
+}
+
 pub fn load(path: &Path, size: u32) -> Option<ColorImage> {
+    let mut head = [0u8; 24];
+    let n = std::io::Read::read(&mut fs::File::open(path).ok()?, &mut head).ok()?;
+    if !icon_ok(fs::metadata(path).ok()?.len(), &head[..n]) {
+        return None;
+    }
     let data = fs::read(path).ok()?;
     let mut out = Pixmap::new(size, size)?;
     let src = if path.extension().is_some_and(|e| e == "svg") {
@@ -238,6 +248,20 @@ mod tests {
         let t = tree("png");
         let img = load(&t.0.join("icons/hicolor/48x48/apps/firefox.png"), 24).unwrap();
         assert_eq!(img.resolution(), [24, 24]);
+    }
+
+    #[test]
+    fn icon_ok_caps_size_and_png_dimensions() {
+        let head = |w: u32, h: u32| {
+            let mut v = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            v.extend(w.to_be_bytes());
+            v.extend(h.to_be_bytes());
+            v
+        };
+        assert!(!icon_ok(5 << 20, b""));
+        assert!(!icon_ok(1000, &head(100000, 100000)));
+        assert!(icon_ok(1000, &head(256, 256)));
+        assert!(icon_ok(1000, b"<svg"));
     }
 
     #[test]
