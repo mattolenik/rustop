@@ -156,13 +156,16 @@ impl App {
         }
     }
 
-    /// Uploads textures for the visible windows' cached thumbnails that have none yet.
-    pub(super) fn ensure_textures(&mut self) {
+    /// Uploads textures for the visible windows' cached thumbnails that have none yet; whether it did.
+    pub(super) fn ensure_textures(&mut self) -> bool {
+        let mut up = false;
         for con in self.visible_thumbs().0 {
             if let (false, Some(img)) = (self.thumbs.contains_key(&con), self.cache.get(&con)) {
                 self.thumbs.insert(con, self.ctx.load_texture(format!("thumb:{con}"), img.clone(), TextureOptions::LINEAR));
+                up = true;
             }
         }
+        up
     }
 
     /// On hide (after the GL surface is gone): stops live sessions, frees buffers and textures.

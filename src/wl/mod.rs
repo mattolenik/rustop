@@ -288,6 +288,8 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
             shows += 1;
         }
         app.apply(fx);
+        // The pass may have moved the selection or page: upload what it now shows, draw it next frame.
+        app.dirty |= app.ensure_textures();
         if let Some(r) = app.daemon.take_file_request() {
             let _ = app.files.send(r);
         }
