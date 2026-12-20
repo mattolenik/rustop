@@ -289,7 +289,8 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
         }
         app.apply(fx);
         // The pass may have moved the selection or page: upload what it now shows, draw it next frame.
-        app.dirty |= app.ensure_textures();
+        let uploaded = app.ensure_textures();
+        app.dirty |= uploaded;
         if let Some(r) = app.daemon.take_file_request() {
             let _ = app.files.send(r);
         }
@@ -303,7 +304,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
         }
 
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
-        let wake = next_wake(delay, !app.events.is_empty()).filter(|_| app.layer.is_some());
+        let wake = next_wake(delay, uploaded || !app.events.is_empty()).filter(|_| app.layer.is_some());
         arm(&handle, &mut repaint, wake, true);
     }
 }
