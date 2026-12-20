@@ -60,7 +60,14 @@ fn main() -> std::io::Result<()> {
             let clip_dir = state.join("clipboard");
             let clips = clipboard::Store::load(&clip_dir, cfg.clipboard, clipboard::now_ms());
             let clip_saver = clipboard::spawn_writer(clip_dir);
-            let d = daemon::Daemon::new(history::History::load(&state), Some(state), cfg.recent_items_count)
+            // Two sessions share this dir and each rewrites the whole history: only the lock holder saves.
+            let _ = std::fs::create_dir_all(&state);
+            let history_lock = lock::acquire(&state.join("history.lock")).ok().flatten();
+            if history_lock.is_none() {
+                eprintln!("woodhouse: another woodhouse saves history in {}; not saving", state.display());
+            }
+            let save_dir = history_lock.is_some().then(|| state.clone());
+            let d = daemon::Daemon::new(history::History::load(&state), save_dir, cfg.recent_items_count)
                 .with_clipboard(clips, Some(clip_saver))
                 .with_snippets(cfg.snippets);
             return wl::run(d, updates, tx, watch_poke, icon_req).map_err(std::io::Error::other);

@@ -189,7 +189,7 @@ written with the defaults on first start and read when the daemon starts, so res
 
 Recently opened apps, usage and search history are kept in `$XDG_STATE_HOME/woodhouse/`
 (`recents.txt`, `history.tsv`, `adaptive.tsv`, `queries.txt`), the clipboard history in
-its `clipboard/` folder.
+its `clipboard/` folder. With two sway sessions, the first daemon saves launch history; the other ranks with it but doesn't add to it.
 
 ## Install
 
