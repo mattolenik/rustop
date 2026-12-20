@@ -21,6 +21,7 @@ mod test_util;
 
 use actions::Action;
 use egui::{ColorImage, TextureHandle, TextureOptions};
+use layout::Arrange;
 use model::{BarState, Update};
 use smithay_client_toolkit::reexports::calloop::channel;
 use std::cell::RefCell;
@@ -90,6 +91,7 @@ fn main() -> std::io::Result<()> {
         Some(size)
     };
 
+    let arrange = Rc::new(RefCell::new(Arrange::default()));
     let commander = sway::Commander::new();
     let mut textures: HashMap<String, TextureHandle> = HashMap::new();
     let shared = state.clone();
@@ -99,7 +101,7 @@ fn main() -> std::io::Result<()> {
             let tex = ctx.load_texture(format!("icon:{id}"), img, TextureOptions::LINEAR);
             textures.insert(id, tex);
         }
-        let acts = ctx.root_ui(|ui| ui::bar(ui, bar, &textures, frame));
+        let acts = ctx.root_ui(|ui| ui::bar(ui, bar, &mut arrange.borrow_mut(), &textures, frame));
         if let Some((_, addr)) = &frame.menu {
             let _ = tray.send(tray::Cmd::MenuOpened(addr.clone()));
         }

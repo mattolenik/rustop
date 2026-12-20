@@ -2,6 +2,7 @@
 use crate::actions::{self, Action};
 use crate::model::{BarState, Bt, Mem, Net, ScratchWin, TrayEntry, Update};
 use crate::theme::{ACCENT, BG, DARK, DIM, FONT_SIZE, LINE, SURFACE0, TEXT, URGENT, WARN};
+use crate::layout::{Arrange, Item};
 use crate::{clock, icons, net, tray, weather, wl};
 use egui::{Color32, Event, FontId, Layout, Rect, Response, Sense, TextureHandle, Ui, UiBuilder, pos2, vec2};
 use std::collections::HashMap;
@@ -106,7 +107,7 @@ fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_owned() } else { s.chars().take(max - 1).chain(['…']).collect() }
 }
 
-pub fn bar(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame) -> Vec<Action> {
+pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame) -> Vec<Action> {
     frame.hover_rect = None;
     frame.menu = None;
     let mut acts = Vec::new();
@@ -114,7 +115,7 @@ pub fn bar(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, fr
     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
     let right = ui
         .scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(egui::Align::Center)), |ui| {
-            right_side(ui, s, icons, frame, &mut acts)
+            right_side(ui, s, a, icons, frame, &mut acts)
         })
         .response
         .rect;
@@ -253,149 +254,158 @@ pub fn notifications_label(state: Option<(u32, bool)>) -> (String, Color32) {
     (label, if n > 0 && !dnd { ACCENT } else { DIM })
 }
 
+/// Whether `item` has anything to draw now.
+fn shows(item: Item, s: &BarState) -> bool {
+    match item {
+        Item::Tray => !s.tray.is_empty(),
+        Item::Airdrop | Item::Bluetooth => s.bt != Bt::Hidden,
+        Item::Network => s.net.iter().any(|n| *n != Net::Hidden),
+        Item::Cpu => s.cpu.is_some(),
+        Item::Memory => s.mem.is_some(),
+        Item::Brightness => s.brightness.is_some(),
+        Item::Volume => s.volume.is_some(),
+        Item::Weather | Item::Clock | Item::Power | Item::Notifications => true,
+    }
+}
+
 /// Drawn right to left, so items come in reverse order.
-fn right_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>) {
+fn right_side(ui: &mut Ui, s: &BarState, a: &Arrange, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>) {
     let right = ui.max_rect().right(); // popups stay inside the bar's width
     ui.add_space(PAD);
-    let (label, color) = notifications_label(s.notifications);
-    let r = text(ui, &label, color, None);
-    if r.clicked() || r.secondary_clicked() {
-        acts.push(actions::notifications(r.secondary_clicked()));
-    }
-    gap(ui, GAP);
-    let r = text(ui, " \u{f0425} ", URGENT, None);
-    if r.clicked() {
-        acts.push(actions::power(r.rect.center().x, right));
-    }
-    gap(ui, GAP + 10.0); // yambar: left-margin 10 on the power label
-
-    sep(ui);
-    let (date, time) = &s.clock;
-    let t = text(ui, &format!("  {time}"), ACCENT, None);
-    gap(ui, 21.0);
-    let d = text(ui, &format!("  {date}"), DIM, None);
-    if t.clicked() || d.clicked() {
-        acts.push(actions::calendar(t.rect.union(d.rect).center().x, right));
-    }
-
-    sep(ui);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let (label, st) = weather::label(s.weather.as_ref(), now);
-    let r = text(ui, &label, if st == weather::Staleness::Old { DIM } else { TEXT }, None);
-    if r.clicked() {
-        acts.push(actions::weather(r.rect.center().x, right));
-    }
-
-    if let Some(v) = &s.volume {
-        sep(ui);
-        let pct = format!("{}%", v.percent);
-        let r = if v.muted {
-            let r = text(ui, &format!("\u{f075f}  {pct}"), DIM, None);
-            let y = r.rect.center().y.round() + 0.5; // centre of a 1 px row
-            ui.painter().hline((r.rect.right() - text_width(ui, &pct))..=r.rect.right(), y, (1.0, DIM));
-            r
-        } else {
-            text(ui, &format!("\u{f057e}  {pct}"), TEXT, None)
-        };
-        if r.clicked() {
-            acts.push(actions::volume_panel(r.rect.center().x, right));
+    let items: Vec<Item> = a.layout.visible().filter(|&i| shows(i, s)).collect();
+    for (n, &item) in items.iter().rev().enumerate() {
+        if n > 0 {
+            sep(ui);
         }
-        match wheel(ui, &r) {
-            d if d > 0.0 => acts.push(actions::vol_step(true)),
-            d if d < 0.0 => acts.push(actions::vol_step(false)),
-            _ => {}
-        }
+        let x0 = ui.cursor().right();
+        draw_item(ui, item, s, icons, frame, acts, right);
+        record(&format!("item:{}", item.id()), Rect::from_min_max(pos2(ui.cursor().right(), ui.max_rect().top()), pos2(x0, ui.max_rect().bottom())));
     }
+}
 
-    if let Some(b) = s.brightness {
-        sep(ui);
-        let r = text(ui, &format!("\u{f00df}  {b}%"), TEXT, None);
-        match wheel(ui, &r) {
-            d if d > 0.0 => acts.push(Action::Brightness(5)),
-            d if d < 0.0 => acts.push(Action::Brightness(-5)),
-            _ => {}
+fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>, right: f32) {
+    match item {
+        Item::Notifications => {
+            let (label, color) = notifications_label(s.notifications);
+            let r = text(ui, &label, color, None);
+            if r.clicked() || r.secondary_clicked() {
+                acts.push(actions::notifications(r.secondary_clicked()));
+            }
         }
-    }
-
-    if let Some(m) = &s.mem {
-        sep(ui);
-        let (mem, swap) = format_mem(m);
-        let a = text(ui, &swap, swap_color(m), None);
-        gap(ui, 21.0);
-        let b = text(ui, &mem, TEXT, None);
-        if a.clicked() || b.clicked() {
-            acts.push(actions::activity("mem", a.rect.union(b.rect).center().x, right));
+        Item::Power => {
+            let r = text(ui, " \u{f0425} ", URGENT, None);
+            if r.clicked() {
+                acts.push(actions::power(r.rect.center().x, right));
+            }
         }
-    }
-
-    if let Some(c) = s.cpu {
-        sep(ui);
-        let r = text(ui, &format!("\u{f0ee0} {c:2}%"), TEXT, None);
-        record("cpu", r.rect);
-        if r.clicked() {
-            acts.push(actions::activity("cpu", r.rect.center().x, right));
+        Item::Clock => {
+            let (date, time) = &s.clock;
+            let t = text(ui, &format!("  {time}"), ACCENT, None);
+            gap(ui, 21.0);
+            let d = text(ui, &format!("  {date}"), DIM, None);
+            if t.clicked() || d.clicked() {
+                acts.push(actions::calendar(t.rect.union(d.rect).center().x, right));
+            }
         }
-    }
-
-    let items: Vec<(String, Color32)> = s
-        .net
-        .iter()
-        .rev()
-        .filter_map(|n| match n {
-            Net::Wifi { ssid, signal } => Some((format!("{}  {ssid}", net::signal_glyph(*signal)), TEXT)),
-            Net::WifiOffline => Some(("\u{f092e}  offline".into(), DIM)),
-            Net::Wired => Some(("\u{f0200}  wired".into(), TEXT)),
-            Net::Hidden => None,
-        })
-        .collect();
-    if !items.is_empty() {
-        sep(ui);
-    }
-    for (label, fg) in items {
-        let r = text(ui, &label, fg, None);
-        if r.clicked() {
-            acts.push(actions::wifi_panel(r.rect.center().x, right));
+        Item::Weather => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+            let (label, st) = weather::label(s.weather.as_ref(), now);
+            let r = text(ui, &label, if st == weather::Staleness::Old { DIM } else { TEXT }, None);
+            if r.clicked() {
+                acts.push(actions::weather(r.rect.center().x, right));
+            }
         }
-    }
-
-    let bt = match s.bt {
-        Bt::On => Some(("\u{f00af}", TEXT)),
-        Bt::Off => Some(("\u{f00b2}", DIM)),
-        Bt::Hidden => None,
-    };
-    if let Some((glyph, fg)) = bt {
-        sep(ui);
-        let r = text(ui, glyph, fg, None);
-        if r.clicked() {
-            acts.push(actions::bluetooth_panel(r.rect.center().x, right));
+        Item::Volume => {
+            let Some(v) = &s.volume else { return };
+            let pct = format!("{}%", v.percent);
+            let r = if v.muted {
+                let r = text(ui, &format!("\u{f075f}  {pct}"), DIM, None);
+                let y = r.rect.center().y.round() + 0.5; // centre of a 1 px row
+                ui.painter().hline((r.rect.right() - text_width(ui, &pct))..=r.rect.right(), y, (1.0, DIM));
+                r
+            } else {
+                text(ui, &format!("\u{f057e}  {pct}"), TEXT, None)
+            };
+            if r.clicked() {
+                acts.push(actions::volume_panel(r.rect.center().x, right));
+            }
+            match wheel(ui, &r) {
+                d if d > 0.0 => acts.push(actions::vol_step(true)),
+                d if d < 0.0 => acts.push(actions::vol_step(false)),
+                _ => {}
+            }
         }
-        // AirDrop (owly) wakes receivers over Bluetooth, so its item shares that state:
-        // grey while Bluetooth is off, hidden with no adapter. The panel says if it's ready.
-        sep(ui);
-        let r = text(ui, "\u{f1720}", fg, None);
-        if r.clicked() {
-            acts.push(actions::airdrop_panel(r.rect.center().x, right));
+        Item::Brightness => {
+            let Some(b) = s.brightness else { return };
+            let r = text(ui, &format!("\u{f00df}  {b}%"), TEXT, None);
+            match wheel(ui, &r) {
+                d if d > 0.0 => acts.push(Action::Brightness(5)),
+                d if d < 0.0 => acts.push(Action::Brightness(-5)),
+                _ => {}
+            }
         }
-    }
-
-    if !s.tray.is_empty() {
-        sep(ui);
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for t in s.tray.iter().rev() {
-                let r = icon_item(ui, icons.get(&format!("tray:{}", t.addr)), icons::fallback_glyph(""));
-                record(&format!("tray:{}", t.addr), r.rect);
-                let (x, y) = (r.rect.center().x as i32, r.rect.bottom() as i32);
-                let activate = |secondary| Action::Tray(tray::Cmd::Activate { addr: t.addr.clone(), x, y, secondary });
-                if t.has_menu && (r.secondary_clicked() || (r.clicked() && t.is_menu)) {
-                    frame.menu = Some((r.rect, t.addr.clone()));
-                } else if r.clicked() {
-                    acts.push(activate(false));
-                } else if r.middle_clicked() {
-                    acts.push(activate(true));
+        Item::Memory => {
+            let Some(m) = &s.mem else { return };
+            let (mem, swap) = format_mem(m);
+            let a = text(ui, &swap, swap_color(m), None);
+            gap(ui, 21.0);
+            let b = text(ui, &mem, TEXT, None);
+            if a.clicked() || b.clicked() {
+                acts.push(actions::activity("mem", a.rect.union(b.rect).center().x, right));
+            }
+        }
+        Item::Cpu => {
+            let Some(c) = s.cpu else { return };
+            let r = text(ui, &format!("\u{f0ee0} {c:2}%"), TEXT, None);
+            record("cpu", r.rect);
+            if r.clicked() {
+                acts.push(actions::activity("cpu", r.rect.center().x, right));
+            }
+        }
+        Item::Network => {
+            for n in s.net.iter().rev() {
+                let (label, fg) = match n {
+                    Net::Wifi { ssid, signal } => (format!("{}  {ssid}", net::signal_glyph(*signal)), TEXT),
+                    Net::WifiOffline => ("\u{f092e}  offline".into(), DIM),
+                    Net::Wired => ("\u{f0200}  wired".into(), TEXT),
+                    Net::Hidden => continue,
+                };
+                let r = text(ui, &label, fg, None);
+                if r.clicked() {
+                    acts.push(actions::wifi_panel(r.rect.center().x, right));
                 }
             }
-        });
+        }
+        Item::Bluetooth | Item::Airdrop => {
+            let fg = if s.bt == Bt::On { TEXT } else { DIM };
+            // AirDrop (owly) wakes receivers over Bluetooth, so its item takes that state:
+            // grey while Bluetooth is off. The panel says if it's ready.
+            let r = match item {
+                Item::Airdrop => text(ui, "\u{f1720}", fg, None),
+                _ => text(ui, if s.bt == Bt::On { "\u{f00af}" } else { "\u{f00b2}" }, fg, None),
+            };
+            if r.clicked() {
+                acts.push(if item == Item::Airdrop { actions::airdrop_panel } else { actions::bluetooth_panel }(r.rect.center().x, right));
+            }
+        }
+        Item::Tray => {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for t in s.tray.iter().rev() {
+                    let r = icon_item(ui, icons.get(&format!("tray:{}", t.addr)), icons::fallback_glyph(""));
+                    record(&format!("tray:{}", t.addr), r.rect);
+                    let (x, y) = (r.rect.center().x as i32, r.rect.bottom() as i32);
+                    let activate = |secondary| Action::Tray(tray::Cmd::Activate { addr: t.addr.clone(), x, y, secondary });
+                    if t.has_menu && (r.secondary_clicked() || (r.clicked() && t.is_menu)) {
+                        frame.menu = Some((r.rect, t.addr.clone()));
+                    } else if r.clicked() {
+                        acts.push(activate(false));
+                    } else if r.middle_clicked() {
+                        acts.push(activate(true));
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -517,18 +527,60 @@ mod tests {
     }
 
     fn pass(ctx: &egui::Context, s: &BarState, events: Vec<Event>) -> Vec<Action> {
+        pass_with(ctx, s, &mut Arrange::default(), events).0
+    }
+
+    fn pass_with(ctx: &egui::Context, s: &BarState, a: &mut Arrange, events: Vec<Event>) -> (Vec<Action>, wl::Frame) {
         let raw = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(2560.0, 48.0))),
             events,
             ..Default::default()
         };
-        let mut acts = Vec::new();
+        let (mut acts, mut frame) = (Vec::new(), wl::Frame::default());
         ctx.run_pass(raw, |ctx| {
-            acts = ctx.root_ui(|ui| bar(ui, s, &HashMap::new(), &mut wl::Frame::default()));
+            acts = ctx.root_ui(|ui| bar(ui, s, a, &HashMap::new(), &mut frame));
         })
         .textures_delta
         .clear();
-        acts
+        (acts, frame)
+    }
+
+    fn xs(keys: &[&str]) -> Vec<f32> {
+        keys.iter().map(|k| test_rects::get(k).unwrap_or_else(|| panic!("no rect for {k}")).center().x).collect()
+    }
+
+    #[test]
+    fn layout_orders_and_hides_right_items() {
+        let mut s = state(Vec::new());
+        s.bt = Bt::On;
+        let ctx = egui::Context::default();
+        let mut a = Arrange::default();
+        test_rects::clear();
+        pass_with(&ctx, &s, &mut a, Vec::new());
+        // Today's order: AirDrop left of Bluetooth, then CPU … notifications at the far right.
+        let x = xs(&["item:airdrop", "item:bluetooth", "item:cpu", "item:weather", "item:clock", "item:power", "item:notifications"]);
+        assert!(x.is_sorted(), "{x:?}");
+        assert!(test_rects::get("item:volume").is_none()); // nothing to show
+
+        a.layout.swap(Item::Cpu, Item::Clock);
+        a.layout.toggle(Item::Bluetooth);
+        test_rects::clear();
+        pass_with(&ctx, &s, &mut a, Vec::new());
+        let x = xs(&["item:airdrop", "item:clock", "item:weather", "item:cpu", "item:power"]);
+        assert!(x.is_sorted(), "{x:?}");
+        assert!(test_rects::get("item:bluetooth").is_none());
+        assert!(test_rects::get("item:airdrop").is_some()); // AirDrop doesn't need the Bluetooth item
+    }
+
+    #[test]
+    fn all_hidden_still_draws() {
+        let s = state(Vec::new());
+        let mut a = Arrange::default();
+        for i in Item::ALL { a.layout.toggle(i); }
+        test_rects::clear();
+        pass_with(&egui::Context::default(), &s, &mut a, Vec::new());
+        assert!(test_rects::get("item:clock").is_none());
+        assert!(test_rects::get("ws:1").is_some());
     }
 
     /// Draws once to learn `key`'s rect, then clicks its centre with `button`.
@@ -574,7 +626,7 @@ mod tests {
             ..Default::default()
         };
         let mut acts = Vec::new();
-        let _ = ctx.run_pass(raw, |ctx| acts = ctx.root_ui(|ui| bar(ui, &s, &HashMap::new(), &mut frame)));
+        let _ = ctx.run_pass(raw, |ctx| acts = ctx.root_ui(|ui| bar(ui, &s, &mut Arrange::default(), &HashMap::new(), &mut frame)));
         (acts, frame.menu.map(|m| m.1))
     }
 
@@ -638,7 +690,7 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run_pass(raw, |ctx| {
-            ctx.root_ui(|ui| bar(ui, &s, &HashMap::new(), &mut frame));
+            ctx.root_ui(|ui| bar(ui, &s, &mut Arrange::default(), &HashMap::new(), &mut frame));
         });
         assert_eq!(frame.hover_rect.map(|(_, id, ft)| (id, ft)), Some((9, Some("abc".into()))));
     }
