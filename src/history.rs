@@ -9,6 +9,8 @@ const MAX_RECENTS: usize = 100;
 const DAY: f64 = 86_400.0;
 /// Frecency halves in this many days (Firefox's).
 const HALF_LIFE_DAYS: f64 = 30.0;
+/// Usage decayed below this no longer moves a ranking.
+const MIN_SCORE: f64 = 0.01;
 /// Adaptive history: each pick is `use * 0.9 + 1`, use decays by this a day, an entry counts
 /// once it reaches `ADAPT_MIN` (two picks), and is forgotten after `ADAPT_DAYS` unused.
 const ADAPT_DECAY: f64 = 0.975;
@@ -71,7 +73,8 @@ impl History {
                     [n, key] => (n, now, key),
                     _ => return None,
                 };
-                (!key.is_empty()).then_some((key.to_string(), Use { score: score.parse().ok()?, last }))
+                let u = Use { score: score.parse().ok()?, last };
+                (!key.is_empty() && u.score * 0.5f64.powf(days(last, now) / HALF_LIFE_DAYS) >= MIN_SCORE).then_some((key.to_string(), u))
             })
             .collect();
         let adapt = read("adaptive.tsv")
@@ -299,6 +302,18 @@ mod tests {
         h.push_query("   ");
         assert_eq!(h.queries().len(), 100);
         assert_eq!(h.queries()[0], "q50");
+    }
+
+    #[test]
+    fn decayed_usage_is_dropped_on_load() {
+        let (d, d2) = (tmp("decay"), tmp("decay2"));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("history.tsv"), format!("1\t{}\tapp:old\n2\t{T}\tapp:x\n", T - 400 * DAY)).unwrap();
+        History::load_at(&d, T).save(&d2).unwrap();
+        let saved = std::fs::read_to_string(d2.join("history.tsv")).unwrap();
+        assert!(saved.contains("app:x") && !saved.contains("app:old"), "{saved}");
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&d2);
     }
 
     #[test]

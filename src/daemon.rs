@@ -475,14 +475,14 @@ impl Daemon {
                 (e, Some(format!("app:{}", app.id)))
             }
             Some(Row::Window { con_id, .. }) => (self.focus(*con_id), None),
-            Some(Row::Command(n)) => (Effect::Shell(n.clone(), None), Some(cmd_key(n))),
-            Some(Row::Run(q)) => (Effect::Shell(q.clone(), None), Some(cmd_key(q))),
+            Some(Row::Command(n)) => (Effect::Shell(n.clone(), None), None),
+            Some(Row::Run(q)) => (Effect::Shell(q.clone(), None), None),
             Some(Row::Web(q)) => (Effect::Argv(vec!["firefox".into(), web_url(q)]), None),
             // `--`: a negative result is not an option.
             Some(Row::Calc(v)) => (Effect::Copy(ClipData::Text(v.clone())), None),
             Some(Row::Snippet { idx, .. }) => {
-                let Some((name, text)) = self.snippets.get(*idx) else { return Vec::new() };
-                (Effect::Copy(ClipData::Text(text.clone())), Some(format!("snip:{name}")))
+                let Some((_, text)) = self.snippets.get(*idx) else { return Vec::new() };
+                (Effect::Copy(ClipData::Text(text.clone())), None)
             }
             Some(Row::File(i)) => {
                 let Some(h) = self.current_file(*i) else { return Vec::new() };
@@ -509,15 +509,14 @@ impl Daemon {
                     self.launcher.armed = Some(*idx);
                     return Vec::new();
                 }
-                (Effect::Argv(a.argv.iter().map(|s| s.to_string()).collect()), Some(format!("sys:{}", a.name)))
+                (Effect::Argv(a.argv.iter().map(|s| s.to_string()).collect()), None)
             }
         };
         self.finish_launch(effect, key, &query)
     }
 
     fn run_typed(&mut self, q: String) -> Vec<Effect> {
-        let key = cmd_key(&q);
-        self.finish_launch(Effect::Shell(q.clone(), None), Some(key), &q)
+        self.finish_launch(Effect::Shell(q.clone(), None), None, &q)
     }
 
     fn finish_launch(&mut self, effect: Effect, key: Option<String>, query: &str) -> Vec<Effect> {
@@ -646,10 +645,6 @@ impl Daemon {
             self.launcher.sel = self.launcher.sel.min(self.rows.len().saturating_sub(1));
         }
     }
-}
-
-fn cmd_key(cmdline: &str) -> String {
-    format!("cmd:{}", cmdline.split_whitespace().next().unwrap_or(""))
 }
 
 #[cfg(test)]
@@ -1092,7 +1087,7 @@ mod tests {
         d.on_msg(Msg::Ctl(Cmd::Apps));
         type_query(&mut d, "ls -la");
         assert_eq!(d.on_key(Key::CtrlEnter), vec![Effect::Shell("ls -la".into(), None), Effect::Hide]);
-        assert!((d.history.frecency("cmd:ls", crate::history::now_secs()) - 1.0).abs() < 1e-3);
+        assert_eq!(d.history.frecency("cmd:ls", crate::history::now_secs()), 0.0);
     }
 
     #[test]
