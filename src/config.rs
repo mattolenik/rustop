@@ -1,5 +1,5 @@
-//! Preferences in `$XDG_CONFIG_HOME/woodhouse/woodhouse.ini` (parsed by rust-ini), read once
-//! when the daemon starts.
+//! Preferences in `$XDG_CONFIG_HOME/woodhouse/woodhouse.ini`, read once when the
+//! daemon starts.
 use crate::clipboard::Limits;
 use std::path::{Path, PathBuf};
 
@@ -50,7 +50,8 @@ pub fn load(path: &Path) -> Config {
         }
         Err(e) => {
             eprintln!("woodhouse: {}: {e}", path.display());
-            Config::default()
+            // An unread limit must not delete history.
+            Config { clipboard: Limits { max_items: usize::MAX, days: u64::MAX }, ..Config::default() }
         }
     }
 }
@@ -59,34 +60,38 @@ pub fn load(path: &Path) -> Config {
 pub fn parse(text: &str) -> Config {
     let mut c = Config::default();
     // Values as written: no quote stripping, and `\` kept (so `¯\_(ツ)_/¯` survives); only a
-    // snippet's `\n` is turned into a newline below.
-    let opt = ini::ParseOption { enabled_quote: false, enabled_escape: false, ..Default::default() };
-    let ini = match ini::Ini::load_from_str_opt(text, opt) {
-        Ok(ini) => ini,
-        Err(e) => {
-            eprintln!("woodhouse: woodhouse.ini: {e}");
-            return c;
+    // snippet's `\n` is turned into a newline.
+    let mut section = "";
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
         }
-    };
-    for (k, v) in ini.general_section().iter() {
-        match k {
-            "recent_items_count" => match v.parse() {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.trim();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) else {
+            eprintln!("woodhouse: woodhouse.ini:{}: not key = value: {line}", i + 1);
+            continue;
+        };
+        match (section, k) {
+            ("snippets", _) => c.snippets.push((k.to_string(), v.replace("\\n", "\n"))),
+            ("", "recent_items_count") => match v.parse() {
                 Ok(n) => c.recent_items_count = n,
                 Err(_) => eprintln!("woodhouse: woodhouse.ini: recent_items_count: not a count: {v}"),
             },
-            "clipboard_max_items" => match v.parse() {
+            ("", "clipboard_max_items") => match v.parse() {
                 Ok(n) => c.clipboard.max_items = n,
                 Err(_) => eprintln!("woodhouse: woodhouse.ini: clipboard_max_items: not a count: {v}"),
             },
-            "clipboard_days" => match v.parse() {
+            ("", "clipboard_days") => match v.parse() {
                 Ok(n) => c.clipboard.days = n,
                 Err(_) => eprintln!("woodhouse: woodhouse.ini: clipboard_days: not a count: {v}"),
             },
-            _ => eprintln!("woodhouse: woodhouse.ini: unknown key {k}"),
+            ("", _) => eprintln!("woodhouse: woodhouse.ini: unknown key {k}"),
+            _ => {}
         }
-    }
-    if let Some(sec) = ini.section(Some("snippets")) {
-        c.snippets = sec.iter().map(|(k, v)| (k.to_string(), v.replace("\\n", "\n"))).collect();
     }
     c
 }
@@ -130,6 +135,21 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), DEFAULT);
         std::fs::write(&p, "recent_items_count = 2\n").unwrap();
         assert_eq!(load(&p).recent_items_count, 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn bad_line_keeps_the_rest() {
+        let c = parse("clipboard_days = 365\r\n[snippets]\r\nsig = Matt\r\neq = a=b\r\nbogus\r\n");
+        assert_eq!(c.clipboard.days, 365);
+        assert_eq!(c.snippets, [("sig".to_string(), "Matt".to_string()), ("eq".into(), "a=b".into())]);
+    }
+
+    #[test]
+    fn unreadable_file_never_prunes() {
+        let d = std::env::temp_dir().join(format!("woodhouse-config-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(load(&d).clipboard, Limits { max_items: usize::MAX, days: u64::MAX }); // a dir: read fails
         let _ = std::fs::remove_dir_all(&d);
     }
 }
