@@ -535,16 +535,24 @@ impl App {
     fn paste(&self) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let out = std::process::Command::new("wl-paste")
+            let child = std::process::Command::new("wl-paste")
                 .args(["-n", "--type", "text"])
                 .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
-                .output();
-            match out {
-                Ok(o) if o.status.success() => drop(tx.send(Msg::Paste(keyboard::paste_text(&o.stdout)))),
-                Ok(_) => {} // empty clipboard, or no text in it
-                Err(e) => eprintln!("woodhouse: wl-paste: {e}"),
+                .spawn();
+            let mut child = match child {
+                Ok(c) => c,
+                Err(e) => return eprintln!("woodhouse: wl-paste: {e}"),
+            };
+            let out = child.stdout.take().and_then(|o| clip::read_capped(o.into(), crate::clipboard::MAX_TEXT));
+            if out.is_none() {
+                drop(child.kill()); // over the cap or stalled
             }
+            let ok = child.wait().is_ok_and(|s| s.success());
+            if let (Some(out), true) = (out, ok) {
+                drop(tx.send(Msg::Paste(keyboard::paste_text(&out))));
+            } // else: empty clipboard, no text in it, or too big
         });
     }
 

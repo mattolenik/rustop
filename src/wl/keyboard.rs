@@ -40,9 +40,11 @@ pub fn is_paste(sym: Keysym, mods: Modifiers) -> bool {
     !mods.alt && ((mods.ctrl && matches!(sym, Keysym::v | Keysym::V)) || (mods.shift && !mods.ctrl && sym == Keysym::Insert))
 }
 
-/// `wl-paste` output for the one-line query: newlines stripped.
+pub const MAX_PASTE_CHARS: usize = 1024;
+
+/// `wl-paste` output for the one-line query: newlines stripped, capped.
 pub fn paste_text(out: &[u8]) -> String {
-    String::from_utf8_lossy(out).replace(['\n', '\r'], "")
+    String::from_utf8_lossy(out).chars().filter(|c| !matches!(c, '\n' | '\r')).take(MAX_PASTE_CHARS).collect()
 }
 
 fn key(sym: Keysym) -> Option<Key> {
@@ -152,6 +154,11 @@ mod tests {
     #[test]
     fn pasted_text_loses_newlines() {
         assert_eq!(paste_text(b"foo\nbar\r\n"), "foobar");
+    }
+
+    #[test]
+    fn pasted_text_is_capped() {
+        assert_eq!(paste_text(&b"a\n".repeat(5000)).chars().count(), MAX_PASTE_CHARS);
     }
 
     #[test]

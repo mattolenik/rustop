@@ -58,7 +58,7 @@ pub fn choose_mime(mimes: &[String]) -> Option<&str> {
 
 /// All of `fd` up to `cap` bytes; None past the cap, on an error, or after the source went
 /// silent for `READ_TIMEOUT_MS`.
-fn read_capped(fd: OwnedFd, cap: usize) -> Option<Vec<u8>> {
+pub(super) fn read_capped(fd: OwnedFd, cap: usize) -> Option<Vec<u8>> {
     let mut f = std::fs::File::from(fd);
     let mut out = Vec::new();
     let mut buf = [0u8; 64 * 1024];
