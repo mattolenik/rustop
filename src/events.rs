@@ -87,24 +87,37 @@ fn parse_color(s: &str) -> Option<[u8; 3]> {
     Some([b(0)?, b(2)?, b(4)?])
 }
 
-fn hidden_path() -> PathBuf {
+fn config_path(name: &str) -> PathBuf {
     let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".config/fantical/hidden")
+    PathBuf::from(home).join(".config/fantical").join(name)
 }
 
-/// Ids of the calendars unchecked in settings, one per line; a new calendar is shown.
-pub fn read_hidden() -> BTreeSet<String> {
-    std::fs::read_to_string(hidden_path()).unwrap_or_default().lines().map(str::to_string).collect()
-}
-
-pub fn write_hidden(hidden: &BTreeSet<String>) -> std::io::Result<()> {
-    let path = hidden_path();
+fn write_config(name: &str, text: &str) -> std::io::Result<()> {
+    let path = config_path(name);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, hidden.iter().map(|id| format!("{id}\n")).collect::<String>())?;
+    std::fs::write(&tmp, text)?;
     std::fs::rename(tmp, path)
+}
+
+/// Ids of the calendars unchecked in settings, one per line; a new calendar is shown.
+pub fn read_hidden() -> BTreeSet<String> {
+    std::fs::read_to_string(config_path("hidden")).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+pub fn write_hidden(hidden: &BTreeSet<String>) -> std::io::Result<()> {
+    write_config("hidden", &hidden.iter().map(|id| format!("{id}\n")).collect::<String>())
+}
+
+/// Id of the calendar chosen in settings for a quick add without a `#tag`; empty if none.
+pub fn read_default() -> String {
+    std::fs::read_to_string(config_path("default")).unwrap_or_default().trim().to_string()
+}
+
+pub fn write_default(id: &str) -> std::io::Result<()> {
+    write_config("default", id)
 }
 
 pub fn calendar_dirs(root: &Path) -> Vec<PathBuf> {
@@ -305,11 +318,13 @@ pub fn occurrences(
 }
 
 /// Pick the calendar a `#tag` names. Only writable, shown calendars are candidates.
-pub fn resolve<'a>(tag: Option<&str>, calendars: &'a [Calendar]) -> Result<&'a Calendar, String> {
+/// Without a tag: the one with id `default` (set in settings), else Matt's own, else the first.
+pub fn resolve<'a>(tag: Option<&str>, calendars: &'a [Calendar], default: &str) -> Result<&'a Calendar, String> {
     let Some(tag) = tag else {
-        return calendars
-            .iter()
-            .find(|c| !c.hidden && !c.read_only && c.name == "Matt Olenik")
+        let pick = |want: &dyn Fn(&Calendar) -> bool| calendars.iter().find(|c| !c.hidden && !c.read_only && want(c));
+        return pick(&|c| c.id() == default)
+            .or_else(|| pick(&|c| c.name == "Matt Olenik"))
+            .or_else(|| pick(&|_| true))
             .ok_or_else(|| "no writable calendars".to_string());
     };
     let t = tag.to_lowercase();
@@ -348,7 +363,7 @@ mod tests {
         Calendar {
             name: name.into(),
             color: None,
-            dir: PathBuf::new(),
+            dir: PathBuf::from(name), // so the id is the name
             read_only: false,
             hidden: false,
         }
@@ -575,7 +590,7 @@ mod tests {
             .iter()
             .map(|n| Calendar { read_only: READ_ONLY.contains(n), ..cal(n) })
             .collect();
-        let r = |t: Option<&str>| resolve(t, &cals).map(|c| c.name.as_str());
+        let r = |t: Option<&str>| resolve(t, &cals, "").map(|c| c.name.as_str());
         assert_eq!(r(None), Ok("Matt Olenik"));
         assert_eq!(r(Some("fam")), Ok("Family"));
         assert_eq!(r(Some("house")), Ok("House Stuff"));
@@ -585,11 +600,18 @@ mod tests {
         assert_eq!(r(Some("con")), Err("Contacts is read-only".into()));
         assert_eq!(r(Some("zzz")), Err("no calendar matching #zzz".into()));
         assert!(r(Some("a")).unwrap_err().starts_with("#a is ambiguous: "));
-        assert_eq!(resolve(None, &[]).map(|c| &c.name), Err("no writable calendars".into()));
+        assert_eq!(resolve(None, &[], "").map(|c| &c.name), Err("no writable calendars".into()));
+        // The default from settings wins, unless it is read-only or gone.
+        let d = |id| resolve(None, &cals, id).map(|c| c.name.as_str());
+        assert_eq!(d("Family"), Ok("Family"));
+        assert_eq!(d("Contacts"), Ok("Matt Olenik"));
+        assert_eq!(d("gone"), Ok("Matt Olenik"));
         // Hidden calendars are not candidates, by tag or as the default.
-        let cals: Vec<Calendar> = ["Matt Olenik", "Family"].iter().map(|n| Calendar { hidden: true, ..cal(n) }).collect();
-        let r = |t: Option<&str>| resolve(t, &cals).map(|c| c.name.as_str());
-        assert_eq!(r(Some("fam")), Err("no calendar matching #fam".into()));
-        assert_eq!(r(None), Err("no writable calendars".into()));
+        let mut cals: Vec<Calendar> = ["Matt Olenik", "Family", "Tasks"].iter().map(|n| Calendar { hidden: *n != "Tasks", ..cal(n) }).collect();
+        let r = |t: Option<&str>, id| resolve(t, &cals, id).map(|c| c.name.as_str());
+        assert_eq!(r(Some("fam"), ""), Err("no calendar matching #fam".into()));
+        assert_eq!(r(None, "Family"), Ok("Tasks")); // neither the default nor Matt's is shown: the first that is
+        cals[2].hidden = true;
+        assert_eq!(resolve(None, &cals, "").map(|c| &c.name), Err("no writable calendars".into()));
     }
 }

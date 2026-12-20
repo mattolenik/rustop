@@ -251,6 +251,8 @@ pub struct App {
     /// The calendar checklist is showing; `hidden` holds the ids unchecked in it.
     settings: bool,
     hidden: std::collections::BTreeSet<String>,
+    /// Id of the calendar picked in settings for a quick add without a `#tag`.
+    default: String,
 }
 
 impl App {
@@ -293,6 +295,7 @@ impl App {
             last_sync: std::time::Instant::now(),
             settings: false,
             hidden: events::read_hidden(),
+            default: events::read_default(),
         }
     }
 
@@ -318,7 +321,7 @@ impl App {
         let span = self.spans.iter().find(|s| s.kind == SpanKind::Calendar);
         match (&self.store, span.and_then(|s| self.text.get(s.start + 1..s.end))) {
             (Some(store), Some(tag)) => {
-                events::resolve(Some(tag), &store.calendars).map_or(theme::RED, |c| readable_on_dark(theme::cal_color(c.color)))
+                events::resolve(Some(tag), &store.calendars, &self.default).map_or(theme::RED, |c| readable_on_dark(theme::cal_color(c.color)))
             }
             _ => theme::OVERLAY0,
         }
@@ -357,7 +360,7 @@ impl App {
     /// once the file is written.
     fn add(&mut self) {
         let (Some(Ok(d)), Some(store)) = (&self.draft, &self.store) else { return };
-        let Ok(cal) = events::resolve(d.calendar_tag.as_deref(), &store.calendars) else { return };
+        let Ok(cal) = events::resolve(d.calendar_tag.as_deref(), &store.calendars, &self.default) else { return };
         match write::create(d, cal, self.local) {
             Ok(uid) => {
                 self.sel = d.first_date();
@@ -429,7 +432,7 @@ impl App {
             return Some(Ok(("…".into(), theme::OVERLAY0, preview_rest(d, "…"))));
         };
         Some(
-            events::resolve(d.calendar_tag.as_deref(), &store.calendars)
+            events::resolve(d.calendar_tag.as_deref(), &store.calendars, &self.default)
                 .map(|c| (c.name.clone(), theme::cal_color(c.color), preview_rest(d, &c.name))),
         )
     }
@@ -722,23 +725,48 @@ impl App {
         }
     }
 
+    fn set_default(&mut self, id: String) {
+        match events::write_default(&id) {
+            Ok(()) => {
+                self.default = id;
+                self.write_error = None;
+            }
+            Err(e) => self.write_error = Some(format!("could not save: {e}")),
+        }
+    }
+
     fn settings_view(&mut self, ui: &mut egui::Ui) {
         if back_button(ui) {
             self.settings = false;
         }
-        ui.label(RichText::new("Calendars").family(theme::bold()).size(16.5));
-        ui.label(RichText::new("Unchecked calendars are not shown or synced here.").size(13.0).color(theme::OVERLAY0));
-        ui.add_space(4.0);
         let Some(store) = self.store.clone() else { return };
+        let heading = |ui: &mut egui::Ui, title: &str, note: &str| {
+            ui.label(RichText::new(title).family(theme::bold()).size(16.5));
+            ui.label(RichText::new(note).size(13.0).color(theme::OVERLAY0));
+            ui.add_space(4.0);
+        };
+        let label = |c: &events::Calendar| {
+            let font = FontId::proportional(15.0);
+            let mut job = LayoutJob::default();
+            job.append("● ", 0.0, TextFormat::simple(font.clone(), theme::cal_color(c.color)));
+            job.append(&c.name, 0.0, TextFormat::simple(font, theme::TEXT));
+            job
+        };
         egui::ScrollArea::vertical().show(ui, |ui| {
+            heading(ui, "Calendars", "Unchecked calendars are not shown or synced here.");
             for c in &store.calendars {
-                let (id, font) = (c.id(), FontId::proportional(15.0));
-                let mut on = !self.hidden.contains(&id);
-                let mut label = LayoutJob::default();
-                label.append("● ", 0.0, TextFormat::simple(font.clone(), theme::cal_color(c.color)));
-                label.append(&c.name, 0.0, TextFormat::simple(font, theme::TEXT));
-                if ui.checkbox(&mut on, label).changed() {
-                    self.toggle(id);
+                let mut on = !self.hidden.contains(&c.id());
+                if ui.checkbox(&mut on, label(c)).changed() {
+                    self.toggle(c.id());
+                }
+            }
+            ui.add_space(12.0);
+            heading(ui, "Default calendar", "Where a quick add without a #tag goes.");
+            // What Enter would use, so a default that is unchecked above shows its stand-in.
+            let current = events::resolve(None, &store.calendars, &self.default).ok().map(|c| c.id());
+            for c in store.calendars.iter().filter(|c| !c.hidden && !c.read_only) {
+                if ui.radio(current == Some(c.id()), label(c)).clicked() {
+                    self.set_default(c.id());
                 }
             }
             if let Some(e) = &self.write_error {
