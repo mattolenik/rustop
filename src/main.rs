@@ -2,6 +2,7 @@ mod actions;
 mod brightness;
 mod clock;
 mod icons;
+mod layout;
 mod lock;
 mod model;
 mod net;
