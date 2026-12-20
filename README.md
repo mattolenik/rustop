@@ -17,7 +17,7 @@ Design: [docs/superpowers/specs/2026-12-08-woodhouse-design.md](docs/superpowers
 | `woodhouse clipboard` | Show the clipboard history (the launcher with `;` typed); sway binds it to Super+Shift+V |
 
 Clients talk to their compositor's daemon over `$XDG_RUNTIME_DIR/woodhouse-$WAYLAND_DISPLAY.sock`;
-if it is not running they start `woodhouse daemon` themselves and retry.
+if it is not running they ask sway to start `woodhouse daemon` (or start it directly if that fails) and retry.
 
 ## Features
 

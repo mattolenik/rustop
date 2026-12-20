@@ -39,8 +39,8 @@ pub fn path() -> PathBuf {
 
 /// Reads the file, writing one with the defaults if there is none.
 pub fn load(path: &Path) -> Config {
-    match std::fs::read_to_string(path) {
-        Ok(text) => parse(&text),
+    match std::fs::read(path) {
+        Ok(bytes) => parse(&String::from_utf8_lossy(&bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let wrote = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(path, DEFAULT));
             if let Err(e) = wrote {
@@ -105,6 +105,17 @@ mod tests {
         assert_eq!(parse("# x\n; y\n  recent_items_count =  10 \n[other]\nrecent_items_count = 3\n").recent_items_count, 10);
         assert_eq!(parse("recent_items_count = -1\nbogus\n"), Config::default());
         assert_eq!(parse(DEFAULT), Config::default());
+    }
+
+    #[test]
+    fn non_utf8_byte_keeps_the_rest() {
+        let p = std::env::temp_dir().join(format!("woodhouse-cfg-{}.ini", std::process::id()));
+        std::fs::write(&p, b"clipboard_days = 365\n[snippets]\nsig = caf\xe9\n").unwrap();
+        let c = load(&p);
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(c.clipboard.days, 365);
+        assert_eq!(c.snippets.len(), 1);
+        assert_eq!(c.snippets[0].0, "sig");
     }
 
     #[test]

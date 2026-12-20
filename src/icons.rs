@@ -70,12 +70,12 @@ pub fn find_icon(name: &str, roots: &[PathBuf], themes: &[&str], size: u32) -> O
         .find(|p| p.is_file())
 }
 
-/// Rasterise an SVG or PNG into a `size`x`size` image, scaled to fit.
 /// Icons are tiny; refuse huge files and PNGs that would decode to a huge bitmap.
 fn icon_ok(len: u64, head: &[u8]) -> bool {
     len <= 4 << 20 && crate::clipboard::png_size(head).is_none_or(|(w, h)| w <= 4096 && h <= 4096)
 }
 
+/// Rasterise an SVG or PNG into a `size`x`size` image, scaled to fit.
 pub fn load(path: &Path, size: u32) -> Option<ColorImage> {
     let mut head = [0u8; 24];
     let n = std::io::Read::read(&mut fs::File::open(path).ok()?, &mut head).ok()?;

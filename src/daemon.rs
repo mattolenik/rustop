@@ -79,7 +79,7 @@ pub struct Daemon {
     /// How many of `rows` are those recent apps.
     recent_rows: usize,
     clips: clipboard::Store,
-    /// The clipboard directory's writer; None: nothing saved (tests).
+    /// The clipboard directory's writer; None: nothing saved (tests, or another daemon holds the history lock).
     clip_saver: Option<mpsc::Sender<Vec<FsOp>>>,
     /// The query was set by the daemon: the UI moves the text cursor to its end.
     cursor_reset: bool,
@@ -99,7 +99,7 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// `save_dir` None disables saving (tests); otherwise one writer thread saves every history clone there.
+    /// `save_dir` None disables saving (tests, or another daemon holds the history lock); otherwise one writer thread saves every history clone there.
     pub fn new(history: History, save_dir: Option<PathBuf>, recent_count: usize) -> Daemon {
         let saver = save_dir.map(|dir| {
             let (tx, rx) = mpsc::channel::<History>();

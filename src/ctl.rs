@@ -59,7 +59,7 @@ fn start_daemon() {
             return;
         }
     }
-    let _ = Command::new(exe).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).process_group(0).current_dir("/").spawn();
+    let _ = Command::new(exe).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).current_dir("/").spawn();
 }
 
 pub fn send(path: &Path, cmd: Cmd) -> io::Result<()> {
