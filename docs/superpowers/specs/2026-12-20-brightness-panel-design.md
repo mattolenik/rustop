@@ -130,7 +130,7 @@ Verified against sunsetr 0.12.8's source and a live run:
 | Mode On | `sunsetr preset warm` |
 | Mode Off | `sunsetr preset day` |
 | Warmth | `sunsetr set -t default night_temp=N` and `sunsetr set -t warm static_temp=N` |
-| Read Warmth | `sunsetr get -t default night_temp --json` |
+| Read Warmth | the `night_temp` line of `~/.config/sunsetr/sunsetr.toml` (the panel already reads that file for the coordinates) |
 | Location | read `latitude`/`longitude` from `~/.config/sunsetr/sunsetr.toml`; `sunsetr set -t default latitude=… longitude=…` |
 
 - `state_applied` fields: `active_preset` (`"default"` when none), `period`
