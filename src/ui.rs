@@ -318,7 +318,7 @@ fn shows(item: Item, s: &BarState) -> bool {
         Item::Memory => s.mem.is_some(),
         Item::Volume => s.volume.is_some(),
         // Brightness shows "--" when the monitor is silent: it is the only way to its panel.
-        Item::Brightness | Item::Weather | Item::Clock | Item::Power | Item::Notifications => true,
+        Item::Mouse | Item::Brightness | Item::Weather | Item::Clock | Item::Power | Item::Notifications => true,
     }
 }
 
@@ -512,6 +512,12 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
                 d if d > 0.0 => acts.push(Action::Brightness(5)),
                 d if d < 0.0 => acts.push(Action::Brightness(-5)),
                 _ => {}
+            }
+        }
+        Item::Mouse => {
+            let r = text(ui, "\u{f037d}", TEXT, None);
+            if r.clicked() {
+                acts.push(actions::maccel_panel(r.rect.center().x, right));
             }
         }
         Item::Memory => {
@@ -757,7 +763,7 @@ mod tests {
     fn bar_menu_rows_and_clicks() {
         let mut a = Arrange::default();
         let rows = bar_menu(&a);
-        assert_eq!(rows.len(), 14);
+        assert_eq!(rows.len(), Item::ALL.len() + 2);
         assert_eq!((rows[0].id, rows[0].label.as_str(), rows[0].checked), (0, "Rearrange", None));
         assert!(rows[1].separator);
         assert_eq!((rows[2].label.as_str(), rows[2].checked), ("Tray", Some(true)));
@@ -1040,6 +1046,8 @@ mod tests {
     fn drag_follows_the_pointer_and_swaps_past_a_neighbours_centre() {
         let s = state(Vec::new());
         let mut a = Arrange::default();
+        // Weather is CPU's neighbour once the always-shown items between them are hidden.
+        for i in [Item::Mouse, Item::Brightness] { a.layout.toggle(i); }
         let (ctx, at) = lifted(&s, &mut a);
         let weather = test_rects::get("item:weather").unwrap();
         // Short of the neighbour's centre: the item follows, the order holds.

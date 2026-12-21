@@ -1,7 +1,7 @@
 # statusbar
 
 A status bar for sway, written in Rust with egui (layer-shell, EGL). It replaces yambar:
-workspaces, title, scratchpad (app icons with hover previews), CPU, memory, brightness, volume,
+workspaces, title, scratchpad (app icons with hover previews), CPU, memory, mouse, brightness, volume,
 network, clock, power and a system tray. One instance per compositor (flock on `$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.lock`).
 
 The tray speaks StatusNotifierItem and DBusMenu (the `system-tray` crate). The bar runs the
@@ -19,6 +19,12 @@ The brightness item shows the monitor's backlight over DDC/CI (`ddcutil`), or `-
 monitor does not answer; it never hides, because a click on it opens `~/widgets/brightness-panel`
 (backlight slider and night light). Scroll steps ±5 %. The panel writes DDC too, so the bar
 reads the monitor again when the panel closes and before a scroll step while it is open.
+
+## Mouse
+
+The mouse item opens `~/widgets/maccel-panel` (the maccel acceleration driver's mode, curve and
+sliders). It shows nothing of its own and is always there; hide it from the bar's menu on a
+machine without maccel.
 
 ## Night light and fullscreen
 

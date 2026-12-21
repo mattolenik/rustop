@@ -5,13 +5,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Item { Tray, Airdrop, Bluetooth, Network, Cpu, Memory, Brightness, Volume, Weather, Clock, Power, Notifications }
+pub enum Item { Tray, Airdrop, Bluetooth, Network, Cpu, Memory, Mouse, Brightness, Volume, Weather, Clock, Power, Notifications }
 
 impl Item {
     /// Default order, left to right.
-    pub const ALL: [Item; 12] = [
+    pub const ALL: [Item; 13] = [
         Item::Tray, Item::Airdrop, Item::Bluetooth, Item::Network, Item::Cpu, Item::Memory,
-        Item::Brightness, Item::Volume, Item::Weather, Item::Clock, Item::Power, Item::Notifications,
+        Item::Mouse, Item::Brightness, Item::Volume, Item::Weather, Item::Clock, Item::Power, Item::Notifications,
     ];
 
     pub fn id(self) -> &'static str {
@@ -22,6 +22,7 @@ impl Item {
             Item::Network => "network",
             Item::Cpu => "cpu",
             Item::Memory => "memory",
+            Item::Mouse => "mouse",
             Item::Brightness => "brightness",
             Item::Volume => "volume",
             Item::Weather => "weather",
@@ -39,6 +40,7 @@ impl Item {
             Item::Network => "Network",
             Item::Cpu => "CPU",
             Item::Memory => "Memory",
+            Item::Mouse => "Mouse",
             Item::Brightness => "Brightness",
             Item::Volume => "Volume",
             Item::Weather => "Weather",
@@ -53,7 +55,7 @@ impl Item {
     }
 }
 
-/// `order` always holds all twelve items, each once.
+/// `order` always holds every item, each once.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layout { pub order: Vec<Item>, pub hidden: HashSet<Item> }
 
@@ -151,7 +153,7 @@ mod tests {
 
     #[test]
     fn default_is_todays_order() {
-        assert_eq!(ids(&Layout::default()), ["tray", "airdrop", "bluetooth", "network", "cpu", "memory", "brightness", "volume", "weather", "clock", "power", "notifications"]);
+        assert_eq!(ids(&Layout::default()), ["tray", "airdrop", "bluetooth", "network", "cpu", "memory", "mouse", "brightness", "volume", "weather", "clock", "power", "notifications"]);
         assert!(Layout::default().hidden.is_empty());
     }
 
@@ -163,15 +165,15 @@ mod tests {
         assert_eq!(Layout::parse(&l.to_json()), Some(l.clone()));
         l.toggle(Item::Brightness);
         assert!(l.hidden.is_empty());
-        assert_eq!(l.visible().count(), 12);
+        assert_eq!(l.visible().count(), Item::ALL.len());
     }
 
     #[test]
     fn parse_repairs_the_order() {
         // Unknown and repeated ids go; ids the file doesn't name are added at the left end.
         let l = Layout::parse(r#"{"right":["power","bogus","cpu","power",7],"hidden":["cpu","bogus"]}"#).unwrap();
-        assert_eq!(l.order.len(), 12);
-        assert_eq!(&ids(&l)[10..], ["power", "cpu"]);
+        assert_eq!(l.order.len(), Item::ALL.len());
+        assert_eq!(&ids(&l)[Item::ALL.len() - 2..], ["power", "cpu"]);
         assert_eq!(ids(&l)[0], "tray");
         assert_eq!(l.hidden, HashSet::from([Item::Cpu]));
         // Wrong shapes fall back to the default order rather than failing.
