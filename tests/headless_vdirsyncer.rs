@@ -427,21 +427,29 @@ fn v11_hidden_calendar_is_not_synced() {
     assert_eq!(ics(&local(&w, "b")), [""; 0], "b is hidden: nothing should come down");
 }
 
-/// V12: a stale local folder plus a hidden calendar: the failure is at least visible.
-/// (Known gap, not asserted: `a` does not sync in this state.)
+/// V12: a stale local folder (one vdirsyncer no longer knows, see V3) plus a hidden
+/// calendar: neither is named to vdirsyncer, so the shown calendar still syncs.
 #[test]
 #[ignore = "needs scripts/test-headless"]
-fn v12_stale_folder_with_a_hidden_calendar_shows_the_failure() {
+fn v12_stale_folder_with_a_hidden_calendar_still_syncs_the_shown() {
     let w = World::new("v12");
     let _server = real(&w, &["a", "b"]);
     std::fs::create_dir(local(&w, "s")).unwrap();
     std::fs::write(w.fantical_config("hidden"), "b\n").unwrap();
     let _app = w.open();
     calls_ended(&w, 2);
+    for id in ["a", "b"] {
+        server_event(&w, id, &format!("waits-in-{id}"));
+    }
     click(at::SYNC_BUTTON);
-    calls_ended(&w, 4);
-    // It was red from the opening sync already: what counts is that the retry leaves it so.
-    holds_for("the refresh icon stays red after the failed retry", SEC / 2, footer_is_red);
+    let calls = calls_ended(&w, 4);
+    // The opening sync, then the button's two.
+    let got: Vec<(String, Option<i32>)> = calls[1..].iter().map(|c| (c.args.join(" "), c.exit)).collect();
+    let want = ["sync fastmail_cal/a", "sync fastmail_cal/a", "metasync fastmail_cal/a"].map(|args| (args.to_string(), Some(0)));
+    assert_eq!(got, want);
+    assert_eq!(ics(&local(&w, "a")), ["waits-in-a.ics"], "calls: {calls:?}");
+    assert_eq!(ics(&local(&w, "b")), [""; 0], "b is hidden: nothing should come down");
+    stays_not_red();
 }
 
 /// V13: the discover button brings in a new server calendar.

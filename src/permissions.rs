@@ -1,9 +1,12 @@
 //! Which calendars the server lets us only read (subscribed feeds, holidays). vdirsyncer
 //! does not sync this, so the Discover button asks the server itself: one PROPFIND, with
 //! the account from vdirsyncer's config.
+//! Also the one reader of vdirsyncer's config and cached collection list: `known` serves
+//! the sync (`write.rs`) from the same cache.
 // shortcut: reads only what Matt's vdirsyncer config uses: one-line values, basic auth, a
-// password that is plain or `password.fetch = ["command", …]`, and vdirsyncer's cached
-// collection list for the URLs; widen it if the config grows past that.
+// password that is plain or `password.fetch = ["command", …]`, a `status_path` that is
+// absolute or starts with `~/`, and vdirsyncer's cached collection list for the ids and
+// URLs; widen it if the config grows past that.
 
 use crate::write::PAIR;
 use base64::Engine;
@@ -32,12 +35,40 @@ fn section(config: &str, name: &str) -> HashMap<String, Value> {
     keys
 }
 
+/// The entries of vdirsyncer's cached collection list for the pair, each
+/// [id, [our side, the server's side]]; none if the text is not such a list.
+fn entries(cache: &str) -> Vec<Value> {
+    let cache: Value = serde_json::from_str(cache).unwrap_or_default();
+    cache["collections"].as_array().cloned().unwrap_or_default()
+}
+
 /// (collection id, server URL) from vdirsyncer's cached collection list for the pair.
 fn collections(cache: &str) -> Vec<(String, String)> {
-    let cache: Value = serde_json::from_str(cache).unwrap_or_default();
-    let all = cache["collections"].as_array().into_iter().flatten();
-    // Each entry is [id, [our side, the server's side]].
-    all.filter_map(|c| Some((c[0].as_str()?.to_string(), c[1][1]["url"].as_str()?.to_string()))).collect()
+    entries(cache).iter().filter_map(|c| Some((c[0].as_str()?.to_string(), c[1][1]["url"].as_str()?.to_string()))).collect()
+}
+
+/// Where vdirsyncer keeps the pair's collection list (what its last `discover` found),
+/// by the `status_path` of its config's text; None if the config names none.
+fn cache_path(config: &str) -> Option<PathBuf> {
+    let status = section(config, "general").get("status_path")?.as_str()?.to_string();
+    let status = match status.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(rest),
+        None => PathBuf::from(status),
+    };
+    Some(status.join(format!("{PAIR}.collections")))
+}
+
+/// `known` with the config at this path.
+fn known_with(config: &Path) -> Vec<String> {
+    let cache = std::fs::read_to_string(config).ok().and_then(|text| cache_path(&text)).and_then(|path| std::fs::read_to_string(path).ok());
+    // Only the id: a folder-to-folder pair has no URLs.
+    entries(&cache.unwrap_or_default()).iter().filter_map(|c| Some(c[0].as_str()?.to_string())).collect()
+}
+
+/// The ids of the collections vdirsyncer knows for the pair: the only ones `sync` and
+/// `metasync` accept by name. Empty if its config or cache cannot be read.
+pub fn known() -> Vec<String> {
+    known_with(&config_path())
 }
 
 fn last_part(url: &str) -> &str {
@@ -89,12 +120,7 @@ fn ask_with(config: &Path) -> Result<BTreeSet<String>, String> {
     };
     let storage_name = format!("storage {}", get(&format!("pair {PAIR}"), "b")?);
     let login = format!("{}:{}", get(&storage_name, "username")?, password(&section(&text, &storage_name))?);
-    let status = get("general", "status_path")?;
-    let status = match status.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(rest),
-        None => PathBuf::from(status),
-    };
-    let cache = status.join(format!("{PAIR}.collections"));
+    let cache = cache_path(&text).ok_or_else(|| format!("no status_path in [general] of {}", config.display()))?;
     let all = collections(&std::fs::read_to_string(&cache).map_err(|e| format!("{}: {e}", cache.display()))?);
     // The calendars sit side by side under one folder: ask it for all of them at once.
     let (_, first) = all.first().ok_or_else(|| format!("no collections in {}", cache.display()))?;
@@ -206,6 +232,25 @@ password.fetch = ["command", "echo", "s3cr=t"]
         let want = [("feed", "https://x/dav/feed/"), ("mine", "https://x/dav/mine/")];
         assert_eq!(collections(cache), want.map(|(a, b)| (a.to_string(), b.to_string())));
         assert!(collections("garbage").is_empty());
+    }
+
+    #[test]
+    fn knows_the_ids_in_vdirsyncers_cache_or_none() {
+        let config = world("known", 0);
+        let cache = config.with_file_name("fastmail_cal.collections");
+        let mut got = vec![known_with(&config)];
+        // Folder against folder, as in the headless tests: no URL on either side. Then not a list.
+        for text in [r#"{"collections": [["b", [{"path": "/l/b"}, {"path": "/r/b"}]], ["a", [{"path": "/l/a"}, {"path": "/r/a"}]]]}"#, "garbage"] {
+            std::fs::write(&cache, text).unwrap();
+            got.push(known_with(&config));
+        }
+        std::fs::remove_file(&cache).unwrap();
+        got.push(known_with(&config));
+        std::fs::write(&config, "[general]\n").unwrap(); // no status_path
+        got.push(known_with(&config));
+        std::fs::remove_dir_all(config.parent().unwrap()).unwrap();
+        got.push(known_with(&config));
+        assert_eq!(got, [vec!["feed", "mine"], vec!["b", "a"], vec![], vec![], vec![], vec![]]);
     }
 
     /// A one-request stand-in for the CalDAV server on a free local port: answers with

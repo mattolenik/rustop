@@ -247,7 +247,7 @@ If one fails, the assumption was wrong and the code built on it needs another lo
 | V9 | A server delete removes it here | delete on the server; click | local file gone |
 | V10 | A calendar that rejects writes: the event stays local, the failure shows, the others still refresh (A: the "Partiful" question; findings 1 and 3) | server P not writable; `x tomorrow 3pm #p` + Enter; a server event waits in A | file in local P, not in server P; red; A's event arrived |
 | V11 | A hidden calendar is not synced | B hidden; server events wait in A and B; click | A's arrived, B's did not |
-| V12 | A stale local folder plus a hidden calendar: the failure is at least visible (A) | local S not on the server, B hidden; click | red. Known gap, not fixed here: A does not sync in this state. |
+| V12 | A stale local folder plus a hidden calendar: the shown calendars still sync (A; fixed 2026-12-20, it used to stop every sync) | local S not on the server, B hidden; server events wait in A and B; click | every call is `sync fastmail_cal/A` or `metasync fastmail_cal/A` and exits 0; A's event arrived, B's did not; not red |
 | V13 | The discover button brings in a new server calendar | new server folder C with events; `GEAR`, Discover | local C exists with its events and `displayname` |
 | V14 | A quick add during the opening sync is safe (A) | 2,000 events on the server so the first sync takes seconds; open; quick add at once | in the end the server holds one copy; a later sync exits 0; not red |
 
@@ -309,8 +309,8 @@ later task, or until the assertion is changed on purpose. Each case stands on it
   the live config cannot break or bend the tests.
 - A `swaymsg` shim supplies the config text, so both focus modes run on one desktop.
 - Release build, one thread, one shared desktop, one fresh world per test.
-- `V12` asserts "the failure is visible", not "the other calendars still sync". The
-  second is a product gap for a later fix.
+- `V12` first asserted "the failure is visible", not "the other calendars still sync":
+  the second was a product gap. The later fix closed it, and `V12` now asserts the second.
 - `T2` is skipped, not failed, when libfaketime is missing.
 
 ## Left to the builder
@@ -360,8 +360,10 @@ What the suite settled about the assumptions:
 - One failing calendar makes `vdirsyncer sync` exit 1 while the others still sync (V1).
 - `sync` and `metasync` accept `pair/collection` and touch only that one (V2).
 - Naming a collection the server lacks fails the whole run before anything syncs (V3),
-  so a stale local folder plus a hidden calendar stops every sync. The failure shows
-  (V12); the calendars not syncing is still an open product gap.
+  so a stale local folder plus a hidden calendar stopped every sync. Fixed afterwards:
+  the app names only the collections in vdirsyncer's own list
+  (`<status_path>/fastmail_cal.collections`), and falls back to the local folders only
+  when that list cannot be read (V12). The stale folder itself stays, and stays listed.
 - Two syncs at once are safe: each takes a lock on the status database (V4). A sync
   that waits longer than about 5 s for that lock fails with "table meta already exists"
   and the next one succeeds; seen in a one-off run with 40,000 events, not in the suite.

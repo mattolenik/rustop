@@ -2,6 +2,7 @@
 //! Hand-written ICS (not calcard's builder): the output is tiny and fixed-shape,
 //! and escaping + folding is ~20 lines versus the builder's nested component types.
 use crate::events::{self, Calendar};
+use crate::permissions;
 use crate::quickadd::{Draft, Repeat, When};
 use chrono::{DateTime, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use std::collections::BTreeSet;
@@ -106,12 +107,17 @@ pub fn save(dir: &Path, uid: &str, ics: &str) -> std::io::Result<PathBuf> {
     Ok(dest)
 }
 
-/// What to pass `vdirsyncer sync` so it skips the hidden calendars: nothing when none
-/// is hidden, and None (don't sync) when all are, since no arguments means everything.
 // shortcut: the pair name is the one in Matt's vdirsyncer config, read it from there if it changes
 pub const PAIR: &str = "fastmail_cal";
 
-fn sync_args(ids: &[String], hidden: &BTreeSet<String>) -> Option<Vec<String>> {
+/// What to pass `vdirsyncer sync` so it skips the hidden calendars: nothing when none
+/// is hidden, and None (don't sync) when all are, since no arguments means everything.
+/// The calendars are the ones vdirsyncer knows (`known`), not the `local` folders: one
+/// name it has no collection for (the folder of a calendar since deleted on the server)
+/// and it refuses the whole run. The folders stand in only when `known` is empty: its
+/// cache could not be read, or lists nothing.
+fn sync_args(known: &[String], local: &[String], hidden: &BTreeSet<String>) -> Option<Vec<String>> {
+    let ids = if known.is_empty() { local } else { known };
     let (skip, shown): (Vec<_>, Vec<_>) = ids.iter().partition(|id| hidden.contains(*id));
     if skip.is_empty() {
         return Some(Vec::new());
@@ -122,19 +128,19 @@ fn sync_args(ids: &[String], hidden: &BTreeSet<String>) -> Option<Vec<String>> {
 /// `vdirsyncer sync` or `vdirsyncer metasync`, limited to the shown calendars.
 fn vdirsyncer(sub: &str) -> Option<std::process::Command> {
     use std::process::{Command, Stdio};
-    let ids: Vec<String> = events::calendar_dirs(&events::data_root())
+    let local: Vec<String> = events::calendar_dirs(&events::data_root())
         .iter()
         .filter_map(|d| Some(d.file_name()?.to_string_lossy().into_owned()))
         .collect();
     let mut cmd = Command::new("vdirsyncer");
-    cmd.arg(sub).args(sync_args(&ids, &events::read_hidden())?);
+    cmd.arg(sub).args(sync_args(&permissions::known(), &local, &events::read_hidden())?);
     // stderr is inherited: why a sync failed lands in the launcher's log.
     cmd.stdin(Stdio::null()).stdout(Stdio::null());
     Some(cmd)
 }
 
 /// Runs it and waits; true if it succeeded or there was nothing to sync (every
-/// calendar hidden), false offline or if vdirsyncer is missing.
+/// calendar vdirsyncer knows is hidden), false offline or if vdirsyncer is missing.
 fn run(sub: &str) -> bool {
     vdirsyncer(sub).is_none_or(|mut cmd| cmd.status().is_ok_and(|s| s.success()))
 }
@@ -237,14 +243,34 @@ mod tests {
         assert_eq!(o[0].description.as_deref(), Some("line1\nline2"));
     }
 
+    /// `sync_args` of ids given as `&str`s, as the text after `sync`.
+    fn args(known: &[&str], local: &[&str], hidden: &[&str]) -> Option<String> {
+        let ids = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        sync_args(&ids(known), &ids(local), &ids(hidden).into_iter().collect()).map(|args| args.join(" "))
+    }
+
     #[test]
     fn sync_skips_hidden_calendars() {
-        let ids = ["a".to_string(), "b".to_string()];
-        let hide = |h: &[&str]| sync_args(&ids, &h.iter().map(|s| s.to_string()).collect());
-        assert_eq!(hide(&[]), Some(vec![]));
-        assert_eq!(hide(&["gone"]), Some(vec![])); // a stale id hides nothing
-        assert_eq!(hide(&["b"]), Some(vec!["fastmail_cal/a".to_string()]));
+        let hide = |h: &[&str]| args(&["a", "b"], &["a", "b"], h);
+        assert_eq!(hide(&[]).as_deref(), Some(""));
+        assert_eq!(hide(&["gone"]).as_deref(), Some("")); // a stale id hides nothing
+        assert_eq!(hide(&["b"]).as_deref(), Some("fastmail_cal/a"));
         assert_eq!(hide(&["a", "b"]), None);
+    }
+
+    #[test]
+    fn sync_names_only_calendars_vdirsyncer_knows() {
+        // `s` is a local folder vdirsyncer has no collection for: never named, hidden or not.
+        assert_eq!(args(&["a", "b"], &["a", "b", "s"], &["b"]).as_deref(), Some("fastmail_cal/a"));
+        assert_eq!(args(&["a", "b"], &["a", "b", "s"], &["b", "s"]).as_deref(), Some("fastmail_cal/a"));
+        // Hiding it alone hides nothing vdirsyncer would sync, and it does not count as shown.
+        assert_eq!(args(&["a"], &["a", "s"], &["s"]).as_deref(), Some(""));
+        assert_eq!(args(&["a", "b"], &["a", "b", "s"], &["a", "b"]), None);
+        // A calendar it knows is named even without a folder, as a bare `sync` would take it.
+        assert_eq!(args(&["a", "b", "c"], &["a", "b"], &["b"]).as_deref(), Some("fastmail_cal/a fastmail_cal/c"));
+        // Its cache could not be read: the local folders, as before.
+        assert_eq!(args(&[], &["a", "b", "s"], &["b"]).as_deref(), Some("fastmail_cal/a fastmail_cal/s"));
+        assert_eq!(args(&[], &["a", "b"], &["a", "b"]), None);
     }
 
     #[test]
