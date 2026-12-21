@@ -55,6 +55,19 @@ pub fn width_of(n: &Value, id: i64) -> Option<f64> {
     children(n).find_map(|c| width_of(c, id))
 }
 
+/// A window on a visible workspace is fullscreen. Workspace nodes always report mode 1, so only
+/// windows count.
+pub fn fullscreen_visible(n: &Value) -> bool {
+    let is_win = matches!(n["type"].as_str(), Some("con" | "floating_con"));
+    (is_win && n["fullscreen_mode"].as_i64().is_some_and(|m| m != 0) && n["visible"] == true)
+        || children(n).any(fullscreen_visible)
+}
+
+/// A window with this app id is open.
+pub fn has_app(n: &Value, app_id: &str) -> bool {
+    n["app_id"] == app_id || children(n).any(|c| has_app(c, app_id))
+}
+
 fn children(n: &Value) -> impl Iterator<Item = &Value> {
     ["nodes", "floating_nodes"]
         .into_iter()
@@ -105,6 +118,24 @@ mod tests {
     }
     fn win(id: i64) -> ScratchWin {
         ScratchWin { con_id: id, ..Default::default() }
+    }
+
+    #[test]
+    fn fullscreen_counts_only_visible_windows() {
+        let ws = |nodes: Value| json!({"type":"root","nodes":[{"type":"output","nodes":[{"type":"workspace","fullscreen_mode":1,"nodes":nodes,"floating_nodes":[]}]}]});
+        assert!(!fullscreen_visible(&ws(json!([{"type":"con","fullscreen_mode":0,"visible":true}])))); // sway reports workspaces themselves as mode 1
+        assert!(fullscreen_visible(&ws(json!([{"type":"con","fullscreen_mode":1,"visible":true}]))));
+        assert!(fullscreen_visible(&ws(json!([{"type":"con","fullscreen_mode":2,"visible":true}]))));
+        assert!(!fullscreen_visible(&ws(json!([{"type":"con","fullscreen_mode":1,"visible":false}])))); // on a hidden workspace
+        assert!(fullscreen_visible(&ws(json!([{"type":"con","nodes":[{"type":"con","fullscreen_mode":1,"visible":true}]}])))); // nested
+        assert!(!fullscreen_visible(&json!({})));
+    }
+
+    #[test]
+    fn has_app_finds_floating_windows() {
+        let t = json!({"nodes":[{"nodes":[],"floating_nodes":[{"app_id":"me.olenik.brightness-panel"}]}]});
+        assert!(has_app(&t, "me.olenik.brightness-panel"));
+        assert!(!has_app(&t, "me.olenik.volume-panel"));
     }
 
     #[test]

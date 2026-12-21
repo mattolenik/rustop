@@ -110,6 +110,8 @@ fn snapshot(q: &mut Conn, mode: &str, prev: &mut Vec<ScratchWin>) -> io::Result<
         mode: mode.to_string(),
         title: tree::focused_title(&t),
         scratch: prev.clone(),
+        fullscreen: tree::fullscreen_visible(&t),
+        brightness_panel: tree::has_app(&t, "me.olenik.brightness-panel"),
     })
 }
 

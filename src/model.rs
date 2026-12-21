@@ -23,6 +23,10 @@ pub struct SwayState {
     pub mode: String,
     pub title: Option<String>,
     pub scratch: Vec<ScratchWin>,
+    /// A window on a visible workspace is fullscreen (the night light pauses for it).
+    pub fullscreen: bool,
+    /// The brightness-panel popup is open (it writes DDC too).
+    pub brightness_panel: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
