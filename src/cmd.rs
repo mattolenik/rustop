@@ -3,8 +3,8 @@
 //! Passwords never go into `args`: they travel only on the child's stdin.
 
 use std::ffi::OsString;
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::io::{Read, Write};
+use std::process::{Child, Command, Output, Stdio};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NmCmd {
@@ -186,6 +186,14 @@ pub fn set_radio(on: bool) -> NmCmd {
 
 /// Run a command: stdout on success, a one-line error otherwise.
 pub fn run(c: &NmCmd) -> Result<String, String> {
+    run_unless(c, None)
+}
+
+/// The error of a command killed by [`run_unless`]'s `stop`.
+pub const STOPPED: &str = "Stopped";
+
+/// [`run`], but the command is killed as soon as `stop` returns true.
+pub fn run_unless(c: &NmCmd, stop: Option<&dyn Fn() -> bool>) -> Result<String, String> {
     let mut cmd = Command::new(c.program);
     cmd.args(&c.args)
         .stdin(if c.stdin.is_some() {
@@ -204,7 +212,14 @@ pub fn run(c: &NmCmd) -> Result<String, String> {
             let _ = pipe.write_all(input.as_bytes());
         }
     }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let out = match stop {
+        None => child.wait_with_output(),
+        Some(stop) => wait_unless(child, stop),
+    }
+    .map_err(|e| e.to_string())?;
+    if !out.status.success() && stop.is_some_and(|s| s()) {
+        return Err(STOPPED.to_string());
+    }
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
     if out.status.success() {
@@ -217,6 +232,38 @@ pub fn run(c: &NmCmd) -> Result<String, String> {
         return Ok(stdout);
     }
     Err(error_line(&stderr, &stdout, out.status.code()))
+}
+
+/// `Child::wait_with_output`, killing the child once `stop` returns true.
+fn wait_unless(mut child: Child, stop: &dyn Fn() -> bool) -> std::io::Result<Output> {
+    fn drain(pipe: Option<impl Read>) -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    }
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    std::thread::scope(|s| {
+        // Read both pipes meanwhile, so a full one can't stall the child.
+        let out = s.spawn(move || drain(out));
+        let err = s.spawn(move || drain(err));
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if stop() {
+                let _ = child.kill();
+                break child.wait()?;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        Ok(Output {
+            status,
+            stdout: out.join().unwrap_or_default(),
+            stderr: err.join().unwrap_or_default(),
+        })
+    })
 }
 
 /// Error text is matched in English (`parse_added_uuid`, `is_secret_failure`,
@@ -281,6 +328,23 @@ pub fn parse_added_uuid(out: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_unless_kills_on_stop_and_otherwise_runs() {
+        let sh = |script: &str| NmCmd {
+            program: "sh",
+            args: vec!["-c".into(), script.into()],
+            stdin: None,
+        };
+        let t = std::time::Instant::now();
+        let r = run_unless(&sh("sleep 5"), Some(&|| true));
+        assert_eq!(r, Err(STOPPED.to_string()));
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(
+            run_unless(&sh("echo hi"), Some(&|| false)),
+            Ok("hi\n".into())
+        );
+    }
 
     fn all_text_builders(pw: &str) -> Vec<NmCmd> {
         vec![

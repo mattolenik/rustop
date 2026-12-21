@@ -13,8 +13,9 @@ use crate::{iw, terse};
 use eframe::egui;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -49,16 +50,28 @@ pub enum Reply {
 }
 
 pub struct Handle {
-    pub tx: Sender<Req>,
+    tx: Sender<Req>,
     pub rx: Receiver<Reply>,
     pub join: JoinHandle<()>,
     pub monitor: Option<Child>,
+    /// Switch-offs sent that the worker hasn't started yet: while there are
+    /// any, it gives up scanning and waiting for the device.
+    off: Arc<AtomicUsize>,
 }
 
 /// The worker thread still finishing after the window closed.
 static EXITING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 impl Handle {
+    /// Queues a request. The worker runs one command at a time and a scan
+    /// takes seconds, so a switch-off also stops the scan in its way.
+    pub fn send(&self, req: Req) {
+        if req == Req::Radio(false) {
+            self.off.fetch_add(1, Ordering::Relaxed);
+        }
+        let _ = self.tx.send(req);
+    }
+
     /// Stops the monitor and tells the worker to stop, without waiting:
     /// called from `on_exit`, before eframe destroys the window, so the
     /// window disappears at once. [`wait_for_exit`] waits for the worker.
@@ -68,7 +81,10 @@ impl Handle {
             rx,
             join,
             monitor,
+            off,
         } = self;
+        // Stops a running scan too, so the process (and its lock) goes at once.
+        off.fetch_add(1, Ordering::Relaxed);
         if let Some(mut child) = monitor {
             // Its stdout closes, so the monitor threads end and drop their senders.
             let _ = child.kill();
@@ -98,18 +114,34 @@ pub fn wait_for_exit() {
 pub fn spawn(ctx: egui::Context) -> Handle {
     let (tx, req_rx) = mpsc::channel::<Req>();
     let (rep_tx, rx) = mpsc::channel::<Reply>();
+    let off = Arc::new(AtomicUsize::new(0));
+    let pending = off.clone();
     let join = thread::spawn(move || {
         let mut send = |r: Reply| {
             rep_tx.send(r).map_err(|_| Gone)?;
             ctx.request_repaint();
             Ok(())
         };
-        let mut core = Core::new(cmd::run);
+        let p = pending.clone();
+        let stop = move || p.load(Ordering::Relaxed) > 0;
+        let s = stop.clone();
+        let mut core = Core::new(move |c: &NmCmd| {
+            // Only the scan can be killed: it changes nothing.
+            let scan = *c == cmd::wifi_list(true);
+            cmd::run_unless(c, scan.then_some(&s))
+        });
+        core.stop = Box::new(stop);
         if core.open(&mut send).is_err() {
             return;
         }
         while let Ok(first) = req_rx.recv() {
             let reqs: Vec<Req> = std::iter::once(first).chain(req_rx.try_iter()).collect();
+            // A switch-off stops counting as pending when its turn comes.
+            let reqs = reqs.into_iter().inspect(|r| {
+                if *r == Req::Radio(false) {
+                    pending.fetch_sub(1, Ordering::Relaxed);
+                }
+            });
             if core.batch(reqs, &mut send).is_err() {
                 return;
             }
@@ -121,6 +153,7 @@ pub fn spawn(ctx: egui::Context) -> Handle {
         rx,
         join,
         monitor,
+        off,
     }
 }
 
@@ -271,7 +304,10 @@ fn build_snapshot(
     let dev = wifi.name.clone();
     let list = if rescan {
         run(&cmd::wifi_list(true)).or_else(|e| {
-            *scan_err = Some(e);
+            // A scan stopped for a switch-off is not a failure to report or retry.
+            if e != cmd::STOPPED {
+                *scan_err = Some(e);
+            }
             run(&cmd::wifi_list(false))
         })
     } else {
@@ -329,6 +365,8 @@ struct Core<R> {
     snap: Snapshot,
     /// `thread::sleep`; tests record the pauses instead.
     pause: Box<dyn Fn(Duration)>,
+    /// A switch-off is queued: don't wait for the device to come up.
+    stop: Box<dyn Fn() -> bool>,
 }
 
 impl<R> Core<R>
@@ -340,6 +378,7 @@ where
             run,
             snap: Snapshot::default(),
             pause: Box::new(thread::sleep),
+            stop: Box::new(|| false),
         }
     }
 
@@ -469,7 +508,7 @@ where
                 .ok()
                 .and_then(|o| nm::wifi_device(&o))
                 .map(|d| d.state);
-            if state.as_deref() != Some("unavailable") {
+            if state.as_deref() != Some("unavailable") || (self.stop)() {
                 break;
             }
             (self.pause)(RADIO_POLL);
@@ -685,6 +724,7 @@ mod tests {
             rx,
             join,
             monitor: None,
+            off: Arc::default(),
         };
         let t = Instant::now();
         h.shutdown();
@@ -975,6 +1015,57 @@ mod tests {
             panic!("no snapshot after rescan: {r:?}");
         };
         assert_eq!(snap.networks.len(), 4);
+    }
+
+    #[test]
+    fn a_stopped_scan_is_not_an_error() {
+        let log: Log = Rc::default();
+        let run = fake(&log, |c| {
+            (c == &cmd::wifi_list(true)).then(|| Err(cmd::STOPPED.to_string()))
+        });
+        let mut c = core(run, &log);
+        let r = drive(&mut c, vec![Req::Rescan]);
+        assert_eq!(non_snapshot(&r), vec![Reply::Busy("Scanning…".into())]);
+        // Radio on doesn't retry it either.
+        log.borrow_mut().clear();
+        record_pauses(&mut c);
+        let r = drive(&mut c, vec![Req::Radio(true)]);
+        assert!(non_snapshot(&r).contains(&Reply::Done(Ok("Wi-Fi on".into()))));
+        let scans = log
+            .borrow()
+            .iter()
+            .filter(|x| *x == &cmd::wifi_list(true))
+            .count();
+        assert_eq!(scans, 1);
+    }
+
+    #[test]
+    fn radio_on_stops_waiting_when_a_switch_off_is_queued() {
+        let log: Log = Rc::default();
+        let mut c = core(radio_coming_up(&log, usize::MAX, 0), &log);
+        let pauses = record_pauses(&mut c);
+        c.stop = Box::new(|| true);
+        drive(&mut c, vec![Req::Radio(true)]);
+        assert!(pauses.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_switch_off_is_counted_until_sent_on() {
+        let (tx, req_rx) = mpsc::channel::<Req>();
+        let (_rep_tx, rx) = mpsc::channel::<Reply>();
+        let h = Handle {
+            tx,
+            rx,
+            join: thread::spawn(|| {}),
+            monitor: None,
+            off: Arc::default(),
+        };
+        h.send(Req::Radio(true));
+        h.send(Req::Rescan);
+        assert_eq!(h.off.load(Ordering::Relaxed), 0);
+        h.send(Req::Radio(false));
+        assert_eq!(h.off.load(Ordering::Relaxed), 1);
+        assert_eq!(req_rx.try_iter().count(), 3);
     }
 
     #[test]

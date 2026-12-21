@@ -148,7 +148,7 @@ impl App {
     fn send(&mut self, req: Req) {
         self.status = None;
         if let Some(h) = &self.handle {
-            let _ = h.tx.send(req);
+            h.send(req);
         }
     }
 
@@ -282,7 +282,7 @@ impl App {
         if focused && !self.focused && should_refocus_refresh(self.last_refresh, now) {
             self.last_refresh = Some(now);
             if let Some(h) = &self.handle {
-                let _ = h.tx.send(Req::Refresh);
+                h.send(Req::Refresh);
             }
         }
         self.focused = focused;
