@@ -4,6 +4,7 @@ mod iw;
 mod lock;
 mod model;
 mod nm;
+mod sway_focus;
 mod terse;
 mod theme;
 mod ui;

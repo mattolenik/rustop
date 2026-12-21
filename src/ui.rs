@@ -2,12 +2,14 @@
 //! a command itself.
 
 use crate::model::{self, Network, Snapshot};
-use crate::theme;
 use crate::worker::{self, Handle, Reply, Req};
+use crate::{sway_focus, theme};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Key, Layout, RichText, Sense, Stroke, Vec2, vec2,
 };
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const ROW_H: f32 = 30.0;
@@ -117,6 +119,9 @@ pub struct App {
     /// Network that needs the settings app (enterprise etc.).
     unsupported: Option<String>,
     focused: bool,
+    /// Whether sway focuses on click only (read off-thread), and when focus was lost.
+    click_to_focus: Arc<AtomicBool>,
+    blurred: Option<Instant>,
     last_refresh: Option<Instant>,
     /// Set when `WIFI_PANEL_TIMING=1`: launch time, reported on the first frame.
     timing: Option<Instant>,
@@ -140,6 +145,8 @@ impl App {
             pw: None,
             unsupported: None,
             focused: false,
+            click_to_focus: sway_focus::click_to_focus(),
+            blurred: None,
             last_refresh: Some(Instant::now()),
             timing,
         }
@@ -276,6 +283,9 @@ impl App {
         }
     }
 
+    /// Refreshes on regaining focus, rate-limited. Closes after focus is lost, but
+    /// only when sway focuses on click (see sway_focus), and not while a password
+    /// is being asked for: that is when you click away to copy one.
     fn refocus(&mut self, ctx: &egui::Context) {
         let focused = ctx.input(|i| i.focused);
         let now = Instant::now();
@@ -283,6 +293,17 @@ impl App {
             self.last_refresh = Some(now);
             if let Some(h) = &self.handle {
                 h.send(Req::Refresh);
+            }
+        }
+        self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, now);
+        if let Some(gone) = self.blurred.map(|t| t.elapsed())
+            && self.pw.is_none()
+        {
+            let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
+            if sway_focus::closes_on_blur(click_to_focus, false, Some(gone)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if click_to_focus {
+                ctx.request_repaint_after(sway_focus::BLUR_GRACE.saturating_sub(gone));
             }
         }
         self.focused = focused;

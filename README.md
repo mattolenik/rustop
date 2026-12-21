@@ -11,6 +11,10 @@ popup (`swaymsg kill`, a graceful close) if it is open and launches it otherwise
 `for_window` rule for app id `me.olenik.wifi-panel` makes it a floating, sticky 380x392
 window under the bar. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
 
+Escape closes it (after going back one level). So does clicking another window, if sway
+has `focus_follows_mouse no` (otherwise the pointer merely passing over a window would
+close it), except while it is asking for a password, so you can go and copy one.
+
 ## Build and install
 
 ```sh
