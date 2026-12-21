@@ -1,4 +1,4 @@
-use brightness_panel::lock;
+use brightness_panel::{lock, ui};
 use std::path::PathBuf;
 
 const APP_ID: &str = "me.olenik.brightness-panel";
@@ -22,17 +22,12 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Brightness Panel")
             .with_app_id(APP_ID)
-            .with_inner_size([380.0, 200.0]),
+            .with_inner_size([ui::WIDTH, ui::START_HEIGHT]),
         ..Default::default()
     };
     eframe::run_native(
         "Brightness Panel",
         options,
-        Box::new(|_cc| Ok(Box::new(Empty))),
+        Box::new(|cc| Ok(Box::new(ui::App::new(cc)))),
     )
-}
-
-struct Empty;
-impl eframe::App for Empty {
-    fn ui(&mut self, _: &mut eframe::egui::Ui, _: &mut eframe::Frame) {}
 }
