@@ -328,3 +328,44 @@ later task, or until the assertion is changed on purpose. Each case stands on it
 
 About 45 cases. Most take 1 to 3 s; `S15`, `T1`, `T2` and `V14` take 10 to 40 s each.
 A full run should stay under 5 minutes.
+
+## As built (2026-12-20)
+
+49 headless cases in four crates (`tests/headless_window.rs`, `_sync.rs`, `_vdirsyncer.rs`,
+`_clock.rs`) over `tests/headless/mod.rs`, plus one unit test for U1 and U2. A full
+`scripts/test-headless` run takes about 2.6 minutes. Every case passes; none is red.
+
+Where the build differs from the design above:
+
+- **Four test crates, not one file**, so each group compiles alone.
+- **The seat has a keyboard only while an input call is in flight.** agent-desktop's
+  input devices belong to WayVNC, which has them only while a client is connected. The
+  app reads the gap as losing focus. `hold_keyboard` keeps a client connected; the blur
+  cases (W6, W8), S15 and T1 use it.
+- **Pointer position matters to the pixel probes.** A pointer resting on a button raises
+  a tooltip, and one over a list row changes its shade. Cases that hash the list or
+  count CPU ticks park the pointer first.
+- **T2 sets `LD_PRELOAD` and `FAKETIME` itself.** The `faketime` wrapper forks, so the
+  window would belong to another pid.
+- **V14 uses 10,000 server events**, not 2,000: with 2,000 the opening sync took 0.6 s.
+- **V9 deletes one of two events.** vdirsyncer refuses to sync a calendar whose every
+  event vanished on one side.
+- **S20 is two cases** (an answer, and a 401).
+- **The guard also checks folder paths**, not only storage types.
+- **A detached popup has a 27 px title bar here**, because agent-desktop's sway config
+  has `workspace_layout tabbed`.
+
+What the suite settled about the assumptions:
+
+- One failing calendar makes `vdirsyncer sync` exit 1 while the others still sync (V1).
+- `sync` and `metasync` accept `pair/collection` and touch only that one (V2).
+- Naming a collection the server lacks fails the whole run before anything syncs (V3),
+  so a stale local folder plus a hidden calendar stops every sync. The failure shows
+  (V12); the calendars not syncing is still an open product gap.
+- Two syncs at once are safe: each takes a lock on the status database (V4). A sync
+  that waits longer than about 5 s for that lock fails with "table meta already exists"
+  and the next one succeeds; seen in a one-off run with 40,000 events, not in the suite.
+- Saying yes to `discover` creates local folders only (V5).
+- The midnight wake-up fires and costs one CPU tick; the popup is otherwise idle (T1, T2).
+- vdirsyncer's error text reaches the launcher's log, a quick add leaves no dead
+  process, and a successful sync clears the red icon (S16, S7, S2).

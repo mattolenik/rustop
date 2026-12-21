@@ -545,3 +545,30 @@ pub fn list_hash() -> u64 {
     shot.rgb[LIST_TOP * shot.w * 3..(shot.h - LIST_BOTTOM) * shot.w * 3].hash(&mut h);
     h.finish()
 }
+
+/// Keeps a keyboard in the desktop's seat for as long as the returned connection lives.
+/// agent-desktop's input devices are WayVNC's, and WayVNC has them only while a VNC
+/// client is connected: between two input calls the seat has no keyboard at all, and
+/// sway tells the app nothing when focus moves. This is a client that just stays.
+pub fn hold_keyboard(_guard: &World) -> std::os::unix::net::UnixStream {
+    use std::io::{Read, Write};
+    let socket = format!("{}/agent-desktop/vnc.sock", std::env::var("XDG_RUNTIME_DIR").unwrap());
+    let vnc = std::os::unix::net::UnixStream::connect(&socket).unwrap_or_else(|e| panic!("{socket}: {e}"));
+    vnc.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let read = |n: usize| {
+        let mut bytes = vec![0; n];
+        (&vnc).read_exact(&mut bytes).expect("WayVNC's side of the handshake");
+        bytes
+    };
+    // RFB 3.8: versions, security type 1 (none), a shared session, then the server's init and name.
+    read(12);
+    (&vnc).write_all(b"RFB 003.008\n").unwrap();
+    let types = read(1)[0];
+    read(types.into());
+    (&vnc).write_all(&[1]).unwrap();
+    assert_eq!(read(4), [0; 4], "WayVNC refused the connection");
+    (&vnc).write_all(&[1]).unwrap();
+    let init = read(24);
+    read(u32::from_be_bytes(init[20..24].try_into().unwrap()) as usize);
+    vnc
+}
