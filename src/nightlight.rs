@@ -112,20 +112,44 @@ pub fn step(env: &Env, was: Option<bool>, now: bool) {
     }
 }
 
+/// A restore is on record with nothing fullscreen: it could not be done yet (sunsetr was not up).
+pub fn owed(env: &Env, now: bool) -> bool {
+    !now && !env.headless && env.state.join("paused").exists()
+}
+
+/// The worker loop. An owed restore is retried every `poll` until sunsetr answers: at login sway
+/// starts the bar and sunsetr together, and the bar's first report usually comes first.
+// shortcut: with a `paused` file and no sunsetr at all this tries a socket connect every `poll`, forever; cap it if that ever shows up.
+pub fn run(env: &Env, rx: mpsc::Receiver<bool>, poll: Duration) {
+    let mut was = None;
+    loop {
+        let first = if was.is_some_and(|w| owed(env, w)) {
+            match rx.recv_timeout(poll) {
+                Ok(v) => v,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    step(env, None, false);
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match rx.recv() {
+                Ok(v) => v,
+                Err(_) => return,
+            }
+        };
+        let now = latest(first, &rx);
+        if was != Some(now) {
+            step(env, was, now);
+            was = Some(now);
+        }
+    }
+}
+
 /// Returns the sender for "a window on a visible workspace is fullscreen".
 pub fn spawn_worker() -> mpsc::Sender<bool> {
     let (tx, rx) = mpsc::channel::<bool>();
-    std::thread::spawn(move || {
-        let env = Env::real();
-        let mut was = None;
-        while let Ok(first) = rx.recv() {
-            let now = latest(first, &rx);
-            if was != Some(now) {
-                step(&env, was, now);
-                was = Some(now);
-            }
-        }
-    });
+    std::thread::spawn(move || run(&Env::real(), rx, Duration::from_secs(2)));
     tx
 }
 
@@ -259,6 +283,37 @@ mod tests {
         step(&f.env, None, true);
         step(&f.env, None, false);
         assert!(!f.log().iter().any(|l| l.starts_with("preset d")));
+    }
+
+    #[test]
+    fn a_restore_owed_while_sunsetr_is_down_happens_when_it_comes_up() {
+        // Login after a crash mid-pause: sway starts the bar and sunsetr together, and the bar's
+        // first report can come before sunsetr listens.
+        let f = Fixture::new("late");
+        f.active("day");
+        std::fs::write(f.env.state.join("paused"), "default").unwrap();
+        let late = f.dir.join("late-sock");
+        let env = Env { socket: late.clone(), ..clone(&f.env) };
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || run(&env, rx, Duration::from_millis(30)));
+        tx.send(false).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(f.log().is_empty(), "no call while sunsetr is down");
+        assert_eq!(f.paused().as_deref(), Some("default"), "the restore is still owed");
+        let _listening = UnixListener::bind(&late).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(f.log().last().map(String::as_str), Some("preset default"));
+        assert_eq!(f.paused(), None);
+    }
+
+    #[test]
+    fn nothing_is_owed_without_a_pause_on_record_or_under_headless() {
+        let f = Fixture::new("owed");
+        assert!(!owed(&f.env, false));
+        std::fs::write(f.env.state.join("paused"), "warm").unwrap();
+        assert!(owed(&f.env, false));
+        assert!(!owed(&f.env, true)); // still fullscreen
+        assert!(!owed(&Env { headless: true, ..clone(&f.env) }, false));
     }
 
     fn clone(e: &Env) -> Env {
