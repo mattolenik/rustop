@@ -1,6 +1,7 @@
 mod agenda;
 mod events;
 mod lock;
+mod permissions;
 mod quickadd;
 mod sway_focus;
 mod theme;

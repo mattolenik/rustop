@@ -109,12 +109,14 @@ pub fn save(dir: &Path, uid: &str, ics: &str) -> std::io::Result<PathBuf> {
 /// What to pass `vdirsyncer sync` so it skips the hidden calendars: nothing when none
 /// is hidden, and None (don't sync) when all are, since no arguments means everything.
 // shortcut: the pair name is the one in Matt's vdirsyncer config, read it from there if it changes
+pub const PAIR: &str = "fastmail_cal";
+
 fn sync_args(ids: &[String], hidden: &BTreeSet<String>) -> Option<Vec<String>> {
     let (skip, shown): (Vec<_>, Vec<_>) = ids.iter().partition(|id| hidden.contains(*id));
     if skip.is_empty() {
         return Some(Vec::new());
     }
-    (!shown.is_empty()).then(|| shown.iter().map(|id| format!("fastmail_cal/{id}")).collect())
+    (!shown.is_empty()).then(|| shown.iter().map(|id| format!("{PAIR}/{id}")).collect())
 }
 
 /// `vdirsyncer sync` or `vdirsyncer metasync`, limited to the shown calendars.

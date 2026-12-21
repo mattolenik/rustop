@@ -3,7 +3,7 @@
 use crate::agenda::{self, Day};
 use crate::events::{self, Occurrence, Store};
 use crate::quickadd::{self, Draft, Span, SpanKind};
-use crate::{theme, write};
+use crate::{permissions, theme, write};
 use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone, Timelike, Utc};
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Key, Margin, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
@@ -37,7 +37,8 @@ fn start_sync(tx: &mpsc::Sender<Req>, failed: &Arc<AtomicBool>, meta: bool) {
 }
 
 /// The settings button: find calendars added on the server, then fetch their events,
-/// names and colours. `busy` is set for as long as it runs (several seconds).
+/// names and colours, and ask which calendars the server lets us write to.
+/// `busy` is set for as long as it runs (several seconds).
 fn start_discover(tx: &mpsc::Sender<Req>, busy: &Arc<AtomicBool>, ctx: egui::Context) {
     let (tx, busy) = (tx.clone(), busy.clone());
     busy.store(true, Ordering::Relaxed);
@@ -45,6 +46,10 @@ fn start_discover(tx: &mpsc::Sender<Req>, busy: &Arc<AtomicBool>, ctx: egui::Con
         if write::discover_now() {
             write::sync_now();
             write::metasync_now();
+            // A failed ask keeps the last answer.
+            if let Some(ids) = permissions::ask() {
+                let _ = events::write_readonly(&ids);
+            }
             let _ = tx.send(Req::Load);
         }
         busy.store(false, Ordering::Relaxed);
@@ -85,7 +90,7 @@ fn spawn_worker(ctx: egui::Context, local: chrono_tz::Tz) -> (mpsc::Sender<Req>,
             for req in std::iter::once(first).chain(req_rx.try_iter()) {
                 match req {
                     Req::Load => {
-                        let s = Arc::new(events::load(&events::data_root(), &events::read_hidden()));
+                        let s = Arc::new(events::load(&events::data_root(), &events::read_hidden(), &events::read_readonly()));
                         store = Some(s.clone());
                         let _ = rep_tx.send(Reply::Store(s));
                     }

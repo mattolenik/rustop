@@ -27,6 +27,8 @@ fn limit_for(ical: &ICalendar) -> usize {
     if slow { SLOW_RULE_LIMIT } else { EXPAND_LIMIT }
 }
 
+/// Read-only by name: what holds before the first discover has asked the server, and
+/// Contacts, which the server calls writable but Fastmail fills from the address book.
 pub const READ_ONLY: [&str; 2] = ["Contacts", "Holidays in United States"];
 
 pub struct Calendar {
@@ -102,13 +104,31 @@ fn write_config(name: &str, text: &str) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-/// Ids of the calendars unchecked in settings, one per line; a new calendar is shown.
+/// A set of calendar ids kept in `~/.config/fantical/<name>`, one per line.
+fn read_ids(name: &str) -> BTreeSet<String> {
+    std::fs::read_to_string(config_path(name)).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+fn write_ids(name: &str, ids: &BTreeSet<String>) -> std::io::Result<()> {
+    write_config(name, &ids.iter().map(|id| format!("{id}\n")).collect::<String>())
+}
+
+/// Ids of the calendars unchecked in settings; a new calendar is shown.
 pub fn read_hidden() -> BTreeSet<String> {
-    std::fs::read_to_string(config_path("hidden")).unwrap_or_default().lines().map(str::to_string).collect()
+    read_ids("hidden")
 }
 
 pub fn write_hidden(hidden: &BTreeSet<String>) -> std::io::Result<()> {
-    write_config("hidden", &hidden.iter().map(|id| format!("{id}\n")).collect::<String>())
+    write_ids("hidden", hidden)
+}
+
+/// Ids of the calendars the server lets us only read, as the last discover found them.
+pub fn read_readonly() -> BTreeSet<String> {
+    read_ids("readonly")
+}
+
+pub fn write_readonly(ids: &BTreeSet<String>) -> std::io::Result<()> {
+    write_ids("readonly", ids)
 }
 
 /// Id of the calendar chosen in settings for a quick add without a `#tag`; empty if none.
@@ -132,7 +152,7 @@ pub fn calendar_dirs(root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-pub fn load(root: &Path, hidden: &BTreeSet<String>) -> Store {
+pub fn load(root: &Path, hidden: &BTreeSet<String>, readonly: &BTreeSet<String>) -> Store {
     let dirs = calendar_dirs(root);
     let mut cals: Vec<(Calendar, Vec<String>)> = dirs
         .into_iter()
@@ -159,7 +179,7 @@ pub fn load(root: &Path, hidden: &BTreeSet<String>) -> Store {
                 .filter_map(|p| std::fs::read(p).ok())
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .collect();
-            let read_only = READ_ONLY.contains(&name.as_str());
+            let read_only = READ_ONLY.contains(&name.as_str()) || readonly.contains(&id);
             (
                 Calendar {
                     name,
@@ -481,7 +501,7 @@ mod tests {
 
     #[test]
     fn load_missing_root() {
-        let s = load(Path::new("/nonexistent"), &BTreeSet::new());
+        let s = load(Path::new("/nonexistent"), &BTreeSet::new(), &BTreeSet::new());
         assert!(s.calendars.is_empty());
         assert!(occurrences(&s, d(2026, 1, 1), d(2027, 1, 1), LA).is_empty());
     }
@@ -493,11 +513,26 @@ mod tests {
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/displayname"), "Holidays in United States\n").unwrap();
         std::fs::write(root.join("a/color"), "#711A76FF").unwrap();
-        let s = load(&root, &BTreeSet::new());
+        let s = load(&root, &BTreeSet::new(), &BTreeSet::new());
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(s.calendars.len(), 1);
         assert!(s.calendars[0].read_only);
         assert_eq!(s.calendars[0].color, Some([0x71, 0x1A, 0x76]));
+    }
+
+    #[test]
+    fn calendars_the_server_only_lets_us_read_are_read_only() {
+        let root = std::env::temp_dir().join(format!("fantical-readonly-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for id in ["feed", "mine"] {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+        }
+        let s = load(&root, &BTreeSet::new(), &BTreeSet::from(["feed".to_string()]));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(s.calendars.iter().map(|c| (c.id(), c.read_only)).collect::<Vec<_>>(), [("feed".into(), true), ("mine".into(), false)]);
+        // A quick add tagged for it is refused, and it is never the stand-in default.
+        assert_eq!(resolve(Some("feed"), &s.calendars, "").map(|c| c.id()), Err("feed is read-only".into()));
+        assert_eq!(resolve(None, &s.calendars, "feed").map(|c| c.id()), Ok("mine".into()));
     }
 
     #[test]
@@ -509,7 +544,7 @@ mod tests {
             std::fs::create_dir_all(root.join(id)).unwrap();
             std::fs::write(root.join(id).join("e.ics"), ev(id)).unwrap();
         }
-        let s = load(&root, &BTreeSet::from(["b".to_string()]));
+        let s = load(&root, &BTreeSet::from(["b".to_string()]), &BTreeSet::new());
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(s.calendars.iter().map(|c| (c.id(), c.hidden)).collect::<Vec<_>>(), [("a".into(), false), ("b".into(), true)]);
         let o = occurrences(&s, d(2026, 12, 1), d(2026, 12, 2), LA);
@@ -523,7 +558,7 @@ mod tests {
         use std::collections::BTreeMap;
         let today = chrono::Local::now().date_naive();
         let t0 = std::time::Instant::now();
-        let store = load(&data_root(), &read_hidden());
+        let store = load(&data_root(), &read_hidden(), &read_readonly());
         println!("load: {:?}", t0.elapsed());
         let occ = occurrences(&store, today, today + chrono::Days::new(42), local_tz());
         println!(
