@@ -1,0 +1,5 @@
+#!/bin/sh
+# xdg-open for the headless tests, linked as <world>/bin/xdg-open: writes what it was
+# asked to open to <world>/opened.log and opens nothing.
+WORLD=$(cd "$(dirname "$0")/.." && pwd -P)
+echo "$*" >>"$WORLD/opened.log"

@@ -1,0 +1,108 @@
+#!/bin/sh
+# The headless test suite: the real fantical binary and its two sway scripts on a
+# private sway (via ~/agent-desktop) that nobody is looking at.
+#
+#   test-headless          start the desktop, build, run every tests/headless_*.rs, stop
+#   test-headless start    only start the desktop (a stale one is stopped first)
+#   test-headless env      print `export` lines for running tests or tools against it
+#   test-headless stop     end everything it started and remove its runtime dir
+#
+# By hand, one crate or one case:
+#   scripts/test-headless start && eval "$(scripts/test-headless env)"
+#   cargo test --release --test headless_window -- --ignored --test-threads=1 w1
+#   scripts/test-headless stop
+#
+# Everything lives in a private XDG_RUNTIME_DIR, so sway's own sockets land there too
+# and the live session is never reached. FANTICAL_TEST_RUNTIME picks another folder,
+# so several desktops can run side by side.
+set -eu
+
+AD=${AGENT_DESKTOP:-$HOME/agent-desktop/bin/agent-desktop}
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+# Kept short: Unix socket paths are limited to 108 bytes.
+R=${FANTICAL_TEST_RUNTIME:-/run/user/$(id -u)/ftd}
+# `stop` removes $R, so it must be a folder this script made: never the live runtime dir.
+if [ -e "$R" ] && [ ! -e "$R/.fantical-test" ]; then
+  echo "test-headless: $R exists and is not a test-headless folder" >&2
+  exit 2
+fi
+export XDG_RUNTIME_DIR="$R" FANTICAL_TEST_RUNTIME="$R"
+export AGENT_DESKTOP_RESOLUTION=1280x800
+
+# Session variables from agent-desktop's state. The Wayland socket is given as an
+# absolute path, because each test's app runs with its own XDG_RUNTIME_DIR.
+# AGENT_DESKTOP_SESSION is left out on purpose: `agent-desktop stop` ends every
+# process that carries it, which would be this script (before it has cleaned up)
+# and whatever else was started from a shell that took these exports.
+desktop_env() {
+  python3 -I - "$R" <<'EOF'
+import json, shlex, sys
+r = sys.argv[1]
+d = json.load(open(r + "/agent-desktop/state.json"))
+env = {"XDG_RUNTIME_DIR": r, "FANTICAL_TEST_RUNTIME": r, "FANTICAL_TEST_DESKTOP": "1",
+       "WAYLAND_DISPLAY": r + "/" + d["display"], "SWAYSOCK": d["sway_sock"],
+       "DBUS_SESSION_BUS_ADDRESS": d.get("dbus", "")}
+for k, v in env.items():
+    if v:
+        print(f"export {k}={shlex.quote(v)}")
+EOF
+}
+
+stop() {
+  [ -e "$R/.fantical-test" ] || return 0
+  "$AD" stop || true
+  rm -rf "$R"
+}
+
+start() {
+  stop # a stale desktop from a crashed run
+  mkdir -m700 "$R"
+  : >"$R/.fantical-test"
+  "$AD" start
+  unset DISPLAY
+  eval "$(desktop_env)"
+  # The live popup rule, moved to fit the 1280x800 output. One rule per command:
+  # over IPC a comma ends the for_window, so the rest would run at once on nothing.
+  for c in 'floating enable' 'sticky enable' 'resize set 380 640' 'move position 880 20'; do
+    swaymsg -q "for_window [app_id=\"me.olenik.fantical\"] $c"
+  done
+  # Something to click on and to tile next to.
+  "$AD" run -- alacritty >/dev/null
+  # Columns like the live sway, instead of agent-desktop's tabs. (Its config still has
+  # `workspace_layout tabbed`, which cannot be changed at runtime: a detached popup
+  # gets wrapped in a one-tab container and shows a title bar.)
+  swaymsg -q 'layout splith'
+}
+
+case ${1:-} in
+start)
+  start
+  echo "test desktop up in $R"
+  ;;
+env)
+  desktop_env
+  ;;
+stop)
+  stop
+  ;;
+"")
+  trap stop EXIT
+  trap 'exit 130' INT TERM
+  start
+  cd "$REPO"
+  # Only the crates that exist, so the suite runs while it is still being written.
+  tests=
+  for t in headless_window headless_sync headless_vdirsyncer headless_clock; do
+    if [ -e "tests/$t.rs" ]; then tests="$tests --test $t"; fi
+  done
+  [ -n "$tests" ] || { echo "test-headless: no tests/headless_*.rs" >&2; exit 2; }
+  # Release: a debug build takes 2 s to expand the calendars, and timing tests would lie.
+  # One thread: every test shares the one desktop.
+  # shellcheck disable=SC2086
+  cargo test --release $tests -- --ignored --test-threads=1
+  ;;
+*)
+  echo "usage: test-headless [start|env|stop]" >&2
+  exit 2
+  ;;
+esac

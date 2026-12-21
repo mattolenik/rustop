@@ -1,0 +1,22 @@
+#!/bin/sh
+# Stand-in vdirsyncer for the headless tests, linked as <world>/bin/vdirsyncer.
+# Logs each call to <world>/calls.log, tab-separated:
+#   B <pid> <time> <arg>...             when it starts
+#   E <pid> <time> <exit> <y lines>     when it ends
+# In between it sources <world>/scenario/<subcommand> if there is one: plain sh that
+# may sleep, print to stderr, change files under $HOME, and `exit N` to fail.
+WORLD=$(cd "$(dirname "$0")/.." && pwd -P)
+export WORLD
+tab=$(printf '\t')
+line="B$tab$$$tab$(date +%s.%N)"
+for a in "$@"; do line="$line$tab$a"; done
+echo "$line" >>"$WORLD/calls.log"
+# How many times the caller said yes; a terminal would never end, so it is not read.
+yes=0
+[ -t 0 ] || yes=$(grep -c '^y$')
+trap 'echo "E$tab$$$tab$(date +%s.%N)$tab$?$tab$yes" >>"$WORLD/calls.log"' EXIT
+if [ -f "$WORLD/scenario/${1:-}" ]; then
+  . "$WORLD/scenario/$1"
+fi
+# Only an explicit `exit N` in the scenario fails the call.
+exit 0

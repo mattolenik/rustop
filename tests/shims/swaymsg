@@ -1,0 +1,13 @@
+#!/bin/sh
+# swaymsg for the headless tests, linked as <world>/bin/swaymsg. Answers `-t get_config`
+# from <world>/sway-config, so a test picks the focus mode the app sees; every other
+# call goes to the real swaymsg on the test desktop.
+WORLD=$(cd "$(dirname "$0")/.." && pwd -P)
+for a in "$@"; do
+  if [ "$a" = get_config ]; then
+    exec cat "$WORLD/sway-config"
+  fi
+done
+# Without SWAYSOCK the real swaymsg would go looking for a sway: the live one.
+[ -n "${SWAYSOCK:-}" ] || { echo "swaymsg shim: SWAYSOCK is not set" >&2; exit 97; }
+exec /usr/bin/swaymsg "$@"
