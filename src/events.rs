@@ -455,6 +455,28 @@ mod tests {
         );
     }
 
+    /// Pins what the expansion gives for two shapes the UI has no special case for.
+    #[test]
+    fn events_without_an_end_and_cancelled_events() {
+        let s = store(&[
+            wrap("BEGIN:VEVENT\r\nUID:n\r\nSUMMARY:NoEnd\r\nDTSTART;TZID=America/Los_Angeles:20261202T100000\r\nEND:VEVENT\r\n"),
+            wrap(
+                "BEGIN:VEVENT\r\nUID:c\r\nSUMMARY:Cancelled\r\nSTATUS:CANCELLED\r\nDTSTART;TZID=America/Los_Angeles:20261202T120000\r\nDTEND;TZID=America/Los_Angeles:20261202T130000\r\nEND:VEVENT\r\n",
+            ),
+        ]);
+        let o = occurrences(&s, d(2026, 12, 2), d(2026, 12, 3), LA);
+        let got: Vec<_> = o.iter().map(|o| (o.title.as_str(), o.start, o.end)).collect();
+        assert_eq!(
+            got,
+            vec![
+                // A timed event with no DTEND runs to the last second of its day.
+                ("NoEnd", dt(2026, 12, 2, 10, 0), d(2026, 12, 2).and_hms_opt(23, 59, 59).unwrap()),
+                // A cancelled event is listed like any other; flip this if they are ever hidden.
+                ("Cancelled", dt(2026, 12, 2, 12, 0), dt(2026, 12, 2, 13, 0)),
+            ]
+        );
+    }
+
     #[test]
     fn all_day_exclusive_end() {
         let s = store(&[wrap(
