@@ -67,6 +67,8 @@ fn main() -> std::io::Result<()> {
 
     let shared = state.clone();
     let mut requested = HashSet::new();
+    // The brightness panel writes DDC too: tell the brightness worker when it opens and closes.
+    let (panel_tx, mut panel_open) = (brightness.clone(), false);
     let on_update = move |u: Update| {
         let (bar, pending, pending_big) = &mut *shared.borrow_mut();
         match u {
@@ -82,6 +84,10 @@ fn main() -> std::io::Result<()> {
             }
             u => {
                 if let Update::Sway(sw) = &u {
+                    if sw.brightness_panel != panel_open {
+                        panel_open = sw.brightness_panel;
+                        let _ = panel_tx.send(brightness::Msg::Panel(panel_open));
+                    }
                     for w in &sw.scratch {
                         if requested.insert(w.app_id.clone()) {
                             let _ = icon_req.send(w.app_id.clone());
@@ -133,7 +139,7 @@ fn main() -> std::io::Result<()> {
                 Action::Exec(argv) => actions::spawn_detached(&argv),
                 Action::Popup { argv, app_id, center, right } => sway::open_popup(argv, app_id, center, right),
                 Action::Brightness(d) => {
-                    let _ = brightness.send(d);
+                    let _ = brightness.send(brightness::Msg::Step(d));
                 }
                 Action::Tray(cmd) => {
                     let _ = tray.send(cmd);

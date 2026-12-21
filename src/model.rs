@@ -129,7 +129,7 @@ pub enum Update {
     Net(Vec<Net>),
     Bluetooth(Bt),
     Volume(Option<Volume>),
-    /// Percent; `None`: no DDC/CI monitor, hide the item.
+    /// Percent; `None`: no DDC/CI monitor answered, the item shows `--`.
     Brightness(Option<u32>),
     /// `None`: weatherd missing, or no place set.
     Weather(Option<Weather>),

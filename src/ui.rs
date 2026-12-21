@@ -316,9 +316,9 @@ fn shows(item: Item, s: &BarState) -> bool {
         Item::Network => s.net.iter().any(|n| *n != Net::Hidden),
         Item::Cpu => s.cpu.is_some(),
         Item::Memory => s.mem.is_some(),
-        Item::Brightness => s.brightness.is_some(),
         Item::Volume => s.volume.is_some(),
-        Item::Weather | Item::Clock | Item::Power | Item::Notifications => true,
+        // Brightness shows "--" when the monitor is silent: it is the only way to its panel.
+        Item::Brightness | Item::Weather | Item::Clock | Item::Power | Item::Notifications => true,
     }
 }
 
@@ -501,8 +501,13 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
             }
         }
         Item::Brightness => {
-            let Some(b) = s.brightness else { return };
-            let r = text(ui, &format!("\u{f00df}  {b}%"), TEXT, None);
+            let r = match s.brightness {
+                Some(b) => text(ui, &format!("\u{f00df}  {b}%"), TEXT, None),
+                None => text(ui, "\u{f00df}  --", DIM, None),
+            };
+            if r.clicked() {
+                acts.push(actions::brightness_panel(r.rect.center().x, right));
+            }
             match wheel(ui, &r) {
                 d if d > 0.0 => acts.push(Action::Brightness(5)),
                 d if d < 0.0 => acts.push(Action::Brightness(-5)),
@@ -650,6 +655,12 @@ mod tests {
 
     fn mem(used: f32, total: f32, swap: f32, swap_total: f32) -> Mem {
         Mem { used_gib: used, total_gib: total, swap_used_gib: swap, swap_total_gib: swap_total }
+    }
+
+    #[test]
+    fn brightness_item_never_hides() {
+        // It is the only way to the brightness panel, and with it the night light.
+        assert!(shows(Item::Brightness, &BarState::default()));
     }
 
     #[test]

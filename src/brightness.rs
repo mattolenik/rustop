@@ -34,17 +34,55 @@ fn read() -> Option<(u32, u32)> {
     parse_vcp(&ddcutil(&["getvcp", "10", "--brief"])?)
 }
 
-/// Returns the sender for brightness steps (percent, positive = brighter).
-// shortcut: reads once at start and after each write, so changes made with the monitor's own buttons show only after the next scroll; poll if that matters.
-pub fn spawn_worker(tx: Sender<Update>) -> mpsc::Sender<i32> {
-    let (steps, rx) = mpsc::channel::<i32>();
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Msg {
+    /// Brightness step in percent, positive = brighter.
+    Step(i32),
+    /// The brightness-panel popup opened or closed; it writes DDC too.
+    Panel(bool),
+}
+
+/// One batch of messages: the summed step, and whether to read the monitor again first.
+/// A step taken while the panel is open, or the panel closing, must not use the cached value.
+pub fn plan(msgs: &[Msg], panel: &mut bool) -> (i32, bool) {
+    let (mut delta, mut reread) = (0, false);
+    for m in msgs {
+        match *m {
+            Msg::Step(d) => {
+                delta += d;
+                reread |= *panel;
+            }
+            Msg::Panel(open) => {
+                reread |= *panel && !open;
+                *panel = open;
+            }
+        }
+    }
+    (delta, reread)
+}
+
+/// Returns the sender for brightness steps and panel open/close notices.
+// shortcut: reads at start, after each write and around the panel, so changes made with the monitor's own buttons show only after the next scroll; poll if that matters.
+pub fn spawn_worker(tx: Sender<Update>) -> mpsc::Sender<Msg> {
+    let (steps, rx) = mpsc::channel::<Msg>();
     std::thread::spawn(move || {
         let mut state = read();
         if tx.send(Update::Brightness(state.map(|(c, m)| percent(c, m)))).is_err() {
             return;
         }
+        let mut panel = false;
         while let Ok(first) = rx.recv() {
-            let delta = first + rx.try_iter().sum::<i32>(); // coalesce a wheel burst
+            let batch: Vec<Msg> = std::iter::once(first).chain(rx.try_iter()).collect(); // coalesce a wheel burst
+            let (delta, reread) = plan(&batch, &mut panel);
+            if reread {
+                state = read();
+                if tx.send(Update::Brightness(state.map(|(c, m)| percent(c, m)))).is_err() {
+                    return;
+                }
+            }
+            if delta == 0 {
+                continue;
+            }
             let Some((cur, max)) = state.or_else(read) else { continue };
             let target = step(cur, max, delta);
             if target == cur {
@@ -76,6 +114,19 @@ mod tests {
         assert_eq!(parse_vcp(""), None);
         assert_eq!(parse_vcp("VCP 10 ERR"), None);
         assert_eq!(parse_vcp("VCP 10 C 5 0"), None);
+    }
+
+    #[test]
+    fn plan_rereads_around_the_panel() {
+        use Msg::*;
+        let mut open = false;
+        assert_eq!(plan(&[Step(5), Step(5)], &mut open), (10, false)); // plain wheel burst
+        assert_eq!(plan(&[Panel(true)], &mut open), (0, false));
+        assert!(open);
+        assert_eq!(plan(&[Step(5)], &mut open), (5, true)); // panel open: never step from a stale value
+        assert_eq!(plan(&[Panel(false)], &mut open), (0, true)); // panel closed: show what it left
+        assert!(!open);
+        assert_eq!(plan(&[Step(-5)], &mut open), (-5, false));
     }
 
     #[test]

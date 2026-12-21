@@ -72,6 +72,9 @@ pub fn airdrop_panel(center: f32, right: f32) -> Action {
 pub fn volume_panel(center: f32, right: f32) -> Action {
     popup("volume-panel", &[], center, right)
 }
+pub fn brightness_panel(center: f32, right: f32) -> Action {
+    popup("brightness-panel", &[], center, right)
+}
 pub fn vol_step(up: bool) -> Action {
     // wpctl -l caps at 100%; pactl has no upper limit
     exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", if up { "5%+" } else { "5%-" }])
@@ -157,6 +160,8 @@ mod tests {
         assert_eq!(activity("cpu", 1.0, 2.0), act);
         let vol = pop(&["/home/matt/.local/bin/volume-panel-toggle"], "me.olenik.volume-panel");
         assert_eq!(volume_panel(1.0, 2.0), vol);
+        let b = pop(&["/home/matt/.local/bin/brightness-panel-toggle"], "me.olenik.brightness-panel");
+        assert_eq!(brightness_panel(1.0, 2.0), b);
         assert_eq!(vol_step(true), exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]));
         assert_eq!(vol_step(false), exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%-"]));
         assert_eq!(calendar(1.0, 2.0), pop(&["/home/matt/.local/bin/fantical-toggle"], "me.olenik.fantical"));

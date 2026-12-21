@@ -3,8 +3,8 @@ use crate::model::Update;
 use crate::{brightness, net, notif, sway, sys, volume, weather};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 
-/// Returns the brightness worker's step sender.
-pub fn spawn_all(tx: Sender<Update>) -> std::sync::mpsc::Sender<i32> {
+/// Returns the brightness worker's sender.
+pub fn spawn_all(tx: Sender<Update>) -> std::sync::mpsc::Sender<brightness::Msg> {
     sway::spawn_worker(tx.clone());
     sys::spawn_worker(tx.clone());
     net::spawn_worker(tx.clone());

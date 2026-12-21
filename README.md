@@ -1,7 +1,7 @@
 # statusbar
 
 A status bar for sway, written in Rust with egui (layer-shell, EGL). It replaces yambar:
-workspaces, title, scratchpad (app icons with hover previews), CPU, memory, volume,
+workspaces, title, scratchpad (app icons with hover previews), CPU, memory, brightness, volume,
 network, clock, power and a system tray. One instance per compositor (flock on `$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.lock`).
 
 The tray speaks StatusNotifierItem and DBusMenu (the `system-tray` crate). The bar runs the
@@ -12,6 +12,13 @@ Right-click an empty part of the bar for its menu: tick the right-side items to 
 them, or pick Rearrange. In rearrange mode the items jiggle and can be dragged to a new place
 among the right-side items; Escape (or Done in the menu) ends it. The order and the hidden items
 are kept in `$XDG_CONFIG_HOME/statusbar/layout.json` (`~/.config/statusbar/layout.json`).
+
+## Brightness
+
+The brightness item shows the monitor's backlight over DDC/CI (`ddcutil`), or `--` when the
+monitor does not answer; it never hides, because a click on it opens `~/widgets/brightness-panel`
+(backlight slider and night light). Scroll steps ±5 %. The panel writes DDC too, so the bar
+reads the monitor again when the panel closes and before a scroll step while it is open.
 
 ## Build and install
 
