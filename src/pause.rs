@@ -57,6 +57,7 @@ mod tests {
         set_enabled(&d, false).unwrap();
         assert!(!enabled(&d));
         set_enabled(&d, false).unwrap(); // already off
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -85,5 +86,6 @@ mod tests {
         assert_eq!(case("", "day"), None);
         assert_eq!(case("rm -rf", "day"), None);
         assert_eq!(take_restore(&d, "day"), None); // no file
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
