@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn save_is_atomic() {
-        let dir = std::env::temp_dir().join(format!("fantical-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fantical-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = save(&dir, "abc", "hello").unwrap();
         assert_eq!(p, dir.join("abc.ics"));

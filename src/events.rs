@@ -530,7 +530,7 @@ mod tests {
 
     #[test]
     fn color_and_flags() {
-        let root = std::env::temp_dir().join(format!("fantical-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("fantical-color-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/displayname"), "Holidays in United States\n").unwrap();

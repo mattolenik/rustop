@@ -245,6 +245,14 @@ password.fetch = ["command", "echo", "s3cr=t"]
         dir.join("config")
     }
 
+    /// `ask_with` in a fresh `world`, which is removed again.
+    fn ask_in(name: &str, port: u16) -> Result<BTreeSet<String>, String> {
+        let config = world(name, port);
+        let answer = ask_with(&config);
+        std::fs::remove_dir_all(config.parent().unwrap()).unwrap();
+        answer
+    }
+
     #[test]
     fn asks_the_server_once_for_all_calendars_with_the_accounts_login() {
         let home = "/dav/calendars/user/me%40x.org/";
@@ -253,7 +261,7 @@ password.fetch = ["command", "echo", "s3cr=t"]
             response(&format!("{home}feed/"), &FEED),
             response(&format!("{home}mine/"), &MINE),
         ]));
-        assert_eq!(ask_with(&world("ok", port)), Ok(BTreeSet::from(["feed".to_string()])));
+        assert_eq!(ask_in("ok", port), Ok(BTreeSet::from(["feed".to_string()])));
         let request = server.join().unwrap().to_lowercase();
         assert!(request.starts_with(&format!("propfind {home} http/1.1\r\n")), "{request}");
         assert!(request.contains("\r\ndepth: 1\r\n"), "{request}");
@@ -276,10 +284,10 @@ password.fetch = ["command", "echo", "s3cr=t"]
     fn half_an_answer_or_a_refusal_is_an_error() {
         let home = "/dav/calendars/user/me%40x.org/";
         let (port, server) = serve("207 Multi-Status", multistatus(&[response(&format!("{home}feed/"), &FEED)]));
-        assert_eq!(ask_with(&world("half", port)), Err("the server did not answer for mine".to_string()));
+        assert_eq!(ask_in("half", port), Err("the server did not answer for mine".to_string()));
         server.join().unwrap();
         let (port, server) = serve("401 Unauthorized", String::new());
-        assert!(ask_with(&world("refused", port)).is_err());
+        assert!(ask_in("refused", port).is_err());
         server.join().unwrap();
         assert!(ask_with(Path::new("/nonexistent/config")).is_err());
     }
