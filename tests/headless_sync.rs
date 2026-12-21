@@ -227,6 +227,27 @@ fn s9_parser_fixes_hold_end_to_end() {
     holds_for("no file for the trip", SEC, || events_in(&w, "a").len() == 1 && w.calls().len() == 2);
 }
 
+/// S21: Enter that arrives in the same burst as the last typed character saves the whole
+/// text, not the text before that character. Without its last character the first input
+/// is no event at all, and the second is one with the wrong title. (Found by S9 failing
+/// one run in three: Enter was handled before the field took in the frame's characters.)
+#[test]
+#[ignore = "needs scripts/test-headless"]
+fn s21_enter_right_after_the_last_character_uses_the_whole_text() {
+    let w = World::new("s21");
+    w.calendar("a", "A");
+    let _app = w.open();
+    calls_done(&w, 1);
+    let titled = |summary: &str| events_in(&w, "a").iter().filter(|e| e.lines().any(|l| l == summary)).count();
+    for round in 1..=8 {
+        for (text, summary) in [("Lunch 12-12:30", "SUMMARY:Lunch"), ("Call 10am tomorrow", "SUMMARY:Call")] {
+            type_text(&format!("{text}\n"));
+            wait_until(&format!("\"{text}\" to be saved as typed, round {round}"), 2 * SEC, || titled(summary) == round);
+        }
+    }
+    assert_eq!(events_in(&w, "a").len(), 16, "an event beyond the sixteen typed");
+}
+
 /// S14: the default calendar, tags and read-only names route quick adds.
 #[test]
 #[ignore = "needs scripts/test-headless"]

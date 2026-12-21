@@ -417,14 +417,7 @@ impl App {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        let (esc, enter, up, down) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::Escape),
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::ArrowDown),
-            )
-        });
+        let (esc, up, down) = ctx.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
         if self.details.is_some() || self.settings {
             if esc {
                 self.details = None;
@@ -443,13 +436,6 @@ impl App {
                 self.draft = None;
                 self.spans.clear();
                 self.write_error = None;
-            }
-        }
-        if enter {
-            if !self.text.trim().is_empty() {
-                self.add();
-            } else if let Some(i) = self.highlight.and_then(|h| self.rows().get(h).copied()) {
-                self.details = Some(i);
             }
         }
         if up || down {
@@ -509,6 +495,15 @@ impl App {
             self.spans = spans;
             self.write_error = None;
             ui.ctx().request_repaint(); // this frame was laid out with the old spans
+        }
+        // Enter is taken here, after the field has taken in this frame's characters: handled
+        // any earlier, an Enter in the same frame as the last one acts on the text without it.
+        if ui.input(|i| i.key_pressed(Key::Enter)) {
+            if !self.text.trim().is_empty() {
+                self.add();
+            } else if let Some(i) = self.highlight.and_then(|h| self.rows().get(h).copied()) {
+                self.details = Some(i);
+            }
         }
         ui.add_space(4.0);
         match self.preview() {

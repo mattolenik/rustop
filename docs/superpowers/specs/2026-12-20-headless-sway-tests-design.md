@@ -225,6 +225,7 @@ the smaller items left out of the audit, C = judged from code only.
 | S17 | A sync still finishes when the popup closes under it (A) | stub sleeps 2 s then logs its end; close the popup at once | the call's end line appears |
 | S18 | Discover says yes, then syncs events, names and colours (C) | stub `discover` creates calendar folder C; `GEAR`, click Discover | calls in order: `discover` (with `y` lines on stdin), `sync`, `metasync`; then `x tomorrow 3pm #<C's name>` + Enter writes into C |
 | S20 | Discover asks the server which calendars we may only read, and quick add then refuses them (added 2026-12-20) | the world's vdirsyncer config and cached collection list point at a stand-in server on `127.0.0.1` that answers the PROPFIND with calendar B lacking `bind`; `GEAR`, click Discover; then `x tomorrow 3pm #<B's name>` + Enter | the server got one `PROPFIND` with `Depth: 1` and a login; `home/.config/fantical/readonly` holds B's id; no file is written into B. With the server answering 401, an existing `readonly` file is left as it was. |
+| S21 | Enter in the same burst as the last typed character saves the whole text (added 2026-12-20, after S9 failed one run in three) | sixteen times: type an input and Enter in one call, alternating `Lunch 12-12:30` and `Call 10am tomorrow` | each is saved with its own title; sixteen files in all |
 | S19 | 3,300 files load fast (audit: 0.19 s) | generate 3,300 events, 100 of them daily rules | the list is drawn (not "Loading…", by `list_changed` against the loading frame) within 2 s of the window appearing |
 
 ### The real vdirsyncer
@@ -331,7 +332,7 @@ A full run should stay under 5 minutes.
 
 ## As built (2026-12-20)
 
-49 headless cases in four crates (`tests/headless_window.rs`, `_sync.rs`, `_vdirsyncer.rs`,
+50 headless cases in four crates (`tests/headless_window.rs`, `_sync.rs`, `_vdirsyncer.rs`,
 `_clock.rs`) over `tests/headless/mod.rs`, plus one unit test for U1 and U2. A full
 `scripts/test-headless` run takes about 2.6 minutes. Every case passes; none is red.
 
@@ -367,6 +368,9 @@ What the suite settled about the assumptions:
 - Two syncs at once are safe: each takes a lock on the status database (V4). A sync
   that waits longer than about 5 s for that lock fails with "table meta already exists"
   and the next one succeeds; seen in a one-off run with 40,000 events, not in the suite.
+- A bug the suite found by being flaky: Enter was handled before the quick-add field
+  took in the frame's characters, so an Enter in the same frame as the last character
+  acted on the text without it. Fixed, and pinned by S21.
 - Saying yes to `discover` creates local folders only (V5).
 - The midnight wake-up fires and costs one CPU tick; the popup is otherwise idle (T1, T2).
 - vdirsyncer's error text reaches the launcher's log, a quick add leaves no dead
