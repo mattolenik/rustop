@@ -6,6 +6,7 @@ mod layout;
 mod lock;
 mod model;
 mod net;
+mod nightlight;
 mod notif;
 mod sway;
 mod sys;
@@ -69,6 +70,8 @@ fn main() -> std::io::Result<()> {
     let mut requested = HashSet::new();
     // The brightness panel writes DDC too: tell the brightness worker when it opens and closes.
     let (panel_tx, mut panel_open) = (brightness.clone(), false);
+    // The night light pauses while a window is fullscreen.
+    let (night, mut fullscreen) = (nightlight::spawn_worker(), None);
     let on_update = move |u: Update| {
         let (bar, pending, pending_big) = &mut *shared.borrow_mut();
         match u {
@@ -87,6 +90,10 @@ fn main() -> std::io::Result<()> {
                     if sw.brightness_panel != panel_open {
                         panel_open = sw.brightness_panel;
                         let _ = panel_tx.send(brightness::Msg::Panel(panel_open));
+                    }
+                    if fullscreen != Some(sw.fullscreen) {
+                        fullscreen = Some(sw.fullscreen);
+                        let _ = night.send(sw.fullscreen);
                     }
                     for w in &sw.scratch {
                         if requested.insert(w.app_id.clone()) {

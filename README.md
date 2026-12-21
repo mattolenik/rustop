@@ -20,6 +20,20 @@ monitor does not answer; it never hides, because a click on it opens `~/widgets/
 (backlight slider and night light). Scroll steps ±5 %. The panel writes DDC too, so the bar
 reads the monitor again when the panel closes and before a scroll step while it is open.
 
+## Night light and fullscreen
+
+The night light is sunsetr, controlled from the brightness panel. When the panel's "Off while an
+app is fullscreen" box is ticked, the bar switches sunsetr to its neutral `day` preset while a
+window on a visible workspace is fullscreen, and back when none is (`src/nightlight.rs`). Two
+files under `$XDG_STATE_HOME/brightness-panel/` connect bar and panel: `pause-fullscreen` exists
+while the box is ticked (the panel writes it), and `paused` holds the preset to return to while
+the bar holds the light off. `paused` outlives a reboot, so a crash mid-game is undone when the
+bar next starts. A mode picked by hand during a pause stands.
+
+The bar does nothing here unless sunsetr's event socket answers, and nothing at all under a
+headless sway (`WLR_BACKENDS=headless`): the VNC desktop shares the runtime dir with the live
+one, and its windows must not change the live screen.
+
 ## Build and install
 
     cargo install --path . --root ~/.local
