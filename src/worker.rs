@@ -1,4 +1,4 @@
-//! Slow work off the UI thread: one thread runs `ddcutil` and the `sunsetr` CLI, one follows
+//! Slow work off the UI thread: one thread for `ddcutil`, one for the `sunsetr` CLI, one following
 //! sunsetr's event socket.
 use crate::run::run;
 use crate::sunsetr::{self, State};
@@ -6,7 +6,7 @@ use crate::{ddc, pause};
 use eframe::egui;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -96,66 +96,97 @@ fn sunsetr_call(argv: &[String]) -> Result<String, String> {
     run(&argv.iter().map(String::as_str).collect::<Vec<_>>(), SUNSETR_LIMIT)
 }
 
+/// The backlight thread: reads once, then writes the newest value asked for. `None` in the inbox
+/// is "quit": what was queued before it is still written.
+fn serve_ddc(
+    inbox: Receiver<Option<u32>>,
+    out: &dyn Fn(Msg),
+    read: &dyn Fn() -> Result<(u32, u32), String>,
+    write: &dyn Fn(u32) -> Result<(), String>,
+) {
+    // Last (current, max) the monitor reported.
+    let mut vcp = read().ok();
+    out(Msg::Brightness(vcp.map(|(c, m)| ddc::percent(c, m)).ok_or_else(|| NO_MONITOR.to_string())));
+    while let Ok(first) = inbox.recv() {
+        let batch: Vec<Option<u32>> = std::iter::once(first).chain(inbox.try_iter()).collect();
+        if let Some(pct) = batch.iter().rev().flatten().next() {
+            vcp = vcp.or_else(|| read().ok());
+            let written = match vcp {
+                Some((_, max)) => write(ddc::raw_for(*pct, max)).and_then(|_| read()),
+                None => Err(String::new()),
+            };
+            match written {
+                Ok(v) => vcp = Some(v),
+                Err(_) => out(Msg::Brightness(Err(NO_MONITOR.into()))),
+            }
+            if let Some((c, m)) = vcp {
+                out(Msg::Brightness(Ok(ddc::percent(c, m))));
+            }
+        }
+        if batch.contains(&None) {
+            return;
+        }
+    }
+}
+
 enum In {
     Cmd(Cmd),
     Night(Option<State>),
+    Quit,
 }
 
-fn serve(inbox: Receiver<In>, out: impl Fn(Msg)) {
-    let dir = pause::dir();
-    out(Msg::Pause(pause::enabled(&dir)));
-    let config = || std::fs::read_to_string(sunsetr::config_path()).unwrap_or_default();
+/// What the night-light thread works with; tests swap in a recorder and a temp dir.
+struct Night<'a> {
+    sunsetr: &'a dyn Fn(&[String]) -> Result<String, String>,
+    /// `pause::dir()`.
+    state: PathBuf,
+    config: PathBuf,
+    place: PathBuf,
+}
+
+/// The night-light thread: `sunsetr` calls and the fullscreen toggle. Separate from the backlight
+/// thread so a slow monitor never holds up the night light. After `In::Quit` it finishes the batch
+/// and returns.
+fn serve_night(inbox: Receiver<In>, out: &dyn Fn(Msg), n: &Night) {
+    out(Msg::Pause(pause::enabled(&n.state)));
+    let config = || std::fs::read_to_string(&n.config).unwrap_or_default();
     out(Msg::Warmth(sunsetr::clamp_warmth(sunsetr::toml_number(&config(), "night_temp").unwrap_or(3300.0))));
-    // Last (current, max) the monitor reported.
-    let mut vcp = ddc::read().ok();
-    out(Msg::Brightness(vcp.map(|(c, m)| ddc::percent(c, m)).ok_or_else(|| NO_MONITOR.to_string())));
     // The active preset; None while sunsetr is not reachable, and then no `sunsetr` call is made.
     let mut active: Option<String> = None;
     let mut synced = false;
     while let Ok(first) = inbox.recv() {
-        let mut cmds = Vec::new();
+        let (mut cmds, mut quit) = (Vec::new(), false);
         for item in std::iter::once(first).chain(inbox.try_iter()) {
             match item {
                 In::Cmd(c) => cmds.push(c),
                 In::Night(s) => active = s.map(|s| s.preset),
+                In::Quit => quit = true,
             }
         }
         if active.is_some() && !synced {
             // shortcut: the place is synced only when the panel opens, move this to weatherd if that is too rare
             synced = true;
-            let place = std::fs::read_to_string(sunsetr::place_path()).unwrap_or_default();
+            let place = std::fs::read_to_string(&n.place).unwrap_or_default();
             if let Some(argv) = location_argv(&place, &config())
-                && let Err(e) = sunsetr_call(&argv)
+                && let Err(e) = (n.sunsetr)(&argv)
             {
                 out(Msg::Error(e));
             }
         }
         for cmd in coalesce(cmds) {
             match &cmd {
-                Cmd::Brightness(pct) => {
-                    vcp = vcp.or_else(|| ddc::read().ok());
-                    let written = match vcp {
-                        Some((_, max)) => ddc::write(ddc::raw_for(*pct, max)).and_then(|_| ddc::read()),
-                        None => Err(String::new()),
-                    };
-                    match written {
-                        Ok(v) => vcp = Some(v),
-                        Err(_) => out(Msg::Brightness(Err(NO_MONITOR.into()))),
-                    }
-                    if let Some((c, m)) = vcp {
-                        out(Msg::Brightness(Ok(ddc::percent(c, m))));
-                    }
-                }
+                Cmd::Brightness(_) => {} // the backlight thread's
                 Cmd::Pause(on) => {
-                    if let Err(e) = pause::set_enabled(&dir, *on) {
+                    if let Err(e) = pause::set_enabled(&n.state, *on) {
                         out(Msg::Error(format!("fullscreen toggle: {e}")));
                     }
-                    out(Msg::Pause(pause::enabled(&dir)));
-                    // Unticked during a pause: bring the night light back now.
+                    out(Msg::Pause(pause::enabled(&n.state)));
+                    // Unticked during a pause: bring the night light back now. While sunsetr is
+                    // unreachable `paused` stays, and the bar restores when it can.
                     if let (false, Some(now)) = (*on, &active)
-                        && let Some(saved) = pause::take_restore(&dir, now)
+                        && let Some(saved) = pause::take_restore(&n.state, now)
                     {
-                        match sunsetr_call(&strings(&["sunsetr", "preset", &saved])) {
+                        match (n.sunsetr)(&strings(&["sunsetr", "preset", &saved])) {
                             Ok(_) => active = Some(saved),
                             Err(e) => out(Msg::Error(e)),
                         }
@@ -163,7 +194,7 @@ fn serve(inbox: Receiver<In>, out: impl Fn(Msg)) {
                 }
                 Cmd::Mode(_) | Cmd::Warmth(_) => {
                     let Some(now) = active.clone() else { continue };
-                    match argvs(&cmd, &now).iter().try_for_each(|a| sunsetr_call(a).map(drop)) {
+                    match argvs(&cmd, &now).iter().try_for_each(|a| (n.sunsetr)(a).map(drop)) {
                         // Until the event arrives: a second click must not toggle the preset back.
                         Ok(()) => {
                             if let Cmd::Mode(m) = cmd {
@@ -175,42 +206,76 @@ fn serve(inbox: Receiver<In>, out: impl Fn(Msg)) {
                 }
             }
         }
+        if quit {
+            return;
+        }
     }
 }
 
-/// Starts the worker. Every `Msg` is followed by a repaint request.
-pub fn spawn(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Msg>) {
-    let (cmd_tx, cmd_rx) = channel::<Cmd>();
+/// The UI's end of the worker threads.
+pub struct Worker {
+    ddc: Sender<Option<u32>>,
+    night: Sender<In>,
+    pub rx: Receiver<Msg>,
+    /// Disconnects when both command threads have returned.
+    done: Receiver<()>,
+}
+
+impl Worker {
+    pub fn send(&self, cmd: Cmd) {
+        let _ = match cmd {
+            Cmd::Brightness(pct) => self.ddc.send(Some(pct)).map_err(drop),
+            other => self.night.send(In::Cmd(other)).map_err(drop),
+        };
+    }
+
+    /// For exit: lets what is queued reach the monitor and sunsetr, waiting at most `limit`.
+    pub fn finish(&self, limit: Duration) {
+        let _ = self.ddc.send(None);
+        let _ = self.night.send(In::Quit);
+        let _ = self.done.recv_timeout(limit);
+    }
+}
+
+/// Starts the worker threads. Every `Msg` is followed by a repaint request.
+pub fn spawn(ctx: egui::Context) -> Worker {
+    let (ddc_tx, ddc_rx) = channel::<Option<u32>>();
+    let (night_tx, night_rx) = channel::<In>();
     let (msg_tx, msg_rx) = channel::<Msg>();
-    let (in_tx, in_rx) = channel::<In>();
-    // Events go straight to the UI as well, so the night light shows while a slow DDC call runs.
-    let (events, ui, repaint) = (in_tx.clone(), msg_tx.clone(), ctx.clone());
+    let (done_tx, done_rx) = channel::<()>();
+    let out = |tx: Sender<Msg>, ctx: egui::Context| {
+        move |m| {
+            let _ = tx.send(m);
+            ctx.request_repaint();
+        }
+    };
+    // Events go straight to the UI as well as to the night-light thread.
+    let (events, ui) = (night_tx.clone(), out(msg_tx.clone(), ctx.clone()));
     std::thread::spawn(move || {
         follow(&sunsetr::socket_path(), |s| {
             let _ = events.send(In::Night(s.clone()));
-            let _ = ui.send(Msg::Night(s));
-            repaint.request_repaint();
+            ui(Msg::Night(s));
         })
     });
+    let (ui, done) = (out(msg_tx.clone(), ctx.clone()), done_tx.clone());
     std::thread::spawn(move || {
-        for c in cmd_rx {
-            if in_tx.send(In::Cmd(c)).is_err() {
-                break;
-            }
-        }
+        serve_ddc(ddc_rx, &ui, &ddc::read, &ddc::write);
+        drop(done);
     });
+    let ui = out(msg_tx, ctx);
     std::thread::spawn(move || {
-        serve(in_rx, |m| {
-            let _ = msg_tx.send(m);
-            ctx.request_repaint();
-        })
+        let night =
+            Night { sunsetr: &sunsetr_call, state: pause::dir(), config: sunsetr::config_path(), place: sunsetr::place_path() };
+        serve_night(night_rx, &ui, &night);
+        drop(done_tx);
     });
-    (cmd_tx, msg_rx)
+    Worker { ddc: ddc_tx, night: night_tx, rx: msg_rx, done: done_rx }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
     use std::io::Write;
     use std::os::unix::net::UnixListener;
     use std::time::{Duration, Instant};
@@ -285,6 +350,105 @@ mod tests {
         assert!(seen[0].is_some());
         assert!(started.elapsed() < Duration::from_secs(2));
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Runs `serve_ddc` over a queued inbox with a fake monitor at 75/100; returns (calls, messages).
+    fn ddc_run(inbox: Vec<Option<u32>>, write_ok: bool) -> (Vec<String>, Vec<Msg>) {
+        let (tx, rx) = channel();
+        inbox.into_iter().for_each(|i| tx.send(i).unwrap());
+        let (calls, msgs, level) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()), Cell::new(75));
+        serve_ddc(
+            rx,
+            &|m| msgs.borrow_mut().push(m),
+            &|| {
+                calls.borrow_mut().push("read".to_string());
+                Ok((level.get(), 100))
+            },
+            &|raw| {
+                calls.borrow_mut().push(format!("write {raw}"));
+                if write_ok {
+                    level.set(raw);
+                    Ok(())
+                } else {
+                    Err("bus error".into())
+                }
+            },
+        );
+        (calls.into_inner(), msgs.into_inner())
+    }
+
+    #[test]
+    fn ddc_quit_still_writes_the_newest_value() {
+        // The panel closes right after a drag: the last value must reach the monitor.
+        let (calls, msgs) = ddc_run(vec![Some(10), Some(40), None], true);
+        assert_eq!(calls, ["read", "write 40", "read"]);
+        assert_eq!(msgs, [Msg::Brightness(Ok(75)), Msg::Brightness(Ok(40))]);
+    }
+
+    #[test]
+    fn ddc_failed_write_reports_then_shows_the_last_value_read() {
+        let (_, msgs) = ddc_run(vec![Some(40), None], false);
+        assert_eq!(msgs, [Msg::Brightness(Ok(75)), Msg::Brightness(Err(NO_MONITOR.into())), Msg::Brightness(Ok(75))]);
+    }
+
+    /// Runs `serve_night` over a queued inbox in an empty temp dir; returns (sunsetr calls, state dir).
+    fn night_run(name: &str, paused: Option<&str>, inbox: Vec<In>) -> (Vec<String>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("brightness-panel-test-{}-night-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(p) = paused {
+            std::fs::write(dir.join("paused"), p).unwrap();
+        }
+        let (tx, rx) = channel();
+        inbox.into_iter().for_each(|i| tx.send(i).unwrap());
+        let calls = RefCell::new(Vec::new());
+        let night = Night {
+            sunsetr: &|argv| {
+                calls.borrow_mut().push(argv.join(" "));
+                Ok(String::new())
+            },
+            state: dir.clone(),
+            config: dir.join("no-config"),
+            place: dir.join("no-place"),
+        };
+        serve_night(rx, &|_| {}, &night);
+        (calls.into_inner(), dir)
+    }
+
+    fn state(preset: &str) -> In {
+        In::Night(Some(State { preset: preset.into(), ..sunsetr::parse_event(NIGHT).unwrap() }))
+    }
+
+    #[test]
+    fn night_makes_no_call_while_sunsetr_is_unreachable() {
+        use sunsetr::Mode::On;
+        let (calls, _) = night_run("down", Some("warm"), vec![
+            In::Cmd(Cmd::Mode(On)),
+            In::Cmd(Cmd::Warmth(3000)),
+            In::Cmd(Cmd::Pause(false)),
+            In::Quit,
+        ]);
+        assert!(calls.is_empty(), "{calls:?}");
+    }
+
+    #[test]
+    fn night_double_click_does_not_toggle_back() {
+        use sunsetr::Mode::On;
+        let (calls, _) = night_run("twice", None, vec![state("default"), In::Cmd(Cmd::Mode(On)), In::Cmd(Cmd::Mode(On)), In::Quit]);
+        assert_eq!(calls, ["sunsetr preset warm"]);
+    }
+
+    #[test]
+    fn night_quit_still_sets_the_newest_warmth() {
+        let (calls, _) = night_run("flush", None, vec![state("default"), In::Cmd(Cmd::Warmth(3000)), In::Cmd(Cmd::Warmth(3500)), In::Quit]);
+        assert_eq!(calls, ["sunsetr set -t default night_temp=3500", "sunsetr set -t warm static_temp=3500"]);
+    }
+
+    #[test]
+    fn night_unticking_during_a_pause_restores_at_once() {
+        let (calls, dir) = night_run("untick", Some("warm"), vec![state("day"), In::Cmd(Cmd::Pause(false)), In::Quit]);
+        assert_eq!(calls, ["sunsetr preset warm"]);
+        assert!(!dir.join("paused").exists());
     }
 
     #[test]

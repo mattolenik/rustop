@@ -1,9 +1,8 @@
 //! The panel window.
 use crate::sunsetr::{self, Mode, State};
-use crate::worker::{self, Cmd, Msg};
+use crate::worker::{self, Cmd, Msg, Worker};
 use crate::{sway_focus, theme};
 use eframe::egui::{self, Align, Button, Layout, RichText, Slider, Ui, vec2};
-use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -21,11 +20,27 @@ const MAX_HEIGHT: f32 = 400.0;
 const MARGIN: f32 = 12.0;
 /// How long a released slider keeps showing what the user set while the monitor has not confirmed it.
 const HOLD: Duration = Duration::from_secs(2);
+/// Longest the closing window waits for queued work: a healthy DDC write and read-back fit well inside.
+const EXIT_FLUSH: Duration = Duration::from_secs(3);
 
 /// Window height that fits `content`, or None when within 1 px of `last`.
 fn fit_height(content: f32, last: f32) -> Option<f32> {
     let h = (content + 2.0 * MARGIN).clamp(MIN_HEIGHT, MAX_HEIGHT).ceil();
     ((h - last).abs() > 1.0).then_some(h)
+}
+
+/// The height to request now, given the fitted one (`want`, None when the window fits): each
+/// target is asked for at most three times. One request can be dropped (see `ui`), and a window
+/// that cannot take the size (tiled) must not be asked every frame, since asking repaints.
+fn refit(want: Option<f32>, asked: &mut (f32, u8)) -> Option<f32> {
+    let h = want?;
+    if asked.0 != h {
+        *asked = (h, 0);
+    }
+    (asked.1 < 3).then(|| {
+        asked.1 += 1;
+        h
+    })
 }
 
 /// The value a slider shows: the worker's (`confirmed`), or what the user just set (`pending`,
@@ -42,8 +57,7 @@ pub struct App {
     focused: bool,
     click_to_focus: Arc<AtomicBool>,
     blurred: Option<Instant>,
-    tx: Sender<Cmd>,
-    rx: Receiver<Msg>,
+    worker: Worker,
     /// Backlight percent last read back, what the user set and when, and whether the slider is held.
     brightness: Option<u32>,
     brightness_set: Option<(u32, Instant)>,
@@ -55,18 +69,19 @@ pub struct App {
     night: Option<Option<State>>,
     night_error: Option<String>,
     pause: bool,
+    /// The last height requested from the compositor and how often.
+    asked: (f32, u8),
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
         theme::apply(&cc.egui_ctx);
-        let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
+        let worker = worker::spawn(cc.egui_ctx.clone());
         App {
             focused: false,
             click_to_focus: sway_focus::click_to_focus(),
             blurred: None,
-            tx,
-            rx,
+            worker,
             brightness: None,
             brightness_set: None,
             brightness_held: false,
@@ -75,6 +90,7 @@ impl App {
             night: None,
             night_error: None,
             pause: false,
+            asked: (0.0, 0),
         }
     }
 
@@ -93,7 +109,7 @@ impl App {
     }
 
     fn drain(&mut self) {
-        while let Ok(m) = self.rx.try_recv() {
+        while let Ok(m) = self.worker.rx.try_recv() {
             match m {
                 Msg::Brightness(Ok(p)) => self.brightness = Some(p),
                 Msg::Brightness(Err(e)) => {
@@ -118,7 +134,7 @@ impl App {
         if !matches!(cmd, Cmd::Brightness(_)) {
             self.night_error = None; // a new try: the old failure no longer describes the screen
         }
-        let _ = self.tx.send(cmd);
+        self.worker.send(cmd);
     }
 
     fn draw(&mut self, ui: &mut Ui) {
@@ -208,6 +224,12 @@ impl eframe::App for App {
         }
     }
 
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        // Closed right after a drag: the last value must still reach the monitor. The bar reads
+        // the monitor when this window goes away, which is after this returns.
+        self.worker.finish(EXIT_FLUSH);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let content = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BASE).inner_margin(MARGIN))
@@ -219,7 +241,7 @@ impl eframe::App for App {
         }
         // Measured against the real window: a request made on the first frame, before the
         // compositor has configured the window, is dropped.
-        if let Some(h) = fit_height(content, ui.ctx().content_rect().height()) {
+        if let Some(h) = refit(fit_height(content, ui.ctx().content_rect().height()), &mut self.asked) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(WIDTH, h)));
         }
     }
@@ -243,6 +265,17 @@ mod tests {
         // The monitor settled on another value: stop insisting after the hold.
         assert_eq!(shown(Some(58), just, false, t + HOLD), Some(58));
         assert_eq!(shown(Some(58), just, true, t + HOLD), Some(60)); // but never under the hand
+    }
+
+    #[test]
+    fn refit_gives_up_on_a_refused_height() {
+        let mut asked = (0.0, 0);
+        for _ in 0..3 {
+            assert_eq!(refit(Some(206.0), &mut asked), Some(206.0));
+        }
+        assert_eq!(refit(Some(206.0), &mut asked), None); // refused (a tiled window): stop asking, stop repainting
+        assert_eq!(refit(Some(156.0), &mut asked), Some(156.0)); // the content changed: ask again
+        assert_eq!(refit(None, &mut asked), None); // it fits
     }
 
     #[test]
