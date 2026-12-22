@@ -186,9 +186,9 @@ impl Setup {
         ui.add(Label::new(RichText::new(format!("Pairing with {name}")).size(15.0)).truncate());
         let code = self.confirm.as_ref().unwrap_or(&self.code);
         if code.len() == 6 {
-            ui.label(RichText::new(format!("{} {}", &code[..3], &code[3..])).size(30.0).color(t.accent));
+            ui.label(RichText::new(format!("{} {}", &code[..3], &code[3..])).size(30.0).color(t.blue));
         } else if !code.is_empty() {
-            ui.label(RichText::new(code).size(30.0).color(t.accent));
+            ui.label(RichText::new(code).size(30.0).color(t.blue));
         }
         match &self.confirm {
             Some(code) => {
