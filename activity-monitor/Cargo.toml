@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts", "clipboard"] }
 libc = "0.2"
+rustop-theme = { path = "../rustop-theme" }
 
 [profile.release]
 strip = true

@@ -64,7 +64,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext, sort: SortSpec) -> App {
-        theme::apply(&cc.egui_ctx);
+        rustop_theme::init(&cc.egui_ctx);
         let mut app = App::build();
         app.view.sort = sort;
         app
@@ -269,52 +269,54 @@ impl App {
     }
 
     fn header(&self, ui: &mut egui::Ui) {
+        let t = rustop_theme::cur();
         let s = &self.snap;
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
 
         ui.horizontal(|ui| {
-            label(ui, format!("CPU {:>3.0}%", s.cpu_pct), theme::TEXT);
+            label(ui, format!("CPU {:>3.0}%", s.cpu_pct), t.text);
             sparkline(ui, &self.sys.cpu_history);
             ui.add_space(12.0);
-            label(ui, format!("Load {:.2} {:.2} {:.2}", s.load[0], s.load[1], s.load[2]), theme::TEXT);
+            label(ui, format!("Load {:.2} {:.2} {:.2}", s.load[0], s.load[1], s.load[2]), t.text);
             ui.add_space(12.0);
-            label(ui, format!("Up {}", fmt::uptime(s.uptime_secs)), theme::OVERLAY0);
+            label(ui, format!("Up {}", fmt::uptime(s.uptime_secs)), t.dim);
         });
 
         ui.horizontal(|ui| {
             core_bars(ui, &s.core_pct);
             ui.add_space(12.0);
-            label(ui, format!("iowait {:.0}%", s.iowait_pct), theme::OVERLAY0);
+            label(ui, format!("iowait {:.0}%", s.iowait_pct), t.dim);
         });
 
         ui.horizontal(|ui| {
-            label(ui, format!("Mem {}/{}", fmt::bytes(s.mem_used), fmt::bytes(s.mem_total)), theme::TEXT);
+            label(ui, format!("Mem {}/{}", fmt::bytes(s.mem_used), fmt::bytes(s.mem_total)), t.text);
             sparkline(ui, &self.sys.mem_history);
             ui.add_space(12.0);
-            let swap_color = if s.swap_used > 0 { theme::YELLOW } else { theme::OVERLAY0 };
+            let swap_color = if s.swap_used > 0 { t.warn } else { t.dim };
             label(ui, format!("Swap {}/{}", fmt::bytes(s.swap_used), fmt::bytes(s.swap_total)), swap_color);
         });
 
         ui.horizontal(|ui| {
             let psi = [("cpu", s.psi_cpu), ("mem", s.psi_mem), ("io", s.psi_io)];
             if psi.iter().any(|(_, v)| v.is_some()) {
-                label(ui, "Pressure".into(), theme::OVERLAY0);
+                label(ui, "Pressure".into(), t.dim);
                 for (name, v) in psi {
                     if let Some(v) = v {
-                        label(ui, format!("{name} {v:.0}%"), theme::psi_color(v));
+                        label(ui, format!("{name} {v:.0}%"), theme::psi_color(&t, v));
                     }
                 }
                 ui.add_space(12.0);
             }
             if let (Some(r), Some(w)) = (s.disk_read_bps, s.disk_write_bps) {
-                label(ui, format!("Disk r {}  w {}", fmt::rate(r), fmt::rate(w)), theme::TEXT);
+                label(ui, format!("Disk r {}  w {}", fmt::rate(r), fmt::rate(w)), t.text);
             }
         });
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let t = rustop_theme::cur();
         ui.horizontal(|ui| {
-            label(ui, "Filter".into(), theme::OVERLAY0);
+            label(ui, "Filter".into(), t.dim);
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.view.filter)
                     .id(Id::unique(FILTER_ID))
@@ -356,6 +358,7 @@ impl App {
     }
 
     fn column_header(&mut self, ui: &mut egui::Ui) {
+        let t = rustop_theme::cur();
         let width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
         let cols = Columns::new(rect);
@@ -373,7 +376,7 @@ impl App {
             } else {
                 (pos2(r.left() + PAD, r.center().y), Align2::LEFT_CENTER)
             };
-            painter.text(pos, align, format!("{text}{arrow}"), font.clone(), theme::OVERLAY0);
+            painter.text(pos, align, format!("{text}{arrow}"), font.clone(), t.dim);
             if let Some(k) = key
                 && ui.interact(r, Id::unique(("sort", text)), Sense::click()).clicked()
             {
@@ -400,7 +403,7 @@ impl App {
                 Align2::RIGHT_CENTER,
                 "sorting paused",
                 FontId::monospace(11.0),
-                theme::OVERLAY0,
+                t.dim,
             );
         }
         if let Some(k) = clicked {
@@ -465,6 +468,7 @@ impl App {
 
     /// Paints one row. Returns the toggle's hit area if the row has children.
     fn draw_row(&self, ui: &egui::Ui, rect: Rect, row: &Row, hovered: bool) -> Option<Rect> {
+        let t = rustop_theme::cur();
         let painter = ui.painter_at(rect);
         let cols = Columns::new(rect);
         let font = FontId::monospace(13.0);
@@ -472,11 +476,11 @@ impl App {
         let dying = self.dying.contains(&row.key);
 
         if selected {
-            painter.rect_filled(rect, 0.0, theme::SURFACE1);
+            painter.rect_filled(rect, 0.0, t.raised);
         } else if hovered {
-            painter.rect_filled(rect, 0.0, theme::SURFACE0);
+            painter.rect_filled(rect, 0.0, t.surface);
         }
-        let text = if dying { theme::OVERLAY0 } else { theme::TEXT };
+        let text = if dying { t.dim } else { t.text };
         let y = rect.center().y;
         let right = |r: Rect| pos2(r.right() - PAD, y);
         let left = |r: Rect| pos2(r.left() + PAD, y);
@@ -485,20 +489,20 @@ impl App {
 
         // Name cell: tree guides, toggle, name, (count).
         let name_painter = painter.with_clip_rect(cols.name.intersect(rect));
-        let guides = name_painter.text(left(cols.name), Align2::LEFT_CENTER, &row.prefix, font.clone(), theme::SURFACE1);
+        let guides = name_painter.text(left(cols.name), Align2::LEFT_CENTER, &row.prefix, font.clone(), t.raised);
         let toggle_x = if row.prefix.is_empty() { cols.name.left() + PAD } else { guides.right() };
         let toggle_rect = Rect::from_min_size(pos2(toggle_x, rect.top()), Vec2::new(16.0, ROW_H));
         let toggle = row.count.map(|_| {
             let glyph = if row.expanded { "▾" } else { "▸" };
-            name_painter.text(toggle_rect.left_center(), Align2::LEFT_CENTER, glyph, font.clone(), theme::OVERLAY0);
+            name_painter.text(toggle_rect.left_center(), Align2::LEFT_CENTER, glyph, font.clone(), t.dim);
             toggle_rect
         });
         let name_color = if dying {
-            theme::OVERLAY0
+            t.dim
         } else if row.matches {
-            theme::BLUE
+            t.accent
         } else {
-            theme::TEXT
+            t.text
         };
         let name_end = name_painter.text(
             pos2(toggle_rect.right(), y),
@@ -513,14 +517,14 @@ impl App {
                 Align2::LEFT_CENTER,
                 format!("({n})"),
                 font.clone(),
-                theme::OVERLAY0,
+                t.dim,
             );
         }
 
         // CPU cell: red fill scaled by usage.
         let cpu_bg = cols.cpu.shrink2(Vec2::new(2.0, 1.0));
-        painter.rect_filled(cpu_bg, 2.0, theme::cpu_fill(row.cpu));
-        let cpu_text = if dying { theme::OVERLAY0 } else { theme::cpu_text(row.cpu) };
+        painter.rect_filled(cpu_bg, 2.0, theme::cpu_fill(&t, row.cpu));
+        let cpu_text = if dying { t.dim } else { theme::cpu_text(&t, row.cpu) };
         painter.text(right(cols.cpu), Align2::RIGHT_CENTER, format!("{:.1}", row.cpu), font.clone(), cpu_text);
 
         painter.text(right(cols.mem), Align2::RIGHT_CENTER, fmt::bytes(row.rss), font.clone(), text);
@@ -560,9 +564,10 @@ fn label(ui: &mut egui::Ui, text: String, color: Color32) {
 
 /// A 60-sample line on a 0–100 scale.
 fn sparkline(ui: &mut egui::Ui, h: &History) {
+    let t = rustop_theme::cur();
     let (resp, painter) = ui.allocate_painter(Vec2::new(120.0, 18.0), Sense::hover());
     let r = resp.rect;
-    painter.rect_filled(r, 2.0, theme::SURFACE0);
+    painter.rect_filled(r, 2.0, t.surface);
     let vals = h.values();
     if vals.len() < 2 {
         return;
@@ -574,11 +579,12 @@ fn sparkline(ui: &mut egui::Ui, h: &History) {
         .enumerate()
         .map(|(i, v)| pos2(x0 + step * i as f32, r.bottom() - r.height() * v.clamp(0.0, 100.0) / 100.0))
         .collect();
-    painter.line(points, Stroke::new(1.5, theme::BLUE));
+    painter.line(points, Stroke::new(1.5, t.blue));
 }
 
 /// One small vertical bar per core, filled to its usage.
 fn core_bars(ui: &mut egui::Ui, cores: &[f32]) {
+    let t = rustop_theme::cur();
     let (w, gap, h) = (8.0, 3.0, 18.0);
     let width = cores.len() as f32 * (w + gap);
     let (resp, painter) = ui.allocate_painter(Vec2::new(width, h), Sense::hover());
@@ -586,10 +592,10 @@ fn core_bars(ui: &mut egui::Ui, cores: &[f32]) {
     for (i, pct) in cores.iter().enumerate() {
         let x = r.left() + i as f32 * (w + gap);
         let bar = Rect::from_min_size(pos2(x, r.top()), Vec2::new(w, h));
-        painter.rect_filled(bar, 1.0, theme::SURFACE0);
+        painter.rect_filled(bar, 1.0, t.surface);
         let fill_h = h * pct.clamp(0.0, 100.0) / 100.0;
         let fill = Rect::from_min_size(pos2(x, r.bottom() - fill_h), Vec2::new(w, fill_h));
-        painter.rect_filled(fill, 1.0, theme::BLUE);
+        painter.rect_filled(fill, 1.0, t.blue);
     }
 }
 
@@ -598,6 +604,7 @@ impl App {
     /// which eframe also runs while the window is hidden, replaying the last
     /// frame's input.
     fn frame(&mut self, ui: &mut egui::Ui) {
+        let t = rustop_theme::cur();
         let focused = ui.ctx().input(|i| i.focused);
         self.blurred = crate::sway_focus::blur_since(self.blurred, self.was_focused, focused, Instant::now());
         if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
@@ -614,7 +621,7 @@ impl App {
         self.handle_keys(ui.ctx());
         self.refresh_rows();
         egui::Panel::top("header")
-            .frame(egui::Frame::new().fill(theme::MANTLE).inner_margin(8.0))
+            .frame(egui::Frame::new().fill(t.bg).inner_margin(8.0))
             .show(ui, |ui| {
                 // The buttons first, at the right; the stats get the width left of them.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -625,8 +632,8 @@ impl App {
                 });
             });
         egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(theme::MANTLE).inner_margin(egui::Margin::symmetric(8, 4)))
-            .show(ui, |ui| label(ui, self.status.clone(), theme::OVERLAY0));
+            .frame(egui::Frame::new().fill(t.bg).inner_margin(egui::Margin::symmetric(8, 4)))
+            .show(ui, |ui| label(ui, self.status.clone(), t.dim));
         egui::CentralPanel::default().show(ui, |ui| {
             self.toolbar(ui);
             ui.add_space(4.0);
@@ -662,10 +669,11 @@ fn window_buttons(ui: &mut egui::Ui, detached: bool) -> bool {
 
 /// A square button that paints its own icon.
 fn icon_button(ui: &mut egui::Ui, tip: &str, icon: fn(&egui::Painter, egui::Rect, egui::Color32)) -> egui::Response {
+    let t = rustop_theme::cur();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
     let v = ui.style().interact(&resp);
     ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
-    icon(ui.painter(), rect.shrink(4.0), theme::TEXT);
+    icon(ui.painter(), rect.shrink(4.0), t.text);
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -677,9 +685,10 @@ fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
 /// The bar across the top, a window under it, a blue arrow, a docked column;
 /// corners rounded 1 px (same as the weather widget's).
 fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
+    let t = rustop_theme::cur();
     let s = r.width() / 16.0;
     let line = egui::Stroke::new(1.1 * s, ink);
-    let arrow = egui::Stroke::new(1.1 * s, theme::BLUE);
+    let arrow = egui::Stroke::new(1.1 * s, t.blue);
     let g = |x, y| grid(r, x, y);
     let rect = |x, y, w, h| egui::Rect::from_min_size(g(x, y), egui::vec2(w, h) * s);
     p.rect_stroke(rect(11.5, 3.5, 3.0, 11.0), 1.0, line, egui::StrokeKind::Middle);
