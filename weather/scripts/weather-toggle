@@ -1,0 +1,11 @@
+#!/bin/sh
+# Toggle the weather popup: close it if open, else launch it.
+# Run from the statusbar's weather item; sway's for_window rule floats and places it.
+set -eu
+
+APP_ID=me.olenik.weather
+
+if swaymsg -t get_tree | jq -e --arg id "$APP_ID" '[.. | objects | select(.app_id? == $id)] | length > 0' >/dev/null; then
+  exec swaymsg -q "[app_id=$APP_ID] kill"
+fi
+exec "${WEATHER_BIN:-$HOME/.local/bin/weather}"

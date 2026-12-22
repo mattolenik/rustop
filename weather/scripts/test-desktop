@@ -1,0 +1,72 @@
+#!/bin/sh
+# A private headless sway desktop (via ~/agent-desktop) for testing the statusbar,
+# weatherd and the weather widget without touching the live session.
+#
+#   test-desktop start   sway 5120x1440 + test weatherd + statusbar + a filler window
+#   test-desktop env     print `export` lines to run more programs inside it
+#   test-desktop shot F  screenshot to F (agent-desktop's other commands work the same:
+#                        XDG_RUNTIME_DIR=/run/user/$UID/wtd ~/agent-desktop/bin/agent-desktop click X Y)
+#   test-desktop stop    end everything it started and remove its runtime dir
+#
+# Everything lives in a private XDG_RUNTIME_DIR, so the real bar's and widget's
+# single-instance locks and the real weatherd socket are never seen; weatherd's
+# place file goes to $R/state, not ~/.local/state.
+set -eu
+
+AD=${AGENT_DESKTOP:-$HOME/agent-desktop/bin/agent-desktop}
+STATUSBAR_BIN=${STATUSBAR_BIN:-$HOME/widgets/statusbar/target/release/statusbar}
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+WEATHERD_BIN=${WEATHERD_BIN:-$REPO/target/release/weatherd}
+# The bar's click runs ~/.local/bin/weather-toggle, which honours WEATHER_BIN.
+export WEATHER_BIN=${WEATHER_BIN:-$REPO/target/release/weather}
+# Kept short: Unix socket paths are limited to 108 bytes.
+R=/run/user/$(id -u)/wtd
+export XDG_RUNTIME_DIR=$R XDG_STATE_HOME=$R/state
+export AGENT_DESKTOP_RESOLUTION=${AGENT_DESKTOP_RESOLUTION:-5120x1440}
+
+# Session variables from agent-desktop's state. Programs carrying its session
+# marker are ended by `agent-desktop stop`, even if they detached.
+desktop_env() {
+  python3 -I - "$R/agent-desktop/state.json" <<'EOF'
+import json, shlex, sys
+d = json.load(open(sys.argv[1]))
+env = {"WAYLAND_DISPLAY": d["display"], "SWAYSOCK": d.get("sway_sock", ""),
+       "DBUS_SESSION_BUS_ADDRESS": d.get("dbus", ""), "AGENT_DESKTOP_SESSION": d["token"]}
+for k, v in env.items():
+    if v:
+        print(f"export {k}={shlex.quote(v)}")
+EOF
+}
+
+case ${1:-} in
+start)
+  mkdir -p -m700 "$R" "$XDG_STATE_HOME"
+  "$AD" start
+  unset DISPLAY
+  eval "$(desktop_env)"
+  # Matt's pull-out rule (agent-desktop's own config has none).
+  swaymsg -q 'for_window [app_id="me.olenik.weather"] resize set width 640 px'
+  "$WEATHERD_BIN" >>"$R/weatherd.log" 2>&1 </dev/null &
+  "$STATUSBAR_BIN" >>"$R/statusbar.log" 2>&1 </dev/null &
+  # Something to pull out next to, as on a real workspace.
+  "$AD" run -- alacritty >/dev/null
+  # Plain columns like Matt's sway, instead of agent-desktop's tabs.
+  swaymsg -q 'layout splith'
+  echo "test desktop up; logs in $R; weatherd place file: $XDG_STATE_HOME/weather/location"
+  ;;
+env)
+  echo "export XDG_RUNTIME_DIR=$R XDG_STATE_HOME=$XDG_STATE_HOME WEATHER_BIN=$WEATHER_BIN"
+  desktop_env
+  ;;
+shot)
+  "$AD" screenshot "${2:?usage: test-desktop shot FILE}"
+  ;;
+stop)
+  "$AD" stop
+  rm -rf "$R"
+  ;;
+*)
+  echo "usage: test-desktop start|env|shot FILE|stop" >&2
+  exit 2
+  ;;
+esac
