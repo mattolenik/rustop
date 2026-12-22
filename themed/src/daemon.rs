@@ -39,7 +39,11 @@ pub fn serve(listener: UnixListener, state: PathBuf, user: PathBuf) {
                 let (state, user) = (state.clone(), user.clone());
                 std::thread::spawn(move || answer(stream, &state, &user));
             }
-            Err(e) => eprintln!("themed: accept: {e}"),
+            Err(e) => {
+                eprintln!("themed: accept: {e}");
+                // Out of descriptors, `accept` fails at once until one is closed.
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
     }
 }

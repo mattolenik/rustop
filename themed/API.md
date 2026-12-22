@@ -24,7 +24,8 @@ The daemon takes no arguments and has no config file. It reads `XDG_RUNTIME_DIR`
   works.
 - **One request per connection.** Anything after the first line is ignored.
 - **Request size:** at most 4096 bytes, not counting the `\n`.
-- **Daemon timeouts:** 5 s to receive the request line, 5 s per write of the reply.
+- **Daemon timeouts:** 5 s without data while receiving the request line (each read starts it
+  again, so the total time has no limit), 5 s per write of the reply.
 - **Access control:** file permissions only (the socket is mode `0600`). There is no
   authentication and no version field.
 - **Not running:** the connect fails (no socket file, or connection refused).
@@ -81,7 +82,7 @@ A failed request is `{"ok":false,"error":"<message>"}`.
 | `error` | Meaning |
 |---|---|
 | `no scheme "<id>"` | `set` named no known scheme. Nothing was changed |
-| `bad request: <detail>` | The line was not a valid request, or none arrived within 5 s |
+| `bad request: <detail>` | The line was not a valid request, or 5 s passed without data before it was complete |
 | `request too long` | The line was over 4096 bytes |
 | `write <path>: <detail>` | `set` could not save the choice |
 
@@ -91,6 +92,10 @@ A failed request is `{"ok":false,"error":"<message>"}`.
   `XDG_STATE_HOME` is unset or not an absolute path.
 - **Content:** a scheme id on one line.
 - **Written:** at startup if needed and on `set`, by writing a temporary file and renaming it.
+
+`themed` and the apps must see the same `XDG_STATE_HOME` and `XDG_CONFIG_HOME`. Variables
+exported only in a shell profile do not reach a systemd user service; then a `set` replies `ok`
+and the apps do not change.
 
 Treat it as read only. Editing it by hand still repaints the rustop apps, but goes around the
 daemon; use `set`.

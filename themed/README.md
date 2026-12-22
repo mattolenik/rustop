@@ -29,8 +29,10 @@ To run it by hand, keep it away from the real socket and saved choice:
 
 ```sh
 mkdir -p /tmp/themed-test
-XDG_RUNTIME_DIR=/tmp/themed-test XDG_STATE_HOME=/tmp/themed-test cargo run
+XDG_RUNTIME_DIR=/tmp/themed-test XDG_STATE_HOME=/tmp/themed-test XDG_CONFIG_HOME=/tmp/themed-test cargo run
 ```
+
+Never start it without scratch `XDG_STATE_HOME` and `XDG_CONFIG_HOME`, on the headless sway either: the saved theme is shared by the whole desktop.
 
 | File | What it holds |
 |---|---|
