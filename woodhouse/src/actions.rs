@@ -42,9 +42,10 @@ pub fn focus_cmd(con_id: i64, hidden: bool) -> String {
     format!("[con_id={con_id}] {verb}")
 }
 
-/// `setsid [systemd-run --user --scope …] prog args…` with the daemon's (sway's) environment,
-/// null stdio and `~/.local/bin` on PATH, from a thread that then reaps it. The scope gives the
-/// app its own cgroup instead of the daemon's. Errors are logged.
+/// `setsid --fork [systemd-run --user --scope …] prog args…` with the daemon's (sway's)
+/// environment, null stdio and `~/.local/bin` on PATH. `--fork` makes setsid exit at once, so
+/// the app is orphaned to init instead of staying the daemon's child; the scope gives it its own
+/// cgroup instead of the daemon's. Errors are logged.
 fn spawn(args: Vec<String>, cwd: Option<&Path>) {
     let cwd = cwd.map(Path::to_path_buf);
     std::thread::spawn(move || {
@@ -52,14 +53,14 @@ fn spawn(args: Vec<String>, cwd: Option<&Path>) {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
         let dirs = path_dirs(&std::env::var("PATH").unwrap_or_default(), &home);
         let mut cmd = Command::new("setsid");
-        cmd.args(scope).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.arg("--fork").args(scope).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         if let Ok(p) = std::env::join_paths(dirs) {
             cmd.env("PATH", p);
         }
         if let Some(c) = cwd {
             cmd.current_dir(c);
         }
-        // Reap the child so exited apps don't linger as zombies of the daemon.
+        // Reap setsid itself, which exits as soon as it has forked the app off.
         match cmd.spawn() {
             Ok(mut child) => drop(child.wait()),
             Err(e) => eprintln!("woodhouse: spawn {args:?} failed: {e}"),
@@ -92,17 +93,19 @@ mod tests {
     }
 
     #[test]
-    fn spawn_shell_runs_in_own_scope() {
+    fn spawn_shell_is_disowned_in_own_scope() {
         let f = std::env::temp_dir().join(format!("wh-spawn-{}", std::process::id()));
         let _ = std::fs::remove_file(&f);
-        spawn_shell(&format!("cat /proc/self/cgroup > '{}.tmp' && mv '{0}.tmp' '{0}'", f.display()), None);
+        spawn_shell(&format!("{{ echo $PPID; cat /proc/self/cgroup; }} > '{}.tmp' && mv '{0}.tmp' '{0}'", f.display()), None);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !f.exists() && std::time::Instant::now() < end {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let cg = std::fs::read_to_string(&f);
+        let out = std::fs::read_to_string(&f);
         let _ = std::fs::remove_file(&f);
-        let cg = cg.expect("spawned command ran");
+        let out = out.expect("spawned command ran");
+        let (ppid, cg) = out.split_once('\n').expect("ppid line");
+        assert_ne!(ppid, std::process::id().to_string(), "still our child");
         if scope_ok() {
             assert!(cg.trim_end().ends_with(".scope") && cg.contains("/run-"), "{cg}");
             assert_ne!(cg, std::fs::read_to_string("/proc/self/cgroup").unwrap());
