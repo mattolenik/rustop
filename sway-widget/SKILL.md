@@ -22,7 +22,7 @@ Read the relevant one when a detail below isn't enough; they are small (≈2.5k 
 The point of a widget is a quick glance-and-go tool that feels native and costs
 nothing while open. That drives every choice below.
 
-- **Rust 2024 + `eframe = "0.37"`**, winit + native Wayland. activity-monitor moved
+- **Rust 2024 + `eframe = "0.38"`**, winit + native Wayland. activity-monitor moved
   to a trimmed `glow` build on 2026-12-01 (plan: `docs/superpowers/plans/2026-12-01-egui-glow.md`
   in that repo); fantical is still on the default wgpu build.
   Measured on activity-monitor (60 s idle, 640 px column): wgpu 218 MiB VRAM + 4 MiB GTT,
@@ -34,7 +34,7 @@ nothing while open. That drives every choice below.
   (~34 MB PSS) were the same. wgpu's excess is its allocator pre-reserving 128 + 64 MiB
   blocks (`MemoryHints::Performance`), not Vulkan. radeonsi GL is not going away, and he
   chose glow for the statusbar (`~/widgets/rustop/statusbar/docs/research/2026-12-01-renderer-backends.md`).
-  Glow build: `eframe = { version = "0.37", default-features = false, features = ["glow", "accesskit",
+  Glow build: `eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit",
   "wayland", "default_fonts"] }`; add `"clipboard"` if it has text fields. If staying on
   wgpu, set 4 MiB blocks instead (~23 MB VRAM):
   ```rust
