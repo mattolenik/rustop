@@ -38,6 +38,7 @@ cargo test                  # unit tests; themed need not be running
 ```
 
 Windows and clicks are tested on the headless sway from `~/widgets/rustop/statusbar/scripts/headless`.
+Export `XDG_STATE_HOME` and `XDG_CONFIG_HOME` to scratch directories first: the saved theme is shared by the whole desktop.
 
 | File | What it holds |
 |---|---|

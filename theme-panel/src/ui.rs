@@ -110,6 +110,9 @@ impl App {
         while let Ok((n, reply)) = self.answers.try_recv() {
             self.answered = n;
             self.offline = reply.is_err();
+            if let Ok(Reply::Error(msg)) = &reply {
+                eprintln!("theme-panel: {msg}");
+            }
             failed = !matches!(reply, Ok(Reply::Current(_)));
         }
         if self.answered != self.sent {

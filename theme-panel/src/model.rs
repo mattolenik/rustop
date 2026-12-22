@@ -75,8 +75,11 @@ impl Model {
             return (self.revert().map(str::to_owned).into_iter().collect(), true);
         }
         let mut send = Vec::new();
-        if steps != 0 {
-            send.push(self.step(steps).to_owned());
+        let before = self.sel;
+        let id = self.step(steps).to_owned();
+        // A key held at either end repeats without moving.
+        if self.sel != before {
+            send.push(id);
         }
         if let Some(i) = click {
             send.push(self.pick(i).to_owned());
@@ -158,6 +161,21 @@ mod tests {
         assert_eq!(m.step(-1), first);
         let last = m.rows.last().unwrap().id.clone();
         assert_eq!(m.step(99), last);
+    }
+
+    #[test]
+    fn only_a_step_that_moves_sends() {
+        let mut m = Model::new(builtins(), "twilight");
+        let last = m.rows.len() - 1;
+        for (end, delta) in [(0, -1), (last, 1)] {
+            m.pick(end);
+            assert_eq!(m.frame(false, delta, None), (NOTHING, false), "row {end}");
+            assert_eq!(m.sel, end);
+            // Clicking the selected row re-applies it.
+            let id = selected(&m).to_owned();
+            assert_eq!(m.frame(false, 0, Some(end)), (vec![id], false));
+            assert_eq!(m.frame(false, -delta, None).0.len(), 1, "row {end}");
+        }
     }
 
     #[test]

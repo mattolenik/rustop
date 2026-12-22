@@ -1,6 +1,6 @@
 #!/bin/sh
-# Toggle a floating popup widget: close it if open, else launch it.
-# Run from a yambar on-click and/or a sway bindsym.
+# Toggle the theme-panel popup: close it if open, else launch it.
+# Run from a sway bindsym; the bar has no item for it.
 set -eu
 
 APP_ID=me.olenik.theme-panel
