@@ -1,5 +1,6 @@
 use crate::wire::{self, Thread, Tone};
 use crate::worker::{self, Reply, Req, Snapshot};
+use crate::setup::Setup;
 use crate::{sway_focus, theme};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, vec2};
 use std::sync::Arc;
@@ -25,6 +26,8 @@ pub struct App {
     rx: Receiver<Reply>,
     /// The last answer; None until the worker's first reply.
     snap: Option<Result<Snapshot, String>>,
+    /// First-run setup, shown instead of the conversations while no iPhone is configured.
+    setup: Option<Setup>,
     /// Key of the conversation shown; None shows the list.
     open: Option<String>,
     /// The reply being typed, and the conversation it belongs to.
@@ -52,6 +55,7 @@ impl App {
             tx,
             rx,
             snap: None,
+            setup: None,
             open: None,
             draft: String::new(),
             draft_key: String::new(),
@@ -90,14 +94,16 @@ impl App {
     fn tick(&mut self, ctx: &egui::Context) {
         let focused = ctx.input(|i| i.focused);
         let now = Instant::now();
-        if focused && !self.focused && refocus_due(self.last_refresh, now) {
+        let in_setup = self.setup.as_ref().is_some_and(|s| !s.finished());
+        // Not during setup: each refresh would ask systemd to start a daemon that can't yet.
+        if focused && !self.focused && !in_setup && refocus_due(self.last_refresh, now) {
             self.last_refresh = Some(now);
             let _ = self.tx.send(Req::Refresh);
         }
         self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, now);
         if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
             let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            let keep = self.sending || !self.draft.is_empty();
+            let keep = self.sending || !self.draft.is_empty() || self.pairing();
             if sway_focus::closes_on_blur(click_to_focus, keep, Some(gone)) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if click_to_focus && !keep {
@@ -105,6 +111,10 @@ impl App {
             }
         }
         self.focused = focused;
+    }
+
+    fn pairing(&self) -> bool {
+        self.setup.as_ref().is_some_and(Setup::busy)
     }
 
     /// Reading a conversation marks it read (on the iPhone too), once per newest message.
@@ -119,8 +129,8 @@ impl App {
 
     /// Escape goes back one level: typed text, then the conversation, then the window.
     fn escape(&mut self, ctx: &egui::Context) {
-        if self.sending {
-            // Stay to show whether the message went out.
+        if self.sending || self.pairing() {
+            // Stay to show whether the message went out, or how the pairing ends.
         } else if self.open.is_some() && !self.draft.is_empty() {
             self.draft.clear();
         } else if self.open.take().is_none() {
@@ -128,22 +138,33 @@ impl App {
         }
     }
 
+    fn setup(&mut self, ui: &mut egui::Ui, mut setup: Setup) {
+        if setup.finished() {
+            header(ui, "Paired", theme::GREEN);
+        } else {
+            header(ui, "Not set up", theme::YELLOW);
+        }
+        let (reqs, leave) = setup.show(ui);
+        for req in reqs {
+            let _ = self.tx.send(req);
+        }
+        if leave {
+            let _ = self.tx.send(Req::Refresh);
+        } else {
+            self.setup = Some(setup);
+        }
+    }
+
     fn list(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.set_height(HEADER);
-            ui.label(RichText::new("Messages").size(17.0));
-            let (text, color) = match &self.snap {
-                None => ("Loading…".to_owned(), theme::OVERLAY0),
-                Some(Err(e)) => (e.clone(), theme::RED),
-                Some(Ok(s)) => {
-                    let (text, tone) = wire::status_line(&s.status);
-                    (text, tone_color(tone))
-                }
-            };
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(Label::new(RichText::new(&text).size(12.5).color(color)).truncate()).on_hover_text(&text);
-            });
-        });
+        let (text, color) = match &self.snap {
+            None => ("Loading…".to_owned(), theme::OVERLAY0),
+            Some(Err(e)) => (e.clone(), theme::RED),
+            Some(Ok(s)) => {
+                let (text, tone) = wire::status_line(&s.status);
+                (text, tone_color(tone))
+            }
+        };
+        header(ui, &text, color);
         match &self.snap {
             Some(Ok(Snapshot { threads: Err(e), .. })) => {
                 ui.add(Label::new(RichText::new(e).color(theme::RED)).wrap());
@@ -227,7 +248,25 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         for r in self.rx.try_iter() {
             match r {
-                Reply::Snapshot(s) => self.snap = Some(s),
+                Reply::Snapshot(s) => {
+                    // The daemon answers: setup is over, unless its last screen is still up.
+                    if s.is_ok() && self.setup.as_ref().is_some_and(|s| !s.busy() && !s.finished()) {
+                        self.setup = None;
+                    }
+                    self.snap = Some(s);
+                }
+                Reply::Unconfigured => {
+                    if self.setup.is_none() {
+                        self.setup = Some(Setup::default());
+                        let _ = self.tx.send(Req::Compat);
+                    }
+                }
+                r @ (Reply::Compat(_) | Reply::Devices(_) | Reply::Pair(_)) => {
+                    let next = self.setup.as_mut().map(|s| s.on_reply(r)).unwrap_or_default();
+                    for req in next {
+                        let _ = self.tx.send(req);
+                    }
+                }
                 Reply::Sent(res) => {
                     self.sending = false;
                     self.focus_input = true;
@@ -250,6 +289,9 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(theme::BASE).inner_margin(MARGIN))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = GAP;
+                if let Some(setup) = self.setup.take() {
+                    return self.setup(ui, setup);
+                }
                 // A conversation that left the list (deleted, or the daemon went away) closes.
                 match self.open_thread().cloned() {
                     Some(t) => self.thread(ui, &t),
@@ -260,6 +302,17 @@ impl eframe::App for App {
                 }
             });
     }
+}
+
+/// The title, with one line of status at the right.
+fn header(ui: &mut egui::Ui, status: &str, color: Color32) {
+    ui.horizontal(|ui| {
+        ui.set_height(HEADER);
+        ui.label(RichText::new("Messages").size(17.0));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(Label::new(RichText::new(status).size(12.5).color(color)).truncate()).on_hover_text(status);
+        });
+    });
 }
 
 fn tone_color(t: Tone) -> Color32 {

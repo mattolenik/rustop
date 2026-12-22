@@ -133,6 +133,8 @@ pub fn call_error(stderr: &str) -> String {
     // dbus-broker and dbus-daemon, with no owner and no way to start one.
     if msg.contains("not activatable") || msg.contains("was not provided by any .service files") {
         "BlueFerry isn't running".into()
+    } else if msg.contains("Could not activate remote peer") {
+        "BlueFerry couldn't start: journalctl --user -u blueferry".into()
     } else {
         msg.to_owned()
     }
@@ -142,6 +144,104 @@ pub fn call_error(stderr: &str) -> String {
 /// the two signals, or the daemon appearing or leaving.
 pub fn wants_refresh(line: &str) -> bool {
     ["Events1.HistoryChanged", "Events1.StatusChanged", "The name "].iter().any(|k| line.contains(k))
+}
+
+// Setup: what the `blueferry pairing-*` helpers print (the ones BlueFerry's own clients drive).
+
+/// `pairing-configuration-json`: whether a phone is set up. None if that can't be told.
+pub fn parse_configured(json: &str) -> Option<bool> {
+    serde_json::from_str::<Value>(json).ok()?["configured"].as_bool()
+}
+
+/// A helper's `{"error": …}`, which it prints instead of its answer.
+fn helper_json(json: &str, what: &str) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(json.trim()).map_err(|e| format!("bad {what}: {e}"))?;
+    match v["error"].as_str() {
+        Some(e) => Err(e.to_owned()),
+        None => Ok(v),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Compat {
+    pub adapter: String,
+    /// Why pairing can't start on this adapter; empty when it can.
+    pub blocked: String,
+    /// Pair for messages and contacts only: the adapter can't carry iPhone notifications.
+    pub compatibility_mode: bool,
+    /// This adapter needs BlueZ's explicit Pair.
+    pub explicit_pairing: bool,
+}
+
+/// `pairing-compatibility-json`, read as the Quickshell client reads it.
+pub fn parse_compat(json: &str) -> Result<Compat, String> {
+    let v = helper_json(json, "adapter check")?;
+    let blocked = if v["pairing_ready"] == false {
+        let why = [s(&v, "issue"), s(&v, "bluez_activation_hint")].join(" ").trim().to_owned();
+        if why.is_empty() { "This Bluetooth adapter can't pair yet".to_owned() } else { why }
+    } else {
+        String::new()
+    };
+    Ok(Compat {
+        adapter: s(&v, "adapter"),
+        blocked,
+        compatibility_mode: v["notifications_supported"] != true,
+        explicit_pairing: b(&v, "explicit_pairing_default"),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Device {
+    pub mac: String,
+    pub name: String,
+    pub paired: bool,
+    /// `hci0`, from the device's BlueZ path; empty if it has none.
+    pub adapter: String,
+}
+
+/// `pairing-devices-json`.
+pub fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
+    let v = helper_json(json, "device list")?;
+    let items = v.as_array().ok_or("bad device list: not a list")?;
+    Ok(items
+        .iter()
+        .filter(|d| d["mac"].is_string())
+        .map(|d| Device {
+            mac: s(d, "mac"),
+            name: d["name"].as_str().unwrap_or("iPhone").to_owned(),
+            paired: b(d, "paired"),
+            adapter: s(d, "adapter_path").rsplit('/').next().unwrap_or_default().to_owned(),
+        })
+        .collect())
+}
+
+/// One line of `pairing-complete`'s output.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PairEvent {
+    /// The helper waits for yes or no. `bind` asks whether this client started the
+    /// pairing; otherwise the code (empty: none) is the one the iPhone shows.
+    Confirm { passkey: String, bind: bool },
+    /// A code to compare, with nothing to answer.
+    Display(String),
+    /// Which of the iPhone's services answer so far.
+    Transports { map: bool, pbap: bool, ancs: bool },
+    /// The last line: the steps left to do on the iPhone, or why pairing failed.
+    Done(Result<Vec<String>, String>),
+}
+
+pub fn pair_event(line: &str) -> Option<PairEvent> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    match (v["event"].as_str(), v["ok"].as_bool()) {
+        (Some("confirmation"), _) => Some(PairEvent::Confirm { passkey: s(&v, "passkey"), bind: v["purpose"] == "bind" }),
+        (Some("display"), _) => Some(PairEvent::Display(s(&v, "passkey"))),
+        (Some("transports"), _) => Some(PairEvent::Transports { map: b(&v, "map"), pbap: b(&v, "pbap"), ancs: b(&v, "ancs") }),
+        (None, Some(true)) => {
+            let steps = v["iphone_steps"].as_array().map(Vec::as_slice).unwrap_or_default();
+            Some(PairEvent::Done(Ok(steps.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())))
+        }
+        (None, Some(false)) => Some(PairEvent::Done(Err(v["error"].as_str().unwrap_or("Pairing failed").to_owned()))),
+        _ => None,
+    }
 }
 
 /// A wire timestamp as local wall time. Without an offset it is the iPhone's own wall
@@ -249,6 +349,62 @@ mod tests {
             "BlueFerry isn't running"
         );
         assert_eq!(call_error("Call failed: thread has no unambiguous reply destination\n"), "thread has no unambiguous reply destination");
+    }
+
+    #[test]
+    fn activation_failure_points_at_the_journal() {
+        assert!(call_error("Call failed: Could not activate remote peer 'io.weirdware.BlueFerry': activation request failed: unit is invalid").contains("journalctl"));
+    }
+
+    // The two status fixtures are what `blueferry` 0.9.1 printed on this machine before pairing.
+    #[test]
+    fn configuration_helper() {
+        let real = r#"{"configured": false, "mac": "", "adapter": "hci0", "path": "/home/matt/.config/blueferry/local.env", "saved": false, "bonded": false, "pairing_issue_report": "", "ancs_enabled": true}"#;
+        assert_eq!(parse_configured(real), Some(false));
+        assert_eq!(parse_configured(r#"{"configured": true}"#), Some(true));
+        assert_eq!(parse_configured("Traceback…"), None);
+        assert_eq!(parse_configured("{}"), None);
+    }
+
+    #[test]
+    fn compatibility_helper() {
+        let real = include_str!("testdata/compatibility.json");
+        let ready = Compat { adapter: "hci0".into(), blocked: String::new(), compatibility_mode: false, explicit_pairing: false };
+        assert_eq!(parse_compat(real).unwrap(), ready);
+        let c = parse_compat(r#"{"adapter":"hci1","pairing_ready":false,"issue":"Bluetooth is off.","notifications_supported":false,"explicit_pairing_default":true}"#).unwrap();
+        assert_eq!(c, Compat { adapter: "hci1".into(), blocked: "Bluetooth is off.".into(), compatibility_mode: true, explicit_pairing: true });
+        assert!(!parse_compat(r#"{"pairing_ready":false}"#).unwrap().blocked.is_empty());
+        assert_eq!(parse_compat(r#"{"hardware_supported": false, "error": "BlueZ is not running"}"#), Err("BlueZ is not running".into()));
+        assert!(parse_compat("").is_err());
+    }
+
+    #[test]
+    fn devices_helper() {
+        let d = parse_devices(
+            r#"[{"mac":"AA:BB:CC:DD:EE:FF","name":"Matt's iPhone","paired":false,"adapter_path":"/org/bluez/hci0"},{"mac":"11:22:33:44:55:66","paired":true},{"name":"no mac"}]"#,
+        )
+        .unwrap();
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0], Device { mac: "AA:BB:CC:DD:EE:FF".into(), name: "Matt's iPhone".into(), paired: false, adapter: "hci0".into() });
+        assert_eq!((d[1].name.as_str(), d[1].paired, d[1].adapter.as_str()), ("iPhone", true, ""));
+        assert_eq!(parse_devices("[]\n").unwrap(), []);
+        assert_eq!(parse_devices(r#"{"error": "Bluetooth adapter not found"}"#), Err("Bluetooth adapter not found".into()));
+    }
+
+    #[test]
+    fn pairing_lines() {
+        use PairEvent::*;
+        assert_eq!(pair_event(r#"{"event": "confirmation", "passkey": "", "purpose": "bind"}"#), Some(Confirm { passkey: String::new(), bind: true }));
+        assert_eq!(pair_event(r#"{"event": "confirmation", "passkey": "012345"}"#), Some(Confirm { passkey: "012345".into(), bind: false }));
+        assert_eq!(pair_event(r#"{"event": "display", "passkey": "012345"}"#), Some(Display("012345".into())));
+        assert_eq!(pair_event(r#"{"event": "transports", "map": true, "pbap": true, "ancs": false}"#), Some(Transports { map: true, pbap: true, ancs: false }));
+        assert_eq!(
+            pair_event(r#"{"ok": true, "device": {"mac": "AA"}, "iphone_steps": ["Open Settings", "Toggle on"], "map_ready": true}"#),
+            Some(Done(Ok(vec!["Open Settings".into(), "Toggle on".into()])))
+        );
+        assert_eq!(pair_event(r#"{"ok": false, "error": "Binding this phone was not approved"}"#), Some(Done(Err("Binding this phone was not approved".into()))));
+        assert_eq!(pair_event("DEBUG some log line"), None);
+        assert_eq!(pair_event(r#"{"event": "something new"}"#), None);
     }
 
     #[test]
