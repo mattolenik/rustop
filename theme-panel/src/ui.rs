@@ -267,6 +267,12 @@ impl eframe::App for App {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        // The window is gone, so a refusal of that last request can only go to stderr.
+        while let Ok((_, reply)) = self.answers.try_recv() {
+            if let Ok(Reply::Error(msg)) = &reply {
+                eprintln!("theme-panel: {msg}");
+            }
+        }
     }
 }
 
