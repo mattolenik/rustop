@@ -532,9 +532,10 @@ impl App {
 
         // CPU cell: red fill scaled by usage.
         let cpu_bg = cols.cpu.shrink2(Vec2::new(2.0, 1.0));
-        let cpu_fill = theme::cpu_fill(&t, row.cpu);
-        painter.rect_filled(cpu_bg, 2.0, cpu_fill.unwrap_or(fill));
-        let cpu_text = if dying { t.on(cpu_fill.unwrap_or(fill), t.dim) } else { theme::cpu_text(&t, row.cpu) };
+        let (cpu_fill, cpu_text) = theme::cpu_cell(&t, fill, row.cpu);
+        if let Some(cpu_fill) = cpu_fill {
+            painter.rect_filled(cpu_bg, 2.0, cpu_fill);
+        }
         painter.text(right(cols.cpu), Align2::RIGHT_CENTER, format!("{:.1}", row.cpu), font.clone(), cpu_text);
 
         painter.text(right(cols.mem), Align2::RIGHT_CENTER, fmt::bytes(row.rss), font.clone(), text);
