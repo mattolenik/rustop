@@ -1,0 +1,32 @@
+# bluetooth-panel
+
+A small Bluetooth popup for the sway desktop (Rust + eframe, Catppuccin Mocha). It
+switches Bluetooth on and off (the rfkill block) and says whether the adapter came
+up, or why not. Design: `docs/superpowers/specs/2026-12-10-bluetooth-panel-design.md`;
+the AirDrop readiness line it describes moved to `~/widgets/airdrop-panel`.
+
+## Opening it
+
+Clicking the Bluetooth icon in the statusbar runs `~/.local/bin/bluetooth-panel-toggle`,
+which closes the popup if it is open and launches it otherwise. A sway `for_window` rule
+for app id `me.olenik.bluetooth-panel` makes it a floating, sticky 380x128 window; the
+statusbar moves it under the icon. Esc closes it, and so does clicking elsewhere when
+sway focuses on click. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
+
+It needs `bluetooth.service` running (`sudo systemctl enable --now bluetooth`, once);
+the panel says so if it isn't. On/off needs no password: `/dev/rfkill` is writable from
+the user's session.
+
+## Build and install
+
+```sh
+cargo install --path . --root ~/.local
+install -m755 scripts/bluetooth-panel-toggle ~/.local/bin/
+```
+
+## Tests
+
+```sh
+cargo test                  # unit tests, fixtures recorded from this machine
+cargo test -- --ignored     # compares a live snapshot with rfkill and bluetoothctl
+```
