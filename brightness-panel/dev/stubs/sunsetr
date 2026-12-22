@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stand-in for sunsetr in off-screen runs: logs its arguments to $STUB_LOG; `preset active`
+# prints $STUB_ACTIVE (default "default"). $STUB_FAIL makes every call fail.
+[ -n "${STUB_LOG:-}" ] && echo "sunsetr $*" >> "$STUB_LOG"
+if [ -n "${STUB_FAIL:-}" ]; then echo "stub failure" >&2; exit 1; fi
+[ "$1 ${2:-}" = "preset active" ] && echo "${STUB_ACTIVE:-default}"
+exit 0

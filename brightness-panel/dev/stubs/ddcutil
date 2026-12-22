@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stand-in for ddcutil in off-screen runs: logs its arguments to $STUB_LOG and answers getvcp
+# with 75, or with the last value a setvcp gave it. $STUB_FAIL makes every call fail;
+# $STUB_DELAY (seconds) makes every call slow, like a real DDC round trip.
+[ -n "${STUB_LOG:-}" ] && echo "ddcutil $*" >> "$STUB_LOG"
+if [ -n "${STUB_FAIL:-}" ]; then echo "stub failure" >&2; exit 1; fi
+[ -n "${STUB_DELAY:-}" ] && sleep "$STUB_DELAY"
+case "$1" in
+  setvcp) [ -n "${STUB_LOG:-}" ] && echo "$3" > "$STUB_LOG.vcp" ;;
+  getvcp) echo "VCP 10 C $(cat "${STUB_LOG:-/nonexistent}.vcp" 2>/dev/null || echo 75) 100" ;;
+esac
+exit 0
