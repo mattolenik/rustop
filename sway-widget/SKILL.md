@@ -152,7 +152,8 @@ script while the popup is still open and focused.
    `docs/superpowers/plans/` in the widget's folder). Settle: what it shows, what it lets
    him do, where it's opened from, pull-out vs popup, where its data comes from.
 2. **Scaffold** `~/widgets/rustop/<name>/` (`.gitignore` with `/target`; copy another widget's `Makefile`
-   so the root `make build` / `make test` pick it up):
+   and name this widget's scripts in its `install` target, so the root `make build` / `make test` /
+   `make install` pick it up):
    - `Cargo.toml` from `assets/Cargo.toml`
    - `src/main.rs` from `assets/main.rs` (lock + window options)
    - `src/lock.rs` = `assets/lock.rs` verbatim; `src/theme.rs` = `assets/theme.rs`

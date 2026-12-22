@@ -106,8 +106,10 @@ From the repository root:
 ```sh
 make build              # cargo build --release in every project
 make test               # cargo test in every project
+make install            # install every project into ~/.local
 make build-weather      # one project
 make test-weather
+make install-weather
 ```
 
 Or inside a project: `make build`, `make test`, or plain `cargo`. Each project builds into its
@@ -116,23 +118,22 @@ mouse driver, or an off-screen desktop) are marked `#[ignore]`, so `make test` s
 those by hand with `cargo test -- --ignored` after reading the project's own README.
 
 The root `Makefile` treats every folder that has a `Makefile` as a project, so a new widget
-joins `make build` and `make test` by having one.
+joins `make build`, `make test` and `make install` by having one.
 
 ## Install
 
-Binaries and scripts go to `~/.local/bin`. One project:
-
 ```sh
-cargo install --path weather --root ~/.local
-install -m755 weather/scripts/weather-toggle weather/scripts/weather-detach ~/.local/bin/
+make install              # every project
+make install-weather      # one project
 ```
 
-All of them:
+Each project's `install` target builds its release binaries with the versions in its
+`Cargo.lock` and copies them, with the project's `*-toggle` and `*-detach` scripts, to
+`~/.local/bin`. `make install` inside a project folder does the same for that project. To
+install somewhere else, set `PREFIX`: `make install PREFIX=$HOME/opt` puts everything in
+`~/opt/bin`. The bar and the sway setup below expect `~/.local/bin`.
 
-```sh
-for p in */Cargo.toml; do cargo install --path "${p%/Cargo.toml}" --root ~/.local; done
-install -m755 */scripts/*-toggle */scripts/*-detach ~/.local/bin/
-```
+A program that is running keeps running the old binary until it is restarted.
 
 Three products need one more step:
 
@@ -548,4 +549,5 @@ elsewhere, expect to change:
   a DDC monitor or the driver.
 - **A new widget.** `sway-widget/SKILL.md` describes the conventions and `sway-widget/assets/`
   holds the templates (single-instance lock, theme, toggle scripts). Copy another widget's
-  `Makefile` so the root `make build` and `make test` pick it up.
+  `Makefile`, and name the new widget's scripts in its `install` target, so the root
+  `make build`, `make test` and `make install` pick it up.
