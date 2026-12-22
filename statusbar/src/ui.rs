@@ -422,7 +422,7 @@ fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], right: f32) -> bool {
 fn jiggle_angle(t: f64, index: usize, width: f32) -> f32 {
     let amp = JIGGLE_DEG.to_radians().min(JIGGLE_MAX_PX / (width / 2.0));
     let a = amp * (t * JIGGLE_HZ * std::f64::consts::TAU).sin() as f32;
-    if index % 2 == 0 { a } else { -a }
+    if index.is_multiple_of(2) { a } else { -a }
 }
 
 /// Turns the shapes in `start..end` by `angle` about `pivot` as one rigid piece, then shifts them

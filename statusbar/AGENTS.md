@@ -14,6 +14,7 @@ locks never collide with the live ones. Audio uses the real PipeWire/Pulse socke
 ```sh
 scripts/headless start
 eval "$(scripts/headless env)"          # this shell now talks only to the headless sway
+export XDG_STATE_HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)"  # scratch: the saved theme is shared with the live desktop
 bus="$(dirname "$STATUSBAR_LAYOUT")/bus" && rm -f "$bus"  # in the headless directory
 dbus-daemon --session --fork --address="unix:path=$bus" --print-pid  # a private bus: kill this pid when done
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
