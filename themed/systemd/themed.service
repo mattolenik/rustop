@@ -1,0 +1,12 @@
+[Unit]
+Description=Theme control for the rustop apps
+
+[Service]
+Type=notify
+ExecStart=%h/.local/bin/themed
+TimeoutStartSec=5
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
