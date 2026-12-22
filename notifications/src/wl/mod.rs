@@ -1,5 +1,5 @@
 //! The layer surface (bubbles or panel), event loop and egui render loop.
-//! Adapted from ~/widgets/statusbar/src/wl/mod.rs.
+//! Adapted from ~/widgets/rustop/statusbar/src/wl/mod.rs.
 
 mod backdrop;
 mod gl;

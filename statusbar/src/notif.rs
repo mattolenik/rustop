@@ -1,4 +1,4 @@
-//! The notifications daemon's count and do-not-disturb state (~/widgets/notifications), for the
+//! The notifications daemon's count and do-not-disturb state (~/widgets/rustop/notifications), for the
 //! bar item: `GetState` once, then its `StateChanged` signals. The daemon sends one when it
 //! starts, so a restart is picked up without polling.
 use crate::model::Update;

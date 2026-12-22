@@ -86,4 +86,4 @@ mkdir -p /tmp/fake-bin && ln -sf "$PWD/scripts/fake-blueferry" /tmp/fake-bin/blu
 PATH=/tmp/fake-bin:$PATH FAKE_BLUEFERRY_STATE=/tmp/fake-paired target/release/blueferry-panel
 ```
 
-Windows and clicks are tested on the headless sway from `~/widgets/statusbar/scripts/headless`.
+Windows and clicks are tested on the headless sway from `~/widgets/rustop/statusbar/scripts/headless`.

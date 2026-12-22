@@ -1,6 +1,6 @@
 //! The notification's picture: image-data pixels, or an icon looked up the way the statusbar
 //! does it (desktop file -> icon name -> file in a theme), rasterised to a square.
-//! Lookup code copied from ~/widgets/statusbar/src/icons.rs.
+//! Lookup code copied from ~/widgets/rustop/statusbar/src/icons.rs.
 use crate::store::Image;
 use resvg::tiny_skia::{ColorU8, IntSize, Pixmap, PixmapPaint, Transform};
 use std::fs;

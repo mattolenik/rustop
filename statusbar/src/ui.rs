@@ -585,7 +585,7 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
     }
 }
 
-// Sizes and colours copied from ~/widgets/power-button so the menu looks like the other widgets.
+// Sizes and colours copied from ~/widgets/rustop/power-button so the menu looks like the other widgets.
 const MENU_FONT: f32 = 15.0;
 /// A 34 px row plus power-button's 2 px gap; the hover fill covers the 34.
 const MENU_ROW: f32 = 36.0;

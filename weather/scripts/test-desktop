@@ -14,7 +14,7 @@
 set -eu
 
 AD=${AGENT_DESKTOP:-$HOME/agent-desktop/bin/agent-desktop}
-STATUSBAR_BIN=${STATUSBAR_BIN:-$HOME/widgets/statusbar/target/release/statusbar}
+STATUSBAR_BIN=${STATUSBAR_BIN:-$HOME/widgets/rustop/statusbar/target/release/statusbar}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 WEATHERD_BIN=${WEATHERD_BIN:-$REPO/target/release/weatherd}
 # The bar's click runs ~/.local/bin/weather-toggle, which honours WEATHER_BIN.

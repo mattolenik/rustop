@@ -1,4 +1,4 @@
-//! Keyboard and pointer input for the headless sway (`~/widgets/statusbar/scripts/headless`),
+//! Keyboard and pointer input for the headless sway (`~/widgets/rustop/statusbar/scripts/headless`),
 //! whose seat has no devices: a virtual keyboard (us layout) and a wlroots virtual pointer.
 //! Run it only with that sway's WAYLAND_DISPLAY. One process runs a whole sequence, so a held
 //! key stays held between steps (each device's state ends with its process):

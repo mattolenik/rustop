@@ -16,13 +16,13 @@ are kept in `$XDG_CONFIG_HOME/statusbar/layout.json` (`~/.config/statusbar/layou
 ## Brightness
 
 The brightness item shows the monitor's backlight over DDC/CI (`ddcutil`), or `--` when the
-monitor does not answer; it never hides, because a click on it opens `~/widgets/brightness-panel`
+monitor does not answer; it never hides, because a click on it opens `~/widgets/rustop/brightness-panel`
 (backlight slider and night light). Scroll steps ±5 %. The panel writes DDC too, so the bar
 reads the monitor again when the panel closes and before a scroll step while it is open.
 
 ## Mouse
 
-The mouse item opens `~/widgets/maccel-panel` (the maccel acceleration driver's mode, curve and
+The mouse item opens `~/widgets/rustop/maccel-panel` (the maccel acceleration driver's mode, curve and
 sliders). It shows nothing of its own and is always there; hide it from the bar's menu on a
 machine without maccel.
 

@@ -3,7 +3,7 @@
 A small Bluetooth popup for the sway desktop (Rust + eframe, Catppuccin Mocha). It
 switches Bluetooth on and off (the rfkill block) and says whether the adapter came
 up, or why not. Design: `docs/superpowers/specs/2026-12-10-bluetooth-panel-design.md`;
-the AirDrop readiness line it describes moved to `~/widgets/airdrop-panel`.
+the AirDrop readiness line it describes moved to `~/widgets/rustop/airdrop-panel`.
 
 ## Opening it
 

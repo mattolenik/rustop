@@ -210,5 +210,5 @@ cargo test
 cargo clippy --all-targets
 ```
 
-Visual and input tests run on the headless sway (`~/widgets/statusbar/scripts/headless`,
+Visual and input tests run on the headless sway (`~/widgets/rustop/statusbar/scripts/headless`,
 see that repo's AGENTS.md), never on the live session.

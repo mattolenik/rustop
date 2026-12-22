@@ -116,7 +116,7 @@ pub struct BarState {
     pub weather: Option<Weather>,
     pub clock: (String, String),
     pub tray: Vec<TrayItem>,
-    /// Notification count and do-not-disturb, from ~/widgets/notifications; `None` until it answers.
+    /// Notification count and do-not-disturb, from ~/widgets/rustop/notifications; `None` until it answers.
     pub notifications: Option<(u32, bool)>,
 }
 

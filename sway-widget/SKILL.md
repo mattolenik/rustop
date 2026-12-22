@@ -1,18 +1,18 @@
 ---
 name: sway-widget
-description: Build a small native desktop app ("widget") for Matt's sway/yambar Linux desktop in the style of ~/widgets/activity-monitor and ~/widgets/fantical — Rust + eframe/egui, Catppuccin Mocha theme, single instance, opened from a yambar click or a sway keybinding as a tiled pull-out or a floating popup, near-zero idle CPU. Use this whenever Matt wants a new widget, popup, panel, mini app, tray-style tool or bar-launched utility on his Linux desktop (a clipboard viewer, network panel, timer, notes popup, volume mixer, system info…), wants one of the existing widgets extended or rewired, or says "like activity-monitor/fantical", even if he doesn't say "widget" or name Rust/eframe.
+description: Build a small native desktop app ("widget") for Matt's sway/yambar Linux desktop in the style of ~/widgets/rustop/activity-monitor and ~/widgets/rustop/fantical — Rust + eframe/egui, Catppuccin Mocha theme, single instance, opened from a yambar click or a sway keybinding as a tiled pull-out or a floating popup, near-zero idle CPU. Use this whenever Matt wants a new widget, popup, panel, mini app, tray-style tool or bar-launched utility on his Linux desktop (a clipboard viewer, network panel, timer, notes popup, volume mixer, system info…), wants one of the existing widgets extended or rewired, or says "like activity-monitor/fantical", even if he doesn't say "widget" or name Rust/eframe.
 ---
 
 # Sway widgets: tiny native apps for Matt's desktop
 
 Matt's desktop is sway on Wayland (CachyOS) with yambar as the bar, rofi as the
 launcher, and dotfiles in `~/.dotfiles` symlinked into `~/.config`. Widgets live in
-`~/widgets/<name>/`, one git repo each, and are reached by clicking something in
+`~/widgets/rustop/<name>/`, one folder each in the rustop monorepo, and are reached by clicking something in
 yambar or pressing a sway key. Two exist and are the reference implementations:
 
-- `~/widgets/activity-monitor` — **tiled pull-out**: a process tree + system stats
+- `~/widgets/rustop/activity-monitor` — **tiled pull-out**: a process tree + system stats
   that opens as a narrow column at the right edge, toggled from the bar's CPU/memory.
-- `~/widgets/fantical` — **floating popup**: a Fantastical-style calendar (quick
+- `~/widgets/rustop/fantical` — **floating popup**: a Fantastical-style calendar (quick
   add in natural language, month grid, agenda, details card) toggled from the clock.
 
 Read the relevant one when a detail below isn't enough; they are small (≈2.5k lines).
@@ -30,7 +30,7 @@ nothing while open. That drives every choice below.
   used 17 MB VRAM + 12 MB GTT against wgpu's 214 MB VRAM + 4 MB GTT. CPU and RAM
   (~34 MB PSS) were the same. wgpu's excess is its allocator pre-reserving 128 + 64 MiB
   blocks (`MemoryHints::Performance`), not Vulkan. radeonsi GL is not going away, and he
-  chose glow for the statusbar (`~/widgets/statusbar/docs/research/2026-12-01-renderer-backends.md`).
+  chose glow for the statusbar (`~/widgets/rustop/statusbar/docs/research/2026-12-01-renderer-backends.md`).
   Glow build: `eframe = { version = "0.37", default-features = false, features = ["glow", "accesskit",
   "wayland", "default_fonts"] }`; add `"clipboard"` if it has text fields. If staying on
   wgpu, set 4 MiB blocks instead (~23 MB VRAM):
@@ -67,7 +67,7 @@ nothing while open. That drives every choice below.
 - **Never block the UI thread** on disk, subprocesses or parsing. One worker thread
   owns slow work: requests in over an `mpsc` channel, coalesced so only the latest
   range/query counts, replies back over another channel, then `ctx.request_repaint()`.
-  See `spawn_worker` in `~/widgets/fantical/src/ui.rs`.
+  See `spawn_worker` in `~/widgets/rustop/fantical/src/ui.rs`.
 - **Fast to appear.** Draw the first frame immediately with whatever is cheap, fill
   in data when the worker replies. Measure: fantical's first frame is ~70 ms, data
   ~240 ms. Parallelise heavy per-file work with `std::thread::scope`.
@@ -146,9 +146,10 @@ script while the popup is still open and focused.
 
 1. **Understand the ask first** (for anything beyond a tweak, Matt uses the
    brainstorming → design doc → plan flow: `docs/superpowers/specs/` and
-   `docs/superpowers/plans/` in the widget repo). Settle: what it shows, what it lets
+   `docs/superpowers/plans/` in the widget's folder). Settle: what it shows, what it lets
    him do, where it's opened from, pull-out vs popup, where its data comes from.
-2. **Scaffold** `~/widgets/<name>/` (`git init`, `.gitignore` with `/target`):
+2. **Scaffold** `~/widgets/rustop/<name>/` (`.gitignore` with `/target`; copy another widget's `Makefile`
+   so the root `make build` / `make test` pick it up):
    - `Cargo.toml` from `assets/Cargo.toml`
    - `src/main.rs` from `assets/main.rs` (lock + window options)
    - `src/lock.rs` = `assets/lock.rs` verbatim; `src/theme.rs` = `assets/theme.rs`
@@ -162,9 +163,9 @@ script while the popup is still open and focused.
    `cargo build --release`. Launch briefly (`timeout 8 ~/.local/bin/<name>`) to catch
    panics and log time to first frame; check idle CPU with `top -p $(pgrep <name>)`.
    **Test windows off screen**: anything that opens windows, clicks, or checks
-   placement runs on the headless sway from `~/widgets/statusbar/scripts/headless`
+   placement runs on the headless sway from `~/widgets/rustop/statusbar/scripts/headless`
    (`start`, `eval "$(… env)"`, run the bar or widget, `click X [Y]`, `grim` to look,
-   `stop`). It copies the live output and `me.olenik.*` rules; `~/widgets/statusbar/AGENTS.md`
+   `stop`). It copies the live output and `me.olenik.*` rules; `~/widgets/rustop/statusbar/AGENTS.md`
    has the details. Never move Matt's cursor or click on the live session (`swaymsg seat
    … cursor` included).
 5. **Install and wire** (section above).
@@ -173,6 +174,6 @@ script while the popup is still open and focused.
    sway showed. Ask before doing anything that drives his live desktop beyond a brief
    launch: moving focus between his windows, clicking things, or moving his cursor was
    rejected.
-7. **Commit** in the widget repo (conventional subjects: `feat:`, `fix:`, `perf:`).
+7. **Commit** in the rustop repo (conventional subjects: `feat:`, `fix:`, `perf:`).
    If Matt wants it on GitHub: `gh repo create mattolenik/<name> --private --source .
    --remote origin --push`.

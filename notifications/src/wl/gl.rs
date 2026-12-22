@@ -1,5 +1,5 @@
 //! One EGL context and painter drawing whichever layer surface is open.
-//! Cut down from ~/widgets/statusbar/src/wl/gl.rs (no popup, no capture).
+//! Cut down from ~/widgets/rustop/statusbar/src/wl/gl.rs (no popup, no capture).
 
 use egui_glow::glow;
 use khronos_egl as egl;
