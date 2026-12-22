@@ -38,7 +38,7 @@ pub fn write_id(path: &Path, id: &str) -> io::Result<()> {
     done
 }
 
-/// Calls `on_change` from a new thread whenever `path` is written or renamed into place.
+/// Calls `on_change` from a new thread whenever `path` is written, renamed into place or deleted.
 /// The watch is in place when this returns.
 pub fn watch_path(path: PathBuf, on_change: impl Fn() + Send + 'static) {
     if let Err(why) = spawn(&path, on_change) {
@@ -113,7 +113,11 @@ fn spawn(path: &Path, on_change: impl Fn() + Send + 'static) -> io::Result<()> {
 fn add_watch(fd: i32, folder: &Path) -> io::Result<i32> {
     std::fs::create_dir_all(folder)?;
     let folder = std::ffi::CString::new(folder.as_os_str().as_bytes())?;
-    let mask = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
+    let mask = libc::IN_CLOSE_WRITE
+        | libc::IN_MOVED_TO
+        | libc::IN_DELETE
+        | libc::IN_DELETE_SELF
+        | libc::IN_MOVE_SELF;
     // SAFETY: `folder` is a NUL-terminated string that outlives the call.
     let wd = unsafe { libc::inotify_add_watch(fd, folder.as_ptr(), mask) };
     if wd < 0 {
@@ -209,9 +213,19 @@ mod tests {
         let count = counting(&dir.join("theme"));
         for name in ["4913", "theme~", "theme.swp"] {
             std::fs::write(dir.join(name), "x").unwrap();
+            std::fs::remove_file(dir.join(name)).unwrap();
         }
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn watcher_sees_the_file_deleted() {
+        let path = temp("delete").join("theme");
+        write_id(&path, "twilight").unwrap();
+        let count = counting(&path);
+        std::fs::remove_file(&path).unwrap();
+        wait_for(|| count.load(Ordering::SeqCst) == 1);
     }
 
     #[test]
