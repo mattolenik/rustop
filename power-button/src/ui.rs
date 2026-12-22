@@ -62,7 +62,7 @@ impl App {
         let state = ui.ctx().read_response(ui.next_auto_id()).map(|r| r.widget_state()).unwrap_or_default();
         let fill = if state == WidgetState::Inactive { t.bg } else { t.raised };
         let error = t.on(fill, t.error);
-        let glyph_color = if c == Choice::PowerOff { error } else { t.on(fill, t.accent) };
+        let glyph_color = if c == Choice::PowerOff { error } else { t.on(fill, t.blue) };
         let mut text = egui::text::LayoutJob::default();
         let font = egui::FontId::proportional(15.0);
         let fmt = |color| egui::TextFormat { font_id: font.clone(), color, ..Default::default() };
