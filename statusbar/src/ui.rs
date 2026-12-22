@@ -603,7 +603,7 @@ const MENU_FONT: f32 = 15.0;
 const MENU_ROW: f32 = 36.0;
 const MENU_SEP: f32 = 9.0;
 const MENU_PAD: f32 = 8.0;
-/// sway's `default_border pixel 4` in `child_border #000000`, which popup windows get and xdg popups don't.
+/// The width of sway's `default_border pixel 4`, which popup windows get and xdg popups don't.
 const MENU_BORDER: f32 = 4.0;
 const MENU_INDENT: f32 = 18.0;
 const MENU_CHECK: f32 = 24.0;
@@ -620,7 +620,7 @@ pub fn menu(ui: &mut Ui, entries: &[TrayEntry]) -> (egui::Vec2, Option<i32>) {
     let (mut y, mut w, mut clicked) = (full.top() + MENU_PAD, 0.0f32, None);
     for e in entries {
         if e.separator {
-            ui.painter().hline(full.left() + MENU_PAD..=full.right() - MENU_PAD, y + MENU_SEP / 2.0, (1.0, t.surface));
+            ui.painter().hline(full.left() + MENU_PAD..=full.right() - MENU_PAD, y + MENU_SEP / 2.0, (1.0, t.raised));
             y += MENU_SEP;
             continue;
         }
@@ -628,13 +628,12 @@ pub fn menu(ui: &mut Ui, entries: &[TrayEntry]) -> (egui::Vec2, Option<i32>) {
         let row = Rect::from_min_size(pos2(full.left() + MENU_PAD, y), vec2(full.width() - 2.0 * MENU_PAD, MENU_ROW));
         let r = ui.interact(row, ui.scope_id().with(("tray-row", e.id)), if live { Sense::click() } else { Sense::hover() });
         record(&format!("menu:{}", e.id), row);
-        if live && r.hovered() {
-            ui.painter().rect_filled(row.shrink2(vec2(0.0, 1.0)), 2.0, t.raised);
-        }
+        let fill = if live && r.hovered() { t.raised } else { t.bg };
+        ui.painter().rect_filled(row.shrink2(vec2(0.0, 1.0)), 2.0, fill);
         let x = row.left() + MENU_PAD + e.depth as f32 * MENU_INDENT;
         let font = FontId::proportional(MENU_FONT);
         if e.checked == Some(true) {
-            ui.painter().text(pos2(x, row.center().y), egui::Align2::LEFT_CENTER, "\u{f012c}", font.clone(), t.accent);
+            ui.painter().text(pos2(x, row.center().y), egui::Align2::LEFT_CENTER, "\u{f012c}", font.clone(), t.on(fill, t.accent));
         }
         let galley = ui.painter().layout_no_wrap(e.label.clone(), font, if live { t.text } else { t.dim });
         let text_x = x + check_w;
