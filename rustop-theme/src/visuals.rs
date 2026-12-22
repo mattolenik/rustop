@@ -1,0 +1,116 @@
+use crate::{Palette, cur, watch};
+use egui::{Context, FontData, FontDefinitions, FontFamily, Theme, Visuals};
+use std::sync::Arc;
+
+const FONT_PATH: &str = "/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf";
+
+/// egui visuals drawn with `p`.
+pub fn visuals(p: &Palette) -> Visuals {
+    let mut v = if p.dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
+    v.override_text_color = Some(p.text);
+    v.panel_fill = p.bg;
+    v.window_fill = p.bg;
+    v.extreme_bg_color = p.surface;
+    v.faint_bg_color = p.surface;
+    v.hyperlink_color = p.accent;
+    v.selection.bg_fill = p.raised;
+    v.selection.stroke.color = p.accent;
+    v.widgets.noninteractive.bg_fill = p.bg;
+    v.widgets.noninteractive.bg_stroke.color = p.surface;
+    v.widgets.inactive.bg_fill = p.surface;
+    v.widgets.inactive.weak_bg_fill = p.surface;
+    v.widgets.hovered.bg_fill = p.raised;
+    v.widgets.hovered.weak_bg_fill = p.raised;
+    v.widgets.active.bg_fill = p.raised;
+    v.widgets.active.weak_bg_fill = p.raised;
+    v
+}
+
+/// Gives `ctx` the visuals of the palette in use.
+pub fn apply(ctx: &Context) {
+    set_both(ctx, visuals(&cur()));
+}
+
+// `Context::set_visuals` fills only the slot of the system's current theme, which may
+// change or be reported late; the palette alone decides dark or light.
+fn set_both(ctx: &Context, v: Visuals) {
+    ctx.set_visuals_of(Theme::Dark, v.clone());
+    ctx.set_visuals_of(Theme::Light, v);
+}
+
+/// Uses the MesloLGM Nerd Font, if present.
+pub fn fonts(ctx: &Context) {
+    if let Ok(data) = std::fs::read(FONT_PATH) {
+        let mut fonts = FontDefinitions::default();
+        fonts
+            .font_data
+            .insert("meslo".into(), Arc::new(FontData::from_owned(data)));
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .insert(0, "meslo".into());
+        }
+        ctx.set_fonts(fonts);
+    }
+}
+
+/// Applies the palette and keeps `ctx` up to date with the saved choice.
+pub fn follow(ctx: &Context) {
+    let watched = ctx.clone();
+    // Watch first, so a change made in between is not missed.
+    watch(move || {
+        apply(&watched);
+        watched.request_repaint();
+    });
+    apply(ctx);
+}
+
+/// [`fonts`] and [`follow`]: the one call an eframe app makes.
+pub fn init(ctx: &Context) {
+    fonts(ctx);
+    follow(ctx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BUILTIN, parse};
+
+    fn palette(id: &str) -> Palette {
+        let text = BUILTIN.iter().find(|b| b.0 == id).unwrap().1;
+        Palette::from_scheme(&parse(id, text).unwrap())
+    }
+
+    #[test]
+    fn visuals_use_the_roles() {
+        let p = palette("gruvbox-dark-medium");
+        let v = visuals(&p);
+        assert!(v.dark_mode);
+        assert_eq!(v.panel_fill, p.bg);
+        assert_eq!(v.window_fill, p.bg);
+        assert_eq!(v.override_text_color, Some(p.text));
+        assert_eq!(v.extreme_bg_color, p.surface);
+        assert_eq!(v.widgets.inactive.bg_fill, p.surface);
+        assert_eq!(v.widgets.hovered.bg_fill, p.raised);
+        assert_eq!(v.selection.bg_fill, p.raised);
+        assert_eq!(v.selection.stroke.color, p.accent);
+        assert_eq!(v.hyperlink_color, p.accent);
+        assert!(!visuals(&palette("solarized-light")).dark_mode);
+    }
+
+    #[test]
+    fn visuals_hold_whatever_the_system_theme() {
+        let ctx = Context::default();
+        let v = visuals(&palette("solarized-light"));
+        set_both(&ctx, v.clone());
+        for theme in [Theme::Dark, Theme::Light] {
+            assert_eq!(ctx.style_of(theme).visuals.panel_fill, v.panel_fill);
+        }
+    }
+}

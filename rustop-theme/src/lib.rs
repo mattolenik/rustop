@@ -1,10 +1,12 @@
 pub mod palette;
 pub mod scheme;
 pub mod state;
+pub mod visuals;
 
 pub use palette::*;
 pub use scheme::*;
 pub use state::*;
+pub use visuals::*;
 
 use std::io;
 use std::path::Path;
