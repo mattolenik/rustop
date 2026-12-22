@@ -1,0 +1,15 @@
+[package]
+name = "blueferry-panel"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+libc = "0.2"
+eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts", "clipboard"] }
+# The daemon answers in JSON.
+serde_json = "1"
+# Message times arrive with a UTC offset and are shown in the local zone.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[profile.release]
+strip = true

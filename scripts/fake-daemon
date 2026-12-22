@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""A stand-in BlueFerry daemon, for trying the panel without a paired iPhone.
+
+It answers the four Messages1 calls the panel makes from src/testdata/threads.json and
+emits Events1.HistoryChanged. A reply with the body "fail" is refused; SIGUSR1 delivers
+an unread message from the first conversation. Run it on a private bus (README), never
+on a session bus where the real daemon lives: it takes the same name.
+"""
+import json
+import signal
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+NAME = "io.weirdware.BlueFerry"
+MESSAGES = NAME + ".Messages1"
+EVENTS = NAME + ".Events1"
+THREADS = json.loads((Path(__file__).parent.parent / "src/testdata/threads.json").read_text())
+
+
+class SendFailed(dbus.DBusException):
+    _dbus_error_name = NAME + ".Error.SendFailed"
+
+
+def message(body: str, outgoing: bool) -> dict:
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return {"handle": now, "body": body, "timestamp": now, "outgoing": outgoing, "sender": "", "read": outgoing}
+
+
+class Daemon(dbus.service.Object):
+    def add(self, thread: dict, body: str, outgoing: bool) -> None:
+        thread["messages"].append(message(body, outgoing))
+        thread["last_ts"] = thread["messages"][-1]["timestamp"]
+        self.HistoryChanged({})
+
+    @dbus.service.method(MESSAGES, out_signature="s")
+    def GetStatus(self):
+        return json.dumps({"api_version": 2, "connectivity_state": "ready", "storage_state": "ready",
+                           "phone_battery_level": 87})
+
+    @dbus.service.method(MESSAGES, in_signature="u", out_signature="s")
+    def ListThreads(self, limit):
+        return json.dumps(THREADS[:limit])
+
+    @dbus.service.method(MESSAGES, in_signature="s", out_signature="u")
+    def MarkThreadRead(self, key):
+        unread = [m for t in THREADS if t["key"] == key for m in t["messages"] if not m["read"]]
+        for m in unread:
+            m["read"] = True
+        if unread:
+            self.HistoryChanged({})
+        return len(unread)
+
+    @dbus.service.method(MESSAGES, in_signature="ssbs", out_signature="s")
+    def SendToThreadChecked(self, key, body, confirm_group, token):
+        print(f"send to {key}: {body!r}", flush=True)
+        if body == "fail":
+            raise SendFailed("the iPhone did not accept the message")
+        self.add(next(t for t in THREADS if t["key"] == key), str(body), True)
+        return "/transfer/1"
+
+    @dbus.service.signal(EVENTS, signature="a{sv}")
+    def HistoryChanged(self, revision):
+        pass
+
+
+DBusGMainLoop(set_as_default=True)
+bus = dbus.SessionBus()
+if bus.request_name(NAME, dbus.bus.NAME_FLAG_DO_NOT_QUEUE) != dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER:
+    sys.exit(f"{NAME} is already owned on this bus: not replacing a real daemon")
+daemon = Daemon(bus, "/io/weirdware/BlueFerry")
+GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1,
+                     lambda: daemon.add(THREADS[0], "On my way", False) or True)
+GLib.MainLoop().run()
