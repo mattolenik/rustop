@@ -185,7 +185,7 @@ fn toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
     let resp = resp.on_hover_text(if on { "Turn Bluetooth off" } else { "Turn Bluetooth on" });
     let p = ui.painter();
     let r = rect.height() / 2.0;
-    let (fill, knob) = if on { (t.accent, t.bg) } else { (t.raised, t.dim) };
+    let (fill, knob) = if on { (t.accent, t.bg) } else { (t.raised, t.on(t.raised, t.dim)) };
     p.rect(rect, r, fill, Stroke::NONE, egui::StrokeKind::Inside);
     let cx = if on { rect.right() - r } else { rect.left() + r };
     p.circle_filled(egui::pos2(cx, rect.center().y), r - 3.0, knob);
