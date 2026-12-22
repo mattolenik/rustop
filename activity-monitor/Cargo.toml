@@ -1,0 +1,11 @@
+[package]
+name = "activity-monitor"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts", "clipboard"] }
+libc = "0.2"
+
+[profile.release]
+strip = true
