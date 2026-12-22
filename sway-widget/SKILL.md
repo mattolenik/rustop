@@ -60,7 +60,7 @@ nothing while open. That drives every choice below.
   `~/widgets/rustop/rustop-theme` (example: `assets/theme.rs`):
   - depend on it by path (`rustop-theme = { path = "../rustop-theme" }`);
   - call `rustop_theme::init(&cc.egui_ctx)` once at startup (an app that loads its own fonts
-    calls `follow` instead, or `fonts` and `follow`), and never `ctx.set_visuals` afterwards;
+    calls `follow` instead of `init`), and never `ctx.set_visuals` afterwards;
   - read colours from `rustop_theme::cur()` at draw time; never define or store a colour
     (rebuild a texture that has one baked in when the palette changes);
   - use `accent`, `warn`, `error`, `ok` only where the colour carries that meaning, the hue
