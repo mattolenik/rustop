@@ -498,7 +498,9 @@ impl App {
 
         // Name cell: tree guides, toggle, name, (count).
         let name_painter = painter.with_clip_rect(cols.name.intersect(rect));
-        let guides = name_painter.text(left(cols.name), Align2::LEFT_CENTER, &row.prefix, font.clone(), t.raised);
+        // Guides are `raised`, which is also a selected row's fill: step to `faint` there.
+        let guide = if selected { t.faint } else { t.raised };
+        let guides = name_painter.text(left(cols.name), Align2::LEFT_CENTER, &row.prefix, font.clone(), guide);
         let toggle_x = if row.prefix.is_empty() { cols.name.left() + PAD } else { guides.right() };
         let toggle_rect = Rect::from_min_size(pos2(toggle_x, rect.top()), Vec2::new(16.0, ROW_H));
         let toggle = row.count.map(|_| {
