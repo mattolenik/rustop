@@ -1,0 +1,44 @@
+#!/bin/sh
+# A stand-in for the `blueferry pairing-*` setup helpers, for walking the panel's setup
+# screens without touching Bluetooth: link it as `blueferry` in a directory at the front
+# of PATH, on the private bus the README describes. "Pairing" asks for the code 012345,
+# then starts scripts/fake-daemon. $FAKE_BLUEFERRY_STATE names a file that marks it paired.
+set -eu
+here="$(dirname "$(readlink -f "$0")")"
+state="${FAKE_BLUEFERRY_STATE:?set FAKE_BLUEFERRY_STATE to a scratch file path}"
+case "${1:-}" in
+pairing-configuration-json)
+  if [ -e "$state" ]; then echo '{"configured": true}'; else echo '{"configured": false}'; fi
+  ;;
+pairing-compatibility-json)
+  cat "$here/../src/testdata/compatibility.json"
+  ;;
+pairing-devices-json)
+  case "$*" in
+  *--scan-seconds*)
+    sleep 3
+    echo '[{"mac": "AA:BB:CC:DD:EE:FF", "name": "Test iPhone", "paired": false, "adapter_path": "/org/bluez/hci0"}]'
+    ;;
+  *) echo '[]' ;;
+  esac
+  ;;
+pairing-complete)
+  echo '{"event": "confirmation", "passkey": "", "purpose": "bind"}'
+  read -r answer
+  [ "$answer" = yes ] || { echo '{"ok": false, "error": "Binding this phone was not approved"}'; exit 2; }
+  sleep 2
+  echo '{"event": "confirmation", "passkey": "012345"}'
+  read -r answer
+  [ "$answer" = yes ] || { echo '{"ok": false, "error": "The codes were not confirmed"}'; exit 2; }
+  sleep 1
+  echo '{"event": "transports", "map": true, "pbap": false, "ancs": false}'
+  sleep 3
+  touch "$state"
+  setsid -f python3 "$here/fake-daemon" >/dev/null 2>&1
+  echo '{"ok": true, "device": {"mac": "AA:BB:CC:DD:EE:FF", "name": "Test iPhone"}, "iphone_steps": ["Open Settings → Bluetooth and tap ⓘ next to this computer", "If this computer is listed twice, check both entries", "Toggle on Show Message Notifications and Sync Contacts", "You may need to back out and tap ⓘ again to make these toggles appear"]}'
+  ;;
+*)
+  echo "fake-blueferry: unsupported: $*" >&2
+  exit 64
+  ;;
+esac

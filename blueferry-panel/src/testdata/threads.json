@@ -1,0 +1,144 @@
+[
+ {
+  "key": "address:phone:15551111111",
+  "aliases": [],
+  "name": "Alex Rivera",
+  "is_group": false,
+  "members": [],
+  "recipients": [
+   "+15551111111"
+  ],
+  "observed_recipients": [],
+  "reply_ready": true,
+  "group_origin": "",
+  "participants_required": false,
+  "prompt_sender": "",
+  "roster_changed": false,
+  "unexpected_sender": "",
+  "roster_warning_id": "",
+  "missing_members": [],
+  "group_ambiguous": false,
+  "messages": [
+   {
+    "handle": "+15551111111Are we still on for lunch?",
+    "address": "+15551111111",
+    "body": "Are we still on for lunch?",
+    "timestamp": "2026-12-21T11:58:00+00:00",
+    "outgoing": false,
+    "sender": "",
+    "read": true,
+    "body_truncated": false
+   },
+   {
+    "handle": "sent-Yes, 12:30 at the usual place",
+    "address": "+15551111111",
+    "body": "Yes, 12:30 at the usual place",
+    "timestamp": "2026-12-21T12:01:00+00:00",
+    "outgoing": true,
+    "sender": "",
+    "read": true,
+    "body_truncated": false
+   },
+   {
+    "handle": "+15551111111Great, see you there",
+    "address": "+15551111111",
+    "body": "Great, see you there",
+    "timestamp": "2026-12-21T12:02:30+00:00",
+    "outgoing": false,
+    "sender": "",
+    "read": false,
+    "body_truncated": false
+   }
+  ],
+  "last_ts": "2026-12-21T12:02:30+00:00",
+  "messages_truncated": false,
+  "unread": true,
+  "starred": false
+ },
+ {
+  "key": "address:short:6262",
+  "aliases": [],
+  "name": "6262",
+  "is_group": false,
+  "members": [],
+  "recipients": [
+   "6262"
+  ],
+  "observed_recipients": [],
+  "reply_ready": true,
+  "group_origin": "",
+  "participants_required": false,
+  "prompt_sender": "",
+  "roster_changed": false,
+  "unexpected_sender": "",
+  "roster_warning_id": "",
+  "missing_members": [],
+  "group_ambiguous": false,
+  "messages": [
+   {
+    "handle": "6262Your code is 123456",
+    "address": "6262",
+    "body": "Your code is 123456",
+    "timestamp": "2026-12-20T08:00:00+00:00",
+    "outgoing": false,
+    "sender": "",
+    "read": true,
+    "body_truncated": false
+   }
+  ],
+  "last_ts": "2026-12-20T08:00:00+00:00",
+  "messages_truncated": false,
+  "unread": false,
+  "starred": false
+ },
+ {
+  "key": "group:test",
+  "aliases": [],
+  "name": "Crew",
+  "is_group": true,
+  "members": [
+   "Sam",
+   "Bo"
+  ],
+  "recipients": [
+   "+15553333333",
+   "+15554444444"
+  ],
+  "observed_recipients": [],
+  "reply_ready": false,
+  "group_origin": "",
+  "participants_required": false,
+  "prompt_sender": "",
+  "roster_changed": false,
+  "unexpected_sender": "",
+  "roster_warning_id": "",
+  "missing_members": [],
+  "group_ambiguous": false,
+  "messages": [
+   {
+    "handle": "+15553333333Who is bringing snacks?",
+    "address": "+15553333333",
+    "body": "Who is bringing snacks?",
+    "timestamp": "2026-12-19T18:00:00+00:00",
+    "outgoing": false,
+    "sender": "Sam",
+    "read": true,
+    "body_truncated": false
+   },
+   {
+    "handle": "sent-I will",
+    "address": "+15553333333",
+    "body": "I will",
+    "timestamp": "2026-12-19T18:05:00+00:00",
+    "outgoing": true,
+    "sender": "",
+    "read": true,
+    "body_truncated": false
+   }
+  ],
+  "last_ts": "2026-12-19T18:05:00+00:00",
+  "messages_truncated": false,
+  "unread": false,
+  "starred": false
+ }
+]
