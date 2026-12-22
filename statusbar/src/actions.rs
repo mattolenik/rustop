@@ -78,6 +78,9 @@ pub fn brightness_panel(center: f32, right: f32) -> Action {
 pub fn maccel_panel(center: f32, right: f32) -> Action {
     popup("maccel-panel", &[], center, right)
 }
+pub fn blueferry_panel(center: f32, right: f32) -> Action {
+    popup("blueferry-panel", &[], center, right)
+}
 pub fn vol_step(up: bool) -> Action {
     // wpctl -l caps at 100%; pactl has no upper limit
     exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", if up { "5%+" } else { "5%-" }])
@@ -167,6 +170,8 @@ mod tests {
         assert_eq!(brightness_panel(1.0, 2.0), b);
         let m = pop(&["/home/matt/.local/bin/maccel-panel-toggle"], "me.olenik.maccel-panel");
         assert_eq!(maccel_panel(1.0, 2.0), m);
+        let f = pop(&["/home/matt/.local/bin/blueferry-panel-toggle"], "me.olenik.blueferry-panel");
+        assert_eq!(blueferry_panel(1.0, 2.0), f);
         assert_eq!(vol_step(true), exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]));
         assert_eq!(vol_step(false), exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%-"]));
         assert_eq!(calendar(1.0, 2.0), pop(&["/home/matt/.local/bin/fantical-toggle"], "me.olenik.fantical"));

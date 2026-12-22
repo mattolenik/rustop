@@ -1,7 +1,7 @@
 # statusbar
 
 A status bar for sway, written in Rust with egui (layer-shell, EGL). It replaces yambar:
-workspaces, title, scratchpad (app icons with hover previews), CPU, memory, mouse, brightness, volume,
+workspaces, title, scratchpad (app icons with hover previews), messages, CPU, memory, mouse, brightness, volume,
 network, clock, power and a system tray. One instance per compositor (flock on `$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.lock`).
 
 The tray speaks StatusNotifierItem and DBusMenu (the `system-tray` crate). The bar runs the
@@ -25,6 +25,12 @@ reads the monitor again when the panel closes and before a scroll step while it 
 The mouse item opens `~/widgets/rustop/maccel-panel` (the maccel acceleration driver's mode, curve and
 sliders). It shows nothing of its own and is always there; hide it from the bar's menu on a
 machine without maccel.
+
+## Messages
+
+The messages item opens `~/widgets/rustop/blueferry-panel` (the iPhone's conversations through the
+BlueFerry daemon). It shows nothing of its own and is always there; hide it from the bar's menu
+on a machine without BlueFerry.
 
 ## Night light and fullscreen
 
