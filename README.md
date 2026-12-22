@@ -1,0 +1,551 @@
+# rustop
+
+A desktop for [sway](https://swaywm.org/) in small native programs: a status bar, a launcher
+and window switcher, a notification daemon, and a set of popups the bar opens (calendar,
+weather, volume, Wi-Fi, Bluetooth, brightness, processes, messages, power). Everything is Rust
+with [egui](https://github.com/emilk/egui), in the Catppuccin Mocha palette, and built to use
+no CPU while it sits idle.
+
+![The right end of the bar with the calendar popup open under the clock](statusbar/docs/screenshots/desktop.png)
+
+Each product is its own Cargo project in its own folder, with its own `Cargo.lock`, tests and
+`Makefile`. This file is the manual for all of them. Every screenshot below was taken on an
+off-screen sway with sample data.
+
+## Contents
+
+- [The products](#the-products)
+- [Requirements](#requirements)
+- [Build and test](#build-and-test)
+- [Install](#install)
+- [Sway setup](#sway-setup)
+- [How the popups behave](#how-the-popups-behave)
+- Manual: [statusbar](#statusbar) · [woodhouse](#woodhouse) · [notifications](#notifications) ·
+  [activity-monitor](#activity-monitor) · [weather](#weather) · [fantical](#fantical) ·
+  [volume-panel](#volume-panel) · [brightness-panel](#brightness-panel) ·
+  [wifi-panel](#wifi-panel) · [bluetooth-panel](#bluetooth-panel) ·
+  [airdrop-panel](#airdrop-panel) · [blueferry-panel](#blueferry-panel) ·
+  [maccel-panel](#maccel-panel) · [power-button](#power-button)
+- [Built for one machine](#built-for-one-machine)
+- [Development](#development)
+
+## The products
+
+| Folder | What it is | How you reach it |
+|---|---|---|
+| [statusbar](#statusbar) | The bar: workspaces, title, scratchpad, system items, tray | Started by sway |
+| [woodhouse](#woodhouse) | Launcher, clipboard history and Alt+Tab switcher | Super+Space, Alt+Tab, the bar's Apps button |
+| [notifications](#notifications) | Notification daemon: bubbles and a panel of recent ones | Started by sway; the bar's bell |
+| [activity-monitor](#activity-monitor) | Process tree and system stats | The bar's CPU or memory item |
+| [weather](#weather) | Forecast popup and its cache daemon `weatherd` | The bar's weather item |
+| [fantical](#fantical) | Calendar with natural-language quick add | The bar's clock, or Super+C |
+| [volume-panel](#volume-panel) | Outputs, per-app volume, microphone, media keys | The bar's volume item |
+| [brightness-panel](#brightness-panel) | Monitor backlight and night light | The bar's brightness item |
+| [wifi-panel](#wifi-panel) | Wi-Fi networks | The bar's network item |
+| [bluetooth-panel](#bluetooth-panel) | Bluetooth on/off | The bar's Bluetooth item |
+| [airdrop-panel](#airdrop-panel) | Whether Bluetooth is ready for AirDrop | The bar's AirDrop item |
+| [blueferry-panel](#blueferry-panel) | iPhone messages through BlueFerry | The bar's messages item |
+| [maccel-panel](#maccel-panel) | Mouse acceleration curve editor | The bar's mouse item |
+| [power-button](#power-button) | Lock, log out, suspend, hibernate, reboot, power off | The bar's power item |
+| `sway-widget` | Not a program: the Claude skill and templates for writing a new widget | |
+
+## Requirements
+
+### To build
+
+| Need | Arch package | Notes |
+|---|---|---|
+| Rust and Cargo | `rust` | Edition 2024, so 1.85 at the least; built and tested here with 1.100.1 |
+| `make` | `make` | For the Makefiles; plain `cargo` works too |
+| A C linker | `gcc` | |
+| Wayland and xkbcommon libraries | `wayland`, `libxkbcommon` | statusbar, notifications and woodhouse link them |
+
+All Rust dependencies come from crates.io; TLS is rustls, so no OpenSSL is needed.
+
+### To run, for everything
+
+| Need | Arch package | Notes |
+|---|---|---|
+| sway | `sway` or `swayfx` | The bar, woodhouse and notifications use wlr-layer-shell; the popups ask sway to place and close them |
+| OpenGL through EGL | `mesa`, `libglvnd` | wifi-panel and fantical use eframe's default wgpu renderer instead |
+| `swaymsg`, `jq` | `sway`, `jq` | Every `*-toggle` and `*-detach` script |
+| MesloLGM Nerd Font | `ttf-meslo-nerd` | Read from `/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf`; without it egui's built-in font is used and icons may not draw |
+| Noto Sans | `noto-fonts` | fantical only |
+
+### To run, per product
+
+Each product works without the others, but an item on the bar only does something when the
+program behind it is installed.
+
+| Product | Programs it runs | Services and files |
+|---|---|---|
+| statusbar | `nmcli`, `pactl`, `wpctl`, `ddcutil`, `sunsetr`, the `*-toggle` scripts, `woodhouse` | sway IPC, `weatherd`'s socket, the notification daemon on D-Bus, `/proc`, `/sys/class/rfkill` |
+| woodhouse | `wl-copy`, `wl-paste`, `fd`, `plocate`, `firefox`, `xdg-open`, `busctl`, `systemctl`, `swaylock` | sway IPC; the European Central Bank's daily rates over HTTPS |
+| notifications | `busctl` (toggle script) | Session D-Bus, name `org.freedesktop.Notifications` |
+| activity-monitor | | `/proc`, `/sys/block`, `/etc/passwd` |
+| weather | `notify-send` | Open-Meteo and Nominatim over HTTPS, no API key |
+| fantical | `vdirsyncer`, `xdg-open` | Calendars as `.ics` files under `~/.local/share/calendars/fastmail/` |
+| volume-panel | `pactl`, `parec`, `playerctl`, `pavucontrol` | PulseAudio, or PipeWire with pipewire-pulse |
+| brightness-panel | `ddcutil`, `sunsetr` | A monitor that answers DDC/CI; sunsetr's event socket |
+| wifi-panel | `nmcli`, `iw`, `ghostty` with `nmtui` | NetworkManager |
+| bluetooth-panel | `bluetoothctl`, `systemctl` | `bluetooth.service`, `/dev/rfkill` |
+| airdrop-panel | `bluetoothctl`, `systemctl` | `bluetooth.service`; `owly` does the sending |
+| blueferry-panel | `blueferry`, `busctl`, `gdbus` | The [BlueFerry](https://github.com/erikwb/blueferry) backend and a paired iPhone |
+| maccel-panel | `maccel` | The [maccel](https://github.com/Gnarus-G/maccel) kernel module; your user in the `maccel` group |
+| power-button | `swaylock`, `systemctl`, `busctl`, `setsid` | systemd-logind |
+
+Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
+`wireplumber` (`wpctl`), `playerctl`, `pavucontrol`, `ddcutil`, `bluez-utils`, `vdirsyncer`,
+`libnotify`, `wl-clipboard`, `fd`, `plocate`, `swaylock`, `xdg-utils`, `ghostty`, `firefox`.
+`sunsetr`, `maccel`, `owly` and BlueFerry are installed from their own projects.
+
+## Build and test
+
+From the repository root:
+
+```sh
+make build              # cargo build --release in every project
+make test               # cargo test in every project
+make build-weather      # one project
+make test-weather
+```
+
+Or inside a project: `make build`, `make test`, or plain `cargo`. Each project builds into its
+own `target/`. Tests that touch the live system (the real NetworkManager, Bluetooth adapter,
+mouse driver, or an off-screen desktop) are marked `#[ignore]`, so `make test` skips them; run
+those by hand with `cargo test -- --ignored` after reading the project's own README.
+
+The root `Makefile` treats every folder that has a `Makefile` as a project, so a new widget
+joins `make build` and `make test` by having one.
+
+## Install
+
+Binaries and scripts go to `~/.local/bin`. One project:
+
+```sh
+cargo install --path weather --root ~/.local
+install -m755 weather/scripts/weather-toggle weather/scripts/weather-detach ~/.local/bin/
+```
+
+All of them:
+
+```sh
+for p in */Cargo.toml; do cargo install --path "${p%/Cargo.toml}" --root ~/.local; done
+install -m755 */scripts/*-toggle */scripts/*-detach ~/.local/bin/
+```
+
+Three products need one more step:
+
+- **notifications**: let D-Bus start it on demand.
+  `install -Dm644 notifications/assets/org.freedesktop.Notifications.service ~/.local/share/dbus-1/services/org.freedesktop.Notifications.service`
+  (the file names `/home/matt/.local/bin/notifications`; change the path for another user).
+- **weather**: run the cache daemon as a user service.
+  `install -Dm644 weather/systemd/weatherd.service ~/.config/systemd/user/weatherd.service && systemctl --user enable --now weatherd`
+- **brightness-panel**: give sunsetr the presets the On and Off buttons use.
+  `mkdir -p ~/.config/sunsetr && cp -rn brightness-panel/assets/sunsetr/. ~/.config/sunsetr/`
+  The sample config's coordinates are Seattle's; the panel replaces them with the weather
+  popup's place once one is chosen.
+
+## Sway setup
+
+sway's `PATH` does not include `~/.local/bin`, so use absolute paths.
+
+```
+# The bar and the notification daemon, restarted two seconds after a crash
+exec sh -c 'until /home/matt/.local/bin/statusbar; do sleep 2; done'
+exec sh -c '[ "$WLR_BACKENDS" = headless ] || until /home/matt/.local/bin/notifications; do sleep 2; done'
+
+# Woodhouse: one daemon per sway; `woodhouse apps|windows` starts it again if it died
+exec /home/matt/.local/bin/woodhouse daemon
+set $menu /home/matt/.local/bin/woodhouse apps
+bindsym $mod+space exec $menu
+bindsym $mod+d exec $menu
+bindsym Mod1+Tab exec /home/matt/.local/bin/woodhouse windows
+bindsym Mod1+Shift+Tab exec /home/matt/.local/bin/woodhouse windows --prev
+bindsym $mod+Shift+v exec /home/matt/.local/bin/woodhouse clipboard
+bindsym $mod+c exec ~/.local/bin/fantical-toggle
+
+# Clicking another window closes an open popup only with this
+focus_follows_mouse no
+
+# The popups float under the bar. The bar moves each one under the item that opened it;
+# the positions here are for a single 5120x1440 output.
+for_window [app_id="me.olenik.fantical"] floating enable, sticky enable, resize set 380 640, move position 4730 0
+for_window [app_id="me.olenik.weather"] floating enable, sticky enable, resize set 640 1000, move position 4470 0
+for_window [app_id="me.olenik.activity-monitor"] floating enable, sticky enable, resize set 640 1100, move position 4470 0
+for_window [app_id="me.olenik.volume-panel"] floating enable, sticky enable, move position 4368 0
+for_window [app_id="me.olenik.brightness-panel"] floating enable, sticky enable, move position 4368 0
+for_window [app_id="me.olenik.maccel-panel"] floating enable, sticky enable, move position 4368 0
+for_window [app_id="me.olenik.wifi-panel"] floating enable, sticky enable, resize set 380 392, move position 3852 0
+for_window [app_id="me.olenik.bluetooth-panel"] floating enable, sticky enable, resize set 380 128, move position 3852 0
+for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 98, move position 3852 0
+for_window [app_id="me.olenik.blueferry-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
+for_window [app_id="me.olenik.power-button"] floating enable, sticky enable, resize set 200 230, move position 4910 0
+for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move position center
+```
+
+## How the popups behave
+
+Every popup (all products except statusbar, woodhouse and notifications) follows the same
+rules:
+
+- **One instance.** A second copy exits at once; the lock is `$XDG_RUNTIME_DIR/<name>.lock`.
+- **Toggle.** `<name>-toggle` closes the popup if it is open and starts it otherwise. The bar
+  runs these scripts; you can bind them to keys too.
+- **Escape** goes back one step (a typed search, an open detail view), then closes the popup.
+- **Clicking elsewhere** closes it, but only when sway's config has `focus_follows_mouse no`;
+  otherwise the pointer passing over another window would close it. A popup stays open while
+  you are in the middle of something: typing a Wi-Fi password, writing a reply.
+- **Detach.** activity-monitor, weather and fantical have a detach button (top right, left of
+  the ×) that turns the popup into a tiled column at the nearer edge of the workspace. A
+  detached window no longer closes on Escape or on a click elsewhere, and cannot be reattached.
+- **Floating and position** come from the `for_window` rules above, not from the programs.
+
+## statusbar
+
+The bar across the top of the output, drawn on a layer-shell surface. One instance per
+compositor.
+
+![The left end of the bar: Apps, workspaces, back, forward, new workspace](statusbar/docs/screenshots/bar-left.png)
+
+![The right end of the bar](statusbar/docs/screenshots/bar-right.png)
+
+Left to right:
+
+| Item | Shows | Click | Other |
+|---|---|---|---|
+| Apps | | Opens the [woodhouse](#woodhouse) launcher | |
+| Workspaces | One button each, the focused one lit | Switches to it | Right-click moves the focused window there; the wheel steps through workspaces |
+| ← → + | | Previous, next, new workspace | Right-click on + takes the focused window to the new workspace |
+| Title | The focused window's title | | |
+| Scratchpad | An icon per scratchpad window; hover for a preview | Shows or focuses the window | Right-click puts it back in the layout |
+| Tray | StatusNotifierItem icons with their menus | The app's own action | |
+| AirDrop, Bluetooth | State icons | Open [airdrop-panel](#airdrop-panel), [bluetooth-panel](#bluetooth-panel) | Hidden on a machine without a Bluetooth adapter |
+| Network | Wi-Fi name and signal | Opens [wifi-panel](#wifi-panel) | |
+| CPU, memory | CPU %, memory and swap in use | Open [activity-monitor](#activity-monitor) sorted by CPU or by memory | |
+| Messages | | Opens [blueferry-panel](#blueferry-panel) | |
+| Mouse | | Opens [maccel-panel](#maccel-panel) | |
+| Brightness | Backlight %, or `--` when the monitor does not answer | Opens [brightness-panel](#brightness-panel) | The wheel steps 5 % |
+| Volume | Output volume, mute | Opens [volume-panel](#volume-panel) | The wheel steps 5 %, up to 100 % |
+| Weather | Icon, temperature, and rain about to start ("light rain in 20 min") | Opens [weather](#weather) | Needs `weatherd` |
+| Clock | Date and time | Opens [fantical](#fantical) | |
+| Power | | Opens [power-button](#power-button) | |
+| Bell | Count of waiting notifications, do not disturb | Opens the [notifications](#notifications) panel | Right-click toggles do not disturb |
+
+**Arranging the bar.** Right-click an empty part of the bar for its menu. Tick an item to show
+or hide it, or pick Rearrange: the right-side items jiggle and can be dragged into a new order;
+Escape or Done ends it. The layout is kept in `~/.config/statusbar/layout.json`.
+
+**Tray.** The bar is the StatusNotifierWatcher when nothing else is, and draws the apps'
+DBusMenu menus itself. Start the bar before tray apps, since many look for a watcher only when
+they start. Apps that only know the old X11 tray need `snixembed`.
+
+**Night light and fullscreen.** With "Off while an app is fullscreen" ticked in
+[brightness-panel](#brightness-panel), the bar switches sunsetr to its `day` preset while a
+window on a visible workspace is fullscreen, and back afterwards.
+
+More, including the test hooks and how to go back to yambar: [statusbar/README.md](statusbar/README.md).
+
+## woodhouse
+
+A launcher, clipboard history and Alt+Tab window switcher in one resident daemon. It appears at
+once, covers fullscreen windows, and shows live window thumbnails.
+
+![The launcher on an empty search](woodhouse/docs/screenshots/launcher.png)
+
+| Command | What it does |
+|---|---|
+| `woodhouse daemon` | The resident process, started by sway |
+| `woodhouse apps` | Show the launcher, or close it if it is showing |
+| `woodhouse windows` / `windows --prev` | Show the switcher, or step to the next or previous window |
+| `woodhouse clipboard` | Show the clipboard history |
+
+**Launcher.** An empty search lists the apps you opened most recently, then the rest by how
+often you open them. Typing fuzzy-searches apps, open windows, snippets, session commands
+(lock, suspend, reboot…) and commands on `$PATH`, and ends with a web search row. Enter on an
+app that is already running focuses it; Shift+Enter opens another instance.
+
+What you type first chooses a mode:
+
+| Typed first | Lists |
+|---|---|
+| `=` | The calculator only: arithmetic, functions, units and currencies, by [numbat](https://numbat.dev/) |
+| `:` | Emoji, by name or shortcode |
+| `;` | The clipboard history: text and images, pin with Ctrl+S, delete with Ctrl+D |
+| `~` or `/` | Files in a folder; Tab goes into the selected folder |
+| `'` | Files found by name |
+
+Maths typed without the `=` shows its result as the first row; Enter copies it.
+
+![5 km/h -> mph in the launcher](woodhouse/docs/screenshots/calc.png)
+
+**Switcher.** Hold Alt and press Tab to step through live thumbnails, most recently used
+first; release Alt to switch. A quick Alt+Tab goes straight to the previous window.
+
+![The window switcher](woodhouse/docs/screenshots/switcher.png)
+
+**Settings** are in `~/.config/woodhouse/woodhouse.ini`, written with the defaults on first
+start: how many recent apps to list, how much clipboard history to keep and for how long, and
+your snippets. Restart the daemon after editing (`pkill -f 'woodhouse daemon'`).
+
+Every key, every mode with a screenshot, and the clipboard's privacy rules:
+[woodhouse/README.md](woodhouse/README.md).
+
+## notifications
+
+A notification daemon for the freedesktop Desktop Notifications spec, version 1.3. New
+notifications appear as bubbles at the top right; the bell at the far right of the bar opens a
+panel of the recent ones.
+
+| Bubbles | Panel |
+|---|---|
+| ![Three notification bubbles](notifications/docs/screenshots/bubbles.png) | ![The notifications panel with four entries](notifications/docs/screenshots/panel.png) |
+
+- In the panel, × dismisses one notification and **Clear all** dismisses the lot.
+- **Do not disturb** (in the panel, or right-click the bell) stops the bubbles, except for
+  critical notifications. Everything still arrives in the panel.
+- `notifications-toggle` opens and closes the panel; `notifications-toggle dnd` toggles do not
+  disturb.
+- For scripts, the daemon also offers the interface `me.olenik.Notifications` on
+  `/org/freedesktop/Notifications`: `TogglePanel`, `ToggleDnd`, `GetState` (count, do not
+  disturb) and the signal `StateChanged`.
+
+Only one notification daemon can own the D-Bus name, so stop mako, dunst or another one first.
+
+## activity-monitor
+
+A process tree with system stats above it, refreshed every second.
+
+![The activity monitor with two process trees expanded](activity-monitor/docs/screenshots/activity-monitor.png)
+
+**Header.** CPU and memory use with a one-minute sparkline each, a bar per core, load averages,
+uptime, I/O wait, swap (yellow when any is in use), pressure for CPU, memory and I/O (yellow
+from 10 %, red from 40 %), and disk read and write rates.
+
+**The list.** Programs started by the session are the top rows, with their child processes
+under them. A collapsed parent shows the totals for its whole subtree and the number of
+processes in it; expanded, it shows its own values. 100 % CPU is one busy core.
+
+| To | Do this |
+|---|---|
+| Sort | Click the PID, Name, CPU% or Mem heading; click again to reverse |
+| Expand or collapse | Click the ▸ or ▾, or select the row and press Right or Left |
+| Filter | Type; matches by process name, with their parents kept in view |
+| Show kernel threads | Tick the box beside the filter |
+| End a process | Select it, then **Kill** or Delete (SIGTERM, that process only) |
+| Force a process tree to end | **Force** or Shift+Delete (SIGKILL, the process and everything under it) |
+
+Kill and Force act at once, with no confirmation; the result appears in the line at the
+bottom. Row order holds still ("sorting paused") while the pointer is over the list or a row is
+selected, so a row does not move away as you reach for it.
+
+`activity-monitor --sort cpu|mem|name|pid` chooses the starting order, and
+`activity-monitor-toggle` passes its argument on the same way.
+
+## weather
+
+A forecast popup, and `weatherd`, a small daemon that fetches and caches the forecast for it
+and for the bar. Forecasts come from [Open-Meteo](https://open-meteo.com/) and place names from
+OpenStreetMap's Nominatim; neither needs an account.
+
+![The weather popup for Seattle](weather/docs/screenshots/weather.png)
+
+- **Today:** conditions, temperature, high and low, how today compares with yesterday, chance
+  of rain, feels-like, wind and gusts, humidity, UV, sunrise and sunset, and the US air quality
+  index.
+- **Graph:** the chance of precipitation hour by hour, night shaded, with a line at now. Press
+  or drag on it to read the conditions at another time of day.
+- **Days:** seven days. Click one, or use the arrow keys, to see that day's summary and graph.
+- **Place:** click the place name or press `/`, type a name and press Enter. One match is used
+  straight away; several are listed to pick from. The popup asks for a place the first time.
+- **Refresh:** `weatherd` fetches every 15 minutes. `R` fetches now. The foot of the popup says
+  when the data was fetched, in yellow once it is an hour old.
+- **Rain warning:** when rain or snow is about to start within half an hour, `weatherd` sends a
+  desktop notification, once per spell.
+
+Units are fixed: °F, mph, inches and 24-hour times. The chosen place is kept in
+`~/.local/state/weather/location`. `weatherd` listens on `$XDG_RUNTIME_DIR/weatherd.sock`;
+without it the popup says "weatherd isn't running".
+
+## fantical
+
+A calendar popup in the manner of Fantastical: type an event in plain words, see the month and
+the coming weeks.
+
+![The calendar popup](fantical/docs/screenshots/fantical.png)
+
+**Quick add.** Type in the field at the top; a preview shows how it was understood, and Enter
+saves it.
+
+| Typed | Makes |
+|---|---|
+| `Dentist tomorrow 3pm` | A one-hour event tomorrow at 15:00 |
+| `Lunch with Sam friday at noon for 90 min @ Joe's Cafe` | 90 minutes, with a location |
+| `Team sync every tuesday 10-10:30am #work` | A weekly event in the calendar named "work" |
+| `Vacation dec 20 - dec 27` | An all-day event over several days |
+| `Pay rent monthly 12/1 until 6/1/27` | A monthly event with an end date |
+| `Call mom in 2 days at 6pm !15m` | An event with a reminder 15 minutes before |
+| `Birthday party next sat 8pm-1am @ Alex's place :: bring cake` | Location after `@`, notes after `::` |
+
+`#name` picks the calendar (the start of its name is enough), `@` a location, `::` notes, and
+`!15m`, `!2h` or `!1d` a reminder. Dates with a slash are month/day. A time with no date means
+today, or tomorrow if that time has passed.
+
+**Month and agenda.** Dots under a day are its events, in their calendars' colours. Click a day
+to scroll the agenda to it; ‹ and › change the month. Up and Down move through the agenda, and
+Enter on an empty field opens the highlighted event: its calendar, time, location, repeat,
+attendees, notes and links.
+
+**Settings** (the gear): show or hide calendars, choose the default calendar for new events,
+and discover calendars added on the server.
+
+**Sync.** fantical reads and writes `.ics` files and runs `vdirsyncer` to sync them: when it
+opens, after adding an event, and from the refresh button, whose icon turns red if a sync
+fails.
+
+Events cannot be edited or deleted here, and invitations cannot be answered; use the
+calendar's own app for those.
+
+**Setting up.** fantical expects a working vdirsyncer whose pair is named `fastmail_cal` and
+whose local storage is `~/.local/share/calendars/fastmail/`, one folder per calendar. Its own
+settings are in `~/.config/fantical/`.
+
+## volume-panel
+
+A mixer for PulseAudio, or PipeWire with pipewire-pulse. It updates as things change.
+
+![The volume panel](volume-panel/docs/screenshots/volume-panel.png)
+
+- **Now playing:** the current track with previous, play/pause and next. Shown when a media
+  player is running and `playerctl` is installed.
+- **Output:** mute and volume for the default output, then every output. Clicking one makes it
+  the default and moves everything that is playing to it. The ⋯ beside an output chooses its
+  card profile.
+- **Apps:** each app that is playing, with its own volume, mute, and the output it plays on.
+- **Microphone:** which microphone to use, its volume and mute, and a live level bar that
+  turns yellow near the top of its range.
+- **Open pavucontrol** for everything else.
+
+Sliders run from 0 to 100 %.
+
+## brightness-panel
+
+The external monitor's backlight over DDC/CI, and the
+[sunsetr](https://github.com/psi4j/sunsetr) night light.
+
+![The brightness panel](brightness-panel/docs/screenshots/brightness-panel.png)
+
+- **Brightness:** drag to set the backlight. It reads `--` until the monitor answers, and
+  "Monitor did not answer" if it does not.
+- **Night light:** Auto follows sunsetr's schedule, On is warm now, Off is neutral now.
+- **Warmth:** the night colour temperature, from 6000 K to 2500 K.
+- The line under the slider says what the night light is doing: `Night · 3300 K · until 07:55`.
+- **Off while an app is fullscreen:** the [statusbar](#statusbar) turns the night light off
+  while a window is fullscreen. The bar must be running for this.
+
+The night light controls need sunsetr running; without it the panel says so. On and Off use
+the `warm` and `day` presets from `brightness-panel/assets/sunsetr` (see [Install](#install)).
+
+## wifi-panel
+
+Wi-Fi through NetworkManager.
+
+![The Wi-Fi panel](wifi-panel/docs/screenshots/wifi-panel.png)
+
+- Click a network to join it. A new secured network asks for its password.
+- Click the connected network (in blue), or right-click any saved one, for its details. From
+  there you can connect, disconnect, or forget it.
+- The switch at the top right turns the Wi-Fi radio on and off; the arrow beside it rescans.
+- **Network settings** opens `nmtui` in a terminal for everything else.
+
+## bluetooth-panel
+
+![The Bluetooth panel](bluetooth-panel/docs/screenshots/bluetooth-panel.png)
+
+A switch for Bluetooth, with a line saying whether the adapter came up, or why not. It needs
+`bluetooth.service` running (`sudo systemctl enable --now bluetooth`, once) and says so if it
+is not. Switching needs no password.
+
+## airdrop-panel
+
+![The AirDrop panel](airdrop-panel/docs/screenshots/airdrop-panel.png)
+
+Says whether Bluetooth is ready for AirDrop with owly, or what is in the way: Bluetooth
+blocked, the service not running, or the adapter off or unable to advertise. It only reads;
+turn Bluetooth on in [bluetooth-panel](#bluetooth-panel). The files themselves travel over
+Wi-Fi, which `owly doctor` checks.
+
+## blueferry-panel
+
+The iPhone's SMS and iMessage conversations on the desktop, through the
+[BlueFerry](https://github.com/erikwb/blueferry) daemon.
+
+![The messages panel listing three conversations](blueferry-panel/docs/screenshots/conversations.png)
+
+- The newest 50 conversations, unread ones marked with a dot. Click one to read it; that marks
+  it read on the iPhone too.
+- Type a reply and press Enter. The text stays in the field until the daemon confirms it went
+  out; if sending is refused, the reason is shown and the text is kept.
+- Group conversations can be read but not answered here.
+- The first time, the panel walks through pairing: it checks the Bluetooth adapter, scans, and
+  pairs the iPhone you pick after you compare a six-digit code.
+
+It needs the BlueFerry backend installed; without it the panel says "BlueFerry isn't running".
+Pairing options, history unlocking and how to try the panel without a phone:
+[blueferry-panel/README.md](blueferry-panel/README.md).
+
+## maccel-panel
+
+Tunes the [maccel](https://github.com/Gnarus-G/maccel) mouse acceleration driver while you
+watch the curve change.
+
+![The panel in Synchronous mode](maccel-panel/docs/screenshots/synchronous.png)
+
+- **Mode:** Linear, Natural, Synchronous, or Off.
+- **Sliders:** the chosen mode's parameters, then sensitivity, Y/X ratio, mouse DPI and
+  rotation. A change applies as you drag; a typed number applies on Enter.
+- **Graph:** sensitivity against hand speed, drawn with the driver's own fixed-point
+  arithmetic, so it shows what the driver really does.
+- **Revert** puts back the values from when the panel opened.
+
+Settings are written through the `maccel` CLI, so they survive a reboot. The other modes, the
+driver's quirks and the stub for trying it without the driver:
+[maccel-panel/README.md](maccel-panel/README.md).
+
+## power-button
+
+![The power menu](power-button/docs/screenshots/power-button.png)
+
+Six actions: Lock, Log out, Suspend, Hibernate, Reboot, Power off. **A click acts at once;
+nothing asks for confirmation.** Hibernate is greyed out when systemd-logind says the machine
+cannot hibernate. If a command cannot be started, its row turns red and says so.
+
+## Built for one machine
+
+These were written for one desktop, and some of that is still in the code. To use them
+elsewhere, expect to change:
+
+- **Paths.** The bar runs `/home/matt/.local/bin/<name>-toggle`, `/home/matt/.local/bin/woodhouse`
+  and `/home/matt/.config/sway/scripts/new-workspace.sh` (`statusbar/src/actions.rs`). The
+  notifications D-Bus service file names the same home folder.
+- **Screen.** The `for_window` positions are for one 5120×1440 output.
+- **Network device.** The bar reads Wi-Fi from `wlan0` (`statusbar/src/net.rs`).
+- **Calendar.** fantical's folder and vdirsyncer pair are named for Fastmail.
+- **Units.** weather is °F, mph and inches.
+- **Font.** The icon font is read from one fixed path.
+
+## Development
+
+- **Layout.** One folder per product: `src/`, `scripts/` (the toggle and detach scripts),
+  `docs/screenshots/`, and often `docs/superpowers/` with the design notes and plans it was
+  built from. Eight products have a README of their own with more detail than this manual.
+- **Never test on the live session.** Anything that opens windows, clicks or places popups
+  runs on an off-screen sway: `statusbar/scripts/headless start`, then
+  `eval "$(statusbar/scripts/headless env)"`. [statusbar/AGENTS.md](statusbar/AGENTS.md) has
+  the rules, including the private D-Bus the bar and the notification daemon need.
+- **Stand-ins.** `blueferry-panel/scripts/fake-daemon`, `brightness-panel/dev/stubs` with
+  `examples/fake_sunsetr`, and `maccel-panel/dev/stubs` let those panels run without a phone,
+  a DDC monitor or the driver.
+- **A new widget.** `sway-widget/SKILL.md` describes the conventions and `sway-widget/assets/`
+  holds the templates (single-instance lock, theme, toggle scripts). Copy another widget's
+  `Makefile` so the root `make build` and `make test` pick it up.
