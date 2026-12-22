@@ -113,7 +113,7 @@ cargo run --release
 | `src/curve.rs` | The driver's fixed-point arithmetic and curves |
 | `src/worker.rs` | The thread that runs `maccel` and reports back |
 | `src/ui.rs` | The window |
-| `src/sway_focus.rs`, `src/lock.rs`, `src/theme.rs` | Shared with the other widgets: close on click-away, single instance, palette |
+| `src/sway_focus.rs`, `src/lock.rs` | Shared with the other widgets: close on click-away, single instance |
 
 ## Limits
 
