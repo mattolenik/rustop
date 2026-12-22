@@ -22,9 +22,12 @@ Read the relevant one when a detail below isn't enough; they are small (≈2.5k 
 The point of a widget is a quick glance-and-go tool that feels native and costs
 nothing while open. That drives every choice below.
 
-- **Rust 2024 + `eframe = "0.37"`**, default backend and features (winit + wgpu,
-  native Wayland). Matt chose the default over a trimmed `glow` build for the
-  existing widgets.
+- **Rust 2024 + `eframe = "0.37"`**, winit + native Wayland. activity-monitor moved
+  to a trimmed `glow` build on 2026-12-01 (plan: `docs/superpowers/plans/2026-12-01-egui-glow.md`
+  in that repo); fantical is still on the default wgpu build.
+  Measured on activity-monitor (60 s idle, 640 px column): wgpu 218 MiB VRAM + 4 MiB GTT,
+  glow 21 MiB VRAM + 28 MiB GTT; PSS ~43 MB and CPU the same; binary 21 → 14 MB. No
+  code changes were needed: only the `Cargo.toml` features, since nothing used wgpu directly.
   **For a new widget, suggest `egui_glow`; it's Matt's call per widget.** Measured on
   his machine (Navi 10, Mesa 26.3, sway 1.12; eframe window redrawing every 2 s), glow
   used 17 MB VRAM + 12 MB GTT against wgpu's 214 MB VRAM + 4 MB GTT. CPU and RAM
