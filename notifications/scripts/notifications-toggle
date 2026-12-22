@@ -1,0 +1,8 @@
+#!/bin/sh
+# Toggle the notifications panel; `notifications-toggle dnd` toggles do-not-disturb.
+# D-Bus starts the daemon if it isn't running (see assets/org.freedesktop.Notifications.service).
+case "$1" in
+dnd) method=ToggleDnd ;;
+*) method=TogglePanel ;;
+esac
+exec busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications me.olenik.Notifications "$method"

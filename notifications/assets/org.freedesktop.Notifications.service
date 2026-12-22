@@ -1,0 +1,5 @@
+# Installed to ~/.local/share/dbus-1/services/, which D-Bus searches before /usr/share, so
+# activation starts this daemon instead of mako or plasma when nothing owns the name.
+[D-BUS Service]
+Name=org.freedesktop.Notifications
+Exec=/home/matt/.local/bin/notifications
