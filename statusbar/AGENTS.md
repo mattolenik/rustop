@@ -39,6 +39,10 @@ scripts/headless stop                    # the bar and popups inside it exit wit
   bus, and on it the bar would show Matt's live tray apps (it is their StatusNotifierWatcher)
   and its notifications item would act on the live notification daemon. Tray test apps need
   the same `DBUS_SESSION_BUS_ADDRESS`.
+- Before starting anything on the headless sway, export `XDG_STATE_HOME` and `XDG_CONFIG_HOME`
+  to scratch directories; the headless env leaves both on the real ones. Never start `themed` or
+  `theme-panel` without them: the saved theme (`~/.local/state/rustop/theme`) is shared by the
+  whole desktop, so a write there repaints Matt's live bar and apps.
 - If `scripts/headless env` fails, the headless sway is gone: stop there, or `grim` and
   `swaymsg` fall through to the live session.
 - Wait for a popup to be gone before clicking its item again: a toggle that still sees the

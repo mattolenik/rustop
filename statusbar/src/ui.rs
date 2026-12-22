@@ -6,6 +6,7 @@ use crate::layout::{Arrange, Drag, Item};
 use crate::{clock, icons, net, tray, weather, wl};
 use egui::layers::ShapeIdx;
 use egui::{Color32, Event, FontId, Layout, Pos2, Rect, Response, Sense, Shape, TextureHandle, Ui, UiBuilder, pos2, vec2};
+use rustop_theme::Palette;
 use std::collections::HashMap;
 
 const PAD: f32 = 17.0;
@@ -28,8 +29,7 @@ pub fn format_mem(m: &Mem) -> (String, String) {
 }
 
 /// memswap.sh's rule: warn once the truncated swap percentage reaches 1.
-pub fn swap_color(m: &Mem) -> Color32 {
-    let t = rustop_theme::cur();
+pub fn swap_color(t: &Palette, m: &Mem) -> Color32 {
     if m.swap_total_gib > 0.0 && (m.swap_used_gib * 100.0 / m.swap_total_gib) as u32 > 0 { t.warn } else { t.dim }
 }
 
@@ -45,7 +45,8 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         Update::Sway(w) => set(&mut s.sway, w),
         Update::Cpu(c) => set(&mut s.cpu, c),
         Update::Mem(m) => {
-            let shown = |m: &Mem| (format_mem(m), swap_color(m));
+            let t = rustop_theme::cur();
+            let shown = |m: &Mem| (format_mem(m), swap_color(&t, m));
             let changed = s.mem.as_ref().map(shown) != m.as_ref().map(shown);
             s.mem = m;
             changed
@@ -301,8 +302,7 @@ pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb:
 
 /// The notifications item: `󰂚 N` (accent) with notifications, `󰂜` (dim) without, `󰂛` (dim) in
 /// do-not-disturb, plus the count if any.
-pub fn notifications_label(state: Option<(u32, bool)>) -> (String, Color32) {
-    let t = rustop_theme::cur();
+pub fn notifications_label(t: &Palette, state: Option<(u32, bool)>) -> (String, Color32) {
     let (n, dnd) = state.unwrap_or_default();
     let glyph = match (dnd, n) {
         (true, _) => "\u{f009b}",
@@ -457,7 +457,7 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
     let t = rustop_theme::cur();
     match item {
         Item::Notifications => {
-            let (label, color) = notifications_label(s.notifications);
+            let (label, color) = notifications_label(&t, s.notifications);
             let r = text(ui, &label, color, None);
             if r.clicked() || r.secondary_clicked() {
                 acts.push(actions::notifications(r.secondary_clicked()));
@@ -535,7 +535,7 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
         Item::Memory => {
             let Some(m) = &s.mem else { return };
             let (mem, swap) = format_mem(m);
-            let a = text(ui, &swap, swap_color(m), None);
+            let a = text(ui, &swap, swap_color(&t, m), None);
             gap(ui, 21.0);
             let b = text(ui, &mem, t.text, None);
             if a.clicked() || b.clicked() {
@@ -709,11 +709,12 @@ mod tests {
 
     #[test]
     fn swap_color_rule() {
-        let t = rustop_theme::cur();
-        assert_eq!(swap_color(&mem(1.0, 2.0, 0.0, 64.0)), t.dim);
-        assert_eq!(swap_color(&mem(1.0, 2.0, 0.05, 64.0)), t.dim); // 0%
-        assert_eq!(swap_color(&mem(1.0, 2.0, 1.0, 64.0)), t.warn); // 1%
-        assert_eq!(swap_color(&mem(1.0, 2.0, 0.0, 0.0)), t.dim);
+        let text = rustop_theme::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap().1;
+        let t = Palette::from_scheme(&rustop_theme::parse("gruvbox-dark-medium", text).unwrap());
+        assert_eq!(swap_color(&t, &mem(1.0, 2.0, 0.0, 64.0)), t.dim);
+        assert_eq!(swap_color(&t, &mem(1.0, 2.0, 0.05, 64.0)), t.dim); // 0%
+        assert_eq!(swap_color(&t, &mem(1.0, 2.0, 1.0, 64.0)), t.warn); // 1%
+        assert_eq!(swap_color(&t, &mem(1.0, 2.0, 0.0, 0.0)), t.dim);
     }
 
     fn state(scratch: Vec<ScratchWin>) -> BarState {
@@ -1145,10 +1146,11 @@ mod notif_tests {
 
     #[test]
     fn notifications_label_shows_count_and_dnd() {
-        let t = rustop_theme::cur();
-        assert_eq!(notifications_label(None), (" \u{f009c} ".into(), t.dim));
-        assert_eq!(notifications_label(Some((0, false))), (" \u{f009c} ".into(), t.dim));
-        assert_eq!(notifications_label(Some((3, false))), (" \u{f009a} 3 ".into(), t.accent));
-        assert_eq!(notifications_label(Some((3, true))), (" \u{f009b} 3 ".into(), t.dim));
+        let text = rustop_theme::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap().1;
+        let t = Palette::from_scheme(&rustop_theme::parse("gruvbox-dark-medium", text).unwrap());
+        assert_eq!(notifications_label(&t, None), (" \u{f009c} ".into(), t.dim));
+        assert_eq!(notifications_label(&t, Some((0, false))), (" \u{f009c} ".into(), t.dim));
+        assert_eq!(notifications_label(&t, Some((3, false))), (" \u{f009a} 3 ".into(), t.accent));
+        assert_eq!(notifications_label(&t, Some((3, true))), (" \u{f009b} 3 ".into(), t.dim));
     }
 }
