@@ -1,0 +1,116 @@
+//! The panel's side of signald's socket, off the UI thread: one thread reads what signald
+//! tells (the log, then every change) and connects again when it goes away; another
+//! writes the panel's requests.
+
+use eframe::egui;
+use serde_json::Value;
+use signal_panel::daemon::socket_path;
+use signal_panel::wire::{self, Ask, Store, Told};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How often a signald that isn't there is tried again.
+const RETRY: Duration = Duration::from_secs(2);
+
+#[derive(Debug)]
+pub enum Req {
+    Send { key: String, body: String },
+    /// The conversation with this key has been read.
+    Read(String),
+}
+
+#[derive(Debug)]
+pub enum Reply {
+    /// The conversations as signald's log has them: on connecting, and again after signald
+    /// has been away.
+    Loaded(Store),
+    /// signal-cli as signald has it, or (Err) why signald can't be reached.
+    Status(Result<wire::Status, String>),
+    /// A change, to apply.
+    Event(Value),
+    Sent(Result<(), String>),
+}
+
+pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
+    let (req_tx, req_rx) = std::sync::mpsc::channel::<Req>();
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+    // The connection while there is one, for the writer.
+    let link: Arc<Mutex<Option<UnixStream>>> = Arc::default();
+
+    let (replies, repaint, writer_link) = (reply_tx.clone(), ctx.clone(), Arc::clone(&link));
+    std::thread::spawn(move || {
+        let mut id = 0;
+        for req in req_rx {
+            let (ask, is_send) = match req {
+                Req::Send { key, body } => {
+                    id += 1;
+                    (Ask::Send { id, chat: key, body }, true)
+                }
+                Req::Read(key) => (Ask::Read { chat: key }, false),
+            };
+            let mut link = writer_link.lock().unwrap_or_else(|e| e.into_inner());
+            let written = link.as_mut().is_some_and(|s| writeln!(s, "{}", ask.line()).is_ok());
+            if !written && is_send {
+                let _ = replies.send(Reply::Sent(Err("Not sent: signald isn't running".into())));
+                repaint.request_repaint();
+            }
+        }
+    });
+
+    std::thread::spawn(move || {
+        let reply = |r: Reply| {
+            let alive = reply_tx.send(r).is_ok();
+            ctx.request_repaint();
+            alive
+        };
+        // Said once per outage, not on every retry: the panel repaints only on news.
+        let mut down = false;
+        loop {
+            let alive = match UnixStream::connect(socket_path()) {
+                Ok(stream) => {
+                    down = false;
+                    *link.lock().unwrap_or_else(|e| e.into_inner()) = stream.try_clone().ok();
+                    session(stream, &reply);
+                    *link.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    reply(Reply::Status(Err("signald stopped".into())))
+                }
+                Err(_) if !down => {
+                    down = true;
+                    reply(Reply::Status(Err("signald isn't running: systemctl --user start signald".into())))
+                }
+                Err(_) => true,
+            };
+            if !alive {
+                return;
+            }
+            std::thread::sleep(RETRY);
+        }
+    });
+    (req_tx, reply_rx)
+}
+
+/// One connection, until signald closes it: the log is replayed here, off the UI thread,
+/// up to the first status line; what follows is passed on as it comes.
+fn session(stream: UnixStream, reply: &impl Fn(Reply) -> bool) {
+    let mut replay = Some(Store::default());
+    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+        let alive = match wire::parse_told(&line) {
+            Some(Told::Record(rec)) => match &mut replay {
+                Some(store) => {
+                    store.apply(&rec);
+                    true
+                }
+                None => reply(Reply::Event(rec)),
+            },
+            Some(Told::Status(status)) => replay.take().is_none_or(|store| reply(Reply::Loaded(store))) && reply(Reply::Status(Ok(status))),
+            Some(Told::Answer { result, .. }) => reply(Reply::Sent(result)),
+            None => true,
+        };
+        if !alive {
+            return;
+        }
+    }
+}

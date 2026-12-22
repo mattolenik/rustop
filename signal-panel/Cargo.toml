@@ -1,0 +1,18 @@
+[package]
+name = "signal-panel"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+libc = "0.2"
+eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts", "clipboard"] }
+# Only for the feature, which eframe doesn't pass on: without it egui 0.38 draws every emoji
+# in a message as an empty box.
+egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
+# signal-cli speaks JSON-RPC, and the message log is JSON lines.
+serde_json = "1"
+# Message times are epoch milliseconds, shown in the local zone.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[profile.release]
+strip = true
