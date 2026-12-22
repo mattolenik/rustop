@@ -10,6 +10,7 @@ use crate::windows::{Win, app_for_window};
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
 use egui::text_edit::TextEditState;
 use egui::{Align2, Color32, Event, FontFamily, FontId, Id, Modifiers, Painter, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
+use rustop_theme::Palette;
 use std::collections::HashMap;
 
 /// A near-black veil at 40 %, premultiplied; the same under every scheme.
@@ -135,7 +136,7 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         for i in first..n.min(first + ROWS) {
             let rect = row_rect(first, i);
             let item = match queries.get(i) {
-                Some(q) => Item { icon: None, glyph: HISTORY, text: hl_job(q, &[]), tag: String::new() },
+                Some(q) => Item { icon: None, glyph: HISTORY, text: hl_job(&t, q, &[]), tag: String::new() },
                 None => row_item(ctx, d, &d.rows()[i], icons),
             };
             paint_row(&p, rect, if i == sel { t.raised } else { t.bg }, item);
@@ -227,7 +228,7 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             }
             let title = if w.title.is_empty() { &w.app_id } else { &w.title };
             let line = Rect::from_min_max(pos2(tile.left() + 6.0, thumb_box.bottom() + 4.0), pos2(tile.right() - 6.0, tile.bottom() - 4.0));
-            paint_row(&p, line, fill, Item { icon: icons.get(&icon), glyph: WINDOW, text: hl_job(title, &[]), tag: String::new() });
+            paint_row(&p, line, fill, Item { icon: icons.get(&icon), glyph: WINDOW, text: hl_job(&t, title, &[]), tag: String::new() });
         }
     });
     fx
@@ -366,6 +367,8 @@ struct Item<'a> {
 }
 
 fn row_item<'a>(ctx: &egui::Context, d: &Daemon, row: &Row, icons: &'a HashMap<String, TextureHandle>) -> Item<'a> {
+    let t = rustop_theme::cur();
+    let hl_job = |text: &str, hl: &[usize]| hl_job(&t, text, hl);
     let item = |icon: Option<&'a TextureHandle>, glyph, text, tag: &str| Item { icon, glyph, text, tag: tag.into() };
     match row {
         Row::App { idx, running, hl } => {
@@ -588,8 +591,7 @@ fn fit(size: Vec2, area: Rect) -> Rect {
 }
 
 /// `text` with the chars at `hl` (char indices) in bold yellow.
-fn hl_job(text: &str, hl: &[usize]) -> LayoutJob {
-    let t = rustop_theme::cur();
+fn hl_job(t: &Palette, text: &str, hl: &[usize]) -> LayoutJob {
     let fmt = |on: bool| match on {
         true => TextFormat::simple(FontId::new(FONT_SIZE, FontFamily::Name(theme::BOLD.into())), t.yellow),
         false => TextFormat::simple(FontId::proportional(FONT_SIZE), t.text),
@@ -630,8 +632,10 @@ mod tests {
 
     #[test]
     fn highlight_runs() {
-        let job = hl_job("Firefox", &[0, 1, 4]);
-        let runs: Vec<(&str, bool)> = job.sections.iter().map(|s| (&job.text[s.byte_range.start.0..s.byte_range.end.0], s.format.color == rustop_theme::cur().yellow)).collect();
+        let text = rustop_theme::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap().1;
+        let t = Palette::from_scheme(&rustop_theme::parse("gruvbox-dark-medium", text).unwrap());
+        let job = hl_job(&t, "Firefox", &[0, 1, 4]);
+        let runs: Vec<(&str, bool)> = job.sections.iter().map(|s| (&job.text[s.byte_range.start.0..s.byte_range.end.0], s.format.color == t.yellow)).collect();
         assert_eq!(runs, [("Fi", true), ("re", false), ("f", true), ("ox", false)]);
     }
 
