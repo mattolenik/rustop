@@ -50,7 +50,8 @@ pub struct App {
     /// The saved id the selection was last synced to.
     seen: String,
     offline: bool,
-    scroll: bool,
+    /// A scroll to the selected row, still to do, and where it should land.
+    scroll: Option<Option<Align>>,
     focused: bool,
     click_to_focus: Arc<AtomicBool>,
     blurred: Option<Instant>,
@@ -76,7 +77,7 @@ impl App {
             answered: 0,
             seen,
             offline: false,
-            scroll: true,
+            scroll: Some(Some(Align::Center)),
             focused: false,
             click_to_focus: sway_focus::click_to_focus(),
             blurred: None,
@@ -119,7 +120,9 @@ impl App {
         if failed || current != self.seen {
             let before = self.model.sel;
             self.model.sync(&current);
-            self.scroll |= self.model.sel != before;
+            if self.model.sel != before {
+                self.scroll = Some(Some(Align::Center));
+            }
             self.seen = current;
         }
     }
@@ -156,7 +159,11 @@ fn row(ui: &mut egui::Ui, r: &Row, saved: bool) -> egui::Response {
         painter.rect_stroke(rect, round, Stroke::new(1.0, t.accent), StrokeKind::Inside);
     }
     if saved {
-        painter.circle_filled(pos2(rect.left() + 10.0, rect.center().y), 4.0, t.accent);
+        painter.circle_filled(
+            pos2(rect.left() + 10.0, rect.center().y),
+            4.0,
+            t.on(t.raised, t.accent),
+        );
     }
     let strip = rect.right() - 6.0 - CHIP * r.swatch.len() as f32;
     let left = rect.left() + 22.0;
@@ -209,7 +216,7 @@ impl eframe::App for App {
                 ui.memory_mut(|m| m.surrender_focus(id));
             }
             self.input(false, delta, None);
-            self.scroll = true;
+            self.scroll = Some(None);
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
@@ -235,9 +242,8 @@ impl eframe::App for App {
                             if response.gained_focus() {
                                 response.scroll_to_me(None);
                             }
-                            if saved && self.scroll {
-                                response.scroll_to_me(None::<Align>);
-                                self.scroll = false;
+                            if saved && let Some(align) = self.scroll.take() {
+                                response.scroll_to_me(align);
                             }
                             if response.clicked() {
                                 picked = Some(i);
