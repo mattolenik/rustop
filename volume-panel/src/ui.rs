@@ -319,7 +319,7 @@ impl App {
             ui.painter().rect_filled(rect, 3.0, t.surface);
             let mut fill = rect;
             fill.set_width(rect.width() * level);
-            ui.painter().rect_filled(fill, 3.0, if level > 0.8 { t.warn } else { t.green });
+            ui.painter().rect_filled(fill, 3.0, t.on(t.surface, if level > 0.8 { t.warn } else { t.green }));
             ui.add_space(8.0);
         }
         footer(ui);
