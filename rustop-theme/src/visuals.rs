@@ -20,7 +20,9 @@ pub fn visuals(p: &Palette) -> Visuals {
     v.faint_bg_color = p.surface;
     v.hyperlink_color = p.accent;
     v.selection.bg_fill = p.raised;
-    v.selection.stroke.color = p.accent;
+    v.selection.stroke.color = p.on(p.raised, p.accent);
+    v.text_cursor.stroke.color = p.text;
+    v.weak_text_color = Some(p.on(p.surface, p.dim));
     v.widgets.noninteractive.bg_fill = p.bg;
     v.widgets.noninteractive.bg_stroke.color = p.surface;
     v.widgets.inactive.bg_fill = p.surface;
@@ -29,6 +31,14 @@ pub fn visuals(p: &Palette) -> Visuals {
     v.widgets.hovered.weak_bg_fill = p.raised;
     v.widgets.active.bg_fill = p.raised;
     v.widgets.active.weak_bg_fill = p.raised;
+    v.widgets.open.bg_fill = p.raised;
+    v.widgets.open.weak_bg_fill = p.raised;
+    v.widgets.noninteractive.fg_stroke.color = p.text;
+    v.widgets.inactive.fg_stroke.color = p.text;
+    v.widgets.hovered.fg_stroke.color = p.text;
+    v.widgets.open.fg_stroke.color = p.text;
+    // egui also draws `.strong()` text with this one.
+    v.widgets.active.fg_stroke.color = p.strong;
     v
 }
 
@@ -101,9 +111,26 @@ mod tests {
         assert_eq!(v.widgets.inactive.bg_fill, p.surface);
         assert_eq!(v.widgets.hovered.bg_fill, p.raised);
         assert_eq!(v.selection.bg_fill, p.raised);
-        assert_eq!(v.selection.stroke.color, p.accent);
         assert_eq!(v.hyperlink_color, p.accent);
         assert!(!visuals(&palette("solarized-light")).dark_mode);
+    }
+
+    #[test]
+    fn visuals_take_every_colour_from_the_scheme() {
+        for id in ["gruvbox-dark-medium", "solarized-light"] {
+            let p = palette(id);
+            let v = visuals(&p);
+            let w = &v.widgets;
+            for state in [&w.noninteractive, &w.inactive, &w.hovered, &w.open] {
+                assert_eq!(state.fg_stroke.color, p.text, "{id}");
+            }
+            assert_eq!(w.active.fg_stroke.color, p.strong, "{id}");
+            assert_eq!(w.open.bg_fill, p.raised, "{id}");
+            assert_eq!(w.open.weak_bg_fill, p.raised, "{id}");
+            assert_eq!(v.text_cursor.stroke.color, p.text, "{id}");
+            assert_eq!(v.weak_text_color, Some(p.on(p.surface, p.dim)), "{id}");
+            assert_eq!(v.selection.stroke.color, p.on(p.raised, p.accent), "{id}");
+        }
     }
 
     #[test]
