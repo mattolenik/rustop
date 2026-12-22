@@ -1,0 +1,28 @@
+#!/bin/sh
+# Stand-in for the maccel CLI in tests and off-screen runs, so they never touch the real mouse:
+# `set` writes the driver's fixed-point files under $MACCEL_PARAMS, which the panel reads instead
+# of /sys. Logs its arguments to $STUB_LOG; $STUB_FAIL makes every call fail.
+# `maccel seed` (the stub's own) fills $MACCEL_PARAMS with a Synchronous setup.
+set -eu
+dir=${MACCEL_PARAMS:?the stub maccel needs MACCEL_PARAMS}
+[ -n "${STUB_LOG:-}" ] && echo "maccel $*" >> "$STUB_LOG"
+if [ -n "${STUB_FAIL:-}" ]; then echo "Error: stub failure" >&2; exit 1; fi
+fixed() { awk -v v="$1" 'BEGIN { printf "%.0f\n", v * 4294967296 }'; }
+case "$1 ${2:-}" in
+  "seed ")
+    mkdir -p "$dir"
+    echo 2 > "$dir/MODE"
+    for kv in SENS_MULT=1.3 YX_RATIO=1 INPUT_DPI=2000 ANGLE_ROTATION=0 ACCEL=0 OFFSET=0 OUTPUT_CAP=0 \
+              DECAY_RATE=0.1 LIMIT=1.5 GAMMA=1 SMOOTH=0.5 MOTIVITY=2 SYNC_SPEED=5; do
+      fixed "${kv#*=}" > "$dir/${kv%%=*}"
+    done ;;
+  "set mode")
+    case "$3" in linear) n=0 ;; natural) n=1 ;; synchronous) n=2 ;; no-accel) n=3 ;; *) echo "Error: bad mode" >&2; exit 2 ;; esac
+    echo "$n" > "$dir/MODE" ;;
+  "set param")
+    name=$(echo "$3" | tr 'a-z-' 'A-Z_')
+    case "$name" in OFFSET_LINEAR|OFFSET_NATURAL) name=OFFSET ;; esac
+    [ -e "$dir/$name" ] || { echo "Error: no such parameter $3" >&2; exit 2; }
+    fixed "$5" > "$dir/$name" ;;
+  *) echo "Error: the stub does not know: $*" >&2; exit 2 ;;
+esac
