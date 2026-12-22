@@ -1,0 +1,32 @@
+#!/bin/sh
+# Turn the floating fantical popup into a tiled column: at the right edge of the
+# workspace if the popup sits in the right half of its output, else at the left edge.
+# Run by the widget's Detach button. One-way: there's no re-attach.
+set -eu
+
+APP_ID=me.olenik.fantical
+WIDTH=380
+
+side=$(swaymsg -t get_tree | jq -r --arg id "$APP_ID" '
+  first(.nodes[] | select(.type == "output") as $o | $o | .. | objects
+    | select(.app_id? == $id)
+    | if .rect.x + .rect.width / 2 >= $o.rect.x + $o.rect.width / 2 then "right" else "left" end)')
+[ -n "$side" ] || exit 0
+
+swaymsg -q "[app_id=$APP_ID] sticky disable, floating disable, focus"
+
+# floating disable puts it beside the last focused tiled window, possibly inside a split;
+# step it toward the edge until the workspace's first/last column holds only it
+# (sway may wrap it in a one-window split).
+i=0
+while [ "$i" -lt 30 ]; do
+  edge=$(swaymsg -t get_tree | jq --arg id "$APP_ID" --arg side "$side" '
+    [.. | objects | select(.type? == "workspace" and any(.nodes[]?; .. | objects | .app_id? == $id))]
+    | first | .nodes | if $side == "right" then last else first end
+    | [.. | objects | select(.type? == "con" and (.nodes | length) == 0) | .app_id] == [$id]')
+  [ "$edge" = true ] && break
+  swaymsg -q "[app_id=$APP_ID] move $side"
+  i=$((i + 1))
+done
+
+swaymsg -q "[app_id=$APP_ID] resize set width $WIDTH px"

@@ -1,0 +1,34 @@
+#!/bin/sh
+# Guard in front of the real vdirsyncer, linked as <world>/bin/vdirsyncer by the tests
+# that are about vdirsyncer itself. Refuses (exit 97) unless VDIRSYNCER_CONFIG is a
+# file inside the world that names filesystem storages only, with every folder inside
+# the world too, so the live config, the live calendars and a real server are never reached. Logs to <world>/calls.log like vdirsyncer-stub
+# (the y lines are not counted: stdin goes to vdirsyncer untouched).
+WORLD=$(cd "$(dirname "$0")/.." && pwd -P)
+refuse() {
+  echo "vdirsyncer-real: refused: $1" >&2
+  exit 97
+}
+[ -n "${VDIRSYNCER_CONFIG:-}" ] || refuse "VDIRSYNCER_CONFIG is not set"
+config=$(realpath -e -- "$VDIRSYNCER_CONFIG") || refuse "no config at $VDIRSYNCER_CONFIG"
+case $config in
+"$WORLD"/*) ;;
+*) refuse "$config is outside $WORLD" ;;
+esac
+if grep -E '^[[:space:]]*type[[:space:]]*=' "$config" | grep -qv '"filesystem"'; then
+  refuse "$config names a storage that is not a filesystem"
+fi
+# Every folder it would read or write must be inside the world as well.
+strays=$(sed -nE 's/^[[:space:]]*(status_path|path)[[:space:]]*=[[:space:]]*"(.*)"[[:space:]]*$/\2/p' "$config" |
+  while IFS= read -r p; do
+    case $p in */../* | */..) echo "$p" ;; "$WORLD"/*) ;; *) echo "$p" ;; esac
+  done)
+[ -z "$strays" ] || refuse "$config points at $(echo "$strays" | head -n 1), outside $WORLD"
+tab=$(printf '\t')
+line="B$tab$$$tab$(date +%s.%N)"
+for a in "$@"; do line="$line$tab$a"; done
+echo "$line" >>"$WORLD/calls.log"
+/usr/bin/vdirsyncer "$@"
+code=$?
+echo "E$tab$$$tab$(date +%s.%N)$tab$code${tab}0" >>"$WORLD/calls.log"
+exit $code
