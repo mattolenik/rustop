@@ -23,6 +23,11 @@ which pairs, writes `~/.config/blueferry/local.env` and starts the daemon). Not 
 here: the two pairing options, switching on BlueFerry's bluetoothd settings, replacing or
 forgetting a paired phone. `blueferry pair-setup` in a terminal does those.
 
+BlueFerry encrypts its saved history with a key in the desktop keyring. When the daemon
+reports that history locked (after the first pairing, or with the keyring locked), the
+panel asks it to unlock once on opening, which may bring up the keyring's prompt. If that
+fails or is dismissed, the reason and an Unlock history button stay in the list.
+
 ## Opening it
 
 Clicking the messages icon in the statusbar runs `~/.local/bin/blueferry-panel-toggle`,
@@ -40,8 +45,8 @@ statusbar moves it under the icon. Only one instance runs (lock in `$XDG_RUNTIME
 ## How it talks to BlueFerry
 
 The daemon's session D-Bus API (`io.weirdware.BlueFerry`, `Messages1`) answers in JSON.
-The panel calls `GetStatus`, `ListThreads`, `MarkThreadRead` and `SendToThreadChecked`
-through `busctl`, and runs `gdbus monitor` to refresh when the daemon signals
+The panel calls `GetStatus`, `ListThreads`, `MarkThreadRead`, `SendToThreadChecked` and
+`UnlockStorage` through `busctl`, and runs `gdbus monitor` to refresh when the daemon signals
 `HistoryChanged` or `StatusChanged`, or starts or stops. It also refreshes when the window
 regains focus.
 
@@ -71,6 +76,7 @@ dbus-daemon --config-file=scripts/test-bus.conf --fork --address="unix:path=$bus
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
 
 # Conversations: a reply "fail" is refused; kill -USR1 delivers a message.
+# FAKE_LOCKED=1 starts with the history locked; FAKE_LOCKED=refuse also fails the unlock.
 scripts/fake-daemon &
 target/release/blueferry-panel
 

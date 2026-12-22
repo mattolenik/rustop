@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """A stand-in BlueFerry daemon, for trying the panel without a paired iPhone.
 
-It answers the four Messages1 calls the panel makes from src/testdata/threads.json and
-emits Events1.HistoryChanged. A reply with the body "fail" is refused; SIGUSR1 delivers
-an unread message from the first conversation. Run it on a private bus (README), never
-on a session bus where the real daemon lives: it takes the same name.
+It answers the Messages1 calls the panel makes from src/testdata/threads.json and emits
+Events1.HistoryChanged. A reply with the body "fail" is refused; SIGUSR1 delivers an
+unread message from the first conversation. FAKE_LOCKED=1 starts with the history locked
+until UnlockStorage is called; FAKE_LOCKED=refuse makes that call fail. Run it on a
+private bus (README), never on a session bus where the real daemon lives: it takes the
+same name.
 """
 import json
+import os
 import signal
 import sys
 from datetime import datetime, timezone
@@ -21,6 +24,13 @@ NAME = "io.weirdware.BlueFerry"
 MESSAGES = NAME + ".Messages1"
 EVENTS = NAME + ".Events1"
 THREADS = json.loads((Path(__file__).parent.parent / "src/testdata/threads.json").read_text())
+
+
+LOCKED = os.environ.get("FAKE_LOCKED", "")
+
+
+class NotReady(dbus.DBusException):
+    _dbus_error_name = NAME + ".Error.NotReady"
 
 
 class SendFailed(dbus.DBusException):
@@ -40,12 +50,24 @@ class Daemon(dbus.service.Object):
 
     @dbus.service.method(MESSAGES, out_signature="s")
     def GetStatus(self):
-        return json.dumps({"api_version": 2, "connectivity_state": "ready", "storage_state": "ready",
-                           "phone_battery_level": 87})
+        storage = {"storage_state": "ready"}
+        if LOCKED:
+            storage = {"storage_state": "locked", "storage_detail": "Encrypted storage needs one-time keyring setup"}
+        return json.dumps({"api_version": 2, "connectivity_state": "ready", "phone_battery_level": 87, **storage})
+
+    @dbus.service.method(MESSAGES, out_signature="s")
+    def UnlockStorage(self):
+        global LOCKED
+        print("unlock storage", flush=True)
+        if LOCKED == "refuse":
+            raise NotReady("the keyring prompt was dismissed")
+        LOCKED = ""
+        self.HistoryChanged({})
+        return self.GetStatus()
 
     @dbus.service.method(MESSAGES, in_signature="u", out_signature="s")
     def ListThreads(self, limit):
-        return json.dumps(THREADS[:limit])
+        return json.dumps([] if LOCKED else THREADS[:limit])
 
     @dbus.service.method(MESSAGES, in_signature="s", out_signature="u")
     def MarkThreadRead(self, key):

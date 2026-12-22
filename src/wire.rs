@@ -39,6 +39,8 @@ pub struct Status {
     pub detail: String,
     pub battery: Option<u64>,
     pub storage: String,
+    /// The daemon's own words for why storage isn't ready.
+    pub storage_detail: String,
     pub api_version: i64,
 }
 
@@ -104,6 +106,7 @@ pub fn parse_status(json: &str) -> Result<Status, String> {
         detail: s(&v, "connectivity_detail"),
         battery: v["phone_battery_level"].as_u64(),
         storage: s(&v, "storage_state"),
+        storage_detail: s(&v, "storage_detail"),
         api_version: v["api_version"].as_i64().unwrap_or(0),
     })
 }
@@ -118,7 +121,7 @@ pub fn status_line(st: &Status) -> (String, Tone) {
         return (text.clone(), Tone::Warn);
     }
     if st.storage == "locked" {
-        return ("Connected · history waits for the keyring".into(), Tone::Warn);
+        return ("Connected · history locked".into(), Tone::Warn);
     }
     match st.battery {
         Some(pct) => (format!("Connected · {pct} %"), Tone::Good),
@@ -312,16 +315,17 @@ mod tests {
     }
 
     fn status(state: &str, storage: &str, battery: Option<u64>) -> Status {
-        Status { state: state.into(), detail: String::new(), battery, storage: storage.into(), api_version: 2 }
+        Status { state: state.into(), detail: String::new(), battery, storage: storage.into(), storage_detail: String::new(), api_version: 2 }
     }
 
     #[test]
     fn status_from_json() {
         let st = parse_status(
-            r#"{"api_version":2,"connectivity_state":"ready","connectivity_detail":"d","phone_battery_level":87,"storage_state":"ready"}"#,
+            r#"{"api_version":2,"connectivity_state":"ready","connectivity_detail":"d","phone_battery_level":87,"storage_state":"locked","storage_detail":"Encrypted storage needs one-time keyring setup"}"#,
         )
         .unwrap();
-        assert_eq!(st, Status { detail: "d".into(), ..status("ready", "ready", Some(87)) });
+        let locked = Status { detail: "d".into(), storage_detail: "Encrypted storage needs one-time keyring setup".into(), ..status("ready", "locked", Some(87)) };
+        assert_eq!(st, locked);
         assert_eq!(parse_status(r#"{"phone_battery_level":null}"#).unwrap().battery, None);
         assert!(parse_status("[]").is_err());
     }
@@ -330,7 +334,7 @@ mod tests {
     fn status_lines() {
         assert_eq!(status_line(&status("ready", "ready", Some(87))), ("Connected · 87 %".into(), Tone::Good));
         assert_eq!(status_line(&status("ready", "ready", None)), ("Connected".into(), Tone::Good));
-        assert_eq!(status_line(&status("ready", "locked", Some(87))).1, Tone::Warn);
+        assert_eq!(status_line(&status("ready", "locked", Some(87))), ("Connected · history locked".into(), Tone::Warn));
         assert_eq!(status_line(&status("reconnecting", "ready", None)), ("reconnecting".into(), Tone::Warn));
         let detailed = Status { detail: "Reopening Bluetooth message profiles".into(), ..status("reconnecting", "ready", None) };
         assert_eq!(status_line(&detailed).0, "Reopening Bluetooth message profiles");

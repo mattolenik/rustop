@@ -16,6 +16,8 @@ const MESSAGES: &str = "io.weirdware.BlueFerry.Messages1";
 const STATUS_TIMEOUT: u32 = 10;
 const SNAPSHOT_TIMEOUT: u32 = 20;
 const SEND_TIMEOUT: u32 = 240;
+/// The keyring may show a password prompt and wait for it.
+const STORAGE_TIMEOUT: u32 = 135;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Req {
@@ -23,6 +25,8 @@ pub enum Req {
     /// Mark a conversation read, here and on the iPhone.
     MarkRead(String),
     Send { key: String, body: String },
+    /// Have the desktop keyring open BlueFerry's encrypted history (it may prompt).
+    Unlock,
     /// Setup: can this machine's adapter pair?
     Compat,
     /// Setup: the iPhones BlueZ knows; `scan` looks for new ones first (SCAN_SECONDS).
@@ -44,6 +48,7 @@ pub enum Reply {
     /// Err: the daemon can't be reached.
     Snapshot(Result<Snapshot, String>),
     Sent(Result<(), String>),
+    Unlocked(Result<(), String>),
     /// The daemon can't start because no iPhone is set up yet.
     Unconfigured,
     Compat(Result<Compat, String>),
@@ -81,6 +86,10 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
                     }
                     Req::Send { key, body } => {
                         replies.push(Reply::Sent(send(&key, &body)));
+                        refresh = true;
+                    }
+                    Req::Unlock => {
+                        replies.push(Reply::Unlocked(call(STORAGE_TIMEOUT, "UnlockStorage", &[]).map(drop)));
                         refresh = true;
                     }
                     Req::Compat => {

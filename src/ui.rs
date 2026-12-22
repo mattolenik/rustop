@@ -36,6 +36,10 @@ pub struct App {
     sending: bool,
     send_error: Option<String>,
     focus_input: bool,
+    /// The keyring was asked once already to unlock the history; after that it's a button.
+    unlock_tried: bool,
+    unlocking: bool,
+    unlock_error: Option<String>,
     /// The conversation and its last message already marked read, so a mark that
     /// fails isn't repeated on every refresh.
     marked: Option<(String, String)>,
@@ -62,6 +66,9 @@ impl App {
             sending: false,
             send_error: None,
             focus_input: false,
+            unlock_tried: false,
+            unlocking: false,
+            unlock_error: None,
             marked: None,
             last_refresh: Some(Instant::now()),
         }
@@ -103,7 +110,8 @@ impl App {
         self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, now);
         if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
             let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            let keep = self.sending || !self.draft.is_empty() || self.pairing();
+            // The keyring's prompt takes the focus while it asks.
+            let keep = self.sending || self.unlocking || !self.draft.is_empty() || self.pairing();
             if sway_focus::closes_on_blur(click_to_focus, keep, Some(gone)) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if click_to_focus && !keep {
@@ -111,6 +119,21 @@ impl App {
             }
         }
         self.focused = focused;
+    }
+
+    /// The daemon's reason while its encrypted history is locked.
+    fn locked(&self) -> Option<&str> {
+        match &self.snap {
+            Some(Ok(s)) if s.status.storage == "locked" => Some(&s.status.storage_detail),
+            _ => None,
+        }
+    }
+
+    fn unlock(&mut self) {
+        self.unlock_tried = true;
+        self.unlocking = true;
+        self.unlock_error = None;
+        let _ = self.tx.send(Req::Unlock);
     }
 
     fn pairing(&self) -> bool {
@@ -164,12 +187,26 @@ impl App {
                 (text, tone_color(tone))
             }
         };
-        header(ui, &text, color);
+        if self.unlocking {
+            header(ui, "Unlocking history…", theme::YELLOW);
+        } else {
+            header(ui, &text, color);
+        }
+        if let Some(why) = self.locked().filter(|_| !self.unlocking).map(str::to_owned) {
+            let why = if why.is_empty() { "The saved history is locked until the desktop keyring opens it.".to_owned() } else { why };
+            ui.add(Label::new(RichText::new(why).size(12.5).color(theme::OVERLAY0)).wrap());
+            if let Some(e) = &self.unlock_error {
+                ui.add(Label::new(RichText::new(e).size(12.5).color(theme::RED)).wrap());
+            }
+            if ui.button("Unlock history").clicked() {
+                self.unlock();
+            }
+        }
         match &self.snap {
             Some(Ok(Snapshot { threads: Err(e), .. })) => {
                 ui.add(Label::new(RichText::new(e).color(theme::RED)).wrap());
             }
-            Some(Ok(_)) if self.threads().is_empty() => {
+            Some(Ok(_)) if self.threads().is_empty() && self.locked().is_none() => {
                 ui.label(RichText::new("No conversations yet").color(theme::OVERLAY0));
             }
             _ => {}
@@ -255,6 +292,10 @@ impl eframe::App for App {
                     }
                     self.snap = Some(s);
                 }
+                Reply::Unlocked(res) => {
+                    self.unlocking = false;
+                    self.unlock_error = res.err();
+                }
                 Reply::Unconfigured => {
                     if self.setup.is_none() {
                         self.setup = Some(Setup::default());
@@ -276,6 +317,10 @@ impl eframe::App for App {
                     }
                 }
             }
+        }
+        // Locked history is unlocked without being asked, once: after a dismissed prompt it's the button.
+        if self.locked().is_some() && !self.unlock_tried {
+            self.unlock();
         }
         self.tick(ctx);
         self.mark_read();
