@@ -138,7 +138,7 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
                 Some(q) => Item { icon: None, glyph: HISTORY, text: hl_job(q, &[]), tag: String::new() },
                 None => row_item(ctx, d, &d.rows()[i], icons),
             };
-            paint_row(&p, rect, i == sel, item);
+            paint_row(&p, rect, if i == sel { t.raised } else { t.bg }, item);
             if i + 1 == recent && i + 1 < n {
                 // Faint line between the recently opened apps and the rest.
                 p.hline(rect.x_range().shrink(8.0), rect.bottom() + RECENT_GAP / 2.0, Stroke::new(1.0, t.raised));
@@ -212,8 +212,9 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             let in_row = (shown.len() - r * per_row).min(per_row) as f32;
             let x = card.center().x - (in_row * (TILE_W + GAP) - GAP) / 2.0 + c as f32 * (TILE_W + GAP);
             let tile = Rect::from_min_size(pos2(x, card.top() + GAP + r as f32 * (TILE_H + GAP)), vec2(TILE_W, TILE_H));
+            let fill = if first + i == sel { t.surface } else { t.bg };
             if first + i == sel {
-                p.rect(tile, 8.0, t.surface, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+                p.rect(tile, 8.0, fill, Stroke::new(2.0, t.accent), StrokeKind::Inside);
             }
             let Some(w) = d.snapshot().wins.iter().find(|w| w.con_id == *con) else { continue };
             let icon = win_icon(w, d.apps());
@@ -222,11 +223,11 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
                 Some(t) => {
                     p.image(t.id(), fit(t.resolution_vec2(), thumb_box), UV, Color32::WHITE);
                 }
-                None => big_icon(&p, icons, &icon, thumb_box.center()),
+                None => big_icon(&p, icons, &icon, thumb_box.center(), fill),
             }
             let title = if w.title.is_empty() { &w.app_id } else { &w.title };
             let line = Rect::from_min_max(pos2(tile.left() + 6.0, thumb_box.bottom() + 4.0), pos2(tile.right() - 6.0, tile.bottom() - 4.0));
-            paint_row(&p, line, false, Item { icon: icons.get(&icon), glyph: WINDOW, text: hl_job(title, &[]), tag: String::new() });
+            paint_row(&p, line, fill, Item { icon: icons.get(&icon), glyph: WINDOW, text: hl_job(title, &[]), tag: String::new() });
         }
     });
     fx
@@ -424,30 +425,33 @@ fn place(w: &Win) -> String {
     w.workspace.as_ref().map_or("scratchpad".into(), |ws| format!("workspace {ws}"))
 }
 
-fn paint_row(p: &Painter, rect: Rect, selected: bool, it: Item) {
+/// Paints `it` on a row filled with `fill`.
+fn paint_row(p: &Painter, rect: Rect, fill: Color32, it: Item) {
     let t = rustop_theme::cur();
-    if selected {
-        p.rect_filled(rect.shrink2(vec2(2.0, 1.0)), 6.0, t.raised);
-    }
+    let dim = t.on(fill, t.dim);
+    p.rect_filled(rect.shrink2(vec2(2.0, 1.0)), 6.0, fill);
     let icon = Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(24.0));
     match it.icon {
         Some(t) => {
             p.image(t.id(), icon, UV, Color32::WHITE);
         }
         None => {
-            p.text(icon.center(), Align2::CENTER_CENTER, it.glyph, FontId::proportional(FONT_SIZE), t.dim);
+            p.text(icon.center(), Align2::CENTER_CENTER, it.glyph, FontId::proportional(FONT_SIZE), dim);
         }
     }
     let mut tag_w = 0.0;
     if !it.tag.is_empty() {
         // At most 40 % of the row: a long path keeps its end.
         let font = FontId::proportional(15.0);
-        let fits = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), t.dim).size().x <= rect.width() * 0.4;
-        let g = p.layout_no_wrap(elide_start(&it.tag, fits), font.clone(), t.dim);
+        let fits = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), dim).size().x <= rect.width() * 0.4;
+        let g = p.layout_no_wrap(elide_start(&it.tag, fits), font.clone(), dim);
         tag_w = g.size().x + 16.0;
-        p.galley(pos2(rect.right() - 12.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, t.dim);
+        p.galley(pos2(rect.right() - 12.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, dim);
     }
     let mut job = it.text;
+    for s in &mut job.sections {
+        s.format.color = t.on(fill, s.format.color);
+    }
     job.wrap = TextWrapping::truncate_at_width((rect.width() - 56.0 - tag_w).max(10.0));
     let g = p.layout_job(job);
     p.galley(pos2(rect.left() + 44.0, rect.center().y - g.size().y / 2.0), g, t.text);
@@ -494,7 +498,7 @@ fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<Strin
         Some(t) => {
             p.image(t.id(), fit(t.resolution_vec2(), art), UV, Color32::WHITE);
         }
-        None => big_icon(p, icons, &icon, art.center()),
+        None => big_icon(p, icons, &icon, art.center(), t.bg),
     }
     let g = p.layout_job(clipped(title, 20.0, t.text, pane.width(), 1));
     let y = art.bottom() + 16.0;
@@ -563,7 +567,8 @@ fn clipped(text: String, size: f32, color: Color32, width: f32, rows: usize) -> 
     job
 }
 
-fn big_icon(p: &Painter, icons: &HashMap<String, TextureHandle>, name: &str, center: egui::Pos2) {
+/// The 96 px icon `name`, or a glyph while it is missing, on `fill`.
+fn big_icon(p: &Painter, icons: &HashMap<String, TextureHandle>, name: &str, center: egui::Pos2, fill: Color32) {
     let t = rustop_theme::cur();
     let rect = Rect::from_center_size(center, Vec2::splat(96.0));
     match icons.get(&big_key(name)) {
@@ -571,7 +576,7 @@ fn big_icon(p: &Painter, icons: &HashMap<String, TextureHandle>, name: &str, cen
             p.image(t.id(), rect, UV, Color32::WHITE);
         }
         None => {
-            p.text(center, Align2::CENTER_CENTER, WINDOW, FontId::proportional(64.0), t.dim);
+            p.text(center, Align2::CENTER_CENTER, WINDOW, FontId::proportional(64.0), t.on(fill, t.dim));
         }
     }
 }
