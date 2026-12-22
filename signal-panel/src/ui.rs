@@ -1,7 +1,7 @@
 use crate::worker::{self, Reply, Req};
 use crate::{sway_focus, theme};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, vec2};
-use signal_panel::wire::{self, Chat, Message, Status, Store};
+use signal_panel::wire::{self, Chat, Entry, Message, Status, Store};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -35,9 +35,15 @@ pub struct App {
     /// The reply being typed, and the conversation it belongs to.
     draft: String,
     draft_key: String,
-    /// A message is on its way out.
-    sending: bool,
+    /// The key of the conversation a message is on its way out to.
+    sending: Option<String>,
     send_error: Option<String>,
+    /// Who a conversation can be started with, from signald.
+    directory: Vec<Entry>,
+    /// The new-message view's search text; None while that view isn't shown.
+    picking: Option<String>,
+    /// Who was picked there, while the conversation with them has no message yet.
+    fresh: Option<Entry>,
     focus_input: bool,
     /// The conversation and newest message signald was last told were read, so it is told once.
     marked: Option<(String, i64)>,
@@ -67,8 +73,11 @@ impl App {
             open: None,
             draft: String::new(),
             draft_key: String::new(),
-            sending: false,
+            sending: None,
             send_error: None,
+            directory: Vec::new(),
+            picking: None,
+            fresh: None,
             focus_input: false,
             marked: None,
         }
@@ -91,7 +100,12 @@ impl App {
     }
 
     fn view(&self) -> Option<View> {
-        let (store, c) = (self.store.as_ref()?, self.open_chat()?);
+        let store = self.store.as_ref()?;
+        let Some(c) = self.open_chat() else {
+            // Picked in the new-message view: a conversation that begins with what is sent.
+            let e = self.fresh.as_ref().filter(|e| Some(&e.key) == self.open.as_ref())?;
+            return Some(View { key: e.key.clone(), name: e.name.clone(), messages: Vec::new() });
+        };
         let tail = &c.messages[c.messages.len().saturating_sub(SHOWN)..];
         let label = |m: &Message| if c.group && !m.outgoing { store.sender_name(m).to_owned() } else { String::new() };
         Some(View { key: c.key.clone(), name: store.name(c).to_owned(), messages: tail.iter().map(|m| (m.clone(), label(m))).collect() })
@@ -113,7 +127,7 @@ impl App {
             Reply::Status(status) => {
                 // signald went away with a message on its way: whether it went out is unknown.
                 // (When only signal-cli stops, signald answers the send itself.)
-                if status.is_err() && std::mem::take(&mut self.sending) {
+                if status.is_err() && self.sending.take().is_some() {
                     self.send_error = Some("signald stopped: check the phone before sending again".into());
                 }
                 self.status = Some(status);
@@ -123,12 +137,20 @@ impl App {
                     store.apply(&ev);
                 }
             }
+            Reply::Directory(entries) => self.directory = entries,
             Reply::Sent(res) => {
                 // The message itself arrives as an event, like any other.
-                self.sending = false;
+                let asked = self.sending.take();
                 self.focus_input = true;
                 match res {
-                    Ok(()) => self.draft.clear(),
+                    Ok(chat) => {
+                        self.draft.clear();
+                        // A number becomes the person's own key with the first message: follow it.
+                        if asked.is_some() && self.open == asked {
+                            self.draft_key = chat.clone();
+                            self.open = Some(chat);
+                        }
+                    }
                     Err(e) => self.send_error = Some(e),
                 }
             }
@@ -143,7 +165,7 @@ impl App {
         self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, now);
         if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
             let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            let keep = self.sending || !self.draft.is_empty();
+            let keep = self.sending.is_some() || !self.draft.is_empty() || self.picking.as_ref().is_some_and(|t| !t.is_empty());
             if sway_focus::closes_on_blur(click_to_focus, keep, Some(gone)) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if click_to_focus && !keep {
@@ -168,10 +190,17 @@ impl App {
         }
     }
 
-    /// Escape goes back one level: typed text, then the conversation, then the window.
+    /// Escape goes back one level: typed text, then the conversation or the new-message
+    /// view, then the window.
     fn escape(&mut self, ctx: &egui::Context) {
-        if self.sending {
+        if self.sending.is_some() {
             // Stay to show whether the message went out.
+        } else if let Some(text) = &mut self.picking {
+            if text.is_empty() {
+                self.picking = None;
+            } else {
+                text.clear();
+            }
         } else if self.open.is_some() && !self.draft.is_empty() {
             self.draft.clear();
         } else if self.open.take().is_none() {
@@ -180,10 +209,13 @@ impl App {
     }
 
     fn list(&mut self, ui: &mut egui::Ui) {
-        match (self.trouble(), &self.status) {
+        let new = match (self.trouble(), &self.status) {
             (Some(e), _) => header(ui, e, theme::RED),
             (None, Some(Ok(Status::Connected))) => header(ui, "Connected", theme::GREEN),
             (None, _) => header(ui, "Connecting…", theme::OVERLAY0),
+        };
+        if new {
+            self.start_picking();
         }
         let Some(store) = &self.store else { return };
         let chats = store.recent();
@@ -202,6 +234,55 @@ impl App {
         });
         if let Some(key) = clicked {
             self.show_chat(key);
+        }
+    }
+
+    fn start_picking(&mut self) {
+        self.picking = Some(String::new());
+        self.focus_input = true;
+    }
+
+    /// The new-message view: a search field over everyone and every group signald lists.
+    /// Enter takes the first row.
+    fn pick(&mut self, ui: &mut egui::Ui, mut text: String) {
+        let mut back = false;
+        ui.horizontal(|ui| {
+            ui.set_height(HEADER);
+            back = ui.button("‹").on_hover_text("Back (Esc)").clicked();
+            ui.label(RichText::new("New message").size(17.0));
+        });
+        let resp = ui.add(egui::TextEdit::singleline(&mut text).hint_text("Name or +number").desired_width(f32::INFINITY));
+        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if self.focus_input || enter {
+            resp.request_focus();
+            self.focus_input = false;
+        }
+        // A number typed in full that no one listed has: signald asks Signal whose it is
+        // when the first message is sent.
+        let typed = wire::phone(&text).filter(|n| !self.directory.iter().any(|e| &e.number == n));
+        let typed = typed.map(|n| Entry { key: n.clone(), name: n.clone(), group: false, number: n });
+        let rows: Vec<&Entry> = typed.iter().chain(wire::search(&self.directory, &text)).collect();
+        if rows.is_empty() {
+            let why = if self.directory.is_empty() { "No contacts from signal-cli yet" } else { "No one by that name" };
+            ui.label(RichText::new(why).color(theme::OVERLAY0));
+        }
+        let mut chosen = rows.first().filter(|_| enter).map(|e| (*e).clone());
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for e in rows {
+                let detail = if e.group { "Group" } else if e.key == e.name { "Find on Signal" } else { &e.number };
+                if entry_row(ui, &e.name, detail).clicked() {
+                    chosen = Some(e.clone());
+                }
+            }
+        });
+        match chosen {
+            Some(e) => {
+                self.show_chat(e.key.clone());
+                self.fresh = Some(e);
+            }
+            None if back => {}
+            None => self.picking = Some(text),
         }
     }
 
@@ -230,8 +311,8 @@ impl App {
     }
 
     fn composer(&mut self, ui: &mut egui::Ui, v: &View) {
-        let ready = self.connected() && !self.sending;
-        let hint = match (self.sending, self.connected(), self.trouble()) {
+        let ready = self.connected() && self.sending.is_none();
+        let hint = match (self.sending.is_some(), self.connected(), self.trouble()) {
             (true, _, _) => "Sending…",
             (_, true, _) => "Message",
             (_, _, Some(_)) => "Not connected",
@@ -247,7 +328,7 @@ impl App {
             if !self.draft.trim().is_empty() {
                 // The draft stays in the field until signald says it went out.
                 self.send_error = None;
-                self.sending = true;
+                self.sending = Some(v.key.clone());
                 let _ = self.tx.send(Req::Send { key: v.key.clone(), body: self.draft.clone() });
             }
         }
@@ -272,6 +353,10 @@ impl eframe::App for App {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.escape(ctx);
         }
+        // From the list only: in a conversation the keys belong to the reply.
+        if self.open.is_none() && self.picking.is_none() && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::N)) {
+            self.start_picking();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -279,6 +364,9 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(theme::BASE).inner_margin(MARGIN))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = GAP;
+                if let Some(text) = self.picking.take() {
+                    return self.pick(ui, text);
+                }
                 match self.view() {
                     Some(v) => self.chat(ui, &v),
                     None => {
@@ -290,15 +378,33 @@ impl eframe::App for App {
     }
 }
 
-/// The title, with one line of status at the right.
-fn header(ui: &mut egui::Ui, status: &str, color: Color32) {
+/// The title and the new-message button, with one line of status at the right. True when
+/// the button was clicked.
+fn header(ui: &mut egui::Ui, status: &str, color: Color32) -> bool {
     ui.horizontal(|ui| {
         ui.set_height(HEADER);
         ui.label(RichText::new("Signal").size(17.0));
+        let new = ui.button("+").on_hover_text("New message (Ctrl+N)").clicked();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add(Label::new(RichText::new(status).size(12.5).color(color)).truncate()).on_hover_text(status);
         });
-    });
+        new
+    })
+    .inner
+}
+
+/// One person or group in the new-message view: the name, and under it what it is.
+fn entry_row(ui: &mut egui::Ui, name: &str, detail: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, 6.0, theme::SURFACE0);
+        }
+        let (x, width) = (rect.left() + 18.0, rect.width() - 26.0);
+        clipped(ui, egui::pos2(x, rect.top() + 14.0), width, name, 14.5, theme::TEXT);
+        clipped(ui, egui::pos2(x, rect.bottom() - 13.0), width, detail, 12.5, theme::OVERLAY0);
+    }
+    resp
 }
 
 /// One conversation: unread dot, name and time, then the newest message.

@@ -5,7 +5,7 @@
 use eframe::egui;
 use serde_json::Value;
 use signal_panel::daemon::socket_path;
-use signal_panel::wire::{self, Ask, Store, Told};
+use signal_panel::wire::{self, Ask, Entry, Store, Told};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, Sender};
@@ -31,7 +31,10 @@ pub enum Reply {
     Status(Result<wire::Status, String>),
     /// A change, to apply.
     Event(Value),
-    Sent(Result<(), String>),
+    /// Who a conversation can be started with.
+    Directory(Vec<Entry>),
+    /// The key of the conversation the message went to, or why it didn't go.
+    Sent(Result<String, String>),
 }
 
 pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
@@ -106,6 +109,7 @@ fn session(stream: UnixStream, reply: &impl Fn(Reply) -> bool) {
                 None => reply(Reply::Event(rec)),
             },
             Some(Told::Status(status)) => replay.take().is_none_or(|store| reply(Reply::Loaded(store))) && reply(Reply::Status(Ok(status))),
+            Some(Told::Directory(entries)) => reply(Reply::Directory(entries)),
             Some(Told::Answer { result, .. }) => reply(Reply::Sent(result)),
             None => true,
         };

@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 const ALEX: &str = "11111111-1111-4111-8111-111111111111";
 const CREW: &str = "Pmpi+EfPWmsxiomLe9Nx2XF9HOE483p6iKiFj65iMwI=";
+const CLUB: &str = "Qm9vayBjbHViOiBhIGdyb3VwIHdpdGggbm8gbWVzc2FnZXM=";
+const DANA: &str = "33333333-3333-4333-8333-333333333333";
 
 struct Signald {
     child: Child,
@@ -57,7 +59,8 @@ struct Client {
     out: UnixStream,
     store: Store,
     status: Option<Status>,
-    answers: Vec<(i64, Result<(), String>)>,
+    directory: Vec<wire::Entry>,
+    answers: Vec<(i64, Result<String, String>)>,
 }
 
 impl Client {
@@ -73,7 +76,7 @@ impl Client {
         };
         // A wait that never ends fails the test instead of hanging it.
         out.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        Client { lines: BufReader::new(out.try_clone().unwrap()), out, store: Store::default(), status: None, answers: Vec::new() }
+        Client { lines: BufReader::new(out.try_clone().unwrap()), out, store: Store::default(), status: None, directory: Vec::new(), answers: Vec::new() }
     }
 
     fn until(&mut self, what: &str, done: impl Fn(&Client) -> bool) {
@@ -87,6 +90,7 @@ impl Client {
             match wire::parse_told(&line) {
                 Some(Told::Record(rec)) => self.store.apply(&rec),
                 Some(Told::Status(s)) => self.status = Some(s),
+                Some(Told::Directory(entries)) => self.directory = entries,
                 Some(Told::Answer { id, result }) => self.answers.push((id, result)),
                 None => panic!("not a line of signald's: {line}"),
             }
@@ -98,8 +102,8 @@ impl Client {
     }
 
     /// Sends and waits for the answer.
-    fn send(&mut self, id: i64, body: &str) -> Result<(), String> {
-        self.ask(Ask::Send { id, chat: ALEX.into(), body: body.into() });
+    fn send(&mut self, id: i64, chat: &str, body: &str) -> Result<String, String> {
+        self.ask(Ask::Send { id, chat: chat.into(), body: body.into() });
         self.until("answer to a send", |c| c.answers.iter().any(|(i, _)| *i == id));
         self.answers.iter().find(|(i, _)| *i == id).unwrap().1.clone()
     }
@@ -131,9 +135,9 @@ fn clients_get_the_log_then_every_change() {
     a.until("the read record", |c| !c.store.chat(ALEX).unwrap().unread());
 
     // A send is answered after its record, so the message is there when the answer is.
-    assert_eq!(a.send(1, "hi"), Ok(()));
+    assert_eq!(a.send(1, ALEX, "hi"), Ok(ALEX.into()));
     assert_eq!(a.last(ALEX), (true, "hi"));
-    let refused = a.send(2, "fail").unwrap_err();
+    let refused = a.send(2, ALEX, "fail").unwrap_err();
     assert!(refused.contains("not registered"), "{refused}");
     assert_eq!(a.last(ALEX), (true, "hi"));
 
@@ -142,11 +146,29 @@ fn clients_get_the_log_then_every_change() {
     a.until("the incoming message", |c| c.last(ALEX) == (false, "On my way"));
     assert!(a.store.chat(ALEX).unwrap().unread());
 
-    // A client that connects now is sent all of it before the status.
+    // New conversations. The directory lists who there is: Dana by number only, a group
+    // with nothing said in it yet.
+    a.until("the directory", |c| c.directory.len() == 5);
+    let listed: Vec<_> = wire::search(&a.directory, "").iter().map(|e| (e.name.as_str(), e.group)).collect();
+    assert_eq!(listed, [("Alex Rivera", false), ("Book club", true), ("Crew", true), ("Dana Kim", false), ("Sam Lee", false)]);
+    assert_eq!(a.send(10, CLUB, "first!"), Ok(CLUB.into()));
+    assert!(a.store.chat(CLUB).unwrap().group);
+    // A number is asked about first: the conversation is the person's, under the name the number had.
+    assert_eq!(a.send(11, "+15552223333", "hi Dana"), Ok(DANA.into()));
+    let dana = a.store.chat(DANA).unwrap();
+    assert_eq!((a.store.name(dana), a.last(DANA)), ("Dana Kim", (true, "hi Dana")));
+    assert!(a.store.chat("+15552223333").is_none());
+    a.until("Dana listed by who she is", |c| c.directory.iter().any(|e| e.key == DANA));
+    let nobody = a.send(12, "+15559999999", "anyone?").unwrap_err();
+    assert_eq!(nobody, "+15559999999 isn't on Signal");
+
+    // A client that connects now is sent all of it before the status, and the directory after.
     let mut b = Client::connect(&d);
     b.until("the status that ends the log", |c| c.status.is_some());
     assert_eq!(b.status, Some(Status::Connected));
     assert_eq!(b.store, a.store);
+    b.until("the directory", |c| !c.directory.is_empty());
+    assert_eq!(b.directory, a.directory);
 
     // signal-cli dies: both hear it, signald starts it again, and sending works again.
     d.signal_cli("-KILL");
@@ -154,7 +176,7 @@ fn clients_get_the_log_then_every_change() {
         c.until("signal-cli's end", |c| matches!(c.status, Some(Status::Failed(_))));
         c.until("signal-cli's return", |c| c.status == Some(Status::Connected));
     }
-    assert_eq!(b.send(3, "back"), Ok(()));
+    assert_eq!(b.send(3, ALEX, "back"), Ok(ALEX.into()));
     a.until("the other client's message", |c| c.last(ALEX) == (true, "back"));
     // The stand-in delivered its messages once: nothing came twice.
     assert_eq!(a.store.chat(ALEX).unwrap().messages.len(), 7);

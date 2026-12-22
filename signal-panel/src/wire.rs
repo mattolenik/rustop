@@ -268,6 +268,11 @@ impl Store {
         self.timers.extend(timers);
     }
 
+    /// The name signal-cli's contacts or groups gave this ACI, number or group id.
+    pub fn known_name(&self, key: &str) -> Option<&str> {
+        self.names.get(key).map(String::as_str)
+    }
+
     /// Takes names from signal-cli's contacts and groups. The ones that are new come back
     /// as a record to log, so the next opening has them before signal-cli answers.
     pub fn learn(&mut self, names: Vec<(String, String)>) -> Option<Value> {
@@ -368,21 +373,101 @@ pub fn first_account(result: &Value) -> Option<String> {
     a["number"].as_str().or(a["aci"].as_str()).map(str::to_owned)
 }
 
-/// `listContacts`: each person's name under their ACI and their number. As Signal picks
-/// it: my nickname for them, the address-book name, their profile name, username, number.
-pub fn contact_names(result: &Value) -> Vec<(String, String)> {
+/// One of `listContacts`' people by name. As Signal picks it: my nickname for them, the
+/// address-book name, their profile name, username, number.
+fn contact_name(c: &Value) -> Option<String> {
     let join = |v: &Value, a: &str, b: &str| format!("{} {}", s(v, a), s(v, b)).trim().to_owned();
+    let candidates = [
+        join(c, "nickGivenName", "nickFamilyName"),
+        s(c, "name"),
+        join(c, "givenName", "familyName"),
+        join(&c["profile"], "givenName", "familyName"),
+        s(c, "username"),
+        s(c, "number"),
+    ];
+    candidates.into_iter().find(|n| !n.is_empty())
+}
+
+/// Someone or some group a conversation can be started with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    /// The key its conversation has: a group's id, a person's ACI, or their number when
+    /// signal-cli knows no ACI (signald finds it before the first message goes).
+    pub key: String,
+    pub name: String,
+    pub group: bool,
+    /// A person's number, to find them by; empty for a group or when unknown.
+    pub number: String,
+}
+
+/// `listContacts`: the people a message can go to. Not the blocked, the hidden, or those
+/// who have left Signal.
+pub fn people(result: &Value) -> Vec<Entry> {
+    let mut people = Vec::new();
+    for c in result.as_array().into_iter().flatten() {
+        let gone = ["isBlocked", "isHidden", "unregistered"].iter().any(|k| c[*k] == true);
+        let key = if c["uuid"].is_string() { s(c, "uuid") } else { s(c, "number") };
+        if let Some(name) = contact_name(c).filter(|_| !gone && !key.is_empty()) {
+            people.push(Entry { key, name, group: false, number: s(c, "number") });
+        }
+    }
+    people
+}
+
+/// `listGroups`: the groups I am in and can write to.
+pub fn groups(result: &Value) -> Vec<Entry> {
+    let mut groups = Vec::new();
+    for g in result.as_array().into_iter().flatten() {
+        let gone = g["isMember"] == false || g["isBlocked"] == true || g["isTerminated"] == true;
+        let (key, name) = (s(g, "id"), s(g, "name"));
+        if !gone && !key.is_empty() {
+            groups.push(Entry { key, name: if name.is_empty() { "Unnamed group".to_owned() } else { name }, group: true, number: String::new() });
+        }
+    }
+    groups
+}
+
+/// The directory as signald tells it: after the first status, and when it changes.
+pub fn directory_line(entries: &[Entry]) -> String {
+    let list: Vec<Value> = entries.iter().map(|e| json!({ "key": e.key, "name": e.name, "group": e.group, "number": e.number })).collect();
+    json!({ "directory": list }).to_string()
+}
+
+/// The entries a search text finds, by name: part of a name in any case, or three or
+/// more digits of a number. All of them for no text.
+pub fn search<'a>(directory: &'a [Entry], text: &str) -> Vec<&'a Entry> {
+    let needle = text.trim().to_lowercase();
+    let digits: String = needle.chars().filter(char::is_ascii_digit).collect();
+    let mut found: Vec<&Entry> = directory
+        .iter()
+        .filter(|e| needle.is_empty() || e.name.to_lowercase().contains(&needle) || (digits.len() >= 3 && e.number.contains(&digits)))
+        .collect();
+    found.sort_by_key(|e| e.name.to_lowercase());
+    found
+}
+
+/// A phone number typed in full, as Signal wants it: `+` and 7 to 15 digits, with the
+/// spaces and punctuation people type dropped.
+// shortcut: international form only; add the account's own country code to accept local numbers.
+pub fn phone(text: &str) -> Option<String> {
+    let rest = text.trim().strip_prefix('+')?;
+    let digits: String = rest.chars().filter(char::is_ascii_digit).collect();
+    let plain = rest.chars().all(|c| c.is_ascii_digit() || " -().".contains(c));
+    (plain && (7..=15).contains(&digits.len())).then(|| format!("+{digits}"))
+}
+
+/// `getUserStatus` for one number: who it is on Signal (their ACI), None if no one.
+pub fn resolved(result: &Value) -> Option<String> {
+    let who = result.as_array()?.first()?;
+    let key = s(who, "uuid");
+    (who["isRegistered"] == true && !key.is_empty()).then_some(key)
+}
+
+/// `listContacts`: each person's name under their ACI and their number.
+pub fn contact_names(result: &Value) -> Vec<(String, String)> {
     let mut names = Vec::new();
     for c in result.as_array().into_iter().flatten() {
-        let candidates = [
-            join(c, "nickGivenName", "nickFamilyName"),
-            s(c, "name"),
-            join(c, "givenName", "familyName"),
-            join(&c["profile"], "givenName", "familyName"),
-            s(c, "username"),
-            s(c, "number"),
-        ];
-        let Some(name) = candidates.into_iter().find(|n| !n.is_empty()) else { continue };
+        let Some(name) = contact_name(c) else { continue };
         for key in [s(c, "uuid"), s(c, "number")] {
             if !key.is_empty() {
                 names.push((key, name.clone()));
@@ -461,10 +546,11 @@ pub fn parse_ask(line: &str) -> Option<Ask> {
     Some(Ask::Send { id: v["id"].as_i64().unwrap_or(0), chat: send["chat"].as_str()?.to_owned(), body: send["body"].as_str()?.to_owned() })
 }
 
-/// The answer to an `Ask::Send`.
-pub fn answer_line(id: i64, result: &Result<(), String>) -> String {
+/// The answer to an `Ask::Send`: the key of the conversation the message went to (not the
+/// one asked for when that was a number signald found the ACI of), or why it didn't go.
+pub fn answer_line(id: i64, result: &Result<String, String>) -> String {
     match result {
-        Ok(()) => json!({ "id": id, "ok": true }),
+        Ok(chat) => json!({ "id": id, "ok": true, "chat": chat }),
         Err(e) => json!({ "id": id, "ok": false, "error": e }),
     }
     .to_string()
@@ -477,7 +563,9 @@ pub enum Told {
     Record(Value),
     /// The first one ends the replay of the log; later ones are changes.
     Status(Status),
-    Answer { id: i64, result: Result<(), String> },
+    /// Who a conversation can be started with, in full each time.
+    Directory(Vec<Entry>),
+    Answer { id: i64, result: Result<String, String> },
 }
 
 pub fn parse_told(line: &str) -> Option<Told> {
@@ -489,8 +577,12 @@ pub fn parse_told(line: &str) -> Option<Told> {
             _ => Status::Failed(s(&v, "detail")),
         }));
     }
+    if let Some(list) = v["directory"].as_array() {
+        let entry = |e: &Value| Entry { key: s(e, "key"), name: s(e, "name"), group: e["group"] == true, number: s(e, "number") };
+        return Some(Told::Directory(list.iter().map(entry).collect()));
+    }
     Some(match v["ok"].as_bool() {
-        Some(true) => Told::Answer { id: v["id"].as_i64().unwrap_or(0), result: Ok(()) },
+        Some(true) => Told::Answer { id: v["id"].as_i64().unwrap_or(0), result: Ok(s(&v, "chat")) },
         Some(false) => Told::Answer { id: v["id"].as_i64().unwrap_or(0), result: Err(s(&v, "error")) },
         None => Told::Record(v),
     })
@@ -691,7 +783,7 @@ mod tests {
         for status in [Status::Connecting, Status::Connected, Status::Failed("signal-cli: No such file".into())] {
             assert_eq!(parse_told(&status.line()), Some(Told::Status(status)));
         }
-        assert_eq!(parse_told(&answer_line(7, &Ok(()))), Some(Told::Answer { id: 7, result: Ok(()) }));
+        assert_eq!(parse_told(&answer_line(7, &Ok(ALEX.into()))), Some(Told::Answer { id: 7, result: Ok(ALEX.into()) }));
         assert_eq!(parse_told(&answer_line(8, &Err("No recipients given".into()))), Some(Told::Answer { id: 8, result: Err("No recipients given".into()) }));
         // Everything else is a log record, whatever is in it.
         for ev in events() {
@@ -699,6 +791,48 @@ mod tests {
         }
         let read = json!({"read": {"chat": ALEX, "ts": 5}});
         assert_eq!(parse_told(&read.to_string()), Some(Told::Record(read)));
+    }
+
+    #[test]
+    fn who_a_conversation_can_be_started_with() {
+        let contacts = json!([
+            {"number": "+15551111111", "uuid": ALEX, "name": "Alex Rivera"},
+            {"number": "+15552223333", "uuid": null, "name": "", "profile": {"givenName": "Dana", "familyName": "Kim"}},
+            {"number": "+15554445555", "uuid": SAM, "name": "Blocked", "isBlocked": true},
+            {"number": "+15556667777", "uuid": null, "name": "Hidden", "isHidden": true},
+            {"number": "+15558889999", "uuid": null, "name": "Left", "unregistered": true},
+            {"number": null, "uuid": null, "name": "Nobody"},
+        ]);
+        let groups_json = json!([
+            {"id": CREW, "name": "Crew", "isMember": true, "isBlocked": false},
+            {"id": "bGVmdA==", "name": "Left it", "isMember": false},
+            {"id": "bm8gbmFtZQ==", "name": "", "isMember": true},
+        ]);
+        let person = |key: &str, name: &str, number: &str| Entry { key: key.into(), name: name.into(), group: false, number: number.into() };
+        let group = |key: &str, name: &str| Entry { key: key.into(), name: name.into(), group: true, number: String::new() };
+        assert_eq!(people(&contacts), [person(ALEX, "Alex Rivera", "+15551111111"), person("+15552223333", "Dana Kim", "+15552223333")]);
+        assert_eq!(groups(&groups_json), [group(CREW, "Crew"), group("bm8gbmFtZQ==", "Unnamed group")]);
+
+        let all: Vec<Entry> = people(&contacts).into_iter().chain(groups(&groups_json)).collect();
+        assert_eq!(parse_told(&directory_line(&all)), Some(Told::Directory(all.clone())));
+        let names = |text: &str| search(&all, text).iter().map(|e| e.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names(""), ["Alex Rivera", "Crew", "Dana Kim", "Unnamed group"], "everyone, by name");
+        assert_eq!(names(" RIV "), ["Alex Rivera"]);
+        assert_eq!(names("a"), ["Alex Rivera", "Dana Kim", "Unnamed group"]);
+        assert_eq!(names("222"), ["Dana Kim"], "by part of the number");
+        assert_eq!(names("+1 (555) 222"), ["Dana Kim"]);
+        assert_eq!(names("55"), Vec::<&str>::new(), "two digits are too few to mean a number");
+        assert_eq!(names("zz"), Vec::<&str>::new());
+
+        assert_eq!(phone("+1 (555) 222-3333"), Some("+15552223333".into()));
+        assert_eq!(phone(" +15552223333 "), Some("+15552223333".into()));
+        assert_eq!(phone("555 222 3333"), None, "no country code");
+        assert_eq!(phone("+1555"), None, "too short");
+        assert_eq!(phone("+1555222333x"), None);
+
+        assert_eq!(resolved(&json!([{"recipient": "+15552223333", "number": "+15552223333", "uuid": SAM, "isRegistered": true}])), Some(SAM.into()));
+        assert_eq!(resolved(&json!([{"recipient": "+15552223333", "uuid": null, "isRegistered": false}])), None);
+        assert_eq!(resolved(&json!([])), None);
     }
 
     #[test]

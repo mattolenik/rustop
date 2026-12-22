@@ -42,9 +42,14 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
 
 - Click a conversation to read it. That marks it read here and on your other devices, and
   tells the senders if the account has read receipts on.
+- `+` (or Ctrl+N in the list) starts a new one: type part of a name or of a number, and pick a
+  person or a group signal-cli knows (Enter takes the first). A full number with its country
+  code, such as `+1 555 222 3333`, can be written to even when no one listed has it. The
+  conversation begins with the first message sent.
 - Enter sends the reply. The text stays in the field until signald says it went out; a
   refused send shows signal-cli's reason and keeps the text.
-- Escape goes back one step: typed text, then the conversation, then the window.
+- Escape goes back one step: typed text, then the conversation or the new-message view, then
+  the window.
 - Clicking elsewhere closes it when sway focuses on click, except while a reply is typed or
   being sent.
 - Without signald it says so, and connects by itself once signald is there.
@@ -73,8 +78,9 @@ A Unix stream socket at `$XDG_RUNTIME_DIR/signald.sock` (`/tmp/signald.sock` wit
 variable), for this user only. Every line, either way, is one JSON object. A connection stays
 open; there can be several.
 
-On connecting, signald sends its whole log, one record per line, then a status line. After
-that it sends each new record and each status change as it happens. A client builds its
+On connecting, signald sends its whole log, one record per line, then a status line and a
+directory line. After that it sends each new record, and the status and the directory when
+they change. A client builds its
 conversations by applying the records in order (`wire::Store::apply`), the old ones and the
 new ones alike.
 
@@ -87,16 +93,20 @@ new ones alike.
 | `{"status": "connecting"}` | signal-cli is starting |
 | `{"status": "connected"}` | signal-cli answers: sending and reading work |
 | `{"status": "failed", "detail": "…"}` | signal-cli isn't running, or has no account; signald keeps trying |
-| `{"id": 7, "ok": true}` | The answer to a `send`; its `sent` record came just before |
+| `{"directory": [{"key", "name", "group", "number"}, …]}` | Who a conversation can be started with, in full each time: the people signal-cli lists (not the blocked, the hidden or those who left Signal) and the groups you are in. `number` is empty for a group |
+| `{"id": 7, "ok": true, "chat": "<key>"}` | The answer to a `send`; its `sent` record came just before. `chat` is the conversation it went to |
 | `{"id": 7, "ok": false, "error": "…"}` | The send was refused, with signal-cli's reason |
 
 | A client sends | Does |
 |---|---|
-| `{"id": 7, "send": {"chat": "<key>", "body": "<text>"}}` | Sends text to a conversation. Answered once, with the `id` |
+| `{"id": 7, "send": {"chat": "<key>", "body": "<text>"}}` | Sends text to a conversation, an existing one or a first message to a key from the directory or to any number (`+` and digits). Answered once, with the `id` |
 | `{"read": {"chat": "<key>"}}` | Marks the conversation read here and on your other devices, and sends read receipts. No answer: the `read` record follows. Ignored while signal-cli is away |
 
 A conversation's key is a group's id (base64), or the other person's ACI, or their number if
-signal-cli knows no ACI for them. `ts` is in milliseconds. Lines that aren't one of the
+signal-cli knows no ACI for them. A first message to a number is different: the person's
+answers will name their ACI, so signald first asks Signal whose number it is (`getUserStatus`)
+and sends to that ACI; the answer's `chat` is then the ACI, not the number asked for. A number
+no one has on Signal is refused. `ts` is in milliseconds. Lines that aren't one of the
 requests are ignored.
 
 ```sh
@@ -136,7 +146,8 @@ pkill -USR1 -f scripts/fake-signal-cli    # a message arrives
 ```
 
 The stand-in delivers the fixture's messages once per directory and refuses a message that
-says `fail`. Never run a second real `signal-cli jsonRpc` beside signald's, and never start
+says `fail`. For starting conversations its contacts include Dana Kim, known by number only,
+and a group with nothing said in it; no other number is on Signal. Never run a second real `signal-cli jsonRpc` beside signald's, and never start
 signald with the real signal-cli and a scratch `XDG_DATA_HOME`: the messages it receives would
 land in the scratch log and be missing from the real one. To ask the real signal-cli something
 without receiving, stop signald and add `--receive-mode=manual`.

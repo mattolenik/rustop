@@ -514,6 +514,8 @@ that shows what it has.
 - Type a reply and press Enter, to a person or a group. The text stays in the field until
   `signald` confirms it went out; if sending is refused, the reason is shown and the text is
   kept.
+- `+` starts a new conversation with a person or group signal-cli knows, found by name or
+  number, or with any number typed in full.
 - Text, edits, deletions and reactions are shown. Attachments are named, not shown.
 - signal-cli keeps no history, so `signald` keeps its own, from the day it first ran. It
   receives messages whether or not the popup is open, so the popup opens at once with

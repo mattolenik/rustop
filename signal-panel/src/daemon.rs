@@ -5,7 +5,7 @@
 //! One lock guards everything (`Inner`): a record is applied, written to the log and told
 //! to every client as one step, so no client sees a record twice or misses one.
 
-use crate::wire::{self, Ask, Line, Status, Store};
+use crate::wire::{self, Ask, Entry, Line, Status, Store};
 use crate::lock;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -48,7 +48,8 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// A message handed to signal-cli, waiting for its answer.
+/// A message waiting for signal-cli: for who a number is (`who:<n>`), then for the send
+/// itself (`send:<n>`).
 struct Pending {
     client: u64,
     id: i64,
@@ -67,6 +68,9 @@ struct Inner {
     account: Option<String>,
     /// signal-cli's stdin while it runs.
     rpc: Option<Box<dyn Write + Send>>,
+    /// Who a conversation can be started with, as signal-cli last listed them.
+    people: Vec<Entry>,
+    groups: Vec<Entry>,
     clients: Vec<(u64, UnixStream)>,
     pending: HashMap<u64, Pending>,
     next: u64,
@@ -93,6 +97,8 @@ impl Inner {
             status: Status::Connecting,
             account: None,
             rpc: None,
+            people: Vec::new(),
+            groups: Vec::new(),
             clients: Vec::new(),
             pending: HashMap::new(),
             next: 0,
@@ -175,10 +181,32 @@ impl Inner {
         rpc.flush()
     }
 
-    /// Asks for the contacts and groups: their names, and their disappearing-messages timers.
-    fn directory(&mut self) {
+    /// Asks for the contacts and groups: who there is to write to, their names, and their
+    /// disappearing-messages timers.
+    fn ask_directory(&mut self) {
         let _ = self.call("contacts", "listContacts", json!({}));
         let _ = self.call("groups", "listGroups", json!({}));
+    }
+
+    fn directory_line(&self) -> String {
+        let all: Vec<Entry> = self.people.iter().chain(&self.groups).cloned().collect();
+        wire::directory_line(&all)
+    }
+
+    fn refuse(&mut self, client: u64, id: i64, why: &str) {
+        self.tell_one(client, &wire::answer_line(id, &Err(why.to_owned())));
+    }
+
+    /// Hands a message to signal-cli; its answer comes to `on_signal_cli`.
+    fn send(&mut self, client: u64, id: i64, chat: String, body: String) {
+        // A conversation with no messages yet is a group if signal-cli lists it as one.
+        let group = self.store.chat(&chat).map_or_else(|| self.groups.iter().any(|g| g.key == chat), |c| c.group);
+        let n = self.next;
+        self.next += 1;
+        match self.call(&format!("send:{n}"), "send", wire::send_params(&chat, group, &body)) {
+            Ok(()) => drop(self.pending.insert(n, Pending { client, id, chat, group, body })),
+            Err(_) => self.refuse(client, id, "Not sent: signal-cli isn't running"),
+        }
     }
 
     /// signal-cli started, with `rpc` as its stdin.
@@ -214,13 +242,23 @@ impl Inner {
                     Some(acc) => {
                         self.account = Some(acc);
                         self.set_status(Status::Connected);
-                        self.directory();
+                        self.ask_directory();
                     }
                     None => self.set_status(Status::Failed("No Signal account here: run signal-cli link".into())),
                 },
                 ("accounts", Err(e)) => self.set_status(Status::Failed(e)),
                 (which @ ("contacts" | "groups"), Ok(v)) => {
                     self.store.set_timers(wire::timers(&v));
+                    let before = self.directory_line();
+                    if which == "contacts" {
+                        self.people = wire::people(&v);
+                    } else {
+                        self.groups = wire::groups(&v);
+                    }
+                    let after = self.directory_line();
+                    if after != before {
+                        self.tell(&after);
+                    }
                     let names = if which == "contacts" { wire::contact_names(&v) } else { wire::group_names(&v) };
                     // Only the new ones are logged, so a client has them before signal-cli is asked.
                     if let Some(rec) = self.store.learn(names) {
@@ -228,14 +266,36 @@ impl Inner {
                     }
                 }
                 (id, result) => {
-                    let Some(p) = id.strip_prefix("send:").and_then(|n| n.parse().ok()).and_then(|n: u64| self.pending.remove(&n)) else { return };
-                    let sent = result.and_then(|v| v["timestamp"].as_i64().ok_or_else(|| "signal-cli gave no timestamp".to_owned()));
-                    if let Ok(ts) = sent {
-                        // signal-cli sent it with the conversation's timer; the log entry ends with it.
-                        let timer = self.store.timer(&p.chat);
-                        self.record(json!({ "sent": { "chat": p.chat, "group": p.group, "ts": ts, "body": p.body, "expiresInSeconds": timer } }));
+                    let Some((stage, n)) = id.split_once(':') else { return };
+                    let Some(p) = n.parse::<u64>().ok().and_then(|n| self.pending.remove(&n)) else { return };
+                    match (stage, result) {
+                        ("who", Ok(v)) => match wire::resolved(&v) {
+                            Some(who) => {
+                                // Called by the number, or the name it had, until the contacts say more.
+                                if self.store.known_name(&who).is_none() {
+                                    let name = self.store.known_name(&p.chat).unwrap_or(&p.chat).to_owned();
+                                    if let Some(rec) = self.store.learn(vec![(who.clone(), name)]) {
+                                        self.record(rec);
+                                    }
+                                }
+                                self.send(p.client, p.id, who, p.body);
+                                // signal-cli now lists them by ACI.
+                                self.ask_directory();
+                            }
+                            None => self.refuse(p.client, p.id, &format!("{} isn't on Signal", p.chat)),
+                        },
+                        ("send", Ok(v)) => match v["timestamp"].as_i64() {
+                            Some(ts) => {
+                                // signal-cli sent it with the conversation's timer; the log entry ends with it.
+                                let timer = self.store.timer(&p.chat);
+                                self.record(json!({ "sent": { "chat": p.chat, "group": p.group, "ts": ts, "body": p.body, "expiresInSeconds": timer } }));
+                                self.tell_one(p.client, &wire::answer_line(p.id, &Ok(p.chat)));
+                            }
+                            None => self.refuse(p.client, p.id, "signal-cli gave no timestamp"),
+                        },
+                        (_, Err(e)) => self.refuse(p.client, p.id, &e),
+                        _ => {}
                     }
-                    self.tell_one(p.client, &wire::answer_line(p.id, &sent.map(drop)));
                 }
             },
             None => {}
@@ -246,20 +306,22 @@ impl Inner {
     fn on_ask(&mut self, client: u64, ask: Ask) {
         match ask {
             Ask::Send { id, chat, body } => {
-                let refuse = |inner: &mut Inner, why: &str| inner.tell_one(client, &wire::answer_line(id, &Err(why.to_owned())));
                 if self.status != Status::Connected {
-                    return refuse(self, "Not sent: signal-cli isn't running");
+                    return self.refuse(client, id, "Not sent: signal-cli isn't running");
                 }
                 if body.trim().is_empty() {
-                    return refuse(self, "Not sent: nothing to send");
+                    return self.refuse(client, id, "Not sent: nothing to send");
                 }
-                // A conversation the log doesn't know is taken for a person.
-                let group = self.store.chat(&chat).is_some_and(|c| c.group);
+                if !chat.starts_with('+') || self.store.chat(&chat).is_some() {
+                    return self.send(client, id, chat, body);
+                }
+                // A number with no conversation yet. Their answers will name their ACI, so
+                // the message goes to that, found first, and both land in one conversation.
                 let n = self.next;
                 self.next += 1;
-                match self.call(&format!("send:{n}"), "send", wire::send_params(&chat, group, &body)) {
-                    Ok(()) => drop(self.pending.insert(n, Pending { client, id, chat, group, body })),
-                    Err(_) => refuse(self, "Not sent: signal-cli isn't running"),
+                match self.call(&format!("who:{n}"), "getUserStatus", json!({ "recipient": [chat] })) {
+                    Ok(()) => drop(self.pending.insert(n, Pending { client, id, chat, group: false, body })),
+                    Err(_) => self.refuse(client, id, "Not sent: signal-cli isn't running"),
                 }
             }
             // Tells the senders (if the account sends read receipts) and my other devices.
@@ -327,8 +389,8 @@ impl Daemon {
         }
     }
 
-    /// One client: the log so far, the status, then every record and status change as it
-    /// happens, while its requests are read.
+    /// One client: the log so far, the status and the directory, then every record and
+    /// every change of those two as it happens, while its requests are read.
     fn client(&self, stream: UnixStream, id: u64) {
         let subscribe = || -> std::io::Result<()> {
             let mut out = stream.try_clone()?;
@@ -336,7 +398,7 @@ impl Daemon {
             let mut inner = self.lock();
             let log = inner.sweep(now(), false)?;
             out.write_all(&log)?;
-            out.write_all(format!("{}\n", inner.status.line()).as_bytes())?;
+            out.write_all(format!("{}\n{}\n", inner.status.line(), inner.directory_line()).as_bytes())?;
             inner.clients.push((id, out));
             Ok(())
         };
@@ -405,7 +467,7 @@ pub fn run() -> Result<(), String> {
                 eprintln!("signald: {}: {e}", inner.path.display());
             }
             if inner.status == Status::Connected {
-                inner.directory();
+                inner.ask_directory();
             }
         }
     });
@@ -538,6 +600,56 @@ mod tests {
         assert_eq!(methods, [(json!("listContacts"), json!("+15550000000")), (json!("listGroups"), json!("+15550000000"))]);
         assert_eq!(told(&mut theirs), [Told::Status(Status::Connected)]);
 
+        // The contacts and groups make the directory, told when it changes and only then.
+        const DANA: &str = "33333333-3333-4333-8333-333333333333";
+        let contacts = json!({"jsonrpc": "2.0", "id": "contacts", "result": [{"number": "+15552223333", "uuid": null, "name": "Dana Kim"}]}).to_string();
+        let groups = json!({"jsonrpc": "2.0", "id": "groups", "result": [{"id": "Ym9vaw==", "name": "Book club", "isMember": true}]}).to_string();
+        inner.on_signal_cli(&contacts);
+        inner.on_signal_cli(&groups);
+        inner.on_signal_cli(&groups);
+        let dana = Entry { key: "+15552223333".into(), name: "Dana Kim".into(), group: false, number: "+15552223333".into() };
+        let club = Entry { key: "Ym9vaw==".into(), name: "Book club".into(), group: true, number: String::new() };
+        assert_eq!(told(&mut theirs), [
+            Told::Directory(vec![dana.clone()]),
+            Told::Record(json!({"names": {"+15552223333": "Dana Kim"}})),
+            Told::Directory(vec![dana, club]),
+            Told::Record(json!({"names": {"Ym9vaw==": "Book club"}})),
+        ]);
+
+        // A first message to a group goes to the group.
+        inner.on_ask(1, Ask::Send { id: 1, chat: "Ym9vaw==".into(), body: "hello all".into() });
+        let req = pipe.take().remove(0);
+        assert_eq!(req["params"]["groupId"], "Ym9vaw==");
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "result": {"timestamp": 50}}).to_string());
+        assert_eq!(told(&mut theirs), [
+            Told::Record(json!({"sent": {"chat": "Ym9vaw==", "group": true, "ts": 50, "body": "hello all", "expiresInSeconds": 0}})),
+            Told::Answer { id: 1, result: Ok("Ym9vaw==".into()) },
+        ]);
+
+        // A first message to a number: who it is on Signal is asked first, and the message,
+        // the name and the answer go by that.
+        inner.on_ask(1, Ask::Send { id: 2, chat: "+15552223333".into(), body: "hi Dana".into() });
+        let who = pipe.take().remove(0);
+        assert_eq!((who["method"].as_str(), &who["params"]["recipient"]), (Some("getUserStatus"), &json!(["+15552223333"])));
+        assert!(told(&mut theirs).is_empty());
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": who["id"], "result": [{"recipient": "+15552223333", "uuid": DANA, "isRegistered": true}]}).to_string());
+        let after = pipe.take();
+        assert_eq!((after[0]["method"].as_str(), &after[0]["params"]["recipient"]), (Some("send"), &json!([DANA])));
+        assert_eq!(after[1]["method"], "listContacts", "signal-cli lists them by ACI from now on");
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": after[0]["id"], "result": {"timestamp": 60}}).to_string());
+        assert_eq!(told(&mut theirs), [
+            Told::Record(json!({"names": {DANA: "Dana Kim"}})),
+            Told::Record(json!({"sent": {"chat": DANA, "group": false, "ts": 60, "body": "hi Dana", "expiresInSeconds": 0}})),
+            Told::Answer { id: 2, result: Ok(DANA.into()) },
+        ]);
+
+        // A number no one has on Signal is refused, with nothing sent.
+        inner.on_ask(1, Ask::Send { id: 3, chat: "+15559999999".into(), body: "anyone?".into() });
+        let who = pipe.take().remove(0);
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": who["id"], "result": [{"recipient": "+15559999999", "uuid": null, "isRegistered": false}]}).to_string());
+        assert!(pipe.take().is_empty());
+        assert_eq!(told(&mut theirs), [Told::Answer { id: 3, result: Err("+15559999999 isn't on Signal".into()) }]);
+
         // A message arrives: logged, told, unread.
         let incoming = json!({"envelope": {"sourceNumber": ALEX, "timestamp": 100, "dataMessage": {"timestamp": 100, "message": "hello"}}, "account": "+15550000000"});
         inner.on_signal_cli(&json!({"jsonrpc": "2.0", "method": "receive", "params": incoming}).to_string());
@@ -563,7 +675,7 @@ mod tests {
         inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "result": {"timestamp": 200}}).to_string());
         assert_eq!(told(&mut theirs), [
             Told::Record(json!({"sent": {"chat": ALEX, "group": false, "ts": 200, "body": "hi", "expiresInSeconds": 0}})),
-            Told::Answer { id: 7, result: Ok(()) },
+            Told::Answer { id: 7, result: Ok(ALEX.into()) },
         ]);
         assert_eq!(bodies(&inner), ["hello", "hi"]);
 
