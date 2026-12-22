@@ -14,6 +14,8 @@ pub struct Palette {
     pub dim: Color32,
     pub subtle: Color32,
     pub text: Color32,
+    /// The scheme's far end from its background, for emphasis; never adjusted.
+    pub strong: Color32,
     pub red: Color32,
     pub orange: Color32,
     pub yellow: Color32,
@@ -46,6 +48,7 @@ impl Palette {
             dim: readable(midpoint(s.base[3], s.base[4])),
             subtle: readable(s.base[4]),
             text,
+            strong: colour(s.base[7]),
             red,
             orange: hue(9),
             yellow,
@@ -60,6 +63,15 @@ impl Palette {
             ok: green,
             dark: s.is_dark(),
         }
+    }
+
+    /// `colour` for text or an icon painted on the opaque `fill`: unchanged if it reaches
+    /// [`FLOOR`] there, else moved toward `strong` until it does.
+    pub fn on(&self, fill: Color32, colour: Color32) -> Color32 {
+        let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+        toward(rgb(colour), rgb(self.strong), |c| {
+            contrast(c, fill) >= FLOOR
+        })
     }
 }
 
@@ -192,8 +204,44 @@ mod tests {
     }
 
     #[test]
+    fn on_reaches_the_floor_on_every_fill() {
+        for (id, y) in BUILTIN {
+            let p = Palette::from_scheme(&parse(id, y).unwrap());
+            let meaning = [
+                ("text", p.text),
+                ("subtle", p.subtle),
+                ("dim", p.dim),
+                ("accent", p.accent),
+                ("warn", p.warn),
+                ("error", p.error),
+                ("ok", p.ok),
+            ];
+            for (f, fill) in [("bg", p.bg), ("surface", p.surface), ("raised", p.raised)] {
+                for (n, c) in meaning.into_iter().chain(hues(&p)) {
+                    let on = p.on(fill, c);
+                    assert!(contrast(on, fill) >= FLOOR, "{id}: {n} on {f}");
+                    if contrast(c, fill) >= FLOOR {
+                        assert_eq!(on, c, "{id}: {n} on {f} already passes");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn strong_is_base07() {
+        for (id, rgb) in [
+            ("gruvbox-dark-medium", [0xfb, 0xf1, 0xc7]),
+            ("solarized-light", [0x00, 0x2b, 0x36]),
+        ] {
+            assert_eq!(Palette::from_scheme(&builtin(id)).strong, colour(rgb));
+        }
+    }
+
+    #[test]
     fn hopeless_scheme_terminates() {
         let p = Palette::from_scheme(&scheme(["808080"; 16]));
+        assert_eq!(p.on(p.raised, p.accent), p.strong);
         assert_eq!(p.bg, Color32::from_rgb(0x80, 0x80, 0x80));
     }
 
