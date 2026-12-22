@@ -30,6 +30,8 @@ pub struct Model {
     pub sel: usize,
     /// The scheme selected when the picker opened.
     original: String,
+    /// Escape is final: nothing moves or sends after it.
+    escaped: bool,
 }
 
 impl Model {
@@ -44,6 +46,7 @@ impl Model {
             rows,
             sel,
             original,
+            escaped: false,
         }
     }
 
@@ -57,8 +60,35 @@ impl Model {
         &self.rows[self.sel].id
     }
 
+    /// One frame's input: the ids to send to themed, in order, and whether to close.
+    pub fn frame(
+        &mut self,
+        escape: bool,
+        steps: isize,
+        click: Option<usize>,
+    ) -> (Vec<String>, bool) {
+        if self.escaped {
+            return (Vec::new(), true);
+        }
+        if escape {
+            self.escaped = true;
+            return (self.revert().map(str::to_owned).into_iter().collect(), true);
+        }
+        let mut send = Vec::new();
+        if steps != 0 {
+            send.push(self.step(steps).to_owned());
+        }
+        if let Some(i) = click {
+            send.push(self.pick(i).to_owned());
+        }
+        (send, false)
+    }
+
     /// Follows a change made outside the picker.
     pub fn sync(&mut self, current: &str) {
+        if self.escaped {
+            return;
+        }
         if let Some(i) = self.rows.iter().position(|r| r.id == current) {
             self.sel = i;
         }
@@ -145,6 +175,41 @@ mod tests {
         assert_eq!(m.revert(), Some("twilight"));
         m.step(-1);
         assert_eq!(m.revert(), None);
+    }
+
+    const NOTHING: Vec<String> = Vec::new();
+
+    #[test]
+    fn escape_after_a_change_sends_the_original() {
+        let mut m = Model::new(builtins(), "twilight");
+        m.frame(false, 1, None);
+        assert_eq!(m.frame(true, 0, None), (vec!["twilight".to_owned()], true));
+    }
+
+    #[test]
+    fn escape_with_nothing_changed_sends_nothing() {
+        let mut m = Model::new(builtins(), "twilight");
+        assert_eq!(m.frame(true, 0, None), (NOTHING, true));
+    }
+
+    #[test]
+    fn down_in_the_escape_frame_ends_on_the_original() {
+        let mut m = Model::new(builtins(), "twilight");
+        let (send, close) = m.frame(true, 1, None);
+        assert!(close);
+        assert!(send.last().is_none_or(|id| id == "twilight"), "{send:?}");
+    }
+
+    #[test]
+    fn nothing_moves_or_sends_after_escape() {
+        let mut m = Model::new(builtins(), "twilight");
+        m.frame(false, 1, None);
+        m.frame(true, 0, None);
+        let sel = m.sel;
+        assert_eq!(m.frame(false, 1, None).0, NOTHING, "Down");
+        assert_eq!(m.frame(false, 0, Some(0)).0, NOTHING, "click");
+        m.sync("gruvbox-dark-medium");
+        assert_eq!(m.sel, sel);
     }
 
     #[test]

@@ -94,9 +94,13 @@ impl App {
         }
     }
 
-    fn apply(&mut self, i: usize) {
-        let id = self.model.pick(i).to_owned();
-        self.send(Request::Set(id));
+    /// Sends what one frame's input asks for; true if the popup should close.
+    fn input(&mut self, escape: bool, steps: isize, click: Option<usize>) -> bool {
+        let (ids, close) = self.model.frame(escape, steps, click);
+        for id in ids {
+            self.send(Request::Set(id));
+        }
+        close
     }
 
     /// Takes in answers, then follows the saved choice unless a pick is still on its way.
@@ -187,10 +191,8 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.tick(ctx);
         self.sync();
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if let Some(id) = self.model.revert().map(str::to_owned) {
-                self.send(Request::Set(id));
-            }
+        let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+        if self.input(escape, 0, None) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -206,8 +208,7 @@ impl eframe::App for App {
             if let Some(id) = ui.memory(|m| m.focused()) {
                 ui.memory_mut(|m| m.surrender_focus(id));
             }
-            self.model.step(delta);
-            self.apply(self.model.sel);
+            self.input(false, delta, None);
             self.scroll = true;
         }
         egui::CentralPanel::default()
@@ -243,9 +244,7 @@ impl eframe::App for App {
                             }
                         }
                     });
-                if let Some(i) = picked {
-                    self.apply(i);
-                }
+                self.input(false, 0, picked);
             });
         // After the rows, so Enter on a Tab-focused row picks it before closing.
         if ui.input(|i| i.key_pressed(Key::Enter)) {
