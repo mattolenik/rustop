@@ -3,7 +3,6 @@ mod image;
 mod lock;
 mod store;
 mod text;
-mod theme;
 mod ui;
 mod wl;
 

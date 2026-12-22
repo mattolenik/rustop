@@ -2,7 +2,6 @@
 
 use crate::store::{CRITICAL, Image, Notification, Store};
 use crate::text;
-use crate::theme::*;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align, Button, Color32, ColorImage, FontId, Layout, Rect, Response, RichText, ScrollArea, Sense, Stroke, TextFormat, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2};
 use std::collections::HashMap;
@@ -70,23 +69,24 @@ pub fn draw(ctx: &egui::Context, store: &Store, mode: Mode, tex: &mut Textures, 
 }
 
 fn panel(ui: &mut Ui, store: &Store, tex: &mut Textures, now: i64, f: &mut Frame) {
-    egui::Frame::new().fill(BASE).stroke(Stroke::new(1.0, SURFACE1)).corner_radius(8.0).inner_margin(PAD).show(ui, |ui| {
+    let t = rustop_theme::cur();
+    egui::Frame::new().fill(t.bg).stroke(Stroke::new(1.0, t.raised)).corner_radius(8.0).inner_margin(PAD).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(RichText::new("Notifications").size(16.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (glyph, color) = if store.dnd { (DND_ON, YELLOW) } else { (DND_OFF, OVERLAY0) };
+                let (glyph, color) = if store.dnd { (DND_ON, t.warn) } else { (DND_OFF, t.dim) };
                 if ui.add(Button::new(RichText::new(format!("{glyph} Do not disturb")).color(color)).frame(false)).clicked() {
                     f.acts.push(Act::ToggleDnd);
                 }
-                if !store.items.is_empty() && ui.add(Button::new(RichText::new("Clear all").color(BLUE)).frame(false)).clicked() {
+                if !store.items.is_empty() && ui.add(Button::new(RichText::new("Clear all").color(t.accent)).frame(false)).clicked() {
                     f.acts.push(Act::Clear);
                 }
             });
         });
         ui.add_space(6.0);
         if store.items.is_empty() {
-            ui.label(RichText::new("No notifications").color(OVERLAY0));
+            ui.label(RichText::new("No notifications").color(t.dim));
             return;
         }
         ScrollArea::vertical().max_height(PANEL_MAX - 2.0 * PAD - 40.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -101,31 +101,36 @@ fn panel(ui: &mut Ui, store: &Store, tex: &mut Textures, now: i64, f: &mut Frame
 /// One notification. Left click runs its default action (else hides the bubble), right click dismisses.
 fn card(ui: &mut Ui, n: &Notification, in_panel: bool, tex: &mut Textures, now: i64, f: &mut Frame) -> Response {
     let img = n.n.image.as_ref().map(|img| texture(ui.ctx(), tex, n.id, img));
-    let border = if n.n.urgency >= CRITICAL { RED } else { SURFACE1 };
-    let fill = if in_panel { MANTLE } else { BASE };
+    let t = rustop_theme::cur();
+    let border = if n.n.urgency >= CRITICAL { t.error } else { t.raised };
+    let fill = if in_panel { t.surface } else { t.bg };
     // A sensing scope registers the card before its children, so buttons on it still get clicks.
     let res = ui.scope_builder(UiBuilder::new().id_salt(n.id).sense(Sense::click()), |ui| {
         egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, border)).corner_radius(8.0).inner_margin(PAD).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if in_panel {
+                // Buttons are `surface` by default, which is this card's own fill.
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = t.raised;
+            }
             ui.horizontal_top(|ui| {
                 if let Some(id) = img {
                     ui.add(egui::Image::new((id, Vec2::splat(ICON))));
                 }
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&n.n.app_name).color(OVERLAY0).size(13.0));
+                        ui.label(RichText::new(&n.n.app_name).color(t.dim).size(13.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if in_panel && ui.add(Button::new(RichText::new(CLOSE).color(OVERLAY0)).frame(false)).clicked() {
+                            if in_panel && ui.add(Button::new(RichText::new(CLOSE).color(t.dim)).frame(false)).clicked() {
                                 f.acts.push(Act::Dismiss(n.id));
                             }
-                            ui.label(RichText::new(text::when(n.at, now)).color(OVERLAY0).size(13.0));
+                            ui.label(RichText::new(text::when(n.at, now)).color(t.dim).size(13.0));
                         });
                     });
                     if !n.n.summary.is_empty() {
-                        rows(ui, &n.n.summary, 15.0, TEXT, 2);
+                        rows(ui, &n.n.summary, 15.0, t.text, 2);
                     }
                     if !n.n.body.is_empty() {
-                        rows(ui, &n.n.body, 14.0, SUBTEXT1, if in_panel { 8 } else { 4 });
+                        rows(ui, &n.n.body, 14.0, t.subtle, if in_panel { 8 } else { 4 });
                     }
                     let buttons: Vec<_> = n.n.actions.iter().filter(|(k, _)| k != "default").collect();
                     if !buttons.is_empty() {

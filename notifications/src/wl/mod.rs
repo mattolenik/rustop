@@ -34,6 +34,8 @@ use smithay_client_toolkit::{
         wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
     },
 };
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use wayland_client::{
     Connection, QueueHandle,
@@ -150,7 +152,18 @@ pub fn run(ctx: Ctx, wake: PingSource) -> Result<(), String> {
     handle.insert_source(wake, |_, _, app| app.dirty = true).map_err(|e| e.to_string())?;
 
     let ectx = egui::Context::default();
-    crate::theme::apply(&ectx);
+    rustop_theme::fonts(&ectx);
+    // The watcher thread only flags and wakes: the loop restyles before it next draws.
+    let restyle = Arc::new(AtomicBool::new(false));
+    let (flag, ping) = (restyle.clone(), ctx.wake.clone());
+    // Watch first, so a change made in between is not missed.
+    rustop_theme::watch(move || {
+        flag.store(true, Ordering::Release);
+        ping.ping();
+    });
+    rustop_theme::apply(&ectx);
+    // Labels would otherwise take the clicks meant for the card under them.
+    ectx.all_styles_mut(|s| s.interaction.selectable_labels = false);
     let mut textures = ui::Textures::default();
     let mut timer: Option<RegistrationToken> = None;
     let mut last_draw: Option<Instant> = None;
@@ -174,6 +187,11 @@ pub fn run(ctx: Ctx, wake: PingSource) -> Result<(), String> {
                     Ok(())
                 }
             };
+        }
+
+        if restyle.swap(false, Ordering::Acquire) {
+            rustop_theme::apply(&ectx);
+            app.dirty = true;
         }
 
         let now = Instant::now();
