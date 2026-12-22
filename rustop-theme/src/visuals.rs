@@ -33,6 +33,10 @@ pub fn visuals(p: &Palette) -> Visuals {
     v.widgets.active.weak_bg_fill = p.raised;
     v.widgets.open.bg_fill = p.raised;
     v.widgets.open.weak_bg_fill = p.raised;
+    v.widgets.hovered.bg_stroke.color = p.dim;
+    v.widgets.active.bg_stroke.color = p.strong;
+    v.widgets.open.bg_stroke.color = p.raised;
+    v.window_stroke.color = p.raised;
     v.widgets.noninteractive.fg_stroke.color = p.text;
     v.widgets.inactive.fg_stroke.color = p.text;
     v.widgets.hovered.fg_stroke.color = p.text;
@@ -127,6 +131,10 @@ mod tests {
             assert_eq!(w.active.fg_stroke.color, p.strong, "{id}");
             assert_eq!(w.open.bg_fill, p.raised, "{id}");
             assert_eq!(w.open.weak_bg_fill, p.raised, "{id}");
+            assert_eq!(w.hovered.bg_stroke.color, p.dim, "{id}");
+            assert_eq!(w.active.bg_stroke.color, p.strong, "{id}");
+            assert_eq!(w.open.bg_stroke.color, p.raised, "{id}");
+            assert_eq!(v.window_stroke.color, p.raised, "{id}");
             assert_eq!(v.text_cursor.stroke.color, p.text, "{id}");
             assert_eq!(v.weak_text_color, Some(p.on(p.surface, p.dim)), "{id}");
             assert_eq!(v.selection.stroke.color, p.on(p.raised, p.accent), "{id}");

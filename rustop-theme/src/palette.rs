@@ -65,8 +65,12 @@ impl Palette {
         }
     }
 
-    /// `colour` for text or an icon painted on the opaque `fill`: unchanged if it reaches
-    /// [`FLOOR`] there, else moved toward `strong` until it does.
+    /// `colour` for text or an icon painted on `fill`: unchanged if it reaches [`FLOOR`]
+    /// there, else moved toward `strong`, stopping once it does. Both must be opaque.
+    ///
+    /// Reaching the floor is guaranteed only on `bg`, `surface` and `raised`. On any other
+    /// fill, such as a hue, the result may still miss it and can even read worse than
+    /// `colour`; choose the ink differently there.
     pub fn on(&self, fill: Color32, colour: Color32) -> Color32 {
         let rgb = |c: Color32| [c.r(), c.g(), c.b()];
         toward(rgb(colour), rgb(self.strong), |c| {
