@@ -1,6 +1,6 @@
 //! The pull-out: current conditions or a chosen day, hourly rows, 7 day tiles, a place picker.
 
-use crate::theme;
+use rustop_theme::Palette;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, RichText, Sense, Stroke, vec2};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -258,7 +258,7 @@ fn text(ui: &mut egui::Ui, s: impl Into<String>, size: f32, color: Color32) -> e
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        theme::apply(&cc.egui_ctx);
+        rustop_theme::init(&cc.egui_ctx);
         let (tx, rx) = spawn_worker(cc.egui_ctx.clone());
         let _ = tx.send(Req::Get);
         App::build(tx, rx)
@@ -462,15 +462,16 @@ impl App {
             }
         }
 
+        let t = rustop_theme::cur();
         if let Some(f) = &self.forecast {
             egui::Panel::bottom("footer")
-                .frame(egui::Frame::new().fill(theme::MANTLE).inner_margin(8.0))
+                .frame(egui::Frame::new().fill(t.surface).inner_margin(8.0))
                 .show(ui, |ui| footer(ui, f, now_utc));
         }
 
         let mut clicked = None;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BASE).inner_margin(12.0))
+            .frame(egui::Frame::new().fill(t.bg).inner_margin(12.0))
             .show(ui, |ui| {
                 // Scrolls only when the window is short. Mouse drags never scroll it
                 // (egui drag-scrolls on touch only), so they stay on the graph.
@@ -485,6 +486,7 @@ impl App {
 
     /// Everything above the footer; returns a clicked day's date.
     fn content(&mut self, ui: &mut egui::Ui, now: Option<&LocalNow>) -> Option<String> {
+        let t = rustop_theme::cur();
         // The button first, at the right; the place line gets the width left of it.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             // Close is rightmost; the floating popup also offers Detach beside it.
@@ -507,9 +509,9 @@ impl App {
         });
         if let Some(e) = self.error.as_deref().filter(|e| *e != NO_PLACE) {
             let color = if e.starts_with(RESTORING) {
-                theme::YELLOW
+                t.warn
             } else {
-                theme::RED
+                t.error
             };
             ui.add_space(8.0);
             ui.add(egui::Label::new(RichText::new(e).color(color)).wrap());
@@ -533,6 +535,7 @@ impl App {
     }
 
     fn place_line(&mut self, ui: &mut egui::Ui) {
+        let t = rustop_theme::cur();
         let Some(p) = &mut self.picker else {
             let name = self.forecast.as_ref().map(|f| f.place.label());
             let label = egui::Label::new(
@@ -559,27 +562,27 @@ impl App {
             } else {
                 "Searching…"
             };
-            text(ui, what, 18.0, theme::OVERLAY0);
+            text(ui, what, 18.0, t.dim);
             return;
         }
         if let Some(matches) = &p.matches {
-            text(ui, p.text.trim(), 18.0, theme::OVERLAY0);
+            text(ui, p.text.trim(), 18.0, t.dim);
             let mut picked = None;
             for (i, row) in view::place_rows(matches).into_iter().enumerate() {
                 let (rect, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if i == p.sel {
-                    ui.painter().rect_filled(rect, 6.0, theme::SURFACE1);
+                    ui.painter().rect_filled(rect, 6.0, t.raised);
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, 6.0, theme::SURFACE0);
+                    ui.painter().rect_filled(rect, 6.0, t.surface);
                 }
                 ui.painter().text(
                     rect.left_center() + vec2(10.0, 0.0),
                     Align2::LEFT_CENTER,
                     row,
                     FontId::proportional(16.0),
-                    theme::TEXT,
+                    t.text,
                 );
                 if resp.clicked() {
                     picked = Some(i);
@@ -592,7 +595,7 @@ impl App {
                 let _ = self.tx.send(Req::Watch(matches[i].clone()));
             }
             if let Some(e) = &p.error {
-                text(ui, e.clone(), 14.0, theme::RED);
+                text(ui, e.clone(), 14.0, t.error);
             }
             return;
         }
@@ -611,7 +614,7 @@ impl App {
             let _ = self.tx.send(Req::Search(query));
         }
         if let Some(e) = &p.error {
-            text(ui, e.clone(), 14.0, theme::RED);
+            text(ui, e.clone(), 14.0, t.error);
         }
     }
 }
@@ -622,7 +625,8 @@ fn clears_forecast(e: &str) -> bool {
 }
 
 fn big_icon(ui: &mut egui::Ui, icon: char) {
-    text(ui, icon.to_string(), 48.0, theme::TEXT);
+    let t = rustop_theme::cur();
+    text(ui, icon.to_string(), 48.0, t.text);
     ui.add_space(24.0); // Nerd Font weather glyphs overhang their advance width by ~0.4 em
 }
 
@@ -662,14 +666,14 @@ struct Block {
     aqi: Option<(String, u16)>,
 }
 
-fn aqi_color(v: u16) -> Color32 {
+fn aqi_color(t: &Palette, v: u16) -> Color32 {
     match v {
-        0..=50 => theme::GREEN,
-        51..=100 => theme::YELLOW,
-        101..=150 => theme::PEACH,
-        151..=200 => theme::RED,
-        201..=300 => theme::MAUVE,
-        _ => theme::MAROON,
+        0..=50 => t.green,
+        51..=100 => t.yellow,
+        101..=150 => t.orange,
+        151..=200 => t.red,
+        201..=300 => t.purple,
+        _ => t.brown,
     }
 }
 
@@ -688,25 +692,26 @@ fn sample_details(s: &view::Sample) -> String {
 /// title; icon, temperature (if any) and condition; high/low (+ note);
 /// precipitation; details; sun and AQI.
 fn top_block(ui: &mut egui::Ui, b: Block) {
-    text(ui, b.title, 16.0, theme::OVERLAY0);
+    let pal = rustop_theme::cur();
+    text(ui, b.title, 16.0, pal.dim);
     if let Some((code, is_day, temp, at)) = b.head {
         let (cond, icon) = describe(code, is_day);
         ui.horizontal(|ui| {
             big_icon(ui, icon);
             if let Some(t) = temp {
-                text(ui, view::temp(t), 40.0, theme::TEXT);
+                text(ui, view::temp(t), 40.0, pal.text);
             }
             match at {
-                Some(t) => text(ui, format!("{cond} at {t}"), 22.0, theme::TEXT),
-                None => text(ui, cond, 22.0, theme::TEXT),
+                Some(t) => text(ui, format!("{cond} at {t}"), 22.0, pal.text),
+                None => text(ui, cond, 22.0, pal.text),
             };
         });
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        text(ui, b.hilo.unwrap_or_default(), 16.0, theme::TEXT);
+        text(ui, b.hilo.unwrap_or_default(), 16.0, pal.text);
         if let Some(n) = b.note {
-            text(ui, format!("  · {n}"), 16.0, theme::OVERLAY0);
+            text(ui, format!("  · {n}"), 16.0, pal.dim);
         }
     });
     let (chance, dry) = b.chance;
@@ -714,21 +719,21 @@ fn top_block(ui: &mut egui::Ui, b: Block) {
         ui,
         chance,
         16.0,
-        if dry { theme::OVERLAY0 } else { theme::TEXT },
+        if dry { pal.dim } else { pal.text },
     );
-    text(ui, b.details, 16.0, theme::OVERLAY0);
+    text(ui, b.details, 16.0, pal.dim);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let lead = !b.sun.is_empty();
-        text(ui, b.sun, 16.0, theme::OVERLAY0);
+        text(ui, b.sun, 16.0, pal.dim);
         match b.aqi {
             Some((t, v)) => text(
                 ui,
                 if lead { format!(" · {t}") } else { t },
                 16.0,
-                aqi_color(v),
+                aqi_color(&pal, v),
             ),
-            None => text(ui, "", 16.0, theme::TEXT),
+            None => text(ui, "", 16.0, pal.text),
         };
     });
 }
@@ -854,6 +859,7 @@ fn precip_graph(
     night: &[(f32, f32)],
     scrub: Scrub,
 ) {
+    let t = rustop_theme::cur();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), GRAPH_H), Sense::hover());
     // A fixed id: an auto id would change with the widget count of the top block,
     // which differs while scrubbing, and egui would lose the drag mid-gesture.
@@ -878,13 +884,13 @@ fn precip_graph(
     let y_at = |pct: f32| plot.bottom() - pct.clamp(0.0, 100.0) / 100.0 * plot.height();
     for pct in [0.0, 50.0, 100.0] {
         let y = y_at(pct);
-        p.hline(plot.x_range(), y, Stroke::new(1.0, theme::SURFACE0));
+        p.hline(plot.x_range(), y, Stroke::new(1.0, t.raised));
         p.text(
             egui::pos2(plot.left() - 6.0, y),
             Align2::RIGHT_CENTER,
             format!("{pct:.0}%"),
             small.clone(),
-            theme::OVERLAY0,
+            t.dim,
         );
     }
     for h in (0..24).step_by(3) {
@@ -896,7 +902,7 @@ fn precip_graph(
             Align2::CENTER_TOP,
             format!("{h:02}"),
             small.clone(),
-            theme::OVERLAY0,
+            t.dim,
         );
     }
 
@@ -916,7 +922,7 @@ fn precip_graph(
             Align2::CENTER_CENTER,
             "no hourly data",
             small,
-            theme::OVERLAY0,
+            t.dim,
         );
         return;
     }
@@ -929,9 +935,9 @@ fn precip_graph(
             egui::pos2(view::x_at_hour_frac(*a, left, width), plot.top()),
             egui::pos2(view::x_at_hour_frac(*b, left, width), plot.bottom()),
         );
-        p.rect_filled(night, 0.0, theme::CRUST.gamma_multiply(0.5));
+        p.rect_filled(night, 0.0, t.surface.gamma_multiply(0.5));
     }
-    let fill = theme::BLUE.gamma_multiply(0.25);
+    let fill = t.blue.gamma_multiply(0.25);
     for w in curve.windows(2) {
         p.add(egui::Shape::convex_polygon(
             vec![
@@ -945,21 +951,21 @@ fn precip_graph(
         ));
     }
     if curve.len() == 1 {
-        p.circle_filled(curve[0], 3.0, theme::BLUE);
+        p.circle_filled(curve[0], 3.0, t.blue);
     } else {
-        p.add(egui::Shape::line(curve, Stroke::new(2.0, theme::BLUE)));
+        p.add(egui::Shape::line(curve, Stroke::new(2.0, t.blue)));
     }
 
     if let Some(n) = now {
         let x = view::x_at_hour_frac(n, left, width);
         let past =
             egui::Rect::from_min_max(egui::pos2(left, plot.top()), egui::pos2(x, plot.bottom()));
-        p.rect_filled(past, 0.0, theme::BASE.gamma_multiply(0.6));
-        p.vline(x, plot.y_range(), Stroke::new(1.0, theme::OVERLAY0));
+        p.rect_filled(past, 0.0, t.bg.gamma_multiply(0.6));
+        p.vline(x, plot.y_range(), Stroke::new(1.0, t.dim));
     }
     let stroke = if scrub.0.is_some() { 2.0 } else { 1.5 };
-    p.vline(line_x, plot.y_range(), Stroke::new(stroke, theme::TEXT));
-    p.circle_filled(egui::pos2(line_x, dot_y), 4.0, theme::TEXT);
+    p.vline(line_x, plot.y_range(), Stroke::new(stroke, t.text));
+    p.circle_filled(egui::pos2(line_x, dot_y), 4.0, t.text);
 }
 
 /// The drawn curve's height at `x`, held level past either end.
@@ -1008,6 +1014,7 @@ const ROW_H: f32 = 40.0;
 
 /// The 7-day forecast as rows; returns the date of a clicked one.
 fn day_list(ui: &mut egui::Ui, days: &[&Day], selected: &str, today: &str) -> Option<String> {
+    let t = rustop_theme::cur();
     let mut clicked = None;
     ui.spacing_mut().item_spacing.y = 2.0;
     for d in days {
@@ -1015,9 +1022,9 @@ fn day_list(ui: &mut egui::Ui, days: &[&Day], selected: &str, today: &str) -> Op
             ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
         let p = ui.painter();
         if d.date == selected {
-            p.rect_filled(rect, 6.0, theme::SURFACE1);
+            p.rect_filled(rect, 6.0, t.raised);
         } else if resp.hovered() {
-            p.rect_filled(rect, 6.0, theme::SURFACE0);
+            p.rect_filled(rect, 6.0, t.surface);
         }
         let y = rect.center().y;
         let at = |x: f32| egui::pos2(x, y);
@@ -1032,7 +1039,7 @@ fn day_list(ui: &mut egui::Ui, days: &[&Day], selected: &str, today: &str) -> Op
             Align2::LEFT_CENTER,
             title,
             font.clone(),
-            theme::TEXT,
+            t.text,
         );
         let (_, icon) = describe(d.code, true);
         p.text(
@@ -1040,21 +1047,21 @@ fn day_list(ui: &mut egui::Ui, days: &[&Day], selected: &str, today: &str) -> Op
             Align2::CENTER_CENTER,
             icon,
             FontId::proportional(22.0),
-            theme::TEXT,
+            t.text,
         );
         p.text(
             at(rect.right() - 90.0),
             Align2::RIGHT_CENTER,
             format!("{} / {}", view::temp(d.hi), view::temp(d.lo)),
             font.clone(),
-            theme::TEXT,
+            t.text,
         );
         p.text(
             at(rect.right() - 12.0),
             Align2::RIGHT_CENTER,
             format!("{} %", d.precip_prob),
             font,
-            theme::BLUE,
+            t.blue,
         );
         if resp.clicked() {
             clicked = Some(d.date.clone());
@@ -1064,9 +1071,10 @@ fn day_list(ui: &mut egui::Ui, days: &[&Day], selected: &str, today: &str) -> Op
 }
 
 fn footer(ui: &mut egui::Ui, f: &Forecast, now_utc: i64) {
+    let t = rustop_theme::cur();
     let color = match view::staleness(now_utc - f.fetched) {
-        Staleness::Fresh => theme::OVERLAY0,
-        Staleness::Old | Staleness::Gone => theme::YELLOW,
+        Staleness::Fresh => t.dim,
+        Staleness::Old | Staleness::Gone => t.warn,
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -1080,7 +1088,7 @@ fn footer(ui: &mut egui::Ui, f: &Forecast, now_utc: i64) {
             ui,
             " · Weather data by Open-Meteo.com · © OpenStreetMap contributors",
             12.0,
-            theme::OVERLAY0,
+            t.dim,
         );
     });
 }
@@ -1106,10 +1114,11 @@ fn icon_button(
     tip: &str,
     icon: fn(&egui::Painter, egui::Rect, Color32),
 ) -> egui::Response {
+    let t = rustop_theme::cur();
     let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     let v = ui.style().interact(&resp);
     ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
-    icon(ui.painter(), rect.shrink(4.0), theme::TEXT);
+    icon(ui.painter(), rect.shrink(4.0), t.text);
     resp.on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1122,9 +1131,10 @@ fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
 /// The bar across the top, a window under it, a blue arrow, a docked column;
 /// corners rounded 1 px (docs/icons/detach-candidates/c2.svg, adjusted).
 fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: Color32) {
+    let t = rustop_theme::cur();
     let s = r.width() / 16.0;
     let line = Stroke::new(1.1 * s, ink);
-    let arrow = Stroke::new(1.1 * s, theme::BLUE);
+    let arrow = Stroke::new(1.1 * s, t.blue);
     let g = |x, y| grid(r, x, y);
     let rect = |x, y, w, h| egui::Rect::from_min_size(g(x, y), vec2(w, h) * s);
     p.rect_stroke(
@@ -1201,22 +1211,24 @@ mod tests {
 
     #[test]
     fn aqi_colors() {
-        assert_eq!(aqi_color(42), theme::GREEN);
-        assert_eq!(aqi_color(120), theme::PEACH);
-        assert_eq!(aqi_color(350), theme::MAROON);
+        let (id, yaml) = rustop_theme::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap();
+        let t = Palette::from_scheme(&rustop_theme::parse(id, yaml).unwrap());
+        assert_eq!(aqi_color(&t, 42), t.green);
+        assert_eq!(aqi_color(&t, 120), t.orange);
+        assert_eq!(aqi_color(&t, 350), t.brown);
         for (v, c) in [
-            (50, theme::GREEN),
-            (51, theme::YELLOW),
-            (100, theme::YELLOW),
-            (101, theme::PEACH),
-            (150, theme::PEACH),
-            (151, theme::RED),
-            (200, theme::RED),
-            (201, theme::MAUVE),
-            (300, theme::MAUVE),
-            (301, theme::MAROON),
+            (50, t.green),
+            (51, t.yellow),
+            (100, t.yellow),
+            (101, t.orange),
+            (150, t.orange),
+            (151, t.red),
+            (200, t.red),
+            (201, t.purple),
+            (300, t.purple),
+            (301, t.brown),
         ] {
-            assert_eq!(aqi_color(v), c, "{v}");
+            assert_eq!(aqi_color(&t, v), c, "{v}");
         }
     }
 
