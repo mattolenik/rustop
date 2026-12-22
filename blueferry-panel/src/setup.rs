@@ -2,7 +2,6 @@
 //! scan, pair. The work is BlueFerry's own (`blueferry pairing-*`, see worker); this is
 //! the state those helpers' answers lead through, and its screens.
 
-use crate::theme;
 use crate::wire::{Compat, Device, PairEvent};
 use crate::worker::{Reply, Req, SCAN_SECONDS};
 use eframe::egui::{self, Align, Label, Layout, RichText};
@@ -98,10 +97,11 @@ impl Setup {
     /// Draws the current screen. Returns what to ask the worker, and true once the user
     /// leaves setup for the conversations.
     pub fn show(&mut self, ui: &mut egui::Ui) -> (Vec<Req>, bool) {
+        let t = rustop_theme::cur();
         let mut reqs = Vec::new();
         let mut leave = false;
         if let Some(steps) = &self.done {
-            ui.label(RichText::new("Paired").size(15.0).color(theme::GREEN));
+            ui.label(RichText::new("Paired").size(15.0).color(t.ok));
             ui.label(dim("Finish on the iPhone:"));
             for (i, step) in steps.iter().enumerate() {
                 // The font has no ⓘ.
@@ -117,7 +117,7 @@ impl Setup {
                 Some(Ok(c)) if c.blocked.is_empty() => self.pick_screen(ui, &c, &mut reqs),
                 Some(Ok(Compat { blocked: why, .. })) | Some(Err(why)) => {
                     ui.label(RichText::new("Bluetooth isn't ready to pair").size(15.0));
-                    ui.add(Label::new(RichText::new(why).color(theme::YELLOW)).wrap());
+                    ui.add(Label::new(RichText::new(why).color(t.warn)).wrap());
                     // shortcut: no button for BlueFerry's bluetoothd activation or its pairing
                     // options; `blueferry pair-setup` in a terminal covers those. Add them if this shows up.
                     ui.add(Label::new(dim("Fix that and check again, or run `blueferry pair-setup` in a terminal.")).wrap());
@@ -132,6 +132,7 @@ impl Setup {
     }
 
     fn pick_screen(&mut self, ui: &mut egui::Ui, c: &Compat, reqs: &mut Vec<Req>) {
+        let t = rustop_theme::cur();
         ui.label(RichText::new("Pair an iPhone").size(15.0));
         ui.add(Label::new(dim("Unlock the iPhone and open Settings → Bluetooth, then scan.")).wrap());
         ui.horizontal(|ui| {
@@ -173,7 +174,7 @@ impl Setup {
             });
         }
         if let Some(e) = &self.error {
-            ui.add(Label::new(RichText::new(e).color(theme::RED)).wrap());
+            ui.add(Label::new(RichText::new(e).color(t.error)).wrap());
         }
         if !self.note.is_empty() {
             ui.add(Label::new(dim(&self.note)).wrap());
@@ -181,12 +182,13 @@ impl Setup {
     }
 
     fn pairing_screen(&mut self, ui: &mut egui::Ui, name: &str, reqs: &mut Vec<Req>) {
+        let t = rustop_theme::cur();
         ui.add(Label::new(RichText::new(format!("Pairing with {name}")).size(15.0)).truncate());
         let code = self.confirm.as_ref().unwrap_or(&self.code);
         if code.len() == 6 {
-            ui.label(RichText::new(format!("{} {}", &code[..3], &code[3..])).size(30.0).color(theme::BLUE));
+            ui.label(RichText::new(format!("{} {}", &code[..3], &code[3..])).size(30.0).color(t.accent));
         } else if !code.is_empty() {
-            ui.label(RichText::new(code).size(30.0).color(theme::BLUE));
+            ui.label(RichText::new(code).size(30.0).color(t.accent));
         }
         match &self.confirm {
             Some(code) => {
@@ -231,7 +233,8 @@ impl Setup {
 }
 
 fn dim(text: &str) -> RichText {
-    RichText::new(text).size(12.5).color(theme::OVERLAY0)
+    let t = rustop_theme::cur();
+    RichText::new(text).size(12.5).color(t.dim)
 }
 
 #[cfg(test)]
