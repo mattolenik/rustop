@@ -12,7 +12,7 @@ use egui::text_edit::TextEditState;
 use egui::{Align2, Color32, Event, FontFamily, FontId, Id, Modifiers, Painter, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
 use std::collections::HashMap;
 
-/// Mocha crust (#11111b) at 40 %, premultiplied.
+/// A near-black veil at 40 %, premultiplied; the same under every scheme.
 const SCRIM: Color32 = Color32::from_rgba_premultiplied(7, 7, 11, 102);
 const UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 

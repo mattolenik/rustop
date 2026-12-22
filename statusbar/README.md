@@ -2,7 +2,8 @@
 
 A status bar for sway, written in Rust with egui (layer-shell, EGL). It replaces yambar:
 workspaces, title, scratchpad (app icons with hover previews), messages, CPU, memory, mouse, brightness, volume,
-network, clock, power and a system tray. One instance per compositor (flock on `$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.lock`).
+network, clock, power and a system tray. Its colours come from the
+[shared theme](../README.md#themes). One instance per compositor (flock on `$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.lock`).
 
 The tray speaks StatusNotifierItem and DBusMenu (the `system-tray` crate). The bar runs the
 StatusNotifierWatcher when no one else does, and draws the menus itself. Start the bar before
@@ -52,7 +53,10 @@ one, and its windows must not change the live screen.
 
 ## sway
 
-    exec sh -c 'until /home/matt/.local/bin/statusbar; do sleep 2; done'
+    exec sh -c 'systemctl --user start themed.service; until /home/matt/.local/bin/statusbar; do sleep 2; done'
+
+The first command makes the bar wait (5 s at most) for the [theme daemon](../themed/README.md),
+so it starts in the right colours; the bar starts even if that fails.
 
 sway's PATH doesn't include `~/.local/bin`, so use the absolute path. The loop restarts
 the bar 2 s after it crashes or fails (non-zero exit). It ends on exit 0: sway went away,

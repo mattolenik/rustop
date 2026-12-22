@@ -151,7 +151,7 @@ them, Enter puts one back in the search box, and Esc returns to the search.
 Alt+Tab (Alt+Shift+Tab backwards) shows every window as a live thumbnail, most recently
 used first and minimized ones last. Hold Alt and press Tab to step; release Alt to
 switch. A quick Alt+Tab goes straight to the previous window. When the selected window
-is on screen, it stays undimmed behind the switcher and gets a blue outline.
+is on screen, it stays undimmed behind the switcher and gets an outline in the accent colour.
 
 ![The window switcher with three window thumbnails, the second selected](docs/screenshots/switcher.png)
 
