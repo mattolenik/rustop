@@ -2,8 +2,8 @@
 //! a command itself.
 
 use crate::model::{self, Network, Snapshot};
-use crate::worker::{self, Handle, Reply, Req};
 use crate::sway_focus;
+use crate::worker::{self, Handle, Reply, Req};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Key, Layout, RichText, Sense, Stroke, Vec2, vec2,
 };
@@ -442,6 +442,8 @@ impl App {
             } else {
                 "Password"
             };
+            // At rest a field has a button's fill; the outline tells them apart.
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, t.raised);
             let mut out = egui::TextEdit::singleline(&mut p.text)
                 .id(id)
                 .password(true)
@@ -568,7 +570,11 @@ impl App {
         if let Some(uuid) = confirm {
             ui.label(format!("Forget {}?", net.ssid));
             ui.horizontal(|ui| {
-                let forget = egui::Button::new(RichText::new("Forget").color(t.error));
+                // egui knows the button's state, and so its fill, beforehand.
+                let last = ui.ctx().read_response(ui.next_auto_id());
+                let state = last.map(|r| r.widget_state()).unwrap_or_default();
+                let fill = ui.visuals().widgets.state(state).weak_bg_fill;
+                let forget = egui::Button::new(RichText::new("Forget").color(t.on(fill, t.error)));
                 if ui.add(forget).clicked() {
                     self.view = View::List;
                     self.send(Req::Forget { uuid });
@@ -620,11 +626,7 @@ impl eframe::App for App {
         if self.view != View::List && self.unavailable().is_some() {
             self.view = View::List;
         }
-        let frame = |m: f32| {
-            egui::Frame::new()
-                .fill(t.bg)
-                .inner_margin(vec2(12.0, m))
-        };
+        let frame = |m: f32| egui::Frame::new().fill(t.bg).inner_margin(vec2(12.0, m));
         egui::Panel::top("header")
             .frame(frame(8.0))
             .show_separator_line(true)
@@ -668,14 +670,9 @@ fn row(ui: &mut egui::Ui, net: &Network) -> egui::Response {
         return resp;
     }
     let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(rect, 6.0, t.surface);
-    }
-    let color = if net.current {
-        t.accent
-    } else {
-        t.text
-    };
+    let fill = if resp.hovered() { t.surface } else { t.bg };
+    p.rect_filled(rect, 6.0, fill);
+    let color = t.on(fill, if net.current { t.accent } else { t.text });
     let y = rect.center().y;
     let font = FontId::proportional(14.5);
     p.text(
@@ -710,7 +707,7 @@ fn row(ui: &mut egui::Ui, net: &Network) -> egui::Response {
             Align2::RIGHT_CENTER,
             "saved",
             FontId::proportional(11.5),
-            t.faint,
+            t.on(fill, t.dim),
         );
     }
     let x = rect.left() + 30.0;
@@ -737,7 +734,7 @@ fn toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
     let (fill, knob): (Color32, Color32) = if on {
         (t.accent, t.bg)
     } else {
-        (t.raised, t.dim)
+        (t.raised, t.on(t.raised, t.dim))
     };
     p.rect(rect, r, fill, Stroke::NONE, egui::StrokeKind::Inside);
     let cx = if on {
