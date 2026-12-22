@@ -1,6 +1,6 @@
 use crate::power::{self, Choice};
 use crate::sway_focus;
-use eframe::egui::{self, Button, RichText, vec2};
+use eframe::egui::{self, Button, RichText, vec2, widget_style::WidgetState};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -58,7 +58,11 @@ impl App {
             _ => None,
         };
         let failed = self.failed.as_ref().filter(|(f, _)| *f == c).map(|(_, e)| e.clone());
-        let glyph_color = if c == Choice::PowerOff { t.error } else { t.accent };
+        // The button paints `raised` under its text except at rest; egui knows its state beforehand.
+        let state = ui.ctx().read_response(ui.next_auto_id()).map(|r| r.widget_state()).unwrap_or_default();
+        let fill = if state == WidgetState::Inactive { t.bg } else { t.raised };
+        let error = t.on(fill, t.error);
+        let glyph_color = if c == Choice::PowerOff { error } else { t.on(fill, t.accent) };
         let mut text = egui::text::LayoutJob::default();
         let font = egui::FontId::proportional(15.0);
         let fmt = |color| egui::TextFormat { font_id: font.clone(), color, ..Default::default() };
@@ -66,7 +70,7 @@ impl App {
         let dim = |col| if enabled { col } else { t.dim };
         text.append(c.glyph(), 4.0, fmt(dim(glyph_color)));
         let label = if failed.is_some() { format!("{} failed", c.label()) } else { c.label().to_owned() };
-        text.append(&label, 12.0, fmt(if failed.is_some() { t.error } else { dim(t.text) }));
+        text.append(&label, 12.0, fmt(if failed.is_some() { error } else { dim(t.text) }));
 
         let mut r = ui.add_enabled(
             enabled,
