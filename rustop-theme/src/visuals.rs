@@ -11,6 +11,8 @@ pub fn visuals(p: &Palette) -> Visuals {
     } else {
         Visuals::light()
     };
+    // Blinking repaints twice a second while a text field has focus.
+    v.text_cursor.blink = false;
     v.override_text_color = Some(p.text);
     v.panel_fill = p.bg;
     v.window_fill = p.bg;
@@ -102,6 +104,13 @@ mod tests {
         assert_eq!(v.selection.stroke.color, p.accent);
         assert_eq!(v.hyperlink_color, p.accent);
         assert!(!visuals(&palette("solarized-light")).dark_mode);
+    }
+
+    #[test]
+    fn text_cursor_does_not_blink() {
+        for id in ["gruvbox-dark-medium", "solarized-light"] {
+            assert!(!visuals(&palette(id)).text_cursor.blink, "{id}");
+        }
     }
 
     #[test]
