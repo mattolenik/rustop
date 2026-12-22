@@ -1,0 +1,13 @@
+[package]
+name = "wifi-panel"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Default backend and features (winit + wgpu): native Wayland.
+eframe = "0.37"
+# flock for the single-instance lock.
+libc = "0.2"
+
+[profile.release]
+strip = true

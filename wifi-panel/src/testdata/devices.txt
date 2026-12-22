@@ -1,0 +1,4 @@
+wlan0:wifi:connected
+lo:loopback:connected (externally)
+p2p-dev-wlan0:wifi-p2p:disconnected
+enp4s0:ethernet:unavailable
