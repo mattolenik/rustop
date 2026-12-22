@@ -317,12 +317,17 @@ impl App {
         let t = rustop_theme::cur();
         ui.horizontal(|ui| {
             label(ui, "Filter".into(), t.dim);
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.view.filter)
-                    .id(Id::unique(FILTER_ID))
-                    .desired_width(240.0)
-                    .font(egui::TextStyle::Monospace),
-            );
+            let field = egui::TextEdit::singleline(&mut self.view.filter)
+                .id(Id::unique(FILTER_ID))
+                .desired_width(240.0)
+                .font(egui::TextStyle::Monospace);
+            let resp = ui
+                .scope(|ui| {
+                    // At rest a field has a button's fill; the outline tells them apart.
+                    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, t.raised);
+                    ui.add(field)
+                })
+                .inner;
             if self.first_frame {
                 resp.request_focus();
             }
@@ -475,12 +480,16 @@ impl App {
         let selected = self.selected == Some(row.key);
         let dying = self.dying.contains(&row.key);
 
-        if selected {
-            painter.rect_filled(rect, 0.0, t.raised);
+        let fill = if selected {
+            t.raised
         } else if hovered {
-            painter.rect_filled(rect, 0.0, t.surface);
-        }
-        let text = if dying { t.dim } else { t.text };
+            t.surface
+        } else {
+            t.bg
+        };
+        painter.rect_filled(rect, 0.0, fill);
+        let dim = t.on(fill, t.dim);
+        let text = if dying { dim } else { t.text };
         let y = rect.center().y;
         let right = |r: Rect| pos2(r.right() - PAD, y);
         let left = |r: Rect| pos2(r.left() + PAD, y);
@@ -494,13 +503,13 @@ impl App {
         let toggle_rect = Rect::from_min_size(pos2(toggle_x, rect.top()), Vec2::new(16.0, ROW_H));
         let toggle = row.count.map(|_| {
             let glyph = if row.expanded { "▾" } else { "▸" };
-            name_painter.text(toggle_rect.left_center(), Align2::LEFT_CENTER, glyph, font.clone(), t.dim);
+            name_painter.text(toggle_rect.left_center(), Align2::LEFT_CENTER, glyph, font.clone(), dim);
             toggle_rect
         });
         let name_color = if dying {
-            t.dim
+            dim
         } else if row.matches {
-            t.accent
+            t.on(fill, t.accent)
         } else {
             t.text
         };
@@ -517,14 +526,15 @@ impl App {
                 Align2::LEFT_CENTER,
                 format!("({n})"),
                 font.clone(),
-                t.dim,
+                dim,
             );
         }
 
         // CPU cell: red fill scaled by usage.
         let cpu_bg = cols.cpu.shrink2(Vec2::new(2.0, 1.0));
-        painter.rect_filled(cpu_bg, 2.0, theme::cpu_fill(&t, row.cpu));
-        let cpu_text = if dying { t.dim } else { theme::cpu_text(&t, row.cpu) };
+        let cpu_fill = theme::cpu_fill(&t, row.cpu);
+        painter.rect_filled(cpu_bg, 2.0, cpu_fill.unwrap_or(fill));
+        let cpu_text = if dying { t.on(cpu_fill.unwrap_or(fill), t.dim) } else { theme::cpu_text(&t, row.cpu) };
         painter.text(right(cols.cpu), Align2::RIGHT_CENTER, format!("{:.1}", row.cpu), font.clone(), cpu_text);
 
         painter.text(right(cols.mem), Align2::RIGHT_CENTER, fmt::bytes(row.rss), font.clone(), text);
@@ -579,7 +589,7 @@ fn sparkline(ui: &mut egui::Ui, h: &History) {
         .enumerate()
         .map(|(i, v)| pos2(x0 + step * i as f32, r.bottom() - r.height() * v.clamp(0.0, 100.0) / 100.0))
         .collect();
-    painter.line(points, Stroke::new(1.5, t.blue));
+    painter.line(points, Stroke::new(1.5, t.on(t.surface, t.blue)));
 }
 
 /// One small vertical bar per core, filled to its usage.
@@ -595,7 +605,7 @@ fn core_bars(ui: &mut egui::Ui, cores: &[f32]) {
         painter.rect_filled(bar, 1.0, t.surface);
         let fill_h = h * pct.clamp(0.0, 100.0) / 100.0;
         let fill = Rect::from_min_size(pos2(x, r.bottom() - fill_h), Vec2::new(w, fill_h));
-        painter.rect_filled(fill, 1.0, t.blue);
+        painter.rect_filled(fill, 1.0, t.on(t.surface, t.blue));
     }
 }
 
@@ -667,13 +677,13 @@ fn window_buttons(ui: &mut egui::Ui, detached: bool) -> bool {
     !detached && icon_button(ui, "Detach: move into the workspace as a column", detach_icon).clicked()
 }
 
-/// A square button that paints its own icon.
-fn icon_button(ui: &mut egui::Ui, tip: &str, icon: fn(&egui::Painter, egui::Rect, egui::Color32)) -> egui::Response {
+/// A square button that paints its own icon, given its ink and the fill under it.
+fn icon_button(ui: &mut egui::Ui, tip: &str, icon: fn(&egui::Painter, egui::Rect, egui::Color32, egui::Color32)) -> egui::Response {
     let t = rustop_theme::cur();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
     let v = ui.style().interact(&resp);
     ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
-    icon(ui.painter(), rect.shrink(4.0), t.text);
+    icon(ui.painter(), rect.shrink(4.0), t.text, v.weak_bg_fill);
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -684,11 +694,11 @@ fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
 
 /// The bar across the top, a window under it, a blue arrow, a docked column;
 /// corners rounded 1 px (same as the weather widget's).
-fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
+fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, fill: egui::Color32) {
     let t = rustop_theme::cur();
     let s = r.width() / 16.0;
     let line = egui::Stroke::new(1.1 * s, ink);
-    let arrow = egui::Stroke::new(1.1 * s, t.blue);
+    let arrow = egui::Stroke::new(1.1 * s, t.on(fill, t.blue));
     let g = |x, y| grid(r, x, y);
     let rect = |x, y, w, h| egui::Rect::from_min_size(g(x, y), egui::vec2(w, h) * s);
     p.rect_stroke(rect(11.5, 3.5, 3.0, 11.0), 1.0, line, egui::StrokeKind::Middle);
@@ -699,7 +709,7 @@ fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
     p.add(egui::Shape::line(vec![g(8.75, 4.75), g(10.25, 6.25), g(8.75, 7.75)], arrow));
 }
 
-fn close_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32) {
+fn close_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, _: egui::Color32) {
     let line = egui::Stroke::new(1.5 * r.width() / 16.0, ink);
     let g = |x, y| grid(r, x, y);
     p.line_segment([g(3.5, 3.5), g(12.5, 12.5)], line);
