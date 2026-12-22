@@ -104,6 +104,7 @@ fn card(ui: &mut Ui, n: &Notification, in_panel: bool, tex: &mut Textures, now: 
     let t = rustop_theme::cur();
     let border = if n.n.urgency >= CRITICAL { t.error } else { t.raised };
     let fill = if in_panel { t.surface } else { t.bg };
+    let dim = t.on(fill, t.dim);
     // A sensing scope registers the card before its children, so buttons on it still get clicks.
     let res = ui.scope_builder(UiBuilder::new().id_salt(n.id).sense(Sense::click()), |ui| {
         egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, border)).corner_radius(8.0).inner_margin(PAD).show(ui, |ui| {
@@ -118,19 +119,19 @@ fn card(ui: &mut Ui, n: &Notification, in_panel: bool, tex: &mut Textures, now: 
                 }
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&n.n.app_name).color(t.dim).size(13.0));
+                        ui.label(RichText::new(&n.n.app_name).color(dim).size(13.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if in_panel && ui.add(Button::new(RichText::new(CLOSE).color(t.dim)).frame(false)).clicked() {
+                            if in_panel && ui.add(Button::new(RichText::new(CLOSE).color(dim)).frame(false)).clicked() {
                                 f.acts.push(Act::Dismiss(n.id));
                             }
-                            ui.label(RichText::new(text::when(n.at, now)).color(t.dim).size(13.0));
+                            ui.label(RichText::new(text::when(n.at, now)).color(dim).size(13.0));
                         });
                     });
                     if !n.n.summary.is_empty() {
                         rows(ui, &n.n.summary, 15.0, t.text, 2);
                     }
                     if !n.n.body.is_empty() {
-                        rows(ui, &n.n.body, 14.0, t.subtle, if in_panel { 8 } else { 4 });
+                        rows(ui, &n.n.body, 14.0, t.on(fill, t.subtle), if in_panel { 8 } else { 4 });
                     }
                     let buttons: Vec<_> = n.n.actions.iter().filter(|(k, _)| k != "default").collect();
                     if !buttons.is_empty() {
