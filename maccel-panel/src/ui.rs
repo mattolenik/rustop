@@ -216,6 +216,7 @@ fn graph(ui: &mut Ui, s: &State) {
     let plot = Rect::from_min_max(rect.min + vec2(36.0, 10.0), rect.max - vec2(12.0, 20.0));
     let font = FontId::proportional(10.0);
     let grid = Stroke::new(1.0, t.raised);
+    let [dim, green, blue] = [t.dim, t.green, t.blue].map(|c| t.on(t.surface, c));
 
     // Speed 0 is left out: no motion has it, and the Synchronous curve takes its logarithm.
     let curve: Vec<(f64, (f64, f64))> = (1..=128).map(|i| i as f64 * GRAPH_SPEED / 128.0).map(|x| (x, curve::sensitivity(s, x))).collect();
@@ -226,7 +227,7 @@ fn graph(ui: &mut Ui, s: &State) {
     for i in 0..=(top / step).round() as usize {
         let y = i as f64 * step;
         p.hline(plot.x_range(), at(0.0, y).y, grid);
-        p.text(at(0.0, y) - vec2(6.0, 0.0), Align2::RIGHT_CENTER, short(y), font.clone(), t.dim);
+        p.text(at(0.0, y) - vec2(6.0, 0.0), Align2::RIGHT_CENTER, short(y), font.clone(), dim);
     }
     for i in 0..=4 {
         let x = i as f64 * GRAPH_SPEED / 4.0;
@@ -237,15 +238,15 @@ fn graph(ui: &mut Ui, s: &State) {
             4 => (format!("{x} counts/ms"), Align2::RIGHT_TOP),
             _ => (x.to_string(), Align2::CENTER_TOP),
         };
-        p.text(at(x, 0.0) + vec2(0.0, 4.0), anchor, label, font.clone(), t.dim);
+        p.text(at(x, 0.0) + vec2(0.0, 4.0), anchor, label, font.clone(), dim);
     }
     let line = |points: Vec<egui::Pos2>, color| p.add(Shape::line(points, Stroke::new(1.5, color)));
     if s.get(Param::YxRatio) != 1.0 {
-        line(curve.iter().map(|&(x, (_, y))| at(x, y)).collect(), t.green);
-        p.text(plot.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, "Y", font.clone(), t.green);
-        p.text(plot.right_top() + vec2(-16.0, 2.0), Align2::RIGHT_TOP, "X", font, t.blue);
+        line(curve.iter().map(|&(x, (_, y))| at(x, y)).collect(), green);
+        p.text(plot.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, "Y", font.clone(), green);
+        p.text(plot.right_top() + vec2(-16.0, 2.0), Align2::RIGHT_TOP, "X", font, blue);
     }
-    line(curve.iter().map(|&(x, (y, _))| at(x, y)).collect(), t.blue);
+    line(curve.iter().map(|&(x, (y, _))| at(x, y)).collect(), blue);
 }
 
 impl eframe::App for App {
