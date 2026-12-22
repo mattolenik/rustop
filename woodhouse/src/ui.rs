@@ -1,0 +1,657 @@
+//! The launcher card and the switcher tiles, drawn each frame from the daemon's state.
+
+use crate::apps::App;
+use crate::clipboard::Kind;
+use crate::daemon::{Daemon, Effect};
+use crate::launcher::{Key, Mode};
+use crate::results::Row;
+use crate::theme::{self, ACCENT, DARK, DIM, FONT_SIZE, LINE, TEXT, WARN};
+use crate::windows::{Win, app_for_window};
+use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
+use egui::text_edit::TextEditState;
+use egui::{Align2, Color32, Event, FontFamily, FontId, Id, Modifiers, Painter, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
+use std::collections::HashMap;
+
+/// Mocha crust (#11111b) at 40 %, premultiplied.
+const SCRIM: Color32 = Color32::from_rgba_premultiplied(7, 7, 11, 102);
+/// Mocha surface0, behind the selected switcher tile.
+const SURFACE0: Color32 = Color32::from_rgb(0x31, 0x32, 0x44);
+const UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
+const CARD_W: f32 = 1040.0;
+const LIST_W: f32 = 600.0;
+const ROWS: usize = 12;
+const ROW_H: f32 = 36.0;
+const INPUT_H: f32 = 56.0;
+const PAD: f32 = 8.0;
+/// Space around the line under the recently opened apps (it fits in the card's bottom PAD).
+const RECENT_GAP: f32 = 4.0;
+const CARD_H: f32 = INPUT_H + ROWS as f32 * ROW_H + 3.0 * PAD;
+const QUERY: &str = "query";
+
+const TILE_W: f32 = 320.0;
+const THUMB_H: f32 = 200.0;
+const TILE_H: f32 = THUMB_H + 52.0;
+const GAP: f32 = 16.0;
+
+const WEB: &str = "\u{f0ac}"; // nf-fa-globe
+const HISTORY: &str = "\u{f1da}"; // nf-fa-history
+const CALC: &str = "\u{f1ec}"; // nf-fa-calculator
+const POWER: &str = "\u{f011}"; // nf-fa-power_off
+const SNIPPET: &str = "\u{f0c5}"; // nf-fa-copy
+const FOLDER: &str = "\u{f07b}"; // nf-fa-folder
+const FILE: &str = "\u{f15b}"; // nf-fa-file
+const SMILE: &str = "\u{f118}"; // nf-fa-smile_o, for emoji egui cannot draw
+const PASTE: &str = "\u{f0ea}"; // nf-fa-paste
+const IMAGE: &str = "\u{f03e}"; // nf-fa-image
+const WINDOW: &str = "\u{f2d0}"; // nf-fa-window_maximize, for icons that did not load
+
+/// Texture key of the 96 px rendering of icon `name` (the 24 px one is keyed by `name`).
+pub fn big_key(name: &str) -> String {
+    format!("big:{name}")
+}
+
+/// Texture key of clipboard entry `id`'s decoded image.
+pub fn clip_key(id: u64) -> String {
+    format!("clip:{id}")
+}
+
+/// Icon of a window: its desktop entry's icon, else its app id.
+pub fn win_icon(w: &Win, apps: &[App]) -> String {
+    app_for_window(w, apps).and_then(|i| apps[i].icon.clone()).unwrap_or_else(|| if w.app_id.starts_with('/') { String::new() } else { w.app_id.clone() })
+}
+
+pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) -> Vec<Effect> {
+    let mut fx = Vec::new();
+    if d.take_cursor_reset() {
+        cursor_to_end(ctx, d.launcher().query.chars().count());
+    }
+    // Taken before the TextEdit sees them, so arrows/Enter/Esc/Tab reach Launcher::key.
+    for k in take_keys(ctx, launcher_key) {
+        let before = d.launcher().query.clone();
+        fx.extend(d.on_key(k));
+        if d.launcher().query != before {
+            cursor_to_end(ctx, d.launcher().query.chars().count());
+        }
+    }
+    ctx.root_ui(|ui| {
+        let screen = ui.max_rect();
+        let card = Rect::from_center_size(screen.center(), vec2(CARD_W, CARD_H));
+        if scrim(ui, screen, card, None) {
+            fx.extend(d.hide());
+        }
+        let p = ui.painter().clone();
+        p.rect(card, 10.0, DARK, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+
+        let input = Rect::from_min_size(card.min + vec2(PAD + 12.0, PAD), vec2(CARD_W - 2.0 * PAD - 24.0, INPUT_H));
+        let edit = egui::TextEdit::singleline(&mut d.launcher_mut().query)
+            .id(Id::unique(QUERY))
+            .frame(egui::Frame::NONE)
+            .hint_text(egui::RichText::new("Search…").size(22.0))
+            .font(FontId::proportional(22.0))
+            .align(Align2::LEFT_CENTER)
+            .desired_width(f32::INFINITY);
+        let r = ui.put(input, edit);
+        r.request_focus();
+        if r.changed() {
+            d.on_query_edited();
+        }
+        let top = input.bottom() + PAD / 2.0;
+        p.hline(card.x_range().shrink(2.0), top, Stroke::new(1.0, LINE));
+        let divider = card.left() + LIST_W;
+        p.vline(divider, top..=card.bottom() - 2.0, Stroke::new(1.0, LINE));
+
+        let list = Rect::from_min_max(pos2(card.left() + PAD, top + PAD), pos2(divider - PAD, card.bottom() - PAD));
+        let history = d.launcher().mode == Mode::History;
+        let queries = if history { d.history_queries() } else { Vec::new() };
+        let n = if history { queries.len() } else { d.rows().len() };
+        let recent = if history { 0 } else { d.recent_rows() };
+        // Row `i` with `first` at the top; rows after the recent apps sit below a gap.
+        let row_rect = |first: usize, i: usize| {
+            let gap = if first < recent && i >= recent { RECENT_GAP } else { 0.0 };
+            Rect::from_min_size(list.min + vec2(0.0, (i - first) as f32 * ROW_H + gap), vec2(list.width(), ROW_H))
+        };
+        let mut sel = d.launcher().sel;
+        let mut first = first_visible(ctx, sel);
+        if n > 0 {
+            let (pos, moved) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.delta() != Vec2::ZERO));
+            let steps = wheel_steps(ctx);
+            let under = |first: usize| pos.and_then(|p| (first..n.min(first + ROWS)).find(|&i| row_rect(first, i).contains(p)));
+            // The wheel scrolls the list a row a notch; the row under the pointer, else the nearest one, is selected.
+            if steps != 0 && pos.is_some_and(|p| card.contains(p)) {
+                first = first.saturating_add_signed(steps).min(n.saturating_sub(ROWS));
+                sel = under(first).unwrap_or(sel.clamp(first, (first + ROWS - 1).min(n - 1)));
+            }
+            // Only a moving pointer selects, so a resting one does not undo the arrow keys.
+            if moved && let Some(i) = under(first) {
+                sel = i;
+            }
+            ctx.data_mut(|m| m.insert_temp(Id::unique("first"), first));
+            if sel != d.launcher().sel {
+                d.launcher_mut().armed = None;
+            }
+            d.launcher_mut().sel = sel;
+        }
+        let mut clicked = None;
+        for i in first..n.min(first + ROWS) {
+            let rect = row_rect(first, i);
+            let item = match queries.get(i) {
+                Some(q) => Item { icon: None, glyph: HISTORY, text: hl_job(q, &[]), tag: String::new() },
+                None => row_item(ctx, d, &d.rows()[i], icons),
+            };
+            paint_row(&p, rect, i == sel, item);
+            if i + 1 == recent && i + 1 < n {
+                // Faint line between the recently opened apps and the rest.
+                p.hline(rect.x_range().shrink(8.0), rect.bottom() + RECENT_GAP / 2.0, Stroke::new(1.0, LINE));
+            }
+            let r = ui.interact(rect, Id::unique(("row", i)), Sense::click());
+            // A double-click's second click is not a second Enter: it must not confirm a power-off.
+            if r.clicked() && !r.double_clicked() && !r.triple_clicked() {
+                clicked = Some(i);
+            }
+        }
+        if let Some(i) = clicked {
+            d.launcher_mut().sel = i;
+            fx.extend(d.on_key(Key::Enter));
+        }
+
+        let pane = Rect::from_min_max(pos2(divider + PAD, top + PAD), card.max - Vec2::splat(PAD)).shrink(12.0);
+        if let (false, Some(row)) = (history, d.rows().get(d.launcher().sel)) {
+            preview(&p, pane, d, row, icons, thumbs);
+        }
+        let foot = match d.rows().get(d.launcher().sel) {
+            _ if history => "Enter use · Esc back",
+            _ if d.launcher().query.trim().is_empty() => PREFIXES,
+            Some(row) => keys_hint(row, matches!(row, Row::System { idx, .. } if crate::system::ACTIONS[*idx].confirm.is_some())),
+            None => "",
+        };
+        let mut job = clipped(foot.to_string(), 14.0, DIM, pane.width(), 2);
+        job.halign = egui::Align::Center;
+        let g = p.layout_job(job);
+        p.galley(pos2(pane.center().x, pane.bottom() - g.size().y), g, DIM);
+    });
+    fx
+}
+
+pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>, output: Option<&str>) -> Vec<Effect> {
+    let mut fx = Vec::new();
+    for k in take_keys(ctx, switcher_key) {
+        fx.extend(d.on_key(k));
+    }
+    let Some(s) = d.switcher() else { return fx };
+    let (order, sel) = (s.order.clone(), s.sel);
+    ctx.root_ui(|ui| {
+        let screen = ui.max_rect();
+        let (per_row, shown) = grid(order.len(), sel, screen.size());
+        let first = shown.start;
+        let shown = &order[shown];
+        let rows = shown.len().div_ceil(per_row).max(1);
+        let block = vec2(per_row as f32 * (TILE_W + GAP) - GAP, rows as f32 * (TILE_H + GAP) - GAP);
+        let card = Rect::from_center_size(screen.center(), block + Vec2::splat(2.0 * GAP));
+        // The selected window itself, when it is on this output: left undimmed and outlined.
+        let snap = d.snapshot();
+        let radius = snap.corner_radius;
+        let hole = snap.wins.iter().find(|w| order.get(sel) == Some(&w.con_id)).and_then(|w| w.on_screen.as_ref())
+            .filter(|(o, _)| Some(o.as_str()) == output)
+            .map(|(_, [x, y, w, h])| Rect::from_min_size(pos2(*x as f32, *y as f32), vec2(*w as f32, *h as f32)).intersect(screen))
+            .filter(|r| r.is_positive());
+        if scrim(ui, screen, card, hole) {
+            fx.extend(d.hide());
+        }
+        let p = ui.painter().clone();
+        if let Some(h) = hole {
+            p.rect_stroke(h, radius, Stroke::new(4.0, ACCENT), StrokeKind::Inside);
+        }
+        p.rect(card, 10.0, DARK, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        if order.is_empty() {
+            p.text(card.center(), Align2::CENTER_CENTER, "No windows", FontId::proportional(FONT_SIZE), DIM);
+        }
+        for (i, con) in shown.iter().enumerate() {
+            let (r, c) = (i / per_row, i % per_row);
+            // The last row may be partial: center it too.
+            let in_row = (shown.len() - r * per_row).min(per_row) as f32;
+            let x = card.center().x - (in_row * (TILE_W + GAP) - GAP) / 2.0 + c as f32 * (TILE_W + GAP);
+            let tile = Rect::from_min_size(pos2(x, card.top() + GAP + r as f32 * (TILE_H + GAP)), vec2(TILE_W, TILE_H));
+            if first + i == sel {
+                p.rect(tile, 8.0, SURFACE0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+            }
+            let Some(w) = d.snapshot().wins.iter().find(|w| w.con_id == *con) else { continue };
+            let icon = win_icon(w, d.apps());
+            let thumb_box = Rect::from_min_size(tile.min + Vec2::splat(10.0), vec2(TILE_W - 20.0, THUMB_H));
+            match thumbs.get(con) {
+                Some(t) => {
+                    p.image(t.id(), fit(t.resolution_vec2(), thumb_box), UV, Color32::WHITE);
+                }
+                None => big_icon(&p, icons, &icon, thumb_box.center()),
+            }
+            let title = if w.title.is_empty() { &w.app_id } else { &w.title };
+            let line = Rect::from_min_max(pos2(tile.left() + 6.0, thumb_box.bottom() + 4.0), pos2(tile.right() - 6.0, tile.bottom() - 4.0));
+            paint_row(&p, line, false, Item { icon: icons.get(&icon), glyph: WINDOW, text: hl_job(title, &[]), tag: String::new() });
+        }
+    });
+    fx
+}
+
+/// Which of `n` switcher tiles are on screen (logical size `w`x`h`), as `switcher` pages them.
+pub fn tiles_shown(n: usize, sel: usize, (w, h): (u32, u32)) -> std::ops::Range<usize> {
+    grid(n, sel, vec2(w as f32, h as f32)).1
+}
+
+/// Switcher tiles a row, and the windows shown: rows wrap past 80 % of the output's width,
+/// and past 80 % of its height only the page holding the selection is shown.
+fn grid(n: usize, sel: usize, screen: Vec2) -> (usize, std::ops::Range<usize>) {
+    let fit = |len: f32, tile: f32| (((len * 0.8 + GAP) / (tile + GAP)) as usize).max(1);
+    let per_row = fit(screen.x, TILE_W).min(n.max(1));
+    let page = per_row * fit(screen.y, TILE_H);
+    let first = sel / page * page;
+    (per_row, first.min(n)..n.min(first + page))
+}
+
+/// Removes the key presses `map` recognises from this frame's input, in order.
+fn take_keys(ctx: &egui::Context, map: fn(egui::Key, Modifiers) -> Option<Key>) -> Vec<Key> {
+    ctx.input_mut(|i| {
+        let mut out = Vec::new();
+        i.events.retain(|e| match e {
+            Event::Key { key, pressed: true, modifiers, .. } => map(*key, *modifiers).map(|k| out.push(k)).is_none(),
+            _ => true,
+        });
+        out
+    })
+}
+
+fn launcher_key(k: egui::Key, m: Modifiers) -> Option<Key> {
+    use egui::Key as K;
+    Some(match k {
+        K::Enter if m.shift => Key::ShiftEnter,
+        K::Enter if m.ctrl => Key::CtrlEnter,
+        K::Enter if m.alt => Key::AltEnter,
+        K::Enter => Key::Enter,
+        K::Escape => Key::Esc,
+        K::ArrowUp => Key::Up,
+        K::ArrowDown => Key::Down,
+        K::Tab if m.shift => Key::Up,
+        K::Tab => Key::Tab,
+        K::S if m.ctrl => Key::Pin,
+        K::D if m.ctrl => Key::Delete,
+        K::P if m.ctrl => Key::Up,
+        K::N if m.ctrl => Key::Down,
+        _ => return None,
+    })
+}
+
+fn switcher_key(k: egui::Key, _: Modifiers) -> Option<Key> {
+    use egui::Key as K;
+    Some(match k {
+        K::ArrowLeft | K::ArrowUp => Key::Up,
+        K::ArrowRight | K::ArrowDown => Key::Down,
+        K::Enter => Key::Enter,
+        K::Escape => Key::Esc,
+        _ => return None,
+    })
+}
+
+/// Paints the scrim, except over `hole`; true when it was clicked outside the card.
+fn scrim(ui: &mut Ui, screen: Rect, card: Rect, hole: Option<Rect>) -> bool {
+    match hole {
+        Some(h) => {
+            let (s, p) = (screen, ui.painter());
+            for r in [
+                Rect::from_x_y_ranges(s.x_range(), s.top()..=h.top()),
+                Rect::from_x_y_ranges(s.x_range(), h.bottom()..=s.bottom()),
+                Rect::from_x_y_ranges(s.left()..=h.left(), h.y_range()),
+                Rect::from_x_y_ranges(h.right()..=s.right(), h.y_range()),
+            ] {
+                p.rect_filled(r, 0.0, SCRIM);
+            }
+        }
+        None => _ = ui.painter().rect_filled(screen, 0.0, SCRIM),
+    }
+    // Interacted first, so every widget added later sits above it.
+    let r = ui.interact(screen, Id::unique("scrim"), Sense::click());
+    r.clicked() && r.interact_pointer_pos().is_some_and(|p| !card.contains(p))
+}
+
+/// The query was replaced (history pick, Esc clear): put the text cursor after it.
+fn cursor_to_end(ctx: &egui::Context, chars: usize) {
+    let id = Id::unique(QUERY);
+    let mut s = TextEditState::load(ctx, id).unwrap_or_default();
+    s.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(chars))));
+    s.store(ctx, id);
+}
+
+/// First visible row: moves only as far as needed to keep `sel` in view.
+/// Whole rows the wheel scrolls this frame (down positive): a notch is one row, trackpad
+/// points add up to rows across frames.
+fn wheel_steps(ctx: &egui::Context) -> isize {
+    let id = Id::unique("wheel");
+    let mut acc = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+    let steps = ctx.input(|i| wheel_rows(&i.events, &mut acc));
+    ctx.data_mut(|d| d.insert_temp(id, acc));
+    steps
+}
+
+fn wheel_rows(events: &[Event], acc: &mut f32) -> isize {
+    use egui::MouseWheelUnit as U;
+    for e in events {
+        if let Event::MouseWheel { unit, delta, .. } = e {
+            // egui's delta moves the content: wheel down is negative.
+            *acc -= delta.y
+                * match unit {
+                    U::Line => 1.0,
+                    U::Point => 1.0 / ROW_H,
+                    U::Page => ROWS as f32,
+                };
+        }
+    }
+    let whole = acc.trunc();
+    *acc -= whole;
+    whole as isize
+}
+
+fn first_visible(ctx: &egui::Context, sel: usize) -> usize {
+    let id = Id::unique("first");
+    let first = ctx.data(|d| d.get_temp::<usize>(id)).unwrap_or(0).clamp(sel.saturating_sub(ROWS - 1), sel);
+    ctx.data_mut(|d| d.insert_temp(id, first));
+    first
+}
+
+struct Item<'a> {
+    icon: Option<&'a TextureHandle>,
+    /// Drawn where the icon goes when there is none.
+    glyph: &'static str,
+    text: LayoutJob,
+    /// Dim text at the right edge ("running", the workspace).
+    tag: String,
+}
+
+fn row_item<'a>(ctx: &egui::Context, d: &Daemon, row: &Row, icons: &'a HashMap<String, TextureHandle>) -> Item<'a> {
+    let item = |icon: Option<&'a TextureHandle>, glyph, text, tag: &str| Item { icon, glyph, text, tag: tag.into() };
+    match row {
+        Row::App { idx, running, hl } => {
+            let a = &d.apps()[*idx];
+            let icon = a.icon.as_ref().and_then(|n| icons.get(n));
+            item(icon, WINDOW, hl_job(&a.name, hl), if *running { "running" } else { "" })
+        }
+        Row::Window { con_id, hl } => match d.snapshot().wins.iter().find(|w| w.con_id == *con_id) {
+            Some(w) => item(icons.get(&win_icon(w, d.apps())), WINDOW, hl_job(&w.title, hl), &place(w)),
+            None => item(None, WINDOW, hl_job("", &[]), ""),
+        },
+        Row::Command(n) => item(None, "$", hl_job(n, &[]), "command"),
+        Row::Run(q) => item(None, "$", hl_job(&format!("Run {q}"), &[]), ""),
+        Row::Web(q) => item(None, WEB, hl_job(&format!("Search the web for \"{q}\""), &[]), ""),
+        Row::Calc(v) => item(None, CALC, hl_job(&format!("= {v}"), &[]), "Enter copies"),
+        Row::Clip { id, hl } => match d.clips().get(*id) {
+            Some(e) => {
+                let tag = if e.pinned { "pinned".into() } else { crate::clipboard::age(e.at, crate::clipboard::now_ms()) };
+                match e.kind {
+                    Kind::Png { w, h } => item(None, IMAGE, hl_job(&format!("Image {w}×{h}"), &[]), &tag),
+                    Kind::Text => item(None, PASTE, hl_job(&e.preview, hl), &tag),
+                }
+            }
+            None => item(None, PASTE, hl_job("", &[]), ""),
+        },
+        Row::Emoji { e, hl } => {
+            let font = FontId::proportional(FONT_SIZE);
+            let glyph = if crate::emoji::drawable(e, |c| ctx.fonts_mut(|f| f.has_glyph(&font, c))) { e } else { SMILE };
+            item(None, glyph, hl_job(crate::emoji::name(e), hl), &crate::emoji::shortcode(e).map(|c| format!(":{c}:")).unwrap_or_default())
+        }
+        Row::Snippet { idx, hl } => match d.snippet(*idx) {
+            Some((name, _)) => item(None, SNIPPET, hl_job(name, hl), "snippet"),
+            None => item(None, SNIPPET, hl_job("", &[]), ""),
+        },
+        Row::File(i) => match d.file(*i) {
+            Some(h) => {
+                let name = h.path.file_name().map_or_else(|| h.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                let text = if h.dir { format!("{name}/") } else { name };
+                let parent = h.path.parent().map(|p| crate::files::tilde(p, d.home())).unwrap_or_default();
+                item(None, if h.dir { FOLDER } else { FILE }, hl_job(&text, &h.hl), &parent)
+            }
+            None => item(None, FILE, hl_job("", &[]), ""),
+        },
+        Row::System { idx, hl } => {
+            let a = &crate::system::ACTIONS[*idx];
+            let armed = d.launcher().armed == Some(*idx);
+            let tag = match a.confirm {
+                Some(verb) if armed => format!("Enter again to {verb}"),
+                _ => "system".into(),
+            };
+            item(None, POWER, hl_job(a.name, hl), &tag)
+        }
+    }
+}
+
+fn place(w: &Win) -> String {
+    w.workspace.as_ref().map_or("scratchpad".into(), |ws| format!("workspace {ws}"))
+}
+
+fn paint_row(p: &Painter, rect: Rect, selected: bool, it: Item) {
+    if selected {
+        p.rect_filled(rect.shrink2(vec2(2.0, 1.0)), 6.0, LINE);
+    }
+    let icon = Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(24.0));
+    match it.icon {
+        Some(t) => {
+            p.image(t.id(), icon, UV, Color32::WHITE);
+        }
+        None => {
+            p.text(icon.center(), Align2::CENTER_CENTER, it.glyph, FontId::proportional(FONT_SIZE), DIM);
+        }
+    }
+    let mut tag_w = 0.0;
+    if !it.tag.is_empty() {
+        // At most 40 % of the row: a long path keeps its end.
+        let font = FontId::proportional(15.0);
+        let fits = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), DIM).size().x <= rect.width() * 0.4;
+        let g = p.layout_no_wrap(elide_start(&it.tag, fits), font.clone(), DIM);
+        tag_w = g.size().x + 16.0;
+        p.galley(pos2(rect.right() - 12.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, DIM);
+    }
+    let mut job = it.text;
+    job.wrap = TextWrapping::truncate_at_width((rect.width() - 56.0 - tag_w).max(10.0));
+    let g = p.layout_job(job);
+    p.galley(pos2(rect.left() + 44.0, rect.center().y - g.size().y / 2.0), g, TEXT);
+}
+
+/// The selected row's window thumbnail with its title and place, else its large icon,
+/// name and description.
+fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) {
+    if let Row::Clip { id, .. } = row {
+        return clip_preview(p, pane, d, *id, icons);
+    }
+    if let Row::Snippet { idx, .. } = row {
+        if let Some((_, text)) = d.snippet(*idx) {
+            let mut job = LayoutJob::single_section(text.clone(), TextFormat::simple(FontId::monospace(15.0), TEXT));
+            job.wrap = TextWrapping { max_width: pane.width(), max_rows: 16, break_anywhere: true, overflow_character: Some('…') };
+            p.galley(pane.min, p.layout_job(job), TEXT);
+        }
+        return;
+    }
+    if let Row::File(i) = row {
+        let Some(h) = d.file(*i) else { return };
+        let art = Rect::from_min_size(pane.min, vec2(pane.width(), 200.0));
+        p.text(art.center(), Align2::CENTER_CENTER, if h.dir { FOLDER } else { FILE }, FontId::proportional(64.0), DIM);
+        let name = h.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let g = p.layout_job(clipped(name, 20.0, TEXT, pane.width(), 2));
+        p.galley(pos2(pane.center().x - g.size().x / 2.0, art.bottom() + 8.0), g.clone(), TEXT);
+        let s = p.layout_job(clipped(crate::files::tilde(&h.path, d.home()), 15.0, DIM, pane.width(), 4));
+        p.galley(pos2(pane.center().x - s.size().x / 2.0, art.bottom() + 16.0 + g.size().y), s, DIM);
+        return;
+    }
+    let win = d.preview_con().and_then(|c| d.snapshot().wins.iter().find(|w| w.con_id == c));
+    let thumb = win.and_then(|w| thumbs.get(&w.con_id));
+    let (icon, title, sub) = match (row, win) {
+        (Row::App { idx, .. }, _) if thumb.is_none() => {
+            let a = &d.apps()[*idx];
+            (a.icon.clone().unwrap_or_default(), a.name.clone(), a.comment.clone().or_else(|| a.generic.clone()).unwrap_or_default())
+        }
+        (Row::App { .. } | Row::Window { .. }, Some(w)) => (win_icon(w, d.apps()), w.title.clone(), place(w)),
+        _ => return,
+    };
+    let art = Rect::from_min_size(pane.min, vec2(pane.width(), 260.0));
+    match thumb {
+        Some(t) => {
+            p.image(t.id(), fit(t.resolution_vec2(), art), UV, Color32::WHITE);
+        }
+        None => big_icon(p, icons, &icon, art.center()),
+    }
+    let g = p.layout_job(clipped(title, 20.0, TEXT, pane.width(), 1));
+    let y = art.bottom() + 16.0;
+    p.galley(pos2(pane.center().x - g.size().x / 2.0, y), g.clone(), TEXT);
+    let s = p.layout_job(clipped(sub, 16.0, DIM, pane.width(), 3));
+    p.galley(pos2(pane.center().x - s.size().x / 2.0, y + g.size().y + 8.0), s, DIM);
+}
+
+/// A clipboard entry: its text wrapped to the pane, or its image.
+fn clip_preview(p: &Painter, pane: Rect, d: &Daemon, id: u64, icons: &HashMap<String, TextureHandle>) {
+    let Some(e) = d.clips().get(id) else { return };
+    match e.kind {
+        Kind::Png { .. } => match icons.get(&clip_key(id)) {
+            Some(t) => {
+                let art = Rect::from_min_size(pane.min, vec2(pane.width(), 260.0));
+                p.image(t.id(), fit(t.resolution_vec2(), art), UV, Color32::WHITE);
+            }
+            None => {
+                p.text(pane.center_top() + vec2(0.0, 130.0), Align2::CENTER_CENTER, IMAGE, FontId::proportional(64.0), DIM);
+            }
+        },
+        Kind::Text => {
+            let text = e.body.as_deref().map_or_else(|| format!("{}…", e.preview), str::to_string);
+            let mut job = LayoutJob::single_section(text, TextFormat::simple(FontId::monospace(15.0), TEXT));
+            job.wrap = TextWrapping { max_width: pane.width(), max_rows: 16, break_anywhere: true, overflow_character: Some('…') };
+            p.galley(pane.min, p.layout_job(job), TEXT);
+        }
+    }
+}
+
+/// The prefixes, shown at the foot of the right pane on an empty query.
+const PREFIXES: &str = "= calculate   : emoji   ; clipboard\n~ or / browse files   ' find files";
+
+/// The selected row's keys, for the foot of the right pane; `confirm`: a system command that
+/// needs a second Enter.
+fn keys_hint(row: &Row, confirm: bool) -> &'static str {
+    match row {
+        Row::App { .. } => "Enter open · Shift+Enter new window",
+        Row::Window { .. } => "Enter focus",
+        Row::File(_) => "Enter open · Shift+Enter folder\nAlt+Enter copy path · Tab complete",
+        Row::Clip { .. } => "Enter copy · Ctrl+S pin · Ctrl+D delete",
+        Row::System { .. } if confirm => "Enter twice to confirm",
+        Row::Command(_) | Row::Run(_) | Row::System { .. } => "Enter run",
+        Row::Web(_) => "Enter search",
+        Row::Calc(_) | Row::Emoji { .. } | Row::Snippet { .. } => "Enter copy",
+    }
+}
+
+/// `text`, or its end after "…" when it does not fit.
+fn elide_start(text: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(text) {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    (1..chars.len())
+        .map(|i| format!("…{}", chars[i..].iter().collect::<String>()))
+        .find(|t| fits(t))
+        .unwrap_or_else(|| "…".into())
+}
+
+/// `text` wrapped at `width` to at most `rows` lines, the last one ending in "…".
+fn clipped(text: String, size: f32, color: Color32, width: f32, rows: usize) -> LayoutJob {
+    let mut job = LayoutJob::single_section(text, TextFormat::simple(FontId::proportional(size), color));
+    job.wrap = TextWrapping { max_width: width, max_rows: rows, break_anywhere: rows == 1, overflow_character: Some('…') };
+    job
+}
+
+fn big_icon(p: &Painter, icons: &HashMap<String, TextureHandle>, name: &str, center: egui::Pos2) {
+    let rect = Rect::from_center_size(center, Vec2::splat(96.0));
+    match icons.get(&big_key(name)) {
+        Some(t) => {
+            p.image(t.id(), rect, UV, Color32::WHITE);
+        }
+        None => {
+            p.text(center, Align2::CENTER_CENTER, WINDOW, FontId::proportional(64.0), DIM);
+        }
+    }
+}
+
+/// `size` scaled to fit inside `area`, centered.
+fn fit(size: Vec2, area: Rect) -> Rect {
+    let k = (area.width() / size.x.max(1.0)).min(area.height() / size.y.max(1.0));
+    Rect::from_center_size(area.center(), size * k)
+}
+
+/// `text` with the chars at `hl` (char indices) in bold yellow.
+fn hl_job(text: &str, hl: &[usize]) -> LayoutJob {
+    let fmt = |on: bool| match on {
+        true => TextFormat::simple(FontId::new(FONT_SIZE, FontFamily::Name(theme::BOLD.into())), WARN),
+        false => TextFormat::simple(FontId::proportional(FONT_SIZE), TEXT),
+    };
+    let mut job = LayoutJob::default();
+    let (mut run, mut on) = (String::new(), false);
+    for (i, c) in text.chars().enumerate() {
+        let h = hl.contains(&i);
+        if h != on && !run.is_empty() {
+            job.append(&std::mem::take(&mut run), 0.0, fmt(on));
+        }
+        on = h;
+        run.push(c);
+    }
+    job.append(&run, 0.0, fmt(on));
+    job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_hints_by_row() {
+        assert_eq!(keys_hint(&Row::File(0), false), "Enter open · Shift+Enter folder\nAlt+Enter copy path · Tab complete");
+        assert_eq!(keys_hint(&Row::Clip { id: 1, hl: vec![] }, false), "Enter copy · Ctrl+S pin · Ctrl+D delete");
+        assert_eq!(keys_hint(&Row::System { idx: 5, hl: vec![] }, true), "Enter twice to confirm");
+        assert_eq!(keys_hint(&Row::System { idx: 0, hl: vec![] }, false), "Enter run");
+        assert!(PREFIXES.contains("; clipboard") && PREFIXES.contains(": emoji"));
+    }
+
+    #[test]
+    fn elide_start_keeps_the_end() {
+        let fits = |t: &str| t.chars().count() <= 8;
+        assert_eq!(elide_start("short", fits), "short");
+        assert_eq!(elide_start("~/widgets/woodhouse/src", fits), "…use/src");
+    }
+
+    #[test]
+    fn highlight_runs() {
+        let job = hl_job("Firefox", &[0, 1, 4]);
+        let runs: Vec<(&str, bool)> = job.sections.iter().map(|s| (&job.text[s.byte_range.start.0..s.byte_range.end.0], s.format.color == WARN)).collect();
+        assert_eq!(runs, [("Fi", true), ("re", false), ("f", true), ("ox", false)]);
+    }
+
+    #[test]
+    fn wheel_notches_are_rows_and_points_add_up() {
+        let wheel = |unit, y| Event::MouseWheel { unit, delta: vec2(0.0, y), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel };
+        let mut acc = 0.0;
+        assert_eq!(wheel_rows(&[wheel(egui::MouseWheelUnit::Line, -1.0)], &mut acc), 1);
+        assert_eq!(wheel_rows(&[wheel(egui::MouseWheelUnit::Line, 2.0)], &mut acc), -2);
+        assert_eq!(wheel_rows(&[wheel(egui::MouseWheelUnit::Point, -ROW_H * 0.75)], &mut acc), 0);
+        assert_eq!(wheel_rows(&[wheel(egui::MouseWheelUnit::Point, -ROW_H * 0.5)], &mut acc), 1);
+        assert_eq!(wheel_rows(&[], &mut acc), 0);
+    }
+
+    #[test]
+    fn switcher_grid_pages_to_the_selection() {
+        let screen = vec2(1920.0, 1080.0); // 4 tiles a row, 3 rows in 80 %
+        assert_eq!(grid(30, 13, screen), (4, 12..24));
+        assert_eq!(grid(30, 29, screen), (4, 24..30));
+        assert_eq!(grid(2, 1, screen), (2, 0..2));
+        assert_eq!(grid(0, 0, screen), (1, 0..0));
+    }
+
+    #[test]
+    fn launcher_keys() {
+        let (none, shift, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::CTRL);
+        assert_eq!(launcher_key(egui::Key::Enter, shift), Some(Key::ShiftEnter));
+        assert_eq!(launcher_key(egui::Key::Enter, ctrl), Some(Key::CtrlEnter));
+        assert_eq!(launcher_key(egui::Key::Tab, shift), Some(Key::Up));
+        assert_eq!(launcher_key(egui::Key::N, ctrl), Some(Key::Down));
+        assert_eq!(launcher_key(egui::Key::N, none), None); // typing "n"
+    }
+}
