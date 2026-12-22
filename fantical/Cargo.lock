@@ -1122,6 +1122,7 @@ dependencies = [
  "eframe",
  "libc",
  "roxmltree",
+ "rustop-theme",
  "serde_json",
  "ureq",
  "uuid",
@@ -2984,6 +2985,14 @@ dependencies = [
  "ring",
  "rustls-pki-types",
  "untrusted",
+]
+
+[[package]]
+name = "rustop-theme"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "libc",
 ]
 
 [[package]]
