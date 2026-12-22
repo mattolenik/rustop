@@ -77,6 +77,7 @@ pub fn fonts(ctx: &Context) {
 }
 
 /// Applies the palette and keeps `ctx` up to date with the saved choice.
+/// Call it once per process: each call starts another watcher thread.
 pub fn follow(ctx: &Context) {
     let watched = ctx.clone();
     // Watch first, so a change made in between is not missed.
@@ -88,6 +89,7 @@ pub fn follow(ctx: &Context) {
 }
 
 /// [`fonts`] and [`follow`]: the one call an eframe app makes.
+/// Call it once per process: each call starts another watcher thread.
 pub fn init(ctx: &Context) {
     fonts(ctx);
     follow(ctx);

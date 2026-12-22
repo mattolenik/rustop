@@ -168,7 +168,14 @@ mod tests {
         let p = Palette::from_scheme(&s);
         assert_eq!(p.bg, colour(s.base[0]));
         assert_eq!(p.text, colour(s.base[5]));
+        assert_eq!(p.surface, colour(s.base[1]));
         assert_eq!(p.faint, colour(s.base[3]));
+        assert_eq!(
+            p.dim,
+            Color32::from_gray(0x78),
+            "halfway from base03 to base04"
+        );
+        assert_eq!(p.subtle, colour(s.base[4]));
         assert_eq!(p.accent, p.blue);
         assert_eq!(p.warn, p.yellow);
         assert_eq!(p.error, p.red);

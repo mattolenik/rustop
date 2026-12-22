@@ -38,7 +38,8 @@ pub fn write_id(path: &Path, id: &str) -> io::Result<()> {
     done
 }
 
-/// Calls `on_change` from a new thread whenever `path` is written, renamed into place or deleted.
+/// Calls `on_change` from a new thread whenever `path` is written, renamed into place,
+/// moved away or deleted.
 /// The watch is in place when this returns.
 pub fn watch_path(path: PathBuf, on_change: impl Fn() + Send + 'static) {
     if let Err(why) = spawn(&path, on_change) {
@@ -115,6 +116,7 @@ fn add_watch(fd: i32, folder: &Path) -> io::Result<i32> {
     let folder = std::ffi::CString::new(folder.as_os_str().as_bytes())?;
     let mask = libc::IN_CLOSE_WRITE
         | libc::IN_MOVED_TO
+        | libc::IN_MOVED_FROM
         | libc::IN_DELETE
         | libc::IN_DELETE_SELF
         | libc::IN_MOVE_SELF;
@@ -225,6 +227,15 @@ mod tests {
         write_id(&path, "twilight").unwrap();
         let count = counting(&path);
         std::fs::remove_file(&path).unwrap();
+        wait_for(|| count.load(Ordering::SeqCst) == 1);
+    }
+
+    #[test]
+    fn watcher_sees_the_file_moved_away() {
+        let path = temp("move-away").join("theme");
+        write_id(&path, "twilight").unwrap();
+        let count = counting(&path);
+        std::fs::rename(&path, path.with_file_name("old")).unwrap();
         wait_for(|| count.load(Ordering::SeqCst) == 1);
     }
 

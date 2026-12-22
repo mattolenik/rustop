@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_ID: &str = "gruvbox-dark-medium";
 
+/// The largest user scheme file read, in bytes. Every app loads them while drawing waits.
+const MAX_FILE: u64 = 64 << 10;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scheme {
     pub id: String,
@@ -239,9 +242,13 @@ fn load(path: &Path) -> Result<Scheme, String> {
         .file_stem()
         .and_then(|s| s.to_str())
         .ok_or("name is not UTF-8")?;
+    let meta = path.metadata().map_err(|e| e.to_string())?;
     // Reading a FIFO would block the app.
-    if !path.is_file() {
+    if !meta.is_file() {
         return Err("not a file".into());
+    }
+    if meta.len() > MAX_FILE {
+        return Err(format!("larger than {} KiB", MAX_FILE >> 10));
     }
     parse(
         id,
@@ -251,10 +258,6 @@ fn load(path: &Path) -> Result<Scheme, String> {
 
 pub fn schemes() -> Vec<Scheme> {
     schemes_in(&user_dir())
-}
-
-pub fn find(id: &str) -> Option<Scheme> {
-    schemes().into_iter().find(|s| s.id == id)
 }
 
 #[cfg(test)]
@@ -318,7 +321,8 @@ mod tests {
 
     #[test]
     fn default_is_builtin_and_dark() {
-        assert!(find(DEFAULT_ID).unwrap().is_dark());
+        let all = schemes_in(Path::new("/nonexistent/rustop-theme"));
+        assert!(all.iter().find(|s| s.id == DEFAULT_ID).unwrap().is_dark());
     }
 
     #[test]
@@ -341,6 +345,10 @@ mod tests {
             NEW.replace("  base0F: \"#804000\"\n", "").as_bytes(),
         );
         write("notes.txt", NEW.as_bytes());
+        write(
+            "big.yaml",
+            (NEW.to_owned() + &"#".repeat(100 << 10)).as_bytes(),
+        );
 
         let all = schemes_in(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -355,7 +363,7 @@ mod tests {
         assert!(all.iter().any(|s| s.id == "mine"));
         assert!(
             !all.iter()
-                .any(|s| ["bin", "short", "dir", "notes"].contains(&s.id.as_str()))
+                .any(|s| ["bin", "short", "dir", "notes", "big"].contains(&s.id.as_str()))
         );
         assert!(all.is_sorted_by(|a, b| a.name <= b.name));
     }

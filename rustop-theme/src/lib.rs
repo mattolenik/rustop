@@ -8,9 +8,8 @@ pub use scheme::*;
 pub use state::*;
 pub use visuals::*;
 
-use std::io;
 use std::path::Path;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{OnceLock, PoisonError, RwLock};
 
 /// The saved id (or [`DEFAULT_ID`] if there is none or no such scheme) and its palette.
 fn palette_for(saved: Option<&str>, user: &Path) -> (String, Palette) {
@@ -37,33 +36,22 @@ fn current() -> &'static RwLock<(String, Palette)> {
 
 fn reload() {
     // Loading under the lock keeps an older read from overwriting a newer one.
-    let mut now = current().write().unwrap();
+    let mut now = current().write().unwrap_or_else(PoisonError::into_inner);
     *now = load();
 }
 
 /// The palette in use; loaded from [`state_file`] on first call.
 pub fn cur() -> Palette {
-    current().read().unwrap().1
+    current().read().unwrap_or_else(PoisonError::into_inner).1
 }
 
 /// The id of the scheme in use.
 pub fn current_id() -> String {
-    current().read().unwrap().0.clone()
-}
-
-fn set_in(path: &Path, user: &Path, id: &str) -> io::Result<()> {
-    if !schemes_in(user).iter().any(|s| s.id == id) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("no scheme {id:?}"),
-        ));
-    }
-    write_id(path, id)
-}
-
-/// Saves `id` as the choice; running apps pick it up through [`watch`].
-pub fn set(id: &str) -> io::Result<()> {
-    set_in(&state_file(), &user_dir(), id)
+    current()
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .0
+        .clone()
 }
 
 /// Reloads the palette on every change of the saved choice, then calls `on_change`.
@@ -93,18 +81,5 @@ mod tests {
             let scheme = schemes_in(user).into_iter().find(|s| s.id == id).unwrap();
             assert_eq!(palette, Palette::from_scheme(&scheme));
         }
-    }
-
-    #[test]
-    fn unknown_id_is_not_written() {
-        let dir = std::env::temp_dir().join(format!("rustop-theme-set-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("theme");
-        let err = set_in(&path, &dir, "no-such").unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(!dir.exists());
-        set_in(&path, &dir, "twilight").unwrap();
-        assert_eq!(read_id(&path).as_deref(), Some("twilight"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
