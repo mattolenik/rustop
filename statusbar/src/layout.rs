@@ -5,13 +5,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Item { Tray, Airdrop, Bluetooth, Network, Cpu, Memory, Messages, Mouse, Brightness, Volume, Weather, Clock, Power, Notifications }
+pub enum Item { Tray, Airdrop, Bluetooth, Network, Cpu, Memory, Messages, Signal, Mouse, Brightness, Volume, Weather, Clock, Power, Notifications }
 
 impl Item {
     /// Default order, left to right.
-    pub const ALL: [Item; 14] = [
+    pub const ALL: [Item; 15] = [
         Item::Tray, Item::Airdrop, Item::Bluetooth, Item::Network, Item::Cpu, Item::Memory,
-        Item::Messages, Item::Mouse, Item::Brightness, Item::Volume, Item::Weather, Item::Clock, Item::Power, Item::Notifications,
+        Item::Messages, Item::Signal, Item::Mouse, Item::Brightness, Item::Volume, Item::Weather, Item::Clock, Item::Power, Item::Notifications,
     ];
 
     pub fn id(self) -> &'static str {
@@ -23,6 +23,7 @@ impl Item {
             Item::Cpu => "cpu",
             Item::Memory => "memory",
             Item::Messages => "messages",
+            Item::Signal => "signal",
             Item::Mouse => "mouse",
             Item::Brightness => "brightness",
             Item::Volume => "volume",
@@ -42,6 +43,7 @@ impl Item {
             Item::Cpu => "CPU",
             Item::Memory => "Memory",
             Item::Messages => "Messages",
+            Item::Signal => "Signal",
             Item::Mouse => "Mouse",
             Item::Brightness => "Brightness",
             Item::Volume => "Volume",
@@ -155,7 +157,7 @@ mod tests {
 
     #[test]
     fn default_is_todays_order() {
-        assert_eq!(ids(&Layout::default()), ["tray", "airdrop", "bluetooth", "network", "cpu", "memory", "messages", "mouse", "brightness", "volume", "weather", "clock", "power", "notifications"]);
+        assert_eq!(ids(&Layout::default()), ["tray", "airdrop", "bluetooth", "network", "cpu", "memory", "messages", "signal", "mouse", "brightness", "volume", "weather", "clock", "power", "notifications"]);
         assert!(Layout::default().hidden.is_empty());
     }
 
