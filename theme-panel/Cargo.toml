@@ -1,0 +1,13 @@
+[package]
+name = "theme-panel"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+libc = "0.2"
+eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts"] }
+rustop-theme = { path = "../rustop-theme" }
+themed = { path = "../themed" }
+
+[profile.release]
+strip = true

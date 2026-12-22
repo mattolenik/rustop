@@ -1,94 +1,92 @@
-//! Catppuccin Mocha palette, value-to-colour scales, egui visuals and font.
+//! Value-to-colour scales.
 
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily};
-use std::sync::Arc;
+use eframe::egui::Color32;
+use rustop_theme::{FLOOR, Palette, contrast};
 
-pub const BASE: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x2e);
-pub const MANTLE: Color32 = Color32::from_rgb(0x18, 0x18, 0x25);
-pub const SURFACE0: Color32 = Color32::from_rgb(0x31, 0x32, 0x44);
-pub const SURFACE1: Color32 = Color32::from_rgb(0x45, 0x47, 0x5a);
-pub const OVERLAY0: Color32 = Color32::from_rgb(0x6c, 0x70, 0x86);
-pub const TEXT: Color32 = Color32::from_rgb(0xcd, 0xd6, 0xf4);
-pub const BLUE: Color32 = Color32::from_rgb(0x89, 0xb4, 0xfa);
-pub const YELLOW: Color32 = Color32::from_rgb(0xf9, 0xe2, 0xaf);
-pub const RED: Color32 = Color32::from_rgb(0xf3, 0x8b, 0xa8);
-
-const FONT_PATH: &str = "/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf";
-
-/// Background for a CPU% cell: red, transparent at 0% and opaque at 100%+.
-pub fn cpu_fill(pct: f32) -> Color32 {
-    let a = ((pct / 100.0).clamp(0.0, 1.0) * 255.0).round() as u8;
-    Color32::from_rgba_unmultiplied(RED.r(), RED.g(), RED.b(), a)
+/// `pct` as a share of 255.
+fn share(pct: f32) -> u8 {
+    ((pct / 100.0).clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// Text colour that stays readable on top of [`cpu_fill`].
-pub fn cpu_text(pct: f32) -> Color32 {
-    if pct > 50.0 { BASE } else { TEXT }
+/// `red` over `row`, `a` of 255 opaque.
+fn mix(t: &Palette, row: Color32, a: u8) -> Color32 {
+    row.blend(Color32::from_rgba_unmultiplied(t.red.r(), t.red.g(), t.red.b(), a))
 }
 
-/// Pressure-stall colour: yellow from 10%, red from 40%.
-pub fn psi_color(pct: f32) -> Color32 {
-    if pct >= 40.0 {
-        RED
-    } else if pct >= 10.0 {
-        YELLOW
-    } else {
-        TEXT
+/// A CPU% cell on a row painted `row`: its opaque fill (none at 0%, `red` at 100%+, a mix of
+/// the two between) and its ink, `bg` or `text`, whichever reads better on the plain mix. The
+/// fill moves toward the end that ink reads on until it reaches [`FLOOR`]. A dying row uses
+/// this ink too: a dimmed one would be lost on `red`.
+pub fn cpu_cell(t: &Palette, row: Color32, pct: f32) -> (Option<Color32>, Color32) {
+    let mut a = share(pct);
+    let plain = mix(t, row, a);
+    let ink = if contrast(t.bg, plain) > contrast(t.text, plain) { t.bg } else { t.text };
+    if a == 0 {
+        return (None, ink);
     }
+    while contrast(ink, mix(t, row, a)) < FLOOR && a > 0 && a < 255 {
+        a = if ink == t.text { a - 1 } else { a + 1 };
+    }
+    (Some(mix(t, row, a)), ink)
 }
 
-/// Applies the dark palette and, if present, the MesloLGM Nerd Font.
-pub fn apply(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.override_text_color = Some(TEXT);
-    v.panel_fill = BASE;
-    v.window_fill = BASE;
-    v.extreme_bg_color = MANTLE;
-    v.faint_bg_color = SURFACE0;
-    v.hyperlink_color = BLUE;
-    v.text_cursor.blink = false; // blinking repaints twice a second while the filter has focus
-    v.selection.bg_fill = SURFACE1;
-    v.selection.stroke.color = BLUE;
-    v.widgets.noninteractive.bg_fill = BASE;
-    v.widgets.noninteractive.bg_stroke.color = SURFACE0;
-    v.widgets.inactive.bg_fill = SURFACE0;
-    v.widgets.inactive.weak_bg_fill = SURFACE0;
-    v.widgets.hovered.bg_fill = SURFACE1;
-    v.widgets.hovered.weak_bg_fill = SURFACE1;
-    v.widgets.active.bg_fill = SURFACE1;
-    v.widgets.active.weak_bg_fill = SURFACE1;
-    ctx.set_visuals(v);
-
-    if let Ok(data) = std::fs::read(FONT_PATH) {
-        let mut fonts = FontDefinitions::default();
-        fonts
-            .font_data
-            .insert("meslo".into(), Arc::new(FontData::from_owned(data)));
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            fonts
-                .families
-                .entry(family)
-                .or_default()
-                .insert(0, "meslo".into());
-        }
-        ctx.set_fonts(fonts);
+/// Pressure-stall colour: warning from 10%, error from 40%.
+pub fn psi_color(t: &Palette, pct: f32) -> Color32 {
+    if pct >= 40.0 {
+        t.error
+    } else if pct >= 10.0 {
+        t.warn
+    } else {
+        t.text
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustop_theme::{BUILTIN, parse};
+
+    fn palette(id: &str) -> Palette {
+        let (id, yaml) = BUILTIN.iter().find(|b| b.0 == id).unwrap();
+        Palette::from_scheme(&parse(id, yaml).unwrap())
+    }
+
+    /// Resting and dying rows alike: the cell takes no row state but the row's fill.
+    #[test]
+    fn cpu_ink_reaches_the_floor_on_every_row_state() {
+        let mut low = Vec::new();
+        for (id, _) in BUILTIN {
+            let t = palette(id);
+            for (name, row) in [("bg", t.bg), ("surface", t.surface), ("raised", t.raised)] {
+                for pct in (0..=100).map(|p| p as f32) {
+                    let (fill, ink) = cpu_cell(&t, row, pct);
+                    assert_eq!(fill.is_none(), pct == 0.0, "{id} {name} {pct}%");
+                    let got = contrast(ink, fill.unwrap_or(row));
+                    if got < FLOOR {
+                        low.push(format!("{id} on {name}, {pct}%: {got:.2}"));
+                    }
+                    let plain = mix(&t, row, share(pct));
+                    let other = if ink == t.text { t.bg } else { t.text };
+                    assert!(contrast(ink, plain) >= contrast(other, plain), "{id} {name} {pct}%: the worse ink");
+                    let moved = fill.is_some_and(|f| f != plain);
+                    assert!(!moved || contrast(ink, plain) < FLOOR, "{id} {name} {pct}%: moved without need");
+                }
+                assert_eq!(cpu_cell(&t, row, 100.0).0, Some(t.red), "{id} {name}");
+            }
+        }
+        assert!(low.is_empty(), "{} below the floor, such as {:#?}", low.len(), &low[..low.len().min(6)]);
+    }
 
     #[test]
     fn cpu_scale() {
-        assert_eq!(cpu_fill(0.0).a(), 0);
-        assert_eq!(cpu_fill(100.0).a(), 255);
-        assert_eq!(cpu_fill(250.0).a(), 255); // clamped
-        assert!((cpu_fill(50.0).a() as i32 - 128).abs() <= 1);
-        assert_eq!(cpu_text(80.0), BASE);
-        assert_eq!(cpu_text(20.0), TEXT);
-        assert_eq!(psi_color(9.9), TEXT);
-        assert_eq!(psi_color(10.0), YELLOW);
-        assert_eq!(psi_color(40.0), RED);
+        let t = palette("gruvbox-dark-medium");
+        let cell = |pct| cpu_cell(&t, t.bg, pct);
+        assert_eq!(cell(250.0), (Some(t.red), t.bg)); // clamped
+        assert_eq!(cell(50.0), (Some(mix(&t, t.bg, 128)), t.text));
+        assert_eq!(cell(80.0).1, t.bg);
+        assert_eq!(cell(20.0).1, t.text);
+        assert_eq!(psi_color(&t, 9.9), t.text);
+        assert_eq!(psi_color(&t, 10.0), t.warn);
+        assert_eq!(psi_color(&t, 40.0), t.error);
     }
 }

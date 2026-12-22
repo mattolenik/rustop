@@ -2,8 +2,8 @@
 //! a command itself.
 
 use crate::model::{self, Network, Snapshot};
+use crate::sway_focus;
 use crate::worker::{self, Handle, Reply, Req};
-use crate::{sway_focus, theme};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Key, Layout, RichText, Sense, Stroke, Vec2, vec2,
 };
@@ -129,10 +129,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext, started: Instant) -> App {
-        theme::apply(&cc.egui_ctx);
-        // A blinking cursor repaints twice a second; the popup should idle at zero.
-        cc.egui_ctx
-            .all_styles_mut(|s| s.visuals.text_cursor.blink = false);
+        rustop_theme::init(&cc.egui_ctx);
         let timing =
             (std::env::var_os("WIFI_PANEL_TIMING").is_some_and(|v| v == "1")).then_some(started);
         App {
@@ -341,13 +338,14 @@ impl App {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
+        let t = rustop_theme::cur();
         ui.add_space(4.0);
         let line = if let Some(b) = &self.busy {
-            Some((b.clone(), theme::OVERLAY0))
+            Some((b.clone(), t.dim))
         } else {
             match &self.status {
-                Some(Ok(m)) => Some((m.clone(), theme::OVERLAY0)),
-                Some(Err(e)) => Some((e.clone(), theme::RED)),
+                Some(Ok(m)) => Some((m.clone(), t.dim)),
+                Some(Err(e)) => Some((e.clone(), t.error)),
                 None => None,
             }
         };
@@ -357,7 +355,7 @@ impl App {
         let b = egui::Button::new(
             RichText::new(format!("{SETTINGS} Network settings"))
                 .size(13.5)
-                .color(theme::OVERLAY0),
+                .color(t.dim),
         )
         .frame(false);
         if ui.add(b).clicked()
@@ -369,15 +367,16 @@ impl App {
     }
 
     fn list(&mut self, ui: &mut egui::Ui) {
+        let t = rustop_theme::cur();
         let Some(snap) = &self.snap else {
-            ui.label(RichText::new("Loading…").color(theme::OVERLAY0));
+            ui.label(RichText::new("Loading…").color(t.dim));
             return;
         };
         if let Some((line, detail)) = self.unavailable() {
             ui.add_space(8.0);
             ui.label(RichText::new(line).size(15.0));
             if let Some(d) = detail {
-                ui.add(egui::Label::new(RichText::new(d).size(12.5).color(theme::RED)).wrap());
+                ui.add(egui::Label::new(RichText::new(d).size(12.5).color(t.error)).wrap());
             }
             return;
         }
@@ -388,7 +387,7 @@ impl App {
                 "No networks found"
             };
             ui.add_space(8.0);
-            ui.label(RichText::new(text).color(theme::OVERLAY0));
+            ui.label(RichText::new(text).color(t.dim));
             return;
         }
         let networks = snap.networks.clone();
@@ -424,7 +423,7 @@ impl App {
                             ui.label(
                                 RichText::new("Use Network settings for this network")
                                     .size(13.0)
-                                    .color(theme::YELLOW),
+                                    .color(t.warn),
                             );
                         });
                     }
@@ -433,6 +432,7 @@ impl App {
     }
 
     fn password_field(&mut self, ui: &mut egui::Ui) {
+        let t = rustop_theme::cur();
         let mut submit = None;
         indented(ui, |ui| {
             let Some(p) = &mut self.pw else { return };
@@ -442,6 +442,8 @@ impl App {
             } else {
                 "Password"
             };
+            // At rest a field has a button's fill; the outline tells them apart.
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, t.raised);
             let mut out = egui::TextEdit::singleline(&mut p.text)
                 .id(id)
                 .password(true)
@@ -480,7 +482,7 @@ impl App {
                 }
             }
             if let Some(e) = &p.error {
-                ui.add(egui::Label::new(RichText::new(e).size(12.5).color(theme::RED)).wrap());
+                ui.add(egui::Label::new(RichText::new(e).size(12.5).color(t.error)).wrap());
             }
         });
         if let Some(req) = submit {
@@ -489,6 +491,7 @@ impl App {
     }
 
     fn details(&mut self, ui: &mut egui::Ui) {
+        let t = rustop_theme::cur();
         let (ssid, confirm) = match &self.view {
             View::Details { ssid } => (ssid.clone(), None),
             View::ConfirmForget { ssid, uuid } => (ssid.clone(), Some(uuid.clone())),
@@ -507,9 +510,9 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if net.current {
-                    ui.label(RichText::new("✓ Connected").color(theme::BLUE));
+                    ui.label(RichText::new("✓ Connected").color(t.accent));
                 } else {
-                    ui.label(RichText::new("Saved").color(theme::OVERLAY0));
+                    ui.label(RichText::new("Saved").color(t.dim));
                 }
             });
         });
@@ -558,7 +561,7 @@ impl App {
             .spacing(vec2(12.0, 5.0))
             .show(ui, |ui| {
                 for (k, v) in rows {
-                    ui.label(RichText::new(k).color(theme::OVERLAY0));
+                    ui.label(RichText::new(k).color(t.dim));
                     ui.add(egui::Label::new(v).truncate());
                     ui.end_row();
                 }
@@ -567,7 +570,11 @@ impl App {
         if let Some(uuid) = confirm {
             ui.label(format!("Forget {}?", net.ssid));
             ui.horizontal(|ui| {
-                let forget = egui::Button::new(RichText::new("Forget").color(theme::RED));
+                // egui knows the button's state, and so its fill, beforehand.
+                let last = ui.ctx().read_response(ui.next_auto_id());
+                let state = last.map(|r| r.widget_state()).unwrap_or_default();
+                let fill = ui.visuals().widgets.state(state).weak_bg_fill;
+                let forget = egui::Button::new(RichText::new("Forget").color(t.on(fill, t.error)));
                 if ui.add(forget).clicked() {
                     self.view = View::List;
                     self.send(Req::Forget { uuid });
@@ -610,6 +617,7 @@ impl eframe::App for App {
                 t.elapsed().as_millis()
             );
         }
+        let t = rustop_theme::cur();
         let ctx = ui.ctx().clone();
         self.receive();
         self.refocus(&ctx);
@@ -618,11 +626,7 @@ impl eframe::App for App {
         if self.view != View::List && self.unavailable().is_some() {
             self.view = View::List;
         }
-        let frame = |m: f32| {
-            egui::Frame::new()
-                .fill(theme::BASE)
-                .inner_margin(vec2(12.0, m))
-        };
+        let frame = |m: f32| egui::Frame::new().fill(t.bg).inner_margin(vec2(12.0, m));
         egui::Panel::top("header")
             .frame(frame(8.0))
             .show_separator_line(true)
@@ -660,19 +664,15 @@ fn indented(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 /// One network: signal, SSID, then fixed columns for saved, lock and ✓.
 fn row(ui: &mut egui::Ui, net: &Network) -> egui::Response {
+    let t = rustop_theme::cur();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
     }
     let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(rect, 6.0, theme::SURFACE0);
-    }
-    let color = if net.current {
-        theme::BLUE
-    } else {
-        theme::TEXT
-    };
+    let fill = if resp.hovered() { t.surface } else { t.bg };
+    p.rect_filled(rect, 6.0, fill);
+    let color = t.on(fill, if net.current { t.accent } else { t.text });
     let y = rect.center().y;
     let font = FontId::proportional(14.5);
     p.text(
@@ -707,7 +707,7 @@ fn row(ui: &mut egui::Ui, net: &Network) -> egui::Response {
             Align2::RIGHT_CENTER,
             "saved",
             FontId::proportional(11.5),
-            theme::SURFACE2,
+            t.on(fill, t.dim),
         );
     }
     let x = rect.left() + 30.0;
@@ -721,6 +721,7 @@ fn row(ui: &mut egui::Ui, net: &Network) -> egui::Response {
 
 /// The radio switch: a small pill with a knob.
 fn toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let t = rustop_theme::cur();
     let size = Vec2::new(34.0, 18.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_text(if on {
@@ -731,9 +732,9 @@ fn toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
     let p = ui.painter();
     let r = rect.height() / 2.0;
     let (fill, knob): (Color32, Color32) = if on {
-        (theme::BLUE, theme::BASE)
+        (t.accent, t.bg)
     } else {
-        (theme::SURFACE1, theme::OVERLAY0)
+        (t.raised, t.on(t.raised, t.dim))
     };
     p.rect(rect, r, fill, Stroke::NONE, egui::StrokeKind::Inside);
     let cx = if on {

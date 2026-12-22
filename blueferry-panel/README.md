@@ -1,6 +1,6 @@
 # blueferry-panel
 
-A small Messages popup for the sway desktop (Rust + eframe, Catppuccin Mocha): the
+A small Messages popup for the sway desktop (Rust + eframe, colours from the [shared theme](../README.md#themes)): the
 iPhone's SMS and iMessage conversations through the
 [BlueFerry](https://github.com/erikwb/blueferry) daemon (source in `~/blueferry`).
 It lists the newest 50 conversations, opens one to read it, and replies to one-to-one

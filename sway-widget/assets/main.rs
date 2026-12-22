@@ -1,7 +1,6 @@
 // Template: replace __NAME__ (binary/app_id suffix) and __TITLE__ (window title),
 // and set the initial size for the window mode you chose.
 mod lock;
-mod theme;
 mod ui;
 
 use std::path::PathBuf;

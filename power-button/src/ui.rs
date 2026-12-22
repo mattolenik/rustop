@@ -1,6 +1,6 @@
 use crate::power::{self, Choice};
-use crate::{sway_focus, theme};
-use eframe::egui::{self, Button, RichText, vec2};
+use crate::sway_focus;
+use eframe::egui::{self, Button, RichText, vec2, widget_style::WidgetState};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -24,8 +24,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        theme::apply(&cc.egui_ctx);
-        cc.egui_ctx.all_styles_mut(|s| s.visuals.text_cursor.blink = false);
+        rustop_theme::init(&cc.egui_ctx);
         let hibernate = Arc::new(Mutex::new(None));
         let (h, ctx) = (Arc::clone(&hibernate), cc.egui_ctx.clone());
         std::thread::spawn(move || {
@@ -53,20 +52,25 @@ impl App {
     }
 
     fn row(&mut self, ui: &mut egui::Ui, c: Choice) {
+        let t = rustop_theme::cur();
         let no_hibernate = match (c, self.hibernate.lock().unwrap().as_deref()) {
             (Choice::Hibernate, Some(ans)) if ans != "yes" => Some(ans.to_owned()),
             _ => None,
         };
         let failed = self.failed.as_ref().filter(|(f, _)| *f == c).map(|(_, e)| e.clone());
-        let glyph_color = if c == Choice::PowerOff { theme::RED } else { theme::BLUE };
+        // The button paints `raised` under its text except at rest; egui knows its state beforehand.
+        let state = ui.ctx().read_response(ui.next_auto_id()).map(|r| r.widget_state()).unwrap_or_default();
+        let fill = if state == WidgetState::Inactive { t.bg } else { t.raised };
+        let error = t.on(fill, t.error);
+        let glyph_color = if c == Choice::PowerOff { error } else { t.on(fill, t.blue) };
         let mut text = egui::text::LayoutJob::default();
         let font = egui::FontId::proportional(15.0);
         let fmt = |color| egui::TextFormat { font_id: font.clone(), color, ..Default::default() };
         let enabled = no_hibernate.is_none();
-        let dim = |col| if enabled { col } else { theme::OVERLAY0 };
+        let dim = |col| if enabled { col } else { t.dim };
         text.append(c.glyph(), 4.0, fmt(dim(glyph_color)));
         let label = if failed.is_some() { format!("{} failed", c.label()) } else { c.label().to_owned() };
-        text.append(&label, 12.0, fmt(if failed.is_some() { theme::RED } else { dim(theme::TEXT) }));
+        text.append(&label, 12.0, fmt(if failed.is_some() { error } else { dim(t.text) }));
 
         let mut r = ui.add_enabled(
             enabled,
@@ -78,7 +82,7 @@ impl App {
             ));
         }
         if let Some(e) = failed {
-            r = r.on_hover_text(RichText::new(e).color(theme::RED));
+            r = r.on_hover_text(RichText::new(e).color(t.error));
         }
         if r.clicked() {
             match power::run(c.argv()) {
@@ -102,8 +106,9 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let t = rustop_theme::cur();
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BASE).inner_margin(MARGIN))
+            .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = GAP;
                 for c in power::ALL {

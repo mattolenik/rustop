@@ -1,7 +1,6 @@
 mod lock;
 mod power;
 mod sway_focus;
-mod theme;
 mod ui;
 
 use std::path::PathBuf;

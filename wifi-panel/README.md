@@ -1,6 +1,6 @@
 # wifi-panel
 
-A small Wi-Fi popup for the sway/yambar desktop (Rust + eframe, Catppuccin Mocha).
+A small Wi-Fi popup for the sway/yambar desktop (Rust + eframe, colours from the [shared theme](../README.md#themes)).
 Lists networks, joins them (saved or new, with password), shows details, disconnects,
 forgets, toggles the radio and rescans. It talks to NetworkManager through `nmcli`.
 

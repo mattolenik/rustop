@@ -2,7 +2,7 @@
 use crate::maccel::{self, COMMON, Mode, Param, Set, State};
 use crate::curve;
 use crate::worker::{self, Cmd, Worker};
-use crate::{sway_focus, theme};
+use crate::sway_focus;
 use eframe::egui::{self, Align, Align2, Button, FontId, Layout, Rect, RichText, Sense, Shape, Slider, SliderClamping, Stroke, Ui, pos2, vec2};
 use std::sync::{
     Arc,
@@ -75,7 +75,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        theme::apply(&cc.egui_ctx);
+        rustop_theme::init(&cc.egui_ctx);
         // Read here, not on the worker: these files live in kernel memory, so it takes
         // microseconds and the first frame already has its final height.
         let state = maccel::read(&maccel::params_dir());
@@ -132,6 +132,7 @@ impl App {
     }
 
     fn draw(&mut self, ui: &mut Ui) {
+        let t = rustop_theme::cur();
         let state = self.state.clone();
         ui.horizontal(|ui| {
             ui.label(RichText::new(MOUSE).size(18.0));
@@ -148,7 +149,7 @@ impl App {
         let s = match state {
             Ok(s) => s,
             Err(e) => {
-                ui.label(RichText::new(e).color(theme::RED));
+                ui.label(RichText::new(e).color(t.error));
                 return;
             }
         };
@@ -171,7 +172,7 @@ impl App {
         }
         self.rows(ui, &s, "common", &COMMON);
         if let Some(e) = &self.error {
-            ui.label(RichText::new(e).color(theme::RED));
+            ui.label(RichText::new(e).color(t.error));
         }
     }
 
@@ -208,12 +209,14 @@ impl App {
 
 /// Sensitivity over input speed: X in blue, and Y in green when the Y/X ratio sets it apart.
 fn graph(ui: &mut Ui, s: &State) {
+    let t = rustop_theme::cur();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), GRAPH_HEIGHT), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 4.0, theme::MANTLE);
+    p.rect_filled(rect, 4.0, t.surface);
     let plot = Rect::from_min_max(rect.min + vec2(36.0, 10.0), rect.max - vec2(12.0, 20.0));
     let font = FontId::proportional(10.0);
-    let grid = Stroke::new(1.0, theme::SURFACE0);
+    let grid = Stroke::new(1.0, t.raised);
+    let [dim, green, blue] = [t.dim, t.green, t.blue].map(|c| t.on(t.surface, c));
 
     // Speed 0 is left out: no motion has it, and the Synchronous curve takes its logarithm.
     let curve: Vec<(f64, (f64, f64))> = (1..=128).map(|i| i as f64 * GRAPH_SPEED / 128.0).map(|x| (x, curve::sensitivity(s, x))).collect();
@@ -224,7 +227,7 @@ fn graph(ui: &mut Ui, s: &State) {
     for i in 0..=(top / step).round() as usize {
         let y = i as f64 * step;
         p.hline(plot.x_range(), at(0.0, y).y, grid);
-        p.text(at(0.0, y) - vec2(6.0, 0.0), Align2::RIGHT_CENTER, short(y), font.clone(), theme::OVERLAY0);
+        p.text(at(0.0, y) - vec2(6.0, 0.0), Align2::RIGHT_CENTER, short(y), font.clone(), dim);
     }
     for i in 0..=4 {
         let x = i as f64 * GRAPH_SPEED / 4.0;
@@ -235,15 +238,15 @@ fn graph(ui: &mut Ui, s: &State) {
             4 => (format!("{x} counts/ms"), Align2::RIGHT_TOP),
             _ => (x.to_string(), Align2::CENTER_TOP),
         };
-        p.text(at(x, 0.0) + vec2(0.0, 4.0), anchor, label, font.clone(), theme::OVERLAY0);
+        p.text(at(x, 0.0) + vec2(0.0, 4.0), anchor, label, font.clone(), dim);
     }
     let line = |points: Vec<egui::Pos2>, color| p.add(Shape::line(points, Stroke::new(1.5, color)));
     if s.get(Param::YxRatio) != 1.0 {
-        line(curve.iter().map(|&(x, (_, y))| at(x, y)).collect(), theme::GREEN);
-        p.text(plot.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, "Y", font.clone(), theme::GREEN);
-        p.text(plot.right_top() + vec2(-16.0, 2.0), Align2::RIGHT_TOP, "X", font, theme::BLUE);
+        line(curve.iter().map(|&(x, (_, y))| at(x, y)).collect(), green);
+        p.text(plot.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, "Y", font.clone(), green);
+        p.text(plot.right_top() + vec2(-16.0, 2.0), Align2::RIGHT_TOP, "X", font, blue);
     }
-    line(curve.iter().map(|&(x, (y, _))| at(x, y)).collect(), theme::BLUE);
+    line(curve.iter().map(|&(x, (y, _))| at(x, y)).collect(), blue);
 }
 
 impl eframe::App for App {
@@ -266,8 +269,9 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let t = rustop_theme::cur();
         let content = egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BASE).inner_margin(MARGIN))
+            .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
             .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.draw(ui)).content_size.y)
             .inner;
         self.typing = ui.ctx().text_edit_focused();

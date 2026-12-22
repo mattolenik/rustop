@@ -1,7 +1,7 @@
 //! The panel window.
 use crate::sunsetr::{self, Mode, State};
 use crate::worker::{self, Cmd, Msg, Worker};
-use crate::{sway_focus, theme};
+use crate::sway_focus;
 use eframe::egui::{self, Align, Button, Layout, RichText, Slider, Ui, vec2};
 use std::sync::{
     Arc,
@@ -75,7 +75,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        theme::apply(&cc.egui_ctx);
+        rustop_theme::init(&cc.egui_ctx);
         let worker = worker::spawn(cc.egui_ctx.clone());
         App {
             focused: false,
@@ -138,6 +138,7 @@ impl App {
     }
 
     fn draw(&mut self, ui: &mut Ui) {
+        let t = rustop_theme::cur();
         let now = Instant::now();
         let level = shown(self.brightness, self.brightness_set, self.brightness_held, now);
         title(ui, SUN, "Brightness", &level.map_or("--".into(), |v| format!("{v}%")));
@@ -155,13 +156,13 @@ impl App {
         }
         self.brightness_held = r.dragged();
         if let Some(e) = &self.brightness_error {
-            ui.label(RichText::new(e).color(theme::RED));
+            ui.label(RichText::new(e).color(t.error));
         }
 
         ui.add_space(10.0);
         title(ui, MOON, "Night light", "");
         if self.night == Some(None) {
-            ui.label(RichText::new("sunsetr is not running").color(theme::OVERLAY0));
+            ui.label(RichText::new("sunsetr is not running").color(t.dim));
         } else {
             let state = self.night.clone().flatten();
             let lit = state.as_ref().and_then(|s| sunsetr::mode(&s.preset));
@@ -188,10 +189,10 @@ impl App {
                 ui.label(format!("{k} K"));
             });
             let status = state.as_ref().map(sunsetr::status_line).unwrap_or_default();
-            ui.label(RichText::new(status).color(theme::OVERLAY0));
+            ui.label(RichText::new(status).color(t.dim));
         }
         if let Some(e) = &self.night_error {
-            ui.label(RichText::new(e).color(theme::RED));
+            ui.label(RichText::new(e).color(t.error));
         }
         let mut pause = self.pause;
         if ui.checkbox(&mut pause, "Off while an app is fullscreen").changed() {
@@ -231,8 +232,9 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let t = rustop_theme::cur();
         let content = egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BASE).inner_margin(MARGIN))
+            .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
             .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.draw(ui)).content_size.y)
             .inner;
         if std::env::var_os("BRIGHTNESS_PANEL_TIMING").is_some() {

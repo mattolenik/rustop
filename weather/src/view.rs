@@ -258,6 +258,16 @@ pub fn night_spans(d: &Day) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// The spans to draw on `surface`: the day on a dark scheme, the night on a light one,
+/// so night is always the darker of the two.
+pub fn shaded_spans(d: &Day, dark: bool) -> Vec<(f32, f32)> {
+    if !dark {
+        return night_spans(d);
+    }
+    let day = hour_of(&d.sunrise).zip(hour_of(&d.sunset));
+    day.filter(|(rise, set)| set > rise).into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,9 +631,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(night_spans(&d), vec![(0.0, 7.5), (16.25, 23.0)]);
+        assert_eq!(shaded_spans(&d, true), vec![(7.5, 16.25)]);
+        assert_eq!(shaded_spans(&d, false), night_spans(&d));
+        d.sunset = "2026-12-02T23:10".into(); // after the last hour: no evening span
+        assert_eq!(shaded_spans(&d, true).len(), 1);
         d.sunrise.clear();
         d.sunset.clear();
         assert!(night_spans(&d).is_empty());
+        assert!(shaded_spans(&d, true).is_empty());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::bt::{self, Bluez, Snapshot, Switch, Tone};
 use crate::worker::{self, Reply, Req};
-use crate::{sway_focus, theme};
+use crate::sway_focus;
 use eframe::egui::{self, Align, Color32, Label, Layout, RichText, Sense, Stroke, Vec2};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,8 +35,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        theme::apply(&cc.egui_ctx);
-        cc.egui_ctx.all_styles_mut(|s| s.visuals.text_cursor.blink = false);
+        rustop_theme::init(&cc.egui_ctx);
         let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
         let _ = tx.send(Req::Refresh);
         App {
@@ -134,12 +133,13 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let pal = rustop_theme::cur();
         let status = self
             .snap
             .as_ref()
             .map(|s| bt::status(s, self.unblocked_at.map(|t| t.elapsed())));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BASE).inner_margin(MARGIN))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(MARGIN))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = GAP;
                 self.header(ui, status.as_ref().map_or(Switch::Hidden, |s| s.switch));
@@ -149,14 +149,14 @@ impl eframe::App for App {
                 };
                 ui.horizontal(|ui| {
                     ui.set_height(LINE);
-                    ui.label(RichText::new(adapter).color(theme::OVERLAY0));
+                    ui.label(RichText::new(adapter).color(pal.dim));
                 });
                 if let Some(e) = &self.failed {
-                    ui.add(Label::new(RichText::new(e).color(theme::RED)).truncate());
+                    ui.add(Label::new(RichText::new(e).color(pal.error)).truncate());
                     return;
                 }
                 let Some(st) = status else {
-                    ui.label(RichText::new("Loading…").color(theme::OVERLAY0));
+                    ui.label(RichText::new("Loading…").color(pal.dim));
                     return;
                 };
                 ui.add(Label::new(RichText::new(&st.line).color(tone(st.tone))).wrap());
@@ -168,22 +168,24 @@ impl eframe::App for App {
 }
 
 fn tone(t: Tone) -> Color32 {
+    let pal = rustop_theme::cur();
     match t {
-        Tone::Dim => theme::OVERLAY0,
-        Tone::Text => theme::TEXT,
-        Tone::Warn => theme::YELLOW,
-        Tone::Bad => theme::RED,
-        Tone::Good => theme::GREEN,
+        Tone::Dim => pal.dim,
+        Tone::Text => pal.text,
+        Tone::Warn => pal.warn,
+        Tone::Bad => pal.error,
+        Tone::Good => pal.ok,
     }
 }
 
 /// The on/off switch: a small pill with a knob (wifi-panel's radio switch).
 fn toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let t = rustop_theme::cur();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(34.0, 18.0), Sense::click());
     let resp = resp.on_hover_text(if on { "Turn Bluetooth off" } else { "Turn Bluetooth on" });
     let p = ui.painter();
     let r = rect.height() / 2.0;
-    let (fill, knob) = if on { (theme::BLUE, theme::BASE) } else { (theme::SURFACE1, theme::OVERLAY0) };
+    let (fill, knob) = if on { (t.accent, t.bg) } else { (t.raised, t.on(t.raised, t.dim)) };
     p.rect(rect, r, fill, Stroke::NONE, egui::StrokeKind::Inside);
     let cx = if on { rect.right() - r } else { rect.left() + r };
     p.circle_filled(egui::pos2(cx, rect.center().y), r - 3.0, knob);

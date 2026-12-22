@@ -335,6 +335,7 @@ impl World {
             .env("XDG_RUNTIME_DIR", self.dir.join("run"))
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("XDG_STATE_HOME", home.join(".local/state"))
             .env("PATH", format!("{}:/usr/bin", self.dir.join("bin").display()))
             // An absolute path: the world's XDG_RUNTIME_DIR is not the desktop's.
             .env("WAYLAND_DISPLAY", display)
@@ -461,8 +462,8 @@ impl Drop for App {
 // The list and the grid are painted by hand, so nothing can be read as text. These
 // three probes are the only pixel checks; all rectangles are inside the popup's window.
 
-/// Catppuccin red, `theme::RED`: the failed-sync icon and today's circle.
-const RED: [u8; 3] = [0xf3, 0x8b, 0xa8];
+/// The default scheme's red (gruvbox-dark-medium): the failed-sync icon and today's circle.
+const RED: [u8; 3] = [0xfb, 0x49, 0x34];
 /// The footer strip, from the top of its two icon buttons to the window's bottom edge.
 const FOOTER_H: usize = 44;
 /// Top of the month grid's first row of cells, and the cells' height; valid while the

@@ -2,7 +2,7 @@ use crate::meter::{Meter, meter_source};
 use crate::pa::Snapshot;
 use crate::player::{self, NowPlaying};
 use crate::worker::{self, Cmd, Status};
-use crate::{icons, sway_focus, theme};
+use crate::{icons, sway_focus};
 use eframe::egui::{
     self, Align, Button, ColorImage, ComboBox, Label, Layout, RichText, Sense, Slider,
     TextureHandle, Ui, vec2,
@@ -89,7 +89,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        theme::apply(&cc.egui_ctx);
+        rustop_theme::init(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let (tx, rx) = worker::spawn(ctx.clone());
         let (icon_tx, icon_rx) = icons::spawn_loader(ctx.clone());
@@ -166,6 +166,7 @@ impl App {
     }
 
     fn draw(&mut self, ui: &mut Ui) {
+        let t = rustop_theme::cur();
         let now = self.player.lock().ok().and_then(|p| p.clone());
         if let Some(np) = now {
             heading(ui, "NOW PLAYING");
@@ -196,7 +197,7 @@ impl App {
                 return;
             }
             Status::Unreachable => {
-                ui.label(RichText::new("Audio server not reachable").color(theme::YELLOW));
+                ui.label(RichText::new("Audio server not reachable").color(t.warn));
                 footer(ui);
                 return;
             }
@@ -315,10 +316,10 @@ impl App {
             }
             let level = self.meter.as_ref().map_or(0.0, Meter::level);
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
-            ui.painter().rect_filled(rect, 3.0, theme::SURFACE0);
+            ui.painter().rect_filled(rect, 3.0, t.surface);
             let mut fill = rect;
             fill.set_width(rect.width() * level);
-            ui.painter().rect_filled(fill, 3.0, if level > 0.8 { theme::YELLOW } else { theme::GREEN });
+            ui.painter().rect_filled(fill, 3.0, t.on(t.surface, if level > 0.8 { t.warn } else { t.green }));
             ui.add_space(8.0);
         }
         footer(ui);
@@ -330,7 +331,8 @@ fn current_source(s: &Snapshot) -> Option<&crate::pa::Device> {
 }
 
 fn heading(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(11.0).strong().color(theme::OVERLAY0));
+    let t = rustop_theme::cur();
+    ui.label(RichText::new(text).size(11.0).strong().color(t.dim));
 }
 
 /// Lays `add` out left-aligned in the row's width minus `reserve` px, so it truncates.
@@ -345,8 +347,9 @@ fn left<R>(ui: &mut Ui, reserve: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// Mute toggle, slider and percent; returns (mute clicked, new volume).
 fn volume_row(ui: &mut Ui, sliders: &mut Sliders, key: String, glyphs: [&str; 2], muted: bool, volume: u8) -> (bool, Option<u8>) {
+    let t = rustop_theme::cur();
     ui.horizontal(|ui| {
-        let (glyph, color, tip) = if muted { (glyphs[1], theme::RED, "Unmute") } else { (glyphs[0], theme::TEXT, "Mute") };
+        let (glyph, color, tip) = if muted { (glyphs[1], t.red, "Unmute") } else { (glyphs[0], t.text, "Mute") };
         let mute = ui.add(Button::new(RichText::new(glyph).size(18.0).color(color)).frame(false)).on_hover_text(tip).clicked();
         let mut v = sliders.set.get(&key).map_or(volume.min(100), |(v, _)| *v);
         ui.spacing_mut().slider_width = (ui.available_width() - 48.0).max(40.0);
@@ -395,8 +398,9 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let t = rustop_theme::cur();
         let content = egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BASE).inner_margin(MARGIN))
+            .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
             .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.draw(ui)).content_size.y)
             .inner;
         // Content height doesn't depend on the window height, so one resize settles it.

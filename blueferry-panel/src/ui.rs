@@ -1,8 +1,8 @@
 use crate::wire::{self, Thread, Tone};
 use crate::worker::{self, Reply, Req, Snapshot};
 use crate::setup::Setup;
-use crate::{sway_focus, theme};
-use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, vec2};
+use crate::sway_focus;
+use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, vec2};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -48,8 +48,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        theme::apply(&cc.egui_ctx);
-        cc.egui_ctx.all_styles_mut(|s| s.visuals.text_cursor.blink = false);
+        rustop_theme::init(&cc.egui_ctx);
         let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
         let _ = tx.send(Req::Refresh);
         App {
@@ -162,10 +161,11 @@ impl App {
     }
 
     fn setup(&mut self, ui: &mut egui::Ui, mut setup: Setup) {
+        let t = rustop_theme::cur();
         if setup.finished() {
-            header(ui, "Paired", theme::GREEN);
+            header(ui, "Paired", t.ok);
         } else {
-            header(ui, "Not set up", theme::YELLOW);
+            header(ui, "Not set up", t.warn);
         }
         let (reqs, leave) = setup.show(ui);
         for req in reqs {
@@ -179,24 +179,25 @@ impl App {
     }
 
     fn list(&mut self, ui: &mut egui::Ui) {
+        let pal = rustop_theme::cur();
         let (text, color) = match &self.snap {
-            None => ("Loading…".to_owned(), theme::OVERLAY0),
-            Some(Err(e)) => (e.clone(), theme::RED),
+            None => ("Loading…".to_owned(), pal.dim),
+            Some(Err(e)) => (e.clone(), pal.error),
             Some(Ok(s)) => {
                 let (text, tone) = wire::status_line(&s.status);
                 (text, tone_color(tone))
             }
         };
         if self.unlocking {
-            header(ui, "Unlocking history…", theme::YELLOW);
+            header(ui, "Unlocking history…", pal.warn);
         } else {
             header(ui, &text, color);
         }
         if let Some(why) = self.locked().filter(|_| !self.unlocking).map(str::to_owned) {
             let why = if why.is_empty() { "The saved history is locked until the desktop keyring opens it.".to_owned() } else { why };
-            ui.add(Label::new(RichText::new(why).size(12.5).color(theme::OVERLAY0)).wrap());
+            ui.add(Label::new(RichText::new(why).size(12.5).color(pal.dim)).wrap());
             if let Some(e) = &self.unlock_error {
-                ui.add(Label::new(RichText::new(e).size(12.5).color(theme::RED)).wrap());
+                ui.add(Label::new(RichText::new(e).size(12.5).color(pal.error)).wrap());
             }
             if ui.button("Unlock history").clicked() {
                 self.unlock();
@@ -204,10 +205,10 @@ impl App {
         }
         match &self.snap {
             Some(Ok(Snapshot { threads: Err(e), .. })) => {
-                ui.add(Label::new(RichText::new(e).color(theme::RED)).wrap());
+                ui.add(Label::new(RichText::new(e).color(pal.error)).wrap());
             }
             Some(Ok(_)) if self.threads().is_empty() && self.locked().is_none() => {
-                ui.label(RichText::new("No conversations yet").color(theme::OVERLAY0));
+                ui.label(RichText::new("No conversations yet").color(pal.dim));
             }
             _ => {}
         }
@@ -226,6 +227,7 @@ impl App {
     }
 
     fn thread(&mut self, ui: &mut egui::Ui, t: &Thread) {
+        let pal = rustop_theme::cur();
         ui.horizontal(|ui| {
             ui.set_height(HEADER);
             if ui.button("‹").on_hover_text("Back (Esc)").clicked() {
@@ -237,7 +239,7 @@ impl App {
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             self.composer(ui, t);
             if let Some(e) = &self.send_error {
-                ui.add(Label::new(RichText::new(e).size(12.5).color(theme::RED)).wrap());
+                ui.add(Label::new(RichText::new(e).size(12.5).color(pal.error)).wrap());
             }
             egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -250,14 +252,21 @@ impl App {
     }
 
     fn composer(&mut self, ui: &mut egui::Ui, t: &Thread) {
+        let pal = rustop_theme::cur();
         if !t.can_reply {
             let why = if t.is_group { "Group conversation: reply on the iPhone" } else { "Reply on the iPhone" };
-            ui.label(RichText::new(why).size(12.5).color(theme::OVERLAY0));
+            ui.label(RichText::new(why).size(12.5).color(pal.dim));
             return;
         }
         let hint = if self.sending { "Sending…" } else { "Message" };
         let field = egui::TextEdit::singleline(&mut self.draft).hint_text(hint).desired_width(f32::INFINITY);
-        let resp = ui.add_enabled(!self.sending, field);
+        let resp = ui
+            .scope(|ui| {
+                // At rest a field has a button's fill; the outline tells them apart.
+                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, pal.raised);
+                ui.add_enabled(!self.sending, field)
+            })
+            .inner;
         if resp.changed() {
             self.send_error = None;
         }
@@ -330,8 +339,9 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let pal = rustop_theme::cur();
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BASE).inner_margin(MARGIN))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(MARGIN))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = GAP;
                 if let Some(setup) = self.setup.take() {
@@ -361,26 +371,28 @@ fn header(ui: &mut egui::Ui, status: &str, color: Color32) {
 }
 
 fn tone_color(t: Tone) -> Color32 {
+    let pal = rustop_theme::cur();
     match t {
-        Tone::Good => theme::GREEN,
-        Tone::Warn => theme::YELLOW,
-        Tone::Bad => theme::RED,
+        Tone::Good => pal.ok,
+        Tone::Warn => pal.warn,
+        Tone::Bad => pal.error,
     }
 }
 
 /// One conversation: unread dot, name and time, then the newest message.
 fn row(ui: &mut egui::Ui, t: &Thread) -> egui::Response {
+    let pal = rustop_theme::cur();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
     }
     let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(rect, 6.0, theme::SURFACE0);
-    }
+    let fill = if resp.hovered() { pal.surface } else { pal.bg };
+    let dim = pal.on(fill, pal.dim);
+    p.rect_filled(rect, 6.0, fill);
     let (top, bottom) = (rect.top() + 14.0, rect.bottom() - 13.0);
     if t.unread() {
-        p.circle_filled(egui::pos2(rect.left() + 8.0, top), 3.5, theme::BLUE);
+        p.circle_filled(egui::pos2(rect.left() + 8.0, top), 3.5, pal.on(fill, pal.accent));
     }
     let right = rect.right() - 8.0;
     let time = p.text(
@@ -388,14 +400,14 @@ fn row(ui: &mut egui::Ui, t: &Thread) -> egui::Response {
         Align2::RIGHT_CENTER,
         wire::when(&t.last_ts, false),
         FontId::proportional(11.5),
-        theme::OVERLAY0,
+        dim,
     );
     let x = rect.left() + 18.0;
-    clipped(ui, egui::pos2(x, top), time.left() - 8.0 - x, &t.name, 14.5, theme::TEXT);
+    clipped(ui, egui::pos2(x, top), time.left() - 8.0 - x, &t.name, 14.5, pal.text);
     if let Some(m) = t.messages.last() {
         let body = m.body.split_whitespace().collect::<Vec<_>>().join(" ");
         let preview = if m.outgoing { format!("You: {body}") } else { body };
-        clipped(ui, egui::pos2(x, bottom), right - x, &preview, 12.5, theme::OVERLAY0);
+        clipped(ui, egui::pos2(x, bottom), right - x, &preview, 12.5, dim);
     }
     resp
 }
@@ -410,14 +422,15 @@ fn clipped(ui: &egui::Ui, at: egui::Pos2, width: f32, text: &str, size: f32, col
 
 /// One message: mine on the right, theirs on the left with the sender's name in a group.
 fn bubble(ui: &mut egui::Ui, m: &wire::Message) {
+    let t = rustop_theme::cur();
     const PAD: i8 = 9;
     let time = wire::when(&m.timestamp, true);
     let width = |text: &str, size: f32| {
-        ui.fonts_mut(|f| f.layout(text.to_owned(), FontId::proportional(size), theme::TEXT, BUBBLE)).size().x
+        ui.fonts_mut(|f| f.layout(text.to_owned(), FontId::proportional(size), t.text, BUBBLE)).size().x
     };
     // Measured first: a bubble on the right has to know its width to start there.
     let inner = width(&m.body, 13.5).max(width(&time, 10.5)).max(width(&m.sender, 11.5));
-    let fill = if m.outgoing { theme::SURFACE1 } else { theme::SURFACE0 };
+    let fill = if m.outgoing { t.raised } else { t.surface };
     ui.horizontal(|ui| {
         if m.outgoing {
             ui.add_space((ui.available_width() - inner - 2.0 * f32::from(PAD)).max(0.0));
@@ -427,10 +440,10 @@ fn bubble(ui: &mut egui::Ui, m: &wire::Message) {
                 ui.set_max_width(inner);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 if !m.sender.is_empty() {
-                    ui.label(RichText::new(&m.sender).size(11.5).color(theme::BLUE));
+                    ui.label(RichText::new(&m.sender).size(11.5).color(t.on(fill, t.blue)));
                 }
                 ui.add(Label::new(RichText::new(&m.body).size(13.5)).wrap());
-                ui.label(RichText::new(time).size(10.5).color(theme::OVERLAY0));
+                ui.label(RichText::new(time).size(10.5).color(t.on(fill, t.dim)));
             });
         });
     });

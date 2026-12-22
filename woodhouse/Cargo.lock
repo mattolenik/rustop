@@ -1526,6 +1526,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustop-theme"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "libc",
+]
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2383,6 +2391,7 @@ dependencies = [
  "libc",
  "numbat",
  "resvg",
+ "rustop-theme",
  "serde_json",
  "smithay-client-toolkit",
  "wayland-backend",

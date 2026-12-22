@@ -225,6 +225,12 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
 
     let ctx = app.ctx.clone();
     theme::apply(&ctx);
+    // Watch first, so a change made in between is not missed.
+    let theme_tx = app.tx.clone();
+    rustop_theme::watch(move || {
+        let _ = theme_tx.send(Msg::Theme);
+    });
+    rustop_theme::apply(&ctx);
     // Warm-up: build the font atlas now, not on the first show; Gl keeps it for the first paint.
     let out = ctx.run_pass(raw_input((1920, 1080), 1, start, Vec::new()), |ctx| {
         ui::launcher(ctx, &mut app.daemon, &app.icons, &HashMap::new());
@@ -374,6 +380,12 @@ impl App {
             }
             Msg::Paste(t) if self.daemon.view() == View::Launcher => self.push(vec![egui::Event::Paste(t)]),
             Msg::Paste(_) => {}
+            // While hidden there is nothing to redraw; the next show draws with the new visuals.
+            Msg::Theme => {
+                rustop_theme::apply(&self.ctx);
+                self.dirty |= self.daemon.view() != View::Hidden;
+                return;
+            }
             m => {
                 let new_names = matches!(m, Msg::Apps(_) | Msg::Sway(_));
                 if matches!(m, Msg::Apps(_)) {

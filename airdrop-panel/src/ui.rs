@@ -1,5 +1,5 @@
 use crate::bt::{self, Snapshot, Tone};
-use crate::{sway_focus, theme, worker};
+use crate::{sway_focus, worker};
 use eframe::egui::{self, Label, RichText};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,8 +28,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        theme::apply(&cc.egui_ctx);
-        cc.egui_ctx.all_styles_mut(|s| s.visuals.text_cursor.blink = false);
+        rustop_theme::init(&cc.egui_ctx);
         let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
         let _ = tx.send(());
         App {
@@ -81,8 +80,9 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let t = rustop_theme::cur();
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BASE).inner_margin(MARGIN))
+            .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = GAP;
                 ui.horizontal(|ui| {
@@ -90,10 +90,10 @@ impl eframe::App for App {
                     ui.label(RichText::new("AirDrop").size(17.0));
                 });
                 let (line, color) = match self.snap.as_ref().map(bt::status) {
-                    None => ("Loading…", theme::OVERLAY0),
-                    Some((line, Tone::Warn)) => (line, theme::YELLOW),
-                    Some((line, Tone::Bad)) => (line, theme::RED),
-                    Some((line, Tone::Good)) => (line, theme::GREEN),
+                    None => ("Loading…", t.dim),
+                    Some((line, Tone::Warn)) => (line, t.warn),
+                    Some((line, Tone::Bad)) => (line, t.error),
+                    Some((line, Tone::Good)) => (line, t.ok),
                 };
                 ui.add(Label::new(RichText::new(line).color(color)).wrap());
             });

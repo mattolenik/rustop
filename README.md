@@ -3,10 +3,13 @@
 A desktop for [sway](https://swaywm.org/) in small native programs: a status bar, a launcher
 and window switcher, a notification daemon, and a set of popups the bar opens (calendar,
 weather, volume, Wi-Fi, Bluetooth, brightness, processes, messages, power). Everything is Rust
-with [egui](https://github.com/emilk/egui), in the Catppuccin Mocha palette, and built to use
-no CPU while it sits idle.
+with [egui](https://github.com/emilk/egui). They share one base16 [colour theme](#themes) that
+you can switch while they run, and are built to use no CPU while they sit idle.
 
 ![The right end of the bar with the calendar popup open under the clock](statusbar/docs/screenshots/desktop.png)
+
+The screenshots, except the theme picker's, predate the theme system and show the earlier fixed
+palette.
 
 Each product is its own Cargo project in its own folder, with its own `Cargo.lock`, tests and
 `Makefile`. This file is the manual for all of them. Every screenshot below was taken on an
@@ -20,12 +23,14 @@ off-screen sway with sample data.
 - [Install](#install)
 - [Sway setup](#sway-setup)
 - [How the popups behave](#how-the-popups-behave)
+- [Themes](#themes)
 - Manual: [statusbar](#statusbar) · [woodhouse](#woodhouse) · [notifications](#notifications) ·
   [activity-monitor](#activity-monitor) · [weather](#weather) · [fantical](#fantical) ·
   [volume-panel](#volume-panel) · [brightness-panel](#brightness-panel) ·
   [wifi-panel](#wifi-panel) · [bluetooth-panel](#bluetooth-panel) ·
   [airdrop-panel](#airdrop-panel) · [blueferry-panel](#blueferry-panel) ·
-  [maccel-panel](#maccel-panel) · [power-button](#power-button)
+  [maccel-panel](#maccel-panel) · [power-button](#power-button) ·
+  [theme-panel](#theme-panel) · [themed](#themed)
 - [Built for one machine](#built-for-one-machine)
 - [Development](#development)
 
@@ -47,6 +52,9 @@ off-screen sway with sample data.
 | [blueferry-panel](#blueferry-panel) | iPhone messages through BlueFerry | The bar's messages item |
 | [maccel-panel](#maccel-panel) | Mouse acceleration curve editor | The bar's mouse item |
 | [power-button](#power-button) | Lock, log out, suspend, hibernate, reboot, power off | The bar's power item |
+| [theme-panel](#theme-panel) | Picks the colour scheme | A sway keybinding |
+| [themed](#themed) | Theme daemon: switches the scheme for everything else | Started by systemd; a Unix socket |
+| `rustop-theme` | Not a program: the colour-theme library the others are built with | |
 | `sway-widget` | Not a program: the Claude skill and templates for writing a new widget | |
 
 ## Requirements
@@ -93,10 +101,12 @@ program behind it is installed.
 | blueferry-panel | `blueferry`, `busctl`, `gdbus` | The [BlueFerry](https://github.com/erikwb/blueferry) backend and a paired iPhone |
 | maccel-panel | `maccel` | The [maccel](https://github.com/Gnarus-G/maccel) kernel module; your user in the `maccel` group |
 | power-button | `swaylock`, `systemctl`, `busctl`, `setsid` | systemd-logind |
+| theme-panel | `swaymsg` | `themed`'s socket |
+| themed | | A systemd user session, to start it as a service; `socat` only if you switch from scripts |
 
 Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
 `wireplumber` (`wpctl`), `playerctl`, `pavucontrol`, `ddcutil`, `bluez-utils`, `vdirsyncer`,
-`libnotify`, `wl-clipboard`, `fd`, `plocate`, `swaylock`, `xdg-utils`, `ghostty`, `firefox`.
+`libnotify`, `wl-clipboard`, `fd`, `plocate`, `swaylock`, `xdg-utils`, `ghostty`, `firefox`, `socat`.
 `sunsetr`, `maccel`, `owly` and BlueFerry are installed from their own projects.
 
 ## Build and test
@@ -118,7 +128,8 @@ mouse driver, or an off-screen desktop) are marked `#[ignore]`, so `make test` s
 those by hand with `cargo test -- --ignored` after reading the project's own README.
 
 The root `Makefile` treats every folder that has a `Makefile` as a project, so a new widget
-joins `make build`, `make test` and `make install` by having one.
+joins `make build`, `make test` and `make install` by having one. `rustop-theme` is a library,
+so its `install` does nothing.
 
 ## Install
 
@@ -127,7 +138,7 @@ make install              # every project
 make install-weather      # one project
 ```
 
-Each project's `install` target builds its release binaries with the versions in its
+Each program's `install` target builds its release binaries with the versions in its
 `Cargo.lock` and copies them, with the project's `*-toggle` and `*-detach` scripts, to
 `~/.local/bin`. `make install` inside a project folder does the same for that project. To
 install somewhere else, set `PREFIX`: `make install PREFIX=$HOME/opt` puts everything in
@@ -135,13 +146,15 @@ install somewhere else, set `PREFIX`: `make install PREFIX=$HOME/opt` puts every
 
 A program that is running keeps running the old binary until it is restarted.
 
-Three products need one more step:
+Four products need one more step:
 
 - **notifications**: let D-Bus start it on demand.
   `install -Dm644 notifications/assets/org.freedesktop.Notifications.service ~/.local/share/dbus-1/services/org.freedesktop.Notifications.service`
   (the file names `/home/matt/.local/bin/notifications`; change the path for another user).
 - **weather**: run the cache daemon as a user service.
   `install -Dm644 weather/systemd/weatherd.service ~/.config/systemd/user/weatherd.service && systemctl --user enable --now weatherd`
+- **themed**: run the theme daemon as a user service.
+  `install -Dm644 themed/systemd/themed.service ~/.config/systemd/user/themed.service && systemctl --user enable --now themed`
 - **brightness-panel**: give sunsetr the presets the On and Off buttons use.
   `mkdir -p ~/.config/sunsetr && cp -rn brightness-panel/assets/sunsetr/. ~/.config/sunsetr/`
   The sample config's coordinates are Seattle's; the panel replaces them with the weather
@@ -152,8 +165,9 @@ Three products need one more step:
 sway's `PATH` does not include `~/.local/bin`, so use absolute paths.
 
 ```
-# The bar and the notification daemon, restarted two seconds after a crash
-exec sh -c 'until /home/matt/.local/bin/statusbar; do sleep 2; done'
+# The bar and the notification daemon, restarted two seconds after a crash.
+# The bar waits for the theme daemon first.
+exec sh -c 'systemctl --user start themed.service; until /home/matt/.local/bin/statusbar; do sleep 2; done'
 exec sh -c '[ "$WLR_BACKENDS" = headless ] || until /home/matt/.local/bin/notifications; do sleep 2; done'
 
 # Woodhouse: one daemon per sway; `woodhouse apps|windows` starts it again if it died
@@ -165,6 +179,8 @@ bindsym Mod1+Tab exec /home/matt/.local/bin/woodhouse windows
 bindsym Mod1+Shift+Tab exec /home/matt/.local/bin/woodhouse windows --prev
 bindsym $mod+Shift+v exec /home/matt/.local/bin/woodhouse clipboard
 bindsym $mod+c exec ~/.local/bin/fantical-toggle
+# The theme picker has no bar item; the key is only a suggestion
+bindsym $mod+t exec ~/.local/bin/theme-panel-toggle
 
 # Clicking another window closes an open popup only with this
 focus_follows_mouse no
@@ -182,18 +198,24 @@ for_window [app_id="me.olenik.bluetooth-panel"] floating enable, sticky enable, 
 for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 98, move position 3852 0
 for_window [app_id="me.olenik.blueferry-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
 for_window [app_id="me.olenik.power-button"] floating enable, sticky enable, resize set 200 230, move position 4910 0
+for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resize set 400 640, move position 4710 0
 for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move position center
 ```
 
+The bar's line starts [themed](#themed) and waits until it is ready, so the saved scheme is
+settled before the bar is first drawn. The wait is at most 5 seconds (the unit's start
+timeout), and the bar starts even if `themed` fails or is not installed.
+
 ## How the popups behave
 
-Every popup (all products except statusbar, woodhouse and notifications) follows the same
-rules:
+Every popup (all products except statusbar, woodhouse, notifications and themed) follows the
+same rules:
 
 - **One instance.** A second copy exits at once; the lock is `$XDG_RUNTIME_DIR/<name>.lock`.
 - **Toggle.** `<name>-toggle` closes the popup if it is open and starts it otherwise. The bar
-  runs these scripts; you can bind them to keys too.
+  runs these scripts (theme-panel has no bar item); you can bind them to keys too.
 - **Escape** goes back one step (a typed search, an open detail view), then closes the popup.
+  In [theme-panel](#theme-panel) it also puts the previous scheme back.
 - **Clicking elsewhere** closes it, but only when sway's config has `focus_follows_mouse no`;
   otherwise the pointer passing over another window would close it. A popup stays open while
   you are in the middle of something: typing a Wi-Fi password, writing a reply.
@@ -201,6 +223,50 @@ rules:
   the ×) that turns the popup into a tiled column at the nearer edge of the workspace. A
   detached window no longer closes on Escape or on a click elsewhere, and cannot be reattached.
 - **Floating and position** come from the `for_window` rules above, not from the programs.
+
+## Themes
+
+All the programs take their colours from one [base16](https://github.com/tinted-theming/home)
+scheme, through the `rustop-theme` library. A switch repaints the running ones at once. The
+default is `gruvbox-dark-medium`. Pick a scheme in [theme-panel](#theme-panel); [themed](#themed)
+saves it.
+
+33 schemes are built in, dark and light:
+
+| Family | Schemes |
+|---|---|
+| Gruvbox | 7: dark hard, medium, soft and pale; light hard, medium and soft |
+| Atelier | 20: cave, dune, estuary, forest, heath, lakeside, plateau, savanna, seaside and sulphurpool, each dark and light |
+| Tomorrow | 3: Tomorrow, Tomorrow Night, Tomorrow Night Eighties |
+| Solarized | 2: dark and light |
+| Twilight | 1 |
+
+They are unmodified files from [tinted-theming/schemes](https://github.com/tinted-theming/schemes),
+MIT-licensed; see [SOURCE.md](rustop-theme/schemes/SOURCE.md).
+
+**Your own schemes.** Put a base16 YAML file (either layout: colours under `palette:`, or the
+older flat one) in `~/.config/rustop/themes/` (`$XDG_CONFIG_HOME/rustop/themes/`). Its file name
+without `.yaml` is its id, and a file with a built-in's id replaces the built-in. A file missing
+one of the 16 colours, or larger than 64 KiB, is skipped. Reopen the picker to see a new file.
+The folder is not watched: after editing the scheme in use, select it again (click its row in
+the picker, or send a `set` of the same id) to re-apply it everywhere.
+
+**Readability.** Colours come from the scheme. Where text would fall below a 3:1 contrast ratio
+against its background they are adjusted, so a few colours in some schemes differ, and secondary
+text is a blend of two of the scheme's greys.
+
+**From a script.** Send `themed` a `set` request (the whole protocol is in
+[themed/API.md](themed/API.md)):
+
+```sh
+printf '{"set":"solarized-light"}\n' | socat - UNIX-CONNECT:"$XDG_RUNTIME_DIR/themed.sock"
+```
+
+The chosen id is kept on one line in `~/.local/state/rustop/theme`
+(`$XDG_STATE_HOME/rustop/theme`). Treat that file as read only: `themed` is the one that writes
+it. If `themed` is not running, the programs keep their colours and only switching stops.
+
+sway itself, the terminal and other applications are not themed.
 
 ## statusbar
 
@@ -454,8 +520,8 @@ Wi-Fi through NetworkManager.
 ![The Wi-Fi panel](wifi-panel/docs/screenshots/wifi-panel.png)
 
 - Click a network to join it. A new secured network asks for its password.
-- Click the connected network (in blue), or right-click any saved one, for its details. From
-  there you can connect, disconnect, or forget it.
+- Click the connected network (in the accent colour), or right-click any saved one, for its
+  details. From there you can connect, disconnect, or forget it.
 - The switch at the top right turns the Wi-Fi radio on and off; the arrow beside it rescans.
 - **Network settings** opens `nmtui` in a terminal for everything else.
 
@@ -521,6 +587,39 @@ Six actions: Lock, Log out, Suspend, Hibernate, Reboot, Power off. **A click act
 nothing asks for confirmation.** Hibernate is greyed out when systemd-logind says the machine
 cannot hibernate. If a command cannot be started, its row turns red and says so.
 
+## theme-panel
+
+Picks the colour scheme for all the programs.
+
+![The theme picker: dark schemes listed with their colours, the current one marked](theme-panel/docs/screenshots/theme-panel.png)
+
+The schemes are listed by name in two groups, Dark and Light, each with a strip of its
+background and eight hues. A dot marks the saved one.
+
+- Up and Down, or a click, apply a scheme at once, so you see it on everything that is open.
+- Enter closes the popup and keeps the scheme. So does `theme-panel-toggle`, and clicking
+  elsewhere.
+- Escape puts back the scheme that was in use when the popup opened, then closes.
+
+It switches through [themed](#themed). Without it the list still shows, under the line
+"themed isn't running", and choosing changes nothing. See [Sway setup](#sway-setup) for its
+key and window rule.
+
+## themed
+
+The theme daemon, the one writer of the saved scheme. It listens on
+`$XDG_RUNTIME_DIR/themed.sock` for three requests: `get` (the scheme in use), `set` (switch)
+and `list` (all schemes); the protocol is in [themed/API.md](themed/API.md). The programs do not
+talk to it: they watch the saved file, so they keep their colours when it is down.
+
+At startup it writes the default over a missing or unknown choice, then tells systemd it is
+ready, which is what lets the bar wait for it. It takes no arguments and has no config file;
+its log is in `journalctl --user -u themed`.
+
+A second `themed` exits at once. So if you start one by hand and then start the systemd unit,
+the unit's instance exits, and systemd retries it every 5 seconds until you stop the one you
+started.
+
 ## Built for one machine
 
 These were written for one desktop, and some of that is still in the code. To use them
@@ -539,7 +638,8 @@ elsewhere, expect to change:
 
 - **Layout.** One folder per product: `src/`, `scripts/` (the toggle and detach scripts),
   `docs/screenshots/`, and often `docs/superpowers/` with the design notes and plans it was
-  built from. Eight products have a README of their own with more detail than this manual.
+  built from. Ten products have a README of their own with more detail than this manual.
+  `rustop-theme/` is the colour-theme library they all depend on by path.
 - **Never test on the live session.** Anything that opens windows, clicks or places popups
   runs on an off-screen sway: `statusbar/scripts/headless start`, then
   `eval "$(statusbar/scripts/headless env)"`. [statusbar/AGENTS.md](statusbar/AGENTS.md) has
@@ -548,6 +648,7 @@ elsewhere, expect to change:
   `examples/fake_sunsetr`, and `maccel-panel/dev/stubs` let those panels run without a phone,
   a DDC monitor or the driver.
 - **A new widget.** `sway-widget/SKILL.md` describes the conventions and `sway-widget/assets/`
-  holds the templates (single-instance lock, theme, toggle scripts). Copy another widget's
+  holds the templates (single-instance lock, window setup, theme example, toggle scripts).
+  Colours come from `rustop-theme`; a widget defines none of its own. Copy another widget's
   `Makefile`, and name the new widget's scripts in its `install` target, so the root
   `make build`, `make test` and `make install` pick it up.

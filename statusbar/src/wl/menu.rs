@@ -108,7 +108,7 @@ impl App {
     /// gives back the keyboard.
     pub(super) fn draw_menu(&mut self, ctx: &egui::Context, draw: &mut dyn FnMut(&egui::Context, &str) -> Option<egui::Vec2>, time: Option<f64>) -> Option<Duration> {
         let (Some(m), Some(gl)) = (&mut self.menu, &mut self.gl) else { return None };
-        let Some((w, h)) = m.size else { return None };
+        let (w, h) = m.size?;
         let wake = (!m.events.is_empty()).then_some(super::MIN_FRAME);
         let mut raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),

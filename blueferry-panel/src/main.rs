@@ -1,7 +1,6 @@
 mod lock;
 mod setup;
 mod sway_focus;
-mod theme;
 mod ui;
 mod wire;
 mod worker;

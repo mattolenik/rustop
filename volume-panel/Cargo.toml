@@ -8,6 +8,7 @@ libc = "0.2"
 resvg = { version = "0.46", default-features = false }
 serde_json = "1"
 eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts"] }
+rustop-theme = { path = "../rustop-theme" }
 
 [profile.release]
 strip = true

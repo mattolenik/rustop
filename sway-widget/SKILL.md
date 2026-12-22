@@ -1,6 +1,6 @@
 ---
 name: sway-widget
-description: Build a small native desktop app ("widget") for Matt's sway/yambar Linux desktop in the style of ~/widgets/rustop/activity-monitor and ~/widgets/rustop/fantical — Rust + eframe/egui, Catppuccin Mocha theme, single instance, opened from a yambar click or a sway keybinding as a tiled pull-out or a floating popup, near-zero idle CPU. Use this whenever Matt wants a new widget, popup, panel, mini app, tray-style tool or bar-launched utility on his Linux desktop (a clipboard viewer, network panel, timer, notes popup, volume mixer, system info…), wants one of the existing widgets extended or rewired, or says "like activity-monitor/fantical", even if he doesn't say "widget" or name Rust/eframe.
+description: Build a small native desktop app ("widget") for Matt's sway/yambar Linux desktop in the style of ~/widgets/rustop/activity-monitor and ~/widgets/rustop/fantical — Rust + eframe/egui, the shared rustop colour theme, single instance, opened from a yambar click or a sway keybinding as a tiled pull-out or a floating popup, near-zero idle CPU. Use this whenever Matt wants a new widget, popup, panel, mini app, tray-style tool or bar-launched utility on his Linux desktop (a clipboard viewer, network panel, timer, notes popup, volume mixer, system info…), wants one of the existing widgets extended or rewired, or says "like activity-monitor/fantical", even if he doesn't say "widget" or name Rust/eframe.
 ---
 
 # Sway widgets: tiny native apps for Matt's desktop
@@ -22,7 +22,7 @@ Read the relevant one when a detail below isn't enough; they are small (≈2.5k 
 The point of a widget is a quick glance-and-go tool that feels native and costs
 nothing while open. That drives every choice below.
 
-- **Rust 2024 + `eframe = "0.37"`**, winit + native Wayland. activity-monitor moved
+- **Rust 2024 + `eframe = "0.38"`**, winit + native Wayland. activity-monitor moved
   to a trimmed `glow` build on 2026-12-01 (plan: `docs/superpowers/plans/2026-12-01-egui-glow.md`
   in that repo); fantical is still on the default wgpu build.
   Measured on activity-monitor (60 s idle, 640 px column): wgpu 218 MiB VRAM + 4 MiB GTT,
@@ -34,7 +34,7 @@ nothing while open. That drives every choice below.
   (~34 MB PSS) were the same. wgpu's excess is its allocator pre-reserving 128 + 64 MiB
   blocks (`MemoryHints::Performance`), not Vulkan. radeonsi GL is not going away, and he
   chose glow for the statusbar (`~/widgets/rustop/statusbar/docs/research/2026-12-01-renderer-backends.md`).
-  Glow build: `eframe = { version = "0.37", default-features = false, features = ["glow", "accesskit",
+  Glow build: `eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit",
   "wayland", "default_fonts"] }`; add `"clipboard"` if it has text fields. If staying on
   wgpu, set 4 MiB blocks instead (~23 MB VRAM):
   ```rust
@@ -56,8 +56,18 @@ nothing while open. That drives every choice below.
 - **Minimal dependencies.** `libc` for `flock`; anything else needs a reason in the
   commit message. Prefer a few lines over a crate; prefer an existing system tool's
   data (`/proc`, `/sys`, vdirsyncer's `.ics` files, `nmcli`, …) over reimplementing it.
-- **Looks like the bar.** Catppuccin Mocha + MesloLGM Nerd Font
-  (`/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf`), dark, dense. Times are
+- **Looks like the bar.** Colours and the MesloLGM Nerd Font come from the shared crate
+  `~/widgets/rustop/rustop-theme` (example: `assets/theme.rs`):
+  - depend on it by path (`rustop-theme = { path = "../rustop-theme" }`);
+  - call `rustop_theme::init(&cc.egui_ctx)` once at startup (an app that loads its own fonts
+    calls `follow` instead of `init`), and never `ctx.set_visuals` afterwards;
+  - read colours from `rustop_theme::cur()` at draw time; never define or store a colour
+    (rebuild a texture that has one baked in when the palette changes);
+  - use `accent`, `warn`, `error`, `ok` only where the colour carries that meaning, the hue
+    names (`blue`, `yellow`, …) otherwise;
+  - pass any hue or dim text drawn on a hovered or selected fill through `t.on(fill, colour)`.
+
+  Dense layout. Times are
   24-hour (`%H:%M`, en dash for ranges) because the bar clock is. Locale is en_US,
   weeks start Sunday, local zone from `/etc/localtime`.
 - **Single instance** via an exclusive `flock` on `$XDG_RUNTIME_DIR/<name>.lock`; a
@@ -65,8 +75,8 @@ nothing while open. That drives every choice below.
 - **App id `me.olenik.<name>`**, title-cased window title. sway rules key on the id.
 - **Idle at ~0 % CPU.** egui repaints only on input; don't call
   `request_repaint_after` unless the data really changes over time (activity-monitor
-  ticks at 1 s; fantical never ticks). Turn off the text cursor blink
-  (`style.visuals.text_cursor.blink = false`), which otherwise repaints twice a second.
+  ticks at 1 s; fantical never ticks). `rustop-theme` already turns off the text cursor
+  blink, which would otherwise repaint twice a second.
 - **Never block the UI thread** on disk, subprocesses or parsing. One worker thread
   owns slow work: requests in over an `mpsc` channel, coalesced so only the latest
   range/query counts, replies back over another channel, then `ctx.request_repaint()`.
@@ -156,8 +166,9 @@ script while the popup is still open and focused.
    `make install` pick it up):
    - `Cargo.toml` from `assets/Cargo.toml`
    - `src/main.rs` from `assets/main.rs` (lock + window options)
-   - `src/lock.rs` = `assets/lock.rs` verbatim; `src/theme.rs` = `assets/theme.rs`
-     (delete the palette colours the app doesn't use, or they become dead-code warnings)
+   - `src/lock.rs` = `assets/lock.rs` verbatim
+   - no theme file: `App::new` calls `rustop_theme::init`; `assets/theme.rs` shows how to
+     draw with the palette
    - `scripts/<name>-toggle` from the matching `assets/toggle-*.sh`
    - replace `__NAME__` / `__TITLE__` everywhere
 3. **Pure modules first, with tests**: data loading/parsing, formatting, any

@@ -1,5 +1,4 @@
 mod sway_focus;
-mod theme;
 mod ui;
 
 use std::path::PathBuf;

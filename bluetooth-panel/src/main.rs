@@ -1,7 +1,6 @@
 mod bt;
 mod lock;
 mod sway_focus;
-mod theme;
 mod ui;
 mod worker;
 

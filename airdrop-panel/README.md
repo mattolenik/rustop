@@ -1,6 +1,6 @@
 # airdrop-panel
 
-A small AirDrop popup for the sway desktop (Rust + eframe, Catppuccin Mocha), split
+A small AirDrop popup for the sway desktop (Rust + eframe, colours from the [shared theme](../README.md#themes)), split
 out of `~/widgets/rustop/bluetooth-panel`. It says whether owly can use Bluetooth for
 AirDrop, or why not and what to do: owly's `send` wakes Apple receivers with a BLE
 advert through BlueZ, so Bluetooth has to be unblocked, `bluetooth.service` running,

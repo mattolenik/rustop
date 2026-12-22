@@ -150,7 +150,7 @@ fn pixmap(ps: &[IconPixmap]) -> Option<ColorImage> {
     if h == 0 {
         return None;
     }
-    let rgba: Vec<u8> = p.pixels[..w * h * 4].chunks_exact(4).flat_map(|c| [c[1], c[2], c[3], c[0]]).collect();
+    let rgba: Vec<u8> = p.pixels[..w * h * 4].as_chunks::<4>().0.iter().flat_map(|c| [c[1], c[2], c[3], c[0]]).collect();
     Some(ColorImage::from_rgba_unmultiplied([w, h], &rgba))
 }
 

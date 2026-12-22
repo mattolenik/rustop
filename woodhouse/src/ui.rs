@@ -5,17 +5,16 @@ use crate::clipboard::Kind;
 use crate::daemon::{Daemon, Effect};
 use crate::launcher::{Key, Mode};
 use crate::results::Row;
-use crate::theme::{self, ACCENT, DARK, DIM, FONT_SIZE, LINE, TEXT, WARN};
+use crate::theme::{self, FONT_SIZE};
 use crate::windows::{Win, app_for_window};
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
 use egui::text_edit::TextEditState;
 use egui::{Align2, Color32, Event, FontFamily, FontId, Id, Modifiers, Painter, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
+use rustop_theme::Palette;
 use std::collections::HashMap;
 
-/// Mocha crust (#11111b) at 40 %, premultiplied.
+/// A near-black veil at 40 %, premultiplied; the same under every scheme.
 const SCRIM: Color32 = Color32::from_rgba_premultiplied(7, 7, 11, 102);
-/// Mocha surface0, behind the selected switcher tile.
-const SURFACE0: Color32 = Color32::from_rgb(0x31, 0x32, 0x44);
 const UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
 const CARD_W: f32 = 1040.0;
@@ -75,13 +74,14 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         }
     }
     ctx.root_ui(|ui| {
+        let t = rustop_theme::cur();
         let screen = ui.max_rect();
         let card = Rect::from_center_size(screen.center(), vec2(CARD_W, CARD_H));
         if scrim(ui, screen, card, None) {
             fx.extend(d.hide());
         }
         let p = ui.painter().clone();
-        p.rect(card, 10.0, DARK, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        p.rect(card, 10.0, t.bg, Stroke::new(2.0, t.accent), StrokeKind::Inside);
 
         let input = Rect::from_min_size(card.min + vec2(PAD + 12.0, PAD), vec2(CARD_W - 2.0 * PAD - 24.0, INPUT_H));
         let edit = egui::TextEdit::singleline(&mut d.launcher_mut().query)
@@ -97,9 +97,9 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             d.on_query_edited();
         }
         let top = input.bottom() + PAD / 2.0;
-        p.hline(card.x_range().shrink(2.0), top, Stroke::new(1.0, LINE));
+        p.hline(card.x_range().shrink(2.0), top, Stroke::new(1.0, t.raised));
         let divider = card.left() + LIST_W;
-        p.vline(divider, top..=card.bottom() - 2.0, Stroke::new(1.0, LINE));
+        p.vline(divider, top..=card.bottom() - 2.0, Stroke::new(1.0, t.raised));
 
         let list = Rect::from_min_max(pos2(card.left() + PAD, top + PAD), pos2(divider - PAD, card.bottom() - PAD));
         let history = d.launcher().mode == Mode::History;
@@ -136,13 +136,13 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         for i in first..n.min(first + ROWS) {
             let rect = row_rect(first, i);
             let item = match queries.get(i) {
-                Some(q) => Item { icon: None, glyph: HISTORY, text: hl_job(q, &[]), tag: String::new() },
+                Some(q) => Item { icon: None, glyph: HISTORY, text: hl_job(&t, q, &[]), tag: String::new() },
                 None => row_item(ctx, d, &d.rows()[i], icons),
             };
-            paint_row(&p, rect, i == sel, item);
+            paint_row(&p, rect, if i == sel { t.raised } else { t.bg }, item);
             if i + 1 == recent && i + 1 < n {
                 // Faint line between the recently opened apps and the rest.
-                p.hline(rect.x_range().shrink(8.0), rect.bottom() + RECENT_GAP / 2.0, Stroke::new(1.0, LINE));
+                p.hline(rect.x_range().shrink(8.0), rect.bottom() + RECENT_GAP / 2.0, Stroke::new(1.0, t.raised));
             }
             let r = ui.interact(rect, Id::unique(("row", i)), Sense::click());
             // A double-click's second click is not a second Enter: it must not confirm a power-off.
@@ -165,10 +165,10 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             Some(row) => keys_hint(row, matches!(row, Row::System { idx, .. } if crate::system::ACTIONS[*idx].confirm.is_some())),
             None => "",
         };
-        let mut job = clipped(foot.to_string(), 14.0, DIM, pane.width(), 2);
+        let mut job = clipped(foot.to_string(), 14.0, t.dim, pane.width(), 2);
         job.halign = egui::Align::Center;
         let g = p.layout_job(job);
-        p.galley(pos2(pane.center().x, pane.bottom() - g.size().y), g, DIM);
+        p.galley(pos2(pane.center().x, pane.bottom() - g.size().y), g, t.dim);
     });
     fx
 }
@@ -181,6 +181,7 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
     let Some(s) = d.switcher() else { return fx };
     let (order, sel) = (s.order.clone(), s.sel);
     ctx.root_ui(|ui| {
+        let t = rustop_theme::cur();
         let screen = ui.max_rect();
         let (per_row, shown) = grid(order.len(), sel, screen.size());
         let first = shown.start;
@@ -200,11 +201,11 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         }
         let p = ui.painter().clone();
         if let Some(h) = hole {
-            p.rect_stroke(h, radius, Stroke::new(4.0, ACCENT), StrokeKind::Inside);
+            p.rect_stroke(h, radius, Stroke::new(4.0, t.accent), StrokeKind::Inside);
         }
-        p.rect(card, 10.0, DARK, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        p.rect(card, 10.0, t.bg, Stroke::new(2.0, t.accent), StrokeKind::Inside);
         if order.is_empty() {
-            p.text(card.center(), Align2::CENTER_CENTER, "No windows", FontId::proportional(FONT_SIZE), DIM);
+            p.text(card.center(), Align2::CENTER_CENTER, "No windows", FontId::proportional(FONT_SIZE), t.dim);
         }
         for (i, con) in shown.iter().enumerate() {
             let (r, c) = (i / per_row, i % per_row);
@@ -212,8 +213,9 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             let in_row = (shown.len() - r * per_row).min(per_row) as f32;
             let x = card.center().x - (in_row * (TILE_W + GAP) - GAP) / 2.0 + c as f32 * (TILE_W + GAP);
             let tile = Rect::from_min_size(pos2(x, card.top() + GAP + r as f32 * (TILE_H + GAP)), vec2(TILE_W, TILE_H));
+            let fill = if first + i == sel { t.surface } else { t.bg };
             if first + i == sel {
-                p.rect(tile, 8.0, SURFACE0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+                p.rect(tile, 8.0, fill, Stroke::new(2.0, t.accent), StrokeKind::Inside);
             }
             let Some(w) = d.snapshot().wins.iter().find(|w| w.con_id == *con) else { continue };
             let icon = win_icon(w, d.apps());
@@ -222,11 +224,11 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
                 Some(t) => {
                     p.image(t.id(), fit(t.resolution_vec2(), thumb_box), UV, Color32::WHITE);
                 }
-                None => big_icon(&p, icons, &icon, thumb_box.center()),
+                None => big_icon(&p, icons, &icon, thumb_box.center(), fill),
             }
             let title = if w.title.is_empty() { &w.app_id } else { &w.title };
             let line = Rect::from_min_max(pos2(tile.left() + 6.0, thumb_box.bottom() + 4.0), pos2(tile.right() - 6.0, tile.bottom() - 4.0));
-            paint_row(&p, line, false, Item { icon: icons.get(&icon), glyph: WINDOW, text: hl_job(title, &[]), tag: String::new() });
+            paint_row(&p, line, fill, Item { icon: icons.get(&icon), glyph: WINDOW, text: hl_job(&t, title, &[]), tag: String::new() });
         }
     });
     fx
@@ -365,6 +367,8 @@ struct Item<'a> {
 }
 
 fn row_item<'a>(ctx: &egui::Context, d: &Daemon, row: &Row, icons: &'a HashMap<String, TextureHandle>) -> Item<'a> {
+    let t = rustop_theme::cur();
+    let hl_job = |text: &str, hl: &[usize]| hl_job(&t, text, hl);
     let item = |icon: Option<&'a TextureHandle>, glyph, text, tag: &str| Item { icon, glyph, text, tag: tag.into() };
     match row {
         Row::App { idx, running, hl } => {
@@ -424,57 +428,62 @@ fn place(w: &Win) -> String {
     w.workspace.as_ref().map_or("scratchpad".into(), |ws| format!("workspace {ws}"))
 }
 
-fn paint_row(p: &Painter, rect: Rect, selected: bool, it: Item) {
-    if selected {
-        p.rect_filled(rect.shrink2(vec2(2.0, 1.0)), 6.0, LINE);
-    }
+/// Paints `it` on a row filled with `fill`.
+fn paint_row(p: &Painter, rect: Rect, fill: Color32, it: Item) {
+    let t = rustop_theme::cur();
+    let dim = t.on(fill, t.dim);
+    p.rect_filled(rect.shrink2(vec2(2.0, 1.0)), 6.0, fill);
     let icon = Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(24.0));
     match it.icon {
         Some(t) => {
             p.image(t.id(), icon, UV, Color32::WHITE);
         }
         None => {
-            p.text(icon.center(), Align2::CENTER_CENTER, it.glyph, FontId::proportional(FONT_SIZE), DIM);
+            p.text(icon.center(), Align2::CENTER_CENTER, it.glyph, FontId::proportional(FONT_SIZE), dim);
         }
     }
     let mut tag_w = 0.0;
     if !it.tag.is_empty() {
         // At most 40 % of the row: a long path keeps its end.
         let font = FontId::proportional(15.0);
-        let fits = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), DIM).size().x <= rect.width() * 0.4;
-        let g = p.layout_no_wrap(elide_start(&it.tag, fits), font.clone(), DIM);
+        let fits = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), dim).size().x <= rect.width() * 0.4;
+        let g = p.layout_no_wrap(elide_start(&it.tag, fits), font.clone(), dim);
         tag_w = g.size().x + 16.0;
-        p.galley(pos2(rect.right() - 12.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, DIM);
+        p.galley(pos2(rect.right() - 12.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, dim);
     }
     let mut job = it.text;
+    for s in &mut job.sections {
+        s.format.color = t.on(fill, s.format.color);
+    }
     job.wrap = TextWrapping::truncate_at_width((rect.width() - 56.0 - tag_w).max(10.0));
     let g = p.layout_job(job);
-    p.galley(pos2(rect.left() + 44.0, rect.center().y - g.size().y / 2.0), g, TEXT);
+    p.galley(pos2(rect.left() + 44.0, rect.center().y - g.size().y / 2.0), g, t.text);
 }
 
 /// The selected row's window thumbnail with its title and place, else its large icon,
 /// name and description.
 fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) {
+    let t = rustop_theme::cur();
     if let Row::Clip { id, .. } = row {
         return clip_preview(p, pane, d, *id, icons);
     }
     if let Row::Snippet { idx, .. } = row {
         if let Some((_, text)) = d.snippet(*idx) {
-            let mut job = LayoutJob::single_section(text.clone(), TextFormat::simple(FontId::monospace(15.0), TEXT));
+            let mut job = LayoutJob::single_section(text.clone(), TextFormat::simple(FontId::monospace(15.0), t.text));
             job.wrap = TextWrapping { max_width: pane.width(), max_rows: 16, break_anywhere: true, overflow_character: Some('…') };
-            p.galley(pane.min, p.layout_job(job), TEXT);
+            p.galley(pane.min, p.layout_job(job), t.text);
         }
         return;
     }
     if let Row::File(i) = row {
         let Some(h) = d.file(*i) else { return };
         let art = Rect::from_min_size(pane.min, vec2(pane.width(), 200.0));
-        p.text(art.center(), Align2::CENTER_CENTER, if h.dir { FOLDER } else { FILE }, FontId::proportional(64.0), DIM);
+        p.text(art.center(), Align2::CENTER_CENTER, if h.dir { FOLDER } else { FILE }, FontId::proportional(64.0), t.dim);
         let name = h.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let g = p.layout_job(clipped(name, 20.0, TEXT, pane.width(), 2));
-        p.galley(pos2(pane.center().x - g.size().x / 2.0, art.bottom() + 8.0), g.clone(), TEXT);
-        let s = p.layout_job(clipped(crate::files::tilde(&h.path, d.home()), 15.0, DIM, pane.width(), 4));
-        p.galley(pos2(pane.center().x - s.size().x / 2.0, art.bottom() + 16.0 + g.size().y), s, DIM);
+        let g = p.layout_job(clipped(name, 20.0, t.text, pane.width(), 2));
+        p.galley(pos2(pane.center().x - g.size().x / 2.0, art.bottom() + 8.0), g.clone(), t.text);
+        let s = p.layout_job(clipped(crate::files::tilde(&h.path, d.home()), 15.0, t.dim, pane.width(), 4));
+        p.galley(pos2(pane.center().x - s.size().x / 2.0, art.bottom() + 16.0 + g.size().y), s, t.dim);
         return;
     }
     let win = d.preview_con().and_then(|c| d.snapshot().wins.iter().find(|w| w.con_id == c));
@@ -492,17 +501,18 @@ fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<Strin
         Some(t) => {
             p.image(t.id(), fit(t.resolution_vec2(), art), UV, Color32::WHITE);
         }
-        None => big_icon(p, icons, &icon, art.center()),
+        None => big_icon(p, icons, &icon, art.center(), t.bg),
     }
-    let g = p.layout_job(clipped(title, 20.0, TEXT, pane.width(), 1));
+    let g = p.layout_job(clipped(title, 20.0, t.text, pane.width(), 1));
     let y = art.bottom() + 16.0;
-    p.galley(pos2(pane.center().x - g.size().x / 2.0, y), g.clone(), TEXT);
-    let s = p.layout_job(clipped(sub, 16.0, DIM, pane.width(), 3));
-    p.galley(pos2(pane.center().x - s.size().x / 2.0, y + g.size().y + 8.0), s, DIM);
+    p.galley(pos2(pane.center().x - g.size().x / 2.0, y), g.clone(), t.text);
+    let s = p.layout_job(clipped(sub, 16.0, t.dim, pane.width(), 3));
+    p.galley(pos2(pane.center().x - s.size().x / 2.0, y + g.size().y + 8.0), s, t.dim);
 }
 
 /// A clipboard entry: its text wrapped to the pane, or its image.
 fn clip_preview(p: &Painter, pane: Rect, d: &Daemon, id: u64, icons: &HashMap<String, TextureHandle>) {
+    let t = rustop_theme::cur();
     let Some(e) = d.clips().get(id) else { return };
     match e.kind {
         Kind::Png { .. } => match icons.get(&clip_key(id)) {
@@ -511,14 +521,14 @@ fn clip_preview(p: &Painter, pane: Rect, d: &Daemon, id: u64, icons: &HashMap<St
                 p.image(t.id(), fit(t.resolution_vec2(), art), UV, Color32::WHITE);
             }
             None => {
-                p.text(pane.center_top() + vec2(0.0, 130.0), Align2::CENTER_CENTER, IMAGE, FontId::proportional(64.0), DIM);
+                p.text(pane.center_top() + vec2(0.0, 130.0), Align2::CENTER_CENTER, IMAGE, FontId::proportional(64.0), t.dim);
             }
         },
         Kind::Text => {
             let text = e.body.as_deref().map_or_else(|| format!("{}…", e.preview), str::to_string);
-            let mut job = LayoutJob::single_section(text, TextFormat::simple(FontId::monospace(15.0), TEXT));
+            let mut job = LayoutJob::single_section(text, TextFormat::simple(FontId::monospace(15.0), t.text));
             job.wrap = TextWrapping { max_width: pane.width(), max_rows: 16, break_anywhere: true, overflow_character: Some('…') };
-            p.galley(pane.min, p.layout_job(job), TEXT);
+            p.galley(pane.min, p.layout_job(job), t.text);
         }
     }
 }
@@ -560,14 +570,16 @@ fn clipped(text: String, size: f32, color: Color32, width: f32, rows: usize) -> 
     job
 }
 
-fn big_icon(p: &Painter, icons: &HashMap<String, TextureHandle>, name: &str, center: egui::Pos2) {
+/// The 96 px icon `name`, or a glyph while it is missing, on `fill`.
+fn big_icon(p: &Painter, icons: &HashMap<String, TextureHandle>, name: &str, center: egui::Pos2, fill: Color32) {
+    let t = rustop_theme::cur();
     let rect = Rect::from_center_size(center, Vec2::splat(96.0));
     match icons.get(&big_key(name)) {
         Some(t) => {
             p.image(t.id(), rect, UV, Color32::WHITE);
         }
         None => {
-            p.text(center, Align2::CENTER_CENTER, WINDOW, FontId::proportional(64.0), DIM);
+            p.text(center, Align2::CENTER_CENTER, WINDOW, FontId::proportional(64.0), t.on(fill, t.dim));
         }
     }
 }
@@ -579,10 +591,10 @@ fn fit(size: Vec2, area: Rect) -> Rect {
 }
 
 /// `text` with the chars at `hl` (char indices) in bold yellow.
-fn hl_job(text: &str, hl: &[usize]) -> LayoutJob {
+fn hl_job(t: &Palette, text: &str, hl: &[usize]) -> LayoutJob {
     let fmt = |on: bool| match on {
-        true => TextFormat::simple(FontId::new(FONT_SIZE, FontFamily::Name(theme::BOLD.into())), WARN),
-        false => TextFormat::simple(FontId::proportional(FONT_SIZE), TEXT),
+        true => TextFormat::simple(FontId::new(FONT_SIZE, FontFamily::Name(theme::BOLD.into())), t.yellow),
+        false => TextFormat::simple(FontId::proportional(FONT_SIZE), t.text),
     };
     let mut job = LayoutJob::default();
     let (mut run, mut on) = (String::new(), false);
@@ -620,8 +632,10 @@ mod tests {
 
     #[test]
     fn highlight_runs() {
-        let job = hl_job("Firefox", &[0, 1, 4]);
-        let runs: Vec<(&str, bool)> = job.sections.iter().map(|s| (&job.text[s.byte_range.start.0..s.byte_range.end.0], s.format.color == WARN)).collect();
+        let text = rustop_theme::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap().1;
+        let t = Palette::from_scheme(&rustop_theme::parse("gruvbox-dark-medium", text).unwrap());
+        let job = hl_job(&t, "Firefox", &[0, 1, 4]);
+        let runs: Vec<(&str, bool)> = job.sections.iter().map(|s| (&job.text[s.byte_range.start.0..s.byte_range.end.0], s.format.color == t.yellow)).collect();
         assert_eq!(runs, [("Fi", true), ("re", false), ("f", true), ("ox", false)]);
     }
 

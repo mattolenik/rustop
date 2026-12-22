@@ -34,6 +34,8 @@ pub enum Msg {
     Files { seq: u64, query: String, hits: Vec<crate::files::Hit> },
     /// A clipboard image decoded for the preview (handled by the UI).
     ClipImage(u64, ColorImage),
+    /// The saved colour scheme changed (handled by the UI).
+    Theme,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -262,7 +264,7 @@ impl Daemon {
         // Taken before the inputs change: an App row's idx points into the old apps.
         let sel = self.rows.get(self.launcher.sel).and_then(|r| self.row_key(r));
         match m {
-            Msg::Icon(..) | Msg::Paste(_) | Msg::ClipImage(..) => {}
+            Msg::Icon(..) | Msg::Paste(_) | Msg::ClipImage(..) | Msg::Theme => {}
             // Newest answer wins; one for an older query is fine until then (no flicker).
             Msg::Files { seq, query, hits } if seq > self.files_seq => {
                 // A reply for a new query starts at its top hit, not the stale row's key.

@@ -2,7 +2,7 @@
 
 A small popup for tuning the [maccel](https://github.com/Gnarus-G/maccel) mouse acceleration
 driver on sway: pick the mode, drag the sliders, and watch the sensitivity curve change. Rust and
-egui, Catppuccin Mocha, one instance at a time, no CPU use while it sits open.
+egui, colours from the [shared theme](../README.md#themes), one instance at a time, no CPU use while it sits open.
 
 ![The panel in Synchronous mode](docs/screenshots/synchronous.png)
 
@@ -113,7 +113,7 @@ cargo run --release
 | `src/curve.rs` | The driver's fixed-point arithmetic and curves |
 | `src/worker.rs` | The thread that runs `maccel` and reports back |
 | `src/ui.rs` | The window |
-| `src/sway_focus.rs`, `src/lock.rs`, `src/theme.rs` | Shared with the other widgets: close on click-away, single instance, palette |
+| `src/sway_focus.rs`, `src/lock.rs` | Shared with the other widgets: close on click-away, single instance |
 
 ## Limits
 

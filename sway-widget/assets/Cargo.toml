@@ -5,11 +5,13 @@ edition = "2024"
 
 [dependencies]
 # Default backend and features (winit + wgpu): native Wayland, ~350 crates. Matt chose this.
-eframe = "0.37"
+eframe = "0.38"
 # Alternative: glow, ~200 MB less GPU memory than untuned wgpu (see SKILL.md); Matt decides per widget:
-# eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "default_fonts", "accesskit"] }
+# eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "default_fonts", "accesskit"] }
 # flock for the single-instance lock (and kill(2)/sysconf if the app needs them).
 libc = "0.2"
+# Colours and font, shared by every widget.
+rustop-theme = { path = "../rustop-theme" }
 # Add only what the app's data needs, with a reason in the commit message.
 
 [profile.release]
