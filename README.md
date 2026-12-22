@@ -247,10 +247,13 @@ MIT-licensed; see [SOURCE.md](rustop-theme/schemes/SOURCE.md).
 **Your own schemes.** Put a base16 YAML file (either layout: colours under `palette:`, or the
 older flat one) in `~/.config/rustop/themes/` (`$XDG_CONFIG_HOME/rustop/themes/`). Its file name
 without `.yaml` is its id, and a file with a built-in's id replaces the built-in. A file missing
-one of the 16 colours is skipped. Reopen the picker to see a new file.
+one of the 16 colours, or larger than 64 KiB, is skipped. Reopen the picker to see a new file.
+The folder is not watched: after editing the scheme in use, select it again (click its row in
+the picker, or send a `set` of the same id) to re-apply it everywhere.
 
-**Readability.** Colours are the scheme's own unless text would fall below a 3:1 contrast ratio;
-then the colour is adjusted until it does not, so a few colours in some schemes differ.
+**Readability.** Colours come from the scheme. Where text would fall below a 3:1 contrast ratio
+against its background they are adjusted, so a few colours in some schemes differ, and secondary
+text is a blend of two of the scheme's greys.
 
 **From a script.** Send `themed` a `set` request (the whole protocol is in
 [themed/API.md](themed/API.md)):
