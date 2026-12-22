@@ -323,7 +323,7 @@ fn shows(item: Item, s: &BarState) -> bool {
         Item::Memory => s.mem.is_some(),
         Item::Volume => s.volume.is_some(),
         // Brightness shows "--" when the monitor is silent: it is the only way to its panel.
-        Item::Messages | Item::Mouse | Item::Brightness | Item::Weather | Item::Clock | Item::Power | Item::Notifications => true,
+        Item::Messages | Item::Signal | Item::Mouse | Item::Brightness | Item::Weather | Item::Clock | Item::Power | Item::Notifications => true,
     }
 }
 
@@ -524,6 +524,12 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
             let r = text(ui, "\u{f0369}", t.text, None);
             if r.clicked() {
                 acts.push(actions::blueferry_panel(r.rect.center().x, right));
+            }
+        }
+        Item::Signal => {
+            let r = text(ui, "\u{f0fcc}", t.text, None);
+            if r.clicked() {
+                acts.push(actions::signal_panel(r.rect.center().x, right));
             }
         }
         Item::Mouse => {
@@ -1066,7 +1072,7 @@ mod tests {
         let s = state(Vec::new());
         let mut a = Arrange::default();
         // Weather is CPU's neighbour once the always-shown items between them are hidden.
-        for i in [Item::Mouse, Item::Brightness] { a.layout.toggle(i); }
+        for i in [Item::Messages, Item::Signal, Item::Mouse, Item::Brightness] { a.layout.toggle(i); }
         let (ctx, at) = lifted(&s, &mut a);
         let weather = test_rects::get("item:weather").unwrap();
         // Short of the neighbour's centre: the item follows, the order holds.

@@ -33,6 +33,12 @@ The messages item opens `~/widgets/rustop/blueferry-panel` (the iPhone's convers
 BlueFerry daemon). It shows nothing of its own and is always there; hide it from the bar's menu
 on a machine without BlueFerry.
 
+## Signal
+
+The Signal item opens `~/widgets/rustop/signal-panel` (Signal conversations through `signal-cli`).
+It shows nothing of its own, no unread count included, and is always there; hide it from the
+bar's menu on a machine without signal-cli.
+
 ## Night light and fullscreen
 
 The night light is sunsetr, controlled from the brightness panel. When the panel's "Off while an

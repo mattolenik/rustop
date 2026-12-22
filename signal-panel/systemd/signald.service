@@ -1,0 +1,10 @@
+[Unit]
+Description=Signal messages for signal-panel, through signal-cli
+
+[Service]
+ExecStart=%h/.local/bin/signald
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

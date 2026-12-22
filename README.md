@@ -2,9 +2,10 @@
 
 A desktop for [sway](https://swaywm.org/) in small native programs: a status bar, a launcher
 and window switcher, a notification daemon, and a set of popups the bar opens (calendar,
-weather, volume, Wi-Fi, Bluetooth, brightness, processes, messages, power). Everything is Rust
-with [egui](https://github.com/emilk/egui). They share one base16 [colour theme](#themes) that
-you can switch while they run, and are built to use no CPU while they sit idle.
+weather, volume, Wi-Fi, Bluetooth, brightness, processes, messages, Signal, power). Everything
+is Rust with [egui](https://github.com/emilk/egui). They share one base16
+[colour theme](#themes) that you can switch while they run, and are built to use no CPU while
+they sit idle.
 
 ![The right end of the bar with the calendar popup open under the clock](statusbar/docs/screenshots/desktop.png)
 
@@ -29,7 +30,7 @@ off-screen sway with sample data.
   [volume-panel](#volume-panel) · [brightness-panel](#brightness-panel) ·
   [wifi-panel](#wifi-panel) · [bluetooth-panel](#bluetooth-panel) ·
   [airdrop-panel](#airdrop-panel) · [blueferry-panel](#blueferry-panel) ·
-  [maccel-panel](#maccel-panel) · [power-button](#power-button) ·
+  [signal-panel](#signal-panel) · [maccel-panel](#maccel-panel) · [power-button](#power-button) ·
   [theme-panel](#theme-panel) · [themed](#themed)
 - [Built for one machine](#built-for-one-machine)
 - [Development](#development)
@@ -50,6 +51,7 @@ off-screen sway with sample data.
 | [bluetooth-panel](#bluetooth-panel) | Bluetooth on/off | The bar's Bluetooth item |
 | [airdrop-panel](#airdrop-panel) | Whether Bluetooth is ready for AirDrop | The bar's AirDrop item |
 | [blueferry-panel](#blueferry-panel) | iPhone messages through BlueFerry | The bar's messages item |
+| [signal-panel](#signal-panel) | Signal conversations, and its daemon `signald` that runs signal-cli | The bar's Signal item |
 | [maccel-panel](#maccel-panel) | Mouse acceleration curve editor | The bar's mouse item |
 | [power-button](#power-button) | Lock, log out, suspend, hibernate, reboot, power off | The bar's power item |
 | [theme-panel](#theme-panel) | Picks the colour scheme | A sway keybinding |
@@ -99,6 +101,7 @@ program behind it is installed.
 | bluetooth-panel | `bluetoothctl`, `systemctl` | `bluetooth.service`, `/dev/rfkill` |
 | airdrop-panel | `bluetoothctl`, `systemctl` | `bluetooth.service`; `owly` does the sending |
 | blueferry-panel | `blueferry`, `busctl`, `gdbus` | The [BlueFerry](https://github.com/erikwb/blueferry) backend and a paired iPhone |
+| signal-panel | `signal-cli` (run by `signald`) | `signald`'s socket; a [signal-cli](https://github.com/AsamK/signal-cli) account, registered or linked |
 | maccel-panel | `maccel` | The [maccel](https://github.com/Gnarus-G/maccel) kernel module; your user in the `maccel` group |
 | power-button | `swaylock`, `systemctl`, `busctl`, `setsid` | systemd-logind |
 | theme-panel | `swaymsg` | `themed`'s socket |
@@ -155,6 +158,8 @@ Four products need one more step:
   `install -Dm644 weather/systemd/weatherd.service ~/.config/systemd/user/weatherd.service && systemctl --user enable --now weatherd`
 - **themed**: run the theme daemon as a user service.
   `install -Dm644 themed/systemd/themed.service ~/.config/systemd/user/themed.service && systemctl --user enable --now themed`
+- **signal-panel**: run the Signal daemon as a user service.
+  `install -Dm644 signal-panel/systemd/signald.service ~/.config/systemd/user/signald.service && systemctl --user enable --now signald`
 - **brightness-panel**: give sunsetr the presets the On and Off buttons use.
   `mkdir -p ~/.config/sunsetr && cp -rn brightness-panel/assets/sunsetr/. ~/.config/sunsetr/`
   The sample config's coordinates are Seattle's; the panel replaces them with the weather
@@ -197,6 +202,7 @@ for_window [app_id="me.olenik.wifi-panel"] floating enable, sticky enable, resiz
 for_window [app_id="me.olenik.bluetooth-panel"] floating enable, sticky enable, resize set 380 128, move position 3852 0
 for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 98, move position 3852 0
 for_window [app_id="me.olenik.blueferry-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
+for_window [app_id="me.olenik.signal-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
 for_window [app_id="me.olenik.power-button"] floating enable, sticky enable, resize set 200 230, move position 4910 0
 for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resize set 400 640, move position 4710 0
 for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move position center
@@ -291,6 +297,7 @@ Left to right:
 | Network | Wi-Fi name and signal | Opens [wifi-panel](#wifi-panel) | |
 | CPU, memory | CPU %, memory and swap in use | Open [activity-monitor](#activity-monitor) sorted by CPU or by memory | |
 | Messages | | Opens [blueferry-panel](#blueferry-panel) | |
+| Signal | | Opens [signal-panel](#signal-panel) | |
 | Mouse | | Opens [maccel-panel](#maccel-panel) | |
 | Brightness | Backlight %, or `--` when the monitor does not answer | Opens [brightness-panel](#brightness-panel) | The wheel steps 5 % |
 | Volume | Output volume, mute | Opens [volume-panel](#volume-panel) | The wheel steps 5 %, up to 100 % |
@@ -561,6 +568,31 @@ It needs the BlueFerry backend installed; without it the panel says "BlueFerry i
 Pairing options, history unlocking and how to try the panel without a phone:
 [blueferry-panel/README.md](blueferry-panel/README.md).
 
+## signal-panel
+
+Signal conversations on the desktop: `signald`, a user service that keeps
+[signal-cli](https://github.com/AsamK/signal-cli) running and holds the history, and a popup
+that shows what it has.
+
+![The Signal panel listing two conversations](signal-panel/docs/screenshots/conversations.png)
+
+- Conversations newest first, unread ones marked with a dot. Click one to read it; that marks
+  it read on your other devices too.
+- Type a reply and press Enter, to a person or a group. The text stays in the field until
+  `signald` confirms it went out; if sending is refused, the reason is shown and the text is
+  kept.
+- `+` starts a new conversation with a person or group signal-cli knows, found by name or
+  number, or with any number typed in full.
+- Text, edits, deletions and reactions are shown. Attachments are named, not shown.
+- signal-cli keeps no history, so `signald` keeps its own, from the day it first ran. It
+  receives messages whether or not the popup is open, so the popup opens at once with
+  everything in it. Nothing announces a new message.
+
+`signald` listens on `$XDG_RUNTIME_DIR/signald.sock`; without it the popup says "signald isn't
+running". It needs `signal-cli` with an account. The message log, the socket's protocol, what
+is left out and how to try it without an account:
+[signal-panel/README.md](signal-panel/README.md).
+
 ## maccel-panel
 
 Tunes the [maccel](https://github.com/Gnarus-G/maccel) mouse acceleration driver while you
@@ -638,15 +670,15 @@ elsewhere, expect to change:
 
 - **Layout.** One folder per product: `src/`, `scripts/` (the toggle and detach scripts),
   `docs/screenshots/`, and often `docs/superpowers/` with the design notes and plans it was
-  built from. Ten products have a README of their own with more detail than this manual.
+  built from. Eleven products have a README of their own with more detail than this manual.
   `rustop-theme/` is the colour-theme library they all depend on by path.
 - **Never test on the live session.** Anything that opens windows, clicks or places popups
   runs on an off-screen sway: `statusbar/scripts/headless start`, then
   `eval "$(statusbar/scripts/headless env)"`. [statusbar/AGENTS.md](statusbar/AGENTS.md) has
   the rules, including the private D-Bus the bar and the notification daemon need.
-- **Stand-ins.** `blueferry-panel/scripts/fake-daemon`, `brightness-panel/dev/stubs` with
-  `examples/fake_sunsetr`, and `maccel-panel/dev/stubs` let those panels run without a phone,
-  a DDC monitor or the driver.
+- **Stand-ins.** `blueferry-panel/scripts/fake-daemon`, `signal-panel/scripts/fake-signal-cli`,
+  `brightness-panel/dev/stubs` with `examples/fake_sunsetr`, and `maccel-panel/dev/stubs` let
+  those panels run without a phone, a Signal account, a DDC monitor or the driver.
 - **A new widget.** `sway-widget/SKILL.md` describes the conventions and `sway-widget/assets/`
   holds the templates (single-instance lock, window setup, theme example, toggle scripts).
   Colours come from `rustop-theme`; a widget defines none of its own. Copy another widget's
