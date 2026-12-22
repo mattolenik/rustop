@@ -1,7 +1,7 @@
 //! The pull-out: current conditions or a chosen day, hourly rows, 7 day tiles, a place picker.
 
-use rustop_theme::Palette;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, RichText, Sense, Stroke, vec2};
+use rustop_theme::Palette;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use weather::clock::{LocalNow, local_now, parse_date, short_weekday, unix_now};
@@ -599,6 +599,8 @@ impl App {
             }
             return;
         }
+        // At rest a field has a button's fill; the outline tells them apart.
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, t.raised);
         let resp = ui.add(
             egui::TextEdit::singleline(&mut p.text)
                 .id(picker_id())
@@ -673,7 +675,7 @@ fn aqi_color(t: &Palette, v: u16) -> Color32 {
         101..=150 => t.orange,
         151..=200 => t.red,
         201..=300 => t.purple,
-        _ => t.brown,
+        _ => t.red,
     }
 }
 
@@ -715,12 +717,7 @@ fn top_block(ui: &mut egui::Ui, b: Block) {
         }
     });
     let (chance, dry) = b.chance;
-    text(
-        ui,
-        chance,
-        16.0,
-        if dry { pal.dim } else { pal.text },
-    );
+    text(ui, chance, 16.0, if dry { pal.dim } else { pal.text });
     text(ui, b.details, 16.0, pal.dim);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -783,8 +780,10 @@ fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
         },
     );
     ui.add_space(16.0);
-    let night = day.map(view::night_spans).unwrap_or_default();
-    precip_graph(ui, &hours, Some(now_frac), &night, scrub);
+    let shaded = day
+        .map(|d| view::shaded_spans(d, rustop_theme::cur().dark))
+        .unwrap_or_default();
+    precip_graph(ui, &hours, Some(now_frac), &shaded, scrub);
 }
 
 fn hilo(d: &Day) -> String {
@@ -833,8 +832,10 @@ fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str, scrub: Scrub) {
         },
     );
     ui.add_space(16.0);
-    let night = day.map(view::night_spans).unwrap_or_default();
-    precip_graph(ui, &hours, None, &night, scrub);
+    let shaded = day
+        .map(|d| view::shaded_spans(d, rustop_theme::cur().dark))
+        .unwrap_or_default();
+    precip_graph(ui, &hours, None, &shaded, scrub);
 }
 
 /// Pointer rule for the scrub line: a release ends the drag (and any Escape block);
@@ -856,7 +857,7 @@ fn precip_graph(
     ui: &mut egui::Ui,
     hours: &[&Hour],
     now: Option<f32>,
-    night: &[(f32, f32)],
+    shaded: &[(f32, f32)],
     scrub: Scrub,
 ) {
     let t = rustop_theme::cur();
@@ -882,6 +883,25 @@ fn precip_graph(
     let p = ui.painter_at(rect);
     let small = FontId::monospace(12.0);
     let y_at = |pct: f32| plot.bottom() - pct.clamp(0.0, 100.0) / 100.0 * plot.height();
+    let pts: Vec<egui::Pos2> = hours
+        .iter()
+        .filter_map(|h| {
+            let hour: f32 = h.time.get(11..13)?.parse().ok()?;
+            Some(egui::pos2(
+                view::x_at_hour_frac(hour, left, width),
+                y_at(f32::from(h.precip_prob)),
+            ))
+        })
+        .collect();
+    if !pts.is_empty() {
+        for &(a, b) in shaded {
+            let span = egui::Rect::from_min_max(
+                egui::pos2(view::x_at_hour_frac(a, left, width), plot.top()),
+                egui::pos2(view::x_at_hour_frac(b, left, width), plot.bottom()),
+            );
+            p.rect_filled(span, 0.0, t.surface);
+        }
+    }
     for pct in [0.0, 50.0, 100.0] {
         let y = y_at(pct);
         p.hline(plot.x_range(), y, Stroke::new(1.0, t.raised));
@@ -906,16 +926,6 @@ fn precip_graph(
         );
     }
 
-    let pts: Vec<egui::Pos2> = hours
-        .iter()
-        .filter_map(|h| {
-            let hour: f32 = h.time.get(11..13)?.parse().ok()?;
-            Some(egui::pos2(
-                view::x_at_hour_frac(hour, left, width),
-                y_at(f32::from(h.precip_prob)),
-            ))
-        })
-        .collect();
     if pts.is_empty() {
         p.text(
             plot.center(),
@@ -930,13 +940,7 @@ fn precip_graph(
     let line = scrub.0.unwrap_or(now.unwrap_or(12.0));
     let line_x = view::x_at_hour_frac(line, left, width);
     let dot_y = y_on(&curve, line_x);
-    for (a, b) in night {
-        let night = egui::Rect::from_min_max(
-            egui::pos2(view::x_at_hour_frac(*a, left, width), plot.top()),
-            egui::pos2(view::x_at_hour_frac(*b, left, width), plot.bottom()),
-        );
-        p.rect_filled(night, 0.0, t.surface.gamma_multiply(0.5));
-    }
+    let blue = t.on(t.surface, t.blue);
     let fill = t.blue.gamma_multiply(0.25);
     for w in curve.windows(2) {
         p.add(egui::Shape::convex_polygon(
@@ -951,9 +955,9 @@ fn precip_graph(
         ));
     }
     if curve.len() == 1 {
-        p.circle_filled(curve[0], 3.0, t.blue);
+        p.circle_filled(curve[0], 3.0, blue);
     } else {
-        p.add(egui::Shape::line(curve, Stroke::new(2.0, t.blue)));
+        p.add(egui::Shape::line(curve, Stroke::new(2.0, blue)));
     }
 
     if let Some(n) = now {
@@ -961,7 +965,7 @@ fn precip_graph(
         let past =
             egui::Rect::from_min_max(egui::pos2(left, plot.top()), egui::pos2(x, plot.bottom()));
         p.rect_filled(past, 0.0, t.bg.gamma_multiply(0.6));
-        p.vline(x, plot.y_range(), Stroke::new(1.0, t.dim));
+        p.vline(x, plot.y_range(), Stroke::new(1.0, t.on(t.surface, t.dim)));
     }
     let stroke = if scrub.0.is_some() { 2.0 } else { 1.5 };
     p.vline(line_x, plot.y_range(), Stroke::new(stroke, t.text));
@@ -1021,11 +1025,14 @@ fn day_list(ui: &mut egui::Ui, days: &[&Day], selected: &str, today: &str) -> Op
         let (rect, resp) =
             ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
         let p = ui.painter();
-        if d.date == selected {
-            p.rect_filled(rect, 6.0, t.raised);
+        let fill = if d.date == selected {
+            t.raised
         } else if resp.hovered() {
-            p.rect_filled(rect, 6.0, t.surface);
-        }
+            t.surface
+        } else {
+            t.bg
+        };
+        p.rect_filled(rect, 6.0, fill);
         let y = rect.center().y;
         let at = |x: f32| egui::pos2(x, y);
         let font = FontId::monospace(15.0);
@@ -1061,7 +1068,7 @@ fn day_list(ui: &mut egui::Ui, days: &[&Day], selected: &str, today: &str) -> Op
             Align2::RIGHT_CENTER,
             format!("{} %", d.precip_prob),
             font,
-            t.blue,
+            t.on(fill, t.blue),
         );
         if resp.clicked() {
             clicked = Some(d.date.clone());
@@ -1076,6 +1083,8 @@ fn footer(ui: &mut egui::Ui, f: &Forecast, now_utc: i64) {
         Staleness::Fresh => t.dim,
         Staleness::Old | Staleness::Gone => t.warn,
     };
+    // The footer's panel is `surface`.
+    let [color, dim] = [color, t.dim].map(|c| t.on(t.surface, c));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         text(
@@ -1088,7 +1097,7 @@ fn footer(ui: &mut egui::Ui, f: &Forecast, now_utc: i64) {
             ui,
             " · Weather data by Open-Meteo.com · © OpenStreetMap contributors",
             12.0,
-            t.dim,
+            dim,
         );
     });
 }
@@ -1108,17 +1117,17 @@ impl eframe::App for App {
     }
 }
 
-/// A square button that paints its own icon, sized for the 18 px place line.
+/// A square button that paints its own icon (given its ink and the fill under it), sized for the 18 px place line.
 fn icon_button(
     ui: &mut egui::Ui,
     tip: &str,
-    icon: fn(&egui::Painter, egui::Rect, Color32),
+    icon: fn(&egui::Painter, egui::Rect, Color32, Color32),
 ) -> egui::Response {
     let t = rustop_theme::cur();
     let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     let v = ui.style().interact(&resp);
     ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
-    icon(ui.painter(), rect.shrink(4.0), t.text);
+    icon(ui.painter(), rect.shrink(4.0), t.text, v.weak_bg_fill);
     resp.on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1130,11 +1139,11 @@ fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
 
 /// The bar across the top, a window under it, a blue arrow, a docked column;
 /// corners rounded 1 px (docs/icons/detach-candidates/c2.svg, adjusted).
-fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: Color32) {
+fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: Color32, fill: Color32) {
     let t = rustop_theme::cur();
     let s = r.width() / 16.0;
     let line = Stroke::new(1.1 * s, ink);
-    let arrow = Stroke::new(1.1 * s, t.blue);
+    let arrow = Stroke::new(1.1 * s, t.on(fill, t.blue));
     let g = |x, y| grid(r, x, y);
     let rect = |x, y, w, h| egui::Rect::from_min_size(g(x, y), vec2(w, h) * s);
     p.rect_stroke(
@@ -1158,7 +1167,7 @@ fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: Color32) {
     ));
 }
 
-fn close_icon(p: &egui::Painter, r: egui::Rect, ink: Color32) {
+fn close_icon(p: &egui::Painter, r: egui::Rect, ink: Color32, _: Color32) {
     let line = Stroke::new(1.5 * r.width() / 16.0, ink);
     let g = |x, y| grid(r, x, y);
     p.line_segment([g(3.5, 3.5), g(12.5, 12.5)], line);
@@ -1211,11 +1220,14 @@ mod tests {
 
     #[test]
     fn aqi_colors() {
-        let (id, yaml) = rustop_theme::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap();
+        let (id, yaml) = rustop_theme::BUILTIN
+            .iter()
+            .find(|b| b.0 == "gruvbox-dark-medium")
+            .unwrap();
         let t = Palette::from_scheme(&rustop_theme::parse(id, yaml).unwrap());
         assert_eq!(aqi_color(&t, 42), t.green);
         assert_eq!(aqi_color(&t, 120), t.orange);
-        assert_eq!(aqi_color(&t, 350), t.brown);
+        assert_eq!(aqi_color(&t, 350), t.red);
         for (v, c) in [
             (50, t.green),
             (51, t.yellow),
@@ -1226,7 +1238,7 @@ mod tests {
             (200, t.red),
             (201, t.purple),
             (300, t.purple),
-            (301, t.brown),
+            (301, t.red),
         ] {
             assert_eq!(aqi_color(&t, v), c, "{v}");
         }
