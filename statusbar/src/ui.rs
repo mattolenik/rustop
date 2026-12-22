@@ -1,7 +1,7 @@
 //! The bar: draws `BarState` and maps clicks and scrolls to actions.
 use crate::actions::{self, Action};
 use crate::model::{BarState, Bt, Mem, Net, ScratchWin, TrayEntry, Update};
-use crate::theme::{ACCENT, BG, DARK, DIM, FONT_SIZE, LINE, SURFACE0, TEXT, URGENT, WARN};
+use crate::theme::FONT_SIZE;
 use crate::layout::{Arrange, Drag, Item};
 use crate::{clock, icons, net, tray, weather, wl};
 use egui::layers::ShapeIdx;
@@ -27,9 +27,10 @@ pub fn format_mem(m: &Mem) -> (String, String) {
     (format!("\u{efc5}  {:.1}/{:.1}G", m.used_gib, m.total_gib), format!("\u{f04e1} {:.1}G", m.swap_used_gib))
 }
 
-/// memswap.sh's rule: WARN once the truncated swap percentage reaches 1.
+/// memswap.sh's rule: warn once the truncated swap percentage reaches 1.
 pub fn swap_color(m: &Mem) -> Color32 {
-    if m.swap_total_gib > 0.0 && (m.swap_used_gib * 100.0 / m.swap_total_gib) as u32 > 0 { WARN } else { DIM }
+    let t = rustop_theme::cur();
+    if m.swap_total_gib > 0.0 && (m.swap_used_gib * 100.0 / m.swap_total_gib) as u32 > 0 { t.warn } else { t.dim }
 }
 
 fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
@@ -57,6 +58,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         Update::Tick => set(&mut s.clock, clock::now_strings()),
         Update::Tray(t) => set(&mut s.tray, t),
         Update::Notifications(n) => set(&mut s.notifications, n),
+        Update::Theme => true,
         Update::Icon(..) | Update::KeyboardReleased => false, // handled in main
     }
 }
@@ -66,7 +68,7 @@ fn font() -> FontId {
 }
 
 fn text_width(ui: &Ui, s: &str) -> f32 {
-    ui.painter().layout_no_wrap(s.to_owned(), font(), TEXT).size().x
+    ui.painter().layout_no_wrap(s.to_owned(), font(), rustop_theme::cur().text).size().x
 }
 
 /// One full-height clickable text item, optionally on a filled background.
@@ -86,7 +88,7 @@ fn text_sensing(ui: &mut Ui, s: &str, fg: Color32, bg: Option<Color32>, sense: S
 
 /// A clickable icon with a space's padding each side, or `fallback` text until it loads.
 fn icon_item(ui: &mut Ui, tex: Option<&TextureHandle>, fallback: &str) -> Response {
-    let Some(tex) = tex else { return text(ui, &format!(" {fallback} "), TEXT, None) };
+    let Some(tex) = tex else { return text(ui, &format!(" {fallback} "), rustop_theme::cur().text, None) };
     let side = icons::SIZE as f32;
     let (rect, r) = ui.allocate_exact_size(vec2(side + 2.0 * text_width(ui, " "), ui.available_height()), Sense::click());
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -96,7 +98,7 @@ fn icon_item(ui: &mut Ui, tex: Option<&TextureHandle>, fallback: &str) -> Respon
 
 /// Hover only, so a right-click on a divider reaches the bar's background.
 fn sep(ui: &mut Ui) -> Response {
-    text_sensing(ui, "\u{2502}", LINE, None, Sense::hover())
+    text_sensing(ui, "\u{2502}", rustop_theme::cur().raised, None, Sense::hover())
 }
 
 /// Extra space on top of the usual item gap, so the total gap is `px`.
@@ -181,8 +183,9 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
 }
 
 fn left_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>) {
+    let t = rustop_theme::cur();
     ui.add_space(PAD);
-    if text(ui, "\u{f003b}  Apps", ACCENT, None).clicked() {
+    if text(ui, "\u{f003b}  Apps", t.blue, None).clicked() {
         acts.push(actions::apps());
     }
     sep(ui);
@@ -190,10 +193,10 @@ fn left_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, 
         ui.spacing_mut().item_spacing.x = 0.0; // chips sit flush, as yambar's i3 module draws them
         for w in &s.sway.workspaces {
             let (fg, bg) = match w {
-                w if w.focused => (DARK, Some(ACCENT)),
-                w if w.urgent => (DARK, Some(URGENT)),
-                w if w.visible => (TEXT, Some(LINE)),
-                _ => (DIM, None),
+                w if w.focused => (t.bg, Some(t.accent)),
+                w if w.urgent => (t.bg, Some(t.error)),
+                w if w.visible => (t.text, Some(t.raised)),
+                _ => (t.dim, None),
             };
             let r = text(ui, &format!(" {} ", w.name), fg, bg);
             record(&format!("ws:{}", w.name), r.rect);
@@ -210,19 +213,19 @@ fn left_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, 
             }
         }
         if !s.sway.mode.is_empty() && s.sway.mode != "default" {
-            text(ui, &format!("  {}", s.sway.mode), WARN, None);
+            text(ui, &format!("  {}", s.sway.mode), t.warn, None);
         }
     });
     sep(ui);
-    if text(ui, " \u{f004d} ", DIM, None).clicked() {
+    if text(ui, " \u{f004d} ", t.dim, None).clicked() {
         acts.push(actions::ws_prev());
     }
     gap(ui, 12.0); // yambar list spacing 7, measured as 12 between ink
-    if text(ui, " \u{f0054} ", DIM, None).clicked() {
+    if text(ui, " \u{f0054} ", t.dim, None).clicked() {
         acts.push(actions::ws_next());
     }
     gap(ui, 12.0); // yambar list spacing 7, measured as 12 between ink
-    let r = text(ui, " \u{f0415} ", ACCENT, None);
+    let r = text(ui, " \u{f0415} ", t.blue, None);
     if r.clicked() || r.secondary_clicked() {
         acts.push(actions::ws_new(r.secondary_clicked()));
     }
@@ -237,7 +240,7 @@ fn left_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, 
                 record(&format!("scratch:{}", w.con_id), r.rect);
                 if w.shown {
                     let line = Rect::from_min_max(pos2(r.rect.left(), r.rect.bottom() - 2.0), r.rect.max);
-                    ui.painter().rect_filled(line, 0.0, ACCENT);
+                    ui.painter().rect_filled(line, 0.0, t.accent);
                 }
                 if r.hovered() {
                     frame.hover_rect = Some((r.rect, w.con_id, w.ft_ident.clone()));
@@ -255,7 +258,7 @@ fn left_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, 
     if let Some(title) = &s.sway.title {
         sep(ui);
         gap(ui, 10.0);
-        let r = text_sensing(ui, &truncate(title, TITLE_MAX), TEXT, None, Sense::hover());
+        let r = text_sensing(ui, &truncate(title, TITLE_MAX), t.text, None, Sense::hover());
         record("title", r.rect);
     }
 }
@@ -267,9 +270,10 @@ pub fn one_line(s: &str, max: usize) -> String {
 
 /// The hover preview: the live thumbnail (or the large icon until one arrives) over the title.
 pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb: Option<egui::load::SizedTexture>) {
+    let t = rustop_theme::cur();
     let full = ui.max_rect();
     let p = ui.painter();
-    p.rect_stroke(full.shrink(0.5), 0.0, (1.0, LINE), egui::StrokeKind::Inside);
+    p.rect_stroke(full.shrink(0.5), 0.0, (1.0, t.raised), egui::StrokeKind::Inside);
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     // shortcut: 1 texel per point, so blurry at scale > 1; capture at THUMB_W * scale for HiDPI.
     let img_h = match thumb {
@@ -284,20 +288,21 @@ pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb:
             if let Some(tex) = icon {
                 p.image(tex.id(), at, uv, Color32::WHITE);
             } else {
-                p.text(at.center(), egui::Align2::CENTER_CENTER, icons::fallback_glyph(&w.app_id), FontId::proportional(side * 0.6), TEXT);
+                p.text(at.center(), egui::Align2::CENTER_CENTER, icons::fallback_glyph(&w.app_id), FontId::proportional(side * 0.6), t.text);
             }
             side
         }
     };
     let title_y = (full.top() + PREVIEW_PAD / 2.0 + img_h + full.bottom()) / 2.0;
-    let title = p.layout_no_wrap(one_line(&w.title, PREVIEW_TITLE_MAX), FontId::proportional(15.0), TEXT);
+    let title = p.layout_no_wrap(one_line(&w.title, PREVIEW_TITLE_MAX), FontId::proportional(15.0), t.text);
     let x = (full.center().x - title.size().x / 2.0).max(full.left() + PREVIEW_PAD);
-    p.with_clip_rect(full.shrink2(vec2(PREVIEW_PAD, 0.0))).galley(pos2(x, title_y - title.size().y / 2.0), title, TEXT);
+    p.with_clip_rect(full.shrink2(vec2(PREVIEW_PAD, 0.0))).galley(pos2(x, title_y - title.size().y / 2.0), title, t.text);
 }
 
 /// The notifications item: `󰂚 N` (accent) with notifications, `󰂜` (dim) without, `󰂛` (dim) in
 /// do-not-disturb, plus the count if any.
 pub fn notifications_label(state: Option<(u32, bool)>) -> (String, Color32) {
+    let t = rustop_theme::cur();
     let (n, dnd) = state.unwrap_or_default();
     let glyph = match (dnd, n) {
         (true, _) => "\u{f009b}",
@@ -305,7 +310,7 @@ pub fn notifications_label(state: Option<(u32, bool)>) -> (String, Color32) {
         _ => "\u{f009a}",
     };
     let label = if n > 0 { format!(" {glyph} {n} ") } else { format!(" {glyph} ") };
-    (label, if n > 0 && !dnd { ACCENT } else { DIM })
+    (label, if n > 0 && !dnd { t.accent } else { t.dim })
 }
 
 /// Whether `item` has anything to draw now.
@@ -387,7 +392,7 @@ fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], right: f32) -> bool {
     let dx = (pos.x - d.grab - rect.left()).min(right - PAD - rect.right()).max(drawn[0].1.left() - rect.left());
     drawn[k].1 = rect.translate(vec2(dx, 0.0));
     // Repainted last, on a backing, so it covers the items it passes over.
-    ui.painter().rect_filled(drawn[k].1.expand2(vec2(8.0, 0.0)), 0.0, BG);
+    ui.painter().rect_filled(drawn[k].1.expand2(vec2(8.0, 0.0)), 0.0, rustop_theme::cur().bg);
     let lifted = ui.ctx().graphics_mut(|g| {
         let list = g.entry(ui.layer_id());
         let mut shapes = Vec::new();
@@ -449,6 +454,7 @@ fn move_shapes(ui: &Ui, (start, end): (ShapeIdx, ShapeIdx), pivot: Pos2, angle: 
 }
 
 fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>, right: f32) {
+    let t = rustop_theme::cur();
     match item {
         Item::Notifications => {
             let (label, color) = notifications_label(s.notifications);
@@ -458,24 +464,24 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
             }
         }
         Item::Power => {
-            let r = text(ui, " \u{f0425} ", URGENT, None);
+            let r = text(ui, " \u{f0425} ", t.error, None);
             if r.clicked() {
                 acts.push(actions::power(r.rect.center().x, right));
             }
         }
         Item::Clock => {
             let (date, time) = &s.clock;
-            let t = text(ui, &format!("  {time}"), ACCENT, None);
+            let clock = text(ui, &format!("  {time}"), t.blue, None);
             gap(ui, 21.0);
-            let d = text(ui, &format!("  {date}"), DIM, None);
-            if t.clicked() || d.clicked() {
-                acts.push(actions::calendar(t.rect.union(d.rect).center().x, right));
+            let d = text(ui, &format!("  {date}"), t.dim, None);
+            if clock.clicked() || d.clicked() {
+                acts.push(actions::calendar(clock.rect.union(d.rect).center().x, right));
             }
         }
         Item::Weather => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
             let (label, st) = weather::label(s.weather.as_ref(), now);
-            let r = text(ui, &label, if st == weather::Staleness::Old { DIM } else { TEXT }, None);
+            let r = text(ui, &label, if st == weather::Staleness::Old { t.dim } else { t.text }, None);
             if r.clicked() {
                 acts.push(actions::weather(r.rect.center().x, right));
             }
@@ -484,12 +490,12 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
             let Some(v) = &s.volume else { return };
             let pct = format!("{}%", v.percent);
             let r = if v.muted {
-                let r = text(ui, &format!("\u{f075f}  {pct}"), DIM, None);
+                let r = text(ui, &format!("\u{f075f}  {pct}"), t.dim, None);
                 let y = r.rect.center().y.round() + 0.5; // centre of a 1 px row
-                ui.painter().hline((r.rect.right() - text_width(ui, &pct))..=r.rect.right(), y, (1.0, DIM));
+                ui.painter().hline((r.rect.right() - text_width(ui, &pct))..=r.rect.right(), y, (1.0, t.dim));
                 r
             } else {
-                text(ui, &format!("\u{f057e}  {pct}"), TEXT, None)
+                text(ui, &format!("\u{f057e}  {pct}"), t.text, None)
             };
             if r.clicked() {
                 acts.push(actions::volume_panel(r.rect.center().x, right));
@@ -502,8 +508,8 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
         }
         Item::Brightness => {
             let r = match s.brightness {
-                Some(b) => text(ui, &format!("\u{f00df}  {b}%"), TEXT, None),
-                None => text(ui, "\u{f00df}  --", DIM, None),
+                Some(b) => text(ui, &format!("\u{f00df}  {b}%"), t.text, None),
+                None => text(ui, "\u{f00df}  --", t.dim, None),
             };
             if r.clicked() {
                 acts.push(actions::brightness_panel(r.rect.center().x, right));
@@ -515,13 +521,13 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
             }
         }
         Item::Messages => {
-            let r = text(ui, "\u{f0369}", TEXT, None);
+            let r = text(ui, "\u{f0369}", t.text, None);
             if r.clicked() {
                 acts.push(actions::blueferry_panel(r.rect.center().x, right));
             }
         }
         Item::Mouse => {
-            let r = text(ui, "\u{f037d}", TEXT, None);
+            let r = text(ui, "\u{f037d}", t.text, None);
             if r.clicked() {
                 acts.push(actions::maccel_panel(r.rect.center().x, right));
             }
@@ -531,14 +537,14 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
             let (mem, swap) = format_mem(m);
             let a = text(ui, &swap, swap_color(m), None);
             gap(ui, 21.0);
-            let b = text(ui, &mem, TEXT, None);
+            let b = text(ui, &mem, t.text, None);
             if a.clicked() || b.clicked() {
                 acts.push(actions::activity("mem", a.rect.union(b.rect).center().x, right));
             }
         }
         Item::Cpu => {
             let Some(c) = s.cpu else { return };
-            let r = text(ui, &format!("\u{f0ee0} {c:2}%"), TEXT, None);
+            let r = text(ui, &format!("\u{f0ee0} {c:2}%"), t.text, None);
             record("cpu", r.rect);
             if r.clicked() {
                 acts.push(actions::activity("cpu", r.rect.center().x, right));
@@ -547,9 +553,9 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
         Item::Network => {
             for n in s.net.iter().rev() {
                 let (label, fg) = match n {
-                    Net::Wifi { ssid, signal } => (format!("{}  {ssid}", net::signal_glyph(*signal)), TEXT),
-                    Net::WifiOffline => ("\u{f092e}  offline".into(), DIM),
-                    Net::Wired => ("\u{f0200}  wired".into(), TEXT),
+                    Net::Wifi { ssid, signal } => (format!("{}  {ssid}", net::signal_glyph(*signal)), t.text),
+                    Net::WifiOffline => ("\u{f092e}  offline".into(), t.dim),
+                    Net::Wired => ("\u{f0200}  wired".into(), t.text),
                     Net::Hidden => continue,
                 };
                 let r = text(ui, &label, fg, None);
@@ -559,7 +565,7 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
             }
         }
         Item::Bluetooth | Item::Airdrop => {
-            let fg = if s.bt == Bt::On { TEXT } else { DIM };
+            let fg = if s.bt == Bt::On { t.text } else { t.dim };
             // AirDrop (owly) wakes receivers over Bluetooth, so its item takes that state:
             // grey while Bluetooth is off. The panel says if it's ready.
             let r = match item {
@@ -604,15 +610,17 @@ const MENU_CHECK: f32 = 24.0;
 
 /// A menu (a tray item's, or the bar's) filling the popup; returns the size it needs and the row clicked.
 pub fn menu(ui: &mut Ui, entries: &[TrayEntry]) -> (egui::Vec2, Option<i32>) {
+    let t = rustop_theme::cur();
     let outer = ui.max_rect();
-    ui.painter().rect_filled(outer, 0.0, BG);
+    // The border stands in for sway's; `raised` keeps it apart from the `bg` fill.
+    ui.painter().rect_filled(outer, 0.0, t.raised);
     let full = outer.shrink(MENU_BORDER);
-    ui.painter().rect_filled(full, 0.0, DARK);
+    ui.painter().rect_filled(full, 0.0, t.bg);
     let check_w = if entries.iter().any(|e| e.checked.is_some()) { MENU_CHECK } else { 0.0 };
     let (mut y, mut w, mut clicked) = (full.top() + MENU_PAD, 0.0f32, None);
     for e in entries {
         if e.separator {
-            ui.painter().hline(full.left() + MENU_PAD..=full.right() - MENU_PAD, y + MENU_SEP / 2.0, (1.0, SURFACE0));
+            ui.painter().hline(full.left() + MENU_PAD..=full.right() - MENU_PAD, y + MENU_SEP / 2.0, (1.0, t.surface));
             y += MENU_SEP;
             continue;
         }
@@ -621,17 +629,17 @@ pub fn menu(ui: &mut Ui, entries: &[TrayEntry]) -> (egui::Vec2, Option<i32>) {
         let r = ui.interact(row, ui.scope_id().with(("tray-row", e.id)), if live { Sense::click() } else { Sense::hover() });
         record(&format!("menu:{}", e.id), row);
         if live && r.hovered() {
-            ui.painter().rect_filled(row.shrink2(vec2(0.0, 1.0)), 2.0, LINE);
+            ui.painter().rect_filled(row.shrink2(vec2(0.0, 1.0)), 2.0, t.raised);
         }
         let x = row.left() + MENU_PAD + e.depth as f32 * MENU_INDENT;
         let font = FontId::proportional(MENU_FONT);
         if e.checked == Some(true) {
-            ui.painter().text(pos2(x, row.center().y), egui::Align2::LEFT_CENTER, "\u{f012c}", font.clone(), ACCENT);
+            ui.painter().text(pos2(x, row.center().y), egui::Align2::LEFT_CENTER, "\u{f012c}", font.clone(), t.accent);
         }
-        let galley = ui.painter().layout_no_wrap(e.label.clone(), font, if live { TEXT } else { DIM });
+        let galley = ui.painter().layout_no_wrap(e.label.clone(), font, if live { t.text } else { t.dim });
         let text_x = x + check_w;
         w = w.max(text_x + galley.size().x + 2.0 * MENU_PAD - full.left());
-        ui.painter().galley(pos2(text_x, row.center().y - galley.size().y / 2.0), galley, TEXT);
+        ui.painter().galley(pos2(text_x, row.center().y - galley.size().y / 2.0), galley, t.text);
         if live && r.clicked() {
             clicked = Some(e.id);
         }
@@ -661,7 +669,6 @@ mod tests {
     use super::*;
     use crate::actions;
     use crate::model::{ScratchWin, Workspace};
-    use crate::theme::{DIM, WARN};
     use crate::wl::escape;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 
@@ -691,6 +698,11 @@ mod tests {
     }
 
     #[test]
+    fn theme_change_redraws() {
+        assert!(apply(&mut BarState::default(), Update::Theme));
+    }
+
+    #[test]
     fn format_mem_one_decimal() {
         let m = mem(15.625, 31.25, 1.0, 8.0);
         assert_eq!(format_mem(&m), ("\u{efc5}  15.6/31.2G".to_string(), "\u{f04e1} 1.0G".to_string()));
@@ -698,10 +710,11 @@ mod tests {
 
     #[test]
     fn swap_color_rule() {
-        assert_eq!(swap_color(&mem(1.0, 2.0, 0.0, 64.0)), DIM);
-        assert_eq!(swap_color(&mem(1.0, 2.0, 0.05, 64.0)), DIM); // 0%
-        assert_eq!(swap_color(&mem(1.0, 2.0, 1.0, 64.0)), WARN); // 1%
-        assert_eq!(swap_color(&mem(1.0, 2.0, 0.0, 0.0)), DIM);
+        let t = rustop_theme::cur();
+        assert_eq!(swap_color(&mem(1.0, 2.0, 0.0, 64.0)), t.dim);
+        assert_eq!(swap_color(&mem(1.0, 2.0, 0.05, 64.0)), t.dim); // 0%
+        assert_eq!(swap_color(&mem(1.0, 2.0, 1.0, 64.0)), t.warn); // 1%
+        assert_eq!(swap_color(&mem(1.0, 2.0, 0.0, 0.0)), t.dim);
     }
 
     fn state(scratch: Vec<ScratchWin>) -> BarState {
@@ -1130,13 +1143,13 @@ mod tests {
 #[cfg(test)]
 mod notif_tests {
     use super::*;
-    use crate::theme::DIM;
 
     #[test]
     fn notifications_label_shows_count_and_dnd() {
-        assert_eq!(notifications_label(None), (" \u{f009c} ".into(), DIM));
-        assert_eq!(notifications_label(Some((0, false))), (" \u{f009c} ".into(), DIM));
-        assert_eq!(notifications_label(Some((3, false))), (" \u{f009a} 3 ".into(), ACCENT));
-        assert_eq!(notifications_label(Some((3, true))), (" \u{f009b} 3 ".into(), DIM));
+        let t = rustop_theme::cur();
+        assert_eq!(notifications_label(None), (" \u{f009c} ".into(), t.dim));
+        assert_eq!(notifications_label(Some((0, false))), (" \u{f009c} ".into(), t.dim));
+        assert_eq!(notifications_label(Some((3, false))), (" \u{f009a} 3 ".into(), t.accent));
+        assert_eq!(notifications_label(Some((3, true))), (" \u{f009b} 3 ".into(), t.dim));
     }
 }

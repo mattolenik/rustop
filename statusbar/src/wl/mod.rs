@@ -197,9 +197,19 @@ pub fn run(
     };
 
     WaylandSource::new(conn, queue).insert(handle.clone()).map_err(|e| e.to_string())?;
+    let ctx = egui::Context::default();
+    let popup_ctx = egui::Context::default();
+    for c in [&ctx, &popup_ctx] {
+        crate::theme::fonts(c);
+        rustop_theme::apply(c);
+    }
+    let themed = [ctx.clone(), popup_ctx.clone()];
     handle
-        .insert_source(updates, |ev, _, app| {
+        .insert_source(updates, move |ev, _, app| {
             if let channel::Event::Msg(u) = ev {
+                if u == Update::Theme {
+                    themed.iter().for_each(rustop_theme::apply);
+                }
                 app.dirty |= (app.on_update)(u);
             }
         })
@@ -211,10 +221,6 @@ pub fn run(
         })
         .map_err(|e| e.to_string())?;
 
-    let ctx = egui::Context::default();
-    crate::theme::apply(&ctx);
-    let popup_ctx = egui::Context::default();
-    crate::theme::apply(&popup_ctx);
     let mut frame = Frame::default();
     let mut frames = 0u64;
     let mut repaint: Option<RegistrationToken> = None;

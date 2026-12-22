@@ -140,4 +140,6 @@ pub enum Update {
     Icon(String, Option<egui::ColorImage>, Option<egui::ColorImage>),
     /// From the bar itself: it gave back the keyboard.
     KeyboardReleased,
+    /// The saved colour scheme changed.
+    Theme,
 }

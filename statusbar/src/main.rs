@@ -55,6 +55,11 @@ fn main() -> std::io::Result<()> {
     let brightness = workers::spawn_all(tx.clone());
     let tray = tray::spawn_worker(tx.clone());
     let (icon_req, icon_rx) = mpsc::channel::<String>();
+    // Before wl::run applies the visuals, so a change made in between is not missed.
+    let theme_tx = tx.clone();
+    rustop_theme::watch(move || {
+        let _ = theme_tx.send(Update::Theme);
+    });
     // The loader replies as Update::Icon on the same channel, so wl::run wakes and marks dirty.
     icons::spawn_loader(icon_rx, tx);
 
