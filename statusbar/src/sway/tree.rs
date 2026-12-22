@@ -1,0 +1,201 @@
+//! Pure parsers from sway IPC JSON to bar state.
+use crate::model::{ScratchWin, Workspace};
+use serde_json::Value;
+
+const MAX_TITLE: usize = 80;
+
+pub fn workspaces(json: &Value) -> Vec<Workspace> {
+    let flag = |w: &Value, k: &str| w[k].as_bool().unwrap_or(false);
+    json.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            Some(Workspace {
+                name: w["name"].as_str()?.to_string(),
+                focused: flag(w, "focused"),
+                visible: flag(w, "visible"),
+                urgent: flag(w, "urgent"),
+            })
+        })
+        .collect()
+}
+
+pub fn focused_title(tree: &Value) -> Option<String> {
+    if tree["focused"].as_bool() == Some(true) && tree["type"] != "workspace" {
+        let name = tree["name"].as_str()?.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+        return Some(if name.chars().count() > MAX_TITLE {
+            name.chars().take(MAX_TITLE - 1).chain(['…']).collect()
+        } else {
+            name
+        });
+    }
+    children(tree).find_map(focused_title)
+}
+
+/// The window sway's focus stack puts first on the focused workspace: each node's `focus`
+/// lists its children most recent first. `None` on an empty workspace.
+pub fn focus_inactive(n: &Value) -> Option<i64> {
+    let Some(first) = n["focus"].as_array().and_then(|f| f.first()) else {
+        return n["id"].as_i64().filter(|_| matches!(n["type"].as_str(), Some("con" | "floating_con")));
+    };
+    children(n).find(|c| c["id"] == *first).and_then(focus_inactive)
+}
+
+pub fn scratch(tree: &Value) -> Vec<ScratchWin> {
+    let mut out = vec![];
+    walk(tree, false, &mut out);
+    out
+}
+
+/// Width of container `id` as sway has laid it out (pending state, so criteria have applied).
+pub fn width_of(n: &Value, id: i64) -> Option<f64> {
+    if n["id"].as_i64() == Some(id) {
+        return n["rect"]["width"].as_f64();
+    }
+    children(n).find_map(|c| width_of(c, id))
+}
+
+/// A window on a visible workspace is fullscreen. Workspace nodes always report mode 1, so only
+/// windows count.
+pub fn fullscreen_visible(n: &Value) -> bool {
+    let is_win = matches!(n["type"].as_str(), Some("con" | "floating_con"));
+    (is_win && n["fullscreen_mode"].as_i64().is_some_and(|m| m != 0) && n["visible"] == true)
+        || children(n).any(fullscreen_visible)
+}
+
+/// A window with this app id is open.
+pub fn has_app(n: &Value, app_id: &str) -> bool {
+    n["app_id"] == app_id || children(n).any(|c| has_app(c, app_id))
+}
+
+fn children(n: &Value) -> impl Iterator<Item = &Value> {
+    ["nodes", "floating_nodes"]
+        .into_iter()
+        .flat_map(|k| n[k].as_array().into_iter().flatten())
+}
+
+fn walk(n: &Value, hidden: bool, out: &mut Vec<ScratchWin>) {
+    let hidden = hidden || n["name"] == "__i3_scratch";
+    let is_win = matches!(n["type"].as_str(), Some("con" | "floating_con"));
+    if let (true, Some(st), Some(id)) = (is_win, n["scratchpad_state"].as_str(), n["id"].as_i64())
+        && st != "none"
+    {
+        let app_id = n["app_id"]
+            .as_str()
+            .or_else(|| n["window_properties"]["class"].as_str())
+            .unwrap_or_default();
+        out.push(ScratchWin {
+            con_id: id,
+            app_id: app_id.to_string(),
+            title: n["name"].as_str().unwrap_or_default().to_string(),
+            shown: !hidden,
+            ft_ident: n["foreign_toplevel_identifier"].as_str().map(String::from),
+        });
+    }
+    children(n).for_each(|c| walk(c, hidden, out));
+}
+
+/// Keep windows in first-appearance order; drop those no longer present.
+pub fn stable_order(prev: &[ScratchWin], now: Vec<ScratchWin>) -> Vec<ScratchWin> {
+    let mut now: Vec<Option<ScratchWin>> = now.into_iter().map(Some).collect();
+    let mut out = vec![];
+    for p in prev {
+        if let Some(slot) = now.iter_mut().find(|w| w.as_ref().is_some_and(|w| w.con_id == p.con_id)) {
+            out.extend(slot.take());
+        }
+    }
+    out.extend(now.into_iter().flatten());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tree() -> Value {
+        serde_json::from_str(include_str!("../../tests/fixtures/tree.json")).unwrap()
+    }
+    fn win(id: i64) -> ScratchWin {
+        ScratchWin { con_id: id, ..Default::default() }
+    }
+
+    #[test]
+    fn fullscreen_counts_only_visible_windows() {
+        let ws = |nodes: Value| json!({"type":"root","nodes":[{"type":"output","nodes":[{"type":"workspace","fullscreen_mode":1,"nodes":nodes,"floating_nodes":[]}]}]});
+        assert!(!fullscreen_visible(&ws(json!([{"type":"con","fullscreen_mode":0,"visible":true}])))); // sway reports workspaces themselves as mode 1
+        assert!(fullscreen_visible(&ws(json!([{"type":"con","fullscreen_mode":1,"visible":true}]))));
+        assert!(fullscreen_visible(&ws(json!([{"type":"con","fullscreen_mode":2,"visible":true}]))));
+        assert!(!fullscreen_visible(&ws(json!([{"type":"con","fullscreen_mode":1,"visible":false}])))); // on a hidden workspace
+        assert!(fullscreen_visible(&ws(json!([{"type":"con","nodes":[{"type":"con","fullscreen_mode":1,"visible":true}]}])))); // nested
+        assert!(!fullscreen_visible(&json!({})));
+    }
+
+    #[test]
+    fn has_app_finds_floating_windows() {
+        let t = json!({"nodes":[{"nodes":[],"floating_nodes":[{"app_id":"me.olenik.brightness-panel"}]}]});
+        assert!(has_app(&t, "me.olenik.brightness-panel"));
+        assert!(!has_app(&t, "me.olenik.volume-panel"));
+    }
+
+    #[test]
+    fn scratch_finds_hidden_and_shown() {
+        let s = scratch(&tree());
+        assert_eq!(s.iter().map(|w| w.con_id).collect::<Vec<_>>(), [50, 70]);
+        assert_eq!(s.iter().map(|w| w.shown).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(s[0].app_id, "firefox");
+        assert_eq!(s[1].app_id, "Signal");
+        assert_eq!(s[0].ft_ident.as_deref(), Some("ft-50"));
+    }
+
+    #[test]
+    fn non_scratch_windows_excluded() {
+        assert!(scratch(&tree()).iter().all(|w| w.con_id != 60));
+    }
+
+    #[test]
+    fn stable_order_keeps_first_appearance() {
+        let r = stable_order(&[win(1), win(2)], vec![win(2), win(1), win(3)]);
+        assert_eq!(r.iter().map(|w| w.con_id).collect::<Vec<_>>(), [1, 2, 3]);
+        let r = stable_order(&[win(1), win(2)], vec![win(2)]);
+        assert_eq!(r.iter().map(|w| w.con_id).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn workspaces_flags() {
+        let j = serde_json::from_str(include_str!("../../tests/fixtures/workspaces.json")).unwrap();
+        let w = workspaces(&j);
+        assert_eq!(w.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["1", "2:web", "3"]);
+        assert_eq!(w.iter().map(|w| w.focused).collect::<Vec<_>>(), [true, false, false]);
+        assert_eq!(w.iter().map(|w| w.visible).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!(w.iter().map(|w| w.urgent).collect::<Vec<_>>(), [false, true, false]);
+    }
+
+    #[test]
+    fn title_is_truncated_and_single_line() {
+        let name = "a\n\t\r😀".repeat(1000);
+        let t = json!({"type":"root","nodes":[{"type":"con","focused":true,"name":name}]});
+        let r = focused_title(&t).unwrap();
+        assert!(r.chars().count() <= 80 && !r.contains(char::is_control) && r.ends_with('…'));
+        assert_eq!(focused_title(&tree()).as_deref(), Some("terminal"));
+    }
+
+    #[test]
+    fn focused_title_none_when_workspace_focused() {
+        let t = json!({"type":"root","nodes":[{"type":"workspace","focused":true,"name":"1","nodes":[]}]});
+        assert_eq!(focused_title(&t), None);
+    }
+
+    #[test]
+    fn focus_inactive_follows_the_focus_order() {
+        let ws = |focus: Value, nodes: Value| {
+            json!({"type":"root","focus":[3],"nodes":[{"type":"output","id":3,"focus":[4],"nodes":[{"type":"workspace","id":4,"focus":focus,"nodes":nodes,"floating_nodes":[{"type":"floating_con","id":7,"focus":[]}]}]}]})
+        };
+        let split = json!([{"type":"con","id":5,"focus":[]},{"type":"con","id":9,"focus":[6,8],"nodes":[{"type":"con","id":8,"focus":[]},{"type":"con","id":6,"focus":[]}]}]);
+        assert_eq!(focus_inactive(&ws(json!([5, 9, 7]), split.clone())), Some(5));
+        // Clicked last: first in its parents' focus lists, nested or floating.
+        assert_eq!(focus_inactive(&ws(json!([9, 5, 7]), split.clone())), Some(6));
+        assert_eq!(focus_inactive(&ws(json!([7, 5, 9]), split)), Some(7));
+        assert_eq!(focus_inactive(&ws(json!([]), json!([]))), None); // an empty workspace
+    }
+}

@@ -1,0 +1,77 @@
+#!/bin/sh
+# Off-screen sway for testing the bar and its popups: start | stop | env | click X [Y [BUTTON]] | drag X1 X2 [Y] | key [CODE [WAIT_MS]].
+# Never touches the live session. It gets its own XDG_RUNTIME_DIR, so the bar's and the
+# popups' single-instance locks don't collide with the live ones.
+set -eu
+# Not $XDG_RUNTIME_DIR: that is the headless one once `env` has been sourced.
+real_run="/run/user/$(id -u)"
+dir="${STATUSBAR_HEADLESS_DIR:-$real_run/statusbar-headless}"
+
+# A pid file can outlive its sway and the pid be reused (even by the live sway).
+alive() {
+  [ -f "$dir/pid" ] && pid="$(cat "$dir/pid")" && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = sway ] &&
+    tr '\0' ' ' <"/proc/$pid/cmdline" | grep -q -- "$dir/sway.config"
+}
+
+case "${1:-}" in
+start)
+  if alive; then exit 0; fi
+  mkdir -p "$dir/run" && chmod 700 "$dir/run"
+  rm -f "$dir/env" "$dir/layout.json"
+  # Same output as the live desktop, plus the live popup rules so placement matches.
+  {
+    echo 'xwayland disable'
+    echo 'output HEADLESS-1 mode 5120x1440 pos 0 0'
+    echo 'swaybg_command -'
+    grep -E '^(font|default_(floating_)?border|gaps|for_window \[app_id="me\.olenik\.)' "$HOME/.config/sway/config"
+    # Audio stays on the real session's sockets, so the volume item shows.
+    printf 'exec sh -c '\''printf "export XDG_RUNTIME_DIR=%%s WAYLAND_DISPLAY=%%s SWAYSOCK=%%s PIPEWIRE_RUNTIME_DIR=%s PULSE_SERVER=unix:%s/pulse/native STATUSBAR_LAYOUT=%s/layout.json\\n" "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$SWAYSOCK" > %s/env.tmp && mv %s/env.tmp %s/env'\''\n' \
+      "$real_run" "$real_run" "$dir" "$dir" "$dir" "$dir"
+  } >"$dir/sway.config"
+  env -u WAYLAND_DISPLAY -u SWAYSOCK XDG_RUNTIME_DIR="$dir/run" \
+    WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 \
+    sway -c "$dir/sway.config" >"$dir/log" 2>&1 &
+  echo $! >"$dir/pid"
+  i=0
+  until [ -f "$dir/env" ]; do
+    i=$((i + 1))
+    if [ $i -gt 100 ] || ! alive; then
+      echo "headless: sway did not start, see $dir/log" >&2
+      exit 1
+    fi
+    sleep 0.05
+  done
+  ;;
+stop)
+  if alive; then kill "$(cat "$dir/pid")" 2>/dev/null || true; fi
+  rm -f "$dir/pid" "$dir/env"
+  ;;
+env)
+  cat "$dir/env"
+  ;;
+click | drag)
+  # Click (left, or BUTTON: right|middle) at output coordinates (the bar is y 0–47), or drag: left press
+  # at X1, ten moves 20 ms apart to X2, release. The seat has no devices, so examples/click makes a
+  # virtual pointer; `swaymsg seat - cursor` would reach no client.
+  . "$dir/env"
+  root="$(cd "$(dirname "$0")/.." && pwd)"
+  cargo build -q --release --example click --manifest-path "$root/Cargo.toml"
+  if [ "$1" = drag ]; then
+    "$root/target/release/examples/click" drag "${2:?x1}" "${3:?x2}" "${4:-20}"
+  else
+    "$root/target/release/examples/click" "${2:?x}" "${3:-20}" ${4:+"$4"}
+  fi
+  ;;
+key)
+  # Press one key (an evdev code, default 1: Escape) through examples/key's virtual keyboard,
+  # WAIT_MS after plugging it in (run it in the background with a long wait to have a keyboard present).
+  . "$dir/env"
+  root="$(cd "$(dirname "$0")/.." && pwd)"
+  cargo build -q --release --example key --manifest-path "$root/Cargo.toml"
+  "$root/target/release/examples/key" ${2:+"$2"} ${3:+"$3"}
+  ;;
+*)
+  echo "usage: $0 start|stop|env|click X [Y [left|right|middle]]|drag X1 X2 [Y]|key [CODE [WAIT_MS]]" >&2
+  exit 2
+  ;;
+esac

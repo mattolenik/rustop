@@ -1,0 +1,5 @@
+[
+ {"num":1,"name":"1","visible":true,"focused":true,"urgent":false,"output":"eDP-1","type":"workspace"},
+ {"num":2,"name":"2:web","visible":false,"focused":false,"urgent":true,"output":"eDP-1","type":"workspace"},
+ {"num":3,"name":"3","visible":true,"focused":false,"urgent":false,"output":"eDP-1","type":"workspace"}
+]

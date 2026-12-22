@@ -1,0 +1,14 @@
+{"id":1,"type":"root","name":"root","nodes":[
+ {"id":2,"type":"output","name":"__i3","nodes":[
+  {"id":3,"type":"workspace","name":"__i3_scratch","nodes":[],"floating_nodes":[
+   {"id":50,"type":"floating_con","name":"Example page","app_id":"firefox","window_properties":null,"focused":false,"scratchpad_state":"fresh","foreign_toplevel_identifier":"ft-50","nodes":[],"floating_nodes":[]}
+  ]}
+ ],"floating_nodes":[]},
+ {"id":4,"type":"output","name":"eDP-1","nodes":[
+  {"id":5,"type":"workspace","name":"1","focused":false,"nodes":[
+   {"id":60,"type":"con","name":"terminal","app_id":"foot","focused":true,"scratchpad_state":"none","foreign_toplevel_identifier":"ft-60","nodes":[],"floating_nodes":[]}
+  ],"floating_nodes":[
+   {"id":70,"type":"floating_con","name":"Chat","app_id":null,"window_properties":{"class":"Signal"},"focused":false,"scratchpad_state":"changed","foreign_toplevel_identifier":"ft-70","nodes":[],"floating_nodes":[]}
+  ]}
+ ],"floating_nodes":[]}
+],"floating_nodes":[]}

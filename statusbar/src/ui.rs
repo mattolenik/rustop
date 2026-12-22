@@ -1,0 +1,1136 @@
+//! The bar: draws `BarState` and maps clicks and scrolls to actions.
+use crate::actions::{self, Action};
+use crate::model::{BarState, Bt, Mem, Net, ScratchWin, TrayEntry, Update};
+use crate::theme::{ACCENT, BG, DARK, DIM, FONT_SIZE, LINE, SURFACE0, TEXT, URGENT, WARN};
+use crate::layout::{Arrange, Drag, Item};
+use crate::{clock, icons, net, tray, weather, wl};
+use egui::layers::ShapeIdx;
+use egui::{Color32, Event, FontId, Layout, Pos2, Rect, Response, Sense, Shape, TextureHandle, Ui, UiBuilder, pos2, vec2};
+use std::collections::HashMap;
+
+const PAD: f32 = 17.0;
+/// Between modules: yambar's `spacing: 10` pads both sides of each module.
+const GAP: f32 = 20.0;
+const TITLE_MAX: usize = 80;
+const PREVIEW_TITLE_MAX: usize = 60;
+const PREVIEW_PAD: f32 = 10.0;
+const JIGGLE_DEG: f32 = 2.0;
+const JIGGLE_MAX_PX: f32 = 2.0;
+const JIGGLE_HZ: f64 = 4.0;
+
+#[cfg(test)]
+use test_rects::record;
+#[cfg(not(test))]
+fn record(_: &str, _: Rect) {}
+
+pub fn format_mem(m: &Mem) -> (String, String) {
+    (format!("\u{efc5}  {:.1}/{:.1}G", m.used_gib, m.total_gib), format!("\u{f04e1} {:.1}G", m.swap_used_gib))
+}
+
+/// memswap.sh's rule: WARN once the truncated swap percentage reaches 1.
+pub fn swap_color(m: &Mem) -> Color32 {
+    if m.swap_total_gib > 0.0 && (m.swap_used_gib * 100.0 / m.swap_total_gib) as u32 > 0 { WARN } else { DIM }
+}
+
+fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
+    let changed = *slot != v;
+    *slot = v;
+    changed
+}
+
+/// Stores `u`; true when the bar's visible text or colours changed.
+pub fn apply(s: &mut BarState, u: Update) -> bool {
+    match u {
+        Update::Sway(w) => set(&mut s.sway, w),
+        Update::Cpu(c) => set(&mut s.cpu, c),
+        Update::Mem(m) => {
+            let shown = |m: &Mem| (format_mem(m), swap_color(m));
+            let changed = s.mem.as_ref().map(shown) != m.as_ref().map(shown);
+            s.mem = m;
+            changed
+        }
+        Update::Net(n) => set(&mut s.net, n),
+        Update::Bluetooth(b) => set(&mut s.bt, b),
+        Update::Volume(v) => set(&mut s.volume, v),
+        Update::Brightness(b) => set(&mut s.brightness, b),
+        Update::Weather(w) => set(&mut s.weather, w),
+        Update::Tick => set(&mut s.clock, clock::now_strings()),
+        Update::Tray(t) => set(&mut s.tray, t),
+        Update::Notifications(n) => set(&mut s.notifications, n),
+        Update::Icon(..) | Update::KeyboardReleased => false, // handled in main
+    }
+}
+
+fn font() -> FontId {
+    FontId::proportional(FONT_SIZE)
+}
+
+fn text_width(ui: &Ui, s: &str) -> f32 {
+    ui.painter().layout_no_wrap(s.to_owned(), font(), TEXT).size().x
+}
+
+/// One full-height clickable text item, optionally on a filled background.
+fn text(ui: &mut Ui, s: &str, fg: Color32, bg: Option<Color32>) -> Response {
+    text_sensing(ui, s, fg, bg, Sense::click())
+}
+
+fn text_sensing(ui: &mut Ui, s: &str, fg: Color32, bg: Option<Color32>, sense: Sense) -> Response {
+    let galley = ui.painter().layout_no_wrap(s.to_owned(), font(), fg);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, ui.available_height()), sense);
+    if let Some(bg) = bg {
+        ui.painter().rect_filled(rect, 0.0, bg);
+    }
+    ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, fg);
+    resp
+}
+
+/// A clickable icon with a space's padding each side, or `fallback` text until it loads.
+fn icon_item(ui: &mut Ui, tex: Option<&TextureHandle>, fallback: &str) -> Response {
+    let Some(tex) = tex else { return text(ui, &format!(" {fallback} "), TEXT, None) };
+    let side = icons::SIZE as f32;
+    let (rect, r) = ui.allocate_exact_size(vec2(side + 2.0 * text_width(ui, " "), ui.available_height()), Sense::click());
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    ui.painter().image(tex.id(), Rect::from_center_size(rect.center(), vec2(side, side)), uv, Color32::WHITE);
+    r
+}
+
+/// Hover only, so a right-click on a divider reaches the bar's background.
+fn sep(ui: &mut Ui) -> Response {
+    text_sensing(ui, "\u{2502}", LINE, None, Sense::hover())
+}
+
+/// Extra space on top of the usual item gap, so the total gap is `px`.
+fn gap(ui: &mut Ui, px: f32) {
+    ui.add_space(px - ui.spacing().item_spacing.x);
+}
+
+/// Wheel delta (positive = up) while the pointer is over `r`.
+fn wheel(ui: &Ui, r: &Response) -> f32 {
+    if !r.hovered() {
+        return 0.0;
+    }
+    ui.input(|i| i.events.iter().map(|e| if let Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum())
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_owned() } else { s.chars().take(max - 1).chain(['…']).collect() }
+}
+
+/// The context menu's reserved address: tray addresses are D-Bus names, so it can't collide.
+pub const BAR_MENU: &str = "bar";
+
+/// Row 0 starts or ends rearranging; the item rows' ids follow `Item::ALL`, so they survive a reorder.
+pub fn bar_menu(a: &Arrange) -> Vec<TrayEntry> {
+    let row = |id, label: &str, checked| TrayEntry { id, label: label.into(), enabled: true, checked, ..Default::default() };
+    let mut rows = vec![row(0, if a.on { "Done" } else { "Rearrange" }, None), TrayEntry { separator: true, ..Default::default() }];
+    for &item in &a.layout.order {
+        let id = 1 + Item::ALL.iter().position(|&i| i == item).unwrap_or_default() as i32;
+        rows.push(row(id, item.name(), Some(!a.layout.hidden.contains(&item))));
+    }
+    rows
+}
+
+/// True when the menu should close.
+pub fn bar_menu_click(a: &mut Arrange, id: i32) -> bool {
+    if id == 0 {
+        a.on = !a.on;
+        a.drag = None;
+        return true;
+    }
+    if let Some(&item) = usize::try_from(id - 1).ok().and_then(|n| Item::ALL.get(n)) {
+        a.layout.toggle(item);
+    }
+    false
+}
+
+pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame) -> Vec<Action> {
+    frame.hover_rect = None;
+    frame.menu = None;
+    let mut acts = Vec::new();
+    if a.on && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        a.on = false;
+        if a.drag.take().is_some() {
+            acts.push(Action::SaveLayout);
+        }
+    } else if a.on {
+        ui.ctx().request_repaint(); // the jiggle
+    }
+    let full = ui.max_rect();
+    ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+    // Registered first, so every item drawn later sits on top and takes its own clicks.
+    let background = ui.interact(full, ui.scope_id().with("bar-background"), Sense::click());
+    if background.secondary_clicked() {
+        let x = background.interact_pointer_pos().map_or(full.center().x, |p| p.x);
+        frame.menu = Some((Rect::from_x_y_ranges(x..=x, full.y_range()), BAR_MENU.into()));
+    }
+    let right = ui.scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(egui::Align::Center)), |ui| {
+        // Rearranging: the items' clicks, wheel steps and tray menus go nowhere.
+        if a.on { right_side(ui, s, a, icons, &mut wl::Frame::default(), &mut Vec::new()) } else { right_side(ui, s, a, icons, frame, &mut acts) }
+    });
+    if right.inner {
+        acts.push(Action::SaveLayout);
+    }
+    frame.keyboard = a.on;
+    let right = right.response.rect;
+    let left = Rect::from_min_max(full.min, pos2(right.left() - GAP, full.max.y));
+    ui.scope_builder(UiBuilder::new().max_rect(left).layout(Layout::left_to_right(egui::Align::Center)), |ui| {
+        ui.set_clip_rect(left);
+        left_side(ui, s, icons, frame, &mut acts)
+    });
+    acts
+}
+
+fn left_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>) {
+    ui.add_space(PAD);
+    if text(ui, "\u{f003b}  Apps", ACCENT, None).clicked() {
+        acts.push(actions::apps());
+    }
+    sep(ui);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0; // chips sit flush, as yambar's i3 module draws them
+        for w in &s.sway.workspaces {
+            let (fg, bg) = match w {
+                w if w.focused => (DARK, Some(ACCENT)),
+                w if w.urgent => (DARK, Some(URGENT)),
+                w if w.visible => (TEXT, Some(LINE)),
+                _ => (DIM, None),
+            };
+            let r = text(ui, &format!(" {} ", w.name), fg, bg);
+            record(&format!("ws:{}", w.name), r.rect);
+            if r.clicked() {
+                acts.push(actions::ws_switch(&w.name));
+            }
+            if r.secondary_clicked() {
+                acts.push(actions::ws_move_here(&w.name));
+            }
+            match wheel(ui, &r) {
+                d if d > 0.0 => acts.push(actions::ws_prev()),
+                d if d < 0.0 => acts.push(actions::ws_next()),
+                _ => {}
+            }
+        }
+        if !s.sway.mode.is_empty() && s.sway.mode != "default" {
+            text(ui, &format!("  {}", s.sway.mode), WARN, None);
+        }
+    });
+    sep(ui);
+    if text(ui, " \u{f004d} ", DIM, None).clicked() {
+        acts.push(actions::ws_prev());
+    }
+    gap(ui, 12.0); // yambar list spacing 7, measured as 12 between ink
+    if text(ui, " \u{f0054} ", DIM, None).clicked() {
+        acts.push(actions::ws_next());
+    }
+    gap(ui, 12.0); // yambar list spacing 7, measured as 12 between ink
+    let r = text(ui, " \u{f0415} ", ACCENT, None);
+    if r.clicked() || r.secondary_clicked() {
+        acts.push(actions::ws_new(r.secondary_clicked()));
+    }
+
+    if !s.sway.scratch.is_empty() {
+        record("scratch", sep(ui).rect);
+        gap(ui, 6.0);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for w in &s.sway.scratch {
+                let r = icon_item(ui, icons.get(&w.app_id), icons::fallback_glyph(&w.app_id));
+                record(&format!("scratch:{}", w.con_id), r.rect);
+                if w.shown {
+                    let line = Rect::from_min_max(pos2(r.rect.left(), r.rect.bottom() - 2.0), r.rect.max);
+                    ui.painter().rect_filled(line, 0.0, ACCENT);
+                }
+                if r.hovered() {
+                    frame.hover_rect = Some((r.rect, w.con_id, w.ft_ident.clone()));
+                }
+                if r.clicked() {
+                    acts.push(actions::scratch_click(w));
+                }
+                if r.secondary_clicked() {
+                    acts.push(actions::scratch_restore(w));
+                }
+            }
+        });
+    }
+
+    if let Some(title) = &s.sway.title {
+        sep(ui);
+        gap(ui, 10.0);
+        let r = text_sensing(ui, &truncate(title, TITLE_MAX), TEXT, None, Sense::hover());
+        record("title", r.rect);
+    }
+}
+
+/// A window title on one line: control characters (newlines included) become spaces.
+pub fn one_line(s: &str, max: usize) -> String {
+    truncate(&s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>(), max)
+}
+
+/// The hover preview: the live thumbnail (or the large icon until one arrives) over the title.
+pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb: Option<egui::load::SizedTexture>) {
+    let full = ui.max_rect();
+    let p = ui.painter();
+    p.rect_stroke(full.shrink(0.5), 0.0, (1.0, LINE), egui::StrokeKind::Inside);
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    // shortcut: 1 texel per point, so blurry at scale > 1; capture at THUMB_W * scale for HiDPI.
+    let img_h = match thumb {
+        Some(t) => {
+            let [tw, th] = [t.size.x, t.size.y];
+            p.image(t.id, Rect::from_min_size(pos2(full.center().x - tw / 2.0, full.top() + PREVIEW_PAD / 2.0), vec2(tw, th)), uv, Color32::WHITE);
+            th
+        }
+        None => {
+            let side = crate::wl::PREVIEW_ICON as f32;
+            let at = Rect::from_min_size(pos2(full.center().x - side / 2.0, full.top() + PREVIEW_PAD / 2.0), vec2(side, side));
+            if let Some(tex) = icon {
+                p.image(tex.id(), at, uv, Color32::WHITE);
+            } else {
+                p.text(at.center(), egui::Align2::CENTER_CENTER, icons::fallback_glyph(&w.app_id), FontId::proportional(side * 0.6), TEXT);
+            }
+            side
+        }
+    };
+    let title_y = (full.top() + PREVIEW_PAD / 2.0 + img_h + full.bottom()) / 2.0;
+    let title = p.layout_no_wrap(one_line(&w.title, PREVIEW_TITLE_MAX), FontId::proportional(15.0), TEXT);
+    let x = (full.center().x - title.size().x / 2.0).max(full.left() + PREVIEW_PAD);
+    p.with_clip_rect(full.shrink2(vec2(PREVIEW_PAD, 0.0))).galley(pos2(x, title_y - title.size().y / 2.0), title, TEXT);
+}
+
+/// The notifications item: `󰂚 N` (accent) with notifications, `󰂜` (dim) without, `󰂛` (dim) in
+/// do-not-disturb, plus the count if any.
+pub fn notifications_label(state: Option<(u32, bool)>) -> (String, Color32) {
+    let (n, dnd) = state.unwrap_or_default();
+    let glyph = match (dnd, n) {
+        (true, _) => "\u{f009b}",
+        (false, 0) => "\u{f009c}",
+        _ => "\u{f009a}",
+    };
+    let label = if n > 0 { format!(" {glyph} {n} ") } else { format!(" {glyph} ") };
+    (label, if n > 0 && !dnd { ACCENT } else { DIM })
+}
+
+/// Whether `item` has anything to draw now.
+fn shows(item: Item, s: &BarState) -> bool {
+    match item {
+        Item::Tray => !s.tray.is_empty(),
+        Item::Airdrop | Item::Bluetooth => s.bt != Bt::Hidden,
+        Item::Network => s.net.iter().any(|n| *n != Net::Hidden),
+        Item::Cpu => s.cpu.is_some(),
+        Item::Memory => s.mem.is_some(),
+        Item::Volume => s.volume.is_some(),
+        // Brightness shows "--" when the monitor is silent: it is the only way to its panel.
+        Item::Mouse | Item::Brightness | Item::Weather | Item::Clock | Item::Power | Item::Notifications => true,
+    }
+}
+
+/// An item as drawn: its rect and the range of its shapes in the layer's paint list.
+type Drawn = (Item, Rect, ShapeIdx, ShapeIdx);
+
+fn next_shape(ui: &Ui) -> ShapeIdx {
+    ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx())
+}
+
+/// Drawn right to left, so items come in reverse order. True when a drag ended.
+fn right_side(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>) -> bool {
+    let right = ui.max_rect().right(); // popups stay inside the bar's width
+    ui.add_space(PAD);
+    let items: Vec<Item> = a.layout.visible().filter(|&i| shows(i, s)).collect();
+    let mut drawn: Vec<Drawn> = Vec::new();
+    for (n, &item) in items.iter().rev().enumerate() {
+        if n > 0 {
+            sep(ui);
+        }
+        let (x0, start) = (ui.cursor().right(), next_shape(ui));
+        draw_item(ui, item, s, icons, frame, acts, right);
+        // The cursor has already stepped past the gap to the next item.
+        let x1 = ui.cursor().right() + ui.spacing().item_spacing.x;
+        drawn.push((item, Rect::from_x_y_ranges(x1..=x0, ui.max_rect().y_range()), start, next_shape(ui)));
+    }
+    drawn.reverse();
+    if drawn.is_empty() {
+        // Nothing to jiggle: don't hold the keyboard for it.
+        a.on = false;
+        return a.drag.take().is_some();
+    }
+    let ended = a.on && drag(ui, a, &mut drawn, right);
+    if a.on {
+        let t = ui.input(|i| i.time);
+        for (n, &(item, rect, start, end)) in drawn.iter().enumerate() {
+            if a.drag.is_none_or(|d| d.item != item) {
+                move_shapes(ui, (start, end), rect.center(), jiggle_angle(t, n, rect.width()), 0.0);
+            }
+        }
+    }
+    for (item, rect, ..) in &drawn {
+        record(&format!("item:{}", item.id()), *rect);
+    }
+    ended
+}
+
+/// Rearrange mode: a press lifts an item, which then follows the pointer within the right side
+/// and swaps places with a neighbour once past its centre. `drawn` runs left to right; the lifted
+/// item's rect is moved to where it is painted. True when a drag ended.
+fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], right: f32) -> bool {
+    for &(item, rect, ..) in drawn.iter() {
+        let r = ui.interact(rect, ui.scope_id().with(("drag", item.id())), Sense::drag());
+        if let (true, Some(p)) = (r.drag_started_by(egui::PointerButton::Primary), ui.input(|i| i.pointer.press_origin())) {
+            a.drag = Some(Drag { item, grab: p.x - rect.left() });
+        }
+    }
+    let Some(d) = a.drag else { return false };
+    let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+    let (Some(pos), true, Some(k)) = (pos, down, drawn.iter().position(|e| e.0 == d.item)) else {
+        a.drag = None;
+        return true;
+    };
+    let (_, rect, start, end) = drawn[k];
+    // Relative to the item's own edges, so a clamped edge lands exactly on its limit.
+    let dx = (pos.x - d.grab - rect.left()).min(right - PAD - rect.right()).max(drawn[0].1.left() - rect.left());
+    drawn[k].1 = rect.translate(vec2(dx, 0.0));
+    // Repainted last, on a backing, so it covers the items it passes over.
+    ui.painter().rect_filled(drawn[k].1.expand2(vec2(8.0, 0.0)), 0.0, BG);
+    let lifted = ui.ctx().graphics_mut(|g| {
+        let list = g.entry(ui.layer_id());
+        let mut shapes = Vec::new();
+        for i in start.0..end.0 {
+            list.mutate_shape(ShapeIdx(i), |c| shapes.push((c.clip_rect, std::mem::replace(&mut c.shape, Shape::Noop))));
+        }
+        let from = list.next_idx();
+        for (clip, shape) in shapes {
+            list.add(clip, shape);
+        }
+        (from, list.next_idx())
+    });
+    move_shapes(ui, lifted, rect.center(), 0.0, dx);
+    let c = drawn[k].1.center().x;
+    if k > 0 && c < drawn[k - 1].1.center().x {
+        a.layout.swap(d.item, drawn[k - 1].0);
+    } else if let Some(&(next, r, ..)) = drawn.get(k + 1)
+        && c > r.center().x
+    {
+        a.layout.swap(d.item, next);
+    }
+    false
+}
+
+/// The `index`-th drawn item's tilt at `t` seconds, in radians. Neighbours rock opposite ways,
+/// and a wide item turns less, so its ends move at most `JIGGLE_MAX_PX`.
+fn jiggle_angle(t: f64, index: usize, width: f32) -> f32 {
+    let amp = JIGGLE_DEG.to_radians().min(JIGGLE_MAX_PX / (width / 2.0));
+    let a = amp * (t * JIGGLE_HZ * std::f64::consts::TAU).sin() as f32;
+    if index % 2 == 0 { a } else { -a }
+}
+
+/// Turns the shapes in `start..end` by `angle` about `pivot` as one rigid piece, then shifts them
+/// `dx` across. Other kinds of shape than these are only shifted.
+fn move_shapes(ui: &Ui, (start, end): (ShapeIdx, ShapeIdx), pivot: Pos2, angle: f32, dx: f32) {
+    let rot = egui::emath::Rot2::from_angle(angle);
+    let turn = |p: Pos2| pivot + rot * (p - pivot);
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(ui.layer_id());
+        for i in start.0..end.0 {
+            list.mutate_shape(ShapeIdx(i), |c| {
+                match &mut c.shape {
+                    Shape::Text(t) => {
+                        t.pos = turn(t.pos);
+                        t.angle += angle;
+                    }
+                    Shape::Rect(r) => {
+                        r.rect = r.rect.translate(turn(r.rect.center()) - r.rect.center());
+                        r.angle += angle;
+                    }
+                    Shape::Mesh(m) => std::sync::Arc::make_mut(m).rotate(rot, pivot),
+                    Shape::LineSegment { points, .. } => *points = points.map(turn),
+                    _ => {}
+                }
+                c.shape.translate(vec2(dx, 0.0));
+            });
+        }
+    });
+}
+
+fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>, right: f32) {
+    match item {
+        Item::Notifications => {
+            let (label, color) = notifications_label(s.notifications);
+            let r = text(ui, &label, color, None);
+            if r.clicked() || r.secondary_clicked() {
+                acts.push(actions::notifications(r.secondary_clicked()));
+            }
+        }
+        Item::Power => {
+            let r = text(ui, " \u{f0425} ", URGENT, None);
+            if r.clicked() {
+                acts.push(actions::power(r.rect.center().x, right));
+            }
+        }
+        Item::Clock => {
+            let (date, time) = &s.clock;
+            let t = text(ui, &format!("  {time}"), ACCENT, None);
+            gap(ui, 21.0);
+            let d = text(ui, &format!("  {date}"), DIM, None);
+            if t.clicked() || d.clicked() {
+                acts.push(actions::calendar(t.rect.union(d.rect).center().x, right));
+            }
+        }
+        Item::Weather => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+            let (label, st) = weather::label(s.weather.as_ref(), now);
+            let r = text(ui, &label, if st == weather::Staleness::Old { DIM } else { TEXT }, None);
+            if r.clicked() {
+                acts.push(actions::weather(r.rect.center().x, right));
+            }
+        }
+        Item::Volume => {
+            let Some(v) = &s.volume else { return };
+            let pct = format!("{}%", v.percent);
+            let r = if v.muted {
+                let r = text(ui, &format!("\u{f075f}  {pct}"), DIM, None);
+                let y = r.rect.center().y.round() + 0.5; // centre of a 1 px row
+                ui.painter().hline((r.rect.right() - text_width(ui, &pct))..=r.rect.right(), y, (1.0, DIM));
+                r
+            } else {
+                text(ui, &format!("\u{f057e}  {pct}"), TEXT, None)
+            };
+            if r.clicked() {
+                acts.push(actions::volume_panel(r.rect.center().x, right));
+            }
+            match wheel(ui, &r) {
+                d if d > 0.0 => acts.push(actions::vol_step(true)),
+                d if d < 0.0 => acts.push(actions::vol_step(false)),
+                _ => {}
+            }
+        }
+        Item::Brightness => {
+            let r = match s.brightness {
+                Some(b) => text(ui, &format!("\u{f00df}  {b}%"), TEXT, None),
+                None => text(ui, "\u{f00df}  --", DIM, None),
+            };
+            if r.clicked() {
+                acts.push(actions::brightness_panel(r.rect.center().x, right));
+            }
+            match wheel(ui, &r) {
+                d if d > 0.0 => acts.push(Action::Brightness(5)),
+                d if d < 0.0 => acts.push(Action::Brightness(-5)),
+                _ => {}
+            }
+        }
+        Item::Mouse => {
+            let r = text(ui, "\u{f037d}", TEXT, None);
+            if r.clicked() {
+                acts.push(actions::maccel_panel(r.rect.center().x, right));
+            }
+        }
+        Item::Memory => {
+            let Some(m) = &s.mem else { return };
+            let (mem, swap) = format_mem(m);
+            let a = text(ui, &swap, swap_color(m), None);
+            gap(ui, 21.0);
+            let b = text(ui, &mem, TEXT, None);
+            if a.clicked() || b.clicked() {
+                acts.push(actions::activity("mem", a.rect.union(b.rect).center().x, right));
+            }
+        }
+        Item::Cpu => {
+            let Some(c) = s.cpu else { return };
+            let r = text(ui, &format!("\u{f0ee0} {c:2}%"), TEXT, None);
+            record("cpu", r.rect);
+            if r.clicked() {
+                acts.push(actions::activity("cpu", r.rect.center().x, right));
+            }
+        }
+        Item::Network => {
+            for n in s.net.iter().rev() {
+                let (label, fg) = match n {
+                    Net::Wifi { ssid, signal } => (format!("{}  {ssid}", net::signal_glyph(*signal)), TEXT),
+                    Net::WifiOffline => ("\u{f092e}  offline".into(), DIM),
+                    Net::Wired => ("\u{f0200}  wired".into(), TEXT),
+                    Net::Hidden => continue,
+                };
+                let r = text(ui, &label, fg, None);
+                if r.clicked() {
+                    acts.push(actions::wifi_panel(r.rect.center().x, right));
+                }
+            }
+        }
+        Item::Bluetooth | Item::Airdrop => {
+            let fg = if s.bt == Bt::On { TEXT } else { DIM };
+            // AirDrop (owly) wakes receivers over Bluetooth, so its item takes that state:
+            // grey while Bluetooth is off. The panel says if it's ready.
+            let r = match item {
+                Item::Airdrop => text(ui, "\u{f1720}", fg, None),
+                _ => text(ui, if s.bt == Bt::On { "\u{f00af}" } else { "\u{f00b2}" }, fg, None),
+            };
+            if r.clicked() {
+                acts.push(if item == Item::Airdrop { actions::airdrop_panel } else { actions::bluetooth_panel }(r.rect.center().x, right));
+            }
+        }
+        Item::Tray => {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for t in s.tray.iter().rev() {
+                    let r = icon_item(ui, icons.get(&format!("tray:{}", t.addr)), icons::fallback_glyph(""));
+                    record(&format!("tray:{}", t.addr), r.rect);
+                    let (x, y) = (r.rect.center().x as i32, r.rect.bottom() as i32);
+                    let activate = |secondary| Action::Tray(tray::Cmd::Activate { addr: t.addr.clone(), x, y, secondary });
+                    if t.has_menu && (r.secondary_clicked() || (r.clicked() && t.is_menu)) {
+                        frame.menu = Some((r.rect, t.addr.clone()));
+                    } else if r.clicked() {
+                        acts.push(activate(false));
+                    } else if r.middle_clicked() {
+                        acts.push(activate(true));
+                    }
+                }
+            });
+        }
+    }
+}
+
+// Sizes and colours copied from ~/widgets/power-button so the menu looks like the other widgets.
+const MENU_FONT: f32 = 15.0;
+/// A 34 px row plus power-button's 2 px gap; the hover fill covers the 34.
+const MENU_ROW: f32 = 36.0;
+const MENU_SEP: f32 = 9.0;
+const MENU_PAD: f32 = 8.0;
+/// sway's `default_border pixel 4` in `child_border #000000`, which popup windows get and xdg popups don't.
+const MENU_BORDER: f32 = 4.0;
+const MENU_INDENT: f32 = 18.0;
+const MENU_CHECK: f32 = 24.0;
+
+/// A menu (a tray item's, or the bar's) filling the popup; returns the size it needs and the row clicked.
+pub fn menu(ui: &mut Ui, entries: &[TrayEntry]) -> (egui::Vec2, Option<i32>) {
+    let outer = ui.max_rect();
+    ui.painter().rect_filled(outer, 0.0, BG);
+    let full = outer.shrink(MENU_BORDER);
+    ui.painter().rect_filled(full, 0.0, DARK);
+    let check_w = if entries.iter().any(|e| e.checked.is_some()) { MENU_CHECK } else { 0.0 };
+    let (mut y, mut w, mut clicked) = (full.top() + MENU_PAD, 0.0f32, None);
+    for e in entries {
+        if e.separator {
+            ui.painter().hline(full.left() + MENU_PAD..=full.right() - MENU_PAD, y + MENU_SEP / 2.0, (1.0, SURFACE0));
+            y += MENU_SEP;
+            continue;
+        }
+        let live = e.enabled && !e.header;
+        let row = Rect::from_min_size(pos2(full.left() + MENU_PAD, y), vec2(full.width() - 2.0 * MENU_PAD, MENU_ROW));
+        let r = ui.interact(row, ui.scope_id().with(("tray-row", e.id)), if live { Sense::click() } else { Sense::hover() });
+        record(&format!("menu:{}", e.id), row);
+        if live && r.hovered() {
+            ui.painter().rect_filled(row.shrink2(vec2(0.0, 1.0)), 2.0, LINE);
+        }
+        let x = row.left() + MENU_PAD + e.depth as f32 * MENU_INDENT;
+        let font = FontId::proportional(MENU_FONT);
+        if e.checked == Some(true) {
+            ui.painter().text(pos2(x, row.center().y), egui::Align2::LEFT_CENTER, "\u{f012c}", font.clone(), ACCENT);
+        }
+        let galley = ui.painter().layout_no_wrap(e.label.clone(), font, if live { TEXT } else { DIM });
+        let text_x = x + check_w;
+        w = w.max(text_x + galley.size().x + 2.0 * MENU_PAD - full.left());
+        ui.painter().galley(pos2(text_x, row.center().y - galley.size().y / 2.0), galley, TEXT);
+        if live && r.clicked() {
+            clicked = Some(e.id);
+        }
+        y += MENU_ROW;
+    }
+    (vec2(w.max(200.0 - 2.0 * MENU_BORDER) + 2.0 * MENU_BORDER, y + MENU_PAD - outer.top() + MENU_BORDER).ceil(), clicked)
+}
+
+/// Test hook: each item's rect from the last pass, by key ("cpu", "ws:2", "scratch:9", "scratch").
+#[cfg(test)]
+mod test_rects {
+    use std::{cell::RefCell, collections::HashMap};
+    thread_local!(static RECTS: RefCell<HashMap<String, egui::Rect>> = RefCell::default());
+    pub fn record(key: &str, r: egui::Rect) {
+        RECTS.with(|m| m.borrow_mut().insert(key.to_string(), r));
+    }
+    pub fn get(key: &str) -> Option<egui::Rect> {
+        RECTS.with(|m| m.borrow().get(key).copied())
+    }
+    pub fn clear() {
+        RECTS.with(|m| m.borrow_mut().clear());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions;
+    use crate::model::{ScratchWin, Workspace};
+    use crate::theme::{DIM, WARN};
+    use crate::wl::escape;
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
+
+    fn mem(used: f32, total: f32, swap: f32, swap_total: f32) -> Mem {
+        Mem { used_gib: used, total_gib: total, swap_used_gib: swap, swap_total_gib: swap_total }
+    }
+
+    #[test]
+    fn brightness_item_never_hides() {
+        // It is the only way to the brightness panel, and with it the night light.
+        assert!(shows(Item::Brightness, &BarState::default()));
+    }
+
+    #[test]
+    fn apply_reports_change() {
+        let mut s = BarState::default();
+        assert!(apply(&mut s, Update::Cpu(Some(5))));
+        assert!(!apply(&mut s, Update::Cpu(Some(5))));
+        assert!(apply(&mut s, Update::Mem(Some(mem(15.6, 31.2, 0.0, 8.0)))));
+        // A kB-level change keeps the one-decimal text, so no redraw.
+        assert!(!apply(&mut s, Update::Mem(Some(mem(15.6001, 31.2, 0.0, 8.0)))));
+        assert_eq!(s.mem.as_ref().map(|m| m.used_gib), Some(15.6001));
+        // Unreadable /proc hides the items.
+        assert!(apply(&mut s, Update::Cpu(None)));
+        assert!(apply(&mut s, Update::Mem(None)));
+        assert!(s.cpu.is_none() && s.mem.is_none());
+    }
+
+    #[test]
+    fn format_mem_one_decimal() {
+        let m = mem(15.625, 31.25, 1.0, 8.0);
+        assert_eq!(format_mem(&m), ("\u{efc5}  15.6/31.2G".to_string(), "\u{f04e1} 1.0G".to_string()));
+    }
+
+    #[test]
+    fn swap_color_rule() {
+        assert_eq!(swap_color(&mem(1.0, 2.0, 0.0, 64.0)), DIM);
+        assert_eq!(swap_color(&mem(1.0, 2.0, 0.05, 64.0)), DIM); // 0%
+        assert_eq!(swap_color(&mem(1.0, 2.0, 1.0, 64.0)), WARN); // 1%
+        assert_eq!(swap_color(&mem(1.0, 2.0, 0.0, 0.0)), DIM);
+    }
+
+    fn state(scratch: Vec<ScratchWin>) -> BarState {
+        let mut s = BarState::default();
+        s.sway.workspaces = vec![
+            Workspace { name: "1".into(), focused: true, visible: true, urgent: false },
+            Workspace { name: "2".into(), ..Default::default() },
+        ];
+        s.sway.scratch = scratch;
+        s.cpu = Some(7);
+        s
+    }
+
+    fn pass(ctx: &egui::Context, s: &BarState, events: Vec<Event>) -> Vec<Action> {
+        pass_with(ctx, s, &mut Arrange::default(), events).0
+    }
+
+    fn pass_with(ctx: &egui::Context, s: &BarState, a: &mut Arrange, events: Vec<Event>) -> (Vec<Action>, wl::Frame) {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(2560.0, 48.0))),
+            events,
+            ..Default::default()
+        };
+        let (mut acts, mut frame) = (Vec::new(), wl::Frame::default());
+        ctx.run_pass(raw, |ctx| {
+            acts = ctx.root_ui(|ui| bar(ui, s, a, &HashMap::new(), &mut frame));
+        })
+        .textures_delta
+        .clear();
+        (acts, frame)
+    }
+
+    fn xs(keys: &[&str]) -> Vec<f32> {
+        keys.iter().map(|k| test_rects::get(k).unwrap_or_else(|| panic!("no rect for {k}")).center().x).collect()
+    }
+
+    #[test]
+    fn layout_orders_and_hides_right_items() {
+        let mut s = state(Vec::new());
+        s.bt = Bt::On;
+        let ctx = egui::Context::default();
+        let mut a = Arrange::default();
+        test_rects::clear();
+        pass_with(&ctx, &s, &mut a, Vec::new());
+        // Today's order: AirDrop left of Bluetooth, then CPU … notifications at the far right.
+        let x = xs(&["item:airdrop", "item:bluetooth", "item:cpu", "item:weather", "item:clock", "item:power", "item:notifications"]);
+        assert!(x.is_sorted(), "{x:?}");
+        assert!(test_rects::get("item:volume").is_none()); // nothing to show
+        // An item's rect is its own extent, without the gaps beside it.
+        assert_eq!(test_rects::get("item:cpu"), test_rects::get("cpu"));
+        let (cpu, weather) = (test_rects::get("item:cpu").unwrap(), test_rects::get("item:weather").unwrap());
+        assert!(weather.left() - cpu.right() > 2.0 * GAP, "{cpu:?} {weather:?}");
+
+        a.layout.swap(Item::Cpu, Item::Clock);
+        a.layout.toggle(Item::Bluetooth);
+        test_rects::clear();
+        pass_with(&ctx, &s, &mut a, Vec::new());
+        let x = xs(&["item:airdrop", "item:clock", "item:weather", "item:cpu", "item:power"]);
+        assert!(x.is_sorted(), "{x:?}");
+        assert!(test_rects::get("item:bluetooth").is_none());
+        assert!(test_rects::get("item:airdrop").is_some()); // AirDrop doesn't need the Bluetooth item
+    }
+
+    #[test]
+    fn bar_menu_rows_and_clicks() {
+        let mut a = Arrange::default();
+        let rows = bar_menu(&a);
+        assert_eq!(rows.len(), Item::ALL.len() + 2);
+        assert_eq!((rows[0].id, rows[0].label.as_str(), rows[0].checked), (0, "Rearrange", None));
+        assert!(rows[1].separator);
+        assert_eq!((rows[2].label.as_str(), rows[2].checked), ("Tray", Some(true)));
+        assert_eq!(rows[3].label, "AirDrop");
+        let cpu = rows.iter().find(|r| r.label == "CPU").unwrap().id;
+
+        assert!(!bar_menu_click(&mut a, cpu)); // a tick leaves the menu open
+        assert!(a.layout.hidden.contains(&Item::Cpu));
+        assert_eq!(bar_menu(&a).iter().find(|r| r.label == "CPU").unwrap().checked, Some(false));
+        // Ids name items, not rows: they survive a reorder.
+        a.layout.swap(Item::Cpu, Item::Tray);
+        assert_eq!(bar_menu(&a)[2].id, cpu);
+
+        assert!(bar_menu_click(&mut a, 0)); // Rearrange closes it
+        assert!(a.on);
+        assert_eq!(bar_menu(&a)[0].label, "Done");
+        assert!(bar_menu_click(&mut a, 0));
+        assert!(!a.on);
+        assert!(!bar_menu_click(&mut a, 99));
+    }
+
+    /// Right-clicks at `pos` and returns the menu the bar asked for.
+    fn right_click_at(s: &BarState, a: &mut Arrange, pos: Pos2) -> Option<(Rect, String)> {
+        let ctx = egui::Context::default();
+        pass_with(&ctx, s, a, Vec::new());
+        let btn = |pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::default() };
+        pass_with(&ctx, s, a, vec![Event::PointerMoved(pos), btn(true), btn(false)]).1.menu
+    }
+
+    #[test]
+    fn right_click_on_empty_area_opens_the_bar_menu() {
+        let mut s = state(Vec::new());
+        s.sway.title = Some("a window".into());
+        let mut a = Arrange::default();
+        test_rects::clear();
+        pass_with(&egui::Context::default(), &s, &mut a, Vec::new());
+        let cpu = test_rects::get("item:cpu").unwrap();
+        // The stretch between the title and the right side.
+        let (rect, addr) = right_click_at(&s, &mut a, egui::pos2(cpu.left() - 300.0, 24.0)).unwrap();
+        assert_eq!(addr, BAR_MENU);
+        assert_eq!((rect.left(), rect.width()), (cpu.left() - 300.0, 0.0));
+        // On an item: not empty area, even though CPU ignores right-clicks.
+        assert_eq!(right_click_at(&s, &mut a, cpu.center()), None);
+        // The title counts as empty.
+        let title = test_rects::get("title").unwrap().center();
+        assert_eq!(right_click_at(&s, &mut a, title).map(|m| m.1), Some(BAR_MENU.to_string()));
+        // With every item hidden the right-hand area is all empty.
+        for i in Item::ALL { a.layout.toggle(i); }
+        assert!(right_click_at(&s, &mut a, cpu.center()).is_some());
+    }
+
+    #[test]
+    fn all_hidden_still_draws() {
+        let s = state(Vec::new());
+        let mut a = Arrange::default();
+        for i in Item::ALL { a.layout.toggle(i); }
+        test_rects::clear();
+        pass_with(&egui::Context::default(), &s, &mut a, Vec::new());
+        assert!(test_rects::get("item:clock").is_none());
+        assert!(test_rects::get("ws:1").is_some());
+    }
+
+    /// Draws once to learn `key`'s rect, then clicks its centre with `button`.
+    fn click(s: &BarState, key: &str, button: PointerButton) -> Vec<Action> {
+        let ctx = egui::Context::default();
+        test_rects::clear();
+        pass(&ctx, s, Vec::new());
+        let pos = test_rects::get(key).unwrap_or_else(|| panic!("no rect for {key}")).center();
+        let btn = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::default() };
+        pass(&ctx, s, vec![Event::PointerMoved(pos), btn(true), btn(false)])
+    }
+
+    #[test]
+    fn clicks_map_to_actions() {
+        let hidden = ScratchWin { con_id: 9, app_id: "foot".into(), shown: false, ..Default::default() };
+        let s = state(vec![hidden.clone()]);
+        let acts = click(&s, "cpu", PointerButton::Primary);
+        let cpu_x = test_rects::get("cpu").unwrap().center().x;
+        assert!(acts.contains(&actions::activity("cpu", cpu_x, 2560.0)));
+        assert!(click(&s, "ws:2", PointerButton::Secondary).contains(&actions::ws_move_here("2")));
+        assert!(click(&s, "scratch:9", PointerButton::Primary).contains(&actions::scratch_click(&hidden)));
+    }
+
+    fn tray_state() -> BarState {
+        let mut s = state(Vec::new());
+        let menu = vec![TrayEntry { id: 4, label: "Quit".into(), enabled: true, ..Default::default() }];
+        s.tray = vec![crate::model::TrayItem { addr: ":1.5/StatusNotifierItem".into(), has_menu: true, menu, ..Default::default() }];
+        s
+    }
+
+    /// Clicks tray item `:1.5` with `button`; returns the actions and the menu request.
+    fn click_tray(button: PointerButton) -> (Vec<Action>, Option<String>) {
+        let s = tray_state();
+        let ctx = egui::Context::default();
+        test_rects::clear();
+        pass(&ctx, &s, Vec::new());
+        let pos = test_rects::get("tray::1.5/StatusNotifierItem").expect("tray rect").center();
+        let btn = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::default() };
+        let mut frame = wl::Frame::default();
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(2560.0, 48.0))),
+            events: vec![Event::PointerMoved(pos), btn(true), btn(false)],
+            ..Default::default()
+        };
+        let mut acts = Vec::new();
+        let _ = ctx.run_pass(raw, |ctx| acts = ctx.root_ui(|ui| bar(ui, &s, &mut Arrange::default(), &HashMap::new(), &mut frame)));
+        (acts, frame.menu.map(|m| m.1))
+    }
+
+    #[test]
+    fn tray_clicks() {
+        let (acts, menu) = click_tray(PointerButton::Primary);
+        assert!(menu.is_none());
+        assert!(matches!(&acts[..], [Action::Tray(tray::Cmd::Activate { secondary: false, .. })]));
+        let (acts, menu) = click_tray(PointerButton::Secondary);
+        assert!(acts.is_empty());
+        assert_eq!(menu.as_deref(), Some(":1.5/StatusNotifierItem"));
+        let (acts, _) = click_tray(PointerButton::Middle);
+        assert!(matches!(&acts[..], [Action::Tray(tray::Cmd::Activate { secondary: true, .. })]));
+    }
+
+    #[test]
+    fn menu_click_returns_row_and_skips_disabled() {
+        let rows = vec![
+            TrayEntry { id: 1, label: "Off".into(), ..Default::default() },
+            TrayEntry { id: 2, separator: true, ..Default::default() },
+            TrayEntry { id: 3, label: "Quit".into(), enabled: true, ..Default::default() },
+        ];
+        let click = |key: &str| {
+            let ctx = egui::Context::default();
+            let screen = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 200.0)));
+            test_rects::clear();
+            let mut size = egui::Vec2::ZERO;
+            ctx.run_pass(RawInput { screen_rect: screen, ..Default::default() }, |ctx| size = ctx.root_ui(|ui| menu(ui, &rows)).0).textures_delta.clear();
+            let pos = test_rects::get(key).unwrap().center();
+            let btn = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
+            let raw = RawInput { screen_rect: screen, events: vec![Event::PointerMoved(pos), btn(true), btn(false)], ..Default::default() };
+            let mut got = None;
+            ctx.run_pass(raw, |ctx| got = ctx.root_ui(|ui| menu(ui, &rows)).1).textures_delta.clear();
+            (got, size)
+        };
+        let (got, size) = click("menu:3");
+        assert_eq!(got, Some(3));
+        assert_eq!(size.y, 2.0 * (MENU_BORDER + MENU_PAD) + 2.0 * MENU_ROW + MENU_SEP);
+        assert_eq!(click("menu:1").0, None);
+    }
+
+    #[test]
+    fn one_line_strips_controls_and_truncates() {
+        assert_eq!(one_line("a\nb\tc\u{7}", 60), "a b c ");
+        let long = "é".repeat(70);
+        assert_eq!(one_line(&long, 60), format!("{}…", "é".repeat(59)));
+    }
+
+    #[test]
+    fn hover_reports_ft_ident() {
+        let w = ScratchWin { con_id: 9, app_id: "foot".into(), ft_ident: Some("abc".into()), ..Default::default() };
+        let s = state(vec![w]);
+        let ctx = egui::Context::default();
+        test_rects::clear();
+        pass(&ctx, &s, Vec::new());
+        let pos = test_rects::get("scratch:9").unwrap().center();
+        let mut frame = wl::Frame::default();
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(2560.0, 48.0))),
+            events: vec![Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        let _ = ctx.run_pass(raw, |ctx| {
+            ctx.root_ui(|ui| bar(ui, &s, &mut Arrange::default(), &HashMap::new(), &mut frame));
+        });
+        assert_eq!(frame.hover_rect.map(|(_, id, ft)| (id, ft)), Some((9, Some("abc".into()))));
+    }
+
+    #[test]
+    fn empty_scratch_draws_no_separator() {
+        let ctx = egui::Context::default();
+        test_rects::clear();
+        pass(&ctx, &state(Vec::new()), Vec::new());
+        assert!(test_rects::get("cpu").is_some());
+        assert!(test_rects::get("scratch").is_none());
+    }
+
+    #[test]
+    fn rearrange_mode_swallows_clicks_and_ends_on_escape() {
+        let s = state(Vec::new());
+        let ctx = egui::Context::default();
+        let mut a = Arrange { on: true, ..Default::default() };
+        test_rects::clear();
+        let (_, frame) = pass_with(&ctx, &s, &mut a, Vec::new());
+        assert!(frame.keyboard);
+        let pos = test_rects::get("item:cpu").unwrap().center();
+        let btn = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
+        let (acts, _) = pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(pos), btn(true), btn(false)]);
+        // No popup. (A press and release here is a zero-length drag, which saves the layout.)
+        assert!(!acts.iter().any(|a| matches!(a, Action::Popup { .. })), "{acts:?}");
+        // The left side still works.
+        let ws = test_rects::get("ws:2").unwrap().center();
+        let btn = |pressed| Event::PointerButton { pos: ws, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
+        let (acts, _) = pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(ws), btn(true), btn(false)]);
+        assert!(acts.contains(&actions::ws_switch("2")));
+
+        let (_, frame) = pass_with(&ctx, &s, &mut a, vec![escape()]);
+        assert!(!a.on && !frame.keyboard);
+        // Nothing to drag at all: Escape still ends the mode.
+        let mut a = Arrange { on: true, ..Default::default() };
+        for i in Item::ALL { a.layout.toggle(i); }
+        pass_with(&ctx, &s, &mut a, vec![escape()]);
+        assert!(!a.on);
+    }
+
+    #[test]
+    fn rearrange_mode_ends_with_nothing_to_rearrange() {
+        let s = state(Vec::new());
+        let ctx = egui::Context::default();
+        let mut a = Arrange { on: true, ..Default::default() };
+        for i in Item::ALL { a.layout.toggle(i); }
+        pass_with(&ctx, &s, &mut a, Vec::new());
+        let (_, frame) = pass_with(&ctx, &s, &mut a, Vec::new());
+        assert!(!a.on && !frame.keyboard);
+    }
+
+    #[test]
+    fn only_the_left_button_lifts() {
+        let s = state(Vec::new());
+        for button in [PointerButton::Secondary, PointerButton::Middle] {
+            let ctx = egui::Context::default();
+            let mut a = Arrange { on: true, ..Default::default() };
+            test_rects::clear();
+            pass_with(&ctx, &s, &mut a, Vec::new());
+            let at = test_rects::get("item:cpu").unwrap().center();
+            let btn = |pressed| Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::default() };
+            let (mut acts, _) = pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(at), btn(true)]);
+            assert!(a.drag.is_none(), "{button:?}");
+            acts.extend(pass_with(&ctx, &s, &mut a, vec![btn(false)]).0);
+            assert!(a.drag.is_none() && !acts.contains(&Action::SaveLayout), "{button:?} {acts:?}");
+        }
+    }
+
+    #[test]
+    fn only_rearrange_mode_repaints_continuously() {
+        let s = state(Vec::new());
+        let delay = |on: bool| {
+            let ctx = egui::Context::default();
+            let mut a = Arrange { on, ..Default::default() };
+            let raw = || RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(2560.0, 48.0))), ..Default::default() };
+            let mut last = std::time::Duration::ZERO;
+            for _ in 0..3 { // egui asks for a second pass on its own first frame
+                let mut out = ctx.run_pass(raw(), |ctx| { ctx.root_ui(|ui| bar(ui, &s, &mut a, &HashMap::new(), &mut wl::Frame::default())); });
+                out.textures_delta.clear();
+                last = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            last
+        };
+        assert_eq!(delay(false), std::time::Duration::MAX);
+        assert_eq!(delay(true), std::time::Duration::ZERO);
+    }
+
+    fn press(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() }
+    }
+    fn centre(key: &str) -> f32 { test_rects::get(key).unwrap().center().x }
+    fn close(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+    fn order(a: &Arrange) -> Vec<&'static str> {
+        a.layout.visible().map(|i| i.id()).filter(|i| ["cpu", "weather", "clock"].contains(i)).collect()
+    }
+    /// Rearrange mode with CPU lifted at its centre; returns the context and that centre.
+    fn lifted(s: &BarState, a: &mut Arrange) -> (egui::Context, Pos2) {
+        let ctx = egui::Context::default();
+        a.on = true;
+        test_rects::clear();
+        pass_with(&ctx, s, a, Vec::new());
+        let at = test_rects::get("item:cpu").unwrap().center();
+        pass_with(&ctx, s, a, vec![Event::PointerMoved(at), press(at, true)]);
+        assert_eq!(a.drag.map(|d| d.item), Some(Item::Cpu));
+        (ctx, at)
+    }
+
+    #[test]
+    fn drag_follows_the_pointer_and_swaps_past_a_neighbours_centre() {
+        let s = state(Vec::new());
+        let mut a = Arrange::default();
+        // Weather is CPU's neighbour once the always-shown items between them are hidden.
+        for i in [Item::Mouse, Item::Brightness] { a.layout.toggle(i); }
+        let (ctx, at) = lifted(&s, &mut a);
+        let weather = test_rects::get("item:weather").unwrap();
+        // Short of the neighbour's centre: the item follows, the order holds.
+        // (Grabbed at its centre, so the lifted item's centre is the pointer's x.)
+        let near = egui::pos2(weather.center().x - 5.0, at.y);
+        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(near)]);
+        assert!(close(centre("item:cpu"), near.x));
+        assert_eq!(order(&a), ["cpu", "weather", "clock"]);
+        // Past it: they swap, and the item stays under the pointer.
+        let past = egui::pos2(weather.center().x + 5.0, at.y);
+        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(past)]);
+        assert_eq!(order(&a), ["weather", "cpu", "clock"]);
+        pass_with(&ctx, &s, &mut a, Vec::new());
+        assert!(close(centre("item:cpu"), past.x));
+        assert_eq!(order(&a), ["weather", "cpu", "clock"]); // no swap back
+        // Release: it settles into its slot and the layout is saved.
+        let (acts, _) = pass_with(&ctx, &s, &mut a, vec![press(past, false)]);
+        assert_eq!(acts, vec![Action::SaveLayout]);
+        assert!(a.drag.is_none() && a.on);
+        pass_with(&ctx, &s, &mut a, Vec::new());
+        assert!(centre("item:cpu") > centre("item:weather"));
+    }
+
+    #[test]
+    fn drag_is_clamped_to_the_right_side() {
+        let s = state(Vec::new());
+        let mut a = Arrange::default();
+        let (ctx, at) = lifted(&s, &mut a);
+        let left_edge = test_rects::get("item:cpu").unwrap().left();
+        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(100.0, at.y))]);
+        assert!(close(test_rects::get("item:cpu").unwrap().left(), left_edge)); // CPU was already leftmost
+        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(2559.0, at.y))]);
+        assert!(test_rects::get("item:cpu").unwrap().right() <= 2560.0 - PAD);
+    }
+
+    #[test]
+    fn drag_ends_cleanly_when_interrupted() {
+        // The pointer leaves the bar.
+        let s = state(Vec::new());
+        let mut a = Arrange::default();
+        let (ctx, _) = lifted(&s, &mut a);
+        let (acts, _) = pass_with(&ctx, &s, &mut a, vec![Event::PointerGone]);
+        assert!(a.drag.is_none() && acts.contains(&Action::SaveLayout));
+        // The dragged item stops having anything to show.
+        let mut a = Arrange::default();
+        let (ctx, _) = lifted(&s, &mut a);
+        let mut gone = s.clone();
+        gone.cpu = None;
+        pass_with(&ctx, &gone, &mut a, Vec::new());
+        assert!(a.drag.is_none());
+        // Escape drops it and leaves the mode.
+        let mut a = Arrange::default();
+        let (ctx, _) = lifted(&s, &mut a);
+        let (acts, _) = pass_with(&ctx, &s, &mut a, vec![escape()]);
+        assert!(a.drag.is_none() && !a.on && acts.contains(&Action::SaveLayout));
+    }
+
+    #[test]
+    fn jiggle_is_small_and_out_of_phase() {
+        let max = JIGGLE_DEG.to_radians();
+        for i in 0..200 {
+            let t = i as f64 * 0.013;
+            let narrow = jiggle_angle(t, 0, 24.0);
+            let wide = jiggle_angle(t, 0, 300.0);
+            assert!(narrow.abs() <= max + 1e-6);
+            assert!((wide.abs() * 150.0) <= JIGGLE_MAX_PX + 1e-3, "a wide item's ends swing too far");
+            assert_eq!(jiggle_angle(t, 1, 24.0), -narrow);
+        }
+        // It actually moves.
+        assert!((0..50).any(|i| jiggle_angle(i as f64 * 0.013, 0, 24.0).abs() > max / 2.0));
+    }
+}
+
+#[cfg(test)]
+mod notif_tests {
+    use super::*;
+    use crate::theme::DIM;
+
+    #[test]
+    fn notifications_label_shows_count_and_dnd() {
+        assert_eq!(notifications_label(None), (" \u{f009c} ".into(), DIM));
+        assert_eq!(notifications_label(Some((0, false))), (" \u{f009c} ".into(), DIM));
+        assert_eq!(notifications_label(Some((3, false))), (" \u{f009a} 3 ".into(), ACCENT));
+        assert_eq!(notifications_label(Some((3, true))), (" \u{f009b} 3 ".into(), DIM));
+    }
+}

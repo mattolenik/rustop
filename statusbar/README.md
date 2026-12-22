@@ -1,0 +1,64 @@
+# statusbar
+
+A status bar for sway, written in Rust with egui (layer-shell, EGL). It replaces yambar:
+workspaces, title, scratchpad (app icons with hover previews), CPU, memory, mouse, brightness, volume,
+network, clock, power and a system tray. One instance per compositor (flock on `$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.lock`).
+
+The tray speaks StatusNotifierItem and DBusMenu (the `system-tray` crate). The bar runs the
+StatusNotifierWatcher when no one else does, and draws the menus itself. Start the bar before
+tray apps: many only look for a watcher at startup. Apps on the old X11 tray need `snixembed`.
+
+Right-click an empty part of the bar for its menu: tick the right-side items to show or hide
+them, or pick Rearrange. In rearrange mode the items jiggle and can be dragged to a new place
+among the right-side items; Escape (or Done in the menu) ends it. The order and the hidden items
+are kept in `$XDG_CONFIG_HOME/statusbar/layout.json` (`~/.config/statusbar/layout.json`).
+
+## Brightness
+
+The brightness item shows the monitor's backlight over DDC/CI (`ddcutil`), or `--` when the
+monitor does not answer; it never hides, because a click on it opens `~/widgets/brightness-panel`
+(backlight slider and night light). Scroll steps ±5 %. The panel writes DDC too, so the bar
+reads the monitor again when the panel closes and before a scroll step while it is open.
+
+## Mouse
+
+The mouse item opens `~/widgets/maccel-panel` (the maccel acceleration driver's mode, curve and
+sliders). It shows nothing of its own and is always there; hide it from the bar's menu on a
+machine without maccel.
+
+## Night light and fullscreen
+
+The night light is sunsetr, controlled from the brightness panel. When the panel's "Off while an
+app is fullscreen" box is ticked, the bar switches sunsetr to its neutral `day` preset while a
+window on a visible workspace is fullscreen, and back when none is (`src/nightlight.rs`). Two
+files under `$XDG_STATE_HOME/brightness-panel/` connect bar and panel: `pause-fullscreen` exists
+while the box is ticked (the panel writes it), and `paused` holds the preset to return to while
+the bar holds the light off. `paused` outlives a reboot, so a crash mid-game is undone when the
+bar next starts. A mode picked by hand during a pause stands.
+
+The bar does nothing here unless sunsetr's event socket answers, and nothing at all under a
+headless sway (`WLR_BACKENDS=headless`): the VNC desktop shares the runtime dir with the live
+one, and its windows must not change the live screen.
+
+## Build and install
+
+    cargo install --path . --root ~/.local
+
+## sway
+
+    exec sh -c 'until /home/matt/.local/bin/statusbar; do sleep 2; done'
+
+sway's PATH doesn't include `~/.local/bin`, so use the absolute path. The loop restarts
+the bar 2 s after it crashes or fails (non-zero exit). It ends on exit 0: sway went away,
+or another instance already holds the lock.
+
+## Test hooks
+
+- `STATUSBAR_DEBUG_FRAMES=1` prints `frame N` for every drawn frame.
+- `STATUSBAR_TICK_MS=N` ticks every N ms instead of on the minute.
+
+## Back to yambar
+
+Replace the exec line with `exec yambar -c ~/.config/yambar/sway.yml`, then
+`pkill -f 'until /home/matt/.local/bin/statusbar'; pkill -x statusbar; swaymsg exec 'yambar -c ~/.config/yambar/sway.yml'`
+(stop the restart loop first, or it brings the bar back).
