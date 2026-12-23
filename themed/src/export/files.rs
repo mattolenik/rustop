@@ -4,13 +4,15 @@ use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 const SAVED: &str = "apps-saved";
-/// Each GTK config folder, and the save file for its `colors.css`.
-const COPIES: [(&str, &str); 2] = [
-    ("gtk-3.0", "apps-saved-gtk3.css"),
-    ("gtk-4.0", "apps-saved-gtk4.css"),
+/// Each GTK config folder, the save file for its `colors.css`, and the `apps-saved` key that
+/// holds the link's target instead when `colors.css` was a symbolic link.
+const COPIES: [(&str, &str, &str); 2] = [
+    ("gtk-3.0", "apps-saved-gtk3.css", "gtk3_link"),
+    ("gtk-4.0", "apps-saved-gtk4.css", "gtk4_link"),
 ];
 
 pub struct Paths {
@@ -73,9 +75,27 @@ fn replace(path: &Path, bytes: &[u8], mode: Option<fs::Permissions>) -> io::Resu
             if let Some(mode) = mode {
                 file.set_permissions(mode)?;
             }
-            file.write_all(bytes)
+            file.write_all(bytes)?;
+            // Without this a power cut can leave the new name with no data.
+            file.sync_all()
         })
         .and_then(|()| fs::rename(&temp, path));
+    if done.is_err() {
+        _ = fs::remove_file(&temp);
+    }
+    done
+}
+
+/// Puts a symbolic link to `target` at `path`, in place of any file there.
+fn relink(path: &Path, target: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(format!(".{}.tmp", std::process::id()));
+    let temp = PathBuf::from(temp);
+    remove(&temp)?;
+    let done = symlink(target, &temp).and_then(|()| fs::rename(&temp, path));
     if done.is_err() {
         _ = fs::remove_file(&temp);
     }
@@ -147,25 +167,43 @@ pub fn save_originals(p: &Paths, o: &Originals) -> io::Result<bool> {
     if saved.try_exists()? {
         return Ok(false);
     }
-    for (gtk, copy) in COPIES {
-        let copy = p.state.join(copy);
-        match read(&p.config.join(gtk).join("colors.css"))? {
-            Some(bytes) => replace(&copy, &bytes, None)?,
-            None => remove(&copy)?,
-        }
-    }
-    // Last, so that a failed copy above is tried again instead of counting as saved.
-    let json = json!({
+    let mut json = json!({
         "gtk_theme": o.gtk_theme,
         "icon_theme": o.icon_theme,
         "kde_scheme": o.kde_scheme,
     });
+    for (gtk, copy, link) in COPIES {
+        let colors = p.config.join(gtk).join("colors.css");
+        let copy = p.state.join(copy);
+        // An error here means no link; `read` reports anything worse.
+        if let Ok(target) = fs::read_link(&colors) {
+            let target = target.into_os_string().into_string().map_err(|_| {
+                io::Error::other(format!("{}: link target is not UTF-8", colors.display()))
+            })?;
+            json[link] = target.into();
+            remove(&copy)?;
+        } else {
+            match read(&colors)? {
+                Some(bytes) => replace(&copy, &bytes, None)?,
+                None => remove(&copy)?,
+            }
+        }
+    }
+    // Last, so that a failed copy above is tried again instead of counting as saved.
     replace(&saved, json.to_string().as_bytes(), None)?;
     Ok(true)
 }
 
+/// The parsed `apps-saved`; `None` if there is none.
+fn marker(p: &Paths) -> io::Result<Option<Value>> {
+    let Some(bytes) = read(&p.state.join(SAVED))? else {
+        return Ok(None);
+    };
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
 pub fn saved(p: &Paths) -> Option<Originals> {
-    let json: Value = serde_json::from_slice(&read(&p.state.join(SAVED)).ok()??).ok()?;
+    let json = marker(p).ok()??;
     let get = |key: &str| json[key].as_str().map(str::to_owned);
     Some(Originals {
         gtk_theme: get("gtk_theme"),
@@ -174,23 +212,28 @@ pub fn saved(p: &Paths) -> Option<Originals> {
     })
 }
 
-/// Puts the `colors.css` files back and empties `rustop.css`. Does nothing if nothing is saved.
+/// Puts the `colors.css` files or links back and empties `rustop.css`. Does nothing if nothing
+/// is saved. Tries all three and returns the first error.
 pub fn restore_files(p: &Paths) -> io::Result<()> {
-    if !p.state.join(SAVED).try_exists()? {
+    let Some(json) = marker(p)? else {
         return Ok(());
-    }
-    for (gtk, copy) in COPIES {
+    };
+    let [three, four] = COPIES.map(|(gtk, copy, link)| {
         let colors = p.config.join(gtk).join("colors.css");
-        match read(&p.state.join(copy))? {
-            Some(bytes) => replace(&colors, &bytes, None)?,
-            None => remove(&colors)?,
+        if let Some(target) = json[link].as_str() {
+            return relink(&colors, target);
         }
-    }
+        match read(&p.state.join(copy))? {
+            Some(bytes) => replace(&colors, &bytes, None),
+            None => remove(&colors),
+        }
+    });
     let adw = p.config.join("gtk-4.0/rustop.css");
-    if fs::symlink_metadata(&adw).is_ok() {
-        write(&adw, "")?;
-    }
-    Ok(())
+    let emptied = match fs::symlink_metadata(&adw) {
+        Ok(_) => write(&adw, "").map(drop),
+        Err(_) => Ok(()),
+    };
+    three.and(four).and(emptied)
 }
 
 pub fn forget(p: &Paths) {
@@ -247,7 +290,6 @@ pub fn kde_scheme_name(p: &Paths, sha1: &dyn Fn(&Path) -> Option<String>) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     struct Temp(PathBuf);
 
@@ -387,11 +429,13 @@ mod tests {
         let t = Temp::new("once");
         let p = t.paths();
         assert_eq!(saved(&p), None);
+        put(&p.config.join("gtk-3.0/colors.css"), "three");
+        put(&p.config.join("gtk-4.0/colors.css"), "four");
         assert!(save_originals(&p, &originals("Materia")).unwrap());
         put(&p.config.join("gtk-3.0/colors.css"), "later");
         assert!(!save_originals(&p, &originals("Breeze")).unwrap());
         assert_eq!(saved(&p), Some(originals("Materia")));
-        assert!(!p.state.join("apps-saved-gtk3.css").exists());
+        assert_eq!(get(&p.state.join("apps-saved-gtk3.css")), "three");
         forget(&p);
         assert_eq!(saved(&p), None);
         assert_eq!(fs::read_dir(&p.state).unwrap().count(), 0);
@@ -417,6 +461,68 @@ mod tests {
         assert_eq!(get(&three), "mine");
         assert!(!four.exists());
         assert_eq!(get(&adw), "");
+    }
+
+    #[test]
+    fn restore_files_puts_back_both_folders() {
+        let t = Temp::new("restore-both");
+        let p = t.paths();
+        let three = p.config.join("gtk-3.0/colors.css");
+        let four = p.config.join("gtk-4.0/colors.css");
+        put(&three, "three");
+        put(&four, "four");
+        save_originals(&p, &originals("Materia")).unwrap();
+        write(&three, "ours").unwrap();
+        write(&four, "ours").unwrap();
+        restore_files(&p).unwrap();
+        assert_eq!((get(&three), get(&four)), ("three".into(), "four".into()));
+    }
+
+    #[test]
+    fn one_failing_folder_does_not_stop_the_restore() {
+        let t = Temp::new("restore-fail");
+        let p = t.paths();
+        let three = p.config.join("gtk-3.0/colors.css");
+        let four = p.config.join("gtk-4.0/colors.css");
+        let adw = p.config.join("gtk-4.0/rustop.css");
+        put(&three, "three");
+        put(&four, "four");
+        save_originals(&p, &originals("Materia")).unwrap();
+        write(&four, "ours").unwrap();
+        write(&adw, "ours").unwrap();
+        fs::remove_file(&three).unwrap();
+        fs::create_dir(&three).unwrap();
+        assert!(restore_files(&p).is_err());
+        assert_eq!((get(&four), get(&adw)), ("four".into(), String::new()));
+    }
+
+    #[test]
+    fn restore_files_puts_links_back() {
+        let t = Temp::new("restore-link");
+        let p = t.paths();
+        let three = p.config.join("gtk-3.0/colors.css");
+        let four = p.config.join("gtk-4.0/colors.css");
+        let target = t.0.join("dotfiles/colors.css");
+        put(&target, "theirs");
+        fs::create_dir_all(three.parent().unwrap()).unwrap();
+        fs::create_dir_all(four.parent().unwrap()).unwrap();
+        symlink(&target, &three).unwrap();
+        symlink("gone.css", &four).unwrap();
+
+        save_originals(&p, &originals("Materia")).unwrap();
+        assert!(!p.state.join("apps-saved-gtk3.css").exists());
+        write(&three, "ours").unwrap();
+        write(&four, "ours").unwrap();
+        assert_eq!(get(&target), "theirs");
+        // Twice: a retry finds the links already back.
+        for _ in 0..2 {
+            restore_files(&p).unwrap();
+            assert_eq!(fs::read_link(&three).unwrap(), target);
+            assert_eq!(fs::read_link(&four).unwrap(), Path::new("gone.css"));
+            assert_eq!(get(&target), "theirs");
+            assert!(!four.with_file_name("gone.css").exists());
+        }
+        assert_eq!(saved(&p), Some(originals("Materia")));
     }
 
     #[test]
