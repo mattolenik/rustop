@@ -230,7 +230,7 @@ impl App {
         let pal = rustop_theme::cur();
         ui.horizontal(|ui| {
             ui.set_height(HEADER);
-            if ui.button("‹").on_hover_text("Back (Esc)").clicked() {
+            if back_button(ui).clicked() {
                 self.open = None;
             }
             ui.add(Label::new(RichText::new(&t.name).size(17.0)).truncate());
@@ -377,6 +377,18 @@ fn tone_color(t: Tone) -> Color32 {
         Tone::Warn => pal.warn,
         Tone::Bad => pal.error,
     }
+}
+
+/// The back button: a chevron drawn in the middle of the button, not a font glyph, which
+/// sits off-centre and thin.
+fn back_button(ui: &mut egui::Ui) -> egui::Response {
+    let resp = ui.add(egui::Button::new("").min_size(vec2(26.0, 22.0)));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Back"));
+    let ink = ui.style().interact(&resp).fg_stroke.color;
+    let c = resp.rect.center();
+    let points = vec![c + vec2(2.5, -5.0), c + vec2(-2.5, 0.0), c + vec2(2.5, 5.0)];
+    ui.painter().add(egui::Shape::line(points, Stroke::new(2.0, ink)));
+    resp.on_hover_text("Back (Esc)")
 }
 
 /// One conversation: unread dot, name and time, then the newest message.
