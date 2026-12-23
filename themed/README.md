@@ -52,9 +52,9 @@ runs `gsettings set`.
 Not verified: the portal part was tested on dbus-daemon, not dbus-broker; no change of the machine's
 clock and no suspend was exercised; and no real GTK or Qt application was watched reacting to the
 light/dark or accent setting. Other apps follow was watched with real GTK 3, GTK 4, libadwaita, Qt 6
-and Firefox windows on an off-screen sway, with a private bus and settings in a keyfile, and with
-the Herdr desktop app there: not on a live session or with dconf, and not with KDE apps such as
-Dolphin or Kate, Flatpak, Chromium or Electron apps.
+and Firefox windows on an off-screen sway, with a private bus and settings in a keyfile: not on a
+live session or with dconf, and not with KDE apps such as Dolphin or Kate, Flatpak, Chromium or
+Electron apps. The Herdr desktop app was watched at 0.1.18, on an off-screen sway only.
 
 | File | What it holds |
 |---|---|

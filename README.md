@@ -370,7 +370,7 @@ link is a link again. Deliberately left behind: the `@import` lines, an empty `r
 `colors.css` where you had none (GTK would report a missing file at every app start), the two
 `Rustop` colour schemes, possibly a `ColorScheme=` line in `~/.config/kdeglobals`, the font
 setting's spacing, and Herdr's `rustop.json`: Herdr keeps the last colours until you choose another
-theme there.
+theme of each kind there.
 
 Turn it off before you uninstall rustop and before downgrading `themed`: a `themed` from before this
 switch drops it from its `choice` file at its first start, and your originals stay saved, not
@@ -434,11 +434,20 @@ rustop is listed under the kind it is at that moment, and choosing it sets only 
 first time alone, a scheme of the other kind shows Herdr's own theme. Each Herdr layout keeps its
 own two.
 
-If you have never picked a theme on a layout, one line in `~/.config/herdr-app/settings.json` does
-for both kinds at once: `"theme": "rustop"`. A theme picked in the menu wins over it.
+If you have never picked a theme on the Herdr layout (the main one), one line in
+`~/.config/herdr-app/settings.json` does for both kinds at once: `"theme": "rustop"`. Add it only
+once `~/.config/herdr-app/themes/rustop.json` exists: a theme name with no file drops the window to
+Herdr's built-in theme and leaves an error until a restart. Terminals and Herdr 98 set a theme of
+their own, so the line does not work there. A theme picked in the menu wins over it.
+
+Without a desktop portal running, Herdr stays in its light appearance. rustop picked under a dark
+scheme then shows nothing until you set Herdr's **Appearance** to **Dark**, or pick it again while a
+light scheme is in use.
 
 From then on the window and its terminal panes follow each change while Herdr runs, text already on
-screen included. The terminal app `herdr` is not covered.
+screen included. This was tried with Herdr 0.1.18 on the Herdr layout. Terminals and Herdr 98 bring
+their own background and take only the terminal colours from rustop, so under a light scheme their
+text can be hard to read. The terminal app `herdr` is not covered.
 
 ### The rest of the desktop
 
