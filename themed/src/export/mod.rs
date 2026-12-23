@@ -17,6 +17,7 @@ macro_rules! define_colors {
 
 pub mod adw;
 pub mod breeze;
+pub mod files;
 pub mod kde;
 
 /// The colours all three files give the same meaning.
