@@ -16,6 +16,9 @@ impl Tools for Installed {
     fn run(&self, args: &[&str], limit: Duration) -> io::Result<String> {
         let mut child = Command::new(args[0])
             .args(&args[1..])
+            // systemd starts `themed` before there is a display, and without one
+            // `plasma-apply-colorscheme` aborts.
+            .env("QT_QPA_PLATFORM", "offscreen")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -96,6 +99,12 @@ mod tests {
         // More than a pipe holds.
         let zeros = Installed.run(&["head", "-c", "300000", "/dev/zero"], LONG);
         assert_eq!(zeros.unwrap().len(), 300_000);
+    }
+
+    #[test]
+    fn a_qt_program_needs_no_display() {
+        let platform = Installed.run(&["printenv", "QT_QPA_PLATFORM"], LONG);
+        assert_eq!(platform.unwrap(), "offscreen\n");
     }
 
     #[test]

@@ -122,11 +122,18 @@ pub fn unavailable(p: &Paths, t: &dyn Tools) -> Vec<String> {
 }
 
 /// Makes other apps show `palette`. Returns the session and what failed or was skipped, or `None`
-/// if the session is not sway, where it changes nothing.
-pub fn update(p: &Paths, t: &dyn Tools, palette: &Palette) -> Option<(Session, Vec<String>)> {
+/// if the session is not sway, where it changes nothing. `begin` is called in a sway session,
+/// before anything is written.
+pub fn update(
+    p: &Paths,
+    t: &dyn Tools,
+    palette: &Palette,
+    begin: impl FnOnce(),
+) -> Option<(Session, Vec<String>)> {
     // First: a flip left over must be undone whatever the session, or if nothing else is to do.
     repair(p, t);
     let session = session(t, LIMIT)?;
+    begin();
     let originals = match originals(p, t) {
         Ok(originals) => originals,
         Err(note) => return Some((session, vec![note])),
@@ -398,6 +405,10 @@ mod tests {
     const HC: &str = "gsettings set org.gnome.desktop.a11y.interface high-contrast";
     const UI: &str = "gsettings set org.gnome.desktop.interface";
 
+    fn update(p: &Paths, t: &dyn Tools, palette: &Palette) -> Option<(Session, Vec<String>)> {
+        super::update(p, t, palette, || ())
+    }
+
     /// The `n`th built-in palette that is dark, or light.
     fn palette(dark: bool, n: usize) -> Palette {
         BUILTIN
@@ -489,6 +500,26 @@ mod tests {
         want.extend(reload_lines());
         assert_eq!(t.take_actions(), want);
         assert!(!p.state.join("apps-flip").exists());
+    }
+
+    #[test]
+    fn begin_comes_before_the_first_change_and_only_in_sway() {
+        let mut t = Fake::new("begin");
+        let p = t.paths();
+        put(&p.config.join("gtk-3.0/colors.css"), "mine");
+        let before = snapshot(&t.dir);
+        let mut begun = 0;
+        super::update(&p, &t, &palette(true, 0), || {
+            begun += 1;
+            assert_eq!(t.take_log(), [CHECK]);
+            assert_eq!(snapshot(&t.dir), before);
+        });
+        assert_eq!(begun, 1);
+        assert_ne!(snapshot(&t.dir), before);
+
+        t.environment = "XDG_CURRENT_DESKTOP=KDE\n".into();
+        super::update(&p, &t, &palette(true, 1), || begun += 1);
+        assert_eq!(begun, 1);
     }
 
     #[test]

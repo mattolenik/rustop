@@ -139,10 +139,15 @@ fn keep_apps_in_step(
             }
             continue;
         };
-        let updated = update::update(paths, tools, &palette);
-        let offer = updated.is_some() && update::reload_module(paths);
-        let _ = bus.send(Message::OfferModule(offer));
-        let Some((session, notes)) = updated else {
+        // Before the files are written: the module does not look at them when it is loaded, only
+        // when they change after that.
+        // shortcut: apps get only the time the Qt step takes to load it, so without
+        // `plasma-apply-colorscheme` they miss this update; wait here if that matters.
+        let offer = || {
+            let _ = bus.send(Message::OfferModule(update::reload_module(paths)));
+        };
+        let Some((session, notes)) = update::update(paths, tools, &palette, offer) else {
+            let _ = bus.send(Message::OfferModule(false));
             continue;
         };
         for note in notes {
