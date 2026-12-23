@@ -64,6 +64,7 @@ impl Rig {
             bus: "unix:path=/nonexistent".into(),
         };
         rig.stub("gsettings", GSETTINGS);
+        // Without a `SWAYSOCK` line the desktop's name alone makes it a sway session.
         rig.stub("systemctl", "echo XDG_CURRENT_DESKTOP=sway\n");
         rig.stub("plasma-apply-colorscheme", PLASMA_APPLY);
         rig

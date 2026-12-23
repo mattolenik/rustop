@@ -6,7 +6,7 @@ use crate::export::{adw, breeze, kde};
 use rustop_theme::Palette;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const LIMIT: Duration = Duration::from_secs(5);
@@ -28,6 +28,18 @@ pub trait Tools: Send + Sync {
     fn sleep(&self, d: Duration);
     /// Whether `program` is installed.
     fn has(&self, program: &str) -> bool;
+    /// Whether the Unix socket at this path accepts a connection now.
+    fn connects(&self, socket: &Path) -> bool;
+    /// Connects to the Unix socket at this path and waits, however long, until the other end
+    /// closes the connection. Returns at once if it cannot connect.
+    fn wait_closed(&self, socket: &Path);
+}
+
+/// A sway session that is running.
+#[derive(Debug, PartialEq)]
+pub struct Session {
+    /// Where sway listens, if the environment says.
+    pub socket: Option<PathBuf>,
 }
 
 fn run(t: &dyn Tools, args: &[&str]) -> Result<String, String> {
@@ -62,15 +74,17 @@ fn unquote(text: &str) -> Option<String> {
     Some(value)
 }
 
-/// A check that takes longer than `limit` counts as "not sway".
-pub fn is_sway(t: &dyn Tools, limit: Duration) -> bool {
+/// The session, if it is sway. The environment outlives a logout, so sway's socket, if it is
+/// named, must answer too. A check that takes longer than `limit` counts as "not sway".
+pub fn session(t: &dyn Tools, limit: Duration) -> Option<Session> {
     let check = ["systemctl", "--user", "show-environment"];
-    t.run(&check, limit).is_ok_and(|environment| {
-        environment
-            .lines()
-            .filter_map(|line| line.strip_prefix("XDG_CURRENT_DESKTOP="))
-            .any(|value| value.split(':').any(|d| d.eq_ignore_ascii_case("sway")))
-    })
+    let environment = t.run(&check, limit).ok()?;
+    let value = |name| environment.lines().find_map(|line| line.strip_prefix(name));
+    let desktop: &str = value("XDG_CURRENT_DESKTOP=")?;
+    let sway = desktop.split(':').any(|d| d.eq_ignore_ascii_case("sway"));
+    let socket = value("SWAYSOCK=").map(PathBuf::from);
+    let live = socket.as_ref().is_none_or(|s| t.connects(s));
+    (sway && live).then_some(Session { socket })
 }
 
 fn has_breeze(p: &Paths) -> bool {
@@ -95,7 +109,7 @@ pub fn reload_module(p: &Paths) -> bool {
 /// What cannot run on this machine, for the picker.
 pub fn unavailable(p: &Paths, t: &dyn Tools) -> Vec<String> {
     [
-        (is_sway(t, REPLY_LIMIT), "not a sway session"),
+        (session(t, REPLY_LIMIT).is_some(), "not a sway session"),
         (t.has("gsettings"), "GTK: gsettings not installed"),
         (has_breeze(p), "GTK: Breeze theme not installed"),
         (reload_module(p), "GTK 3: live reload not installed"),
@@ -107,17 +121,15 @@ pub fn unavailable(p: &Paths, t: &dyn Tools) -> Vec<String> {
     .collect()
 }
 
-/// Makes other apps show `palette`. Returns what failed or was skipped, or `None` if the session
-/// is not sway, where it changes nothing.
-pub fn update(p: &Paths, t: &dyn Tools, palette: &Palette) -> Option<Vec<String>> {
+/// Makes other apps show `palette`. Returns the session and what failed or was skipped, or `None`
+/// if the session is not sway, where it changes nothing.
+pub fn update(p: &Paths, t: &dyn Tools, palette: &Palette) -> Option<(Session, Vec<String>)> {
     // First: a flip left over must be undone whatever the session, or if nothing else is to do.
     repair(p, t);
-    if !is_sway(t, LIMIT) {
-        return None;
-    }
+    let session = session(t, LIMIT)?;
     let originals = match originals(p, t) {
         Ok(originals) => originals,
-        Err(note) => return Some(vec![note]),
+        Err(note) => return Some((session, vec![note])),
     };
     let mut changed = false;
     let mut notes = Vec::new();
@@ -173,7 +185,7 @@ pub fn update(p: &Paths, t: &dyn Tools, palette: &Palette) -> Option<Vec<String>
     if changed && gsettings {
         reload(p, t, &mut notes);
     }
-    Some(notes)
+    Some((session, notes))
 }
 
 /// The user's own settings, safe on disk; without that nothing may be overwritten.
@@ -379,6 +391,7 @@ mod tests {
     use rustop_theme::{BUILTIN, parse};
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
     use std::time::SystemTime;
 
     const CHECK: &str = "systemctl --user show-environment";
@@ -466,7 +479,7 @@ mod tests {
                 _ => assert!(!p.state.join("apps-flip").exists()),
             }
         }));
-        assert_eq!(update(&p, &t, &dark).unwrap(), [""; 0]);
+        assert_eq!(update(&p, &t, &dark).unwrap().1, [""; 0]);
         let mut want = vec![
             CHECK.to_owned(),
             "plasma-apply-colorscheme RustopA".into(),
@@ -485,7 +498,7 @@ mod tests {
         update(&p, &t, &palette(true, 0));
         t.take_log();
         let before = snapshot(&t.dir);
-        assert_eq!(update(&p, &t, &palette(true, 0)).unwrap(), [""; 0]);
+        assert_eq!(update(&p, &t, &palette(true, 0)).unwrap().1, [""; 0]);
         let log = t.take_log();
         assert_eq!(log[0], CHECK);
         assert!(
@@ -548,7 +561,7 @@ mod tests {
         let p = t.paths();
         let back = "gsettings set org.gnome.desktop.a11y.interface high-contrast false";
         t.failing.lock().unwrap().push(back);
-        let notes = update(&p, &t, &palette(true, 0)).unwrap();
+        let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
         assert!(notes.iter().any(|n| n.contains(back)), "{notes:?}");
         // The font nudge still runs.
         assert_eq!(t.setting("font-name"), "Noto Sans 10");
@@ -617,7 +630,7 @@ mod tests {
         let t = Fake::new("no-marker");
         let p = t.paths();
         fs::create_dir_all(p.state.join("apps-flip")).unwrap();
-        let notes = update(&p, &t, &palette(true, 0)).unwrap();
+        let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
         assert!(notes.iter().any(|n| n.contains("apps-flip")), "{notes:?}");
         assert!(!t.take_log().iter().any(|l| l.starts_with(HC)));
         assert_eq!(t.setting("font-name"), "Noto Sans 10");
@@ -643,7 +656,7 @@ mod tests {
         for value in ["sway:wlroots", "Sway"] {
             let mut t = Fake::new("is-sway");
             t.environment = format!("XDG_CURRENT_DESKTOP={value}\n");
-            assert!(is_sway(&t, LIMIT), "{value}");
+            assert!(session(&t, LIMIT).is_some(), "{value}");
         }
     }
 
@@ -652,7 +665,7 @@ mod tests {
         let mut t = Fake::new("no-plasma");
         let p = t.paths();
         t.missing = vec!["plasma-apply-colorscheme"];
-        let notes = update(&p, &t, &palette(true, 0)).unwrap();
+        let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(p.config.join("gtk-3.0/colors.css").exists());
         let log = t.take_actions();
@@ -662,7 +675,7 @@ mod tests {
         let t = Fake::new("no-breeze");
         let p = t.paths();
         fs::remove_dir(p.root.join("usr/share/themes/Breeze")).unwrap();
-        let notes = update(&p, &t, &palette(true, 0)).unwrap();
+        let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert_eq!(t.setting("gtk-theme"), "Materia");
         assert!(!p.config.join("gtk-3.0").exists());
@@ -676,7 +689,7 @@ mod tests {
         let mut t = Fake::new("no-gsettings");
         let p = t.paths();
         t.missing = vec!["gsettings"];
-        let notes = update(&p, &t, &palette(true, 0)).unwrap();
+        let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(p.config.join("gtk-3.0/colors.css").exists());
         assert!(p.config.join("gtk-4.0/rustop.css").exists());
@@ -697,7 +710,7 @@ mod tests {
         fs::remove_file(&four).unwrap();
         fs::create_dir(&four).unwrap();
         let new = palette(true, 1);
-        let notes = update(&p, &t, &new).unwrap();
+        let notes = update(&p, &t, &new).unwrap().1;
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains(four.to_str().unwrap()), "{notes:?}");
         let three = p.config.join("gtk-3.0/colors.css");
@@ -714,7 +727,7 @@ mod tests {
             let p = t.paths();
             put(&t.dir.join(broken), "{");
             let before = snapshot(&t.dir);
-            let notes = update(&p, &t, &palette(true, 0)).unwrap();
+            let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
             assert_eq!(notes.len(), 1, "{notes:?}");
             assert!(notes[0].contains("cannot save"), "{notes:?}");
             assert_eq!(t.take_actions(), [CHECK]);
@@ -730,7 +743,7 @@ mod tests {
         t.failing.lock().unwrap().push(get);
         update(&p, &t, &palette(true, 0));
         t.failing.lock().unwrap().clear();
-        let notes = update(&p, &t, &palette(true, 1)).unwrap();
+        let notes = update(&p, &t, &palette(true, 1)).unwrap().1;
         assert!(notes[0].contains("gtk-theme"), "{notes:?}");
         assert_eq!(t.setting("gtk-theme"), "Materia");
         assert_eq!(t.setting("icon-theme"), "breeze-dark");
@@ -756,6 +769,56 @@ mod tests {
         }
         assert_eq!(unquote(r"'a\u00adb'"), None);
         assert_eq!(unquote("'half"), None);
+    }
+
+    const WITH_SOCKET: &str = "XDG_CURRENT_DESKTOP=sway\nSWAYSOCK=/x\n";
+
+    /// As after a logout, which leaves the variables behind.
+    #[test]
+    fn a_dead_sway_socket_is_not_a_sway_session() {
+        let mut t = Fake::new("dead-socket");
+        t.environment = WITH_SOCKET.into();
+        t.live.store(false, Ordering::SeqCst);
+        let before = snapshot(&t.dir);
+        assert_eq!(update(&t.paths(), &t, &palette(true, 0)), None);
+        assert_eq!(t.take_log(), [CHECK]);
+        assert_eq!(snapshot(&t.dir), before);
+        let missing = unavailable(&t.paths(), &t);
+        assert!(
+            missing.contains(&"not a sway session".into()),
+            "{missing:?}"
+        );
+    }
+
+    #[test]
+    fn a_live_sway_socket_is_a_sway_session() {
+        let mut t = Fake::new("live-socket");
+        t.environment = WITH_SOCKET.into();
+        let (session, notes) = update(&t.paths(), &t, &palette(true, 0)).unwrap();
+        assert_eq!(session.socket.as_deref(), Some(Path::new("/x")));
+        assert_eq!(notes, [""; 0]);
+        assert_eq!(t.setting("gtk-theme"), "Breeze");
+        let missing = unavailable(&t.paths(), &t);
+        assert!(
+            !missing.contains(&"not a sway session".into()),
+            "{missing:?}"
+        );
+        // A live socket alone does not make it sway.
+        t.environment = WITH_SOCKET.replace("=sway", "=KDE");
+        assert_eq!(session_of(&t), None);
+    }
+
+    #[test]
+    fn without_swaysock_the_desktop_name_decides() {
+        let mut t = Fake::new("no-swaysock");
+        t.live.store(false, Ordering::SeqCst);
+        assert_eq!(session_of(&t), Some(Session { socket: None }));
+        t.environment = "XDG_CURRENT_DESKTOP=KDE\n".into();
+        assert_eq!(session_of(&t), None);
+    }
+
+    fn session_of(t: &Fake) -> Option<Session> {
+        session(t, LIMIT)
     }
 
     #[test]
@@ -895,7 +958,7 @@ mod tests {
         let t = Fake::new("slow");
         let p = t.paths();
         t.failing.lock().unwrap().push("plasma-apply-colorscheme");
-        let notes = update(&p, &t, &palette(true, 0)).unwrap();
+        let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("plasma-apply-colorscheme RustopA"));
         let log = t.take_actions();

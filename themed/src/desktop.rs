@@ -8,8 +8,9 @@ use std::io;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use zbus::Address;
 use zbus::address::transport::{Transport, UnixSocket};
 use zbus::blocking::connection::{Builder, Connection};
@@ -56,12 +57,20 @@ enum Message {
     OfferModule(bool),
 }
 
+/// What the export thread is told.
+enum AppsMessage {
+    Follow(Option<Palette>),
+    /// The sway that listened on this socket closed its connection.
+    SessionEnded(PathBuf),
+}
+
 /// A thread each, so that a stuck bus and stuck commands hold up neither each other nor
 /// whoever publishes.
 pub struct Desktop {
     bus: Sender<Message>,
     gnome: Sender<Appearance>,
-    apps: Sender<Option<Palette>>,
+    /// The only strong one, so that a thread waiting for sway's end does not keep the export thread.
+    apps: Arc<Sender<AppsMessage>>,
 }
 
 impl Desktop {
@@ -77,10 +86,11 @@ impl Desktop {
         });
         let (gnome, published) = channel();
         std::thread::spawn(move || keep_gnome_in_step(&run, &published));
-        let (apps, published) = channel();
+        let (apps, messages) = channel();
+        let apps = Arc::new(apps);
         if let Some(export) = export {
-            let bus = bus.clone();
-            std::thread::spawn(move || keep_apps_in_step(&export, &published, &bus));
+            let (bus, own) = (bus.clone(), Arc::downgrade(&apps));
+            std::thread::spawn(move || keep_apps_in_step(&export, &messages, &own, &bus));
         }
         Desktop { bus, gnome, apps }
     }
@@ -92,33 +102,67 @@ impl Desktop {
         let _ = self.bus.send(Message::Appearance(a));
         let _ = self.gnome.send(a);
         // Nor is there a thread for this without an `Export`.
-        let _ = self.apps.send(follow);
+        let _ = self.apps.send(AppsMessage::Follow(follow));
     }
 }
 
+/// `own` sends into `messages`.
 fn keep_apps_in_step(
-    export: &Export,
-    published: &Receiver<Option<Palette>>,
+    export: &Arc<Export>,
+    messages: &Receiver<AppsMessage>,
+    own: &Weak<Sender<AppsMessage>>,
     bus: &Sender<Message>,
 ) {
     let (paths, tools) = (&export.paths, &*export.tools);
     update::repair(paths, tools);
     let mut logged = HashSet::new();
-    for first in published {
+    let mut watched = HashSet::new();
+    let mut follow = None;
+    while let Ok(first) = messages.recv() {
+        let mut published = false;
         // An update takes most of a second, so only the newest is worth one.
-        let Some(palette) = published.try_iter().last().unwrap_or(first) else {
-            update::restore(paths, tools);
-            let _ = bus.send(Message::OfferModule(false));
+        for message in std::iter::once(first).chain(messages.try_iter()) {
+            match message {
+                AppsMessage::Follow(newer) => {
+                    follow = newer;
+                    published = true;
+                }
+                AppsMessage::SessionEnded(socket) => {
+                    watched.remove(&socket);
+                }
+            }
+        }
+        let Some(palette) = follow else {
+            if published {
+                update::restore(paths, tools);
+                let _ = bus.send(Message::OfferModule(false));
+            }
             continue;
         };
-        let notes = update::update(paths, tools, &palette);
-        let offer = notes.is_some() && update::reload_module(paths);
+        let updated = update::update(paths, tools, &palette);
+        let offer = updated.is_some() && update::reload_module(paths);
         let _ = bus.send(Message::OfferModule(offer));
-        for note in notes.into_iter().flatten() {
+        let Some((session, notes)) = updated else {
+            continue;
+        };
+        for note in notes {
             if !logged.contains(&note) {
                 eprintln!("themed: apps: {note}");
                 logged.insert(note);
             }
+        }
+        // Not after a mere `SessionEnded`: a socket that closes at once would go round for ever.
+        if published
+            && let Some(socket) = session.socket
+            && watched.insert(socket.clone())
+        {
+            let (export, own) = (export.clone(), own.clone());
+            std::thread::spawn(move || {
+                export.tools.wait_closed(&socket);
+                if let Some(own) = own.upgrade() {
+                    let _ = own.send(AppsMessage::SessionEnded(socket));
+                }
+            });
         }
     }
 }
@@ -309,6 +353,7 @@ mod tests {
     use crate::export::{adw, breeze};
     use rustop_theme::{BUILTIN, Palette, parse};
     use std::fs;
+    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
     fn builtin(id: &str) -> Scheme {
@@ -487,6 +532,83 @@ mod tests {
         let fake = rig.finish();
         assert_eq!(fake.setting("gtk-theme"), "Breeze");
         assert_eq!(fake.setting("high-contrast"), "false");
+    }
+
+    fn with_socket(name: &str) -> Fake {
+        let mut fake = Fake::new(name);
+        fake.environment = "XDG_CURRENT_DESKTOP=sway\nSWAYSOCK=/x\n".into();
+        fake
+    }
+
+    fn checks(fake: &Fake) -> usize {
+        let commands = fake.limits.lock().unwrap();
+        commands
+            .iter()
+            .filter(|(c, _)| c.starts_with("systemctl"))
+            .count()
+    }
+
+    #[test]
+    fn the_end_of_the_sway_session_is_noticed() {
+        let rig = Rig::new(with_socket("ends"));
+        let fake = &rig.fake;
+        let first = palette("twilight");
+        rig.publish(Some(first));
+        eventually("a wait for the end", || {
+            fake.waits.lock().unwrap().len() == 1
+        });
+        assert_eq!(*fake.waits.lock().unwrap(), [std::path::Path::new("/x")]);
+        assert_eq!(config(fake, "gtk-4.0/rustop.css"), adw::css(&first));
+        assert_eq!(checks(fake), 1);
+        fake.take_log();
+
+        fake.live.store(false, Ordering::SeqCst);
+        eventually("another check", || checks(fake) == 2);
+        rig.publish(Some(palette("solarized-light")));
+        let fake = rig.finish();
+        let check = "systemctl --user show-environment";
+        assert_eq!(fake.take_log(), [check, check]);
+        assert_eq!(config(&fake, "gtk-4.0/rustop.css"), adw::css(&first));
+        assert_eq!(fake.waits.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_socket_that_closes_at_once_does_not_spin() {
+        let fake = with_socket("spin");
+        fake.open.store(false, Ordering::SeqCst);
+        let rig = Rig::new(fake);
+        rig.publish(Some(palette("twilight")));
+        eventually("another check", || checks(&rig.fake) == 2);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(checks(&rig.fake), 2);
+        assert_eq!(rig.fake.waits.lock().unwrap().len(), 1);
+        // The next published value may wait again.
+        rig.publish(Some(palette("twilight")));
+        eventually("a second wait", || {
+            rig.fake.waits.lock().unwrap().len() == 2
+        });
+        rig.finish();
+    }
+
+    #[test]
+    fn one_wait_per_socket_which_does_not_keep_the_threads() {
+        let rig = Rig::new(with_socket("one-wait"));
+        for (n, id) in ["twilight", "solarized-light"].into_iter().enumerate() {
+            rig.publish(Some(palette(id)));
+            eventually("an update", || checks(&rig.fake) == n + 1);
+        }
+        eventually("a wait", || !rig.fake.waits.lock().unwrap().is_empty());
+        let Rig {
+            fake,
+            export,
+            desktop,
+        } = rig;
+        drop(desktop);
+        // The blocked wait still has its share.
+        eventually("the export thread ends", || Arc::strong_count(&export) == 2);
+        assert_eq!(fake.waits.lock().unwrap().len(), 1);
+        fake.live.store(false, Ordering::SeqCst);
+        eventually("the wait ends", || Arc::strong_count(&export) == 1);
     }
 
     #[test]

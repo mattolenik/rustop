@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -26,6 +27,12 @@ pub struct Fake {
     pub hook: Option<Hook>,
     /// Every command with the limit it was given.
     pub limits: Mutex<Vec<(String, Duration)>>,
+    /// Whether a connection to sway's socket is accepted.
+    pub live: AtomicBool,
+    /// Whether an accepted connection stays open.
+    pub open: AtomicBool,
+    /// Every socket that `wait_closed` was called for.
+    pub waits: Mutex<Vec<PathBuf>>,
     settings: Mutex<HashMap<String, String>>,
     log: Mutex<Vec<String>>,
 }
@@ -42,6 +49,9 @@ impl Fake {
             failing_once: Mutex::default(),
             hook: None,
             limits: Mutex::default(),
+            live: true.into(),
+            open: true.into(),
+            waits: Mutex::default(),
             settings: Mutex::default(),
             log: Mutex::default(),
         };
@@ -182,6 +192,17 @@ impl Tools for Fake {
     fn has(&self, program: &str) -> bool {
         !self.missing.contains(&program)
     }
+
+    fn connects(&self, _: &Path) -> bool {
+        self.live.load(Ordering::SeqCst)
+    }
+
+    fn wait_closed(&self, socket: &Path) {
+        lock(&self.waits).push(socket.to_owned());
+        while self.live.load(Ordering::SeqCst) && self.open.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
 }
 
 /// So that a test can watch the tools it gave away.
@@ -196,6 +217,14 @@ impl Tools for Arc<Fake> {
 
     fn has(&self, program: &str) -> bool {
         (**self).has(program)
+    }
+
+    fn connects(&self, socket: &Path) -> bool {
+        (**self).connects(socket)
+    }
+
+    fn wait_closed(&self, socket: &Path) {
+        (**self).wait_closed(socket);
     }
 }
 

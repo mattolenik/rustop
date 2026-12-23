@@ -2,12 +2,12 @@
 
 mod bus;
 
-use bus::{Bus, pretend_export};
+use bus::{Bus, Session, pretend_export};
 use rustop_theme::{BUILTIN, Palette, parse};
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use themed::desktop::{Appearance, Desktop, Runner, gsettings_args};
@@ -287,18 +287,18 @@ fn bad_arguments_get_an_error() {
 /// A `Rig` whose other apps can follow.
 struct Apps {
     rig: Rig,
-    checks: Arc<AtomicUsize>,
+    session: Arc<Session>,
     palette: Palette,
 }
 
 impl Apps {
-    fn new(name: &str, session: &'static str, module: bool) -> Self {
+    fn new(name: &str, desktop: &'static str, module: bool) -> Self {
         let bus = Bus::new(name);
-        let (export, checks) = pretend_export(&bus, session, module);
+        let (export, session) = pretend_export(&bus, desktop, module);
         let (id, text) = BUILTIN[0];
         Self {
             rig: Rig::on(bus, || Ok(()), Some(export)),
-            checks,
+            session,
             palette: Palette::from_scheme(&parse(id, text).unwrap()),
         }
     }
@@ -311,7 +311,9 @@ impl Apps {
     fn follow_and_settle(&self) {
         for n in 1..=2 {
             self.follow();
-            eventually("an update", || self.checks.load(Ordering::SeqCst) == n);
+            eventually("an update", || {
+                self.session.checks.load(Ordering::SeqCst) == n
+            });
         }
         // The second update began, so the first one's message is sent, and this comes after it.
         self.rig.desktop.publish(LIGHT, Some(self.palette));
@@ -372,6 +374,27 @@ fn gtk_settings_is_given_up_when_apps_stop_following() {
     apps.rig.read(APPEARANCE, "color-scheme").unwrap();
     apps.follow();
     eventually("the name again", || apps.owner().is_some());
+}
+
+#[test]
+fn gtk_settings_is_given_up_when_the_sway_session_ends() {
+    let apps = Apps::new("gtk-ends", "sway", true);
+    apps.follow();
+    eventually("the name", || apps.owner().is_some());
+    // Nothing is published from here on.
+    apps.session.live.store(false, Ordering::SeqCst);
+    eventually("no name", || apps.owner().is_none());
+    apps.rig.read(APPEARANCE, "color-scheme").unwrap();
+}
+
+#[test]
+fn gtk_settings_is_given_up_when_the_next_update_is_outside_sway() {
+    let apps = Apps::new("gtk-to-kde", "sway", true);
+    apps.follow();
+    eventually("the name", || apps.owner().is_some());
+    *apps.session.desktop.lock().unwrap() = "KDE";
+    apps.follow();
+    eventually("no name", || apps.owner().is_none());
 }
 
 #[test]

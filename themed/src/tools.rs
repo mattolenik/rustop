@@ -3,6 +3,8 @@
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -47,6 +49,16 @@ impl Tools for Installed {
     fn has(&self, program: &str) -> bool {
         on_path(program, &std::env::var_os("PATH").unwrap_or_default())
     }
+
+    fn connects(&self, socket: &Path) -> bool {
+        UnixStream::connect(socket).is_ok()
+    }
+
+    fn wait_closed(&self, socket: &Path) {
+        if let Ok(mut stream) = UnixStream::connect(socket) {
+            let _ = io::copy(&mut stream, &mut io::sink());
+        }
+    }
 }
 
 /// Returns once the child has ended, and leaves it for `Child::wait`.
@@ -69,6 +81,9 @@ fn on_path(program: &str, path: &OsStr) -> bool {
 mod tests {
     use super::*;
     use std::ffi::OsString;
+    use std::io::Write;
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc::RecvTimeoutError;
     use std::time::Instant;
 
     const LONG: Duration = Duration::from_secs(5);
@@ -105,6 +120,36 @@ mod tests {
             line == b"sleep\098.7654\0"
         });
         assert!(!running);
+    }
+
+    #[test]
+    fn a_socket_connects_and_is_waited_for() {
+        let dir = std::env::temp_dir().join(format!("ts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("socket");
+        assert!(!Installed.connects(&path));
+        Installed.wait_closed(&path);
+
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, closed) = channel();
+        let socket = path.clone();
+        std::thread::spawn(move || {
+            Installed.wait_closed(&socket);
+            let _ = tx.send(());
+        });
+        let (mut accepted, _) = listener.accept().unwrap();
+        // Something said unasked is not the end.
+        accepted.write_all(b"x").unwrap();
+        let early = closed.recv_timeout(Duration::from_millis(200));
+        assert_eq!(early, Err(RecvTimeoutError::Timeout));
+        drop(accepted);
+        closed.recv_timeout(LONG).unwrap();
+
+        assert!(Installed.connects(&path));
+        drop(listener);
+        assert!(!Installed.connects(&path));
+        Installed.wait_closed(&path);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

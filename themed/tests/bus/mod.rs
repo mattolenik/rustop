@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use themed::export::Export;
@@ -57,24 +57,32 @@ impl Drop for Bus {
     }
 }
 
-/// Pretend desktop tools for an [`Export`] that works in a scratch folder.
+/// The session of an export from [`pretend_export`], for the test to change.
 #[allow(dead_code)] // Not every test program that has a `Bus` has these.
-struct Pretend {
+pub struct Session {
     /// The value of `XDG_CURRENT_DESKTOP`.
-    session: &'static str,
-    kdeglobals: PathBuf,
-    settings: Mutex<HashMap<String, String>>,
+    pub desktop: Mutex<&'static str>,
+    /// Whether sway's socket accepts connections and keeps them open.
+    pub live: AtomicBool,
     /// How often the session was asked for, which every update does once, first.
-    checks: Arc<AtomicUsize>,
+    pub checks: AtomicUsize,
 }
 
-/// An export in the folder of `bus`, and the count of its session checks.
+/// Pretend desktop tools for an [`Export`] that works in a scratch folder.
+#[allow(dead_code)] // As above.
+struct Pretend {
+    session: Arc<Session>,
+    kdeglobals: PathBuf,
+    settings: Mutex<HashMap<String, String>>,
+}
+
+/// An export in the folder of `bus`, and its session.
 #[allow(dead_code)] // As above.
 pub fn pretend_export(
     bus: &Bus,
-    session: &'static str,
+    desktop: &'static str,
     module: bool,
-) -> (Arc<Export>, Arc<AtomicUsize>) {
+) -> (Arc<Export>, Arc<Session>) {
     let [config, data, state, root] = ["config", "data", "state", "root"].map(|f| bus.dir.join(f));
     fs::create_dir_all(&config).unwrap();
     fs::create_dir_all(root.join("usr/share/themes/Breeze")).unwrap();
@@ -83,7 +91,11 @@ pub fn pretend_export(
         fs::create_dir_all(&modules).unwrap();
         fs::write(modules.join("libcolorreload-gtk-module.so"), "").unwrap();
     }
-    let checks = Arc::new(AtomicUsize::new(0));
+    let session = Arc::new(Session {
+        desktop: Mutex::new(desktop),
+        live: true.into(),
+        checks: 0.into(),
+    });
     let settings = [
         ("gtk-theme", "Materia"),
         ("icon-theme", "breeze"),
@@ -91,10 +103,9 @@ pub fn pretend_export(
         ("high-contrast", "false"),
     ];
     let tools = Pretend {
-        session,
+        session: session.clone(),
         kdeglobals: config.join("kdeglobals"),
         settings: Mutex::new(settings.map(|(k, v)| (k.into(), v.into())).into()),
-        checks: checks.clone(),
     };
     let paths = Paths {
         config,
@@ -103,7 +114,7 @@ pub fn pretend_export(
         root,
     };
     let tools = Box::new(tools);
-    (Arc::new(Export { paths, tools }), checks)
+    (Arc::new(Export { paths, tools }), session)
 }
 
 impl Tools for Pretend {
@@ -111,8 +122,11 @@ impl Tools for Pretend {
         let mut settings = self.settings.lock().unwrap();
         match args {
             ["systemctl", "--user", "show-environment"] => {
-                self.checks.fetch_add(1, Ordering::SeqCst);
-                Ok(format!("XDG_CURRENT_DESKTOP={}\n", self.session))
+                self.session.checks.fetch_add(1, Ordering::SeqCst);
+                let desktop = self.session.desktop.lock().unwrap();
+                Ok(format!(
+                    "XDG_CURRENT_DESKTOP={desktop}\nSWAYSOCK=/pretend\n"
+                ))
             }
             ["gsettings", "get", _, key] => Ok(match settings[*key].as_str() {
                 b @ ("true" | "false") => format!("{b}\n"),
@@ -134,5 +148,15 @@ impl Tools for Pretend {
 
     fn has(&self, _: &str) -> bool {
         true
+    }
+
+    fn connects(&self, _: &Path) -> bool {
+        self.session.live.load(Ordering::SeqCst)
+    }
+
+    fn wait_closed(&self, _: &Path) {
+        while self.session.live.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 }
