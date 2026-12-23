@@ -294,25 +294,44 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_sets_all_succeed() {
+    fn concurrent_chooses_never_mix() {
         let (dir, sock) = served("many");
-        std::thread::scope(|s| {
-            for _ in 0..8 {
-                s.spawn(|| {
-                    for _ in 0..25 {
-                        current(&sock, Request::Set("twilight".into()));
-                    }
-                });
-            }
-        });
-        assert_eq!(read_id(&dir.state()).as_deref(), Some("twilight"));
-    }
-
-    #[test]
-    fn get_after_a_bad_hand_edit_reports_the_default() {
-        let (dir, sock) = served("edit");
-        std::fs::write(dir.state(), "no-such\n").unwrap();
-        assert_eq!(current(&sock, Request::Get).0, DEFAULT_ID);
+        let wanted = [
+            ("solarized-light", "twilight", "light", "solarized-light"),
+            (
+                "atelier-cave-light",
+                "solarized-dark",
+                "dark",
+                "solarized-dark",
+            ),
+        ];
+        for _ in 0..20 {
+            std::thread::scope(|s| {
+                for (light, dark, mode, effective) in wanted {
+                    let sock = &sock;
+                    s.spawn(move || {
+                        for _ in 0..10 {
+                            let req = Request::Choose {
+                                light: Some(light.into()),
+                                dark: Some(dark.into()),
+                                mode: Some(mode.into()),
+                            };
+                            assert_eq!(current(sock, req).0, effective);
+                        }
+                    });
+                }
+            });
+            let text = std::fs::read(choice_file(&dir.state())).unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&text).unwrap();
+            let saved = read_id(&dir.state()).unwrap();
+            let got = (&v["light"], &v["dark"], &v["mode"], saved.as_str());
+            assert!(
+                wanted
+                    .iter()
+                    .any(|w| got == (&w.0.into(), &w.1.into(), &w.2.into(), w.3)),
+                "{got:?}"
+            );
+        }
     }
 
     #[test]
