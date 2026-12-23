@@ -43,13 +43,13 @@ pub fn from_weatherd(reply: &str, now: i64) -> Option<(Day, Day)> {
     (tomorrow.rise > now).then_some((today, tomorrow))
 }
 
-/// Today and tomorrow from `reply` (empty when weatherd did not answer), or else from the last
-/// usable one, which `kept` holds. With no place set, the old place's sun times do not count.
+/// Today and tomorrow from the last reply in which weatherd spoke for its current place, which
+/// `kept` holds; `reply` is empty when it did not answer. No place set, or a place without usable
+/// sun times, leaves nothing to keep: an earlier place's sun does not count.
 pub fn newest(kept: &mut Option<String>, reply: &str, now: i64) -> Option<(Day, Day)> {
-    if from_weatherd(reply, now).is_some() {
-        *kept = Some(reply.to_owned());
-    } else if serde_json::from_str::<Value>(reply).is_ok_and(|v| v["error"] == "no place set") {
-        *kept = None;
+    let value: Value = serde_json::from_str(reply).unwrap_or_default();
+    if value["ok"] == true || value["error"] == "no place set" {
+        *kept = from_weatherd(reply, now).map(|_| reply.to_owned());
     }
     from_weatherd(kept.as_deref()?, now)
 }
@@ -395,8 +395,8 @@ mod tests {
         for away in [
             "",
             "garbage",
+            "[]",
             r#"{"ok":false,"error":"restoring \"Portland\""}"#,
-            &reply(-28800, &[]),
         ] {
             let got = newest(&mut kept, away, RISE_23 + 60);
             assert_eq!(got, Some((DAY_23, DAY_24)), "{away}");
@@ -424,6 +424,27 @@ mod tests {
         newest(&mut kept, &reply(-28800, &week()), RISE_22 + 60);
         assert_eq!(newest(&mut kept, NO_PLACE, RISE_22 + 60), None);
         assert_eq!(newest(&mut kept, "", RISE_22 + 60), None);
+    }
+
+    #[test]
+    fn unusable_sun_times_forget_the_kept_reply() {
+        let with = |rise: &str, set: &str| {
+            let mut daily = week();
+            daily[1] = day("2026-12-22", rise, set);
+            reply(-28800, &daily)
+        };
+        for text in [
+            with("", ""),
+            with("2026-12-22T16:20", "2026-12-22T07:54"),
+            with("2026-12-22T07:54", "2026-12-22T07:54"),
+            reply(-28800, &week()[1..2]),
+            reply(-28800, &[]),
+        ] {
+            let mut kept = None;
+            newest(&mut kept, &reply(-28800, &week()), RISE_22 + 60);
+            assert_eq!(newest(&mut kept, &text, RISE_22 + 60), None, "{text}");
+            assert_eq!(newest(&mut kept, "", RISE_22 + 60), None, "{text}");
+        }
     }
 
     #[test]
