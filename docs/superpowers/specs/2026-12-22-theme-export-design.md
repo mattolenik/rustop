@@ -355,9 +355,17 @@ section and the Design section above disagree, this section is what was built.
   pointer, and text selected in an entry of an unfocused window, are hard to read: Breeze
   paints normal text on the selection there. Off leaves the import lines, an empty
   `rustop.css`, the two `Rustop*.colors` files and a named scheme in `kdeglobals`.
+- **After the final review:** where there was no `colors.css` before, turning off leaves an
+  empty one instead of removing it (the import line stays, and GTK reports an error for a
+  missing imported file; "Saving and restoring" above says "removes"). One of rustop's own two
+  KDE ids is never saved as the user's original. The sway line starts the unit first and runs
+  once per login; if the unit is installed but cannot start, the line still starts `themed`
+  itself and systemd keeps retrying, which the README does not yet say.
 - **Not exercised by anyone:** the live session; dbus-broker with the new signals; real dconf
-  storage; KDE apps such as Dolphin; Flatpak, Chromium and Electron apps; `kded6` together
-  with the final version.
+  storage; KDE apps such as Dolphin; Flatpak, Chromium and Electron apps (every portal client
+  is told "high contrast on, then off" at each change); `kded6` together with the final
+  version. GTK 4 and libadwaita windows were first run with `GDK_DEBUG=portals` forced; a last
+  run without it, on a private dbus-daemon that starts the portal on demand, also followed.
 
 ## My calls (Matt approved the design with these in it)
 
