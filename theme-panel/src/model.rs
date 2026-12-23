@@ -103,6 +103,9 @@ pub struct Model {
     found: Option<Want>,
     /// Escape is final: nothing changes or sends after it.
     escaped: bool,
+    /// Whether other apps follow, and what of that cannot run; `None` while themed has not
+    /// shown that it knows the switch.
+    apps: Option<(bool, Vec<String>)>,
 }
 
 impl Model {
@@ -117,6 +120,7 @@ impl Model {
             found: now.clone(),
             now,
             escaped: false,
+            apps: None,
         }
     }
 
@@ -140,6 +144,19 @@ impl Model {
 
     pub fn mode(&self) -> Option<Mode> {
         self.now.as_ref().map(|now| now.mode)
+    }
+
+    pub fn apps(&self) -> Option<(bool, &[String])> {
+        self.apps.as_ref().map(|(on, notes)| (*on, &notes[..]))
+    }
+
+    pub fn show_apps(&mut self, apps: Option<bool>, notes: Vec<String>) {
+        self.apps = apps.map(|on| (on, notes));
+    }
+
+    /// What to ask for to flip the other-apps switch; what is shown waits for the answer.
+    pub fn toggle_apps(&self) -> Option<bool> {
+        self.apps().filter(|_| !self.escaped).map(|(on, _)| !on)
     }
 
     pub fn check(&self, row: usize) -> Check {
@@ -236,6 +253,7 @@ impl Model {
     /// Themed cannot be reached, so nothing is known to be picked.
     pub fn lose(&mut self) {
         self.now = None;
+        self.apps = None;
     }
 }
 

@@ -23,7 +23,34 @@ const STRIP: f32 = CHIP * 9.0;
 /// The answer to request number `.0`.
 type Answer = (u64, io::Result<Reply>);
 
-/// Sends requests off the UI thread, skipping all but the newest of those waiting.
+/// `next`, with what it leaves unsaid taken from the `Choose` that it displaces.
+fn merge(old: Request, next: Request) -> Request {
+    use Request::Choose;
+    match (old, next) {
+        (
+            Choose {
+                light,
+                dark,
+                mode,
+                apps,
+            },
+            Choose {
+                light: new_light,
+                dark: new_dark,
+                mode: new_mode,
+                apps: new_apps,
+            },
+        ) => Choose {
+            light: new_light.or(light),
+            dark: new_dark.or(dark),
+            mode: new_mode.or(mode),
+            apps: new_apps.or(apps),
+        },
+        (_, next) => next,
+    }
+}
+
+/// Sends requests off the UI thread, merging those waiting into one.
 /// Dropping the sender lets the thread send what is left and end.
 fn worker(
     send: impl Fn(&Request) -> io::Result<Reply> + Send + 'static,
@@ -32,8 +59,8 @@ fn worker(
     let (tx, rx): (_, Receiver<(u64, Request)>) = mpsc::channel();
     let thread = std::thread::spawn(move || {
         while let Ok(mut next) = rx.recv() {
-            while let Ok(newer) = rx.try_recv() {
-                next = newer;
+            while let Ok((n, newer)) = rx.try_recv() {
+                next = (n, merge(next.1, newer));
             }
             done((next.0, send(&next.1)));
         }
@@ -108,6 +135,17 @@ impl Link {
         }
     }
 
+    fn follow(&mut self, apps: Option<bool>) {
+        if apps.is_some() {
+            self.send(Request::Choose {
+                light: None,
+                dark: None,
+                mode: None,
+                apps,
+            });
+        }
+    }
+
     /// Takes in answers, then asks for the state if it may have changed.
     fn sync(&mut self, model: &mut Model) {
         while let Ok((n, reply)) = self.answers.try_recv() {
@@ -118,7 +156,10 @@ impl Link {
             self.answered = n;
             self.offline = reply.as_ref().err().map(offline_line);
             match reply {
-                Ok(Reply::Current(state)) => model.sync(state.into()),
+                Ok(Reply::Current(mut state)) => {
+                    model.show_apps(state.apps, std::mem::take(&mut state.apps_notes));
+                    model.sync(state.into());
+                }
                 Ok(_) if self.asking => {} // asking again would not end
                 Ok(_) => self.stale.store(true, Ordering::Relaxed),
                 Err(_) => model.lose(),
@@ -177,6 +218,14 @@ fn take_picks(events: &mut Vec<Event>, focused: bool) -> Vec<Part> {
         false
     });
     parts
+}
+
+/// `O` flips the other-apps switch: a press, not a repeat, with nothing held.
+fn o_pressed(events: &[Event]) -> bool {
+    events.iter().any(|e| {
+        matches!(e, Event::Key { key: Key::O, pressed: true, repeat: false, modifiers, .. }
+            if !modifiers.any())
+    })
 }
 
 pub struct App {
@@ -317,6 +366,43 @@ fn check_mark(p: &Painter, r: Rect, check: Check, edge: Color32, mark: Color32) 
     }
 }
 
+/// The other-apps switch, laid out as a theme row is.
+fn apps_row(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    const LABEL: &str = "Other apps follow";
+    let t = rustop_theme::cur();
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, true, on, LABEL));
+    let fill = if response.has_focus() {
+        t.surface
+    } else if response.hovered() {
+        t.raised
+    } else {
+        t.bg
+    };
+    let painter = ui.painter();
+    let round = CornerRadius::same(4);
+    painter.rect_filled(rect, round, fill);
+    let accent = t.on(fill, t.accent);
+    if response.has_focus() {
+        painter.rect_filled(rect.with_max_x(rect.left() + 3.0), 0.0, accent);
+        painter.rect_stroke(rect, round, Stroke::new(1.0, accent), StrokeKind::Inside);
+    }
+    let mark = Rect::from_center_size(
+        pos2(rect.left() + 11.0, rect.center().y),
+        egui::Vec2::splat(14.0),
+    );
+    let check = if on { Check::Full } else { Check::None };
+    check_mark(painter, mark, check, t.on(fill, t.subtle), accent);
+    painter.text(
+        pos2(rect.left() + 24.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        LABEL,
+        FontId::proportional(14.0),
+        t.on(fill, t.text),
+    );
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 /// Shows the row's neighbours too, clear of the fade at the list's edges.
 fn scroll_to(ui: &egui::Ui, row: &egui::Response, align: Option<Align>) {
     ui.scroll_to_rect(row.rect.expand2(vec2(0.0, ROW)), align);
@@ -449,6 +535,11 @@ impl eframe::App for App {
         for part in ui.input_mut(|i| take_picks(&mut i.events, focused)) {
             self.link.choose(self.model.apply(self.model.sel, part));
         }
+        if ui.input(|i| o_pressed(&i.events)) {
+            self.link.follow(self.model.toggle_apps());
+        }
+        // Enter on the focused other-apps row flips it and does not close.
+        let mut on_apps = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
             .show(ui, |ui| {
@@ -465,6 +556,37 @@ impl eframe::App for App {
                 if let (Some(to), Some(now)) = (switch(ui, self.model.mode()), self.model.mode()) {
                     self.link
                         .choose(self.model.switch(to as isize - now as isize));
+                }
+                if let Some((on, notes)) = self.model.apps() {
+                    ui.add_space(4.0);
+                    let response = apps_row(ui, on);
+                    on_apps = response.has_focus();
+                    for note in notes.iter().filter(|_| on) {
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            ui.add(egui::Label::new(egui::RichText::new(note).color(t.dim)).wrap());
+                        });
+                    }
+                    if on && !notes.is_empty() {
+                        // Keeps a scrolled list off the last note.
+                        ui.add_space(4.0);
+                    }
+                    // Egui clicks a focused row for every repeat of a held Enter.
+                    let held = ui.input(|i| {
+                        i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                Event::Key {
+                                    key: Key::Enter,
+                                    repeat: true,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                    if response.clicked() && !held {
+                        self.link.follow(self.model.toggle_apps());
+                    }
                 }
                 let mut picked = None;
                 let mut sel = self.model.sel;
@@ -505,7 +627,7 @@ impl eframe::App for App {
                 }
             });
         // After the rows, so Enter on a Tab-focused row picks it before closing.
-        if !self.detached.get() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        if !on_apps && !self.detached.get() && ui.input(|i| i.key_pressed(Key::Enter)) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -551,6 +673,24 @@ mod tests {
         }))
     }
 
+    fn follow(apps: bool) -> Request {
+        Request::Choose {
+            light: None,
+            dark: None,
+            mode: None,
+            apps: Some(apps),
+        }
+    }
+
+    fn state_apps(apps: bool, notes: &[&str]) -> io::Result<Reply> {
+        let Ok(Reply::Current(mut s)) = state("tomorrow", "light") else {
+            unreachable!()
+        };
+        s.apps = Some(apps);
+        s.apps_notes = notes.iter().map(|&n| n.to_owned()).collect();
+        Ok(Reply::Current(s))
+    }
+
     struct Fake {
         link: Link,
         model: Model,
@@ -576,6 +716,10 @@ mod tests {
 
         fn switch(&mut self, delta: isize) {
             self.link.choose(self.model.switch(delta));
+        }
+
+        fn toggle(&mut self) {
+            self.link.follow(self.model.toggle_apps());
         }
 
         fn answer(&mut self, n: u64, reply: io::Result<Reply>) {
@@ -737,5 +881,117 @@ mod tests {
         assert_eq!(events, [space(false), down]);
         let mut events = vec![press(Key::L, false, Modifiers::NONE)];
         assert_eq!(take_picks(&mut events, true), [Part::Light]);
+    }
+
+    #[test]
+    fn the_switch_is_hidden_until_themed_shows_it() {
+        let mut f = Fake::new();
+        f.asked();
+        f.toggle();
+        f.answer(1, state("tomorrow", "light"));
+        assert_eq!(f.model.apps(), None);
+        f.toggle();
+        assert_eq!(f.asked(), []);
+    }
+
+    #[test]
+    fn o_toggles_and_sends_only_apps() {
+        let mut f = Fake::new();
+        f.asked();
+        f.answer(1, state_apps(false, &[]));
+        f.toggle();
+        assert_eq!(f.asked(), [(2, follow(true))]);
+        // Nothing shows before the answer does.
+        assert_eq!(f.model.apps(), Some((false, &[][..])));
+        f.answer(2, state_apps(true, &["one", "two"]));
+        let notes = ["one".to_owned(), "two".to_owned()];
+        assert_eq!(f.model.apps(), Some((true, &notes[..])));
+        f.toggle();
+        assert_eq!(f.asked(), [(3, follow(false))]);
+        f.answer(3, Ok(Reply::Error("no".into())));
+        assert_eq!(f.asked(), [(4, Request::Get)]);
+    }
+
+    #[test]
+    fn a_pick_never_carries_apps() {
+        let mut f = Fake::new();
+        f.asked();
+        f.answer(1, state_apps(true, &[]));
+        f.switch(1);
+        assert_eq!(f.asked(), [(2, choose("tomorrow", "dark"))]);
+    }
+
+    #[test]
+    fn escape_leaves_the_switch() {
+        let mut f = Fake::new();
+        f.asked();
+        f.answer(1, state_apps(false, &[]));
+        f.switch(1);
+        f.toggle();
+        let Ok(Reply::Current(mut now)) = state_apps(true, &[]) else {
+            unreachable!()
+        };
+        now.mode = "dark".into();
+        f.answer(3, Ok(Reply::Current(now)));
+        f.asked();
+        f.link.choose(f.model.escape());
+        assert_eq!(f.asked(), [(4, choose("tomorrow", "light"))]);
+        f.toggle();
+        assert_eq!(f.asked(), []);
+    }
+
+    #[test]
+    fn offline_hides_the_switch() {
+        for kind in [io::ErrorKind::InvalidData, io::ErrorKind::NotFound] {
+            let mut f = Fake::new();
+            f.asked();
+            f.answer(1, state_apps(true, &[]));
+            f.switch(1);
+            f.asked();
+            f.answer(2, Err(kind.into()));
+            assert_eq!(f.model.apps(), None);
+            f.toggle();
+            assert_eq!(f.asked(), []);
+        }
+    }
+
+    #[test]
+    fn a_held_o_toggles_once() {
+        let held = |repeat| press(Key::O, repeat, Modifiers::NONE);
+        assert!(o_pressed(&[held(false), held(true)]));
+        assert!(!o_pressed(&[held(true), held(true)]));
+    }
+
+    #[test]
+    fn o_with_a_modifier_is_another_key() {
+        for modifiers in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL] {
+            assert!(!o_pressed(&[press(Key::O, false, modifiers)]));
+        }
+    }
+
+    #[test]
+    fn a_waiting_toggle_and_pick_are_sent_together() {
+        let (sent, log) = mpsc::channel();
+        let (gate, wait) = mpsc::channel::<()>();
+        let (tx, thread) = worker(
+            move |r| {
+                sent.send(r.clone()).unwrap();
+                let _ = wait.recv();
+                Ok(Reply::Error(String::new()))
+            },
+            |_| {},
+        );
+        tx.send((1, Request::Get)).unwrap();
+        log.recv().unwrap();
+        tx.send((2, follow(true))).unwrap();
+        tx.send((3, choose("a", "auto"))).unwrap();
+        drop(tx);
+        drop(gate);
+        thread.join().unwrap();
+        let mut both = choose("a", "auto");
+        if let Request::Choose { apps, .. } = &mut both {
+            *apps = Some(true);
+        }
+        assert_eq!(log.iter().collect::<Vec<_>>(), [both]);
     }
 }

@@ -12,6 +12,10 @@ The switch at the top is the mode. The themes below are in three groups, each so
 "Themes" (a light and a dark scheme), "Light" (light only) and "Dark" (dark only). An empty
 group is not shown.
 
+Below the mode switch, **Other apps follow** makes Qt/KDE and GTK apps take on the scheme.
+When it is on, lines under it say which parts cannot run on this
+machine. It is not shown until `themed` has said that it knows the switch.
+
 A tick beside a theme means it supplies both picks (a single-scheme theme: that it is picked), a
 dash that it supplies one of the two. The outlined strip is the picked one.
 
@@ -34,8 +38,11 @@ The position is for a single 5120x1440 output.
   be clicked on its own**; only the pointer, a hand over a strip, says so.
 - Up and Down move the highlight and change nothing. Left and Right move the switch and apply at
   once. A held Space, `L` or `D` acts once.
+- `O`, or a click on its row, turns "Other apps follow" on or off. Tab reaches the row, where
+  Space and Enter turn it on or off and do nothing else.
 - Enter closes and keeps the choice. So does clicking elsewhere, when sway focuses on click.
-- Escape restores both picks and the mode found when the popup opened, then closes.
+- Escape restores both picks and the mode found when the popup opened, then closes. It leaves
+  "Other apps follow" as it is.
 - The buttons at the top right: × closes; Detach turns the popup into a tiled column at the
   edge of the workspace (`scripts/theme-panel-detach`). It is one-way, and a detached window does
   not close on Enter, Escape or a click elsewhere: use × or `theme-panel-toggle`.
