@@ -78,10 +78,13 @@ fn keep_gnome_in_step(run: &Runner, published: &Receiver<Appearance>) {
     let mut last = None;
     let mut logged = false;
     for Appearance { dark, .. } in published {
-        if last.replace(dark) == Some(dark) {
+        if last == Some(dark) {
             continue;
         }
-        if let Err(e) = run(&gsettings_args(dark))
+        let result = run(&gsettings_args(dark));
+        // After a failure the setting is unknown, so the next publish tries again.
+        last = result.is_ok().then_some(dark);
+        if let Err(e) = result
             && !logged
         {
             eprintln!("themed: gsettings: {e}; not reported again");

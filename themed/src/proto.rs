@@ -169,6 +169,20 @@ impl Reply {
             None => State::from_value(v).map(Self::Current),
         }
     }
+
+    /// `InvalidData` means that `themed` answered with something else, as an older one does;
+    /// no failure to reach it has that kind.
+    fn parse(line: &str) -> io::Result<Self> {
+        if line.is_empty() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        serde_json::from_str(line)
+            .ok()
+            .and_then(|v| Self::from_value(&v))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, format!("bad reply: {line:?}"))
+            })
+    }
 }
 
 /// `$XDG_RUNTIME_DIR/themed.sock`, or `/tmp/themed.sock` when unset or empty.
@@ -190,10 +204,7 @@ pub fn request_at(path: &Path, req: &Request) -> io::Result<Reply> {
     (&stream).write_all(format!("{}\n", req.to_value()).as_bytes())?;
     let mut line = String::new();
     BufReader::new(&stream).read_line(&mut line)?;
-    serde_json::from_str(&line)
-        .ok()
-        .and_then(|v| Reply::from_value(&v))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("bad reply: {line:?}")))
+    Reply::parse(&line)
 }
 
 #[cfg(test)]
@@ -288,5 +299,17 @@ mod tests {
             assert_eq!(Reply::from_value(&wire), Some(reply));
         }
         assert_eq!(Reply::from_value(&json!({"ok": true})), None);
+    }
+
+    #[test]
+    fn an_unreadable_reply_is_invalid_data() {
+        let kind = |line| Reply::parse(line).unwrap_err().kind();
+        // What `themed` answered before there were picks and a mode.
+        let old = r#"{"dark":true,"id":"twilight","name":"Twilight","ok":true}"#;
+        for line in [old, "not json", "\n"] {
+            assert_eq!(kind(line), io::ErrorKind::InvalidData, "{line:?}");
+        }
+        // Closed without an answer, so not a reply at all.
+        assert_eq!(kind(""), io::ErrorKind::UnexpectedEof);
     }
 }

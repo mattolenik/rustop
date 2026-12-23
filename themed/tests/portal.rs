@@ -5,6 +5,7 @@ mod bus;
 use bus::Bus;
 use std::collections::HashMap;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use themed::desktop::{Appearance, Desktop, Runner, gsettings_args};
@@ -169,7 +170,7 @@ fn setting_changed_only_for_what_changed() {
 
 #[test]
 fn runner_is_called_on_a_light_dark_change_only() {
-    let rig = Rig::new("runner", || Err(io::Error::other("no such thing")));
+    let rig = Rig::new("runner", || Ok(()));
     rig.expect_run(true);
     rig.desktop.publish(LIGHT);
     rig.expect_run(false);
@@ -178,8 +179,36 @@ fn runner_is_called_on_a_light_dark_change_only() {
         ..LIGHT
     });
     silent(&rig.ran);
+}
+
+#[test]
+fn a_failing_runner_is_called_on_each_publish() {
+    let rig = Rig::new("failing", || Err(io::Error::other("no such thing")));
+    rig.expect_run(true);
+    for _ in 0..3 {
+        rig.desktop.publish(LIGHT);
+        rig.expect_run(false);
+    }
+    silent(&rig.ran);
     let scheme = rig.read(APPEARANCE, "color-scheme").unwrap();
     assert_eq!(*scheme, Value::from(2u32));
+}
+
+#[test]
+fn a_runner_that_failed_once_is_called_until_it_succeeds() {
+    let rig = Rig::new("once", || {
+        static FAILED: AtomicBool = AtomicBool::new(false);
+        if FAILED.swap(true, Ordering::Relaxed) {
+            Ok(())
+        } else {
+            Err(io::Error::other("not yet"))
+        }
+    });
+    rig.expect_run(true);
+    rig.desktop.publish(DARK);
+    rig.expect_run(true);
+    rig.desktop.publish(DARK);
+    silent(&rig.ran);
 }
 
 /// A `gsettings` that hangs must not hold up the portal or whoever publishes.

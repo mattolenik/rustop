@@ -529,6 +529,24 @@ fn ready_without_a_bus() {
 }
 
 /// What `client` reads from the portal backend.
+#[test]
+fn a_failing_gsettings_is_tried_again_and_logged_once() {
+    let mut rig = Rig::new("failing");
+    let stub = rig.dir.join("bin/gsettings");
+    let script = std::fs::read_to_string(&stub).unwrap() + "exit 1\n";
+    std::fs::write(&stub, script).unwrap();
+    rig.start();
+    rig.wait_ready();
+    rig.gsettings_ran(&["prefer-dark"]);
+    // A run starts only after the one before it has been logged, so the third proves the second.
+    for runs in [2, 3] {
+        rig.current(choose(None, None, None));
+        rig.gsettings_ran(&vec!["prefer-dark"; runs]);
+    }
+    let log = std::fs::read_to_string(rig.log()).unwrap();
+    assert_eq!(log.matches("themed: gsettings: ").count(), 1, "{log}");
+}
+
 fn portal_value(client: &Connection, key: &str) -> Option<OwnedValue> {
     let reply = client.call_method(
         Some("org.freedesktop.impl.portal.desktop.rustop"),
