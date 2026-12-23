@@ -12,12 +12,8 @@ pub const FILE: &str = "herdr-app/themes/rustop.json";
 pub fn json(p: &Palette) -> String {
     let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
     let hues = [p.red, p.green, p.yellow, p.blue, p.purple, p.cyan];
-    // The terminal's dim colour: `faint`, except where it is all but lost in `bg` (gruvbox light).
-    let bright_black = if contrast(p.faint, p.bg) >= 2.0 {
-        p.faint
-    } else {
-        p.dim
-    };
+    // Shells and agents print real secondary text in bright black, so it has to be readable.
+    let bright_black = p.on(p.bg, p.faint);
     let ansi: Vec<String> = [p.bg]
         .into_iter()
         .chain(hues)
@@ -31,8 +27,14 @@ pub fn json(p: &Palette) -> String {
     } else {
         p.strong
     };
-    let muted = hex(p.on(p.raised, p.subtle));
-    let dim = hex(p.on(p.raised, p.dim));
+    // The app paints secondary text on the focused agent row, so these are computed against its fill.
+    let selected = p.surface.lerp_to_gamma(p.raised, 0.35);
+    let muted = p.on(selected, p.subtle);
+    // `dim` moves in its own steps and can end up stronger than `muted`.
+    let dim = Some(p.on(selected, p.dim))
+        .filter(|&d| contrast(d, p.bg) <= contrast(muted, p.bg))
+        .unwrap_or(muted);
+    let (muted, dim) = (hex(muted), hex(dim));
     // The sidebar writes its section labels in the status colours, on `chrome`.
     let label = |c| hex(p.on(p.surface, c));
     let theme = json!({
@@ -50,7 +52,7 @@ pub fn json(p: &Palette) -> String {
             "chrome": hex(p.surface),
             "popover": hex(p.surface),
             "raised": hex(p.raised),
-            "selected": hex(p.raised),
+            "selected": hex(selected),
             "border": hex(p.raised),
             "input": hex(p.faint),
             "accent": hex(p.accent),
@@ -166,10 +168,14 @@ mod tests {
             assert_eq!(ui("accent"), p.accent, "{id}");
             assert_eq!(ui("chrome"), p.surface, "{id}");
             assert_eq!([ui("surface"), ui("canvas")], [p.bg; 2], "{id}");
-            let raised = [ui("raised"), ui("selected"), ui("border")];
-            assert_eq!(raised, [p.raised; 3], "{id}");
+            assert_eq!([ui("raised"), ui("border")], [p.raised; 2], "{id}");
+            let selected = p.surface.lerp_to_gamma(p.raised, 0.35);
+            assert_eq!(ui("selected"), selected, "{id}");
             assert_eq!(ui("popover"), p.surface, "{id}");
             assert_eq!(ui("input"), p.faint, "{id}");
+            let status = [ui("working"), ui("blocked"), ui("done")];
+            let hues = [p.warn, p.error, p.accent].map(|c| p.on(p.surface, c));
+            assert_eq!(status, hues, "{id}");
         }
     }
 
@@ -207,12 +213,41 @@ mod tests {
     }
 
     #[test]
+    fn secondary_text_stays_below_the_main_text() {
+        for (id, p) in builtins() {
+            let t = theme(&p);
+            let on_bg = |key: &str| {
+                let bg = colour(&t["background"]);
+                contrast(colour(&t["colors"][key]), bg)
+            };
+            let [text, muted, dim] = ["foreground", "muted", "dim"].map(on_bg);
+            assert!(text / dim >= 1.15, "{id}: {}", text / dim);
+            assert!(dim <= muted && muted <= text, "{id}: {dim} {muted} {text}");
+        }
+    }
+
+    #[test]
+    fn the_selected_row_can_be_seen() {
+        for (id, p) in builtins() {
+            let t = theme(&p);
+            let ui = |key: &str| colour(&t["colors"][key]);
+            let c = contrast(ui("selected"), ui("chrome"));
+            // Gruvbox light allows 1.0796 at most while the text keeps its 1.15.
+            assert!(c >= 1.079, "{id}: {c}");
+            assert_ne!(ui("selected"), ui("chrome"), "{id}");
+        }
+    }
+
+    #[test]
     fn bright_black_can_be_seen() {
         for (id, p) in builtins() {
             let t = theme(&p);
             let black = colour(&t["ansi"][8]);
-            let c = contrast(black, colour(&t["background"]));
-            assert!(c >= 2.0, "{id}: {c}");
+            let background = colour(&t["background"]);
+            let c = contrast(black, background);
+            assert!(c >= FLOOR, "{id}: {c}");
+            let white = contrast(colour(&t["ansi"][7]), background);
+            assert!(c <= white, "{id}: {c} over {white}");
             assert_ne!(black, colour(&t["ansi"][0]), "{id}");
         }
     }
