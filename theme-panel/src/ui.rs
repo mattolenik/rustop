@@ -65,7 +65,8 @@ struct Link {
     /// Themed's state may differ from the model's: the saved choice was rewritten, or a
     /// choice was refused.
     stale: Arc<AtomicBool>,
-    offline: bool,
+    /// While themed gives no usable answer, the line that says so.
+    offline: Option<&'static str>,
 }
 
 impl Link {
@@ -81,7 +82,7 @@ impl Link {
             answered: 0,
             asking: false,
             stale,
-            offline: false,
+            offline: None,
         };
         link.send(Request::Get);
         link
@@ -114,7 +115,7 @@ impl Link {
                 continue;
             }
             self.answered = n;
-            self.offline = reply.is_err();
+            self.offline = reply.as_ref().err().map(offline_line);
             match reply {
                 Ok(Reply::Current(state)) => model.sync(state.into()),
                 Ok(_) if self.asking => {} // asking again would not end
@@ -126,6 +127,14 @@ impl Link {
         if self.answered == self.sent && self.stale.swap(false, Ordering::Relaxed) {
             self.send(Request::Get);
         }
+    }
+}
+
+fn offline_line(e: &io::Error) -> &'static str {
+    match e.kind() {
+        // It answered, but not as this version does: most likely an older one, still running.
+        io::ErrorKind::InvalidData => "themed needs a restart",
+        _ => "themed isn't running",
     }
 }
 
@@ -449,8 +458,8 @@ impl eframe::App for App {
                         rustop_theme::window_buttons(ui, "theme-panel", &self.detached);
                     });
                 });
-                if self.link.offline {
-                    ui.colored_label(t.error, "themed isn't running");
+                if let Some(line) = self.link.offline {
+                    ui.colored_label(t.error, line);
                 }
                 if let (Some(to), Some(now)) = (switch(ui, self.model.mode()), self.model.mode()) {
                     self.link
@@ -617,15 +626,40 @@ mod tests {
         let mut f = Fake::new();
         f.asked();
         f.answer(1, Err(io::ErrorKind::ConnectionRefused.into()));
-        assert!(f.link.offline);
+        assert!(f.link.offline.is_some());
         f.switch(1);
         assert_eq!(f.asked(), []);
         f.stale.store(true, Ordering::Relaxed);
         f.link.sync(&mut f.model);
         assert_eq!(f.asked(), [(2, Request::Get)]);
         f.answer(2, state("tomorrow", "auto"));
-        assert!(!f.link.offline);
+        assert!(f.link.offline.is_none());
         assert_eq!(f.model.mode(), Some(Mode::Auto));
+    }
+
+    #[test]
+    fn an_unreadable_answer_asks_for_a_restart() {
+        use io::ErrorKind::*;
+        for (kind, line) in [
+            (InvalidData, "themed needs a restart"),
+            (NotFound, "themed isn't running"),
+            (ConnectionRefused, "themed isn't running"),
+            // A read that times out.
+            (WouldBlock, "themed isn't running"),
+            (UnexpectedEof, "themed isn't running"),
+        ] {
+            let mut f = Fake::new();
+            f.asked();
+            f.answer(1, Err(kind.into()));
+            assert_eq!(f.link.offline, Some(line), "{kind:?}");
+            f.switch(1);
+            assert_eq!(f.asked(), []);
+            f.stale.store(true, Ordering::Relaxed);
+            f.link.sync(&mut f.model);
+            assert_eq!(f.asked(), [(2, Request::Get)]);
+            f.answer(2, state("tomorrow", "auto"));
+            assert_eq!(f.link.offline, None);
+        }
     }
 
     #[test]
