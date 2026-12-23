@@ -197,6 +197,25 @@ fn place_popup(argv: &[String], app_id: &str, center: f32, right: f32) -> io::Re
     Ok(())
 }
 
+/// Closes the bar's open popups, but for those of the apps in `keep`. For a click on the bar:
+/// the popups close when they lose focus, and a click on the bar takes none.
+// shortcut: also with `focus_follows_mouse yes`, where the popups don't close on a click
+// elsewhere; read the setting as they do if Matt ever turns it on.
+pub fn close_popups(keep: Vec<String>) {
+    std::thread::spawn(move || {
+        let r = (|| {
+            let mut q = Conn::connect(&socket_path().ok_or_else(|| io::Error::other("no sway socket"))?)?;
+            for id in tree::popups(&q.json(GET_TREE)?, &keep) {
+                q.request(RUN_COMMAND, &format!("[con_id={id}] kill"))?;
+            }
+            io::Result::Ok(())
+        })();
+        if let Err(e) = r {
+            eprintln!("statusbar: closing popups: {e}");
+        }
+    });
+}
+
 /// Focuses the window on top of sway's focus stack on the focused workspace. After a click in
 /// one of the bar's popups sway gives keyboard focus back to the workspace node, not to a window.
 /// The stack is already right while the bar holds the keyboard, so it doesn't matter whether

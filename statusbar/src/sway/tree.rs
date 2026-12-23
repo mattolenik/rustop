@@ -77,6 +77,13 @@ pub fn popup_tops(n: &Value, bar_h: i64) -> Vec<(i32, i32)> {
     own.into_iter().chain(children(n).flat_map(|c| popup_tops(c, bar_h))).collect()
 }
 
+/// The con ids of the bar's open popups: the floating, sticky `me.olenik.*` windows (a detached
+/// one is neither), but for those of the apps in `keep`.
+pub fn popups(n: &Value, keep: &[String]) -> Vec<i64> {
+    let is = n["type"] == "floating_con" && n["sticky"] == true && n["app_id"].as_str().is_some_and(|a| a.starts_with("me.olenik.") && !keep.iter().any(|k| k == a));
+    is.then(|| n["id"].as_i64()).flatten().into_iter().chain(children(n).flat_map(|c| popups(c, keep))).collect()
+}
+
 fn children(n: &Value) -> impl Iterator<Item = &Value> {
     ["nodes", "floating_nodes"]
         .into_iter()
@@ -157,6 +164,19 @@ mod tests {
             win("firefox", 48, true),
         ]}]});
         assert_eq!(popup_tops(&t, 48), [(100, 380)]);
+    }
+
+    #[test]
+    fn popups_are_the_sticky_floating_widgets_not_kept() {
+        let win = |id: i64, kind: &str, app: &str, sticky: bool| json!({"id": id, "type": kind, "app_id": app, "sticky": sticky});
+        let t = json!({"nodes": [{"nodes": [win(1, "con", "me.olenik.fantical", false)], "floating_nodes": [
+            win(2, "floating_con", "me.olenik.wifi-panel", true),
+            win(3, "floating_con", "me.olenik.weather", true),
+            win(4, "floating_con", "me.olenik.nmtui", false), // a floating window, not a popup
+            win(5, "floating_con", "firefox", true),
+        ]}]});
+        assert_eq!(popups(&t, &[]), [2, 3]);
+        assert_eq!(popups(&t, &["me.olenik.weather".to_string()]), [2]);
     }
 
     #[test]

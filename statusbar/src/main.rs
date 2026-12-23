@@ -144,6 +144,11 @@ fn main() -> std::io::Result<()> {
             textures.insert(id, tex);
         }
         let acts = ctx.root_ui(|ui| ui::bar(ui, bar, &mut arrange.borrow_mut(), &textures, frame));
+        // A click on the bar closes its popups, as a click on anything else does. Not the one the
+        // click toggles: its script closes it, and would open it again if it were already gone.
+        if ctx.input(|i| i.pointer.any_click()) {
+            sway::close_popups(acts.iter().filter_map(|a| if let Action::Popup { app_id, .. } = a { Some(app_id.clone()) } else { None }).collect());
+        }
         // Saved before the reload below can replace the layout.
         for a in acts {
             match a {
