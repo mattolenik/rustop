@@ -445,9 +445,9 @@ scheme then shows nothing until you set Herdr's **Appearance** to **Dark**, or p
 light scheme is in use.
 
 From then on the window and its terminal panes follow each change while Herdr runs, text already on
-screen included. This was tried with Herdr 0.1.18 on the Herdr layout. Terminals and Herdr 98 bring
-their own background and take only the terminal colours from rustop, so under a light scheme their
-text can be hard to read. The terminal app `herdr` is not covered.
+screen included. This was tried with Herdr 0.1.18 on the Herdr layout. Terminals brings its own
+background and takes only the terminal colours from rustop, so under a light scheme text can be hard
+to read there. Herdr 98 has a look of its own and was not tried.
 
 ### The rest of the desktop
 

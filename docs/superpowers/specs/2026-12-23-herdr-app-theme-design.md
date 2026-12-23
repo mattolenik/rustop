@@ -100,6 +100,37 @@ included, and change with it while it runs. The terminal app `herdr` is out of s
 - Where the generator lives beside the other three, and its names.
 - The exact role for a name not listed above, if the app turns out to need one.
 
+## Changes made during the build (2026-12-23)
+
+Decided by the controller from review findings and from a run with the real app driven by
+`themed`. Recorded with reasons in the build ledger
+(`../plans/2026-12-23-herdr-app-theme-ledger.md`). Matt has not yet agreed to these. Where this
+section and the text above disagree, this section is what was built.
+
+- **"Pick rustop once" is wrong.** Herdr keeps a light and a dark theme for each layout, and a
+  pick fills only the half that matches the theme's background at that moment. So the user
+  picks it twice, once under a dark scheme and once under a light one; or, on the main layout
+  where no theme was ever picked, puts `"theme": "rustop"` into Herdr's `settings.json` once
+  the file exists. Herdr does have light/dark logic of its own that matters here: with its
+  Appearance on System it follows the desktop portal, and with no portal it stays light.
+- **The role table changed for readability,** after reading which colour the app paints on
+  which surface. The focused agent row (`selected`) is `surface` moved 35% of the way to
+  `raised`, not `raised`: on `raised` there was no room for secondary text below the main
+  text in 22 of the 33 built-in schemes. `muted` and `dim` (with `idle`, `unknown`) are made
+  readable on that fill, and `dim` is never stronger than `muted`. The status colours
+  `working`, `blocked` and `done` are made readable on the sidebar, where the app uses them
+  as text. Bright black is `faint` made readable (3:1) on the background, because shells and
+  coding agents print real secondary text in it.
+- **Other layouts.** Tried on the main layout only. Terminals brings its own background and
+  took only the terminal colours from rustop in the trial.
+- **Seen with the real app** (0.1.18, off screen, in its own home and runtime folders, driven
+  by `themed`): the file written about 20 ms after a request and the window right in a shot
+  finished about 130 ms after it; all sampled colours exact; no app error; off leaves the file.
+  That run was before the last role changes (focused row, bright black), which have been
+  checked by tests only.
+- **Not exercised:** the live session; selected text in a terminal; the Herdr 98 layout; a
+  linked themes folder; Herdr versions other than 0.1.18.
+
 ## My calls (Matt approved the design with these in it)
 
 - One file for the scheme in effect, not a light and a dark file.
