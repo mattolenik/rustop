@@ -87,8 +87,8 @@ impl Rig {
         reply
     }
 
-    /// Whether the daemon's one timer is armed, from the kernel.
-    fn timer_armed(&self) -> bool {
+    /// Seconds until the daemon's one timer fires, from the kernel; `None` when it is disarmed.
+    fn timer_left(&self) -> Option<i64> {
         let dir = format!("/proc/{}/fdinfo", self.children[0].id());
         let timers: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
@@ -96,7 +96,13 @@ impl Rig {
             .filter(|info| info.contains("it_value:"))
             .collect();
         assert_eq!(timers.len(), 1);
-        !timers[0].contains("it_value: (0, 0)")
+        let (_, left) = timers[0].split_once("it_value: (").unwrap();
+        let left = left.split_once(')').unwrap().0;
+        (left != "0, 0").then(|| left.split_once(',').unwrap().0.parse().unwrap())
+    }
+
+    fn timer_armed(&self) -> bool {
+        self.timer_left().is_some()
     }
 
     /// Nanoseconds of CPU used by each of the daemon's threads.
@@ -394,6 +400,30 @@ fn auto_switches_at_sunset() {
     eventually(Duration::from_secs(1), "armed for sunrise", || {
         rig.timer_armed()
     });
+}
+
+#[test]
+fn a_sunset_is_kept_when_weatherd_goes_away() {
+    let mut rig = Rig::new("away");
+    // Local noon, so that the clock alone would stay with day until 19:00.
+    rig.tz = Some(zone_where_it_is(12));
+    let sunset = unix_now() + 3;
+    let _weatherd = rig.weatherd(sun_until(sunset));
+    rig.start();
+    rig.wait_ready();
+    let got = rig.current(choose(None, None, Some("auto")));
+    assert_eq!(got.day, Some(true));
+    std::fs::remove_file(rig.dir.join("weatherd.sock")).unwrap();
+    assert!(unix_now() < sunset, "too slow to see the day");
+
+    eventually(Duration::from_secs(6), "dark after sunset", || {
+        rig.saved().0 == "gruvbox-dark-medium\n"
+    });
+    assert_eq!(rig.current(Request::Get).day, Some(false));
+    // From 16:20 to 07:54 the next day.
+    let sunrise = sunset + 56_040;
+    let at = unix_now() + rig.timer_left().expect("armed for sunrise");
+    assert!((sunrise - 2..=sunrise + 1).contains(&at), "{at} {sunrise}");
 }
 
 /// A `TZ` value for a zone where the hour is now `hour`.

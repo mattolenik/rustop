@@ -43,6 +43,17 @@ pub fn from_weatherd(reply: &str, now: i64) -> Option<(Day, Day)> {
     (tomorrow.rise > now).then_some((today, tomorrow))
 }
 
+/// Today and tomorrow from `reply` (empty when weatherd did not answer), or else from the last
+/// usable one, which `kept` holds. With no place set, the old place's sun times do not count.
+pub fn newest(kept: &mut Option<String>, reply: &str, now: i64) -> Option<(Day, Day)> {
+    if from_weatherd(reply, now).is_some() {
+        *kept = Some(reply.to_owned());
+    } else if serde_json::from_str::<Value>(reply).is_ok_and(|v| v["error"] == "no place set") {
+        *kept = None;
+    }
+    from_weatherd(kept.as_deref()?, now)
+}
+
 /// `2026-12-22T07:54` as seconds since 1970-01-01T00:00 in the same zone.
 fn local_secs(s: &str) -> Option<i64> {
     let (date, time) = s.split_once('T')?;
@@ -368,6 +379,51 @@ mod tests {
         assert_eq!(look(SET_22 - 60), (true, SET_22));
         assert_eq!(look(SET_22 + 4 * 3600), (false, RISE_23));
         assert_eq!(look(RISE_23 + 4 * 3600), (true, SET_23));
+    }
+
+    const NO_PLACE: &str = r#"{"ok":false,"error":"no place set"}"#;
+
+    #[test]
+    fn a_kept_reply_from_yesterday_still_serves() {
+        let mut kept = None;
+        let text = reply(-28800, &week());
+        assert_eq!(
+            newest(&mut kept, &text, RISE_22 + 60),
+            Some((DAY_22, DAY_23))
+        );
+        // A failed ask is an empty reply.
+        for away in [
+            "",
+            "garbage",
+            r#"{"ok":false,"error":"restoring \"Portland\""}"#,
+            &reply(-28800, &[]),
+        ] {
+            let got = newest(&mut kept, away, RISE_23 + 60);
+            assert_eq!(got, Some((DAY_23, DAY_24)), "{away}");
+            assert_eq!(next_change(RISE_23 + 60, DAY_23, DAY_24), SET_23);
+        }
+        // A newer usable reply replaces it.
+        let mut later = week();
+        later[2] = day("2026-12-23", "2026-12-23T07:55", "2026-12-23T16:22");
+        let text = reply(-28800, &later);
+        newest(&mut kept, &text, RISE_23 + 60);
+        let (today, _) = newest(&mut kept, "", RISE_23 + 60).unwrap();
+        assert_eq!(today.set, SET_23 + 60);
+    }
+
+    #[test]
+    fn a_kept_reply_can_run_out() {
+        let mut kept = None;
+        newest(&mut kept, &reply(-28800, &week()), RISE_22 + 60);
+        assert_eq!(newest(&mut kept, "", SET_24 + DAY_SECS), None);
+    }
+
+    #[test]
+    fn no_place_set_forgets_the_kept_reply() {
+        let mut kept = None;
+        newest(&mut kept, &reply(-28800, &week()), RISE_22 + 60);
+        assert_eq!(newest(&mut kept, NO_PLACE, RISE_22 + 60), None);
+        assert_eq!(newest(&mut kept, "", RISE_22 + 60), None);
     }
 
     #[test]

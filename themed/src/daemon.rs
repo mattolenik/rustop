@@ -135,6 +135,7 @@ impl Daemon {
             timer,
             armed: false,
             retries: Retries::new(retry_every),
+            kept: None,
         };
         std::thread::spawn(move || scheduler.run(rx));
         Ok(daemon)
@@ -226,6 +227,8 @@ struct Scheduler {
     timer: Arc<Timer>,
     armed: bool,
     retries: Retries,
+    /// Weatherd's last usable reply, for when it is away.
+    kept: Option<String>,
 }
 
 impl Scheduler {
@@ -261,12 +264,13 @@ impl Scheduler {
         }
     }
 
-    /// Whether it is day, from weatherd or else the clock; arms the timer for the next change.
+    /// Whether it is day, from weatherd, its last usable reply or the clock; arms the timer for
+    /// the next change.
     fn look(&mut self) -> bool {
         let reply = sun::ask(&self.daemon.weatherd, WEATHERD_TIMEOUT).unwrap_or_default();
         loop {
             let now = unix_now();
-            let known = sun::from_weatherd(&reply, now);
+            let known = sun::newest(&mut self.kept, &reply, now);
             let (today, tomorrow) = known.unwrap_or_else(|| sun::by_clock(now, utc_offset(now)));
             let armed = self.timer.arm(sun::next_change(now, today, tomorrow));
             if let Err(e) = &armed {
