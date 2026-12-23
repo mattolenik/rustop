@@ -22,11 +22,19 @@ signald logs every event that changes a conversation to
 starts. The log is plain text, readable by you only, like signal-cli's own keys beside it.
 
 - History starts when signald first ran: Signal gives a linked device nothing older.
-- Messages arrive while signald runs, whether or not the panel is open. Nothing announces
-  them: there is no notification and no unread count on the bar.
-- Shown: text, edits, deletions, reactions, and what you sent from other devices. Attachments
-  and stickers appear as `[photo.jpg]` or `[sticker]` and are not downloaded. Receipts, typing,
-  stories, calls, polls and group changes are not shown.
+- Messages arrive while signald runs, whether or not the panel is open. signald announces
+  each one from someone else as a desktop notification (`notify-send`, app name `Signal`):
+  the sender or the group as its title, then the text, or `Photo`. That includes muted
+  conversations and the one the panel is showing. There is no unread count on the bar.
+- Shown: text, pictures (JPEG, PNG, WebP, and the first frame of a GIF), edits, deletions,
+  reactions, and what you sent from other devices. A click on a picture opens it whole with
+  `xdg-open`. Other attachments and stickers appear as `[plan.pdf]` or `[sticker]`, and so
+  does a view-once picture, and a picture from before signald downloaded them. Receipts,
+  typing, stories, calls, polls and group changes are not shown.
+- Pictures are files in signal-cli's `~/.local/share/signal-cli/attachments`, where it
+  downloads every attachment. signald deletes what the panel doesn't draw as soon as it
+  arrives, and a picture when its message disappears or its author deletes it. The rest
+  stay, as the log does.
 - A conversation shows its newest 200 messages.
 - Disappearing messages go from the log when their time is up, counted from when they were
   sent (Signal counts from when they were read). signald rewrites the log without them when it
@@ -66,11 +74,11 @@ journalctl --user -u signald        # its own lines, and signal-cli's stderr
 ```
 
 It takes no arguments and has no config file. It reads `XDG_RUNTIME_DIR`, `XDG_DATA_HOME`,
-`HOME` and `SIGNAL_CLI` (another program to run in place of `signal-cli`). A second signald
+`HOME`, `SIGNAL_CLI` (another program to run in place of `signal-cli`) and `SIGNALD_NOTIFY`
+(one in place of `notify-send`). A second signald
 exits at once.
 
-It starts signal-cli with `--ignore-attachments --ignore-stories --ignore-avatars
---ignore-stickers`, asks `listAccounts` and uses the first account, then `listContacts` and
+It starts signal-cli with `--ignore-stories --ignore-avatars --ignore-stickers`, asks `listAccounts` and uses the first account, then `listContacts` and
 `listGroups` for names and disappearing-message timers (again every hour). If signal-cli
 stops, signald starts it again after 5 seconds, then 10, doubling up to 5 minutes; a run of a
 minute or more makes the next wait 5 seconds again. signal-cli stops with signald.
@@ -144,7 +152,7 @@ point the panel at it:
 ```sh
 export XDG_RUNTIME_DIR=/tmp/signald-test/run XDG_DATA_HOME=/tmp/signald-test/data
 mkdir -p $XDG_RUNTIME_DIR $XDG_DATA_HOME
-SIGNAL_CLI=$PWD/scripts/fake-signal-cli target/release/signald &
+SIGNAL_CLI=$PWD/scripts/fake-signal-cli SIGNALD_NOTIFY=true target/release/signald &
 pkill -USR1 -f scripts/fake-signal-cli    # a message arrives
 ```
 

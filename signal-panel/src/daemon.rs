@@ -2,6 +2,9 @@
 //! and a client's requests on a Unix socket. The panel is one such client; it holds
 //! nothing of its own, so it opens without waiting for Signal.
 //!
+//! signal-cli saves a message's attachments as files. signald keeps the pictures, which a
+//! client reads from there, for as long as their message, and deletes the rest at once.
+//!
 //! One lock guards everything (`Inner`): a record is applied, written to the log and told
 //! to every client as one step, so no client sees a record twice or misses one.
 
@@ -37,11 +40,19 @@ pub fn socket_path() -> PathBuf {
     env_dir("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into()).join("signald.sock")
 }
 
+fn data_home() -> PathBuf {
+    env_dir("XDG_DATA_HOME").unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"))
+}
+
 /// `$XDG_DATA_HOME/signal-panel/log.jsonl`.
 fn log_path() -> PathBuf {
-    env_dir("XDG_DATA_HOME")
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"))
-        .join("signal-panel/log.jsonl")
+    data_home().join("signal-panel/log.jsonl")
+}
+
+/// `$XDG_DATA_HOME/signal-cli/attachments`: where signal-cli saves what it downloads, each
+/// file under the `id` its event gives.
+pub fn attachments_dir() -> PathBuf {
+    data_home().join("signal-cli/attachments")
 }
 
 fn now() -> i64 {
@@ -63,6 +74,8 @@ struct Inner {
     /// Open for appending and for reading back.
     log: File,
     path: PathBuf,
+    /// signal-cli's attachments directory.
+    files: PathBuf,
     status: Status,
     /// The account signal-cli has, named in every request once known.
     account: Option<String>,
@@ -74,6 +87,8 @@ struct Inner {
     clients: Vec<(u64, UnixStream)>,
     pending: HashMap<u64, Pending>,
     next: u64,
+    /// Messages that arrived and haven't been announced yet, as (title, text).
+    news: Vec<(String, String)>,
 }
 
 fn open_log(path: &Path) -> std::io::Result<File> {
@@ -85,7 +100,7 @@ impl Inner {
     /// Opens the log, drops what has expired at `now` (ms) and replays the rest. The
     /// messages in it are plain text, as signal-cli's own keys beside it are, so both are
     /// readable by this user only.
-    fn open(path: PathBuf, now: i64) -> std::io::Result<Inner> {
+    fn open(path: PathBuf, files: PathBuf, now: i64) -> std::io::Result<Inner> {
         use std::os::unix::fs::DirBuilderExt;
         if let Some(dir) = path.parent() {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
@@ -94,6 +109,7 @@ impl Inner {
             store: Store::default(),
             log: open_log(&path)?,
             path,
+            files,
             status: Status::Connecting,
             account: None,
             rpc: None,
@@ -102,14 +118,15 @@ impl Inner {
             clients: Vec::new(),
             pending: HashMap::new(),
             next: 0,
+            news: Vec::new(),
         };
         inner.sweep(now, true)?;
         Ok(inner)
     }
 
     /// The log as it stands, one record per line: what a new client is sent. Disappearing
-    /// messages whose time is up at `now` leave the disk too: the log is rewritten without
-    /// them and replayed (`replay` does that anyway, to start with).
+    /// messages whose time is up at `now` leave the disk too, with their pictures: the log
+    /// is rewritten without them and replayed (`replay` does that anyway, to start with).
     // shortcut: the whole log is read for every client and never trimmed otherwise; keep
     // an index or cap it by age if it grows past what a popup should wait for.
     fn sweep(&mut self, now: i64, replay: bool) -> std::io::Result<Vec<u8>> {
@@ -123,6 +140,7 @@ impl Inner {
             let Ok(rec) = serde_json::from_slice::<Value>(line) else { continue };
             if wire::expires_at(&rec).is_some_and(|at| at <= now) {
                 expired = true;
+                self.discard(wire::files(&rec));
                 continue;
             }
             store.apply(&rec);
@@ -144,9 +162,22 @@ impl Inner {
         Ok(kept)
     }
 
-    /// One record: into the conversations, onto the disk, out to every client.
+    /// Deletes what signal-cli saved under these names, and the previews it puts beside them.
+    // shortcut: a picture two messages share (one forwarded without a new upload) goes with
+    // the first of them to go; count its uses if that turns up.
+    fn discard(&self, ids: impl IntoIterator<Item = String>) {
+        for id in ids {
+            let _ = std::fs::remove_file(self.files.join(&id));
+            let _ = std::fs::remove_file(self.files.join(format!("{id}.preview")));
+        }
+    }
+
+    /// One record: into the conversations, onto the disk, out to every client. Of its files
+    /// only the pictures a client draws stay, and those of a message it deletes go too.
     fn record(&mut self, rec: Value) {
-        self.store.apply(&rec);
+        let deleted = self.store.apply(&rec);
+        let drawn = wire::pictures(&rec);
+        self.discard(wire::files(&rec).into_iter().filter(|f| !drawn.contains(f)).chain(deleted));
         // A newline first too: the line before may have been cut short.
         if let Err(e) = self.log.write_all(format!("\n{rec}\n").as_bytes()) {
             eprintln!("signald: can't save to {}: {e}", self.path.display());
@@ -234,7 +265,10 @@ impl Inner {
             Some(Line::Event(ev)) => {
                 let other_account = self.account.as_deref().is_some_and(|a| ev["account"].as_str().is_some_and(|e| e != a));
                 if !other_account && wire::keep(&ev) {
+                    self.news.extend(wire::announcement(&self.store, &ev));
                     self.record(ev);
+                } else {
+                    self.discard(wire::files(&ev));
                 }
             }
             Some(Line::Answer { id, result }) => match (id.as_str(), result) {
@@ -371,7 +405,12 @@ impl Daemon {
                         self.lock().started(Box::new(stdin));
                     }
                     for line in child.stdout.take().into_iter().flat_map(|out| BufReader::new(out).lines().map_while(Result::ok)) {
-                        self.lock().on_signal_cli(&line);
+                        let news = {
+                            let mut inner = self.lock();
+                            inner.on_signal_cli(&line);
+                            std::mem::take(&mut inner.news)
+                        };
+                        news.iter().for_each(|(title, text)| announce(title, text));
                     }
                     let _ = child.kill();
                     let _ = child.wait();
@@ -414,14 +453,32 @@ impl Daemon {
     }
 }
 
+/// Announces a message that arrived as a desktop notification, with `notify-send`
+/// (`$SIGNALD_NOTIFY` names another program, so that a test doesn't reach the desktop).
+// shortcut: every message from someone else is announced: also in a muted conversation, and
+// when the panel is showing it. Ask signal-cli for mutes, and the clients what they show,
+// if that grates.
+fn announce(title: &str, text: &str) {
+    let program = std::env::var_os("SIGNALD_NOTIFY").unwrap_or_else(|| "notify-send".into());
+    // A notification's text is markup; a message's isn't.
+    let text = text.replace('&', "&amp;").replace('<', "&lt;");
+    let sent = Command::new(program).args(["--app-name=Signal", "--", title, &text]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    match sent {
+        // Waited for, so that it doesn't stay behind as a zombie.
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(e) => eprintln!("signald: can't announce a message: {e}"),
+    }
+}
+
 /// Starts `signal-cli jsonRpc` (`$SIGNAL_CLI` names another program, for the stand-in in
 /// scripts/). With no `-a` it serves every local account and starts receiving at once.
 fn start() -> std::io::Result<Child> {
     use std::os::unix::process::CommandExt;
     let program = std::env::var_os("SIGNAL_CLI").unwrap_or_else(|| "signal-cli".into());
     let mut cmd = Command::new(program);
-    // No client draws attachments, stories, avatars or stickers, so they aren't downloaded.
-    cmd.args(["jsonRpc", "--ignore-attachments", "--ignore-stories", "--ignore-avatars", "--ignore-stickers"])
+    // Attachments are downloaded, for their pictures. No client draws stories, avatars or
+    // stickers.
+    cmd.args(["jsonRpc", "--ignore-stories", "--ignore-avatars", "--ignore-stickers"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -453,7 +510,7 @@ pub fn run() -> Result<(), String> {
     let path = log_path();
     // Without a log a received message would be gone for good (signal-cli takes it off
     // the server), so signal-cli isn't started.
-    let inner = Inner::open(path.clone(), now()).map_err(|e| format!("{}: {e}", path.display()))?;
+    let inner = Inner::open(path.clone(), attachments_dir(), now()).map_err(|e| format!("{}: {e}", path.display()))?;
     let daemon = Arc::new(Daemon { inner: Mutex::new(inner) });
 
     let d = Arc::clone(&daemon);
@@ -505,16 +562,16 @@ mod tests {
         let dir = scratch("log");
         let path = dir.join("nested/log.jsonl");
 
-        let mut inner = Inner::open(path.clone(), 10_000).unwrap();
+        let mut inner = Inner::open(path.clone(), dir.join("files"), 10_000).unwrap();
         assert!(bodies(&inner).is_empty());
         inner.record(sent(1, "one", 0));
         drop(inner);
         // A crash mid-write leaves half a line, here cut inside a character.
         File::options().append(true).open(&path).unwrap().write_all(b"{\"sent\": {\"chat\": \"+1555\xf0\x9f").unwrap();
 
-        let mut inner = Inner::open(path.clone(), 10_000).unwrap();
+        let mut inner = Inner::open(path.clone(), dir.join("files"), 10_000).unwrap();
         inner.record(sent(2, "two", 0));
-        assert_eq!(bodies(&Inner::open(path.clone(), 10_000).unwrap()), ["one", "two"]);
+        assert_eq!(bodies(&Inner::open(path.clone(), dir.join("files"), 10_000).unwrap()), ["one", "two"]);
 
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
@@ -525,7 +582,7 @@ mod tests {
     fn disappearing_messages_leave_the_disk() {
         let dir = scratch("expiry");
         let path = dir.join("log.jsonl");
-        let mut inner = Inner::open(path.clone(), 10_000).unwrap();
+        let mut inner = Inner::open(path.clone(), dir.join("files"), 10_000).unwrap();
         inner.record(sent(1, "one", 0));
         inner.record(sent(9_000, "secret", 5));
         inner.store.set_timers(vec![(ALEX.to_owned(), 5)]);
@@ -545,7 +602,41 @@ mod tests {
 
         // The rewritten log still takes new records.
         inner.record(sent(15_000, "three", 0));
-        assert_eq!(bodies(&Inner::open(path, 15_000).unwrap()), ["one", "three"]);
+        assert_eq!(bodies(&Inner::open(path, dir.join("files"), 15_000).unwrap()), ["one", "three"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_pictures_stay_and_they_go_with_their_message() {
+        let dir = scratch("files");
+        let files = dir.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let left = |files: &Path| {
+            let mut names: Vec<String> = std::fs::read_dir(files).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        let att = |id: &str, kind: &str| json!({"contentType": kind, "filename": id, "id": id});
+        let from_alex = |ts: i64, expires: i64, atts: Value| {
+            json!({"envelope": {"sourceNumber": ALEX, "dataMessage": {"timestamp": ts, "expiresInSeconds": expires, "attachments": atts}}})
+        };
+        let mut inner = Inner::open(dir.join("log.jsonl"), files.clone(), 10_000).unwrap();
+        for name in ["kept.jpg", "secret.png", "secret.png.preview", "deleted.jpg", "clip.mp4", "typing.jpg", "mine.txt"] {
+            std::fs::write(files.join(name), "x").unwrap();
+        }
+
+        // A video isn't drawn, and neither is anything in an event that isn't logged.
+        inner.record(from_alex(1, 0, json!([att("kept.jpg", "image/jpeg"), att("clip.mp4", "video/mp4")])));
+        inner.record(from_alex(9_000, 5, json!([att("secret.png", "image/png")])));
+        inner.record(from_alex(9_500, 0, json!([att("deleted.jpg", "image/jpeg")])));
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "method": "receive", "params": {"envelope": {"typingMessage": {}, "x": att("typing.jpg", "image/jpeg")}}}).to_string());
+        assert_eq!(left(&files), ["deleted.jpg", "kept.jpg", "mine.txt", "secret.png", "secret.png.preview"]);
+
+        inner.record(json!({"envelope": {"sourceNumber": ALEX, "dataMessage": {"timestamp": 9_600, "remoteDelete": {"timestamp": 9_500}}}}));
+        assert_eq!(left(&files), ["kept.jpg", "mine.txt", "secret.png", "secret.png.preview"]);
+
+        inner.sweep(14_000, false).unwrap();
+        assert_eq!(left(&files), ["kept.jpg", "mine.txt"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -583,7 +674,7 @@ mod tests {
     fn a_send_and_a_read_from_start_to_finish() {
         use wire::Told;
         let dir = scratch("flow");
-        let mut inner = Inner::open(dir.join("log.jsonl"), 0).unwrap();
+        let mut inner = Inner::open(dir.join("log.jsonl"), dir.join("files"), 0).unwrap();
         let (ours, mut theirs) = UnixStream::pair().unwrap();
         inner.clients.push((1, ours));
         let ask = |body: &str| Ask::Send { id: 7, chat: ALEX.into(), body: body.into() };

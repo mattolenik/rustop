@@ -14,6 +14,8 @@ egui = { version = "0.38", default-features = false, features = ["monochrome_emo
 serde_json = "1"
 # Message times are epoch milliseconds, shown in the local zone.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Decodes the pictures in messages (eframe already builds it, for PNG alone).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 
 [profile.release]
 strip = true

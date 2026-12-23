@@ -1,3 +1,4 @@
+mod pictures;
 mod sway_focus;
 mod ui;
 mod worker;

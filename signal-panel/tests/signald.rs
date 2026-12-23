@@ -22,6 +22,7 @@ impl Signald {
     fn command(dir: &std::path::Path) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_signald"));
         cmd.env("SIGNAL_CLI", concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/fake-signal-cli"))
+            .env("SIGNALD_NOTIFY", dir.join("notify"))
             .env("XDG_RUNTIME_DIR", dir.join("run"))
             .env("XDG_DATA_HOME", dir.join("data"))
             .stdin(Stdio::null())
@@ -35,6 +36,11 @@ impl Signald {
         for sub in ["run", "data"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
+        // In place of notify-send: what is announced goes to a file, not to the desktop.
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut notify = std::fs::File::options().create(true).write(true).truncate(true).mode(0o755).open(dir.join("notify")).unwrap();
+        writeln!(notify, "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/announced\"").unwrap();
+        drop(notify);
         Signald { child: Self::command(&dir).spawn().unwrap(), dir }
     }
 
@@ -88,7 +94,7 @@ impl Client {
                 Err(e) => panic!("no {what}: {e}"),
             }
             match wire::parse_told(&line) {
-                Some(Told::Record(rec)) => self.store.apply(&rec),
+                Some(Told::Record(rec)) => drop(self.store.apply(&rec)),
                 Some(Told::Status(s)) => self.status = Some(s),
                 Some(Told::Directory(entries)) => self.directory = entries,
                 Some(Told::Answer { id, result }) => self.answers.push((id, result)),
@@ -125,6 +131,10 @@ fn clients_get_the_log_then_every_change() {
     });
     let names: Vec<_> = a.store.recent().iter().map(|c| a.store.name(c)).collect();
     assert_eq!(names, ["Crew", "Alex Rivera"]);
+    // Of what signal-cli downloaded, the picture is there for a client and the PDF is gone.
+    let saved = d.dir.join("data/signal-cli/attachments");
+    assert_eq!(a.store.chat(ALEX).unwrap().messages[3].images[0].id, "abc.png");
+    assert!(saved.join("abc.png").exists() && !saved.join("def.pdf").exists());
 
     // A second signald leaves the first alone and exits quietly.
     assert!(Signald::command(&d.dir).status().unwrap().success());
@@ -145,6 +155,13 @@ fn clients_get_the_log_then_every_change() {
     d.signal_cli("-USR1");
     a.until("the incoming message", |c| c.last(ALEX) == (false, "On my way"));
     assert!(a.store.chat(ALEX).unwrap().unread());
+    // It is announced, after the fixture's, by the program that stands in for notify-send.
+    let announced = || std::fs::read_to_string(d.dir.join("announced")).unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !announced().ends_with("--app-name=Signal -- Alex Rivera On my way\n") {
+        assert!(Instant::now() < deadline, "announced: {:?}", announced());
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     // New conversations. The directory lists who there is: Dana by number only, a group
     // with nothing said in it yet.

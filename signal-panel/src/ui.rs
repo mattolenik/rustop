@@ -1,8 +1,10 @@
+use crate::pictures::{self, Pic, Pics};
 use crate::worker::{self, Reply, Req};
 use crate::sway_focus;
-use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, vec2};
-use signal_panel::wire::{self, Chat, Entry, Message, Status, Store};
+use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, Vec2, vec2};
+use signal_panel::wire::{self, Chat, Entry, Image, Message, Status, Store};
 use std::cell::Cell;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -16,6 +18,8 @@ const HEADER: f32 = 32.0; // the window buttons'
 const ROW_H: f32 = 46.0;
 /// The widest a message bubble's text gets.
 const BUBBLE: f32 = 250.0;
+/// The tallest a picture in one gets.
+const PICTURE_H: f32 = 320.0;
 // shortcut: a conversation shows its newest messages only, all laid out on every frame;
 // lay out just the visible ones (and load older on scroll) if more are wanted.
 const SHOWN: usize = 200;
@@ -50,6 +54,8 @@ pub struct App {
     focus_input: bool,
     /// The conversation and newest message signald was last told were read, so it is told once.
     marked: Option<(String, i64)>,
+    /// The open conversation's pictures.
+    pics: Pics,
     /// The Detach button was used (one-way): the window is a column now, and only its
     /// Close button closes it.
     detached: Cell<bool>,
@@ -85,6 +91,8 @@ impl App {
             fresh: None,
             focus_input: false,
             marked: None,
+            // Twice the points they are drawn at, to stay sharp on a scaled output.
+            pics: Pics::new(cc.egui_ctx.clone(), [2 * BUBBLE as u32, 2 * PICTURE_H as u32]),
             detached: Cell::new(false),
         }
     }
@@ -323,7 +331,9 @@ impl App {
             egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     for (m, sender) in &v.messages {
-                        bubble(ui, m, sender);
+                        if let Some(name) = bubble(ui, m, sender, &mut self.pics) {
+                            self.send_error = view_picture(&name).err();
+                        }
                     }
                 });
             });
@@ -375,6 +385,7 @@ impl eframe::App for App {
         while let Ok(r) = self.rx.try_recv() {
             self.on_reply(r);
         }
+        self.pics.poll(ctx);
         self.tick(ctx);
         self.mark_read();
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -398,6 +409,7 @@ impl eframe::App for App {
                     Some(v) => self.chat(ui, &v),
                     None => {
                         self.open = None;
+                        self.pics.clear();
                         self.list(ui);
                     }
                 }
@@ -477,7 +489,7 @@ fn row(ui: &mut egui::Ui, c: &Chat, name: &str) -> egui::Response {
     let x = rect.left() + 18.0;
     clipped(ui, egui::pos2(x, top), time.left() - 8.0 - x, name, 14.5, t.text);
     if let Some(m) = c.messages.last() {
-        let body = m.body.split_whitespace().collect::<Vec<_>>().join(" ");
+        let body = if m.body.is_empty() && !m.images.is_empty() { "Photo".to_owned() } else { m.body.split_whitespace().collect::<Vec<_>>().join(" ") };
         let preview = if m.outgoing { format!("You: {body}") } else { body };
         clipped(ui, egui::pos2(x, bottom), right - x, &preview, 12.5, dim);
     }
@@ -492,11 +504,38 @@ fn clipped(ui: &egui::Ui, at: egui::Pos2, width: f32, text: &str, size: f32, col
     ui.painter().galley(egui::pos2(at.x, at.y - galley.size().y / 2.0), galley, color);
 }
 
+/// Shows a picture whole, in whatever the desktop opens pictures with.
+fn view_picture(name: &str) -> Result<(), String> {
+    let viewer = Command::new("xdg-open").arg(pictures::path(name)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let mut viewer = viewer.map_err(|e| format!("Can't open the picture: xdg-open: {e}"))?;
+    // Waited for, so that it doesn't stay behind as a zombie.
+    std::thread::spawn(move || viewer.wait());
+    Ok(())
+}
+
+/// The size a picture is drawn at: its own, a pixel to the point, scaled down to fit a
+/// bubble. Until it is decoded its size is what the sender said, so that the conversation
+/// doesn't jump when it arrives.
+fn picture_size(i: &Image, pic: Option<&Pic>) -> Vec2 {
+    let own = match pic {
+        Some(Pic::Ready(texture)) => texture.resolution_vec2(),
+        _ if i.size[0] >= 1.0 && i.size[1] >= 1.0 => Vec2::from(i.size),
+        _ => Vec2::splat(BUBBLE),
+    };
+    own * (BUBBLE / own.x).min(PICTURE_H / own.y).min(1.0)
+}
+
 /// One message: mine on the right, theirs on the left under `sender` (in a group), with
-/// the reactions it got after the time.
-fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str) {
+/// the reactions it got after the time. Returns the picture in it that was clicked.
+fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> Option<String> {
     const PAD: i8 = 9;
     let t = rustop_theme::cur();
+    // A picture that can't be read is named after the text, as other attachments are.
+    let (unread, drawn): (Vec<&Image>, Vec<&Image>) = m.images.iter().partition(|i| matches!(pics.peek(&i.id), Some(Pic::Failed)));
+    let named: Vec<String> = unread.iter().map(|i| format!("[{}]", i.name)).collect();
+    let body = [m.body.as_str()].into_iter().chain(named.iter().map(String::as_str)).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
+    let sizes: Vec<Vec2> = drawn.iter().map(|i| picture_size(i, pics.peek(&i.id))).collect();
+    let mut clicked = None;
     let reactions: Vec<&str> = m.reactions.iter().map(|(_, emoji)| emoji.as_str()).collect();
     let foot = format!("{}  {}", wire::when(m.ts, true), reactions.join(" "));
     let foot = foot.trim_end();
@@ -504,7 +543,7 @@ fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str) {
         ui.fonts_mut(|f| f.layout(text.to_owned(), FontId::proportional(size), t.text, BUBBLE)).size().x
     };
     // Measured first: a bubble on the right has to know its width to start there.
-    let inner = width(&m.body, 13.5).max(width(foot, 10.5)).max(width(sender, 11.5));
+    let inner = sizes.iter().map(|size| size.x).fold(width(&body, 13.5).max(width(foot, 10.5)).max(width(sender, 11.5)), f32::max);
     let fill = if m.outgoing { t.raised } else { t.surface };
     ui.horizontal(|ui| {
         if m.outgoing {
@@ -517,9 +556,26 @@ fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str) {
                 if !sender.is_empty() {
                     ui.label(RichText::new(sender).size(11.5).color(t.on(fill, t.blue)));
                 }
-                ui.add(Label::new(RichText::new(&m.body).size(13.5)).wrap());
+                for (i, size) in drawn.iter().zip(sizes) {
+                    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                    // Decoded once it has been scrolled to.
+                    if ui.is_rect_visible(rect) {
+                        match pics.get(&i.id) {
+                            Pic::Ready(texture) => egui::Image::from_texture((texture.id(), size)).corner_radius(6.0).paint_at(ui, rect),
+                            _ => drop(ui.painter().rect_filled(rect, 6.0, t.bg)),
+                        }
+                    }
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Picture {}", i.name)));
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open").clicked() {
+                        clicked = Some(i.id.clone());
+                    }
+                }
+                if !body.is_empty() {
+                    ui.add(Label::new(RichText::new(&body).size(13.5)).wrap());
+                }
                 ui.label(RichText::new(foot).size(10.5).color(t.on(fill, t.dim)));
             });
         });
     });
+    clicked
 }

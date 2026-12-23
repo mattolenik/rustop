@@ -6,13 +6,16 @@ It answers the requests signald makes and "receives" src/testdata/events.jsonl, 
 to the last minutes, the first time it starts in that XDG_DATA_HOME: like the real one, it
 delivers a message once. A message "fail" is refused; SIGUSR1 delivers a new message from
 Alex. Dana Kim is a contact known by number only, until getUserStatus is asked who she is;
-no other number is on Signal. Requests are echoed to stderr.
+no other number is on Signal. Requests are echoed to stderr. The fixture's attachments (a
+picture and a PDF) are saved where signal-cli would put them.
 """
 import json
 import os
 import signal
+import struct
 import sys
 import time
+import zlib
 from pathlib import Path
 
 ACCOUNT = "+15550000000"
@@ -38,6 +41,16 @@ def incoming(body: str) -> None:
     envelope = {"sourceNumber": "+15551111111", "sourceUuid": ALEX, "sourceName": "Alex Rivera", "sourceDevice": 1,
                 "timestamp": ts, "dataMessage": {"timestamp": ts, "message": body}}
     out({"jsonrpc": "2.0", "method": "receive", "params": {"envelope": envelope, "account": ACCOUNT}})
+
+
+def png(width: int, height: int) -> bytes:
+    """A sunset-ish gradient."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\0" + bytes(c for x in range(width) for c in (250 - y // 2, 120 + x // 4, 80 + y // 2))
+                    for y in range(height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
 def answer(req: dict):
@@ -71,6 +84,11 @@ def main() -> None:
     signal.signal(signal.SIGUSR1, lambda *_: incoming("On my way"))
     delivered = Path(os.environ["XDG_DATA_HOME"]) / "fake-signal-cli.delivered"
     events = "" if delivered.exists() else (Path(__file__).parent.parent / "src/testdata/events.jsonl").read_text()
+    if events:
+        attachments = delivered.parent / "signal-cli/attachments"
+        attachments.mkdir(parents=True, exist_ok=True)
+        (attachments / "abc.png").write_bytes(png(320, 240))
+        (attachments / "def.pdf").write_bytes(b"%PDF-1.4")
     delivered.touch()
     # The fixture's timestamps, shifted so the last one is a minute ago.
     shift = now() - 60_000 - (FIRST + 6000)

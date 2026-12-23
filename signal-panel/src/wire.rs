@@ -7,6 +7,8 @@
 //! `receive` notification, as signal-cli wrote it, or one of signald's own records:
 //! `{"sent": {"chat", "group", "ts", "body", "expiresInSeconds"}}`, `{"read": {"chat", "ts"}}`,
 //! `{"names": {id: name}}`.
+//!
+//! A picture is not in the log: signal-cli saves it as a file, and an event names that file.
 
 use chrono::{DateTime, Local, NaiveDateTime};
 use serde_json::{Value, json};
@@ -26,6 +28,18 @@ pub struct Message {
     pub sender_name: String,
     /// (who, emoji); who is empty for mine.
     pub reactions: Vec<(String, String)>,
+    pub images: Vec<Image>,
+}
+
+/// A picture in a message.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Image {
+    /// Its file's name in signal-cli's attachments directory.
+    pub id: String,
+    /// What to call it where it can't be drawn.
+    pub name: String,
+    /// Width and height in pixels; 0 where the sender didn't say.
+    pub size: [f32; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -76,17 +90,42 @@ fn id(v: &Value, prefix: &str) -> String {
     if uuid.is_empty() { s(v, &format!("{prefix}Number")) } else { uuid }
 }
 
-/// What a message shows: its text, then a line for each thing the panel can't draw.
-// shortcut: attachments and stickers are named, not shown (signal-cli is started with
-// --ignore-attachments); download and draw them if pictures matter here.
+/// The kinds of picture a client can draw.
+const DRAWN: [&str; 4] = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+
+/// Whether signal-cli's name for an attachment's file is only a name. Part of it comes
+/// from the sender's own file name, and it is joined to a directory here.
+fn plain(id: &str) -> bool {
+    !id.is_empty() && id != "." && id != ".." && !id.contains(['/', '\0'])
+}
+
+fn attachment_name(a: &Value) -> &str {
+    a["filename"].as_str().or(a["contentType"].as_str()).unwrap_or("attachment")
+}
+
+/// An attachment of data message `d` as a picture to draw, if it is one. A view-once
+/// picture isn't: it is for the phone.
+fn picture(d: &Value, a: &Value) -> Option<Image> {
+    let id = a["id"].as_str().filter(|id| plain(id) && d["viewOnce"] != true)?;
+    let side = |k: &str| a[k].as_f64().unwrap_or(0.0).max(0.0) as f32;
+    DRAWN.contains(&a["contentType"].as_str()?).then(|| Image { id: id.to_owned(), name: attachment_name(a).to_owned(), size: [side("width"), side("height")] })
+}
+
+fn attachments(d: &Value) -> impl Iterator<Item = &Value> {
+    d["attachments"].as_array().into_iter().flatten()
+}
+
+/// What a message shows besides its pictures: its text, then a line for each thing the
+/// panel can't draw.
+// shortcut: other attachments and stickers are named, not shown; draw or open them if
+// they matter here.
 fn body(d: &Value) -> String {
     let mut parts = Vec::new();
     if let Some(t) = d["message"].as_str().filter(|t| !t.is_empty()) {
         parts.push(t.to_owned());
     }
-    for a in d["attachments"].as_array().into_iter().flatten() {
-        let name = a["filename"].as_str().or(a["contentType"].as_str()).unwrap_or("attachment");
-        parts.push(format!("[{name}]"));
+    for a in attachments(d).filter(|a| picture(d, a).is_none()) {
+        parts.push(format!("[{}]", attachment_name(a)));
     }
     if d["sticker"].is_object() {
         parts.push("[sticker]".to_owned());
@@ -95,7 +134,9 @@ fn body(d: &Value) -> String {
 }
 
 impl Store {
-    pub fn apply(&mut self, rec: &Value) {
+    /// Applies one log record. What comes back are the pictures of messages their author
+    /// deleted with it: files nothing shows any more.
+    pub fn apply(&mut self, rec: &Value) -> Vec<String> {
         for (k, v) in rec["names"].as_object().into_iter().flatten() {
             if let Some(name) = v.as_str() {
                 self.names.insert(k.clone(), name.to_owned());
@@ -116,9 +157,9 @@ impl Store {
         // What I sent from another device: the data message's fields sit in sentMessage itself.
         let synced = &env["syncMessage"]["sentMessage"];
         let to = id(synced, "destination");
-        self.data(synced, &to, None, ts);
+        let mut gone = self.data(synced, &to, None, ts);
         self.edit(&synced["editMessage"], &to, "");
-        self.data(&env["dataMessage"], &from.0, Some(&from), ts);
+        gone.extend(self.data(&env["dataMessage"], &from.0, Some(&from), ts));
         self.edit(&env["editMessage"], &from.0, &from.0);
         for r in env["syncMessage"]["readMessages"].as_array().into_iter().flatten() {
             let (who, at) = (id(r, "sender"), r["timestamp"].as_i64().unwrap_or(0));
@@ -128,15 +169,17 @@ impl Store {
                 }
             }
         }
+        gone
     }
 
     /// One data message: `peer` is the other person in a one-to-one conversation and
-    /// `author` (id, profile name) who wrote it, None when I did.
-    fn data(&mut self, d: &Value, peer: &str, author: Option<&(String, String)>, envelope_ts: i64) {
+    /// `author` (id, profile name) who wrote it, None when I did. Returns the pictures of
+    /// the messages it deletes.
+    fn data(&mut self, d: &Value, peer: &str, author: Option<&(String, String)>, envelope_ts: i64) -> Vec<String> {
         let group = d["groupInfo"]["groupId"].as_str();
         let key = group.unwrap_or(peer);
         if !d.is_object() || key.is_empty() {
-            return;
+            return Vec::new();
         }
         let who = author.map_or("", |a| a.0.as_str());
         let reaction = &d["reaction"];
@@ -147,23 +190,25 @@ impl Store {
                     m.reactions.push((who.to_owned(), s(reaction, "emoji")));
                 }
             }
-            return;
+            return Vec::new();
         }
         let delete = &d["remoteDelete"];
         if let Some(t) = delete["targetTimestamp"].as_i64().or(delete["timestamp"].as_i64()) {
-            if let Some(c) = self.chat_mut(key) {
-                // Only the author can delete a message.
-                c.messages.retain(|m| (m.ts != t && m.rev != t) || m.sender != who);
-            }
-            return;
+            let Some(c) = self.chat_mut(key) else { return Vec::new() };
+            // Only the author can delete a message.
+            let (deleted, kept) = std::mem::take(&mut c.messages).into_iter().partition(|m| (m.ts == t || m.rev == t) && m.sender == who);
+            c.messages = kept;
+            return Vec::into_iter(deleted).flat_map(|m| m.images).map(|i| i.id).collect();
         }
         let body = body(d);
-        if let Some(secs) = d["expiresInSeconds"].as_i64().filter(|_| !body.is_empty() || d["isExpirationUpdate"] == true) {
+        let images: Vec<Image> = attachments(d).filter_map(|a| picture(d, a)).collect();
+        let shows = !body.is_empty() || !images.is_empty();
+        if let Some(secs) = d["expiresInSeconds"].as_i64().filter(|_| shows || d["isExpirationUpdate"] == true) {
             self.timers.insert(key.to_owned(), secs);
         }
         // Group changes, timer changes and the like carry nothing to show.
-        if body.is_empty() {
-            return;
+        if !shows {
+            return Vec::new();
         }
         let ts = d["timestamp"].as_i64().unwrap_or(envelope_ts);
         let hint = match group {
@@ -178,11 +223,14 @@ impl Store {
             sender: who.to_owned(),
             sender_name: author.map(|a| a.1.clone()).unwrap_or_default(),
             reactions: Vec::new(),
+            images,
         };
         self.insert(key, group.is_some(), &hint, m);
+        Vec::new()
     }
 
-    /// An edit replaces the text of a message its own author (`who`, empty for me) wrote.
+    /// An edit replaces the text of a message its own author (`who`, empty for me) wrote;
+    /// its pictures stay.
     fn edit(&mut self, e: &Value, peer: &str, who: &str) {
         let d = &e["dataMessage"];
         let key = d["groupInfo"]["groupId"].as_str().unwrap_or(peer);
@@ -296,14 +344,77 @@ impl Store {
 // message can go before its time; the phone still has it until then.
 pub fn expires_at(rec: &Value) -> Option<i64> {
     let env = &rec["envelope"];
-    let synced = &env["syncMessage"]["sentMessage"];
-    [&rec["sent"], &env["dataMessage"], &env["editMessage"]["dataMessage"], synced, &synced["editMessage"]["dataMessage"]]
+    [&rec["sent"]]
         .into_iter()
+        .chain(data_messages(rec))
         .find_map(|d| {
             let secs = d["expiresInSeconds"].as_i64().filter(|secs| *secs > 0)?;
             let ts = d["timestamp"].as_i64().or(d["ts"].as_i64()).or(env["timestamp"].as_i64())?;
             Some(ts.saturating_add(secs.saturating_mul(1000)))
         })
+}
+
+/// What to announce for an event, as a notification's (title, text): a message someone
+/// else wrote that `store`, as it was before the event, doesn't hold yet. Nothing for what
+/// I sent, nor for reactions, edits and deletions.
+pub fn announcement(store: &Store, ev: &Value) -> Option<(String, String)> {
+    let env = &ev["envelope"];
+    let d = &env["dataMessage"];
+    if d["reaction"].is_object() || d["remoteDelete"].is_object() {
+        return None;
+    }
+    let text = match body(d) {
+        text if !text.is_empty() => text,
+        _ if attachments(d).any(|a| picture(d, a).is_some()) => "Photo".to_owned(),
+        _ => return None,
+    };
+    let who = id(env, "source");
+    let ts = d["timestamp"].as_i64().or(env["timestamp"].as_i64());
+    let group = d["groupInfo"]["groupId"].as_str();
+    let chat = store.chat(group.unwrap_or(&who));
+    // signal-cli can deliver an envelope twice.
+    if chat.is_some_and(|c| c.messages.iter().any(|m| Some(m.ts) == ts && m.sender == who)) {
+        return None;
+    }
+    let name = store.known_name(&who).or(env["sourceName"].as_str().filter(|n| !n.is_empty())).unwrap_or(&who);
+    Some(match group {
+        Some(_) => (chat.map(|c| store.name(c).to_owned()).unwrap_or_else(|| s(&d["groupInfo"], "groupName")), format!("{name}: {text}")),
+        None => (name.to_owned(), text),
+    })
+}
+
+/// The data messages an event can carry: one received or its edit, one I sent from another
+/// device or its edit.
+fn data_messages(rec: &Value) -> [&Value; 4] {
+    let env = &rec["envelope"];
+    let synced = &env["syncMessage"]["sentMessage"];
+    [&env["dataMessage"], &env["editMessage"]["dataMessage"], synced, &synced["editMessage"]["dataMessage"]]
+}
+
+/// The name of every file signal-cli may have saved for an event: attachments, and the
+/// thumbnails of link previews, quotes and shared contacts.
+pub fn files(rec: &Value) -> Vec<String> {
+    // Wherever it sits, signal-cli writes an attachment as an object with these two fields.
+    fn walk(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(o) => {
+                if let Some(id) = o.get("id").and_then(Value::as_str).filter(|id| plain(id) && o.contains_key("contentType")) {
+                    out.push(id.to_owned());
+                }
+                o.values().for_each(|v| walk(v, out));
+            }
+            Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(&rec["envelope"], &mut out);
+    out
+}
+
+/// Those of an event's files that a client draws. Nothing shows the others.
+pub fn pictures(rec: &Value) -> Vec<String> {
+    data_messages(rec).into_iter().flat_map(|d| attachments(d).filter_map(move |a| picture(d, a))).map(|i| i.id).collect()
 }
 
 /// A conversation's unread messages by sender: what the read receipts name.
@@ -647,7 +758,9 @@ mod tests {
         let alex = st.chat(ALEX).unwrap();
         assert!(!alex.group);
         // "typo" was edited, "oops" was deleted by its author, and the reply came from my phone.
-        assert_eq!(bodies(alex), [(false, "foobar"), (false, "fixed"), (true, "on my way"), (false, "see you\n[photo.jpg]")]);
+        assert_eq!(bodies(alex), [(false, "foobar"), (false, "fixed"), (true, "on my way"), (false, "see you\n[plan.pdf]")]);
+        let photo = Image { id: "abc.png".into(), name: "photo.png".into(), size: [320.0, 240.0] };
+        assert_eq!(alex.messages[3].images, [photo]);
         assert_eq!(alex.messages[0].reactions, [(String::new(), "👍".to_owned())], "my reaction, synced");
 
         let crew = st.chat(CREW).unwrap();
@@ -736,6 +849,59 @@ mod tests {
         st.apply(&json!({"envelope": {"sourceUuid": ALEX, "editMessage": {"targetSentTimestamp": 1700000004000i64, "dataMessage": {"timestamp": 1700000030000i64, "message": "hijacked"}}}}));
         st.apply(&json!({"envelope": {"sourceUuid": ALEX, "dataMessage": {"timestamp": 1700000031000i64, "remoteDelete": {"timestamp": 1700000004000i64}}}}));
         assert_eq!(bodies(st.chat(ALEX).unwrap())[2], (true, "on my way"));
+    }
+
+    #[test]
+    fn what_is_announced() {
+        // The fixture, event by event, each against the conversations before it.
+        let mut st = Store::default();
+        st.learn(vec![(SAM.into(), "Sam Lee".into())]);
+        let mut said = Vec::new();
+        for ev in events() {
+            said.extend(announcement(&st, &ev));
+            st.apply(&ev);
+            assert_eq!(announcement(&st, &ev), None, "delivered twice, announced once");
+        }
+        let said: Vec<(&str, &str)> = said.iter().map(|(title, text)| (title.as_str(), text.as_str())).collect();
+        // Not my own from the phone, nor the reaction, the edit and the deletion.
+        assert_eq!(said, [("Alex Rivera", "foobar"), ("Alex Rivera", "typo"), ("Alex Rivera", "oops"), ("Alex Rivera", "see you\n[plan.pdf]"), ("Crew", "Sam Lee: who's in?")]);
+
+        let photo = json!({"envelope": {"sourceUuid": ALEX, "sourceName": "alex", "dataMessage": {"timestamp": 5, "attachments": [{"contentType": "image/png", "id": "a.png"}]}}});
+        assert_eq!(announcement(&Store::default(), &photo), Some(("alex".into(), "Photo".into())));
+    }
+
+    #[test]
+    fn pictures() {
+        let photo = events().into_iter().find(|ev| !files(ev).is_empty()).unwrap();
+        assert_eq!(files(&photo), ["abc.png", "def.pdf"]);
+        assert_eq!(super::pictures(&photo), ["abc.png"]);
+
+        // A picture alone is a message; one to view once, or under a name that is a path, is
+        // only named. A link preview's and a quote's thumbnails are files too.
+        let att = |id: &str| json!({"contentType": "image/jpeg", "filename": "cat.jpg", "id": id, "width": 4, "height": 3});
+        let from_sam = |ts: i64, mut d: Value| {
+            d["timestamp"] = json!(ts);
+            json!({"envelope": {"sourceUuid": SAM, "dataMessage": d}})
+        };
+        let alone = from_sam(1, json!({"message": null, "attachments": [att("a.jpg")]}));
+        let once = from_sam(2, json!({"viewOnce": true, "attachments": [att("b.jpg")]}));
+        let path = from_sam(3, json!({"attachments": [att("../c.jpg")]}));
+        let extras = from_sam(4, json!({"message": "look", "previews": [{"url": "https://example.com", "image": att("d.jpg")}], "quote": {"id": 1, "attachments": [{"contentType": "image/jpeg", "thumbnail": att("e.jpg")}]}}));
+        let mut st = Store::default();
+        for ev in [&alone, &once, &path, &extras] {
+            assert!(st.apply(ev).is_empty());
+        }
+        let shown: Vec<(&str, usize)> = st.chat(SAM).unwrap().messages.iter().map(|m| (m.body.as_str(), m.images.len())).collect();
+        assert_eq!(shown, [("", 1), ("[cat.jpg]", 0), ("[cat.jpg]", 0), ("look", 0)]);
+        assert_eq!((files(&once), super::pictures(&once)), (vec!["b.jpg".to_owned()], vec![]));
+        assert!(files(&path).is_empty(), "never joined to a directory");
+        assert_eq!((files(&extras), super::pictures(&extras)), (vec!["d.jpg".to_owned(), "e.jpg".to_owned()], vec![]));
+
+        // Deleted by its author, a message gives up its picture's file; not by anyone else.
+        let delete = |who: &str| json!({"envelope": {"sourceUuid": who, "dataMessage": {"timestamp": 9, "remoteDelete": {"timestamp": 1}}}});
+        assert!(st.apply(&delete(ALEX)).is_empty());
+        assert_eq!(st.apply(&delete(SAM)), ["a.jpg"]);
+        assert_eq!(st.chat(SAM).unwrap().messages.len(), 3);
     }
 
     #[test]

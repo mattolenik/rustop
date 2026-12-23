@@ -584,10 +584,11 @@ that shows what it has.
   kept.
 - `+` starts a new conversation with a person or group signal-cli knows, found by name or
   number, or with any number typed in full.
-- Text, edits, deletions and reactions are shown. Attachments are named, not shown.
+- Text, pictures, edits, deletions and reactions are shown; a click on a picture opens it
+  whole. Other attachments are named, not shown.
 - signal-cli keeps no history, so `signald` keeps its own, from the day it first ran. It
   receives messages whether or not the popup is open, so the popup opens at once with
-  everything in it. Nothing announces a new message.
+  everything in it. A new message from someone else is announced as a desktop notification.
 
 `signald` listens on `$XDG_RUNTIME_DIR/signald.sock`; without it the popup says "signald isn't
 running". It needs `signal-cli` with an account. The message log, the socket's protocol, what
