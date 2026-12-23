@@ -7,10 +7,11 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use themed::desktop::appearance;
+use themed::lock;
 use themed::proto::{Reply, Request, State, request_at};
 use zbus::blocking::connection::{Builder, Connection};
 use zbus::zvariant::{OwnedValue, Value};
@@ -124,6 +125,19 @@ impl Rig {
             .unwrap();
         self.children.push(child);
         self.children.last_mut().unwrap()
+    }
+
+    /// Starts `themed` once more, with the same scratch environment, and waits for its end.
+    fn start_again(&mut self) -> ExitStatus {
+        let second = self.start();
+        let end = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = second.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < end, "second instance still running");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// What the daemons wrote to stderr.
@@ -269,17 +283,77 @@ fn second_instance_exits_zero() {
     let mut rig = Rig::new("second");
     rig.start();
     rig.wait_ready();
-    let second = rig.start();
-    let end = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(status) = second.try_wait().unwrap() {
-            break status;
-        }
-        assert!(Instant::now() < end, "second instance still running");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let status = rig.start_again();
     assert!(status.success(), "{status}");
     rig.assert_answers();
+}
+
+#[test]
+fn a_second_start_asks_the_running_one_to_publish_again() {
+    let mut rig = Rig::new("again");
+    rig.install_breeze();
+    // As at a login: systemd learns of the session only after it has started `themed`.
+    let marker = rig.dir.join("session-is-up");
+    let body = format!(
+        "if [ -e '{}' ]; then echo XDG_CURRENT_DESKTOP=sway; fi\n",
+        marker.display()
+    );
+    rig.stub("systemctl", &body);
+    rig.save_choice(r#"{"apps":true}"#);
+    rig.start();
+    rig.wait_ready();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(rig.commands().contains("systemctl "));
+    assert!(!rig.dir.join("config/gtk-3.0/colors.css").exists());
+
+    std::fs::write(marker, "").unwrap();
+    let status = rig.start_again();
+    assert!(status.success(), "{status}");
+    eventually(Duration::from_secs(3), "exported", || {
+        rig.dir.join("config/gtk-3.0/colors.css").exists()
+            && rig.commands().contains("gtk-theme Breeze\n")
+    });
+    assert!(rig.children[0].try_wait().unwrap().is_none());
+    rig.assert_answers();
+}
+
+#[test]
+fn a_second_start_changes_no_choice() {
+    let mut rig = started("again-same");
+    // Not the defaults, and a switch that is on.
+    rig.current(choose(
+        Some("solarized-light"),
+        Some("twilight"),
+        Some("light"),
+    ));
+    rig.current(apps(true));
+    let file = rig.dir.join("state/rustop/choice");
+    let before = (
+        rig.current(Request::Get),
+        rig.saved().0,
+        std::fs::read(&file).unwrap(),
+    );
+    let status = rig.start_again();
+    assert!(status.success(), "{status}");
+    let after = (
+        rig.current(Request::Get),
+        rig.saved().0,
+        std::fs::read(&file).unwrap(),
+    );
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_second_start_fails_when_the_running_one_does_not_answer() {
+    let mut rig = Rig::new("again-deaf");
+    // Holds the lock as a `themed` does that has not made its socket yet.
+    let _lock = lock::acquire(&rig.dir.join("themed.lock"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(rig.start_again().code(), Some(1));
+    let log = std::fs::read_to_string(rig.log()).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.starts_with("themed: ask the running one"), "{log}");
 }
 
 fn started(name: &str) -> Rig {
@@ -697,13 +771,15 @@ fn names(folder: &Path) -> Vec<String> {
 
 #[test]
 fn apps_off_by_default_and_nothing_is_written() {
-    let rig = started("apps-off");
+    let mut rig = started("apps-off");
     let got = rig.current(Request::Get);
     assert_eq!((got.apps, got.apps_notes), (Some(false), Vec::new()));
     rig.current(Request::Set("twilight".into()));
     rig.current(choose(Some("solarized-light"), Some("atelier-cave"), None));
     let got = rig.current(apps(false));
     assert_eq!((got.apps, got.apps_notes), (Some(false), Vec::new()));
+    let status = rig.start_again();
+    assert!(status.success(), "{status}");
     // Time for the export thread to do what it must not.
     std::thread::sleep(Duration::from_millis(500));
 

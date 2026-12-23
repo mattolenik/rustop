@@ -10,6 +10,7 @@ use themed::daemon::Daemon;
 use themed::desktop::Desktop;
 use themed::export::Export;
 use themed::export::files::Paths;
+use themed::proto::{Reply, Request};
 use themed::{daemon, lock, proto};
 
 fn run_quietly(args: &[&str]) -> io::Result<()> {
@@ -26,12 +27,29 @@ fn run_quietly(args: &[&str]) -> io::Result<()> {
     }
 }
 
+/// Makes the `themed` that is running put its choice into effect once more. At a login that is how
+/// it learns that the session is up: systemd starts it before sway has told systemd so.
+fn publish_again() -> Result<(), String> {
+    let nothing_new = Request::Choose {
+        light: None,
+        dark: None,
+        mode: None,
+        apps: None,
+    };
+    match proto::request(&nothing_new) {
+        Ok(Reply::Error(e)) => Err(format!("ask the running one: {e}")),
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("ask the running one: {e}")),
+    }
+}
+
+/// Serves until killed; if a `themed` is running already, only asks that one to publish again.
 fn run() -> Result<(), String> {
     let sock = proto::socket_path();
     let lock_path = sock.with_file_name("themed.lock");
     let _lock = match lock::acquire(&lock_path).map_err(|e| format!("lock: {e}"))? {
         Some(f) => f,
-        None => return Ok(()),
+        None => return publish_again(),
     };
     match std::fs::remove_file(&sock) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("remove socket: {e}")),
