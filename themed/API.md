@@ -209,8 +209,8 @@ missing or fails, that is logged once per run of `themed`, and it is run again o
 ## Other apps
 
 With `apps` true, `themed` makes Qt 6 and KDE, GTK 3, GTK 4 and libadwaita apps (and Firefox,
-through GTK) show the scheme in use. What a user needs installed and what they will notice is in
-the [manual](../README.md#other-apps-follow).
+through GTK) and the Herdr desktop app show the scheme in use. What a user needs installed and what
+they will notice is in the [manual](../README.md#other-apps-follow).
 
 ### Sway only
 
@@ -239,6 +239,7 @@ becomes the daemon and keeps the systemd unit from starting, so the line for thi
 | `data/color-schemes/RustopA.colors`, `RustopB.colors` | The KDE colour scheme. The one not in use is written and applied with `plasma-apply-colorscheme <id>`, so two ids take turns | Files stay. If KDE still names one of them, the saved scheme is applied, or `BreezeLight` when none was saved; skipped if that scheme is not installed |
 | `config/gtk-3.0/colors.css`, `config/gtk-4.0/colors.css` | Breeze's named colours; only with the Breeze GTK theme installed. A symbolic link is replaced by a file | Put back: the old content or link, or left as an empty file if there was none, since `gtk.css` still imports it |
 | `config/gtk-4.0/rustop.css` | libadwaita's named colours | Emptied |
+| `config/herdr-app/themes/rustop.json` | The Herdr desktop app's theme; only where the folder `config/herdr-app/themes` exists, which `themed` never creates. Replaced by renaming a temporary file, since Herdr reads it again at once. Its change alone does not start the reload (steps 7 to 9 [below](#order-of-an-update)) | File stays: a Herdr window that shows it would drop to a built-in theme without it |
 | `config/gtk-3.0/gtk.css`, `config/gtk-4.0/gtk.css` | `@import 'colors.css';` added at the top of both, only with the Breeze GTK theme installed, and `@import 'rustop.css';` of the GTK 4 one, with or without it; each unless already imported. A link is followed | Lines stay |
 | `org.gnome.desktop.interface gtk-theme` | `Breeze`; only with the Breeze GTK theme installed | Saved value |
 | `org.gnome.desktop.interface icon-theme` | `breeze` or `breeze-dark`; only if it is one of those two | Saved value |
@@ -265,7 +266,7 @@ An update runs at startup, on every accepted `choose` or `set` and on an automat
    offered already.
 3. The originals are saved (first time only).
 4. The KDE colour scheme is written and applied.
-5. The CSS files and import lines are written.
+5. The CSS files and import lines are written, then Herdr's theme.
 6. `gtk-theme` and `icon-theme` are set.
 7. 200 ms.
 8. `SettingChanged("org.freedesktop.appearance", "contrast", …)` is emitted twice, with the opposite

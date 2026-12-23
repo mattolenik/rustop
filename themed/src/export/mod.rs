@@ -20,6 +20,7 @@ pub mod breeze;
 #[cfg(test)]
 pub(crate) mod fake;
 pub mod files;
+pub mod herdr;
 pub mod kde;
 pub mod update;
 

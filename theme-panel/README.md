@@ -10,7 +10,7 @@ The switch at the top is the mode. The themes below are in three groups, each so
 "Themes" (a light and a dark scheme), "Light" (light only) and "Dark" (dark only). An empty
 group is not shown.
 
-Below the mode switch, **Other apps follow** makes Qt/KDE and GTK apps
+Below the mode switch, **Other apps follow** makes Qt/KDE and GTK apps and the Herdr desktop app
 [take on the scheme](../README.md#other-apps-follow). When it is on, lines under it say which parts cannot run on this
 machine. It is not shown until `themed` has said that it knows the switch.
 

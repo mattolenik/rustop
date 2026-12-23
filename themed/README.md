@@ -49,12 +49,12 @@ Never start it without all of these, on the headless sway either: the saved them
 the whole desktop, a `themed` on the real session bus takes over the portal's settings, and it
 runs `gsettings set`.
 
-Not verified: the portal part was tested on dbus-daemon, not dbus-broker; no change of the
-machine's clock and no suspend was exercised; and no real GTK or Qt application was watched
-reacting to the light/dark or accent setting. Other apps follow was watched with real GTK 3, GTK 4,
-libadwaita, Qt 6 and Firefox windows on an off-screen sway, with a private bus and settings in a
-keyfile: not on a live session or with dconf, and not with KDE apps such as Dolphin or Kate,
-Flatpak, Chromium or Electron apps.
+Not verified: the portal part was tested on dbus-daemon, not dbus-broker; no change of the machine's
+clock and no suspend was exercised; and no real GTK or Qt application was watched reacting to the
+light/dark or accent setting. Other apps follow was watched with real GTK 3, GTK 4, libadwaita, Qt 6
+and Firefox windows on an off-screen sway, with a private bus and settings in a keyfile: not on a
+live session or with dconf, and not with KDE apps such as Dolphin or Kate, Flatpak, Chromium or
+Electron apps. The Herdr desktop app was watched at 0.1.18, on an off-screen sway only.
 
 | File | What it holds |
 |---|---|
@@ -63,7 +63,7 @@ Flatpak, Chromium or Electron apps.
 | `src/choice.rs` | The two picks and the mode, their file, repair and migration |
 | `src/sun.rs` | Sun times from `weatherd` or the clock, and the timer |
 | `src/desktop.rs` | The portal backend, GNOME's setting, `org.gtk.Settings` and the other-apps thread |
-| `src/export/` | Other apps: the three colour formats, the files, the order of an update and the restore |
+| `src/export/` | Other apps: the four colour formats, the files, the order of an update and the restore |
 | `src/tools.rs` | The programs an update runs |
 | `src/daemon.rs` | The socket server, the scheduler, applying a change, the readiness message |
 | `src/lock.rs` | Single instance |
