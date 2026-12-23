@@ -69,10 +69,10 @@ pub fn is_sway(t: &dyn Tools) -> bool {
     })
 }
 
-fn has_theme(p: &Paths, name: &str) -> bool {
+fn has_breeze(p: &Paths) -> bool {
     [p.root.join("usr/share/themes"), p.data.join("themes")]
         .iter()
-        .any(|folder| folder.join(name).is_dir())
+        .any(|folder| folder.join("Breeze").is_dir())
 }
 
 /// Whether KDE's live reload module for GTK 3 is installed.
@@ -93,7 +93,7 @@ pub fn unavailable(p: &Paths, t: &dyn Tools) -> Vec<String> {
     [
         (is_sway(t), "not a sway session"),
         (t.has("gsettings"), "GTK: gsettings not installed"),
-        (has_theme(p, "Breeze"), "GTK: Breeze theme not installed"),
+        (has_breeze(p), "GTK: Breeze theme not installed"),
         (reload_module(p), "GTK 3: live reload not installed"),
         (t.has(APPLY), "Qt: plasma-apply-colorscheme not installed"),
     ]
@@ -127,7 +127,7 @@ pub fn update(p: &Paths, t: &dyn Tools, palette: &Palette) -> Vec<String> {
         did(Err(format!("{APPLY}: not installed, Qt skipped")));
     }
 
-    let breeze = has_theme(p, "Breeze");
+    let breeze = has_breeze(p);
     let (three, four) = (p.config.join("gtk-3.0"), p.config.join("gtk-4.0"));
     let mut style = |folder: &Path, name: &str, text: &str| {
         let (file, gtk_css) = (folder.join(name), folder.join("gtk.css"));
@@ -197,13 +197,16 @@ fn originals(p: &Paths, t: &dyn Tools) -> Result<Originals, String> {
     ))
 }
 
+/// Which of rustop's ids KDE uses now, if any.
+fn current_id(p: &Paths) -> Option<&'static str> {
+    let name = files::kde_scheme_name(p, &|_| None)?;
+    kde::IDS.into_iter().find(|id| *id == name)
+}
+
 /// Writes and applies the id that is not current; applying the current one does nothing.
 fn update_qt(p: &Paths, t: &dyn Tools, palette: &Palette) -> Result<bool, String> {
     let file = |id: &str| p.data.join(format!("color-schemes/{id}.colors"));
-    let current = files::kde_scheme_name(p, &|_| None);
-    let current = kde::IDS
-        .into_iter()
-        .find(|id| current.as_deref() == Some(id));
+    let current = current_id(p);
     if let Some(id) = current
         && fs::read(file(id)).is_ok_and(|old| old == kde::colors(palette, id).as_bytes())
     {
@@ -311,8 +314,9 @@ pub fn repair(p: &Paths, t: &dyn Tools) {
     }
 }
 
-/// Puts back what was there before the first update, in any session. An original that is gone is
-/// skipped. If something else fails the originals stay saved, and the next call does it all again.
+/// Puts back what was there before the first update, in any session. A KDE scheme that is
+/// gone is skipped. If something else fails the originals stay saved, and the next call does it
+/// all again.
 pub fn restore(p: &Paths, t: &dyn Tools) {
     let log = |what: &str| eprintln!("themed: apps: {what}");
     let Some(originals) = files::saved(p) else {
@@ -326,7 +330,10 @@ pub fn restore(p: &Paths, t: &dyn Tools) {
         return;
     };
     let mut failed: Vec<String> = Vec::new();
-    if let Some(id) = &originals.kde_scheme {
+    // A scheme the user chose since stays.
+    if current_id(p).is_some() {
+        // What KDE itself uses when none is named.
+        let id = originals.kde_scheme.as_deref().unwrap_or("BreezeLight");
         let file = format!("color-schemes/{id}.colors");
         let there = p.data.join(&file).exists() || p.root.join("usr/share").join(&file).exists();
         if t.has(APPLY) && there {
@@ -337,12 +344,9 @@ pub fn restore(p: &Paths, t: &dyn Tools) {
             ));
         }
     }
+    // Not checked for: GTK has built-in themes, and falls back by itself if this one is gone.
     if let Some(theme) = &originals.gtk_theme {
-        if has_theme(p, theme) {
-            failed.extend(set(t, INTERFACE, "gtk-theme", theme).err());
-        } else {
-            log(&format!("GTK theme {theme}: gone, skipped"));
-        }
+        failed.extend(set(t, INTERFACE, "gtk-theme", theme).err());
     }
     if let Some(theme) = &originals.icon_theme {
         failed.extend(set(t, INTERFACE, "icon-theme", theme).err());
@@ -748,10 +752,50 @@ mod tests {
         t.take_log();
         restore(&p, &t);
         let log = t.take_actions();
-        assert_eq!(log[0], format!("{UI} icon-theme breeze"));
-        assert_eq!(log[1], "sleep 200");
+        // GTK falls back by itself, and has themes that no folder shows.
+        assert_eq!(log[0], format!("{UI} gtk-theme Materia"));
+        assert_eq!(log[1], format!("{UI} icon-theme breeze"));
+        assert_eq!(log[2], "sleep 200");
         assert!(!p.config.join("gtk-4.0/colors.css").exists());
         assert_eq!(state_files(&p), 0);
+    }
+
+    #[test]
+    fn restore_applies_a_kde_scheme_only_over_its_own() {
+        // The scheme named before, whether BreezeLight is installed, the one named at the
+        // restore if not rustop's, and what is applied.
+        for (before, light, now, want) in [
+            (None, true, None, Some("BreezeLight")),
+            (None, false, None, None),
+            (None, true, Some("Oxygen"), None),
+            (Some("BreezeDark"), true, None, Some("BreezeDark")),
+            (Some("BreezeDark"), true, Some("Oxygen"), None),
+        ] {
+            let case = format!("{before:?} {light} {now:?}");
+            let t = Fake::new("kde-restore");
+            let p = t.paths();
+            let globals = p.config.join("kdeglobals");
+            if before.is_none() {
+                fs::remove_file(&globals).unwrap();
+            }
+            if light {
+                put(&p.data.join("color-schemes/BreezeLight.colors"), "");
+            }
+            update(&p, &t, &palette(true, 0));
+            assert_eq!(files::saved(&p).unwrap().kde_scheme.as_deref(), before);
+            if let Some(id) = now {
+                put(&globals, &format!("[General]\nColorScheme={id}\n"));
+            }
+            t.take_log();
+            restore(&p, &t);
+            let mut log = t.take_log();
+            log.retain(|l| l.starts_with("plasma"));
+            let want: Vec<_> = want.iter().map(|id| format!("{APPLY} {id}")).collect();
+            assert_eq!(log, want, "{case}");
+            // The user's later choice does not protect the GTK settings.
+            assert_eq!(t.setting("gtk-theme"), "Materia", "{case}");
+            assert_eq!(state_files(&p), 0, "{case}");
+        }
     }
 
     #[test]
