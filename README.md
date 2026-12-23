@@ -67,6 +67,7 @@ off-screen sway with sample data.
 |---|---|---|
 | Rust and Cargo | `rust` | Edition 2024, so 1.85 at the least; built and tested here with 1.100.1 |
 | `make` | `make` | For the Makefiles; plain `cargo` works too |
+| `dbus-daemon` | `dbus` | Only for `make test`: `themed`'s tests start private buses with it |
 | A C linker | `gcc` | |
 | Wayland and xkbcommon libraries | `wayland`, `libxkbcommon` | statusbar, notifications and woodhouse link them |
 
@@ -300,8 +301,10 @@ strip in the picker, or send `{"choose":{}}`) to re-apply it everywhere.
 
 Two files whose ids differ only by the words `light`, `dark` or `night` between hyphens
 (`mine-light.yaml` and `mine-dark.yaml`) make one theme, provided they are exactly two and one is
-light and the other dark, judged by their colours. Any other file is a light-only or dark-only
-theme of its own.
+light and the other dark, judged by their colours. Built-in schemes count towards the two: a
+light `twilight-light.yaml` joins the built-in Twilight as one theme, while a `solarized-night.yaml`
+makes three, which splits Solarized into three single-scheme themes. A scheme with no pair is a
+light-only or dark-only theme of its own.
 
 **Readability.** Colours come from the scheme. Where text would fall below a 3:1 contrast ratio
 against its background they are adjusted, so a few colours in some schemes differ, and secondary
@@ -694,7 +697,8 @@ Picks the light scheme, the dark scheme and the mode for all the programs.
 ![The theme picker: a Light, Dark and Auto switch with Dark selected, then themes in three groups with their colour strips. Paper, a user's light-only scheme, is ticked; Gruvbox medium has a half mark and its dark strip outlined; the others are empty](theme-panel/docs/screenshots/theme-panel.png)
 
 *A mixed choice: a light-only scheme of the user's own ("Paper", added for this picture; none is
-built in) by day, the dark half of Gruvbox medium by night.*
+built in) as the light pick, the dark half of Gruvbox medium as the dark pick (in Auto: by day
+and by night).*
 
 At the top is the Light / Dark / Auto switch. Below it the themes are listed by name in up to
 three groups: **Themes** (those with a light and a dark scheme), **Light** (light only) and

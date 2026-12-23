@@ -146,7 +146,8 @@ sunrise to today's sunset at the place `weatherd` watches (the one chosen in the
   `$XDG_RUNTIME_DIR/weatherd.sock`, given at most 2 s.
 - **One timer.** `themed` sets a wall-clock timer for the next sunrise or sunset and sleeps. It
   asks `weatherd` again when the timer fires or the machine's clock is set, so a new watched
-  place is picked up then, not before. Outside auto there is no timer.
+  place is picked up then. To pick it up at once, leave auto and choose it again. Outside auto
+  there is no timer.
 - **While `weatherd` is away** (not running, too slow, still restoring), the last good answer
   is used for as long as it covers today and tomorrow. It is not saved across restarts.
 - **Otherwise** day is 07:00 to 19:00 in the machine's local time: no good answer yet, no place
