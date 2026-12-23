@@ -225,8 +225,9 @@ closes it, `themed` checks again and gives `org.gtk.Settings` up. Without `SWAYS
 user environment that happens only at the next publish.
 
 At a login, `themed` can be running before sway has passed its environment to systemd. Running
-`themed` again then makes the running one apply the choice again; the
-[sway setup](../README.md#sway-setup) has a line for that.
+`themed` again then makes the running one apply the choice again. If none is running, the new one
+becomes the daemon and keeps the systemd unit from starting, so the line for this in the
+[sway setup](../README.md#sway-setup) starts the unit first.
 
 ### Files and settings
 
@@ -236,13 +237,13 @@ At a login, `themed` can be running before sway has passed its environment to sy
 | What | Written | When `apps` is turned off |
 |---|---|---|
 | `data/color-schemes/RustopA.colors`, `RustopB.colors` | The KDE colour scheme. The one not in use is written and applied with `plasma-apply-colorscheme <id>`, so two ids take turns | Files stay. If KDE still names one of them, the saved scheme is applied, or `BreezeLight` when none was saved; skipped if that scheme is not installed |
-| `config/gtk-3.0/colors.css`, `config/gtk-4.0/colors.css` | Breeze's named colours; only with the Breeze GTK theme installed. A symbolic link is replaced by a file | Put back: the old content or link, or removed if there was none |
+| `config/gtk-3.0/colors.css`, `config/gtk-4.0/colors.css` | Breeze's named colours; only with the Breeze GTK theme installed. A symbolic link is replaced by a file | Put back: the old content or link, or left as an empty file if there was none, since `gtk.css` still imports it |
 | `config/gtk-4.0/rustop.css` | libadwaita's named colours | Emptied |
-| `config/gtk-3.0/gtk.css`, `config/gtk-4.0/gtk.css` | `@import 'colors.css';` added at the top of both, and `@import 'rustop.css';` of the GTK 4 one, unless already imported. A link is followed | Lines stay |
+| `config/gtk-3.0/gtk.css`, `config/gtk-4.0/gtk.css` | `@import 'colors.css';` added at the top of both, only with the Breeze GTK theme installed, and `@import 'rustop.css';` of the GTK 4 one, with or without it; each unless already imported. A link is followed | Lines stay |
 | `org.gnome.desktop.interface gtk-theme` | `Breeze`; only with the Breeze GTK theme installed | Saved value |
 | `org.gnome.desktop.interface icon-theme` | `breeze` or `breeze-dark`; only if it is one of those two | Saved value |
 | `org.gnome.desktop.interface font-name` | One space or two before the size, the other each time, so that Firefox reads again | Changed once more; the original spacing is not saved |
-| `state/apps-saved` | Before the first change: the GTK theme, icon theme and KDE scheme name, and the target of a `colors.css` that was a link, as JSON | Removed |
+| `state/apps-saved` | Before the first change: the GTK theme, icon theme and KDE scheme name (never one of rustop's own), and the target of a `colors.css` that was a link, as JSON | Removed |
 | `state/apps-saved-gtk3.css`, `state/apps-saved-gtk4.css` | Before the first change: a copy of each `colors.css` that was a file | Removed |
 
 `themed` also reads `org.gnome.desktop.a11y.interface high-contrast`; it never writes an

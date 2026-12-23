@@ -26,7 +26,8 @@ light/dark and accent settings from the portal, do the
 
 A second `themed` asks the running one to publish again and exits with status 0, or with status 1
 if it gets no answer. If one started by hand holds the lock, the unit's instance exits and systemd
-retries it every 5 s until the hand-started one is stopped.
+retries it every 5 s until the hand-started one is stopped. That is why the second sway line
+starts the unit before it runs `themed`.
 
 ## Tests
 
