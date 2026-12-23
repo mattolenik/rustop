@@ -1,9 +1,25 @@
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 use themed::daemon::Daemon;
+use themed::desktop::Desktop;
 use themed::{daemon, lock, proto};
+
+fn run_quietly(args: &[&str]) -> io::Result<()> {
+    let status = Command::new(args[0])
+        .args(&args[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(status.to_string()))
+    }
+}
 
 fn run() -> Result<(), String> {
     let sock = proto::socket_path();
@@ -31,6 +47,7 @@ fn run() -> Result<(), String> {
     // Already logged. The apps keep the colours last written, and requests report the failure.
     let _ = daemon.ensure_valid();
     daemon::notify_ready();
+    daemon.drive(Desktop::start(None, Box::new(run_quietly)));
     eprintln!("themed: listening on {}", sock.display());
     daemon::serve(listener, daemon);
     Ok(())

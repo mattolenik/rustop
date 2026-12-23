@@ -7,3 +7,4 @@ edition = "2024"
 libc = "0.2"
 rustop-theme = { path = "../rustop-theme" }
 serde_json = "1"
+zbus = "5"

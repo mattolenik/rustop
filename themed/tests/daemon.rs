@@ -1,3 +1,6 @@
+mod bus;
+
+use bus::Bus;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -15,6 +18,8 @@ struct Rig {
     children: Vec<Child>,
     /// `TZ` for the daemons; the machine's zone when `None`.
     tz: Option<String>,
+    /// The session bus for the daemons: a private one, or by default none.
+    bus: String,
 }
 
 impl Rig {
@@ -37,6 +42,7 @@ impl Rig {
             notify,
             children: Vec::new(),
             tz: None,
+            bus: "unix:path=/nonexistent".into(),
         }
     }
 
@@ -51,10 +57,11 @@ impl Rig {
         let child = Command::new(env!("CARGO_BIN_EXE_themed"))
             .env_clear()
             .env("PATH", std::env::join_paths(path).unwrap())
-            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .env("DBUS_SESSION_BUS_ADDRESS", &self.bus)
             .env("XDG_RUNTIME_DIR", &self.dir)
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
+            .env("XDG_DATA_HOME", self.dir.join("data"))
             .env("HOME", self.dir.join("home"))
             .env("NOTIFY_SOCKET", self.dir.join("notify"))
             .envs(self.tz.iter().map(|tz| ("TZ", tz)))
@@ -68,6 +75,16 @@ impl Rig {
     /// What the daemons wrote to stderr.
     fn log(&self) -> PathBuf {
         self.dir.join("stderr.log")
+    }
+
+    /// Waits until the stub `gsettings` has been called with exactly these values, in order.
+    fn gsettings_ran(&self, values: &[&str]) {
+        let line = |v| format!("set org.gnome.desktop.interface color-scheme {v}\n");
+        let want: String = values.iter().map(line).collect();
+        let log = self.dir.join("gsettings.log");
+        eventually(Duration::from_secs(2), &want, || {
+            std::fs::read_to_string(&log).unwrap_or_default() == want
+        });
     }
 
     /// A fake weatherd that answers every request with the current text of what it returns.
@@ -89,11 +106,16 @@ impl Rig {
 
     /// Seconds until the daemon's one timer fires, from the kernel; `None` when it is disarmed.
     fn timer_left(&self) -> Option<i64> {
+        self.timer_on(libc::CLOCK_REALTIME)
+    }
+
+    /// The same for the one timer on `clock`; zbus's event loop has one on `CLOCK_MONOTONIC`.
+    fn timer_on(&self, clock: i32) -> Option<i64> {
         let dir = format!("/proc/{}/fdinfo", self.children[0].id());
         let timers: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .filter_map(|f| std::fs::read_to_string(f.unwrap().path()).ok())
-            .filter(|info| info.contains("it_value:"))
+            .filter(|info| info.contains(&format!("clockid: {clock}\n")))
             .collect();
         assert_eq!(timers.len(), 1);
         let (_, left) = timers[0].split_once("it_value: (").unwrap();
@@ -343,6 +365,7 @@ fn starts_with_a_read_only_state_folder() {
         other => panic!("{other:?}"),
     }
     assert_eq!(rig.current(Request::Get).mode, "dark");
+    rig.gsettings_ran(&["prefer-dark"]);
 }
 
 fn unix_now() -> i64 {
@@ -400,6 +423,7 @@ fn auto_switches_at_sunset() {
     eventually(Duration::from_secs(1), "armed for sunrise", || {
         rig.timer_armed()
     });
+    rig.gsettings_ran(&["prefer-dark", "prefer-light", "prefer-dark"]);
 }
 
 #[test]
@@ -468,7 +492,11 @@ fn ready_in_auto_though_weatherd_never_answers() {
 
 #[test]
 fn no_timer_outside_auto() {
-    let rig = started("idle");
+    let bus = Bus::new("idle");
+    let mut rig = Rig::new("idle");
+    rig.bus = bus.address.clone();
+    rig.start();
+    rig.wait_ready();
     assert!(!rig.timer_armed());
     rig.current(choose(None, None, Some("auto")));
     assert!(rig.timer_armed());
@@ -481,4 +509,58 @@ fn no_timer_outside_auto() {
     let before = (rig.cpu(), rig.saved());
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!((rig.cpu(), rig.saved()), before);
+    assert_eq!(rig.timer_on(libc::CLOCK_MONOTONIC), None);
+}
+
+#[test]
+fn ready_without_a_bus() {
+    let mut rig = Rig::new("no-bus");
+    let start = Instant::now();
+    rig.start();
+    rig.wait_ready();
+    assert!(start.elapsed() < Duration::from_secs(3));
+    rig.assert_answers();
+    rig.gsettings_ran(&["prefer-dark"]);
+}
+
+/// The `color-scheme` that `client` reads from the portal backend.
+fn color_scheme(client: &zbus::blocking::Connection) -> Option<u32> {
+    let reply = client.call_method(
+        Some("org.freedesktop.impl.portal.desktop.rustop"),
+        "/org/freedesktop/portal/desktop",
+        Some("org.freedesktop.impl.portal.Settings"),
+        "Read",
+        &("org.freedesktop.appearance", "color-scheme"),
+    );
+    let value: zbus::zvariant::OwnedValue = reply.ok()?.body().deserialize().ok()?;
+    value.try_into().ok()
+}
+
+#[test]
+fn the_desktop_follows_until_its_bus_goes() {
+    let bus = Bus::new("follows");
+    let client = zbus::blocking::connection::Builder::address(bus.address.as_str());
+    let client = client.unwrap().build().unwrap();
+    let mut rig = Rig::new("follows");
+    rig.bus = bus.address.clone();
+    rig.start();
+    rig.wait_ready();
+    for (mode, value) in [("light", 2), ("dark", 1)] {
+        rig.current(choose(None, None, Some(mode)));
+        eventually(Duration::from_secs(2), mode, || {
+            color_scheme(&client) == Some(value)
+        });
+    }
+    rig.gsettings_ran(&["prefer-dark", "prefer-light", "prefer-dark"]);
+
+    drop(bus);
+    rig.current(choose(None, None, Some("light")));
+    rig.current(choose(None, None, Some("dark")));
+    let mut ran = vec!["prefer-dark", "prefer-light", "prefer-dark"];
+    ran.extend(["prefer-light", "prefer-dark"]);
+    rig.gsettings_ran(&ran);
+    eventually(Duration::from_secs(2), "one line about the bus", || {
+        let log = std::fs::read_to_string(rig.log()).unwrap();
+        log.matches("themed: portal: ").count() == 1
+    });
 }

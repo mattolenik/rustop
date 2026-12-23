@@ -1,6 +1,7 @@
 //! The only writer of the choice and of the scheme in effect, served over a Unix socket.
 
 use crate::choice::{self, Choice, Mode, choice_file, effective};
+use crate::desktop::{Desktop, appearance};
 use crate::proto::{Info, Reply, Request, State};
 use crate::sun::{self, Retries, Timer, Woke};
 use rustop_theme::{Scheme, schemes_in, write_id};
@@ -11,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_LINE: usize = 4096;
@@ -61,26 +62,11 @@ fn state_of(c: &Choice, all: &[Scheme], day: bool) -> State {
     }
 }
 
-/// Saves the choice and writes the scheme in effect for the apps; call with `WRITING` held.
-/// Every change goes through here.
-fn put_into_effect(
-    choice_path: &Path,
-    saved: &Path,
-    all: &[Scheme],
-    c: &Choice,
-    day: bool,
-) -> Result<State, String> {
-    let now = state_of(c, all, day);
-    let failed = |path: &Path, e: io::Error| {
-        let error = format!("write {}: {e}", path.display());
-        eprintln!("themed: {error}");
-        error
-    };
-    choice::save(choice_path, c).map_err(|e| failed(choice_path, e))?;
-    // Rewritten even when unchanged: that is how the apps and the picker hear of a change.
-    write_id(saved, &now.id).map_err(|e| failed(saved, e))?;
-    // Task 5: tell the desktop here, without waiting for it, because `WRITING` is held.
-    Ok(now)
+/// Publishes the scheme that `now` puts into effect.
+fn tell(desktop: &Desktop, now: &State, all: &[Scheme]) {
+    if let Some(scheme) = all.iter().find(|s| s.id == now.id) {
+        desktop.publish(appearance(scheme));
+    }
 }
 
 pub struct Daemon {
@@ -92,6 +78,8 @@ pub struct Daemon {
     /// until auto needs one.
     day: Mutex<Option<bool>>,
     scheduler: Sender<Msg>,
+    /// Set once the service is ready.
+    desktop: OnceLock<Desktop>,
 }
 
 enum Msg {
@@ -119,6 +107,7 @@ impl Daemon {
             weatherd,
             day: Mutex::new(None),
             scheduler: tx.clone(),
+            desktop: OnceLock::new(),
         });
         // A channel cannot be waited on together with a timerfd, so this passes its wake-ups on.
         let waiting = timer.clone();
@@ -146,6 +135,22 @@ impl Daemon {
         self.apply(&schemes_in(&self.user), Ok)
     }
 
+    /// Tells `desktop` the scheme in effect now, even if it could not be saved, and every later
+    /// change.
+    pub fn drive(&self, desktop: Desktop) {
+        // Held so that no change falls between the two.
+        let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let all = schemes_in(&self.user);
+        tell(&desktop, &self.current(&all), &all);
+        let _ = self.desktop.set(desktop);
+    }
+
+    fn current(&self, all: &[Scheme]) -> State {
+        // Without an answer in auto, the choice file was edited by hand.
+        let day = self.day().unwrap_or_else(day_by_clock);
+        state_of(&self.load(all), all, day)
+    }
+
     fn day(&self) -> Option<bool> {
         *self.day.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -160,6 +165,25 @@ impl Daemon {
 
     fn load(&self, all: &[Scheme]) -> Choice {
         choice::load(&choice_file(&self.saved), &self.saved, all)
+    }
+
+    /// Saves the choice, writes the scheme in effect for the apps and tells the desktop; call
+    /// with `WRITING` held. Every change goes through here.
+    fn put_into_effect(&self, all: &[Scheme], c: &Choice, day: bool) -> Result<State, String> {
+        let now = state_of(c, all, day);
+        let failed = |path: &Path, e: io::Error| {
+            let error = format!("write {}: {e}", path.display());
+            eprintln!("themed: {error}");
+            error
+        };
+        let choice_path = choice_file(&self.saved);
+        choice::save(&choice_path, c).map_err(|e| failed(&choice_path, e))?;
+        // Rewritten even when unchanged: that is how the apps and the picker hear of a change.
+        write_id(&self.saved, &now.id).map_err(|e| failed(&self.saved, e))?;
+        if let Some(desktop) = self.desktop.get() {
+            tell(desktop, &now, all);
+        }
+        Ok(now)
     }
 
     /// Loads the choice, applies `change` to it and puts the result into effect.
@@ -185,7 +209,7 @@ impl Daemon {
                 self.set_day(Some(day));
             }
             let day = self.day().unwrap_or_default();
-            break put_into_effect(&choice_file(&self.saved), &self.saved, all, &new, day);
+            break self.put_into_effect(all, &new, day);
         };
         // Also after a failure: the timer may have been armed for an auto that did not begin.
         let _ = self.scheduler.send(Msg::Changed);
@@ -216,7 +240,7 @@ impl Daemon {
         let c = self.load(&all);
         if c.mode == Mode::Auto && self.set_day(Some(day)) != Some(day) {
             // A failure is logged there; the next change writes again.
-            let _ = put_into_effect(&choice_file(&self.saved), &self.saved, &all, &c, day);
+            let _ = self.put_into_effect(&all, &c, day);
         }
     }
 }
@@ -335,11 +359,7 @@ fn handle(req: Request, daemon: &Daemon) -> Reply {
     let all = schemes_in(&daemon.user);
     let applied = match req {
         Request::List => return Reply::Schemes(all.iter().map(info).collect()),
-        Request::Get => {
-            // Without an answer in auto, the choice file was edited by hand.
-            let day = daemon.day().unwrap_or_else(day_by_clock);
-            Ok(state_of(&daemon.load(&all), &all, day))
-        }
+        Request::Get => Ok(daemon.current(&all)),
         Request::Set(id) => daemon.apply(&all, |c| choice::from_scheme(&c, &id, &all)),
         Request::Choose { light, dark, mode } => daemon.apply(&all, |c| {
             let (light, dark) = (light.as_deref(), dark.as_deref());
