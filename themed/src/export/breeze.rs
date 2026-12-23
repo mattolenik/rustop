@@ -4,6 +4,17 @@ use crate::export::{disabled, muted, on_fill, surfaces};
 use egui::Color32;
 use rustop_theme::Palette;
 
+/// The fill of a selected list row in an unfocused window. 23% is the most accent on which `subtle`
+/// stays readable in every built-in scheme but `tomorrow`, where `unfocused_text` moves it.
+fn unfocused_row(p: &Palette) -> Color32 {
+    p.bg.lerp_to_gamma(p.accent, 0.23)
+}
+
+/// Breeze paints this on `bg` and, in a selected row, on `unfocused_row`.
+fn unfocused_text(p: &Palette) -> Color32 {
+    muted(p, unfocused_row(p))
+}
+
 define_colors! { p,
     "borders_breeze" => p.raised,
     "content_view_bg_breeze" => surfaces(p).view,
@@ -72,11 +83,13 @@ define_colors! { p,
     "theme_titlebar_foreground_insensitive_breeze" => disabled(p, surfaces(p).header),
     "theme_unfocused_base_color_breeze" => p.bg,
     "theme_unfocused_bg_color_breeze" => p.bg,
-    "theme_unfocused_fg_color_breeze" => muted(p, p.bg),
-    "theme_unfocused_selected_bg_color_alt_breeze" => p.accent,
+    "theme_unfocused_fg_color_breeze" => unfocused_text(p),
+    "theme_unfocused_selected_bg_color_alt_breeze" => unfocused_row(p),
+    // Not `unfocused_row`: tree views write on this in `theme_selected_fg_color`, which is made for
+    // the accent, and links in unfocused windows are written in it.
     "theme_unfocused_selected_bg_color_breeze" => p.accent,
-    "theme_unfocused_selected_fg_color_breeze" => on_fill(p, p.accent),
-    "theme_unfocused_text_color_breeze" => muted(p, p.bg),
+    "theme_unfocused_selected_fg_color_breeze" => p.on(unfocused_row(p), p.text),
+    "theme_unfocused_text_color_breeze" => unfocused_text(p),
     "theme_unfocused_view_bg_color_breeze" => p.bg,
     "theme_unfocused_view_text_color_breeze" => muted(p, p.bg),
     "theme_view_active_decoration_color_breeze" => p.accent,

@@ -59,12 +59,12 @@ pub fn on_fill(p: &Palette, fill: Color32) -> Color32 {
     }
 }
 
-/// The dimmer text of unfocused things, on `bg`, `surface` or `raised`.
+/// The dimmer text of unfocused things, on `bg`, `surface`, `raised` or a fill close to them.
 fn muted(p: &Palette, fill: Color32) -> Color32 {
     p.on(fill, p.subtle)
 }
 
-/// The text of disabled things, on `bg`, `surface` or `raised`.
+/// The text of disabled things, on the same fills.
 fn disabled(p: &Palette, fill: Color32) -> Color32 {
     p.on(fill, p.dim)
 }
@@ -241,12 +241,47 @@ mod tests {
                 ),
                 // Links in unfocused windows are written in this "background".
                 ("theme_unfocused_selected_bg_color", "theme_bg_color"),
+                // Tree views keep the focused text colour on it.
+                (
+                    "theme_selected_fg_color",
+                    "theme_unfocused_selected_bg_color",
+                ),
+                // List rows: labels keep the unfocused text colour, icons take the selected one.
+                (
+                    "theme_unfocused_fg_color",
+                    "theme_unfocused_selected_bg_color_alt",
+                ),
+                (
+                    "theme_unfocused_text_color",
+                    "theme_unfocused_selected_bg_color_alt",
+                ),
+                (
+                    "theme_unfocused_selected_fg_color",
+                    "theme_unfocused_selected_bg_color_alt",
+                ),
+                ("theme_unfocused_fg_color", "theme_unfocused_bg_color"),
+                ("theme_unfocused_text_color", "theme_unfocused_base_color"),
             ] {
                 readable(f.breeze(fg), f.breeze(bg), fg);
             }
             for group in f.kde.keys().filter(|g| g.starts_with("Colors:")) {
                 let fg = f.kde(group, "ForegroundNormal");
                 readable(fg, f.kde(group, "BackgroundNormal"), group);
+            }
+        }
+    }
+
+    #[test]
+    fn an_unfocused_selection_is_still_visible() {
+        for (id, p) in builtins() {
+            let f = Files::of(&p);
+            let view = f.breeze("theme_unfocused_view_bg_color");
+            for name in [
+                "theme_unfocused_selected_bg_color",
+                "theme_unfocused_selected_bg_color_alt",
+            ] {
+                let apart = contrast(f.breeze(name), view);
+                assert!(apart >= 1.15, "{id}: {name}: {apart}");
             }
         }
     }
