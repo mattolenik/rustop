@@ -2,7 +2,7 @@
 //! done outside the files goes through [`Tools`].
 
 use crate::export::files::{self, Originals, Paths};
-use crate::export::{adw, breeze, kde};
+use crate::export::{adw, breeze, herdr, kde};
 use rustop_theme::Palette;
 use std::fs;
 use std::io;
@@ -182,6 +182,15 @@ pub fn update(
         style(&four, "colors.css", &colors);
     }
     style(&four, "rustop.css", &adw::css(palette));
+
+    if p.config.join("herdr-app/themes").is_dir() {
+        let file = p.config.join(herdr::FILE);
+        let written = files::write(&file, &herdr::json(palette));
+        // Herdr re-reads it by itself, so it must not count towards `changed`.
+        did(written
+            .map(|_| false)
+            .map_err(|e| format!("{}: {e}", file.display())));
+    }
 
     if !breeze {
         did(Err("Breeze: GTK theme not installed, skipped".into()));
@@ -993,6 +1002,95 @@ mod tests {
         for (line, limit) in ran.iter() {
             assert_eq!(*limit, Duration::from_secs(5), "{line}");
         }
+    }
+
+    fn herdr_file(p: &Paths) -> PathBuf {
+        p.config.join(herdr::FILE)
+    }
+
+    fn herdr_folder(p: &Paths) {
+        fs::create_dir_all(p.config.join("herdr-app/themes")).unwrap();
+    }
+
+    #[test]
+    fn herdr_gets_its_theme_where_the_app_is_installed() {
+        let t = Fake::new("herdr");
+        let p = t.paths();
+        herdr_folder(&p);
+        update(&p, &t, &palette(true, 0));
+        let file = herdr_file(&p);
+        assert_eq!(read(&file), herdr::json(&palette(true, 0)));
+        let modified = || fs::metadata(&file).unwrap().modified().unwrap();
+        let first = modified();
+        update(&p, &t, &palette(true, 0));
+        assert_eq!(modified(), first);
+    }
+
+    #[test]
+    fn no_herdr_folder_means_no_herdr_file() {
+        for parent in [false, true] {
+            let t = Fake::new(&format!("no-herdr-{parent}"));
+            let p = t.paths();
+            let app = p.config.join("herdr-app");
+            if parent {
+                fs::create_dir_all(&app).unwrap();
+            }
+            let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
+            assert_eq!(notes, [""; 0]);
+            assert_eq!(app.exists(), parent);
+            assert!(!app.join("themes").exists());
+        }
+    }
+
+    #[test]
+    fn a_new_herdr_file_alone_reloads_nothing() {
+        let t = Fake::new("herdr-alone");
+        let p = t.paths();
+        update(&p, &t, &palette(true, 0));
+        herdr_folder(&p);
+        t.take_log();
+        update(&p, &t, &palette(true, 0));
+        assert!(herdr_file(&p).is_file());
+        let log = t.take_log();
+        assert_eq!(log[..2], [CHECK, "begin"]);
+        assert!(
+            log[2..].iter().all(|l| l.starts_with("gsettings get")),
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn restore_leaves_the_herdr_file() {
+        let t = Fake::new("herdr-restore");
+        let p = t.paths();
+        herdr_folder(&p);
+        update(&p, &t, &palette(true, 0));
+        restore(&p, &t);
+        assert_eq!(read(&herdr_file(&p)), herdr::json(&palette(true, 0)));
+    }
+
+    #[test]
+    fn not_sway_writes_no_herdr_file() {
+        let mut t = Fake::new("herdr-not-sway");
+        let p = t.paths();
+        herdr_folder(&p);
+        t.environment = "XDG_CURRENT_DESKTOP=KDE\n".into();
+        update(&p, &t, &palette(true, 0));
+        assert!(!herdr_file(&p).exists());
+    }
+
+    #[test]
+    fn an_unwritable_herdr_file_is_a_note_and_nothing_else() {
+        let t = Fake::new("herdr-unwritable");
+        let p = t.paths();
+        let file = herdr_file(&p);
+        fs::create_dir_all(&file).unwrap();
+        let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains(file.to_str().unwrap()), "{notes:?}");
+        let log = t.take_actions();
+        assert_eq!(log[3], format!("{UI} gtk-theme Breeze"));
+        assert_eq!(log[5..], reload_lines());
     }
 
     #[test]
