@@ -45,6 +45,23 @@ pub fn choice_file(saved: &Path) -> PathBuf {
     saved.with_file_name("choice")
 }
 
+fn is_kind(id: &str, dark: bool, all: &[Scheme]) -> bool {
+    all.iter().any(|s| s.id == id && s.is_dark() == dark)
+}
+
+/// The default pick, or the first scheme of its kind by name when a user file gave the default
+/// the other kind's colours.
+fn default_pick(dark: bool, all: &[Scheme]) -> String {
+    let default = if dark { DEFAULT_ID } else { DEFAULT_LIGHT_ID };
+    if is_kind(default, dark, all) {
+        return default.into();
+    }
+    all.iter()
+        .filter(|s| s.is_dark() == dark)
+        .min_by(|a, b| a.name.cmp(&b.name))
+        .map_or_else(|| default.into(), |s| s.id.clone())
+}
+
 /// The choice in `choice`, each field repaired; with no such file, the one `saved` implies.
 pub fn load(choice: &Path, saved: &Path, all: &[Scheme]) -> Choice {
     if !choice.exists() {
@@ -58,16 +75,15 @@ pub fn load(choice: &Path, saved: &Path, all: &[Scheme]) -> Choice {
     let value: Value = text
         .and_then(|t| serde_json::from_slice(&t).ok())
         .unwrap_or_default();
-    let pick = |key: &str, dark: bool, default: &str| {
+    let pick = |key: &str, dark: bool| {
         value[key]
             .as_str()
-            .filter(|id| all.iter().any(|s| s.id == *id && s.is_dark() == dark))
-            .unwrap_or(default)
-            .to_owned()
+            .filter(|id| is_kind(id, dark, all))
+            .map_or_else(|| default_pick(dark, all), str::to_owned)
     };
     Choice {
-        light: pick("light", false, DEFAULT_LIGHT_ID),
-        dark: pick("dark", true, DEFAULT_ID),
+        light: pick("light", false),
+        dark: pick("dark", true),
         mode: value["mode"]
             .as_str()
             .and_then(Mode::parse)
@@ -78,8 +94,8 @@ pub fn load(choice: &Path, saved: &Path, all: &[Scheme]) -> Choice {
 /// The first start after a version that saved one scheme only.
 fn migrated(saved: &Path, all: &[Scheme]) -> Choice {
     let mut c = Choice {
-        light: DEFAULT_LIGHT_ID.into(),
-        dark: DEFAULT_ID.into(),
+        light: default_pick(false, all),
+        dark: default_pick(true, all),
         mode: Mode::Dark,
     };
     let Some(scheme) = read_id(saved).and_then(|id| all.iter().find(|s| s.id == id)) else {
@@ -266,6 +282,28 @@ mod tests {
         assert_eq!(put("twilight", "solarized-dark", "auto"), want);
         let want = choice("solarized-light", DEFAULT_ID, Mode::Dark);
         assert_eq!(put("solarized-light", "tomorrow", "sideways"), want);
+    }
+
+    #[test]
+    fn repair_never_uses_a_default_of_the_wrong_kind() {
+        let dir = Temp::new("kind");
+        let colours = |id: &str| BUILTIN.iter().find(|(b, _)| *b == id).unwrap().1;
+        let mut all = all();
+        for (id, text) in [
+            (DEFAULT_LIGHT_ID, colours("twilight")),
+            (DEFAULT_ID, colours("solarized-light")),
+        ] {
+            *all.iter_mut().find(|s| s.id == id).unwrap() = parse(id, text).unwrap();
+        }
+        let first = |dark: bool| {
+            let mut kind: Vec<_> = all.iter().filter(|s| s.is_dark() == dark).collect();
+            kind.sort_by(|a, b| a.name.cmp(&b.name));
+            kind[0].id.clone()
+        };
+        let want = choice(&first(false), &first(true), Mode::Dark);
+        assert_eq!(load(&dir.choice(), &dir.saved(), &all), want);
+        std::fs::write(dir.choice(), "{}").unwrap();
+        assert_eq!(load(&dir.choice(), &dir.saved(), &all), want);
     }
 
     #[test]
