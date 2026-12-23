@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::net::{UnixDatagram, UnixStream};
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use themed::proto::{Reply, Request, State, request_at};
 
 /// A scratch directory, a fake systemd notify socket and every daemon started in it.
@@ -10,6 +13,8 @@ struct Rig {
     dir: PathBuf,
     notify: UnixDatagram,
     children: Vec<Child>,
+    /// `TZ` for the daemons; the machine's zone when `None`.
+    tz: Option<String>,
 }
 
 impl Rig {
@@ -31,6 +36,7 @@ impl Rig {
             dir,
             notify,
             children: Vec::new(),
+            tz: None,
         }
     }
 
@@ -51,6 +57,7 @@ impl Rig {
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env("HOME", self.dir.join("home"))
             .env("NOTIFY_SOCKET", self.dir.join("notify"))
+            .envs(self.tz.iter().map(|tz| ("TZ", tz)))
             .stderr(log)
             .spawn()
             .unwrap();
@@ -61,6 +68,48 @@ impl Rig {
     /// What the daemons wrote to stderr.
     fn log(&self) -> PathBuf {
         self.dir.join("stderr.log")
+    }
+
+    /// A fake weatherd that answers every request with the current text of what it returns.
+    fn weatherd(&self, reply: String) -> Arc<Mutex<String>> {
+        let listener = UnixListener::bind(self.dir.join("weatherd.sock")).unwrap();
+        let reply = Arc::new(Mutex::new(reply));
+        let current = reply.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                assert_eq!(line, "{\"get\":\"watched\"}\n");
+                let _ = writeln!(stream, "{}", current.lock().unwrap());
+            }
+        });
+        reply
+    }
+
+    /// Whether the daemon's one timer is armed, from the kernel.
+    fn timer_armed(&self) -> bool {
+        let dir = format!("/proc/{}/fdinfo", self.children[0].id());
+        let timers: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|f| std::fs::read_to_string(f.unwrap().path()).ok())
+            .filter(|info| info.contains("it_value:"))
+            .collect();
+        assert_eq!(timers.len(), 1);
+        !timers[0].contains("it_value: (0, 0)")
+    }
+
+    /// Nanoseconds of CPU used by each of the daemon's threads.
+    fn cpu(&self) -> BTreeMap<String, String> {
+        std::fs::read_dir(format!("/proc/{}/task", self.children[0].id()))
+            .unwrap()
+            .map(|task| {
+                let path = task.unwrap().path().join("schedstat");
+                let used = std::fs::read_to_string(&path).unwrap();
+                let used = used.split(' ').next().unwrap().to_owned();
+                (path.display().to_string(), used)
+            })
+            .collect()
     }
 
     fn wait_ready(&self) {
@@ -288,4 +337,118 @@ fn starts_with_a_read_only_state_folder() {
         other => panic!("{other:?}"),
     }
     assert_eq!(rig.current(Request::Get).mode, "dark");
+}
+
+fn unix_now() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    now.as_secs() as i64
+}
+
+fn eventually(within: Duration, what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + within;
+    while !done() {
+        assert!(Instant::now() < end, "not within {within:?}: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A place where the sun rose at 07:54 and sets at `sunset`, in unix seconds.
+fn sun_until(sunset: i64) -> String {
+    // 2026-12-22T16:20 as if it were UTC; the offset absorbs the rest, seconds included.
+    let offset = 1_797_956_400 - sunset;
+    let day = |date: &str| {
+        serde_json::json!({
+            "date": date, "sunrise": format!("{date}T07:54"), "sunset": format!("{date}T16:20"),
+        })
+    };
+    serde_json::json!({"ok": true, "watched": true, "forecast": {
+        "utc_offset_seconds": offset,
+        "daily": [day("2026-12-21"), day("2026-12-22"), day("2026-12-23")],
+    }})
+    .to_string()
+}
+
+#[test]
+fn auto_switches_at_sunset() {
+    let mut rig = Rig::new("sunset");
+    // Local midnight, so that the clock alone would say night.
+    rig.tz = Some(zone_where_it_is(0));
+    let sunset = unix_now() + 3;
+    let _weatherd = rig.weatherd(sun_until(sunset));
+    rig.start();
+    rig.wait_ready();
+    let got = rig.current(choose(None, None, Some("auto")));
+    assert_eq!((got.day, got.dark), (Some(true), false));
+    assert_eq!(rig.current(Request::Get), got);
+    assert_eq!(rig.saved().0, "gruvbox-light-medium\n");
+    assert!(unix_now() < sunset, "too slow to see the day");
+    assert!(rig.timer_armed());
+
+    eventually(Duration::from_secs(6), "dark after sunset", || {
+        rig.saved().0 == "gruvbox-dark-medium\n"
+    });
+    assert!(unix_now() >= sunset);
+    let got = rig.current(Request::Get);
+    assert_eq!((got.mode.as_str(), got.day), ("auto", Some(false)));
+    assert_eq!(got.id, "gruvbox-dark-medium");
+    eventually(Duration::from_secs(1), "armed for sunrise", || {
+        rig.timer_armed()
+    });
+}
+
+/// A `TZ` value for a zone where the hour is now `hour`.
+fn zone_where_it_is(hour: i64) -> String {
+    // POSIX counts west as positive.
+    format!("TEST{:+}", unix_now() / 3600 % 24 - hour)
+}
+
+#[test]
+fn auto_without_weatherd_uses_the_clock() {
+    for (hour, day) in [(12, true), (0, false)] {
+        let mut rig = Rig::new(&format!("clock-{hour}"));
+        rig.tz = Some(zone_where_it_is(hour));
+        let start = Instant::now();
+        rig.start();
+        rig.wait_ready();
+        assert!(start.elapsed() < Duration::from_secs(3));
+        let got = rig.current(choose(None, None, Some("auto")));
+        assert_eq!((got.day, got.dark), (Some(day), !day), "{:?}", rig.tz);
+        assert!(rig.timer_armed());
+    }
+}
+
+#[test]
+fn ready_in_auto_though_weatherd_never_answers() {
+    let mut rig = Rig::new("hung");
+    rig.tz = Some(zone_where_it_is(12));
+    let _hung = UnixListener::bind(rig.dir.join("weatherd.sock")).unwrap();
+    std::fs::create_dir_all(rig.dir.join("state/rustop")).unwrap();
+    std::fs::write(rig.dir.join("state/rustop/choice"), r#"{"mode":"auto"}"#).unwrap();
+    let start = Instant::now();
+    rig.start();
+    rig.wait_ready();
+    let took = start.elapsed();
+    assert!(took >= Duration::from_millis(1900), "{took:?}");
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert_eq!(rig.saved().0, "gruvbox-light-medium\n");
+    let start = Instant::now();
+    assert_eq!(rig.current(Request::Get).day, Some(true));
+    assert!(start.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn no_timer_outside_auto() {
+    let rig = started("idle");
+    assert!(!rig.timer_armed());
+    rig.current(choose(None, None, Some("auto")));
+    assert!(rig.timer_armed());
+    let got = rig.current(choose(None, None, Some("dark")));
+    assert_eq!(got.day, None);
+    eventually(Duration::from_secs(1), "disarmed", || !rig.timer_armed());
+
+    // Let the threads that answered finish.
+    std::thread::sleep(Duration::from_millis(200));
+    let before = (rig.cpu(), rig.saved());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!((rig.cpu(), rig.saved()), before);
 }

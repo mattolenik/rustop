@@ -2,6 +2,7 @@
 
 use crate::choice::{self, Choice, Mode, choice_file, effective};
 use crate::proto::{Info, Reply, Request, State};
+use crate::sun::{self, Retries, Timer, Woke};
 use rustop_theme::{Scheme, schemes_in, write_id};
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -9,34 +10,40 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_LINE: usize = 4096;
+/// Bounds how long weatherd can hold up readiness.
+const WEATHERD_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Held from reading the choice to writing it: one writer at a time, and `write_id` names its
 /// temp file by pid, so concurrent writes in one process would collide.
 static WRITING: Mutex<()> = Mutex::new(());
 
-/// Day is 07:00 to 19:00.
-pub fn day_by_clock(now_local_secs_of_day: u32) -> bool {
-    (7 * 3600..19 * 3600).contains(&now_local_secs_of_day)
+fn unix_now() -> i64 {
+    // Not `libc::time`, which can still give the second before the one a timer fired at.
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Seconds since local midnight at `now`; noon if the time cannot be converted.
-fn local_secs_of_day(now: libc::time_t) -> u32 {
+/// The machine's offset from UTC at `now`; 0 if the time cannot be converted.
+fn utc_offset(now: i64) -> i32 {
     // SAFETY: `tm` is plain data that `localtime_r` fills; both pointers outlive the call.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
-        return 12 * 3600;
-    }
-    (tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec) as u32
+    // SAFETY: as above. Without `tzset` a changed machine zone would go unnoticed.
+    let failed = unsafe {
+        libc::tzset();
+        libc::localtime_r(&now, &mut tm).is_null()
+    };
+    if failed { 0 } else { tm.tm_gmtoff as i32 }
 }
 
-fn is_day() -> bool {
-    // SAFETY: a null pointer only asks for the return value.
-    let now = unsafe { libc::time(std::ptr::null_mut()) };
-    day_by_clock(local_secs_of_day(now))
+fn day_by_clock() -> bool {
+    let now = unix_now();
+    sun::is_day(now, sun::by_clock(now, utc_offset(now)).0)
 }
 
 /// What `c` puts into effect; its picks must name schemes in `all`, as `choice` ensures.
@@ -72,32 +79,216 @@ fn put_into_effect(
     choice::save(choice_path, c).map_err(|e| failed(choice_path, e))?;
     // Rewritten even when unchanged: that is how the apps and the picker hear of a change.
     write_id(saved, &now.id).map_err(|e| failed(saved, e))?;
+    // Task 5: tell the desktop here, without waiting for it, because `WRITING` is held.
     Ok(now)
 }
 
-/// Loads the choice, applies `change` to it and puts the result into effect.
-fn apply(
-    saved: &Path,
-    all: &[Scheme],
-    change: impl FnOnce(Choice) -> Result<Choice, String>,
-) -> Result<State, String> {
-    let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let path = choice_file(saved);
-    let new = change(choice::load(&path, saved, all))?;
-    put_into_effect(&path, saved, all, &new, is_day())
+pub struct Daemon {
+    /// The saved-choice file; the choice is beside it.
+    saved: PathBuf,
+    user: PathBuf,
+    weatherd: PathBuf,
+    /// The scheduler's latest answer, day or night. Changed only with `WRITING` held; `None`
+    /// until auto needs one.
+    day: Mutex<Option<bool>>,
+    scheduler: Sender<Msg>,
 }
 
-/// Migrates or repairs the choice and writes both files.
-pub fn ensure_valid(state: &Path, user: &Path) -> Result<State, String> {
-    apply(state, &schemes_in(user), Ok)
+enum Msg {
+    /// Auto is about to begin: arm the timer and answer whether it is day.
+    Day(Sender<bool>),
+    /// The choice may have changed.
+    Changed,
+    /// The timer fired or the clock was set; either way everything is worked out again.
+    Woke,
 }
 
-pub fn serve(listener: UnixListener, state: PathBuf, user: PathBuf) {
+impl Daemon {
+    /// Starts the scheduler, which waits `retry_every` between its questions at start-up.
+    pub fn start(
+        saved: PathBuf,
+        user: PathBuf,
+        weatherd: PathBuf,
+        retry_every: Duration,
+    ) -> io::Result<Arc<Self>> {
+        let timer = Arc::new(Timer::new()?);
+        let (tx, rx) = channel();
+        let daemon = Arc::new(Self {
+            saved,
+            user,
+            weatherd,
+            day: Mutex::new(None),
+            scheduler: tx.clone(),
+        });
+        // A channel cannot be waited on together with a timerfd, so this passes its wake-ups on.
+        let waiting = timer.clone();
+        std::thread::spawn(move || {
+            loop {
+                let (Woke::Fired | Woke::ClockChanged) = waiting.wait();
+                if tx.send(Msg::Woke).is_err() {
+                    return;
+                }
+            }
+        });
+        let scheduler = Scheduler {
+            daemon: daemon.clone(),
+            timer,
+            armed: false,
+            retries: Retries::new(retry_every),
+        };
+        std::thread::spawn(move || scheduler.run(rx));
+        Ok(daemon)
+    }
+
+    /// Migrates or repairs the choice and writes both files.
+    pub fn ensure_valid(&self) -> Result<State, String> {
+        self.apply(&schemes_in(&self.user), Ok)
+    }
+
+    fn day(&self) -> Option<bool> {
+        *self.day.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Returns the day it replaced.
+    fn set_day(&self, day: Option<bool>) -> Option<bool> {
+        std::mem::replace(
+            &mut *self.day.lock().unwrap_or_else(|e| e.into_inner()),
+            day,
+        )
+    }
+
+    fn load(&self, all: &[Scheme]) -> Choice {
+        choice::load(&choice_file(&self.saved), &self.saved, all)
+    }
+
+    /// Loads the choice, applies `change` to it and puts the result into effect.
+    fn apply(
+        &self,
+        all: &[Scheme],
+        change: impl Fn(Choice) -> Result<Choice, String>,
+    ) -> Result<State, String> {
+        let mut asked = None;
+        let done = loop {
+            let guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+            let new = match change(self.load(all)) {
+                Ok(new) => new,
+                Err(e) => break Err(e),
+            };
+            if new.mode == Mode::Auto && self.day().is_none() {
+                let Some(day) = asked else {
+                    // Before anything is written, so that auto never begins with the wrong scheme.
+                    drop(guard);
+                    asked = Some(self.ask_day());
+                    continue;
+                };
+                self.set_day(Some(day));
+            }
+            let day = self.day().unwrap_or_default();
+            break put_into_effect(&choice_file(&self.saved), &self.saved, all, &new, day);
+        };
+        // Also after a failure: the timer may have been armed for an auto that did not begin.
+        let _ = self.scheduler.send(Msg::Changed);
+        done
+    }
+
+    /// Waits for weatherd, for a bounded time; never call it with `WRITING` held.
+    fn ask_day(&self) -> bool {
+        let (tx, rx) = channel();
+        let _ = self.scheduler.send(Msg::Day(tx));
+        rx.recv().unwrap_or_else(|_| day_by_clock())
+    }
+
+    /// Whether the mode is auto; if not, the day is forgotten.
+    fn in_auto(&self) -> bool {
+        let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let auto = self.load(&schemes_in(&self.user)).mode == Mode::Auto;
+        if !auto {
+            self.set_day(None);
+        }
+        auto
+    }
+
+    /// Switches to the scheme for `day` if the mode is still auto and that is a change.
+    fn switch(&self, day: bool) {
+        let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let all = schemes_in(&self.user);
+        let c = self.load(&all);
+        if c.mode == Mode::Auto && self.set_day(Some(day)) != Some(day) {
+            // A failure is logged there; the next change writes again.
+            let _ = put_into_effect(&choice_file(&self.saved), &self.saved, &all, &c, day);
+        }
+    }
+}
+
+/// Decides day or night in auto, and sleeps until that changes. Only it talks to weatherd.
+struct Scheduler {
+    daemon: Arc<Daemon>,
+    timer: Arc<Timer>,
+    armed: bool,
+    retries: Retries,
+}
+
+impl Scheduler {
+    fn run(mut self, inbox: Receiver<Msg>) {
+        loop {
+            let msg = match self.retries.at {
+                None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
+            };
+            match msg {
+                Ok(Msg::Day(reply)) => {
+                    let _ = reply.send(self.look());
+                }
+                Ok(Msg::Changed) if self.armed && self.daemon.in_auto() => {}
+                Ok(Msg::Changed | Msg::Woke) | Err(RecvTimeoutError::Timeout) => {
+                    self.evaluate();
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    fn evaluate(&mut self) {
+        if self.daemon.in_auto() {
+            let day = self.look();
+            self.daemon.switch(day);
+            return;
+        }
+        self.retries.stop();
+        self.armed = false;
+        if let Err(e) = self.timer.disarm() {
+            eprintln!("themed: disarm the timer: {e}");
+        }
+    }
+
+    /// Whether it is day, from weatherd or else the clock; arms the timer for the next change.
+    fn look(&mut self) -> bool {
+        let reply = sun::ask(&self.daemon.weatherd, WEATHERD_TIMEOUT).unwrap_or_default();
+        loop {
+            let now = unix_now();
+            let known = sun::from_weatherd(&reply, now);
+            let (today, tomorrow) = known.unwrap_or_else(|| sun::by_clock(now, utc_offset(now)));
+            let armed = self.timer.arm(sun::next_change(now, today, tomorrow));
+            if let Err(e) = &armed {
+                if e.raw_os_error() == Some(libc::ECANCELED) {
+                    // The clock was set, perhaps after `now` was read.
+                    continue;
+                }
+                eprintln!("themed: arm the timer: {e}");
+            }
+            self.armed = armed.is_ok();
+            self.retries.asked(known.is_some(), Instant::now());
+            return sun::is_day(now, today);
+        }
+    }
+}
+
+pub fn serve(listener: UnixListener, daemon: Arc<Daemon>) {
     for conn in listener.incoming() {
         match conn {
             Ok(stream) => {
-                let (state, user) = (state.clone(), user.clone());
-                std::thread::spawn(move || answer(stream, &state, &user));
+                let daemon = daemon.clone();
+                std::thread::spawn(move || answer(stream, &daemon));
             }
             Err(e) => {
                 eprintln!("themed: accept: {e}");
@@ -108,7 +299,7 @@ pub fn serve(listener: UnixListener, state: PathBuf, user: PathBuf) {
     }
 }
 
-fn answer(stream: UnixStream, state: &Path, user: &Path) {
+fn answer(stream: UnixStream, daemon: &Daemon) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut line = String::new();
@@ -121,7 +312,7 @@ fn answer(stream: UnixStream, state: &Path, user: &Path) {
             Reply::Error("request too long".into())
         }
         Ok(_) => match Request::parse(&line) {
-            Ok(req) => handle(req, state, user),
+            Ok(req) => handle(req, daemon),
             Err(e) => Reply::Error(format!("bad request: {e}")),
         },
     };
@@ -136,16 +327,17 @@ fn info(s: &Scheme) -> Info {
     }
 }
 
-fn handle(req: Request, state: &Path, user: &Path) -> Reply {
-    let all = schemes_in(user);
+fn handle(req: Request, daemon: &Daemon) -> Reply {
+    let all = schemes_in(&daemon.user);
     let applied = match req {
         Request::List => return Reply::Schemes(all.iter().map(info).collect()),
         Request::Get => {
-            let c = choice::load(&choice_file(state), state, &all);
-            Ok(state_of(&c, &all, is_day()))
+            // Without an answer in auto, the choice file was edited by hand.
+            let day = daemon.day().unwrap_or_else(day_by_clock);
+            Ok(state_of(&daemon.load(&all), &all, day))
         }
-        Request::Set(id) => apply(state, &all, |c| choice::from_scheme(&c, &id, &all)),
-        Request::Choose { light, dark, mode } => apply(state, &all, |c| {
+        Request::Set(id) => daemon.apply(&all, |c| choice::from_scheme(&c, &id, &all)),
+        Request::Choose { light, dark, mode } => daemon.apply(&all, |c| {
             let (light, dark) = (light.as_deref(), dark.as_deref());
             choice::changed(&c, light, dark, mode.as_deref(), &all)
         }),
@@ -180,6 +372,7 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     /// Short, because socket paths are limited to about 107 bytes.
@@ -199,6 +392,11 @@ mod tests {
         fn user(&self) -> PathBuf {
             self.0.join("no-user-schemes")
         }
+        fn daemon(&self) -> Arc<Daemon> {
+            let weatherd = self.0.join("w");
+            let retry_every = Duration::from_millis(100);
+            Daemon::start(self.state(), self.user(), weatherd, retry_every).unwrap()
+        }
     }
 
     impl Drop for Temp {
@@ -211,9 +409,9 @@ mod tests {
         let dir = Temp::new(name);
         let sock = dir.0.join("s");
         let listener = UnixListener::bind(&sock).unwrap();
-        ensure_valid(&dir.state(), &dir.user()).unwrap();
-        let (state, user) = (dir.state(), dir.user());
-        std::thread::spawn(move || serve(listener, state, user));
+        let daemon = dir.daemon();
+        daemon.ensure_valid().unwrap();
+        std::thread::spawn(move || serve(listener, daemon));
         (dir, sock)
     }
 
@@ -242,10 +440,7 @@ mod tests {
             if let Some(text) = before {
                 std::fs::write(dir.state(), text).unwrap();
             }
-            assert_eq!(
-                ensure_valid(&dir.state(), &dir.user()).unwrap().id,
-                DEFAULT_ID
-            );
+            assert_eq!(dir.daemon().ensure_valid().unwrap().id, DEFAULT_ID);
             assert_eq!(read_id(&dir.state()).as_deref(), Some(DEFAULT_ID));
         }
     }
@@ -255,24 +450,97 @@ mod tests {
         let dir = Temp::new("valid");
         std::fs::create_dir_all(dir.0.join("state")).unwrap();
         std::fs::write(dir.state(), "twilight\n\n").unwrap();
-        assert_eq!(
-            ensure_valid(&dir.state(), &dir.user()).unwrap().id,
-            "twilight"
-        );
+        assert_eq!(dir.daemon().ensure_valid().unwrap().id, "twilight");
         assert_eq!(read_id(&dir.state()).as_deref(), Some("twilight"));
     }
 
+    /// Sun times that make it the opposite of what the machine's clock says.
+    fn against_the_clock() -> String {
+        // 2026-12-22 as if it were UTC; the offset moves noon or midnight to now.
+        let hour = if day_by_clock() { 0 } else { 12 };
+        let day = |date: &str| {
+            serde_json::json!({
+                "date": date, "sunrise": format!("{date}T07:54"), "sunset": format!("{date}T16:20"),
+            })
+        };
+        serde_json::json!({"ok": true, "forecast": {
+            "utc_offset_seconds": 1_797_897_600 + hour * 3600 - unix_now(),
+            "daily": [day("2026-12-22"), day("2026-12-23")],
+        }})
+        .to_string()
+    }
+
+    /// Weatherd has no sun times for the first `failures` requests; returns the request count.
+    fn weatherd(dir: &Temp, failures: usize) -> Arc<AtomicUsize> {
+        let listener = UnixListener::bind(dir.0.join("w")).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let asked = count.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                BufReader::new(&stream)
+                    .read_line(&mut String::new())
+                    .unwrap();
+                let reply = if asked.fetch_add(1, Ordering::SeqCst) < failures {
+                    r#"{"ok":false,"error":"restoring \"Portland\""}"#.into()
+                } else {
+                    against_the_clock()
+                };
+                let _ = writeln!(stream, "{reply}");
+            }
+        });
+        count
+    }
+
+    fn saved_auto(dir: &Temp) {
+        std::fs::create_dir_all(dir.0.join("state")).unwrap();
+        std::fs::write(choice_file(&dir.state()), r#"{"mode":"auto"}"#).unwrap();
+    }
+
     #[test]
-    fn day_is_seven_to_nineteen() {
-        for (secs, day) in [
-            (0, false),
-            (7 * 3600 - 1, false),
-            (7 * 3600, true),
-            (19 * 3600 - 1, true),
-            (19 * 3600, false),
-        ] {
-            assert_eq!(day_by_clock(secs), day, "{secs}");
-        }
+    fn a_late_weatherd_corrects_the_clock() {
+        let dir = Temp::new("late");
+        saved_auto(&dir);
+        let asked = weatherd(&dir, 2);
+        let daemon = dir.daemon();
+        let by_clock = day_by_clock();
+        let first = daemon.ensure_valid().unwrap();
+        assert_eq!((first.day, first.dark), (Some(by_clock), !by_clock));
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        assert_eq!(daemon.day(), Some(!by_clock));
+        assert_ne!(read_id(&dir.state()), Some(first.id));
+    }
+
+    #[test]
+    fn retries_are_bounded_and_end_with_auto() {
+        let dir = Temp::new("bounded");
+        saved_auto(&dir);
+        let asked = weatherd(&dir, usize::MAX);
+        dir.daemon().ensure_valid().unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!(asked.load(Ordering::SeqCst), 6);
+
+        let dir = Temp::new("ended");
+        saved_auto(&dir);
+        let asked = weatherd(&dir, usize::MAX);
+        let daemon = dir.daemon();
+        let dark = |c| choice::changed(&c, None, None, Some("dark"), &schemes_in(&dir.user()));
+        daemon.ensure_valid().unwrap();
+        daemon.apply(&schemes_in(&dir.user()), dark).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(daemon.day(), None);
+    }
+
+    #[test]
+    fn a_hand_edit_to_auto_still_reports_a_day() {
+        let (dir, sock) = served("edit");
+        std::fs::write(choice_file(&dir.state()), r#"{"mode":"auto"}"#).unwrap();
+        let Reply::Current(got) = request_at(&sock, &Request::Get).unwrap() else {
+            panic!()
+        };
+        assert_eq!((got.mode.as_str(), got.day), ("auto", Some(!got.dark)));
     }
 
     #[test]
