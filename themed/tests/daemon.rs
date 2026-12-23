@@ -1,6 +1,6 @@
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixDatagram, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 use themed::proto::{Reply, Request, State, request_at};
@@ -22,7 +22,7 @@ impl Rig {
         let log = dir.join("gsettings.log");
         let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display());
         std::fs::write(&stub, script).unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        chmod(&stub, 0o755).unwrap();
         let notify = UnixDatagram::bind(dir.join("notify")).unwrap();
         notify
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -37,6 +37,11 @@ impl Rig {
     fn start(&mut self) -> &mut Child {
         let inherited = std::env::var_os("PATH").unwrap_or_default();
         let path = std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited));
+        let log = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(self.log())
+            .unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_themed"))
             .env_clear()
             .env("PATH", std::env::join_paths(path).unwrap())
@@ -46,10 +51,16 @@ impl Rig {
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env("HOME", self.dir.join("home"))
             .env("NOTIFY_SOCKET", self.dir.join("notify"))
+            .stderr(log)
             .spawn()
             .unwrap();
         self.children.push(child);
         self.children.last_mut().unwrap()
+    }
+
+    /// What the daemons wrote to stderr.
+    fn log(&self) -> PathBuf {
+        self.dir.join("stderr.log")
     }
 
     fn wait_ready(&self) {
@@ -81,12 +92,23 @@ impl Rig {
     }
 }
 
+fn chmod(path: &Path, mode: u32) -> std::io::Result<()> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
 impl Drop for Rig {
     fn drop(&mut self) {
         for child in &mut self.children {
             let _ = child.kill();
             let _ = child.wait();
         }
+        if std::thread::panicking() {
+            eprint!(
+                "{}",
+                std::fs::read_to_string(self.log()).unwrap_or_default()
+            );
+        }
+        let _ = chmod(&self.dir.join("state/rustop"), 0o755);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -248,4 +270,22 @@ fn choice_survives_a_restart() {
     rig.start();
     rig.wait_ready();
     assert_eq!(rig.current(Request::Get), before);
+}
+
+#[test]
+fn starts_with_a_read_only_state_folder() {
+    let mut rig = Rig::new("read-only");
+    let folder = rig.dir.join("state/rustop");
+    std::fs::create_dir_all(&folder).unwrap();
+    chmod(&folder, 0o555).unwrap();
+    rig.start();
+    rig.wait_ready();
+    assert_eq!(rig.current(Request::Get).id, "gruvbox-dark-medium");
+    let log = std::fs::read_to_string(rig.log()).unwrap();
+    assert_eq!(log.matches("write ").count(), 1, "{log}");
+    match rig.request(choose(None, None, Some("light"))) {
+        Reply::Error(e) => assert!(e.starts_with("write "), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(rig.current(Request::Get).mode, "dark");
 }

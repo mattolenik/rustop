@@ -11,7 +11,8 @@ fn run() -> Result<(), String> {
         None => return Ok(()),
     };
     let (state, user) = (rustop_theme::state_file(), rustop_theme::user_dir());
-    daemon::ensure_valid(&state, &user)?;
+    // Already logged. The apps keep the colours last written, and requests report the failure.
+    let _ = daemon::ensure_valid(&state, &user);
     match std::fs::remove_file(&sock) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("remove socket: {e}")),
         _ => {}
