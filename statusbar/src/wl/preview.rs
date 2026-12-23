@@ -3,6 +3,7 @@
 use super::{App, capture::{Capture, CaptureState}};
 use egui::load::SizedTexture;
 use smithay_client_toolkit::{
+    compositor::Region,
     error::GlobalError,
     foreign_toplevel_list::{ForeignToplevelList, ForeignToplevelListHandler},
     globals::ProvidesBoundGlobal,
@@ -217,14 +218,24 @@ impl App {
 
 impl PopupHandler for App {
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup, cfg: PopupConfigure) {
-        let size = match (&mut self.preview, &mut self.menu) {
-            (Some(p), _) if &p.popup == popup => &mut p.size,
-            (_, Some(m)) if &m.popup == popup => &mut m.size,
+        let (w, h) = (cfg.width.max(1) as u32, cfg.height.max(1) as u32);
+        let (size, (sw, sh)) = match (&mut self.preview, &mut self.menu) {
+            (Some(p), _) if &p.popup == popup => (&mut p.size, (w, h)),
+            (_, Some(m)) if &m.popup == popup => {
+                // Sway places the menu, not its shadow, and clicks on the shadow fall through
+                // (and so close it). Both apply with the next frame, the first at this size.
+                let x = super::menu::MENU_SHADOW as i32;
+                popup.xdg_surface().set_window_geometry(x, 0, w as i32, h as i32);
+                if let Ok(r) = Region::new(&self.compositor) {
+                    r.add(x, 0, w as i32, h as i32);
+                    popup.wl_surface().set_input_region(Some(r.wl_region()));
+                }
+                (&mut m.size, super::menu::surface((w, h)))
+            }
             _ => return,
         };
         let Some(gl) = &mut self.gl else { return };
-        let (w, h) = (cfg.width.max(1) as u32, cfg.height.max(1) as u32);
-        let px = (w as i32 * self.scale, h as i32 * self.scale);
+        let px = (sw as i32 * self.scale, sh as i32 * self.scale);
         let res = if size.is_some() {
             gl.resize_popup(px.0, px.1);
             Ok(())

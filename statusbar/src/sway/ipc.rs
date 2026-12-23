@@ -14,6 +14,7 @@ pub const RUN_COMMAND: u32 = 0;
 pub const GET_WORKSPACES: u32 = 1;
 pub const SUBSCRIBE: u32 = 2;
 pub const GET_TREE: u32 = 4;
+const SEND_TICK: u32 = 10;
 pub const GET_BINDING_STATE: u32 = 12;
 const EVENT_BIT: u32 = 0x8000_0000;
 const EV_MODE: u32 = EVENT_BIT | 2;
@@ -112,6 +113,7 @@ fn snapshot(q: &mut Conn, mode: &str, prev: &mut Vec<ScratchWin>) -> io::Result<
         scratch: prev.clone(),
         fullscreen: tree::fullscreen_visible(&t),
         brightness_panel: tree::has_app(&t, "me.olenik.brightness-panel"),
+        popup_tops: tree::popup_tops(&t, crate::wl::HEIGHT as i64),
     })
 }
 
@@ -125,7 +127,7 @@ fn session(
 ) -> io::Result<()> {
     let mut q = Conn::connect(path)?;
     let mut ev = Conn::connect(path)?;
-    ev.request(SUBSCRIBE, r#"["workspace","window","mode"]"#)?;
+    ev.request(SUBSCRIBE, r#"["workspace","window","mode","tick"]"#)?; // tick: from `place_popup`
     *mode = q.json(GET_BINDING_STATE)?["name"].as_str().unwrap_or("default").to_string();
     *delay = initial; // connected: reset backoff
     if tx.send(Update::Sway(snapshot(&mut q, mode, prev)?)).is_err() {
@@ -189,6 +191,9 @@ fn place_popup(argv: &[String], app_id: &str, center: f32, right: f32) -> io::Re
     let w = tree::width_of(&q.json(GET_TREE)?, id).ok_or_else(|| io::Error::other("window gone"))?;
     let x = popup_x(center, w as f32, right);
     q.request(RUN_COMMAND, &format!("[con_id={id}] move position {x} 0"))?;
+    // sway sends no window event for a move, and the bar's state has where its popups are
+    // (`SwayState::popup_tops`): the tick makes `session` look again.
+    q.request(SEND_TICK, "")?;
     Ok(())
 }
 

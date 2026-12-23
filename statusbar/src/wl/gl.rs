@@ -315,7 +315,9 @@ fn target(egl: &egl::DynamicInstance<egl::EGL1_5>, display: egl::Display, config
 #[allow(clippy::too_many_arguments)]
 fn draw(egl: &egl::DynamicInstance<egl::EGL1_5>, display: egl::Display, context: egl::Context, t: &Target, painter: &mut egui_glow::Painter, size_px: [u32; 2], ppp: f32, prims: &[egui::ClippedPrimitive], tex: &mut egui::TexturesDelta) -> Result<(), String> {
     egl.make_current(display, Some(t.surface), Some(t.surface), Some(context)).map_err(err("eglMakeCurrent"))?;
-    painter.clear(size_px, rustop_theme::cur().bg.to_normalized_gamma_f32());
+    // Transparent: each surface paints its own background, and shows what is behind the rest
+    // (the bar's strip over the popups' top borders, a menu's corners and shadow).
+    painter.clear(size_px, [0.0; 4]);
     painter.paint_and_update_textures(size_px, ppp, prims, tex);
     tex.clear();
     egl.swap_buffers(display, t.surface).map_err(err("eglSwapBuffers"))

@@ -159,6 +159,9 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
         ui.ctx().request_repaint(); // the jiggle
     }
     let full = ui.max_rect();
+    // The surface is transparent: it reaches below the bar, over the popups' top borders.
+    ui.painter().rect_filled(full, 0.0, rustop_theme::cur().bg);
+    frame.popup_tops.clone_from(&s.sway.popup_tops);
     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
     // Registered first, so every item drawn later sits on top and takes its own clicks.
     let background = ui.interact(full, ui.scope_id().with("bar-background"), Sense::click());
@@ -274,6 +277,7 @@ pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb:
     let t = rustop_theme::cur();
     let full = ui.max_rect();
     let p = ui.painter();
+    p.rect_filled(full, 0.0, t.bg); // the popup surface is transparent
     p.rect_stroke(full.shrink(0.5), 0.0, (1.0, t.raised), egui::StrokeKind::Inside);
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     // shortcut: 1 texel per point, so blurry at scale > 1; capture at THUMB_W * scale for HiDPI.
@@ -610,24 +614,31 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
 }
 
 // Sizes and colours copied from ~/widgets/rustop/power-button so the menu looks like the other widgets.
+// The frame is what sway gives their windows and not an xdg popup: `default_border pixel 4` in
+// `client.*`'s child_border black, `corner_radius 8`, and the shadow (`shadow_color #0000007f`).
+// shortcut: copied from Matt's sway config, not read from it; change both together.
 const MENU_FONT: f32 = 15.0;
 /// A 34 px row plus power-button's 2 px gap; the hover fill covers the 34.
 const MENU_ROW: f32 = 36.0;
 const MENU_SEP: f32 = 9.0;
 const MENU_PAD: f32 = 8.0;
-/// The width of sway's `default_border pixel 4`, which popup windows get and xdg popups don't.
 const MENU_BORDER: f32 = 4.0;
+const MENU_RADIUS: f32 = 8.0;
+const MENU_SHADOW: f32 = wl::MENU_SHADOW as f32;
 const MENU_INDENT: f32 = 18.0;
 const MENU_CHECK: f32 = 24.0;
 
-/// A menu (a tray item's, or the bar's) filling the popup; returns the size it needs and the row clicked.
+/// A menu (a tray item's, or the bar's) in a popup with `MENU_SHADOW` of room at the left, right
+/// and bottom; returns the size the menu needs without that room, and the row clicked.
 pub fn menu(ui: &mut Ui, entries: &[TrayEntry]) -> (egui::Vec2, Option<i32>) {
     let t = rustop_theme::cur();
-    let outer = ui.max_rect();
-    // The border stands in for sway's; `raised` keeps it apart from the `bg` fill.
-    ui.painter().rect_filled(outer, 0.0, t.raised);
+    let surface = ui.max_rect();
+    let outer = Rect::from_min_max(surface.min + vec2(MENU_SHADOW, 0.0), surface.max - vec2(MENU_SHADOW, MENU_SHADOW));
+    let shadow = egui::Shadow { offset: [0, 0], blur: 2 * MENU_SHADOW as u8, spread: 0, color: Color32::from_black_alpha(0x7f) };
+    ui.painter().add(shadow.as_shape(outer, MENU_RADIUS));
+    ui.painter().rect_filled(outer, MENU_RADIUS, Color32::BLACK);
     let full = outer.shrink(MENU_BORDER);
-    ui.painter().rect_filled(full, 0.0, t.bg);
+    ui.painter().rect_filled(full, MENU_RADIUS - MENU_BORDER, t.bg);
     let check_w = if entries.iter().any(|e| e.checked.is_some()) { MENU_CHECK } else { 0.0 };
     let (mut y, mut w, mut clicked) = (full.top() + MENU_PAD, 0.0f32, None);
     for e in entries {

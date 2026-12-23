@@ -9,10 +9,11 @@ pub mod input;
 
 use crate::{clock, model::Update};
 use gl::Gl;
+pub use menu::MENU_SHADOW;
 pub use preview::PREVIEW_ICON;
 use preview::{Preview, WmBase};
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, Region},
     delegate_dispatch2, delegate_registry,
     globals::GlobalData,
     output::{OutputHandler, OutputState},
@@ -45,7 +46,13 @@ use wayland_client::{
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
 };
 
-const HEIGHT: u32 = 48;
+pub const HEIGHT: u32 = 48;
+/// The surface reaches this far below the bar: the width of sway's `default_border pixel 4`,
+/// which the bar's popups keep when floated. Sway resizes a floating window dragged by its
+/// border, and the pointer crosses a popup's top one on its way from the bar; the bar takes the
+/// input there instead (`set_input`), and draws nothing.
+// shortcut: copied from Matt's sway config, not read from it; change both together.
+const STRIP: u32 = 4;
 const MIN_FRAME: Duration = Duration::from_millis(16);
 
 /// Replaces the pending repaint timer with one firing after `delay` (none if `None`).
@@ -72,6 +79,8 @@ pub struct Frame {
     pub menu: Option<(egui::Rect, String)>,
     /// Rearranging: the bar holds the keyboard, for Escape.
     pub keyboard: bool,
+    /// `SwayState::popup_tops`: where the bar takes the input on the strip below it.
+    pub popup_tops: Vec<(i32, i32)>,
 }
 
 
@@ -107,6 +116,8 @@ struct App {
     rearranging: bool,
     /// The layer's keyboard interactivity is Exclusive.
     holds_keyboard: bool,
+    /// The `Frame::popup_tops` in the layer's input region.
+    popup_tops: Vec<(i32, i32)>,
     dirty: bool,
     /// Set by a handler that hit an unrecoverable error; `run` returns it.
     fatal: Option<String>,
@@ -119,11 +130,23 @@ fn create_layer(compositor: &CompositorState, shell: &LayerShell, qh: &QueueHand
     // shortcut: compositor picks the output (single output), add per-output bars for multi-head.
     let layer = shell.create_layer_surface(qh, surface, Layer::Top, Some("statusbar"), None);
     layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
-    layer.set_size(0, HEIGHT);
+    layer.set_size(0, HEIGHT + STRIP);
     layer.set_exclusive_zone(HEIGHT as i32);
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    set_input(&layer, compositor, &[]);
     layer.commit();
     layer
+}
+
+/// The layer takes input on the bar, and on the strip below it only over the popups at `tops`
+/// (x, width): elsewhere the strip lets the windows under it have theirs. Applied by the next commit.
+fn set_input(layer: &LayerSurface, compositor: &CompositorState, tops: &[(i32, i32)]) {
+    let Ok(region) = Region::new(compositor) else { return };
+    region.add(0, 0, i32::MAX, HEIGHT as i32);
+    for &(x, w) in tops {
+        region.add(x, HEIGHT as i32, w, STRIP as i32);
+    }
+    layer.wl_surface().set_input_region(Some(region.wl_region()));
 }
 
 /// Time until the next clock check, or the `STATUSBAR_TICK_MS` test override.
@@ -190,6 +213,7 @@ pub fn run(
         on_popup: false,
         rearranging: false,
         holds_keyboard: false,
+        popup_tops: Vec::new(),
         dirty: true,
         fatal: None,
         handle: handle.clone(),
@@ -255,13 +279,14 @@ pub fn run(
         app.dirty = false;
 
         let mut raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h.saturating_sub(STRIP) as f32))),
             max_texture_side: Some(2048),
             time: raw_time(start),
             events: std::mem::take(&mut app.events),
             ..Default::default()
         };
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(app.scale as f32);
+        let released = raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. }));
         let out = ctx.run_pass(raw, |ctx| draw(ctx, &mut frame));
         let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
         let mut tex = out.textures_delta;
@@ -269,9 +294,17 @@ pub fn run(
         let res = app.gl.as_mut().map_or(Ok(()), |gl| gl.paint(size_px, out.pixels_per_point, &prims, &mut tex));
         log_streak(&mut paint_failing, res);
         let now = Instant::now();
+        if frame.popup_tops != app.popup_tops {
+            set_input(&app.layer, &app.compositor, &frame.popup_tops);
+            app.layer.commit();
+            app.popup_tops.clone_from(&frame.popup_tops);
+        }
         app.rearranging = frame.keyboard;
-        if let Some((rect, addr)) = frame.menu.take() {
-            app.toggle_menu(rect, addr, &qh);
+        match frame.menu.take() {
+            Some((rect, addr)) => app.toggle_menu(rect, addr, &popup_ctx, &mut draw_menu, raw_time(start), &qh),
+            // A click elsewhere on the bar closes the menu, as the grab does for a click off the bar.
+            None if released => app.close_menu(),
+            None => {}
         }
         // After the bar pass, not after the menu's: a click on Rearrange closes the menu before
         // the bar sees the mode, and the bar would give the keyboard back only to take it again.
@@ -345,6 +378,7 @@ impl LayerShellHandler for App {
         let qh = qh.clone();
         let res = self.handle.insert_source(Timer::from_duration(Duration::from_secs(1)), move |_, _, app| {
             app.layer = create_layer(&app.compositor, &app.layer_shell, &qh);
+            app.popup_tops.clear(); // as the new layer's input region
             app.layer.set_buffer_scale(app.scale as u32).ok();
             TimeoutAction::Drop
         });
@@ -355,9 +389,9 @@ impl LayerShellHandler for App {
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
         let (w, h) = cfg.new_size;
-        self.size = Some((w.max(1), if h == 0 { HEIGHT } else { h }));
+        self.size = Some((w.max(1), if h == 0 { HEIGHT + STRIP } else { h }));
         self.dirty = true;
-        let (w, h) = self.size.unwrap_or((1, HEIGHT));
+        let (w, h) = self.size.unwrap_or((1, HEIGHT + STRIP));
         let (w, h) = (w as i32 * self.scale, h as i32 * self.scale);
         match &mut self.gl {
             Some(gl) if gl.has_bar() => self.resize_gl(),
@@ -393,6 +427,15 @@ impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for ev in events {
             if &ev.surface == self.layer.wl_surface() {
+                // On the strip over a popup's top border the pointer is off the bar: nothing
+                // there is the bar's to click (egui would give a click this near to an item).
+                if ev.position.1 >= HEIGHT as f64 && !matches!(ev.kind, PointerEventKind::Release { .. } | PointerEventKind::Leave { .. }) {
+                    if matches!(ev.kind, PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. }) {
+                        self.events.push(egui::Event::PointerGone);
+                        self.dirty = true;
+                    }
+                    continue;
+                }
                 if let PointerEventKind::Press { serial, .. } = ev.kind {
                     self.press_serial = Some(serial);
                 }

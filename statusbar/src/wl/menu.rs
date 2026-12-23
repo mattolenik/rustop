@@ -1,6 +1,9 @@
 //! The menus (a tray item's, or the bar's own): an xdg_popup under the click, with a pointer grab
 //! so a click elsewhere closes it, as does Escape. It shares the GL popup surface with the
 //! preview, so only one is open at a time.
+//!
+//! Sway gives its windows a shadow and an xdg popup none, so the surface is `MENU_SHADOW` larger
+//! than the menu at the left, right and bottom (the top meets the bar), and the menu draws its own.
 
 use super::{App, preview::positioner};
 use smithay_client_toolkit::{
@@ -12,6 +15,31 @@ use wayland_client::{
     Connection, QueueHandle, WEnum,
     protocol::wl_keyboard::{Event, KeyState, WlKeyboard},
 };
+
+/// Room for the menu's shadow, in logical pixels: sway's `shadow_blur_radius`.
+pub const MENU_SHADOW: u32 = 20;
+
+/// The surface that holds a `w`x`h` menu and its shadow.
+pub(super) fn surface((w, h): (u32, u32)) -> (u32, u32) {
+    (w + 2 * MENU_SHADOW, h + MENU_SHADOW)
+}
+
+type Draw<'a> = &'a mut dyn FnMut(&egui::Context, &str) -> Option<egui::Vec2>;
+
+/// One pass of the menu at `addr` on a surface of `size`: its output, and the menu size `draw` asks for.
+fn pass(ctx: &egui::Context, draw: Draw, addr: &str, (w, h): (u32, u32), scale: i32, time: Option<f64>, events: Vec<egui::Event>) -> (egui::FullOutput, Option<(u32, u32)>) {
+    let mut raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+        max_texture_side: Some(2048),
+        time,
+        events,
+        ..Default::default()
+    };
+    raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale as f32);
+    let mut want = None;
+    let out = ctx.run_pass(raw, |ctx| want = draw(ctx, addr));
+    (out, want.map(|v| (v.x as u32, v.y as u32)))
+}
 
 /// evdev KEY_ESC; wl_keyboard sends evdev codes.
 const KEY_ESC: u32 = 1;
@@ -37,7 +65,7 @@ pub(super) struct Menu {
     anchor: egui::Rect,
     pub(super) popup: Popup,
     requested: (u32, u32),
-    /// Logical size from the last configure; `None` until the first one.
+    /// The menu's logical size (its surface is `surface` of it) from the last configure; `None` until the first one.
     pub(super) size: Option<(u32, u32)>,
     pub(super) events: Vec<egui::Event>,
     /// Texture updates from passes not yet painted (it paints only once sized to fit).
@@ -47,14 +75,16 @@ pub(super) struct Menu {
 
 impl App {
     /// Opens the menu at `addr` (a tray item's, or the bar's) under `anchor`, or closes it if it is the one open.
-    pub(super) fn toggle_menu(&mut self, anchor: egui::Rect, addr: String, qh: &QueueHandle<Self>) {
+    pub(super) fn toggle_menu(&mut self, anchor: egui::Rect, addr: String, ctx: &egui::Context, draw: Draw, time: Option<f64>, qh: &QueueHandle<Self>) {
         let same = self.menu.as_ref().is_some_and(|m| m.addr == addr);
         self.close_menu();
         if same {
             return;
         }
         self.close_preview();
-        let requested = (200, 100); // until the first pass measures the menu
+        // Measured before the popup exists, so it opens at its size: a popup resized before its
+        // first frame showed a corner of the menu until the next redraw.
+        let (out, Some(requested)) = pass(ctx, draw, &addr, (1, 1), self.scale, time, Vec::new()) else { return };
         let Some(pos) = positioner(&self.xdg, anchor, requested) else { return };
         let surface = self.compositor.create_surface(qh);
         let Ok(popup) = Popup::from_surface(None, &pos, qh, surface, &self.xdg) else { return };
@@ -67,7 +97,7 @@ impl App {
         }
         popup.wl_surface().set_buffer_scale(self.scale);
         popup.wl_surface().commit();
-        self.menu = Some(Menu { addr, anchor, popup, requested, size: None, events: Vec::new(), tex: Default::default(), paint_failing: false });
+        self.menu = Some(Menu { addr, anchor, popup, requested, size: None, events: Vec::new(), tex: out.textures_delta, paint_failing: false });
     }
 
     /// Destroys the popup (its EGL surface first). The bar pass this asks for gives the keyboard
@@ -106,27 +136,18 @@ impl App {
     /// Returns a wake after input: a click acts after its pass built the rows (and the bar
     /// drew), so both need another pass to show it. Closing wakes too, for the bar pass that
     /// gives back the keyboard.
-    pub(super) fn draw_menu(&mut self, ctx: &egui::Context, draw: &mut dyn FnMut(&egui::Context, &str) -> Option<egui::Vec2>, time: Option<f64>) -> Option<Duration> {
+    pub(super) fn draw_menu(&mut self, ctx: &egui::Context, draw: Draw, time: Option<f64>) -> Option<Duration> {
         let (Some(m), Some(gl)) = (&mut self.menu, &mut self.gl) else { return None };
-        let (w, h) = m.size?;
+        let (w, h) = surface(m.size?);
         let wake = (!m.events.is_empty()).then_some(super::MIN_FRAME);
-        let mut raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
-            max_texture_side: Some(2048),
-            time,
-            events: std::mem::take(&mut m.events),
-            ..Default::default()
-        };
-        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.scale as f32);
-        let mut want = None;
-        let out = ctx.run_pass(raw, |ctx| want = draw(ctx, &m.addr));
+        let (out, want) = pass(ctx, draw, &m.addr, (w, h), self.scale, time, std::mem::take(&mut m.events));
         m.tex.append(out.textures_delta);
-        let Some(want) = want.map(|v| (v.x as u32, v.y as u32)) else {
+        let Some(want) = want else {
             self.close_menu();
             return Some(super::MIN_FRAME);
         };
         if want != m.requested {
-            // Paint nothing until the compositor sizes it: no frame at the wrong size.
+            // The menu changed while open. Paint nothing until the compositor sizes it: no frame at the wrong size.
             if let Some(pos) = positioner(&self.xdg, m.anchor, want) {
                 m.popup.reposition(&pos, 0);
                 m.popup.wl_surface().commit();

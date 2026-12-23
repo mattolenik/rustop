@@ -68,6 +68,15 @@ pub fn has_app(n: &Value, app_id: &str) -> bool {
     n["app_id"] == app_id || children(n).any(|c| has_app(c, app_id))
 }
 
+/// The x and width of each `me.olenik.*` popup whose top is at `bar_h`, right under the bar.
+// shortcut: takes the bar's output to be at 0,0 (single output), as the popup rules do.
+pub fn popup_tops(n: &Value, bar_h: i64) -> Vec<(i32, i32)> {
+    let r = &n["rect"];
+    let hangs = n["type"] == "floating_con" && n["visible"] == true && r["y"].as_i64() == Some(bar_h) && n["app_id"].as_str().is_some_and(|a| a.starts_with("me.olenik."));
+    let own = hangs.then(|| Some((r["x"].as_i64()? as i32, r["width"].as_i64()? as i32))).flatten();
+    own.into_iter().chain(children(n).flat_map(|c| popup_tops(c, bar_h))).collect()
+}
+
 fn children(n: &Value) -> impl Iterator<Item = &Value> {
     ["nodes", "floating_nodes"]
         .into_iter()
@@ -136,6 +145,18 @@ mod tests {
         let t = json!({"nodes":[{"nodes":[],"floating_nodes":[{"app_id":"me.olenik.brightness-panel"}]}]});
         assert!(has_app(&t, "me.olenik.brightness-panel"));
         assert!(!has_app(&t, "me.olenik.volume-panel"));
+    }
+
+    #[test]
+    fn popup_tops_are_the_bars_popups_right_under_it() {
+        let win = |app: &str, y: i64, visible: bool| json!({"type": "floating_con", "app_id": app, "visible": visible, "rect": {"x": 100, "y": y, "width": 380, "height": 200}});
+        let t = json!({"nodes": [{"floating_nodes": [
+            win("me.olenik.wifi-panel", 48, true),
+            win("me.olenik.nmtui", 300, true), // dragged away, or never under the bar
+            win("me.olenik.fantical", 48, false), // on a hidden workspace
+            win("firefox", 48, true),
+        ]}]});
+        assert_eq!(popup_tops(&t, 48), [(100, 380)]);
     }
 
     #[test]

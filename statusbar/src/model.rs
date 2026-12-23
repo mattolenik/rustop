@@ -27,6 +27,8 @@ pub struct SwayState {
     pub fullscreen: bool,
     /// The brightness-panel popup is open (it writes DDC too).
     pub brightness_panel: bool,
+    /// The x and width of each of the bar's popups that hangs from it.
+    pub popup_tops: Vec<(i32, i32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
