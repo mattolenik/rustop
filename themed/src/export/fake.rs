@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 type Hook = Box<dyn Fn(&Paths, &str) + Send + Sync>;
@@ -178,6 +178,21 @@ impl Tools for Fake {
 
     fn has(&self, program: &str) -> bool {
         !self.missing.contains(&program)
+    }
+}
+
+/// So that a test can watch the tools it gave away.
+impl Tools for Arc<Fake> {
+    fn run(&self, args: &[&str], limit: Duration) -> io::Result<String> {
+        (**self).run(args, limit)
+    }
+
+    fn sleep(&self, d: Duration) {
+        (**self).sleep(d);
+    }
+
+    fn has(&self, program: &str) -> bool {
+        (**self).has(program)
     }
 }
 

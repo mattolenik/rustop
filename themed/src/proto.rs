@@ -14,6 +14,8 @@ pub enum Request {
         light: Option<String>,
         dark: Option<String>,
         mode: Option<String>,
+        /// Whether other toolkits' apps follow the scheme.
+        apps: Option<bool>,
     },
     List,
 }
@@ -36,6 +38,10 @@ pub struct State {
     pub id: String,
     pub name: String,
     pub dark: bool,
+    /// Whether other toolkits' apps follow; `None` from a `themed` that cannot make them.
+    pub apps: Option<bool>,
+    /// What of that cannot run on this machine; empty when it is off.
+    pub apps_notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,12 +56,20 @@ impl Request {
         match self {
             Self::Get => json!({"get": "current"}),
             Self::Set(id) => json!({"set": id}),
-            Self::Choose { light, dark, mode } => {
+            Self::Choose {
+                light,
+                dark,
+                mode,
+                apps,
+            } => {
                 let keys = [("light", light), ("dark", dark), ("mode", mode)];
-                let given: serde_json::Map<_, _> = keys
+                let mut given: serde_json::Map<_, _> = keys
                     .into_iter()
                     .filter_map(|(k, v)| Some((k.to_owned(), v.clone()?.into())))
                     .collect();
+                if let Some(apps) = apps {
+                    given.insert("apps".into(), (*apps).into());
+                }
                 json!({"choose": given})
             }
             Self::List => json!({"list": "schemes"}),
@@ -82,17 +96,26 @@ impl Request {
 
     fn parse_choose(arg: &Value) -> Result<Self, String> {
         let keys = arg.as_object().ok_or("choose takes an object")?;
-        let (mut light, mut dark, mut mode) = (None, None, None);
+        let (mut light, mut dark, mut mode, mut apps) = (None, None, None, None);
         for (key, value) in keys {
             let slot = match key.as_str() {
                 "light" => &mut light,
                 "dark" => &mut dark,
                 "mode" => &mut mode,
+                "apps" => {
+                    apps = Some(value.as_bool().ok_or("expected a boolean")?);
+                    continue;
+                }
                 _ => return Err(format!("unknown key \"{key}\"")),
             };
             *slot = Some(value.as_str().ok_or("expected a string")?.to_owned());
         }
-        Ok(Self::Choose { light, dark, mode })
+        Ok(Self::Choose {
+            light,
+            dark,
+            mode,
+            apps,
+        })
     }
 }
 
@@ -120,6 +143,8 @@ impl State {
             "id": self.id,
             "name": self.name,
             "dark": self.dark,
+            "apps": self.apps,
+            "apps_notes": self.apps_notes,
         })
     }
 
@@ -136,6 +161,13 @@ impl State {
             id: v["id"].as_str()?.into(),
             name: v["name"].as_str()?.into(),
             dark: v["dark"].as_bool()?,
+            apps: v["apps"].as_bool(),
+            apps_notes: v["apps_notes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|note| Some(note.as_str()?.to_owned()))
+                .collect(),
         })
     }
 }
@@ -229,12 +261,61 @@ mod tests {
             id: "twilight".into(),
             name: "Twilight".into(),
             dark: true,
+            apps: Some(false),
+            apps_notes: Vec::new(),
         }
     }
 
     fn state_wire(day: Value) -> Value {
         json!({"ok": true, "light_id": "solarized-light", "dark_id": "twilight", "mode": "auto",
-               "day": day, "id": "twilight", "name": "Twilight", "dark": true})
+               "day": day, "id": "twilight", "name": "Twilight", "dark": true,
+               "apps": false, "apps_notes": []})
+    }
+
+    #[test]
+    fn choose_with_apps_round_trips() {
+        for apps in [true, false] {
+            let req = Request::Choose {
+                light: None,
+                dark: None,
+                mode: None,
+                apps: Some(apps),
+            };
+            let wire = format!(r#"{{"choose":{{"apps":{apps}}}}}"#);
+            assert_eq!(req.to_value().to_string(), wire);
+            assert_eq!(Request::parse(&wire), Ok(req));
+        }
+    }
+
+    #[test]
+    fn choose_apps_must_be_a_boolean() {
+        for bad in [r#""yes""#, "null", "1"] {
+            let wire = format!(r#"{{"choose":{{"apps":{bad}}}}}"#);
+            assert!(Request::parse(&wire).is_err(), "{wire}");
+        }
+    }
+
+    #[test]
+    fn a_state_without_apps_keys_reads_as_none_and_empty() {
+        let line = r#"{"dark":true,"dark_id":"twilight","day":null,"id":"twilight","light_id":"solarized-light","mode":"auto","name":"Twilight","ok":true}"#;
+        let want = State {
+            apps: None,
+            ..state(None)
+        };
+        assert_eq!(Reply::parse(line).unwrap(), Reply::Current(want));
+    }
+
+    #[test]
+    fn a_state_round_trips_with_notes() {
+        let reply = Reply::Current(State {
+            apps: Some(true),
+            apps_notes: vec!["not a sway session".into(), "GTK: x".into()],
+            ..state(None)
+        });
+        let wire = reply.to_value();
+        assert_eq!(wire["apps"], json!(true));
+        assert_eq!(wire["apps_notes"], json!(["not a sway session", "GTK: x"]));
+        assert_eq!(Reply::from_value(&wire), Some(reply));
     }
 
     #[test]
@@ -248,6 +329,7 @@ mod tests {
                     light: Some("a".into()),
                     dark: Some("b".into()),
                     mode: Some("auto".into()),
+                    apps: None,
                 },
                 r#"{"choose":{"dark":"b","light":"a","mode":"auto"}}"#,
             ),
@@ -256,6 +338,7 @@ mod tests {
                     light: None,
                     dark: None,
                     mode: None,
+                    apps: None,
                 },
                 r#"{"choose":{}}"#,
             ),

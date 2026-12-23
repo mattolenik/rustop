@@ -38,6 +38,8 @@ pub struct Choice {
     pub light: String,
     pub dark: String,
     pub mode: Mode,
+    /// Whether other toolkits' apps follow the scheme.
+    pub apps: bool,
 }
 
 /// `choice`, beside the saved-choice file.
@@ -88,6 +90,7 @@ pub fn load(choice: &Path, saved: &Path, all: &[Scheme]) -> Choice {
             .as_str()
             .and_then(Mode::parse)
             .unwrap_or(Mode::Dark),
+        apps: value["apps"].as_bool().unwrap_or(false),
     }
 }
 
@@ -97,6 +100,7 @@ fn migrated(saved: &Path, all: &[Scheme]) -> Choice {
         light: default_pick(false, all),
         dark: default_pick(true, all),
         mode: Mode::Dark,
+        apps: false,
     };
     let Some(scheme) = read_id(saved).and_then(|id| all.iter().find(|s| s.id == id)) else {
         return c;
@@ -121,7 +125,12 @@ fn migrated(saved: &Path, all: &[Scheme]) -> Choice {
 
 /// Replaces the file atomically.
 pub fn save(choice: &Path, c: &Choice) -> io::Result<()> {
-    let value = json!({"light": c.light, "dark": c.dark, "mode": c.mode.as_str()});
+    let value = json!({
+        "light": c.light,
+        "dark": c.dark,
+        "mode": c.mode.as_str(),
+        "apps": c.apps,
+    });
     write_id(choice, &value.to_string())
 }
 
@@ -137,6 +146,7 @@ pub fn changed(
     light: Option<&str>,
     dark: Option<&str>,
     mode: Option<&str>,
+    apps: Option<bool>,
     all: &[Scheme],
 ) -> Result<Choice, String> {
     let pick = |id: &str, dark: bool| {
@@ -148,6 +158,7 @@ pub fn changed(
         Ok(s.id.clone())
     };
     let mut new = c.clone();
+    new.apps = apps.unwrap_or(c.apps);
     if let Some(id) = light {
         new.light = pick(id, false)?;
     }
@@ -228,6 +239,7 @@ mod tests {
             light: light.into(),
             dark: dark.into(),
             mode,
+            apps: false,
         }
     }
 
@@ -326,9 +338,53 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_file_without_apps_is_off() {
+        let dir = Temp::new("no-apps");
+        let old = r#"{"dark":"twilight","light":"solarized-light","mode":"auto"}"#;
+        for text in [
+            old,
+            r#"{"apps":"yes"}"#,
+            r#"{"apps":1}"#,
+            r#"{"apps":null}"#,
+        ] {
+            std::fs::write(dir.choice(), text).unwrap();
+            assert!(!dir.load().apps, "{text}");
+        }
+    }
+
+    #[test]
+    fn apps_is_saved_and_loaded() {
+        let dir = Temp::new("apps");
+        for apps in [true, false] {
+            let c = Choice {
+                apps,
+                ..choice("solarized-light", "twilight", Mode::Auto)
+            };
+            save(&dir.choice(), &c).unwrap();
+            let v: Value = serde_json::from_slice(&std::fs::read(dir.choice()).unwrap()).unwrap();
+            assert_eq!(v["apps"], json!(apps));
+            assert_eq!(dir.load(), c);
+        }
+    }
+
+    #[test]
+    fn changed_sets_only_apps_when_only_apps_is_given() {
+        let off = choice("solarized-light", "twilight", Mode::Auto);
+        let on = Choice {
+            apps: true,
+            ..off.clone()
+        };
+        let set = |c, apps| changed(c, None, None, None, apps, &all()).unwrap();
+        assert_eq!(set(&off, Some(true)), on);
+        assert_eq!(set(&on, Some(false)), off);
+        assert_eq!(set(&on, None), on);
+        assert!(from_scheme(&on, "solarized-dark", &all()).unwrap().apps);
+    }
+
+    #[test]
     fn changed_validates() {
         let c = choice(DEFAULT_LIGHT_ID, DEFAULT_ID, Mode::Dark);
-        let try_ = |light, dark, mode| changed(&c, light, dark, mode, &all());
+        let try_ = |light, dark, mode| changed(&c, light, dark, mode, None, &all());
         assert_eq!(
             try_(Some("twilight"), None, None),
             Err("\"Twilight\" is a dark scheme".into())

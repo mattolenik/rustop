@@ -103,6 +103,7 @@ impl Link {
                 light: Some(want.light),
                 dark: Some(want.dark),
                 mode: Some(want.mode.word().into()),
+                apps: None,
             });
         }
     }
@@ -532,6 +533,7 @@ mod tests {
             light: Some(light.into()),
             dark: Some("twilight".into()),
             mode: Some(mode.into()),
+            apps: None,
         }
     }
 
@@ -544,6 +546,8 @@ mod tests {
             id: "twilight".into(),
             name: "Twilight".into(),
             dark: true,
+            apps: None,
+            apps_notes: Vec::new(),
         }))
     }
 

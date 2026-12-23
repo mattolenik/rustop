@@ -1,8 +1,9 @@
 //! Makes the rest of the desktop follow: the XDG desktop portal, as one of its settings
-//! backends, and GNOME's own light/dark setting.
+//! backends, GNOME's own light/dark setting, and the colours of other toolkits' apps.
 
+use crate::export::{Export, update};
 use rustop_theme::{Palette, Scheme};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
@@ -44,17 +45,18 @@ pub fn gsettings_args(dark: bool) -> [&'static str; 5] {
 /// Runs a command, program first, and waits for it.
 pub type Runner = Box<dyn Fn(&[&str]) -> io::Result<()> + Send>;
 
-/// Two threads, so that a stuck bus and a stuck command hold up neither each other nor
+/// A thread each, so that a stuck bus and stuck commands hold up neither each other nor
 /// whoever publishes.
 pub struct Desktop {
     portal: Sender<Appearance>,
     gnome: Sender<Appearance>,
+    apps: Sender<Option<Palette>>,
 }
 
 impl Desktop {
-    /// Serves on the bus at the address `bus`, or on the session bus. Returns at once; nothing
-    /// is done until the first `publish`.
-    pub fn start(bus: Option<String>, run: Runner) -> Desktop {
+    /// Serves on the bus at the address `bus`, or on the session bus. Returns at once; until the
+    /// first `publish` only a `high-contrast` flip left by an earlier run is undone.
+    pub fn start(bus: Option<String>, run: Runner, export: Option<Arc<Export>>) -> Desktop {
         let (portal, published) = channel();
         std::thread::spawn(move || {
             if let Err(e) = serve(bus, &published) {
@@ -63,14 +65,44 @@ impl Desktop {
         });
         let (gnome, published) = channel();
         std::thread::spawn(move || keep_gnome_in_step(&run, &published));
-        Desktop { portal, gnome }
+        let (apps, published) = channel();
+        if let Some(export) = export {
+            std::thread::spawn(move || keep_apps_in_step(&export, &published));
+        }
+        Desktop {
+            portal,
+            gnome,
+            apps,
+        }
     }
 
-    /// Only hands `a` over, so it never waits.
-    pub fn publish(&self, a: Appearance) {
+    /// Only hands its arguments over, so it never waits. `follow` is what other toolkits' apps
+    /// are to show; with `None` they get back what they had before.
+    pub fn publish(&self, a: Appearance, follow: Option<Palette>) {
         // The portal's thread is gone if there is no bus.
         let _ = self.portal.send(a);
         let _ = self.gnome.send(a);
+        // Nor is there a thread for this without an `Export`.
+        let _ = self.apps.send(follow);
+    }
+}
+
+fn keep_apps_in_step(export: &Export, published: &Receiver<Option<Palette>>) {
+    let (paths, tools) = (&export.paths, &*export.tools);
+    update::repair(paths, tools);
+    let mut logged = HashSet::new();
+    for first in published {
+        // An update takes most of a second, so only the newest is worth one.
+        let Some(palette) = published.try_iter().last().unwrap_or(first) else {
+            update::restore(paths, tools);
+            continue;
+        };
+        for note in update::update(paths, tools, &palette) {
+            if !logged.contains(&note) {
+                eprintln!("themed: apps: {note}");
+                logged.insert(note);
+            }
+        }
     }
 }
 
@@ -213,7 +245,11 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export::fake::{Fake, put};
+    use crate::export::{adw, breeze};
     use rustop_theme::{BUILTIN, Palette, parse};
+    use std::fs;
+    use std::time::{Duration, Instant};
 
     fn builtin(id: &str) -> Scheme {
         let text = BUILTIN.iter().find(|b| b.0 == id).unwrap().1;
@@ -254,5 +290,190 @@ mod tests {
         assert!(!matches(&["org.gnome.desktop.interface"]));
         assert!(!matches(&["org.freedesktop.appearanc"]));
         assert!(!matches(&["org.gnome.*"]));
+    }
+
+    const DARK: Appearance = Appearance {
+        dark: true,
+        accent: [0.0; 3],
+    };
+
+    fn palette(id: &str) -> Palette {
+        Palette::from_scheme(&builtin(id))
+    }
+
+    fn eventually(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// A `Desktop` without a bus whose export runs on pretend tools.
+    struct Rig {
+        fake: Arc<Fake>,
+        export: Arc<Export>,
+        desktop: Desktop,
+    }
+
+    impl Rig {
+        fn new(fake: Fake) -> Rig {
+            let fake = Arc::new(fake);
+            let export = Arc::new(Export {
+                paths: fake.paths(),
+                tools: Box::new(fake.clone()),
+            });
+            let bus = Some("unix:path=/nonexistent".into());
+            let desktop = Desktop::start(bus, Box::new(|_| Ok(())), Some(export.clone()));
+            Rig {
+                fake,
+                export,
+                desktop,
+            }
+        }
+
+        fn publish(&self, follow: Option<Palette>) {
+            self.desktop.publish(DARK, follow);
+        }
+
+        /// Waits until everything published is done, by the thread's end.
+        fn finish(self) -> Arc<Fake> {
+            drop(self.desktop);
+            eventually("the export thread ends", || {
+                Arc::strong_count(&self.export) == 1
+            });
+            self.fake
+        }
+    }
+
+    fn config(fake: &Fake, file: &str) -> String {
+        fs::read_to_string(fake.paths().config.join(file)).unwrap_or_default()
+    }
+
+    fn assert_originals(fake: &Fake) {
+        for (key, value) in [
+            ("gtk-theme", "Materia"),
+            ("icon-theme", "breeze"),
+            ("font-name", "Noto Sans  10"),
+            ("high-contrast", "false"),
+        ] {
+            assert_eq!(fake.setting(key), value, "{key}");
+        }
+        assert!(config(fake, "kdeglobals").contains("ColorScheme=BreezeDark\n"));
+        let left = fs::read_dir(fake.paths().state).unwrap().count();
+        assert_eq!(left, 0, "files in the state folder");
+    }
+
+    #[test]
+    fn export_follows_each_publish() {
+        let rig = Rig::new(Fake::new("follows"));
+        let [first, second] = ["twilight", "solarized-light"].map(palette);
+        rig.publish(Some(first));
+        eventually("the first scheme's colours", || {
+            config(&rig.fake, "gtk-4.0/rustop.css") == adw::css(&first)
+        });
+        rig.publish(Some(second));
+        let fake = rig.finish();
+        assert_eq!(config(&fake, "gtk-3.0/colors.css"), breeze::css(&second));
+        assert_eq!(config(&fake, "gtk-4.0/colors.css"), breeze::css(&second));
+        assert_eq!(config(&fake, "gtk-4.0/rustop.css"), adw::css(&second));
+        assert!(config(&fake, "kdeglobals").contains("ColorScheme=RustopB\n"));
+    }
+
+    #[test]
+    fn off_restores_once_and_then_is_idle() {
+        let rig = Rig::new(Fake::new("off"));
+        rig.publish(Some(palette("twilight")));
+        eventually("on", || rig.fake.setting("gtk-theme") == "Breeze");
+        rig.publish(None);
+        eventually("restored", || {
+            fs::read_dir(rig.fake.paths().state).unwrap().count() == 0
+        });
+        assert_originals(&rig.fake);
+        rig.fake.take_log();
+        rig.publish(None);
+        rig.publish(None);
+        assert_eq!(rig.finish().take_log(), [""; 0]);
+    }
+
+    #[test]
+    fn never_on_runs_nothing() {
+        let fake = Fake::new("never");
+        fs::remove_dir_all(fake.paths().config).unwrap();
+        let rig = Rig::new(fake);
+        for _ in 0..3 {
+            rig.publish(None);
+        }
+        let fake = rig.finish();
+        assert_eq!(fake.take_log(), [""; 0]);
+        let p = fake.paths();
+        for folder in [p.config, p.data, p.state] {
+            assert!(!folder.exists(), "{}", folder.display());
+        }
+    }
+
+    #[test]
+    fn a_left_over_flip_is_repaired_before_the_first_update() {
+        let fake = Fake::new("left-over");
+        fake.set("high-contrast", "true");
+        let marker = fake.paths().state.join("apps-flip");
+        put(&marker, "false");
+        let rig = Rig::new(fake);
+        // Nothing is published yet.
+        eventually("repaired", || !marker.exists());
+        let flip_back = "gsettings set org.gnome.desktop.a11y.interface high-contrast false";
+        assert_eq!(rig.fake.take_log(), [flip_back]);
+        rig.publish(Some(palette("twilight")));
+        let fake = rig.finish();
+        assert_eq!(fake.setting("gtk-theme"), "Breeze");
+        assert_eq!(fake.setting("high-contrast"), "false");
+    }
+
+    #[test]
+    fn rapid_changes_then_off() {
+        let gate = Arc::new(Mutex::new(()));
+        let closed = gate.lock().unwrap();
+        let (waiting, arrived) = channel();
+        let mut fake = Fake::new("rapid");
+        let hook_gate = gate.clone();
+        fake.hook = Some(Box::new(move |_, line| {
+            if line.starts_with("sleep") {
+                let _ = waiting.send(());
+                drop(hook_gate.lock());
+            }
+        }));
+        let rig = Rig::new(fake);
+        rig.publish(Some(palette("twilight")));
+        arrived.recv_timeout(Duration::from_secs(5)).unwrap();
+        for id in [
+            "solarized-light",
+            "solarized-dark",
+            "atelier-cave",
+            "gruvbox-light-medium",
+        ] {
+            rig.publish(Some(palette(id)));
+        }
+        rig.publish(None);
+        drop(closed);
+
+        let fake = rig.finish();
+        let log = fake.take_log();
+        let at = |start: &str| -> Vec<usize> {
+            let found = log.iter().enumerate().filter(|(_, l)| l.starts_with(start));
+            found.map(|(i, _)| i).collect()
+        };
+        assert_eq!(at("plasma-apply-colorscheme Rustop").len(), 1, "{log:#?}");
+        let theme = "gsettings set org.gnome.desktop.interface gtk-theme";
+        let (on, off) = (at(&format!("{theme} Breeze")), at(&format!("{theme} Mat")));
+        assert!(on.len() == 1 && off.len() == 1 && on < off, "{log:#?}");
+        // One for the update and one for the restore, each uninterrupted.
+        let contrast = "gsettings set org.gnome.desktop.a11y.interface high-contrast";
+        let flips = at(&format!("{contrast} true"));
+        assert_eq!(flips.len(), 2, "{log:#?}");
+        for flip in flips {
+            let back = ["sleep 300".to_owned(), format!("{contrast} false")];
+            assert_eq!(log[flip + 1..flip + 3], back, "{log:#?}");
+        }
+        assert_originals(&fake);
     }
 }

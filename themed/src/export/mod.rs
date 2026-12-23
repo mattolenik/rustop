@@ -23,6 +23,12 @@ pub mod files;
 pub mod kde;
 pub mod update;
 
+/// Where the export writes, and what it runs.
+pub struct Export {
+    pub paths: files::Paths,
+    pub tools: Box<dyn update::Tools>,
+}
+
 /// The colours all three files give the same meaning.
 pub struct Surfaces {
     pub window: Color32,

@@ -68,8 +68,8 @@ impl Rig {
             }
         });
         let (run, ran) = recorder(result);
-        let desktop = Desktop::start(Some(bus.address.clone()), run);
-        desktop.publish(DARK);
+        let desktop = Desktop::start(Some(bus.address.clone()), run, None);
+        desktop.publish(DARK, None);
         let rig = Self {
             desktop,
             client,
@@ -156,14 +156,17 @@ fn read_all_matches_patterns() {
 #[test]
 fn setting_changed_only_for_what_changed() {
     let rig = Rig::new("changed", || Ok(()));
-    rig.desktop.publish(LIGHT);
+    rig.desktop.publish(LIGHT, None);
     rig.expect_change("color-scheme", 2u32.into());
     rig.expect_change("accent-color", (0.1, 0.3, 0.5).into());
-    rig.desktop.publish(LIGHT);
-    rig.desktop.publish(Appearance {
-        accent: DARK.accent,
-        ..LIGHT
-    });
+    rig.desktop.publish(LIGHT, None);
+    rig.desktop.publish(
+        Appearance {
+            accent: DARK.accent,
+            ..LIGHT
+        },
+        None,
+    );
     rig.expect_change("accent-color", (0.2, 0.4, 0.6).into());
     silent(&rig.changes);
 }
@@ -172,12 +175,15 @@ fn setting_changed_only_for_what_changed() {
 fn runner_is_called_on_a_light_dark_change_only() {
     let rig = Rig::new("runner", || Ok(()));
     rig.expect_run(true);
-    rig.desktop.publish(LIGHT);
+    rig.desktop.publish(LIGHT, None);
     rig.expect_run(false);
-    rig.desktop.publish(Appearance {
-        accent: DARK.accent,
-        ..LIGHT
-    });
+    rig.desktop.publish(
+        Appearance {
+            accent: DARK.accent,
+            ..LIGHT
+        },
+        None,
+    );
     silent(&rig.ran);
 }
 
@@ -186,7 +192,7 @@ fn a_failing_runner_is_called_on_each_publish() {
     let rig = Rig::new("failing", || Err(io::Error::other("no such thing")));
     rig.expect_run(true);
     for _ in 0..3 {
-        rig.desktop.publish(LIGHT);
+        rig.desktop.publish(LIGHT, None);
         rig.expect_run(false);
     }
     silent(&rig.ran);
@@ -205,9 +211,9 @@ fn a_runner_that_failed_once_is_called_until_it_succeeds() {
         }
     });
     rig.expect_run(true);
-    rig.desktop.publish(DARK);
+    rig.desktop.publish(DARK, None);
     rig.expect_run(true);
-    rig.desktop.publish(DARK);
+    rig.desktop.publish(DARK, None);
     silent(&rig.ran);
 }
 
@@ -220,7 +226,7 @@ fn a_stuck_runner_holds_nothing_up() {
     });
     rig.expect_run(true);
     let start = Instant::now();
-    rig.desktop.publish(LIGHT);
+    rig.desktop.publish(LIGHT, None);
     assert!(start.elapsed() < Duration::from_millis(100));
     rig.expect_change("color-scheme", 2u32.into());
     let scheme = rig.read(APPEARANCE, "color-scheme").unwrap();
@@ -234,9 +240,9 @@ fn a_taken_name_does_not_stop_publish() {
     // zbus lets others take this name over; themed must not.
     owner.request_name(NAME).unwrap();
     let (run, ran) = recorder(|| Ok(()));
-    let desktop = Desktop::start(Some(bus.address.clone()), run);
+    let desktop = Desktop::start(Some(bus.address.clone()), run, None);
     for a in [DARK, LIGHT] {
-        desktop.publish(a);
+        desktop.publish(a, None);
         assert_eq!(ran.recv_timeout(LIMIT).unwrap(), gsettings_args(a.dark));
     }
     std::thread::sleep(Duration::from_millis(200));
@@ -249,10 +255,10 @@ fn a_taken_name_does_not_stop_publish() {
 fn no_bus_at_all() {
     let (run, ran) = recorder(|| Ok(()));
     let start = Instant::now();
-    let desktop = Desktop::start(Some("unix:path=/nonexistent/bus".into()), run);
+    let desktop = Desktop::start(Some("unix:path=/nonexistent/bus".into()), run, None);
     assert!(start.elapsed() < Duration::from_millis(500));
     for a in [DARK, LIGHT] {
-        desktop.publish(a);
+        desktop.publish(a, None);
         assert_eq!(ran.recv_timeout(LIMIT).unwrap(), gsettings_args(a.dark));
     }
 }
