@@ -54,7 +54,7 @@ off-screen sway with sample data.
 | [signal-panel](#signal-panel) | Signal conversations, and its daemon `signald` that runs signal-cli | The bar's Signal item |
 | [maccel-panel](#maccel-panel) | Mouse acceleration curve editor | The bar's mouse item |
 | [power-button](#power-button) | Lock, log out, suspend, hibernate, reboot, power off | The bar's power item |
-| [theme-panel](#theme-panel) | Picks the colour scheme | A sway keybinding |
+| [theme-panel](#theme-panel) | Picks the colour scheme | The bar's theme item |
 | [themed](#themed) | Theme daemon: switches the scheme for everything else | Started by systemd; a Unix socket |
 | `rustop-theme` | Not a program: the colour-theme library the others are built with | |
 | `sway-widget` | Not a program: the Claude skill and templates for writing a new widget | |
@@ -184,7 +184,7 @@ bindsym Mod1+Tab exec /home/matt/.local/bin/woodhouse windows
 bindsym Mod1+Shift+Tab exec /home/matt/.local/bin/woodhouse windows --prev
 bindsym $mod+Shift+v exec /home/matt/.local/bin/woodhouse clipboard
 bindsym $mod+c exec ~/.local/bin/fantical-toggle
-# The theme picker has no bar item; the key is only a suggestion
+# The bar's theme item opens the picker too; the key is only a suggestion
 bindsym $mod+t exec ~/.local/bin/theme-panel-toggle
 
 # Clicking another window closes an open popup only with this
@@ -219,7 +219,7 @@ same rules:
 
 - **One instance.** A second copy exits at once; the lock is `$XDG_RUNTIME_DIR/<name>.lock`.
 - **Toggle.** `<name>-toggle` closes the popup if it is open and starts it otherwise. The bar
-  runs these scripts (theme-panel has no bar item); you can bind them to keys too.
+  runs these scripts; you can bind them to keys too.
 - **Escape** goes back one step (a typed search, an open detail view), then closes the popup.
   In [theme-panel](#theme-panel) it also puts the previous scheme back.
 - **Clicking elsewhere** closes it, but only when sway's config has `focus_follows_mouse no`;
@@ -299,6 +299,7 @@ Left to right:
 | Messages | | Opens [blueferry-panel](#blueferry-panel) | |
 | Signal | | Opens [signal-panel](#signal-panel) | |
 | Mouse | | Opens [maccel-panel](#maccel-panel) | |
+| Theme | | Opens [theme-panel](#theme-panel) | |
 | Brightness | Backlight %, or `--` when the monitor does not answer | Opens [brightness-panel](#brightness-panel) | The wheel steps 5 % |
 | Volume | Output volume, mute | Opens [volume-panel](#volume-panel) | The wheel steps 5 %, up to 100 % |
 | Weather | Icon, temperature, and rain about to start ("light rain in 20 min") | Opens [weather](#weather) | Needs `weatherd` |

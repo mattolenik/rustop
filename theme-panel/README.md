@@ -8,8 +8,9 @@ user schemes, Dark then Light, and switches through [themed](../themed/README.md
 
 ## Opening it
 
-`theme-panel-toggle` closes the popup if it is open and launches it otherwise. There is no bar
-item; bind it to a key. In the sway config (the key is only a suggestion):
+`theme-panel-toggle` closes the popup if it is open and launches it otherwise. The bar's theme
+item runs it and moves the popup under the icon; you can bind it to a key as well. In the sway
+config (the key is only a suggestion; the window rule is needed either way):
 
 ```
 bindsym $mod+t exec ~/.local/bin/theme-panel-toggle

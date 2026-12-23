@@ -39,6 +39,11 @@ The Signal item opens `~/widgets/rustop/signal-panel` (Signal conversations thro
 It shows nothing of its own, no unread count included, and is always there; hide it from the
 bar's menu on a machine without signal-cli.
 
+## Theme
+
+The theme item opens `~/widgets/rustop/theme-panel` (the colour-scheme picker). It shows nothing
+of its own and is always there.
+
 ## Night light and fullscreen
 
 The night light is sunsetr, controlled from the brightness panel. When the panel's "Off while an

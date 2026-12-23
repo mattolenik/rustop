@@ -1,6 +1,6 @@
 #!/bin/sh
 # Toggle the theme-panel popup: close it if open, else launch it.
-# Run from a sway bindsym; the bar has no item for it.
+# Run from the statusbar's theme item and/or a sway bindsym.
 set -eu
 
 APP_ID=me.olenik.theme-panel

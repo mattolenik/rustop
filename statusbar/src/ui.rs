@@ -323,7 +323,7 @@ fn shows(item: Item, s: &BarState) -> bool {
         Item::Memory => s.mem.is_some(),
         Item::Volume => s.volume.is_some(),
         // Brightness shows "--" when the monitor is silent: it is the only way to its panel.
-        Item::Messages | Item::Signal | Item::Mouse | Item::Brightness | Item::Weather | Item::Clock | Item::Power | Item::Notifications => true,
+        Item::Messages | Item::Signal | Item::Mouse | Item::Brightness | Item::Theme | Item::Weather | Item::Clock | Item::Power | Item::Notifications => true,
     }
 }
 
@@ -530,6 +530,12 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
             let r = text(ui, "\u{f0fcc}", t.text, None);
             if r.clicked() {
                 acts.push(actions::signal_panel(r.rect.center().x, right));
+            }
+        }
+        Item::Theme => {
+            let r = text(ui, "\u{f03d8}", t.text, None);
+            if r.clicked() {
+                acts.push(actions::theme_panel(r.rect.center().x, right));
             }
         }
         Item::Mouse => {
