@@ -105,11 +105,11 @@ pub fn unavailable(p: &Paths, t: &dyn Tools) -> Vec<String> {
 
 /// Makes other apps show `palette`, if the session is sway. Returns what failed or was skipped.
 pub fn update(p: &Paths, t: &dyn Tools, palette: &Palette) -> Vec<String> {
+    // First: a flip left over must be undone whatever the session, or if nothing else is to do.
+    repair(p, t);
     if !is_sway(t) {
         return Vec::new();
     }
-    // A flip that an earlier update could not undo, even if there is nothing else to do now.
-    repair(p, t);
     let originals = match originals(p, t) {
         Ok(originals) => originals,
         Err(note) => return vec![note],
@@ -285,7 +285,8 @@ fn flip(p: &Paths, t: &dyn Tools) -> Result<(), String> {
         t.sleep(FLIPPED);
     }
     // Also after an error: a command over its limit may still have changed the value.
-    unflip(p, t, before)?;
+    // Twice, because after a restore nothing else may run for a long time.
+    unflip(p, t, before).or_else(|_| unflip(p, t, before))?;
     flipped
 }
 
@@ -318,6 +319,8 @@ pub fn repair(p: &Paths, t: &dyn Tools) {
 /// gone is skipped. If something else fails the originals stay saved, and the next call does it
 /// all again.
 pub fn restore(p: &Paths, t: &dyn Tools) {
+    // First: the flip of an earlier restore may be all that is left to undo.
+    repair(p, t);
     let log = |what: &str| eprintln!("themed: apps: {what}");
     let Some(originals) = files::saved(p) else {
         let file = p.state.join(files::SAVED);
@@ -553,6 +556,42 @@ mod tests {
         update(&p, &t, &palette(true, 1));
         assert_eq!(t.setting("high-contrast"), "false");
         assert!(!p.state.join("apps-flip").exists());
+    }
+
+    #[test]
+    fn a_failed_flip_back_in_a_restore_is_not_left() {
+        let back = "gsettings set org.gnome.desktop.a11y.interface high-contrast false";
+        for failures in [1, 2] {
+            let t = Fake::new("restore-flip");
+            let p = t.paths();
+            update(&p, &t, &palette(true, 0));
+            *t.failing_once.lock().unwrap() = vec![back; failures];
+            restore(&p, &t);
+            assert_eq!(files::saved(&p), None);
+            if failures == 2 {
+                assert_eq!(read(&p.state.join("apps-flip")), "false");
+                t.take_log();
+                // Nothing is saved any more; the marker alone says what is left to do.
+                restore(&p, &t);
+                assert_eq!(t.take_log(), [back]);
+            }
+            assert_eq!(t.setting("high-contrast"), "false", "{failures}");
+            assert_eq!(state_files(&p), 0, "{failures}");
+        }
+    }
+
+    #[test]
+    fn a_left_over_flip_is_repaired_outside_sway_too() {
+        let mut t = Fake::new("flip-not-sway");
+        let p = t.paths();
+        t.environment.clear();
+        t.set("high-contrast", "true");
+        let before = snapshot(&t.dir);
+        put(&p.state.join("apps-flip"), "false");
+        assert_eq!(update(&p, &t, &palette(true, 0)), [""; 0]);
+        assert_eq!(t.take_log(), [format!("{HC} false"), CHECK.into()]);
+        assert_eq!(t.setting("high-contrast"), "false");
+        assert_eq!(snapshot(&t.dir), before);
     }
 
     #[test]

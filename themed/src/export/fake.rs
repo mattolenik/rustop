@@ -20,6 +20,8 @@ pub struct Fake {
     pub missing: Vec<&'static str>,
     /// Commands that start with one of these fail.
     pub failing: Mutex<Vec<&'static str>>,
+    /// The same, but each entry fails one command and is then used up.
+    pub failing_once: Mutex<Vec<&'static str>>,
     /// Called with every logged line before it takes effect.
     pub hook: Option<Hook>,
     settings: Mutex<HashMap<String, String>>,
@@ -35,6 +37,7 @@ impl Fake {
             environment: "HOME=/h\nXDG_CURRENT_DESKTOP=sway\nLANG=C\n".into(),
             missing: Vec::new(),
             failing: Mutex::default(),
+            failing_once: Mutex::default(),
             hook: None,
             settings: Mutex::default(),
             log: Mutex::default(),
@@ -140,6 +143,12 @@ impl Tools for Fake {
         if lock(&self.failing).iter().any(|f| line.starts_with(f)) {
             return Err(io::ErrorKind::TimedOut.into());
         }
+        let mut once = lock(&self.failing_once);
+        if let Some(at) = once.iter().position(|f| line.starts_with(f)) {
+            once.remove(at);
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        drop(once);
         let schema = |key: &str| match key {
             "high-contrast" => "org.gnome.desktop.a11y.interface",
             _ => "org.gnome.desktop.interface",
