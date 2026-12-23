@@ -2,21 +2,27 @@
 
 mod bus;
 
-use bus::Bus;
+use bus::{Bus, pretend_export};
+use rustop_theme::{BUILTIN, Palette, parse};
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use themed::desktop::{Appearance, Desktop, Runner, gsettings_args};
+use themed::export::Export;
+use zbus::blocking::MessageIterator;
 use zbus::blocking::connection::{Builder, Connection};
-use zbus::blocking::{MessageIterator, fdo::PropertiesProxy};
+use zbus::blocking::fdo::{DBusProxy, PropertiesProxy};
 use zbus::zvariant::{OwnedValue, Value};
 
 const NAME: &str = "org.freedesktop.impl.portal.desktop.rustop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.impl.portal.Settings";
 const APPEARANCE: &str = "org.freedesktop.appearance";
+const GTK: &str = "org.gtk.Settings";
+const GTK_PATH: &str = "/org/gtk/Settings";
 const LIMIT: Duration = Duration::from_secs(5);
 
 const DARK: Appearance = Appearance {
@@ -57,7 +63,10 @@ struct Rig {
 
 impl Rig {
     fn new(name: &str, result: fn() -> io::Result<()>) -> Self {
-        let bus = Bus::new(name);
+        Self::on(Bus::new(name), result, None)
+    }
+
+    fn on(bus: Bus, result: fn() -> io::Result<()>, export: Option<Arc<Export>>) -> Self {
         let client = connect(&bus);
         let rule = format!("type='signal',interface='{INTERFACE}',member='SettingChanged'");
         let signals = MessageIterator::for_match_rule(rule.as_str(), &client, None).unwrap();
@@ -68,7 +77,7 @@ impl Rig {
             }
         });
         let (run, ran) = recorder(result);
-        let desktop = Desktop::start(Some(bus.address.clone()), run, None);
+        let desktop = Desktop::start(Some(bus.address.clone()), run, export);
         desktop.publish(DARK, None);
         let rig = Self {
             desktop,
@@ -273,4 +282,122 @@ fn bad_arguments_get_an_error() {
     let number = &(APPEARANCE, 1u32);
     refused(rig.client.call_method(to, PATH, on, "Read", number));
     rig.read(APPEARANCE, "color-scheme").unwrap();
+}
+
+/// A `Rig` whose other apps can follow.
+struct Apps {
+    rig: Rig,
+    checks: Arc<AtomicUsize>,
+    palette: Palette,
+}
+
+impl Apps {
+    fn new(name: &str, session: &'static str, module: bool) -> Self {
+        let bus = Bus::new(name);
+        let (export, checks) = pretend_export(&bus, session, module);
+        let (id, text) = BUILTIN[0];
+        Self {
+            rig: Rig::on(bus, || Ok(()), Some(export)),
+            checks,
+            palette: Palette::from_scheme(&parse(id, text).unwrap()),
+        }
+    }
+
+    fn follow(&self) {
+        self.rig.desktop.publish(DARK, Some(self.palette));
+    }
+
+    /// Follows, and returns once what that means for the name has been acted on.
+    fn follow_and_settle(&self) {
+        for n in 1..=2 {
+            self.follow();
+            eventually("an update", || self.checks.load(Ordering::SeqCst) == n);
+        }
+        // The second update began, so the first one's message is sent, and this comes after it.
+        self.rig.desktop.publish(LIGHT, Some(self.palette));
+        eventually("the light scheme", || {
+            let scheme = self.rig.read(APPEARANCE, "color-scheme").unwrap();
+            *scheme == Value::from(2u32)
+        });
+    }
+
+    /// The unique name of the connection that has the name `org.gtk.Settings`.
+    fn owner(&self) -> Option<String> {
+        self.owner_of(GTK)
+    }
+
+    fn owner_of(&self, name: &str) -> Option<String> {
+        let dbus = DBusProxy::new(&self.rig.client).unwrap();
+        let owner = dbus.get_name_owner(name.try_into().unwrap());
+        owner.ok().map(|owner| owner.to_string())
+    }
+}
+
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(2);
+    while !done() {
+        assert!(Instant::now() < end, "never: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn gtk_settings_is_offered_while_apps_follow() {
+    let apps = Apps::new("gtk", "sway", true);
+    assert_eq!(apps.owner(), None);
+    apps.follow();
+    eventually("the name", || apps.owner().is_some());
+    assert_eq!(apps.owner(), apps.owner_of(NAME));
+
+    let client = &apps.rig.client;
+    let properties = PropertiesProxy::new(client, GTK, GTK_PATH).unwrap();
+    let modules = Value::from("colorreload-gtk-module");
+    let got = properties.get(GTK.try_into().unwrap(), "Modules").unwrap();
+    assert_eq!(*got, modules);
+    let all = properties.get_all(GTK.try_into().unwrap()).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(*all["Modules"], modules);
+    // This asks to replace the owner.
+    let taken = client.request_name(GTK);
+    assert!(matches!(taken, Err(zbus::Error::NameTaken)), "{taken:?}");
+}
+
+#[test]
+fn gtk_settings_is_given_up_when_apps_stop_following() {
+    let apps = Apps::new("gtk-off", "sway", true);
+    apps.follow();
+    eventually("the name", || apps.owner().is_some());
+    apps.rig.desktop.publish(DARK, None);
+    eventually("no name", || apps.owner().is_none());
+    apps.rig.read(APPEARANCE, "color-scheme").unwrap();
+    apps.follow();
+    eventually("the name again", || apps.owner().is_some());
+}
+
+#[test]
+fn a_taken_gtk_settings_name_is_left_and_tried_again() {
+    let apps = Apps::new("gtk-taken", "sway", true);
+    // zbus lets others take this name over; themed must not.
+    apps.rig.client.request_name(GTK).unwrap();
+    apps.follow_and_settle();
+    let first = apps.rig.client.unique_name().unwrap().to_string();
+    assert_eq!(apps.owner(), Some(first));
+
+    apps.rig.client.release_name(GTK).unwrap();
+    apps.follow();
+    eventually("the name", || apps.owner() == apps.owner_of(NAME));
+}
+
+#[test]
+fn gtk_settings_is_not_offered_outside_sway() {
+    let apps = Apps::new("gtk-kde", "KDE", true);
+    apps.follow_and_settle();
+    assert_eq!(apps.owner(), None);
+}
+
+#[test]
+fn gtk_settings_is_not_offered_without_the_module() {
+    let apps = Apps::new("gtk-module", "sway", false);
+    apps.follow_and_settle();
+    assert_eq!(apps.owner(), None);
 }

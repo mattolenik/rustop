@@ -13,12 +13,16 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use zbus::Address;
 use zbus::address::transport::{Transport, UnixSocket};
 use zbus::blocking::connection::{Builder, Connection};
+use zbus::fdo::RequestNameFlags;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::Value;
 
 const NAME: &str = "org.freedesktop.impl.portal.desktop.rustop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const NAMESPACE: &str = "org.freedesktop.appearance";
+/// Where GTK 3 on Wayland looks for the modules to load.
+const GTK_NAME: &str = "org.gtk.Settings";
+const GTK_PATH: &str = "/org/gtk/Settings";
 
 /// What other programs are told about the scheme in effect.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,10 +49,17 @@ pub fn gsettings_args(dark: bool) -> [&'static str; 5] {
 /// Runs a command, program first, and waits for it.
 pub type Runner = Box<dyn Fn(&[&str]) -> io::Result<()> + Send>;
 
+/// What the bus thread is told.
+enum Message {
+    Appearance(Appearance),
+    /// Whether GTK 3 apps are to load KDE's module that reloads their colours.
+    OfferModule(bool),
+}
+
 /// A thread each, so that a stuck bus and stuck commands hold up neither each other nor
 /// whoever publishes.
 pub struct Desktop {
-    portal: Sender<Appearance>,
+    bus: Sender<Message>,
     gnome: Sender<Appearance>,
     apps: Sender<Option<Palette>>,
 }
@@ -57,9 +68,10 @@ impl Desktop {
     /// Serves on the bus at the address `bus`, or on the session bus. Returns at once; until the
     /// first `publish` only a `high-contrast` flip left by an earlier run is undone.
     pub fn start(bus: Option<String>, run: Runner, export: Option<Arc<Export>>) -> Desktop {
-        let (portal, published) = channel();
+        let address = bus;
+        let (bus, messages) = channel();
         std::thread::spawn(move || {
-            if let Err(e) = serve(bus, &published) {
+            if let Err(e) = serve(address, &messages) {
                 eprintln!("themed: portal: {e}; carrying on without it");
             }
         });
@@ -67,27 +79,28 @@ impl Desktop {
         std::thread::spawn(move || keep_gnome_in_step(&run, &published));
         let (apps, published) = channel();
         if let Some(export) = export {
-            std::thread::spawn(move || keep_apps_in_step(&export, &published));
+            let bus = bus.clone();
+            std::thread::spawn(move || keep_apps_in_step(&export, &published, &bus));
         }
-        Desktop {
-            portal,
-            gnome,
-            apps,
-        }
+        Desktop { bus, gnome, apps }
     }
 
     /// Only hands its arguments over, so it never waits. `follow` is what other toolkits' apps
     /// are to show; with `None` they get back what they had before.
     pub fn publish(&self, a: Appearance, follow: Option<Palette>) {
-        // The portal's thread is gone if there is no bus.
-        let _ = self.portal.send(a);
+        // The bus thread is gone if there is no bus.
+        let _ = self.bus.send(Message::Appearance(a));
         let _ = self.gnome.send(a);
         // Nor is there a thread for this without an `Export`.
         let _ = self.apps.send(follow);
     }
 }
 
-fn keep_apps_in_step(export: &Export, published: &Receiver<Option<Palette>>) {
+fn keep_apps_in_step(
+    export: &Export,
+    published: &Receiver<Option<Palette>>,
+    bus: &Sender<Message>,
+) {
     let (paths, tools) = (&export.paths, &*export.tools);
     update::repair(paths, tools);
     let mut logged = HashSet::new();
@@ -95,9 +108,13 @@ fn keep_apps_in_step(export: &Export, published: &Receiver<Option<Palette>>) {
         // An update takes most of a second, so only the newest is worth one.
         let Some(palette) = published.try_iter().last().unwrap_or(first) else {
             update::restore(paths, tools);
+            let _ = bus.send(Message::OfferModule(false));
             continue;
         };
-        for note in update::update(paths, tools, &palette) {
+        let notes = update::update(paths, tools, &palette);
+        let offer = notes.is_some() && update::reload_module(paths);
+        let _ = bus.send(Message::OfferModule(offer));
+        for note in notes.into_iter().flatten() {
             if !logged.contains(&note) {
                 eprintln!("themed: apps: {note}");
                 logged.insert(note);
@@ -126,19 +143,25 @@ fn keep_gnome_in_step(run: &Runner, published: &Receiver<Appearance>) {
 }
 
 /// Announces what is published until the bus fails. zbus answers calls on a thread of its own.
-fn serve(bus: Option<String>, published: &Receiver<Appearance>) -> zbus::Result<()> {
+fn serve(bus: Option<String>, messages: &Receiver<Message>) -> zbus::Result<()> {
+    let mut offered = false;
     // Before the name is taken: the portal must never find the name without an answer behind it.
-    let Ok(first) = published.recv() else {
-        return Ok(());
+    let first = loop {
+        match messages.recv() {
+            Ok(Message::Appearance(a)) => break a,
+            Ok(Message::OfferModule(offer)) => offered = offer,
+            Err(_) => return Ok(()),
+        }
     };
     let current = Arc::new(Mutex::new(first));
     let address = match &bus {
         Some(address) => address.parse()?,
         None => Address::session()?,
     };
-    // The builder serves the object before it asks for the name.
+    // The builder serves the objects before it asks for the name.
     let connection: Connection = Builder::async_io_unix_stream(connect(&address)?)
         .serve_at(PATH, Settings(current.clone()))?
+        .serve_at(GTK_PATH, GtkSettings)?
         .allow_name_replacements(false)
         .replace_existing_names(false)
         .name(NAME)?
@@ -149,7 +172,34 @@ fn serve(bus: Option<String>, published: &Receiver<Appearance>) -> zbus::Result<
     for (key, value) in values(first) {
         announce(key, value)?;
     }
-    for new in published {
+    let mut logged = false;
+    let mut offer_module = |offer| {
+        // zbus knows whether it has the name, and asks the bus only for a change.
+        let result = if offer {
+            let flags = RequestNameFlags::DoNotQueue.into();
+            connection
+                .request_name_with_flags(GTK_NAME, flags)
+                .map(drop)
+        } else {
+            connection.release_name(GTK_NAME).map(drop)
+        };
+        // Not an error for the portal: `kded6` may have the name, and the next offer tries again.
+        if let Err(e) = result
+            && !logged
+        {
+            eprintln!("themed: {GTK_NAME}: {e}; not reported again");
+            logged = true;
+        }
+    };
+    offer_module(offered);
+    for message in messages {
+        let new = match message {
+            Message::Appearance(new) => new,
+            Message::OfferModule(offer) => {
+                offer_module(offer);
+                continue;
+            }
+        };
         let old = std::mem::replace(&mut *lock(&current), new);
         for ((key, value), (_, before)) in values(new).into_iter().zip(values(old)) {
             if value != before {
@@ -240,6 +290,16 @@ impl Settings {
         key: &str,
         value: Value<'_>,
     ) -> zbus::Result<()>;
+}
+
+struct GtkSettings;
+
+#[zbus::interface(name = "org.gtk.Settings")]
+impl GtkSettings {
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn modules(&self) -> &'static str {
+        "colorreload-gtk-module"
+    }
 }
 
 #[cfg(test)]

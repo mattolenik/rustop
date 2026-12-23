@@ -1,6 +1,14 @@
-use std::io::{BufRead, BufReader};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use themed::export::Export;
+use themed::export::files::Paths;
+use themed::export::update::Tools;
 
 /// A private D-Bus bus, stopped when dropped.
 pub struct Bus {
@@ -46,5 +54,85 @@ impl Drop for Bus {
         unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Pretend desktop tools for an [`Export`] that works in a scratch folder.
+#[allow(dead_code)] // Not every test program that has a `Bus` has these.
+struct Pretend {
+    /// The value of `XDG_CURRENT_DESKTOP`.
+    session: &'static str,
+    kdeglobals: PathBuf,
+    settings: Mutex<HashMap<String, String>>,
+    /// How often the session was asked for, which every update does once, first.
+    checks: Arc<AtomicUsize>,
+}
+
+/// An export in the folder of `bus`, and the count of its session checks.
+#[allow(dead_code)] // As above.
+pub fn pretend_export(
+    bus: &Bus,
+    session: &'static str,
+    module: bool,
+) -> (Arc<Export>, Arc<AtomicUsize>) {
+    let [config, data, state, root] = ["config", "data", "state", "root"].map(|f| bus.dir.join(f));
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(root.join("usr/share/themes/Breeze")).unwrap();
+    if module {
+        let modules = root.join("usr/lib/gtk-3.0/modules");
+        fs::create_dir_all(&modules).unwrap();
+        fs::write(modules.join("libcolorreload-gtk-module.so"), "").unwrap();
+    }
+    let checks = Arc::new(AtomicUsize::new(0));
+    let settings = [
+        ("gtk-theme", "Materia"),
+        ("icon-theme", "breeze"),
+        ("font-name", "Noto Sans 10"),
+        ("high-contrast", "false"),
+    ];
+    let tools = Pretend {
+        session,
+        kdeglobals: config.join("kdeglobals"),
+        settings: Mutex::new(settings.map(|(k, v)| (k.into(), v.into())).into()),
+        checks: checks.clone(),
+    };
+    let paths = Paths {
+        config,
+        data,
+        state,
+        root,
+    };
+    let tools = Box::new(tools);
+    (Arc::new(Export { paths, tools }), checks)
+}
+
+impl Tools for Pretend {
+    fn run(&self, args: &[&str], _: Duration) -> io::Result<String> {
+        let mut settings = self.settings.lock().unwrap();
+        match args {
+            ["systemctl", "--user", "show-environment"] => {
+                self.checks.fetch_add(1, Ordering::SeqCst);
+                Ok(format!("XDG_CURRENT_DESKTOP={}\n", self.session))
+            }
+            ["gsettings", "get", _, key] => Ok(match settings[*key].as_str() {
+                b @ ("true" | "false") => format!("{b}\n"),
+                text => format!("'{text}'\n"),
+            }),
+            ["gsettings", "set", _, key, value] => {
+                settings.insert(key.to_string(), value.to_string());
+                Ok(String::new())
+            }
+            ["plasma-apply-colorscheme", id] => {
+                let text = format!("[General]\nColorScheme={id}\n");
+                fs::write(&self.kdeglobals, text).map(|()| String::new())
+            }
+            _ => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    fn sleep(&self, _: Duration) {}
+
+    fn has(&self, _: &str) -> bool {
+        true
     }
 }

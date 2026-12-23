@@ -107,16 +107,17 @@ pub fn unavailable(p: &Paths, t: &dyn Tools) -> Vec<String> {
     .collect()
 }
 
-/// Makes other apps show `palette`, if the session is sway. Returns what failed or was skipped.
-pub fn update(p: &Paths, t: &dyn Tools, palette: &Palette) -> Vec<String> {
+/// Makes other apps show `palette`. Returns what failed or was skipped, or `None` if the session
+/// is not sway, where it changes nothing.
+pub fn update(p: &Paths, t: &dyn Tools, palette: &Palette) -> Option<Vec<String>> {
     // First: a flip left over must be undone whatever the session, or if nothing else is to do.
     repair(p, t);
     if !is_sway(t, LIMIT) {
-        return Vec::new();
+        return None;
     }
     let originals = match originals(p, t) {
         Ok(originals) => originals,
-        Err(note) => return vec![note],
+        Err(note) => return Some(vec![note]),
     };
     let mut changed = false;
     let mut notes = Vec::new();
@@ -172,7 +173,7 @@ pub fn update(p: &Paths, t: &dyn Tools, palette: &Palette) -> Vec<String> {
     if changed && gsettings {
         reload(p, t, &mut notes);
     }
-    notes
+    Some(notes)
 }
 
 /// The user's own settings, safe on disk; without that nothing may be overwritten.
@@ -465,7 +466,7 @@ mod tests {
                 _ => assert!(!p.state.join("apps-flip").exists()),
             }
         }));
-        assert_eq!(update(&p, &t, &dark), [""; 0]);
+        assert_eq!(update(&p, &t, &dark).unwrap(), [""; 0]);
         let mut want = vec![
             CHECK.to_owned(),
             "plasma-apply-colorscheme RustopA".into(),
@@ -484,7 +485,7 @@ mod tests {
         update(&p, &t, &palette(true, 0));
         t.take_log();
         let before = snapshot(&t.dir);
-        assert_eq!(update(&p, &t, &palette(true, 0)), [""; 0]);
+        assert_eq!(update(&p, &t, &palette(true, 0)).unwrap(), [""; 0]);
         let log = t.take_log();
         assert_eq!(log[0], CHECK);
         assert!(
@@ -547,7 +548,7 @@ mod tests {
         let p = t.paths();
         let back = "gsettings set org.gnome.desktop.a11y.interface high-contrast false";
         t.failing.lock().unwrap().push(back);
-        let notes = update(&p, &t, &palette(true, 0));
+        let notes = update(&p, &t, &palette(true, 0)).unwrap();
         assert!(notes.iter().any(|n| n.contains(back)), "{notes:?}");
         // The font nudge still runs.
         assert_eq!(t.setting("font-name"), "Noto Sans 10");
@@ -592,7 +593,7 @@ mod tests {
         t.set("high-contrast", "true");
         let before = snapshot(&t.dir);
         put(&p.state.join("apps-flip"), "false");
-        assert_eq!(update(&p, &t, &palette(true, 0)), [""; 0]);
+        assert_eq!(update(&p, &t, &palette(true, 0)), None);
         assert_eq!(t.take_log(), [format!("{HC} false"), CHECK.into()]);
         assert_eq!(t.setting("high-contrast"), "false");
         assert_eq!(snapshot(&t.dir), before);
@@ -616,7 +617,7 @@ mod tests {
         let t = Fake::new("no-marker");
         let p = t.paths();
         fs::create_dir_all(p.state.join("apps-flip")).unwrap();
-        let notes = update(&p, &t, &palette(true, 0));
+        let notes = update(&p, &t, &palette(true, 0)).unwrap();
         assert!(notes.iter().any(|n| n.contains("apps-flip")), "{notes:?}");
         assert!(!t.take_log().iter().any(|l| l.starts_with(HC)));
         assert_eq!(t.setting("font-name"), "Noto Sans 10");
@@ -635,7 +636,7 @@ mod tests {
                 t.failing.lock().unwrap().push("systemctl");
             }
             let before = snapshot(&t.dir);
-            assert_eq!(update(&t.paths(), &t, &palette(true, 0)), [""; 0]);
+            assert_eq!(update(&t.paths(), &t, &palette(true, 0)), None);
             assert_eq!(t.take_log(), [CHECK]);
             assert_eq!(snapshot(&t.dir), before);
         }
@@ -651,7 +652,7 @@ mod tests {
         let mut t = Fake::new("no-plasma");
         let p = t.paths();
         t.missing = vec!["plasma-apply-colorscheme"];
-        let notes = update(&p, &t, &palette(true, 0));
+        let notes = update(&p, &t, &palette(true, 0)).unwrap();
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(p.config.join("gtk-3.0/colors.css").exists());
         let log = t.take_actions();
@@ -661,7 +662,7 @@ mod tests {
         let t = Fake::new("no-breeze");
         let p = t.paths();
         fs::remove_dir(p.root.join("usr/share/themes/Breeze")).unwrap();
-        let notes = update(&p, &t, &palette(true, 0));
+        let notes = update(&p, &t, &palette(true, 0)).unwrap();
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert_eq!(t.setting("gtk-theme"), "Materia");
         assert!(!p.config.join("gtk-3.0").exists());
@@ -675,7 +676,7 @@ mod tests {
         let mut t = Fake::new("no-gsettings");
         let p = t.paths();
         t.missing = vec!["gsettings"];
-        let notes = update(&p, &t, &palette(true, 0));
+        let notes = update(&p, &t, &palette(true, 0)).unwrap();
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(p.config.join("gtk-3.0/colors.css").exists());
         assert!(p.config.join("gtk-4.0/rustop.css").exists());
@@ -696,7 +697,7 @@ mod tests {
         fs::remove_file(&four).unwrap();
         fs::create_dir(&four).unwrap();
         let new = palette(true, 1);
-        let notes = update(&p, &t, &new);
+        let notes = update(&p, &t, &new).unwrap();
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains(four.to_str().unwrap()), "{notes:?}");
         let three = p.config.join("gtk-3.0/colors.css");
@@ -713,7 +714,7 @@ mod tests {
             let p = t.paths();
             put(&t.dir.join(broken), "{");
             let before = snapshot(&t.dir);
-            let notes = update(&p, &t, &palette(true, 0));
+            let notes = update(&p, &t, &palette(true, 0)).unwrap();
             assert_eq!(notes.len(), 1, "{notes:?}");
             assert!(notes[0].contains("cannot save"), "{notes:?}");
             assert_eq!(t.take_actions(), [CHECK]);
@@ -729,7 +730,7 @@ mod tests {
         t.failing.lock().unwrap().push(get);
         update(&p, &t, &palette(true, 0));
         t.failing.lock().unwrap().clear();
-        let notes = update(&p, &t, &palette(true, 1));
+        let notes = update(&p, &t, &palette(true, 1)).unwrap();
         assert!(notes[0].contains("gtk-theme"), "{notes:?}");
         assert_eq!(t.setting("gtk-theme"), "Materia");
         assert_eq!(t.setting("icon-theme"), "breeze-dark");
@@ -894,7 +895,7 @@ mod tests {
         let t = Fake::new("slow");
         let p = t.paths();
         t.failing.lock().unwrap().push("plasma-apply-colorscheme");
-        let notes = update(&p, &t, &palette(true, 0));
+        let notes = update(&p, &t, &palette(true, 0)).unwrap();
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("plasma-apply-colorscheme RustopA"));
         let log = t.take_actions();
