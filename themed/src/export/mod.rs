@@ -49,9 +49,14 @@ pub fn on_fill(p: &Palette, fill: Color32) -> Color32 {
     }
 }
 
-/// The dimmer text of unfocused and disabled things, on `bg`, `surface` or `raised`.
+/// The dimmer text of unfocused things, on `bg`, `surface` or `raised`.
 fn muted(p: &Palette, fill: Color32) -> Color32 {
     p.on(fill, p.subtle)
+}
+
+/// The text of disabled things, on `bg`, `surface` or `raised`.
+fn disabled(p: &Palette, fill: Color32) -> Color32 {
+    p.on(fill, p.dim)
 }
 
 fn lines(names: &[&str], colours: &[Color32]) -> String {
@@ -212,6 +217,20 @@ mod tests {
                 ),
                 ("theme_titlebar_foreground", "theme_titlebar_background"),
                 ("tooltip_text", "tooltip_background"),
+                (
+                    "theme_button_foreground_active",
+                    "theme_button_decoration_focus",
+                ),
+                ("theme_fg_color", "theme_hovering_selected_bg_color"),
+                ("theme_unfocused_fg_color", "print_paper_backdrop"),
+                // Disabled rows stay on the focused or unfocused selection fill.
+                ("insensitive_selected_fg_color", "theme_selected_bg_color"),
+                (
+                    "insensitive_unfocused_selected_fg_color",
+                    "theme_unfocused_selected_bg_color",
+                ),
+                // Links in unfocused windows are written in this "background".
+                ("theme_unfocused_selected_bg_color", "theme_bg_color"),
             ] {
                 readable(f.breeze(fg), f.breeze(bg), fg);
             }
@@ -219,6 +238,21 @@ mod tests {
                 let fg = f.kde(group, "ForegroundNormal");
                 readable(fg, f.kde(group, "BackgroundNormal"), group);
             }
+        }
+    }
+
+    #[test]
+    fn disabled_text_reads_as_disabled() {
+        for (id, p) in builtins() {
+            let f = Files::of(&p);
+            let disabled = f.breeze("insensitive_fg_color");
+            let apart = contrast(disabled, f.breeze("theme_fg_color"));
+            // `dim` sits close to `text` in some schemes; 1.38 is what all the built-ins reach.
+            assert!(apart >= 1.38, "{id}: {apart}");
+            assert!(
+                contrast(disabled, f.breeze("theme_bg_color")) >= FLOOR,
+                "{id}"
+            );
         }
     }
 
