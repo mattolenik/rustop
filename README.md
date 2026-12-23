@@ -434,6 +434,9 @@ rustop is listed under the kind it is at that moment, and choosing it sets only 
 first time alone, a scheme of the other kind shows Herdr's own theme. Each Herdr layout keeps its
 own two.
 
+If you have never picked a theme on a layout, one line in `~/.config/herdr-app/settings.json` does
+for both kinds at once: `"theme": "rustop"`. A theme picked in the menu wins over it.
+
 From then on the window and its terminal panes follow each change while Herdr runs, text already on
 screen included. The terminal app `herdr` is not covered.
 
