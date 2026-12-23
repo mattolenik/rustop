@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-const SAVED: &str = "apps-saved";
+pub(super) const SAVED: &str = "apps-saved";
 /// Each GTK config folder, the save file for its `colors.css`, and the `apps-saved` key that
 /// holds the link's target instead when `colors.css` was a symbolic link.
 const COPIES: [(&str, &str, &str); 2] = [

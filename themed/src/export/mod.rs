@@ -17,8 +17,11 @@ macro_rules! define_colors {
 
 pub mod adw;
 pub mod breeze;
+#[cfg(test)]
+pub(crate) mod fake;
 pub mod files;
 pub mod kde;
+pub mod update;
 
 /// The colours all three files give the same meaning.
 pub struct Surfaces {
