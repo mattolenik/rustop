@@ -14,12 +14,9 @@ const LIMIT: Duration = Duration::from_secs(5);
 const REPLY_LIMIT: Duration = Duration::from_secs(1);
 /// Longer than GTK 3's reload module needs after a file changed, about 0.1 s.
 const SETTLE: Duration = Duration::from_millis(200);
-const FLIPPED: Duration = Duration::from_millis(300);
 const INTERFACE: &str = "org.gnome.desktop.interface";
 const A11Y: &str = "org.gnome.desktop.a11y.interface";
 const APPLY: &str = "plasma-apply-colorscheme";
-/// In the state folder while `high-contrast` is flipped: the value it had before.
-const FLIP: &str = "apps-flip";
 
 pub trait Tools: Send + Sync {
     /// Runs a command, program first, and gives its standard output. A missing or failing
@@ -106,6 +103,21 @@ pub fn reload_module(p: &Paths) -> bool {
         })
 }
 
+/// Whether the portal is set up to ask `themed`, which GTK 4 apps are told through.
+fn portal_steps(p: &Paths) -> bool {
+    let backend = "xdg-desktop-portal/portals/rustop.portal";
+    let known = [p.data.clone(), p.root.join("usr/share")]
+        .iter()
+        .any(|folder| folder.join(backend).exists());
+    let chosen = [p.config.clone(), p.root.join("etc/xdg")]
+        .iter()
+        .flat_map(|folder| fs::read_dir(folder.join("xdg-desktop-portal")))
+        .flat_map(|entries| entries.flatten())
+        .filter(|e| e.file_name().as_encoded_bytes().ends_with(b"portals.conf"))
+        .any(|e| fs::read_to_string(e.path()).is_ok_and(|text| text.contains("rustop")));
+    known && chosen
+}
+
 /// What cannot run on this machine, for the picker.
 pub fn unavailable(p: &Paths, t: &dyn Tools) -> Vec<String> {
     [
@@ -113,6 +125,7 @@ pub fn unavailable(p: &Paths, t: &dyn Tools) -> Vec<String> {
         (t.has("gsettings"), "GTK: gsettings not installed"),
         (has_breeze(p), "GTK: Breeze theme not installed"),
         (reload_module(p), "GTK 3: live reload not installed"),
+        (portal_steps(p), "GTK 4: live reload needs the portal steps"),
         (t.has(APPLY), "Qt: plasma-apply-colorscheme not installed"),
     ]
     .into_iter()
@@ -123,15 +136,15 @@ pub fn unavailable(p: &Paths, t: &dyn Tools) -> Vec<String> {
 
 /// Makes other apps show `palette`. Returns the session and what failed or was skipped, or `None`
 /// if the session is not sway, where it changes nothing. `begin` is called in a sway session,
-/// before anything is written.
+/// before anything is written. `reread` must make GTK 4 apps read their colours again; it is given
+/// whether the user has high contrast on.
 pub fn update(
     p: &Paths,
     t: &dyn Tools,
     palette: &Palette,
     begin: impl FnOnce(),
+    reread: impl FnOnce(bool),
 ) -> Option<(Session, Vec<String>)> {
-    // First: a flip left over must be undone whatever the session, or if nothing else is to do.
-    repair(p, t);
     let session = session(t, LIMIT)?;
     begin();
     let originals = match originals(p, t) {
@@ -185,12 +198,10 @@ pub fn update(
             other => other,
         }));
     } else {
-        did(Err(
-            "gsettings: not installed, GTK settings and reload skipped".into(),
-        ));
+        did(Err("gsettings: not installed, GTK settings skipped".into()));
     }
-    if changed && gsettings {
-        reload(p, t, &mut notes);
+    if changed {
+        notes.extend(reload(t, reread).err());
     }
     Some((session, notes))
 }
@@ -264,17 +275,18 @@ fn change(
     set(t, INTERFACE, key, want).map(|()| true)
 }
 
-/// Makes running apps read the files again. Firefox drops the theme at the flip and takes it up
-/// at the font nudge, so that comes last.
-fn reload(p: &Paths, t: &dyn Tools, notes: &mut Vec<String>) {
+/// Makes running apps read the files again. Firefox takes the theme up at the font nudge.
+fn reload(t: &dyn Tools, reread: impl FnOnce(bool)) -> Result<(), String> {
     t.sleep(SETTLE);
-    notes.extend(flip(p, t).err());
+    reread(get(t, A11Y, "high-contrast").is_ok_and(|on| on == "true"));
+    if !t.has("gsettings") {
+        return Ok(());
+    }
     t.sleep(SETTLE);
-    let nudge = get(t, INTERFACE, "font-name").and_then(|font| match nudged(&font) {
+    match nudged(&get(t, INTERFACE, "font-name")?) {
         Some(font) => set(t, INTERFACE, "font-name", &font),
         None => Ok(()),
-    });
-    notes.extend(nudge.err());
+    }
 }
 
 /// The same font spelled with other spacing before its size; `None` if it has no size.
@@ -288,63 +300,10 @@ fn nudged(font: &str) -> Option<String> {
     Some(format!("{}{gap}{size}", name.trim_end_matches(' ')))
 }
 
-/// Changes `high-contrast` for a moment, which GTK 4 apps answer by reading their colours again.
-fn flip(p: &Paths, t: &dyn Tools) -> Result<(), String> {
-    // With a marker left over, the value in effect is not the user's own.
-    let before = match before_flip(p)? {
-        Some(before) => before,
-        None => {
-            let now = get(t, A11Y, "high-contrast")?;
-            now.parse()
-                .map_err(|_| format!("high-contrast: is {now:?}"))?
-        }
-    };
-    let marker = p.state.join(FLIP);
-    files::write(&marker, &before.to_string())
-        // The new name must survive a power cut too, not only the text.
-        .and_then(|_| fs::File::open(&p.state)?.sync_all())
-        .map_err(|e| format!("{}: {e}", marker.display()))?;
-    let flipped = set(t, A11Y, "high-contrast", &(!before).to_string());
-    if flipped.is_ok() {
-        t.sleep(FLIPPED);
-    }
-    // Also after an error: a command over its limit may still have changed the value.
-    // Twice, because after a restore nothing else may run for a long time.
-    unflip(p, t, before).or_else(|_| unflip(p, t, before))?;
-    flipped
-}
-
-fn unflip(p: &Paths, t: &dyn Tools, before: bool) -> Result<(), String> {
-    set(t, A11Y, "high-contrast", &before.to_string())?;
-    let marker = p.state.join(FLIP);
-    fs::remove_file(&marker).map_err(|e| format!("{}: {e}", marker.display()))
-}
-
-/// The value in the marker, if there is one.
-fn before_flip(p: &Paths) -> Result<Option<bool>, String> {
-    let marker = p.state.join(FLIP);
-    let named = |e: &dyn std::fmt::Display| format!("{}: {e}", marker.display());
-    match fs::read_to_string(&marker) {
-        Ok(text) => text.trim().parse().map(Some).map_err(|e| named(&e)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(named(&e)),
-    }
-}
-
-/// Undoes a `high-contrast` flip that was cut short. If that fails the marker stays for next time.
-pub fn repair(p: &Paths, t: &dyn Tools) {
-    let done = before_flip(p).and_then(|before| before.map_or(Ok(()), |b| unflip(p, t, b)));
-    if let Err(e) = done {
-        eprintln!("themed: apps: {e}");
-    }
-}
-
 /// Puts back what was there before the first update, in any session. A KDE scheme that is
 /// gone is skipped. If something else fails the originals stay saved, and the next call does it
-/// all again.
-pub fn restore(p: &Paths, t: &dyn Tools) {
-    // First: the flip of an earlier restore may be all that is left to undo.
-    repair(p, t);
+/// all again. `reread` is as for [`update`].
+pub fn restore(p: &Paths, t: &dyn Tools, reread: impl FnOnce(bool)) {
     let log = |what: &str| eprintln!("themed: apps: {what}");
     let Some(originals) = files::saved(p) else {
         let file = p.state.join(files::SAVED);
@@ -379,10 +338,7 @@ pub fn restore(p: &Paths, t: &dyn Tools) {
         failed.extend(set(t, INTERFACE, "icon-theme", theme).err());
     }
     failed.extend(files::restore_files(p).err().map(|e| e.to_string()));
-    let mut notes = Vec::new();
-    if t.has("gsettings") {
-        reload(p, t, &mut notes);
-    }
+    let mut notes = Vec::from_iter(reload(t, reread).err());
     if failed.is_empty() {
         files::forget(p);
     } else {
@@ -402,11 +358,19 @@ mod tests {
     use std::time::SystemTime;
 
     const CHECK: &str = "systemctl --user show-environment";
-    const HC: &str = "gsettings set org.gnome.desktop.a11y.interface high-contrast";
     const UI: &str = "gsettings set org.gnome.desktop.interface";
 
-    fn update(p: &Paths, t: &dyn Tools, palette: &Palette) -> Option<(Session, Vec<String>)> {
-        super::update(p, t, palette, || ())
+    /// Logs the two callbacks among the commands and sleeps.
+    fn update(p: &Paths, t: &Fake, palette: &Palette) -> Option<(Session, Vec<String>)> {
+        super::update(p, t, palette, || t.record("begin"), |on| reread(t, on))
+    }
+
+    fn restore(p: &Paths, t: &Fake) {
+        super::restore(p, t, |on| reread(t, on));
+    }
+
+    fn reread(t: &Fake, high_contrast: bool) {
+        t.record(&format!("reread {high_contrast}"));
     }
 
     /// The `n`th built-in palette that is dark, or light.
@@ -427,9 +391,7 @@ mod tests {
     fn reload_lines() -> Vec<String> {
         vec![
             "sleep 200".into(),
-            format!("{HC} true"),
-            "sleep 300".into(),
-            format!("{HC} false"),
+            "reread false".into(),
             "sleep 200".into(),
             format!("{UI} font-name Noto Sans 10"),
         ]
@@ -484,22 +446,20 @@ mod tests {
                     assert_eq!(saved.icon_theme.as_deref(), Some("breeze"));
                     assert_eq!(saved.kde_scheme.as_deref(), Some("BreezeDark"));
                     assert_eq!(read(&p.state.join("apps-saved-gtk3.css")), "mine");
-                    assert!(!p.state.join("apps-flip").exists());
                 }
-                1 => assert_eq!(read(&p.state.join("apps-flip")), "false"),
-                _ => assert!(!p.state.join("apps-flip").exists()),
+                n => assert_eq!(n, 1),
             }
         }));
         assert_eq!(update(&p, &t, &dark).unwrap().1, [""; 0]);
         let mut want = vec![
             CHECK.to_owned(),
+            "begin".into(),
             "plasma-apply-colorscheme RustopA".into(),
             format!("{UI} gtk-theme Breeze"),
             format!("{UI} icon-theme breeze-dark"),
         ];
         want.extend(reload_lines());
         assert_eq!(t.take_actions(), want);
-        assert!(!p.state.join("apps-flip").exists());
     }
 
     #[test]
@@ -509,16 +469,17 @@ mod tests {
         put(&p.config.join("gtk-3.0/colors.css"), "mine");
         let before = snapshot(&t.dir);
         let mut begun = 0;
-        super::update(&p, &t, &palette(true, 0), || {
+        let begin = || {
             begun += 1;
             assert_eq!(t.take_log(), [CHECK]);
             assert_eq!(snapshot(&t.dir), before);
-        });
+        };
+        super::update(&p, &t, &palette(true, 0), begin, |_| ());
         assert_eq!(begun, 1);
         assert_ne!(snapshot(&t.dir), before);
 
         t.environment = "XDG_CURRENT_DESKTOP=KDE\n".into();
-        super::update(&p, &t, &palette(true, 1), || begun += 1);
+        super::update(&p, &t, &palette(true, 1), || begun += 1, |_| ());
         assert_eq!(begun, 1);
     }
 
@@ -531,9 +492,9 @@ mod tests {
         let before = snapshot(&t.dir);
         assert_eq!(update(&p, &t, &palette(true, 0)).unwrap().1, [""; 0]);
         let log = t.take_log();
-        assert_eq!(log[0], CHECK);
+        assert_eq!(log[..2], [CHECK, "begin"]);
         assert!(
-            log[1..].iter().all(|l| l.starts_with("gsettings get")),
+            log[2..].iter().all(|l| l.starts_with("gsettings get")),
             "{log:?}"
         );
         assert_eq!(snapshot(&t.dir), before);
@@ -572,99 +533,51 @@ mod tests {
     }
 
     #[test]
-    fn the_flip_restores_what_it_found() {
-        let t = Fake::new("flip-true");
-        t.set("high-contrast", "true");
-        update(&t.paths(), &t, &palette(true, 0));
-        let log = t.take_actions();
-        let at = log.iter().position(|l| l.starts_with(HC)).unwrap();
-        let want = [
-            format!("{HC} false"),
-            "sleep 300".into(),
-            format!("{HC} true"),
-        ];
-        assert_eq!(log[at..at + 3], want);
-    }
-
-    #[test]
-    fn a_failed_flip_back_is_finished_later() {
-        let t = Fake::new("flip-fails");
-        let p = t.paths();
-        let back = "gsettings set org.gnome.desktop.a11y.interface high-contrast false";
-        t.failing.lock().unwrap().push(back);
-        let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
-        assert!(notes.iter().any(|n| n.contains(back)), "{notes:?}");
-        // The font nudge still runs.
-        assert_eq!(t.setting("font-name"), "Noto Sans 10");
-        // While it keeps failing, `true` must not be taken for the user's own value.
-        update(&p, &t, &palette(true, 1));
-        assert_eq!(t.setting("high-contrast"), "true");
-        assert_eq!(read(&p.state.join("apps-flip")), "false");
-        // Then even an update with nothing else to do puts it right.
-        t.failing.lock().unwrap().clear();
-        update(&p, &t, &palette(true, 1));
-        assert_eq!(t.setting("high-contrast"), "false");
-        assert!(!p.state.join("apps-flip").exists());
-    }
-
-    #[test]
-    fn a_failed_flip_back_in_a_restore_is_not_left() {
-        let back = "gsettings set org.gnome.desktop.a11y.interface high-contrast false";
-        for failures in [1, 2] {
-            let t = Fake::new("restore-flip");
-            let p = t.paths();
-            update(&p, &t, &palette(true, 0));
-            *t.failing_once.lock().unwrap() = vec![back; failures];
-            restore(&p, &t);
-            assert_eq!(files::saved(&p), None);
-            if failures == 2 {
-                assert_eq!(read(&p.state.join("apps-flip")), "false");
-                t.take_log();
-                // Nothing is saved any more; the marker alone says what is left to do.
-                restore(&p, &t);
-                assert_eq!(t.take_log(), [back]);
+    fn the_reload_carries_the_user_s_contrast() {
+        for (case, want) in [
+            ("true", "reread true"),
+            ("false", "reread false"),
+            ("missing", "reread false"),
+            ("failing", "reread false"),
+        ] {
+            let mut t = Fake::new(&format!("contrast-{case}"));
+            match case {
+                "missing" => t.missing = vec!["gsettings"],
+                "failing" => {
+                    t.set("high-contrast", "true");
+                    let get = "gsettings get org.gnome.desktop.a11y.interface high-contrast";
+                    t.failing.lock().unwrap().push(get);
+                }
+                value => t.set("high-contrast", value),
             }
-            assert_eq!(t.setting("high-contrast"), "false", "{failures}");
-            assert_eq!(state_files(&p), 0, "{failures}");
+            let rereads = |t: &Fake| {
+                let mut log = t.take_log();
+                log.retain(|l| l.starts_with("reread"));
+                log
+            };
+            update(&t.paths(), &t, &palette(true, 0));
+            assert_eq!(rereads(&t), [want], "{case}");
+            restore(&t.paths(), &t);
+            assert_eq!(rereads(&t), [want], "{case}: restore");
         }
     }
 
     #[test]
-    fn a_left_over_flip_is_repaired_outside_sway_too() {
-        let mut t = Fake::new("flip-not-sway");
+    fn no_accessibility_setting_is_ever_written() {
+        let mut t = Fake::new("no-a11y");
         let p = t.paths();
-        t.environment.clear();
-        t.set("high-contrast", "true");
-        let before = snapshot(&t.dir);
-        put(&p.state.join("apps-flip"), "false");
-        assert_eq!(update(&p, &t, &palette(true, 0)), None);
-        assert_eq!(t.take_log(), [format!("{HC} false"), CHECK.into()]);
-        assert_eq!(t.setting("high-contrast"), "false");
-        assert_eq!(snapshot(&t.dir), before);
-    }
-
-    #[test]
-    fn a_flip_that_reports_failure_is_still_undone() {
-        let t = Fake::new("flip-first");
-        let p = t.paths();
-        t.failing
-            .lock()
-            .unwrap()
-            .push("gsettings set org.gnome.desktop.a11y.interface high-contrast true");
+        t.hook = Some(Box::new(|p, line| {
+            let marker = p.state.join("apps-flip");
+            assert!(!line.starts_with("sleep") || !marker.exists());
+        }));
         update(&p, &t, &palette(true, 0));
-        assert!(t.take_log().contains(&format!("{HC} false")));
-        assert!(!p.state.join("apps-flip").exists());
-    }
-
-    #[test]
-    fn no_flip_without_its_marker_on_disk() {
-        let t = Fake::new("no-marker");
-        let p = t.paths();
-        fs::create_dir_all(p.state.join("apps-flip")).unwrap();
-        let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
-        assert!(notes.iter().any(|n| n.contains("apps-flip")), "{notes:?}");
-        assert!(!t.take_log().iter().any(|l| l.starts_with(HC)));
-        assert_eq!(t.setting("font-name"), "Noto Sans 10");
+        update(&p, &t, &palette(true, 1));
+        restore(&p, &t);
+        let log = t.take_log();
+        assert_eq!(log.iter().filter(|l| *l == "reread false").count(), 3);
+        for line in log {
+            assert!(!line.contains("set org.gnome.desktop.a11y"), "{line}");
+        }
     }
 
     #[test]
@@ -700,8 +613,8 @@ mod tests {
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(p.config.join("gtk-3.0/colors.css").exists());
         let log = t.take_actions();
-        assert_eq!(log[1], format!("{UI} gtk-theme Breeze"));
-        assert_eq!(log[3..], reload_lines());
+        assert_eq!(log[2], format!("{UI} gtk-theme Breeze"));
+        assert_eq!(log[4..], reload_lines());
 
         let t = Fake::new("no-breeze");
         let p = t.paths();
@@ -715,7 +628,7 @@ mod tests {
         let gtk_css = read(&p.config.join("gtk-4.0/gtk.css"));
         assert_eq!(gtk_css, "@import 'rustop.css';\n");
         let log = t.take_actions();
-        assert_eq!(log[log.len() - 6..], reload_lines());
+        assert_eq!(log[log.len() - 4..], reload_lines());
 
         let mut t = Fake::new("no-gsettings");
         let p = t.paths();
@@ -726,7 +639,13 @@ mod tests {
         assert!(p.config.join("gtk-4.0/rustop.css").exists());
         assert_eq!(
             t.take_actions(),
-            [CHECK, "plasma-apply-colorscheme RustopA"]
+            [
+                CHECK,
+                "begin",
+                "plasma-apply-colorscheme RustopA",
+                "sleep 200",
+                "reread false"
+            ]
         );
     }
 
@@ -747,7 +666,7 @@ mod tests {
         let three = p.config.join("gtk-3.0/colors.css");
         assert_eq!(read(&three), breeze::css(&new));
         let log = t.take_actions();
-        assert_eq!(log[log.len() - 6..], reload_lines());
+        assert_eq!(log[log.len() - 4..], reload_lines());
     }
 
     #[test]
@@ -761,7 +680,7 @@ mod tests {
             let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
             assert_eq!(notes.len(), 1, "{notes:?}");
             assert!(notes[0].contains("cannot save"), "{notes:?}");
-            assert_eq!(t.take_actions(), [CHECK]);
+            assert_eq!(t.take_actions(), [CHECK, "begin"]);
             assert_eq!(snapshot(&t.dir), before);
         }
     }
@@ -972,19 +891,6 @@ mod tests {
     }
 
     #[test]
-    fn repair_restores_a_left_over_flip() {
-        let t = Fake::new("repair");
-        let p = t.paths();
-        repair(&p, &t);
-        assert_eq!(t.take_log(), [""; 0]);
-        t.set("high-contrast", "true");
-        put(&p.state.join("apps-flip"), "false");
-        repair(&p, &t);
-        assert_eq!(t.take_log(), [format!("{HC} false")]);
-        assert_eq!(state_files(&p), 0);
-    }
-
-    #[test]
     fn a_command_over_its_limit_is_a_note_not_a_stop() {
         let t = Fake::new("slow");
         let p = t.paths();
@@ -993,13 +899,13 @@ mod tests {
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("plasma-apply-colorscheme RustopA"));
         let log = t.take_actions();
-        assert_eq!(log[2], format!("{UI} gtk-theme Breeze"));
-        assert_eq!(log[4..], reload_lines());
+        assert_eq!(log[3], format!("{UI} gtk-theme Breeze"));
+        assert_eq!(log[5..], reload_lines());
         // Tried again, but a login with a broken tool stays quiet.
         update(&p, &t, &palette(true, 0));
         assert_eq!(
             t.take_actions(),
-            [CHECK, "plasma-apply-colorscheme RustopA"]
+            [CHECK, "begin", "plasma-apply-colorscheme RustopA"]
         );
     }
 
@@ -1034,6 +940,7 @@ mod tests {
             fs::remove_file(&file).unwrap();
         }
         fs::remove_dir(p.root.join("usr/share/themes/Breeze")).unwrap();
+        fs::remove_dir_all(p.root.join("etc")).unwrap();
         t.environment.clear();
         t.missing = vec!["gsettings", "plasma-apply-colorscheme"];
         assert_eq!(
@@ -1043,11 +950,46 @@ mod tests {
                 "GTK: gsettings not installed",
                 "GTK: Breeze theme not installed",
                 "GTK 3: live reload not installed",
+                "GTK 4: live reload needs the portal steps",
                 "Qt: plasma-apply-colorscheme not installed",
             ]
         );
         fs::create_dir_all(p.data.join("themes")).unwrap();
         symlink("/", p.data.join("themes/Breeze")).unwrap();
         assert!(!unavailable(&p, &t).contains(&"GTK: Breeze theme not installed".into()));
+    }
+
+    const PORTAL_NOTE: &str = "GTK 4: live reload needs the portal steps";
+
+    fn asks_for_portal_steps(t: &Fake) -> bool {
+        unavailable(&t.paths(), t).contains(&PORTAL_NOTE.into())
+    }
+
+    #[test]
+    fn the_portal_steps_need_the_backend_s_file() {
+        let t = Fake::new("no-backend-file");
+        let p = t.paths();
+        assert!(!asks_for_portal_steps(&t));
+        let file = "xdg-desktop-portal/portals/rustop.portal";
+        fs::remove_file(p.root.join("usr/share").join(file)).unwrap();
+        assert!(asks_for_portal_steps(&t));
+        put(&p.data.join(file), "");
+        assert!(!asks_for_portal_steps(&t));
+    }
+
+    #[test]
+    fn the_portal_steps_need_the_configuration() {
+        let t = Fake::new("no-portal-conf");
+        let p = t.paths();
+        let folder = p.root.join("etc/xdg/xdg-desktop-portal");
+        fs::remove_file(folder.join("sway-portals.conf")).unwrap();
+        assert!(asks_for_portal_steps(&t));
+        // Another name, a folder below, and another backend do not count.
+        put(&folder.join("notes.conf"), "rustop");
+        put(&folder.join("old/portals.conf"), "rustop");
+        put(&folder.join("portals.conf"), "[preferred]\ndefault=gtk\n");
+        assert!(asks_for_portal_steps(&t));
+        put(&p.config.join("xdg-desktop-portal/portals.conf"), "rustop");
+        assert!(!asks_for_portal_steps(&t));
     }
 }

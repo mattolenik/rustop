@@ -55,6 +55,8 @@ enum Message {
     Appearance(Appearance),
     /// Whether GTK 3 apps are to load KDE's module that reloads their colours.
     OfferModule(bool),
+    /// GTK 4 apps are to read their colours again. Whether the user has high contrast on.
+    Reread(bool),
 }
 
 /// What the export thread is told.
@@ -74,8 +76,8 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    /// Serves on the bus at the address `bus`, or on the session bus. Returns at once; until the
-    /// first `publish` only a `high-contrast` flip left by an earlier run is undone.
+    /// Serves on the bus at the address `bus`, or on the session bus. Returns at once, and
+    /// does nothing until the first `publish`.
     pub fn start(bus: Option<String>, run: Runner, export: Option<Arc<Export>>) -> Desktop {
         let address = bus;
         let (bus, messages) = channel();
@@ -114,10 +116,12 @@ fn keep_apps_in_step(
     bus: &Sender<Message>,
 ) {
     let (paths, tools) = (&export.paths, &*export.tools);
-    update::repair(paths, tools);
     let mut logged = HashSet::new();
     let mut watched = HashSet::new();
     let mut follow = None;
+    let reread = |high_contrast| {
+        let _ = bus.send(Message::Reread(high_contrast));
+    };
     while let Ok(first) = messages.recv() {
         let mut published = false;
         // An update takes most of a second, so only the newest is worth one.
@@ -134,7 +138,7 @@ fn keep_apps_in_step(
         }
         let Some(palette) = follow else {
             if published {
-                update::restore(paths, tools);
+                update::restore(paths, tools, reread);
                 let _ = bus.send(Message::OfferModule(false));
             }
             continue;
@@ -146,7 +150,7 @@ fn keep_apps_in_step(
         let offer = || {
             let _ = bus.send(Message::OfferModule(update::reload_module(paths)));
         };
-        let Some((session, notes)) = update::update(paths, tools, &palette, offer) else {
+        let Some((session, notes)) = update::update(paths, tools, &palette, offer, reread) else {
             let _ = bus.send(Message::OfferModule(false));
             continue;
         };
@@ -199,6 +203,7 @@ fn serve(bus: Option<String>, messages: &Receiver<Message>) -> zbus::Result<()> 
         match messages.recv() {
             Ok(Message::Appearance(a)) => break a,
             Ok(Message::OfferModule(offer)) => offered = offer,
+            Ok(Message::Reread(_)) => {}
             Err(_) => return Ok(()),
         }
     };
@@ -246,6 +251,16 @@ fn serve(bus: Option<String>, messages: &Receiver<Message>) -> zbus::Result<()> 
             Message::Appearance(new) => new,
             Message::OfferModule(offer) => {
                 offer_module(offer);
+                continue;
+            }
+            Message::Reread(high_contrast) => {
+                // GTK 4 and libadwaita apps read their colour files again when this changes, so
+                // it must change and end as it was. An app that asks for it gets the gtk
+                // backend's answer.
+                let now = u32::from(high_contrast);
+                for value in [1 - now, now] {
+                    let _ = announce("contrast", value.into());
+                }
                 continue;
             }
         };
@@ -354,7 +369,7 @@ impl GtkSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::fake::{Fake, put};
+    use crate::export::fake::Fake;
     use crate::export::{adw, breeze};
     use rustop_theme::{BUILTIN, Palette, parse};
     use std::fs;
@@ -522,23 +537,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_left_over_flip_is_repaired_before_the_first_update() {
-        let fake = Fake::new("left-over");
-        fake.set("high-contrast", "true");
-        let marker = fake.paths().state.join("apps-flip");
-        put(&marker, "false");
-        let rig = Rig::new(fake);
-        // Nothing is published yet.
-        eventually("repaired", || !marker.exists());
-        let flip_back = "gsettings set org.gnome.desktop.a11y.interface high-contrast false";
-        assert_eq!(rig.fake.take_log(), [flip_back]);
-        rig.publish(Some(palette("twilight")));
-        let fake = rig.finish();
-        assert_eq!(fake.setting("gtk-theme"), "Breeze");
-        assert_eq!(fake.setting("high-contrast"), "false");
-    }
-
     fn with_socket(name: &str) -> Fake {
         let mut fake = Fake::new(name);
         fake.environment = "XDG_CURRENT_DESKTOP=sway\nSWAYSOCK=/x\n".into();
@@ -653,14 +651,8 @@ mod tests {
         let theme = "gsettings set org.gnome.desktop.interface gtk-theme";
         let (on, off) = (at(&format!("{theme} Breeze")), at(&format!("{theme} Mat")));
         assert!(on.len() == 1 && off.len() == 1 && on < off, "{log:#?}");
-        // One for the update and one for the restore, each uninterrupted.
-        let contrast = "gsettings set org.gnome.desktop.a11y.interface high-contrast";
-        let flips = at(&format!("{contrast} true"));
-        assert_eq!(flips.len(), 2, "{log:#?}");
-        for flip in flips {
-            let back = ["sleep 300".to_owned(), format!("{contrast} false")];
-            assert_eq!(log[flip + 1..flip + 3], back, "{log:#?}");
-        }
+        // Two waits for the update and two for the restore.
+        assert_eq!(at("sleep 200").len(), 4, "{log:#?}");
         assert_originals(&fake);
     }
 }

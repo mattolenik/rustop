@@ -21,8 +21,6 @@ pub struct Fake {
     pub missing: Vec<&'static str>,
     /// Commands that start with one of these fail.
     pub failing: Mutex<Vec<&'static str>>,
-    /// The same, but each entry fails one command and is then used up.
-    pub failing_once: Mutex<Vec<&'static str>>,
     /// Called with every logged line before it takes effect.
     pub hook: Option<Hook>,
     /// Every command with the limit it was given.
@@ -46,7 +44,6 @@ impl Fake {
             environment: "HOME=/h\nXDG_CURRENT_DESKTOP=sway\nLANG=C\n".into(),
             missing: Vec::new(),
             failing: Mutex::default(),
-            failing_once: Mutex::default(),
             hook: None,
             limits: Mutex::default(),
             live: true.into(),
@@ -72,6 +69,15 @@ impl Fake {
             "",
         );
         put(
+            &p.root
+                .join("usr/share/xdg-desktop-portal/portals/rustop.portal"),
+            "",
+        );
+        put(
+            &p.root.join("etc/xdg/xdg-desktop-portal/sway-portals.conf"),
+            "[preferred]\norg.freedesktop.impl.portal.Settings=rustop;gtk\n",
+        );
+        put(
             &p.config.join("kdeglobals"),
             "[KDE]\nx=1\n\n[General]\nColorScheme=BreezeDark\nfont=f\n",
         );
@@ -95,7 +101,7 @@ impl Fake {
         lock(&self.settings)[key].clone()
     }
 
-    /// Every command and `sleep N` (milliseconds) since the last call, in order.
+    /// Every command, `sleep N` (milliseconds) and recorded line since the last call, in order.
     pub fn take_log(&self) -> Vec<String> {
         std::mem::take(&mut lock(&self.log))
     }
@@ -107,7 +113,8 @@ impl Fake {
         log
     }
 
-    fn record(&self, line: &str) {
+    /// Adds a line to the log.
+    pub fn record(&self, line: &str) {
         lock(&self.log).push(line.into());
         if let Some(hook) = &self.hook {
             hook(&self.paths(), line);
@@ -156,12 +163,6 @@ impl Tools for Fake {
         if lock(&self.failing).iter().any(|f| line.starts_with(f)) {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let mut once = lock(&self.failing_once);
-        if let Some(at) = once.iter().position(|f| line.starts_with(f)) {
-            once.remove(at);
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        drop(once);
         let schema = |key: &str| match key {
             "high-contrast" => "org.gnome.desktop.a11y.interface",
             _ => "org.gnome.desktop.interface",

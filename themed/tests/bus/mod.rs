@@ -45,6 +45,12 @@ impl Bus {
             dir,
         }
     }
+
+    /// A file in the configuration folder of [`pretend_export`].
+    #[allow(dead_code)] // Not every test program that has a `Bus` uses this.
+    pub fn config(&self, file: &str) -> PathBuf {
+        self.dir.join("config").join(file)
+    }
 }
 
 impl Drop for Bus {
@@ -66,6 +72,8 @@ pub struct Session {
     pub live: AtomicBool,
     /// How often the session was asked for, which every update does once, first.
     pub checks: AtomicUsize,
+    /// The value of `high-contrast`.
+    pub high_contrast: AtomicBool,
 }
 
 /// Pretend desktop tools for an [`Export`] that works in a scratch folder.
@@ -95,12 +103,12 @@ pub fn pretend_export(
         desktop: Mutex::new(desktop),
         live: true.into(),
         checks: 0.into(),
+        high_contrast: false.into(),
     });
     let settings = [
         ("gtk-theme", "Materia"),
         ("icon-theme", "breeze"),
         ("font-name", "Noto Sans 10"),
-        ("high-contrast", "false"),
     ];
     let tools = Pretend {
         session: session.clone(),
@@ -128,10 +136,11 @@ impl Tools for Pretend {
                     "XDG_CURRENT_DESKTOP={desktop}\nSWAYSOCK=/pretend\n"
                 ))
             }
-            ["gsettings", "get", _, key] => Ok(match settings[*key].as_str() {
-                b @ ("true" | "false") => format!("{b}\n"),
-                text => format!("'{text}'\n"),
-            }),
+            ["gsettings", "get", _, "high-contrast"] => {
+                let on = self.session.high_contrast.load(Ordering::SeqCst);
+                Ok(format!("{on}\n"))
+            }
+            ["gsettings", "get", _, key] => Ok(format!("'{}'\n", settings[*key])),
             ["gsettings", "set", _, key, value] => {
                 settings.insert(key.to_string(), value.to_string());
                 Ok(String::new())

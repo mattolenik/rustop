@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use themed::desktop::{Appearance, Desktop, Runner, gsettings_args};
-use themed::export::Export;
+use themed::export::{Export, breeze};
 use zbus::blocking::MessageIterator;
 use zbus::blocking::connection::{Builder, Connection};
 use zbus::blocking::fdo::{DBusProxy, PropertiesProxy};
@@ -423,4 +423,42 @@ fn gtk_settings_is_not_offered_without_the_module() {
     let apps = Apps::new("gtk-module", "sway", false);
     apps.follow_and_settle();
     assert_eq!(apps.owner(), None);
+}
+
+#[test]
+fn gtk_4_apps_are_told_to_read_their_files_again() {
+    let bus = Bus::new("reread");
+    let files = ["gtk-3.0/colors.css", "gtk-4.0/colors.css"].map(|f| bus.config(f));
+    let (export, session) = pretend_export(&bus, "sway", true);
+    let rig = Rig::on(bus, || Ok(()), Some(export));
+    for (high_contrast, id) in [(false, BUILTIN[0]), (true, BUILTIN[1])] {
+        session.high_contrast.store(high_contrast, Ordering::SeqCst);
+        let palette = Palette::from_scheme(&parse(id.0, id.1).unwrap());
+        rig.desktop.publish(DARK, Some(palette));
+        let now = u32::from(high_contrast);
+        rig.expect_change("contrast", (1 - now).into());
+        for file in &files {
+            assert_eq!(
+                std::fs::read_to_string(file).unwrap(),
+                breeze::css(&palette)
+            );
+        }
+        rig.expect_change("contrast", now.into());
+
+        rig.desktop.publish(DARK, Some(palette));
+        silent(&rig.changes);
+        let refused = rig.read(APPEARANCE, "contrast").unwrap_err();
+        assert!(refused.to_string().contains("NotFound"), "{refused}");
+    }
+    // The light or dark that belongs to the change comes first.
+    let palette = Palette::from_scheme(&parse(BUILTIN[2].0, BUILTIN[2].1).unwrap());
+    rig.desktop.publish(LIGHT, Some(palette));
+    rig.expect_change("color-scheme", 2u32.into());
+    rig.expect_change("accent-color", (0.1, 0.3, 0.5).into());
+    rig.expect_change("contrast", 0u32.into());
+    rig.expect_change("contrast", 1u32.into());
+
+    rig.desktop.publish(LIGHT, None);
+    rig.expect_change("contrast", 0u32.into());
+    rig.expect_change("contrast", 1u32.into());
 }
