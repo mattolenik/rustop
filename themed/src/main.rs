@@ -1,7 +1,25 @@
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use themed::daemon::Daemon;
+use themed::desktop::Desktop;
 use themed::{daemon, lock, proto};
+
+fn run_quietly(args: &[&str]) -> io::Result<()> {
+    let status = Command::new(args[0])
+        .args(&args[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(status.to_string()))
+    }
+}
 
 fn run() -> Result<(), String> {
     let sock = proto::socket_path();
@@ -10,8 +28,6 @@ fn run() -> Result<(), String> {
         Some(f) => f,
         None => return Ok(()),
     };
-    let (state, user) = (rustop_theme::state_file(), rustop_theme::user_dir());
-    daemon::ensure_valid(&state, &user).map_err(|e| format!("write {}: {e}", state.display()))?;
     match std::fs::remove_file(&sock) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("remove socket: {e}")),
         _ => {}
@@ -21,9 +37,19 @@ fn run() -> Result<(), String> {
     // File permissions are the only access control.
     std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("chmod {}: {e}", sock.display()))?;
+    let daemon = Daemon::start(
+        rustop_theme::state_file(),
+        rustop_theme::user_dir(),
+        sock.with_file_name("weatherd.sock"),
+        Duration::from_secs(30),
+    )
+    .map_err(|e| format!("timer: {e}"))?;
+    // Already logged. The apps keep the colours last written, and requests report the failure.
+    let _ = daemon.ensure_valid();
     daemon::notify_ready();
+    daemon.drive(Desktop::start(None, Box::new(run_quietly)));
     eprintln!("themed: listening on {}", sock.display());
-    daemon::serve(listener, state, user);
+    daemon::serve(listener, daemon);
     Ok(())
 }
 

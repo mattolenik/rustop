@@ -4,8 +4,8 @@ A desktop for [sway](https://swaywm.org/) in small native programs: a status bar
 and window switcher, a notification daemon, and a set of popups the bar opens (calendar,
 weather, volume, Wi-Fi, Bluetooth, brightness, processes, messages, Signal, power). Everything
 is Rust with [egui](https://github.com/emilk/egui). They share one base16
-[colour theme](#themes) that you can switch while they run, and are built to use no CPU while
-they sit idle.
+[colour theme](#themes) that you can switch while they run, by hand or at sunrise and sunset,
+and are built to use no CPU while they sit idle.
 
 ![The right end of the bar with the calendar popup open under the clock](statusbar/docs/screenshots/desktop.png)
 
@@ -54,8 +54,8 @@ off-screen sway with sample data.
 | [signal-panel](#signal-panel) | Signal conversations, and its daemon `signald` that runs signal-cli | The bar's Signal item |
 | [maccel-panel](#maccel-panel) | Mouse acceleration curve editor | The bar's mouse item |
 | [power-button](#power-button) | Lock, log out, suspend, hibernate, reboot, power off | The bar's power item |
-| [theme-panel](#theme-panel) | Picks the colour scheme | The bar's theme item |
-| [themed](#themed) | Theme daemon: switches the scheme for everything else | Started by systemd; a Unix socket |
+| [theme-panel](#theme-panel) | Picks the light and dark schemes and which is in use | The bar's theme item |
+| [themed](#themed) | Theme daemon: switches the scheme, and tells the desktop light or dark | Started by systemd; a Unix socket |
 | `rustop-theme` | Not a program: the colour-theme library the others are built with | |
 | `sway-widget` | Not a program: the Claude skill and templates for writing a new widget | |
 
@@ -67,6 +67,7 @@ off-screen sway with sample data.
 |---|---|---|
 | Rust and Cargo | `rust` | Edition 2024, so 1.85 at the least; built and tested here with 1.100.1 |
 | `make` | `make` | For the Makefiles; plain `cargo` works too |
+| `dbus-daemon` | `dbus` | Only for `make test`: `themed`'s tests start private buses with it |
 | A C linker | `gcc` | |
 | Wayland and xkbcommon libraries | `wayland`, `libxkbcommon` | statusbar, notifications and woodhouse link them |
 
@@ -105,11 +106,12 @@ program behind it is installed.
 | maccel-panel | `maccel` | The [maccel](https://github.com/Gnarus-G/maccel) kernel module; your user in the `maccel` group |
 | power-button | `swaylock`, `systemctl`, `busctl`, `setsid` | systemd-logind |
 | theme-panel | `swaymsg` | `themed`'s socket |
-| themed | | A systemd user session, to start it as a service; `socat` only if you switch from scripts |
+| themed | `gsettings` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
 
 Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
 `wireplumber` (`wpctl`), `playerctl`, `pavucontrol`, `ddcutil`, `bluez-utils`, `vdirsyncer`,
-`libnotify`, `wl-clipboard`, `fd`, `plocate`, `swaylock`, `xdg-utils`, `ghostty`, `firefox`, `socat`.
+`libnotify`, `wl-clipboard`, `fd`, `plocate`, `swaylock`, `xdg-utils`, `ghostty`, `firefox`, `socat`,
+`glib2` and `gsettings-desktop-schemas` (`gsettings`), `xdg-desktop-portal`, `xdg-desktop-portal-gtk`.
 `sunsetr`, `maccel`, `owly` and BlueFerry are installed from their own projects.
 
 ## Build and test
@@ -147,9 +149,13 @@ Each program's `install` target builds its release binaries with the versions in
 install somewhere else, set `PREFIX`: `make install PREFIX=$HOME/opt` puts everything in
 `~/opt/bin`. The bar and the sway setup below expect `~/.local/bin`.
 
-A program that is running keeps running the old binary until it is restarted.
+A program that is running keeps running the old binary until it is restarted. After an
+upgrade `themed` must be restarted (`systemctl --user restart themed`); until then, if the old one
+is from before the light and dark picks, the picker shows "themed needs a restart" and changes
+nothing. On its first start the new one [works out the two picks](themed/API.md#state-files) from
+the scheme you had saved.
 
-Four products need one more step:
+Five products need one more step:
 
 - **notifications**: let D-Bus start it on demand.
   `install -Dm644 notifications/assets/org.freedesktop.Notifications.service ~/.local/share/dbus-1/services/org.freedesktop.Notifications.service`
@@ -164,6 +170,36 @@ Four products need one more step:
   `mkdir -p ~/.config/sunsetr && cp -rn brightness-panel/assets/sunsetr/. ~/.config/sunsetr/`
   The sample config's coordinates are Seattle's; the panel replaces them with the weather
   popup's place once one is chosen.
+
+**The desktop portal (optional).** These steps make `themed` the source of the light/dark
+preference and the accent colour that other applications get from xdg-desktop-portal. Before you
+run them:
+
+- The second command **replaces** a `sway-portals.conf` of your own. If you have one, skip that
+  command and add `org.freedesktop.impl.portal.Settings=rustop;gtk` under your file's
+  `[preferred]` section instead. If you do run it, the file it replaces is kept beside the new one
+  as `sway-portals.conf.~1~` (then `.~2~` and so on).
+- The third command restarts the portal, which ends a running screen share or an open file dialog.
+
+From the repository root:
+
+```sh
+install -Dm644 themed/portal/rustop.portal ~/.local/share/xdg-desktop-portal/portals/rustop.portal
+install --backup=numbered -Dm644 themed/portal/sway-portals.conf ~/.config/xdg-desktop-portal/sway-portals.conf
+systemctl --user restart xdg-desktop-portal
+```
+
+- If you keep `~/.config` in a dotfiles repository, add `sway-portals.conf` there.
+- [sway-portals.conf](themed/portal/sway-portals.conf) is for sway: it repeats the lines of the
+  system's `/usr/share/xdg-desktop-portal/sway-portals.conf` on Arch and adds the `Settings`
+  line. Another desktop needs its own file name (`<desktop>-portals.conf`) and its own base
+  lines.
+- Only `xdg-desktop-portal` needs the restart, not its backends.
+
+Without these steps the rustop programs still switch, and `themed` still sets GNOME's
+`color-scheme` with `gsettings`, so applications that read that setting through the gtk backend
+still follow light and dark. No other application gets the accent colour. With the steps done,
+stopping `themed` makes the portal fall back to the gtk backend at once.
 
 ## Sway setup
 
@@ -208,7 +244,7 @@ for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resi
 for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move position center
 ```
 
-The bar's line starts [themed](#themed) and waits until it is ready, so the saved scheme is
+The bar's line starts [themed](#themed) and waits until it is ready, so the scheme to use is
 settled before the bar is first drawn. The wait is at most 5 seconds (the unit's start
 timeout), and the bar starts even if `themed` fails or is not installed.
 
@@ -221,7 +257,7 @@ same rules:
 - **Toggle.** `<name>-toggle` closes the popup if it is open and starts it otherwise. The bar
   runs these scripts; you can bind them to keys too.
 - **Escape** goes back one step (a typed search, an open detail view), then closes the popup.
-  In [theme-panel](#theme-panel) it also puts the previous scheme back.
+  In [theme-panel](#theme-panel) it also puts back the previous picks and mode.
 - **Clicking elsewhere** closes it, but only when sway's config has `focus_follows_mouse no`;
   otherwise the pointer passing over another window would close it. A popup stays open while
   you are in the middle of something: typing a Wi-Fi password, writing a reply.
@@ -233,9 +269,23 @@ same rules:
 ## Themes
 
 All the programs take their colours from one [base16](https://github.com/tinted-theming/home)
-scheme, through the `rustop-theme` library. A switch repaints the running ones at once. The
-default is `gruvbox-dark-medium`. Pick a scheme in [theme-panel](#theme-panel); [themed](#themed)
-saves it.
+scheme, through the `rustop-theme` library. A switch repaints the running ones at once.
+
+You choose two schemes, a **light pick** and a **dark pick**, and a **mode** that says which is
+in use: Light, Dark or Auto. Set all three in [theme-panel](#theme-panel); [themed](#themed)
+saves them. To begin with the picks are `gruvbox-light-medium` and `gruvbox-dark-medium` and the
+mode is Dark.
+
+**Auto** uses the light pick from sunrise to sunset and the dark pick otherwise, at the place
+chosen in the [weather](#weather) popup. `themed` does this itself, with no window open: it sets
+one timer for the next sunrise or sunset and sleeps until then. With no place chosen, or no sun
+times from `weatherd`, day is 07:00 to 19:00 on the machine's clock. Details are in
+[themed/API.md](themed/API.md#auto).
+
+**Themes and schemes.** A scheme is one set of colours. The picker shows a light scheme and a
+dark scheme whose names differ only in `light`, `dark` or `night` as one theme. 15 of the
+built-in themes have both; Gruvbox dark pale, Tomorrow Night Eighties and Twilight are dark
+only. The two picks are free: the light one of one theme goes with the dark one of another.
 
 33 schemes are built in, dark and light:
 
@@ -254,25 +304,56 @@ MIT-licensed; see [SOURCE.md](rustop-theme/schemes/SOURCE.md).
 older flat one) in `~/.config/rustop/themes/` (`$XDG_CONFIG_HOME/rustop/themes/`). Its file name
 without `.yaml` is its id, and a file with a built-in's id replaces the built-in. A file missing
 one of the 16 colours, or larger than 64 KiB, is skipped. Reopen the picker to see a new file.
-The folder is not watched: after editing the scheme in use, select it again (click its row in
-the picker, or send a `set` of the same id) to re-apply it everywhere.
+The folder is not watched: after editing a scheme in use, apply it again (click its colour
+strip in the picker, or send `{"choose":{}}`) to re-apply it everywhere. If the file of a picked
+scheme is missing, unreadable or of the other kind when `themed` starts, accepts a change or
+switches at sunrise or sunset, the default replaces that pick for good: mend the file, then pick
+the scheme again.
+
+Two files whose ids differ only by the words `light`, `dark` or `night` between hyphens
+(`mine-light.yaml` and `mine-dark.yaml`) make one theme, provided they are exactly two and one is
+light and the other dark, judged by their colours. Built-in schemes count towards the two: a
+light `twilight-light.yaml` joins the built-in Twilight as one theme, while a `solarized-night.yaml`
+makes three, which splits Solarized into three single-scheme themes. A scheme with no pair is a
+light-only or dark-only theme of its own.
 
 **Readability.** Colours come from the scheme. Where text would fall below a 3:1 contrast ratio
 against its background they are adjusted, so a few colours in some schemes differ, and secondary
 text is a blend of two of the scheme's greys.
 
-**From a script.** Send `themed` a `set` request (the whole protocol is in
-[themed/API.md](themed/API.md)):
+### The rest of the desktop
+
+`themed` also tells other applications what rustop is showing:
+
+| What | How | Needs |
+|---|---|---|
+| Light or dark preference | The portal's `org.freedesktop.appearance` `color-scheme` | The [portal steps](#install) |
+| Accent colour, the scheme's | The portal's `org.freedesktop.appearance` `accent-color` | The [portal steps](#install) |
+| Light or dark preference | GNOME's `org.gnome.desktop.interface color-scheme`, set with `gsettings` to `prefer-dark` or `prefer-light` | `gsettings` |
+
+Applications set to follow the system's appearance read these, such as libadwaita applications
+and browsers set to follow the device. That is all they get: sway, the terminal, GTK and Qt
+colours, contrast and fonts are left as they are. (This was checked by watching the portal's
+signals, not with real GTK or Qt applications.)
+
+### From a script
+
+Send `themed` a request (the whole protocol is in [themed/API.md](themed/API.md)):
 
 ```sh
-printf '{"set":"solarized-light"}\n' | socat - UNIX-CONNECT:"$XDG_RUNTIME_DIR/themed.sock"
+sock="$XDG_RUNTIME_DIR/themed.sock"
+# Follow the sun
+printf '{"choose":{"mode":"auto"}}\n' | socat - UNIX-CONNECT:"$sock"
+# Change both picks, leaving the mode alone
+printf '{"choose":{"light":"solarized-light","dark":"twilight"}}\n' | socat - UNIX-CONNECT:"$sock"
+# Show one scheme now: it becomes the pick of its kind, and the mode follows (this ends auto)
+printf '{"set":"solarized-light"}\n' | socat - UNIX-CONNECT:"$sock"
 ```
 
-The chosen id is kept on one line in `~/.local/state/rustop/theme`
-(`$XDG_STATE_HOME/rustop/theme`). Treat that file as read only: `themed` is the one that writes
-it. If `themed` is not running, the programs keep their colours and only switching stops.
-
-sway itself, the terminal and other applications are not themed.
+The id of the scheme in use is kept on one line in `~/.local/state/rustop/theme`
+(`$XDG_STATE_HOME/rustop/theme`), and the picks and mode in `choice` beside it. Treat both files
+as read only: `themed` is the one that writes them. If `themed` is not running, the programs
+keep their colours and only switching stops.
 
 ## statusbar
 
@@ -623,32 +704,63 @@ cannot hibernate. If a command cannot be started, its row turns red and says so.
 
 ## theme-panel
 
-Picks the colour scheme for all the programs.
+Picks the light scheme, the dark scheme and the mode for all the programs.
 
-![The theme picker: dark schemes listed with their colours, the current one marked](theme-panel/docs/screenshots/theme-panel.png)
+![The theme picker: a Light, Dark and Auto switch with Dark selected, then themes in three groups with their colour strips. Paper, a user's light-only scheme, is ticked; Gruvbox medium has a half mark and its dark strip outlined; the others are empty](theme-panel/docs/screenshots/theme-panel.png)
 
-The schemes are listed by name in two groups, Dark and Light, each with a strip of its
-background and eight hues. A dot marks the saved one.
+*A mixed choice: a light-only scheme of the user's own ("Paper", added for this picture; none is
+built in) as the light pick, the dark half of Gruvbox medium as the dark pick (in Auto: by day
+and by night).*
 
-- Up and Down, or a click, apply a scheme at once, so you see it on everything that is open.
-- Enter closes the popup and keeps the scheme. So does `theme-panel-toggle`, and clicking
+At the top is the Light / Dark / Auto switch. Below it the themes are listed by name in up to
+three groups: **Themes** (those with a light and a dark scheme), **Light** (light only) and
+**Dark** (dark only). A group with nothing in it is not shown, so without schemes of your own
+there is no Light group. A theme's strips show the background and eight hues, the light scheme
+in the left column and the dark one in the right.
+
+| To | Mouse | Keys |
+|---|---|---|
+| Move the highlight (changes nothing) | | Up, Down |
+| Set both picks from a theme | Click its row | Space |
+| Set only the light pick | Click its light strip | L |
+| Set only the dark pick | Click its dark strip | D |
+| Change the mode | Click a segment of the switch | Left, Right |
+
+**Each strip of a theme can be clicked on its own.** Nothing on screen says so except the
+pointer, which turns into a hand over a strip. A theme with one scheme sets that one pick from
+anywhere on its row.
+
+The mark beside a theme is a tick when it supplies both picks (or is a single scheme that is
+picked), a dash when it supplies one of the two, and empty otherwise. A picked strip is
+outlined. Everything applies at once, though a pick the mode is not using shows only when the
+mode turns to it. A held Space, L or D acts once.
+
+- Enter closes the popup and keeps the choice. So does `theme-panel-toggle`, and clicking
   elsewhere.
-- Escape puts back the scheme that was in use when the popup opened, then closes.
+- Escape puts back both picks and the mode found when the popup opened, then closes.
+- The buttons at the top right are Detach and Close. A detached picker is a tiled column; it
+  closes from × (or the toggle script) only, not on Enter, Escape or a click elsewhere.
 
 It switches through [themed](#themed). Without it the list still shows, under the line
-"themed isn't running", and choosing changes nothing. See [Sway setup](#sway-setup) for its
-key and window rule.
+"themed isn't running", and nothing can be chosen; "themed needs a restart" means that an older
+`themed` is still running after an [upgrade](#install). See [Sway setup](#sway-setup) for its key
+and window rule.
 
 ## themed
 
-The theme daemon, the one writer of the saved scheme. It listens on
-`$XDG_RUNTIME_DIR/themed.sock` for three requests: `get` (the scheme in use), `set` (switch)
-and `list` (all schemes); the protocol is in [themed/API.md](themed/API.md). The programs do not
-talk to it: they watch the saved file, so they keep their colours when it is down.
+The theme daemon, the one writer of the picks, the mode and the scheme in use. It listens on
+`$XDG_RUNTIME_DIR/themed.sock` for four requests: `get` (what is chosen and in use), `choose`
+(change the picks or the mode), `set` (show one scheme) and `list` (all schemes); the protocol
+is in [themed/API.md](themed/API.md). The programs do not talk to it: they watch the saved file,
+so they keep their colours when it is down.
 
-At startup it writes the default over a missing or unknown choice, then tells systemd it is
-ready, which is what lets the bar wait for it. It takes no arguments and has no config file;
-its log is in `journalctl --user -u themed`.
+It also switches at sunrise and sunset in auto, and serves the light/dark and accent settings to
+[the rest of the desktop](#the-rest-of-the-desktop). If there is no session D-Bus, or another
+program has its portal name, it says so in its log and carries on without the portal part.
+
+At startup it writes the scheme to use, repairing a missing or unusable choice, then tells
+systemd it is ready, which is what lets the bar wait for it. It takes no arguments and has no
+config file; its log is in `journalctl --user -u themed`.
 
 A second `themed` exits at once. So if you start one by hand and then start the systemd unit,
 the unit's instance exits, and systemd retries it every 5 seconds until you stop the one you

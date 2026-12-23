@@ -1,10 +1,19 @@
 # theme-panel
 
 A small popup for the sway desktop (Rust + eframe, colours from the
-[shared theme](../README.md#themes)) that picks that theme's scheme. It lists the built-in and
-user schemes, Dark then Light, and switches through [themed](../themed/README.md).
+[shared theme](../README.md#themes)) that picks that theme's light scheme, dark scheme and mode,
+and switches through [themed](../themed/README.md).
 
-![The theme picker](docs/screenshots/theme-panel.png)
+![The theme picker: the Light, Dark and Auto switch and the themes in three groups. A sample light-only scheme is ticked and Gruvbox medium, supplying the dark pick, has a half mark](docs/screenshots/theme-panel.png)
+
+"Paper" in the picture is a sample user scheme; no light-only scheme is built in.
+
+The switch at the top is the mode. The themes below are in three groups, each sorted by name:
+"Themes" (a light and a dark scheme), "Light" (light only) and "Dark" (dark only). An empty
+group is not shown.
+
+A tick beside a theme means it supplies both picks (a single-scheme theme: that it is picked), a
+dash that it supplies one of the two. The outlined strip is the picked one.
 
 ## Opening it
 
@@ -19,15 +28,24 @@ for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resi
 
 The position is for a single 5120x1440 output.
 
-- Up and Down, or a click, apply a scheme at once.
-- Enter closes and keeps it. So does clicking elsewhere, when sway focuses on click.
-- Escape restores the scheme that was in use when the popup opened, then closes.
+- A click on a row, or Space on the highlighted one, sets both picks from that theme (a
+  single-scheme theme sets its one pick).
+- A click on one strip, or `L` / `D`, sets only the light or only the dark pick. **One strip can
+  be clicked on its own**; only the pointer, a hand over a strip, says so.
+- Up and Down move the highlight and change nothing. Left and Right move the switch and apply at
+  once. A held Space, `L` or `D` acts once.
+- Enter closes and keeps the choice. So does clicking elsewhere, when sway focuses on click.
+- Escape restores both picks and the mode found when the popup opened, then closes.
 - The buttons at the top right: × closes; Detach turns the popup into a tiled column at the
-  edge of the workspace (`scripts/theme-panel-detach`). It is one-way, and a detached window closes
-  from × only: Enter, Escape and a click elsewhere leave it open.
+  edge of the workspace (`scripts/theme-panel-detach`). It is one-way, and a detached window does
+  not close on Enter, Escape or a click elsewhere: use × or `theme-panel-toggle`.
 
-Without `themed` it shows "themed isn't running" and choosing changes nothing. Only one instance
-runs (lock in `$XDG_RUNTIME_DIR`).
+Without `themed` it shows "themed isn't running" and nothing can be chosen. "themed needs a
+restart" means that `themed` answered but the reply could not be read, as when an older one is
+still running after an upgrade: run `systemctl --user restart themed`. Until then nothing can be
+chosen either.
+
+Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
 
 ## Build and install
 
@@ -43,9 +61,10 @@ cargo test                  # unit tests; themed need not be running
 
 Windows and clicks are tested on the headless sway from `~/widgets/rustop/statusbar/scripts/headless`.
 Export `XDG_STATE_HOME` and `XDG_CONFIG_HOME` to scratch directories first: the saved theme is shared by the whole desktop.
+A `themed` started there also needs the settings in [its README](../themed/README.md#tests), or it changes the real desktop's light/dark setting.
 
 | File | What it holds |
 |---|---|
-| `src/model.rs` | The list, the selection, and Escape's restore |
+| `src/model.rs` | The list and its groups, the highlight, the picks and mode, and Escape's restore |
 | `src/ui.rs` | The window, and the thread that talks to `themed` |
 | `src/sway_focus.rs`, `src/lock.rs` | Shared with the other widgets: close on click-away, single instance |

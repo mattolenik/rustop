@@ -10,6 +10,11 @@ use std::time::Duration;
 pub enum Request {
     Get,
     Set(String),
+    Choose {
+        light: Option<String>,
+        dark: Option<String>,
+        mode: Option<String>,
+    },
     List,
 }
 
@@ -20,9 +25,22 @@ pub struct Info {
     pub dark: bool,
 }
 
+/// The choice and the scheme in effect.
+#[derive(Debug, Clone, PartialEq)]
+pub struct State {
+    pub light_id: String,
+    pub dark_id: String,
+    pub mode: String,
+    /// `None` unless the mode is auto.
+    pub day: Option<bool>,
+    pub id: String,
+    pub name: String,
+    pub dark: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
-    Current(Info),
+    Current(State),
     Schemes(Vec<Info>),
     Error(String),
 }
@@ -32,6 +50,14 @@ impl Request {
         match self {
             Self::Get => json!({"get": "current"}),
             Self::Set(id) => json!({"set": id}),
+            Self::Choose { light, dark, mode } => {
+                let keys = [("light", light), ("dark", dark), ("mode", mode)];
+                let given: serde_json::Map<_, _> = keys
+                    .into_iter()
+                    .filter_map(|(k, v)| Some((k.to_owned(), v.clone()?.into())))
+                    .collect();
+                json!({"choose": given})
+            }
             Self::List => json!({"list": "schemes"}),
         }
     }
@@ -43,12 +69,30 @@ impl Request {
         let (Some((key, arg)), None) = (keys.next(), keys.next()) else {
             return Err("expected an object with one key".into());
         };
+        if key == "choose" {
+            return Self::parse_choose(arg);
+        }
         match (key.as_str(), arg.as_str()) {
             ("get", Some("current")) => Ok(Self::Get),
             ("set", Some(id)) => Ok(Self::Set(id.into())),
             ("list", Some("schemes")) => Ok(Self::List),
             _ => Err("unknown request".into()),
         }
+    }
+
+    fn parse_choose(arg: &Value) -> Result<Self, String> {
+        let keys = arg.as_object().ok_or("choose takes an object")?;
+        let (mut light, mut dark, mut mode) = (None, None, None);
+        for (key, value) in keys {
+            let slot = match key.as_str() {
+                "light" => &mut light,
+                "dark" => &mut dark,
+                "mode" => &mut mode,
+                _ => return Err(format!("unknown key \"{key}\"")),
+            };
+            *slot = Some(value.as_str().ok_or("expected a string")?.to_owned());
+        }
+        Ok(Self::Choose { light, dark, mode })
     }
 }
 
@@ -66,11 +110,41 @@ impl Info {
     }
 }
 
+impl State {
+    fn to_value(&self) -> Value {
+        json!({
+            "light_id": self.light_id,
+            "dark_id": self.dark_id,
+            "mode": self.mode,
+            "day": self.day,
+            "id": self.id,
+            "name": self.name,
+            "dark": self.dark,
+        })
+    }
+
+    fn from_value(v: &Value) -> Option<Self> {
+        let day = match &v["day"] {
+            Value::Null => None,
+            day => Some(day.as_bool()?),
+        };
+        Some(Self {
+            light_id: v["light_id"].as_str()?.into(),
+            dark_id: v["dark_id"].as_str()?.into(),
+            mode: v["mode"].as_str()?.into(),
+            day,
+            id: v["id"].as_str()?.into(),
+            name: v["name"].as_str()?.into(),
+            dark: v["dark"].as_bool()?,
+        })
+    }
+}
+
 impl Reply {
     pub(crate) fn to_value(&self) -> Value {
         match self {
-            Self::Current(info) => {
-                let mut v = info.to_value();
+            Self::Current(state) => {
+                let mut v = state.to_value();
                 v["ok"] = true.into();
                 v
             }
@@ -92,8 +166,22 @@ impl Reply {
                 .map(Info::from_value)
                 .collect::<Option<_>>()
                 .map(Self::Schemes),
-            None => Info::from_value(v).map(Self::Current),
+            None => State::from_value(v).map(Self::Current),
         }
+    }
+
+    /// `InvalidData` means that `themed` answered with something else, as an older one does;
+    /// no failure to reach it has that kind.
+    fn parse(line: &str) -> io::Result<Self> {
+        if line.is_empty() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        serde_json::from_str(line)
+            .ok()
+            .and_then(|v| Self::from_value(&v))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, format!("bad reply: {line:?}"))
+            })
     }
 }
 
@@ -116,10 +204,7 @@ pub fn request_at(path: &Path, req: &Request) -> io::Result<Reply> {
     (&stream).write_all(format!("{}\n", req.to_value()).as_bytes())?;
     let mut line = String::new();
     BufReader::new(&stream).read_line(&mut line)?;
-    serde_json::from_str(&line)
-        .ok()
-        .and_then(|v| Reply::from_value(&v))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("bad reply: {line:?}")))
+    Reply::parse(&line)
 }
 
 #[cfg(test)]
@@ -135,12 +220,45 @@ mod tests {
         }
     }
 
+    fn state(day: Option<bool>) -> State {
+        State {
+            light_id: "solarized-light".into(),
+            dark_id: "twilight".into(),
+            mode: "auto".into(),
+            day,
+            id: "twilight".into(),
+            name: "Twilight".into(),
+            dark: true,
+        }
+    }
+
+    fn state_wire(day: Value) -> Value {
+        json!({"ok": true, "light_id": "solarized-light", "dark_id": "twilight", "mode": "auto",
+               "day": day, "id": "twilight", "name": "Twilight", "dark": true})
+    }
+
     #[test]
     fn request_wire_format() {
         for (req, wire) in [
             (Request::Get, r#"{"get":"current"}"#),
             (Request::Set("twilight".into()), r#"{"set":"twilight"}"#),
             (Request::List, r#"{"list":"schemes"}"#),
+            (
+                Request::Choose {
+                    light: Some("a".into()),
+                    dark: Some("b".into()),
+                    mode: Some("auto".into()),
+                },
+                r#"{"choose":{"dark":"b","light":"a","mode":"auto"}}"#,
+            ),
+            (
+                Request::Choose {
+                    light: None,
+                    dark: None,
+                    mode: None,
+                },
+                r#"{"choose":{}}"#,
+            ),
         ] {
             assert_eq!(req.to_value().to_string(), wire);
             assert_eq!(Request::parse(wire), Ok(req));
@@ -153,6 +271,11 @@ mod tests {
             r#"{"set":1}"#,
             r#"{"list":"all"}"#,
             r#"{"get":"current","x":1}"#,
+            r#"{"choose":"light"}"#,
+            r#"{"choose":{"hue":"a"}}"#,
+            r#"{"choose":{"mode":1}}"#,
+            r#"{"choose":{"light":null}}"#,
+            r#"{"choose":{},"x":1}"#,
         ] {
             assert!(Request::parse(bad).is_err(), "{bad}");
         }
@@ -161,10 +284,8 @@ mod tests {
     #[test]
     fn reply_wire_format() {
         for (reply, wire) in [
-            (
-                Reply::Current(info()),
-                json!({"ok": true, "id": "twilight", "name": "Twilight", "dark": true}),
-            ),
+            (Reply::Current(state(None)), state_wire(Value::Null)),
+            (Reply::Current(state(Some(false))), state_wire(false.into())),
             (
                 Reply::Schemes(vec![info()]),
                 json!({"ok": true, "schemes": [{"id": "twilight", "name": "Twilight", "dark": true}]}),
@@ -178,5 +299,17 @@ mod tests {
             assert_eq!(Reply::from_value(&wire), Some(reply));
         }
         assert_eq!(Reply::from_value(&json!({"ok": true})), None);
+    }
+
+    #[test]
+    fn an_unreadable_reply_is_invalid_data() {
+        let kind = |line| Reply::parse(line).unwrap_err().kind();
+        // What `themed` answered before there were picks and a mode.
+        let old = r#"{"dark":true,"id":"twilight","name":"Twilight","ok":true}"#;
+        for line in [old, "not json", "\n"] {
+            assert_eq!(kind(line), io::ErrorKind::InvalidData, "{line:?}");
+        }
+        // Closed without an answer, so not a reply at all.
+        assert_eq!(kind(""), io::ErrorKind::UnexpectedEof);
     }
 }
