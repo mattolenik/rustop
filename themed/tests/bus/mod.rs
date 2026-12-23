@@ -72,6 +72,8 @@ pub struct Session {
     pub live: AtomicBool,
     /// How often the session was asked for, which every update does once, first.
     pub checks: AtomicUsize,
+    /// How often an update or a restore waited.
+    pub sleeps: AtomicUsize,
     /// The value of `high-contrast`.
     pub high_contrast: AtomicBool,
 }
@@ -103,6 +105,7 @@ pub fn pretend_export(
         desktop: Mutex::new(desktop),
         live: true.into(),
         checks: 0.into(),
+        sleeps: 0.into(),
         high_contrast: false.into(),
     });
     let settings = [
@@ -153,7 +156,9 @@ impl Tools for Pretend {
         }
     }
 
-    fn sleep(&self, _: Duration) {}
+    fn sleep(&self, _: Duration) {
+        self.session.sleeps.fetch_add(1, Ordering::SeqCst);
+    }
 
     fn has(&self, _: &str) -> bool {
         true

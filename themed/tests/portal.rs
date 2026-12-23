@@ -323,6 +323,14 @@ impl Apps {
         });
     }
 
+    /// Until updates and restores have waited `n` times since the last call, and no more.
+    fn expect_waits(&self, n: usize) {
+        let sleeps = &self.session.sleeps;
+        eventually("the waits", || sleeps.load(Ordering::SeqCst) >= n);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(sleeps.swap(0, Ordering::SeqCst), n);
+    }
+
     /// The unique name of the connection that has the name `org.gtk.Settings`.
     fn owner(&self) -> Option<String> {
         self.owner_of(GTK)
@@ -461,4 +469,37 @@ fn gtk_4_apps_are_told_to_read_their_files_again() {
     rig.desktop.publish(LIGHT, None);
     rig.expect_change("contrast", 0u32.into());
     rig.expect_change("contrast", 1u32.into());
+}
+
+/// Every update and restore has two waits after its writes; a new offer of the module adds one
+/// before them.
+#[test]
+fn an_update_waits_after_each_new_offer_only() {
+    let mut apps = Apps::new("gtk-waits", "sway", true);
+    let mut schemes = BUILTIN.iter();
+    let mut update = |apps: &mut Apps, waits| {
+        let (id, text) = schemes.next().unwrap();
+        apps.palette = Palette::from_scheme(&parse(id, text).unwrap());
+        apps.follow();
+        apps.expect_waits(waits);
+    };
+    update(&mut apps, 3);
+    update(&mut apps, 2);
+
+    apps.rig.desktop.publish(DARK, None);
+    apps.expect_waits(2);
+    eventually("no name", || apps.owner().is_none());
+    // While another program has the name, `themed` offers nothing.
+    apps.rig.client.request_name(GTK).unwrap();
+    update(&mut apps, 3);
+    apps.rig.client.release_name(GTK).unwrap();
+    update(&mut apps, 3);
+    update(&mut apps, 2);
+}
+
+#[test]
+fn without_the_module_no_update_waits_for_it() {
+    let apps = Apps::new("gtk-no-wait", "sway", false);
+    apps.follow();
+    apps.expect_waits(2);
 }

@@ -136,17 +136,20 @@ pub fn unavailable(p: &Paths, t: &dyn Tools) -> Vec<String> {
 
 /// Makes other apps show `palette`. Returns the session and what failed or was skipped, or `None`
 /// if the session is not sway, where it changes nothing. `begin` is called in a sway session,
-/// before anything is written. `reread` must make GTK 4 apps read their colours again; it is given
+/// before anything is written, and returns whether apps now need a moment to load the reload module.
+/// `reread` must make GTK 4 apps read their colours again; it is given
 /// whether the user has high contrast on.
 pub fn update(
     p: &Paths,
     t: &dyn Tools,
     palette: &Palette,
-    begin: impl FnOnce(),
+    begin: impl FnOnce() -> bool,
     reread: impl FnOnce(bool),
 ) -> Option<(Session, Vec<String>)> {
     let session = session(t, LIMIT)?;
-    begin();
+    if begin() {
+        t.sleep(SETTLE);
+    }
     let originals = match originals(p, t) {
         Ok(originals) => originals,
         Err(note) => return Some((session, vec![note])),
@@ -362,7 +365,11 @@ mod tests {
 
     /// Logs the two callbacks among the commands and sleeps.
     fn update(p: &Paths, t: &Fake, palette: &Palette) -> Option<(Session, Vec<String>)> {
-        super::update(p, t, palette, || t.record("begin"), |on| reread(t, on))
+        let begin = || {
+            t.record("begin");
+            false
+        };
+        super::update(p, t, palette, begin, |on| reread(t, on))
     }
 
     fn restore(p: &Paths, t: &Fake) {
@@ -473,14 +480,54 @@ mod tests {
             begun += 1;
             assert_eq!(t.take_log(), [CHECK]);
             assert_eq!(snapshot(&t.dir), before);
+            false
         };
         super::update(&p, &t, &palette(true, 0), begin, |_| ());
         assert_eq!(begun, 1);
         assert_ne!(snapshot(&t.dir), before);
 
         t.environment = "XDG_CURRENT_DESKTOP=KDE\n".into();
-        super::update(&p, &t, &palette(true, 1), || begun += 1, |_| ());
+        let begin = || {
+            begun += 1;
+            true
+        };
+        super::update(&p, &t, &palette(true, 1), begin, |_| ());
         assert_eq!(begun, 1);
+        assert_eq!(t.take_log().last().unwrap(), CHECK);
+    }
+
+    /// The log of an update whose `begin` returns `new_offer`.
+    fn offering(t: &Fake, new_offer: bool, palette: &Palette) -> Vec<String> {
+        let begin = || {
+            t.record("begin");
+            new_offer
+        };
+        super::update(&t.paths(), t, palette, begin, |on| reread(t, on));
+        t.take_actions()
+    }
+
+    #[test]
+    fn the_first_update_waits_for_apps_to_load_the_module() {
+        let t = Fake::new("offer-wait");
+        let log = offering(&t, true, &palette(true, 0));
+        let start = [
+            CHECK,
+            "begin",
+            "sleep 200",
+            "plasma-apply-colorscheme RustopA",
+        ];
+        assert_eq!(log[..4], start);
+    }
+
+    #[test]
+    fn a_later_update_does_not_wait_again() {
+        let t = Fake::new("offer-again");
+        offering(&t, true, &palette(true, 0));
+        let log = offering(&t, false, &palette(true, 1));
+        assert_eq!(
+            log[..3],
+            [CHECK, "begin", "plasma-apply-colorscheme RustopB"]
+        );
     }
 
     #[test]

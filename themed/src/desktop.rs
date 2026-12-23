@@ -9,6 +9,7 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use zbus::Address;
@@ -81,8 +82,10 @@ impl Desktop {
     pub fn start(bus: Option<String>, run: Runner, export: Option<Arc<Export>>) -> Desktop {
         let address = bus;
         let (bus, messages) = channel();
+        let offered = Arc::new(AtomicBool::new(false));
+        let has_name = offered.clone();
         std::thread::spawn(move || {
-            if let Err(e) = serve(address, &messages) {
+            if let Err(e) = serve(address, &messages, &has_name) {
                 eprintln!("themed: portal: {e}; carrying on without it");
             }
         });
@@ -92,7 +95,7 @@ impl Desktop {
         let apps = Arc::new(apps);
         if let Some(export) = export {
             let (bus, own) = (bus.clone(), Arc::downgrade(&apps));
-            std::thread::spawn(move || keep_apps_in_step(&export, &messages, &own, &bus));
+            std::thread::spawn(move || keep_apps_in_step(&export, &messages, &own, &bus, &offered));
         }
         Desktop { bus, gnome, apps }
     }
@@ -108,12 +111,13 @@ impl Desktop {
     }
 }
 
-/// `own` sends into `messages`.
+/// `own` sends into `messages`. `offered` is whether the bus thread has the name `org.gtk.Settings`.
 fn keep_apps_in_step(
     export: &Arc<Export>,
     messages: &Receiver<AppsMessage>,
     own: &Weak<Sender<AppsMessage>>,
     bus: &Sender<Message>,
+    offered: &AtomicBool,
 ) {
     let (paths, tools) = (&export.paths, &*export.tools);
     let mut logged = HashSet::new();
@@ -145,10 +149,10 @@ fn keep_apps_in_step(
         };
         // Before the files are written: the module does not look at them when it is loaded, only
         // when they change after that.
-        // shortcut: apps get only the time the Qt step takes to load it, so without
-        // `plasma-apply-colorscheme` they miss this update; wait here if that matters.
         let offer = || {
-            let _ = bus.send(Message::OfferModule(update::reload_module(paths)));
+            let (module, before) = (update::reload_module(paths), offered.load(Ordering::SeqCst));
+            let _ = bus.send(Message::OfferModule(module));
+            module && !before
         };
         let Some((session, notes)) = update::update(paths, tools, &palette, offer, reread) else {
             let _ = bus.send(Message::OfferModule(false));
@@ -195,8 +199,13 @@ fn keep_gnome_in_step(run: &Runner, published: &Receiver<Appearance>) {
     }
 }
 
-/// Announces what is published until the bus fails. zbus answers calls on a thread of its own.
-fn serve(bus: Option<String>, messages: &Receiver<Message>) -> zbus::Result<()> {
+/// Announces what is published until the bus fails. `has_name` is kept at whether this connection
+/// has the name `org.gtk.Settings`. zbus answers calls on a thread of its own.
+fn serve(
+    bus: Option<String>,
+    messages: &Receiver<Message>,
+    has_name: &AtomicBool,
+) -> zbus::Result<()> {
     let mut offered = false;
     // Before the name is taken: the portal must never find the name without an answer behind it.
     let first = loop {
@@ -237,6 +246,7 @@ fn serve(bus: Option<String>, messages: &Receiver<Message>) -> zbus::Result<()> 
         } else {
             connection.release_name(GTK_NAME).map(drop)
         };
+        has_name.store(offer && result.is_ok(), Ordering::SeqCst);
         // Not an error for the portal: `kded6` may have the name, and the next offer tries again.
         if let Err(e) = result
             && !logged
@@ -373,7 +383,6 @@ mod tests {
     use crate::export::{adw, breeze};
     use rustop_theme::{BUILTIN, Palette, parse};
     use std::fs;
-    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
     fn builtin(id: &str) -> Scheme {
