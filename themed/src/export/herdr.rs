@@ -31,8 +31,10 @@ pub fn json(p: &Palette) -> String {
     } else {
         p.strong
     };
-    let muted = hex(p.on(p.surface, p.subtle));
-    let dim = hex(p.on(p.surface, p.dim));
+    let muted = hex(p.on(p.raised, p.subtle));
+    let dim = hex(p.on(p.raised, p.dim));
+    // The sidebar writes its section labels in the status colours, on `chrome`.
+    let label = |c| hex(p.on(p.surface, c));
     let theme = json!({
         "background": hex(p.bg),
         "foreground": hex(p.text),
@@ -53,10 +55,10 @@ pub fn json(p: &Palette) -> String {
             "input": hex(p.faint),
             "accent": hex(p.accent),
             "ring": hex(p.accent),
-            "done": hex(p.accent),
+            "done": label(p.accent),
             "accent_foreground": hex(on_fill(p, p.accent)),
-            "working": hex(p.warn),
-            "blocked": hex(p.error),
+            "working": label(p.warn),
+            "blocked": label(p.error),
             "muted": muted,
             "dim": dim,
             "idle": dim,
@@ -164,6 +166,10 @@ mod tests {
             assert_eq!(ui("accent"), p.accent, "{id}");
             assert_eq!(ui("chrome"), p.surface, "{id}");
             assert_eq!([ui("surface"), ui("canvas")], [p.bg; 2], "{id}");
+            let raised = [ui("raised"), ui("selected"), ui("border")];
+            assert_eq!(raised, [p.raised; 3], "{id}");
+            assert_eq!(ui("popover"), p.surface, "{id}");
+            assert_eq!(ui("input"), p.faint, "{id}");
         }
     }
 
@@ -186,6 +192,11 @@ mod tests {
                 ("dim", "chrome"),
                 ("accent_foreground", "accent"),
                 ("solid_foreground", "solid"),
+                ("dim", "selected"),
+                ("muted", "selected"),
+                ("working", "chrome"),
+                ("blocked", "chrome"),
+                ("done", "chrome"),
             ] {
                 readable(ui(fg), ui(bg), &format!("{fg} on {bg}"));
             }
