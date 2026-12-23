@@ -1,23 +1,30 @@
 //! Makes the rest of the desktop follow: the XDG desktop portal, as one of its settings
-//! backends, and GNOME's own light/dark setting.
+//! backends, GNOME's own light/dark setting, and the colours of other toolkits' apps.
 
+use crate::export::{Export, update};
 use rustop_theme::{Palette, Scheme};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use zbus::Address;
 use zbus::address::transport::{Transport, UnixSocket};
 use zbus::blocking::connection::{Builder, Connection};
+use zbus::fdo::RequestNameFlags;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::Value;
 
 const NAME: &str = "org.freedesktop.impl.portal.desktop.rustop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const NAMESPACE: &str = "org.freedesktop.appearance";
+/// Where GTK 3 on Wayland looks for the modules to load.
+const GTK_NAME: &str = "org.gtk.Settings";
+const GTK_PATH: &str = "/org/gtk/Settings";
 
 /// What other programs are told about the scheme in effect.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,33 +51,132 @@ pub fn gsettings_args(dark: bool) -> [&'static str; 5] {
 /// Runs a command, program first, and waits for it.
 pub type Runner = Box<dyn Fn(&[&str]) -> io::Result<()> + Send>;
 
-/// Two threads, so that a stuck bus and a stuck command hold up neither each other nor
+/// What the bus thread is told.
+enum Message {
+    Appearance(Appearance),
+    /// Whether GTK 3 apps are to load KDE's module that reloads their colours.
+    OfferModule(bool),
+    /// GTK 4 apps are to read their colours again. Whether the user has high contrast on.
+    Reread(bool),
+}
+
+/// What the export thread is told.
+enum AppsMessage {
+    Follow(Option<Palette>),
+    /// The sway that listened on this socket closed its connection.
+    SessionEnded(PathBuf),
+}
+
+/// A thread each, so that a stuck bus and stuck commands hold up neither each other nor
 /// whoever publishes.
 pub struct Desktop {
-    portal: Sender<Appearance>,
+    bus: Sender<Message>,
     gnome: Sender<Appearance>,
+    /// The only strong one, so that a thread waiting for sway's end does not keep the export thread.
+    apps: Arc<Sender<AppsMessage>>,
 }
 
 impl Desktop {
-    /// Serves on the bus at the address `bus`, or on the session bus. Returns at once; nothing
-    /// is done until the first `publish`.
-    pub fn start(bus: Option<String>, run: Runner) -> Desktop {
-        let (portal, published) = channel();
+    /// Serves on the bus at the address `bus`, or on the session bus. Returns at once, and
+    /// does nothing until the first `publish`.
+    pub fn start(bus: Option<String>, run: Runner, export: Option<Arc<Export>>) -> Desktop {
+        let address = bus;
+        let (bus, messages) = channel();
+        let offered = Arc::new(AtomicBool::new(false));
+        let has_name = offered.clone();
         std::thread::spawn(move || {
-            if let Err(e) = serve(bus, &published) {
+            if let Err(e) = serve(address, &messages, &has_name) {
                 eprintln!("themed: portal: {e}; carrying on without it");
             }
         });
         let (gnome, published) = channel();
         std::thread::spawn(move || keep_gnome_in_step(&run, &published));
-        Desktop { portal, gnome }
+        let (apps, messages) = channel();
+        let apps = Arc::new(apps);
+        if let Some(export) = export {
+            let (bus, own) = (bus.clone(), Arc::downgrade(&apps));
+            std::thread::spawn(move || keep_apps_in_step(&export, &messages, &own, &bus, &offered));
+        }
+        Desktop { bus, gnome, apps }
     }
 
-    /// Only hands `a` over, so it never waits.
-    pub fn publish(&self, a: Appearance) {
-        // The portal's thread is gone if there is no bus.
-        let _ = self.portal.send(a);
+    /// Only hands its arguments over, so it never waits. `follow` is what other toolkits' apps
+    /// are to show; with `None` they get back what they had before.
+    pub fn publish(&self, a: Appearance, follow: Option<Palette>) {
+        // The bus thread is gone if there is no bus.
+        let _ = self.bus.send(Message::Appearance(a));
         let _ = self.gnome.send(a);
+        // Nor is there a thread for this without an `Export`.
+        let _ = self.apps.send(AppsMessage::Follow(follow));
+    }
+}
+
+/// `own` sends into `messages`. `offered` is whether the bus thread has the name `org.gtk.Settings`.
+fn keep_apps_in_step(
+    export: &Arc<Export>,
+    messages: &Receiver<AppsMessage>,
+    own: &Weak<Sender<AppsMessage>>,
+    bus: &Sender<Message>,
+    offered: &AtomicBool,
+) {
+    let (paths, tools) = (&export.paths, &*export.tools);
+    let mut logged = HashSet::new();
+    let mut watched = HashSet::new();
+    let mut follow = None;
+    let reread = |high_contrast| {
+        let _ = bus.send(Message::Reread(high_contrast));
+    };
+    while let Ok(first) = messages.recv() {
+        let mut published = false;
+        // An update takes most of a second, so only the newest is worth one.
+        for message in std::iter::once(first).chain(messages.try_iter()) {
+            match message {
+                AppsMessage::Follow(newer) => {
+                    follow = newer;
+                    published = true;
+                }
+                AppsMessage::SessionEnded(socket) => {
+                    watched.remove(&socket);
+                }
+            }
+        }
+        let Some(palette) = follow else {
+            if published {
+                update::restore(paths, tools, reread);
+                let _ = bus.send(Message::OfferModule(false));
+            }
+            continue;
+        };
+        // Before the files are written: the module does not look at them when it is loaded, only
+        // when they change after that.
+        let offer = || {
+            let (module, before) = (update::reload_module(paths), offered.load(Ordering::SeqCst));
+            let _ = bus.send(Message::OfferModule(module));
+            module && !before
+        };
+        let Some((session, notes)) = update::update(paths, tools, &palette, offer, reread) else {
+            let _ = bus.send(Message::OfferModule(false));
+            continue;
+        };
+        for note in notes {
+            if !logged.contains(&note) {
+                eprintln!("themed: apps: {note}");
+                logged.insert(note);
+            }
+        }
+        // Not after a mere `SessionEnded`: a socket that closes at once would go round for ever.
+        if published
+            && let Some(socket) = session.socket
+            && watched.insert(socket.clone())
+        {
+            let (export, own) = (export.clone(), own.clone());
+            std::thread::spawn(move || {
+                export.tools.wait_closed(&socket);
+                if let Some(own) = own.upgrade() {
+                    let _ = own.send(AppsMessage::SessionEnded(socket));
+                }
+            });
+        }
     }
 }
 
@@ -93,20 +199,32 @@ fn keep_gnome_in_step(run: &Runner, published: &Receiver<Appearance>) {
     }
 }
 
-/// Announces what is published until the bus fails. zbus answers calls on a thread of its own.
-fn serve(bus: Option<String>, published: &Receiver<Appearance>) -> zbus::Result<()> {
+/// Announces what is published until the bus fails. `has_name` is kept at whether this connection
+/// has the name `org.gtk.Settings`. zbus answers calls on a thread of its own.
+fn serve(
+    bus: Option<String>,
+    messages: &Receiver<Message>,
+    has_name: &AtomicBool,
+) -> zbus::Result<()> {
+    let mut offered = false;
     // Before the name is taken: the portal must never find the name without an answer behind it.
-    let Ok(first) = published.recv() else {
-        return Ok(());
+    let first = loop {
+        match messages.recv() {
+            Ok(Message::Appearance(a)) => break a,
+            Ok(Message::OfferModule(offer)) => offered = offer,
+            Ok(Message::Reread(_)) => {}
+            Err(_) => return Ok(()),
+        }
     };
     let current = Arc::new(Mutex::new(first));
     let address = match &bus {
         Some(address) => address.parse()?,
         None => Address::session()?,
     };
-    // The builder serves the object before it asks for the name.
+    // The builder serves the objects before it asks for the name.
     let connection: Connection = Builder::async_io_unix_stream(connect(&address)?)
         .serve_at(PATH, Settings(current.clone()))?
+        .serve_at(GTK_PATH, GtkSettings)?
         .allow_name_replacements(false)
         .replace_existing_names(false)
         .name(NAME)?
@@ -117,7 +235,45 @@ fn serve(bus: Option<String>, published: &Receiver<Appearance>) -> zbus::Result<
     for (key, value) in values(first) {
         announce(key, value)?;
     }
-    for new in published {
+    let mut logged = false;
+    let mut offer_module = |offer| {
+        // zbus knows whether it has the name, and asks the bus only for a change.
+        let result = if offer {
+            let flags = RequestNameFlags::DoNotQueue.into();
+            connection
+                .request_name_with_flags(GTK_NAME, flags)
+                .map(drop)
+        } else {
+            connection.release_name(GTK_NAME).map(drop)
+        };
+        has_name.store(offer && result.is_ok(), Ordering::SeqCst);
+        // Not an error for the portal: `kded6` may have the name, and the next offer tries again.
+        if let Err(e) = result
+            && !logged
+        {
+            eprintln!("themed: {GTK_NAME}: {e}; not reported again");
+            logged = true;
+        }
+    };
+    offer_module(offered);
+    for message in messages {
+        let new = match message {
+            Message::Appearance(new) => new,
+            Message::OfferModule(offer) => {
+                offer_module(offer);
+                continue;
+            }
+            Message::Reread(high_contrast) => {
+                // GTK 4 and libadwaita apps read their colour files again when this changes, so
+                // it must change and end as it was. An app that asks for it gets the gtk
+                // backend's answer.
+                let now = u32::from(high_contrast);
+                for value in [1 - now, now] {
+                    let _ = announce("contrast", value.into());
+                }
+                continue;
+            }
+        };
         let old = std::mem::replace(&mut *lock(&current), new);
         for ((key, value), (_, before)) in values(new).into_iter().zip(values(old)) {
             if value != before {
@@ -210,10 +366,24 @@ impl Settings {
     ) -> zbus::Result<()>;
 }
 
+struct GtkSettings;
+
+#[zbus::interface(name = "org.gtk.Settings")]
+impl GtkSettings {
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn modules(&self) -> &'static str {
+        "colorreload-gtk-module"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export::fake::Fake;
+    use crate::export::{adw, breeze};
     use rustop_theme::{BUILTIN, Palette, parse};
+    use std::fs;
+    use std::time::{Duration, Instant};
 
     fn builtin(id: &str) -> Scheme {
         let text = BUILTIN.iter().find(|b| b.0 == id).unwrap().1;
@@ -254,5 +424,244 @@ mod tests {
         assert!(!matches(&["org.gnome.desktop.interface"]));
         assert!(!matches(&["org.freedesktop.appearanc"]));
         assert!(!matches(&["org.gnome.*"]));
+    }
+
+    const DARK: Appearance = Appearance {
+        dark: true,
+        accent: [0.0; 3],
+    };
+
+    fn palette(id: &str) -> Palette {
+        Palette::from_scheme(&builtin(id))
+    }
+
+    fn eventually(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// A `Desktop` without a bus whose export runs on pretend tools.
+    struct Rig {
+        fake: Arc<Fake>,
+        export: Arc<Export>,
+        desktop: Desktop,
+    }
+
+    impl Rig {
+        fn new(fake: Fake) -> Rig {
+            let fake = Arc::new(fake);
+            let export = Arc::new(Export {
+                paths: fake.paths(),
+                tools: Box::new(fake.clone()),
+            });
+            let bus = Some("unix:path=/nonexistent".into());
+            let desktop = Desktop::start(bus, Box::new(|_| Ok(())), Some(export.clone()));
+            Rig {
+                fake,
+                export,
+                desktop,
+            }
+        }
+
+        fn publish(&self, follow: Option<Palette>) {
+            self.desktop.publish(DARK, follow);
+        }
+
+        /// Waits until everything published is done, by the thread's end.
+        fn finish(self) -> Arc<Fake> {
+            drop(self.desktop);
+            eventually("the export thread ends", || {
+                Arc::strong_count(&self.export) == 1
+            });
+            self.fake
+        }
+    }
+
+    fn config(fake: &Fake, file: &str) -> String {
+        fs::read_to_string(fake.paths().config.join(file)).unwrap_or_default()
+    }
+
+    fn assert_originals(fake: &Fake) {
+        for (key, value) in [
+            ("gtk-theme", "Materia"),
+            ("icon-theme", "breeze"),
+            ("font-name", "Noto Sans  10"),
+            ("high-contrast", "false"),
+        ] {
+            assert_eq!(fake.setting(key), value, "{key}");
+        }
+        assert!(config(fake, "kdeglobals").contains("ColorScheme=BreezeDark\n"));
+        let left = fs::read_dir(fake.paths().state).unwrap().count();
+        assert_eq!(left, 0, "files in the state folder");
+    }
+
+    #[test]
+    fn export_follows_each_publish() {
+        let rig = Rig::new(Fake::new("follows"));
+        let [first, second] = ["twilight", "solarized-light"].map(palette);
+        rig.publish(Some(first));
+        eventually("the first scheme's colours", || {
+            config(&rig.fake, "gtk-4.0/rustop.css") == adw::css(&first)
+        });
+        rig.publish(Some(second));
+        let fake = rig.finish();
+        assert_eq!(config(&fake, "gtk-3.0/colors.css"), breeze::css(&second));
+        assert_eq!(config(&fake, "gtk-4.0/colors.css"), breeze::css(&second));
+        assert_eq!(config(&fake, "gtk-4.0/rustop.css"), adw::css(&second));
+        assert!(config(&fake, "kdeglobals").contains("ColorScheme=RustopB\n"));
+    }
+
+    #[test]
+    fn off_restores_once_and_then_is_idle() {
+        let rig = Rig::new(Fake::new("off"));
+        rig.publish(Some(palette("twilight")));
+        eventually("on", || rig.fake.setting("gtk-theme") == "Breeze");
+        rig.publish(None);
+        eventually("restored", || {
+            fs::read_dir(rig.fake.paths().state).unwrap().count() == 0
+        });
+        assert_originals(&rig.fake);
+        rig.fake.take_log();
+        rig.publish(None);
+        rig.publish(None);
+        assert_eq!(rig.finish().take_log(), [""; 0]);
+    }
+
+    #[test]
+    fn never_on_runs_nothing() {
+        let fake = Fake::new("never");
+        fs::remove_dir_all(fake.paths().config).unwrap();
+        let rig = Rig::new(fake);
+        for _ in 0..3 {
+            rig.publish(None);
+        }
+        let fake = rig.finish();
+        assert_eq!(fake.take_log(), [""; 0]);
+        let p = fake.paths();
+        for folder in [p.config, p.data, p.state] {
+            assert!(!folder.exists(), "{}", folder.display());
+        }
+    }
+
+    fn with_socket(name: &str) -> Fake {
+        let mut fake = Fake::new(name);
+        fake.environment = "XDG_CURRENT_DESKTOP=sway\nSWAYSOCK=/x\n".into();
+        fake
+    }
+
+    fn checks(fake: &Fake) -> usize {
+        let commands = fake.limits.lock().unwrap();
+        commands
+            .iter()
+            .filter(|(c, _)| c.starts_with("systemctl"))
+            .count()
+    }
+
+    #[test]
+    fn the_end_of_the_sway_session_is_noticed() {
+        let rig = Rig::new(with_socket("ends"));
+        let fake = &rig.fake;
+        let first = palette("twilight");
+        rig.publish(Some(first));
+        eventually("a wait for the end", || {
+            fake.waits.lock().unwrap().len() == 1
+        });
+        assert_eq!(*fake.waits.lock().unwrap(), [std::path::Path::new("/x")]);
+        assert_eq!(config(fake, "gtk-4.0/rustop.css"), adw::css(&first));
+        assert_eq!(checks(fake), 1);
+        fake.take_log();
+
+        fake.live.store(false, Ordering::SeqCst);
+        eventually("another check", || checks(fake) == 2);
+        rig.publish(Some(palette("solarized-light")));
+        let fake = rig.finish();
+        let check = "systemctl --user show-environment";
+        assert_eq!(fake.take_log(), [check, check]);
+        assert_eq!(config(&fake, "gtk-4.0/rustop.css"), adw::css(&first));
+        assert_eq!(fake.waits.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_socket_that_closes_at_once_does_not_spin() {
+        let fake = with_socket("spin");
+        fake.open.store(false, Ordering::SeqCst);
+        let rig = Rig::new(fake);
+        rig.publish(Some(palette("twilight")));
+        eventually("another check", || checks(&rig.fake) == 2);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(checks(&rig.fake), 2);
+        assert_eq!(rig.fake.waits.lock().unwrap().len(), 1);
+        // The next published value may wait again.
+        rig.publish(Some(palette("twilight")));
+        eventually("a second wait", || {
+            rig.fake.waits.lock().unwrap().len() == 2
+        });
+        rig.finish();
+    }
+
+    #[test]
+    fn one_wait_per_socket_which_does_not_keep_the_threads() {
+        let rig = Rig::new(with_socket("one-wait"));
+        for (n, id) in ["twilight", "solarized-light"].into_iter().enumerate() {
+            rig.publish(Some(palette(id)));
+            eventually("an update", || checks(&rig.fake) == n + 1);
+        }
+        eventually("a wait", || !rig.fake.waits.lock().unwrap().is_empty());
+        let Rig {
+            fake,
+            export,
+            desktop,
+        } = rig;
+        drop(desktop);
+        // The blocked wait still has its share.
+        eventually("the export thread ends", || Arc::strong_count(&export) == 2);
+        assert_eq!(fake.waits.lock().unwrap().len(), 1);
+        fake.live.store(false, Ordering::SeqCst);
+        eventually("the wait ends", || Arc::strong_count(&export) == 1);
+    }
+
+    #[test]
+    fn rapid_changes_then_off() {
+        let gate = Arc::new(Mutex::new(()));
+        let closed = gate.lock().unwrap();
+        let (waiting, arrived) = channel();
+        let mut fake = Fake::new("rapid");
+        let hook_gate = gate.clone();
+        fake.hook = Some(Box::new(move |_, line| {
+            if line.starts_with("sleep") {
+                let _ = waiting.send(());
+                drop(hook_gate.lock());
+            }
+        }));
+        let rig = Rig::new(fake);
+        rig.publish(Some(palette("twilight")));
+        arrived.recv_timeout(Duration::from_secs(5)).unwrap();
+        for id in [
+            "solarized-light",
+            "solarized-dark",
+            "atelier-cave",
+            "gruvbox-light-medium",
+        ] {
+            rig.publish(Some(palette(id)));
+        }
+        rig.publish(None);
+        drop(closed);
+
+        let fake = rig.finish();
+        let log = fake.take_log();
+        let at = |start: &str| -> Vec<usize> {
+            let found = log.iter().enumerate().filter(|(_, l)| l.starts_with(start));
+            found.map(|(i, _)| i).collect()
+        };
+        assert_eq!(at("plasma-apply-colorscheme Rustop").len(), 1, "{log:#?}");
+        let theme = "gsettings set org.gnome.desktop.interface gtk-theme";
+        let (on, off) = (at(&format!("{theme} Breeze")), at(&format!("{theme} Mat")));
+        assert!(on.len() == 1 && off.len() == 1 && on < off, "{log:#?}");
+        // Two waits for the update and two for the restore.
+        assert_eq!(at("sleep 200").len(), 4, "{log:#?}");
+        assert_originals(&fake);
     }
 }

@@ -1,10 +1,16 @@
+mod tools;
+
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 use themed::daemon::Daemon;
 use themed::desktop::Desktop;
+use themed::export::Export;
+use themed::export::files::Paths;
+use themed::proto::{Reply, Request};
 use themed::{daemon, lock, proto};
 
 fn run_quietly(args: &[&str]) -> io::Result<()> {
@@ -21,12 +27,29 @@ fn run_quietly(args: &[&str]) -> io::Result<()> {
     }
 }
 
+/// Makes the `themed` that is running put its choice into effect once more. At a login that is how
+/// it learns that the session is up: systemd starts it before sway has told systemd so.
+fn publish_again() -> Result<(), String> {
+    let nothing_new = Request::Choose {
+        light: None,
+        dark: None,
+        mode: None,
+        apps: None,
+    };
+    match proto::request(&nothing_new) {
+        Ok(Reply::Error(e)) => Err(format!("ask the running one: {e}")),
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("ask the running one: {e}")),
+    }
+}
+
+/// Serves until killed; if a `themed` is running already, only asks that one to publish again.
 fn run() -> Result<(), String> {
     let sock = proto::socket_path();
     let lock_path = sock.with_file_name("themed.lock");
     let _lock = match lock::acquire(&lock_path).map_err(|e| format!("lock: {e}"))? {
         Some(f) => f,
-        None => return Ok(()),
+        None => return publish_again(),
     };
     match std::fs::remove_file(&sock) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("remove socket: {e}")),
@@ -37,17 +60,25 @@ fn run() -> Result<(), String> {
     // File permissions are the only access control.
     std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("chmod {}: {e}", sock.display()))?;
+    let saved = rustop_theme::state_file();
+    let export = Paths::from_env(&saved).map(|paths| {
+        Arc::new(Export {
+            paths,
+            tools: Box::new(tools::Installed),
+        })
+    });
     let daemon = Daemon::start(
-        rustop_theme::state_file(),
+        saved,
         rustop_theme::user_dir(),
         sock.with_file_name("weatherd.sock"),
         Duration::from_secs(30),
+        export.clone(),
     )
     .map_err(|e| format!("timer: {e}"))?;
     // Already logged. The apps keep the colours last written, and requests report the failure.
     let _ = daemon.ensure_valid();
     daemon::notify_ready();
-    daemon.drive(Desktop::start(None, Box::new(run_quietly)));
+    daemon.drive(Desktop::start(None, Box::new(run_quietly), export));
     eprintln!("themed: listening on {}", sock.display());
     daemon::serve(listener, daemon);
     Ok(())

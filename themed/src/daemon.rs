@@ -2,9 +2,10 @@
 
 use crate::choice::{self, Choice, Mode, choice_file, effective};
 use crate::desktop::{Desktop, appearance};
+use crate::export::{Export, update};
 use crate::proto::{Info, Reply, Request, State};
 use crate::sun::{self, Retries, Timer, Woke};
-use rustop_theme::{DEFAULT_ID, Scheme, read_id, schemes_in, write_id};
+use rustop_theme::{DEFAULT_ID, Palette, Scheme, read_id, schemes_in, write_id};
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::linux::net::SocketAddrExt;
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_LINE: usize = 4096;
+const NO_FOLDERS: &str = "other apps: no home or config folder";
 /// Bounds how long weatherd can hold up readiness.
 const WEATHERD_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -48,6 +50,7 @@ fn day_by_clock() -> bool {
 }
 
 /// What `c` puts into effect; its picks must name schemes in `all`, as `choice` ensures.
+/// `apps_notes` stays empty: finding those out runs a command, which only a reply may wait for.
 fn state_of(c: &Choice, all: &[Scheme], day: bool) -> State {
     let id = effective(c, day);
     let scheme = all.iter().find(|s| s.id == id).expect("picks are checked");
@@ -59,7 +62,14 @@ fn state_of(c: &Choice, all: &[Scheme], day: bool) -> State {
         id: scheme.id.clone(),
         name: scheme.name.clone(),
         dark: scheme.is_dark(),
+        apps: Some(c.apps),
+        apps_notes: Vec::new(),
     }
+}
+
+/// What other toolkits' apps are to show with `scheme` in effect.
+fn follow(c: &Choice, scheme: &Scheme) -> Option<Palette> {
+    c.apps.then(|| Palette::from_scheme(scheme))
 }
 
 pub struct Daemon {
@@ -73,6 +83,8 @@ pub struct Daemon {
     scheduler: Sender<Msg>,
     /// Set once the service is ready.
     desktop: OnceLock<Desktop>,
+    /// `None` when there is no folder to export to.
+    export: Option<Arc<Export>>,
 }
 
 enum Msg {
@@ -91,6 +103,7 @@ impl Daemon {
         user: PathBuf,
         weatherd: PathBuf,
         retry_every: Duration,
+        export: Option<Arc<Export>>,
     ) -> io::Result<Arc<Self>> {
         let timer = Arc::new(Timer::new()?);
         let (tx, rx) = channel();
@@ -101,6 +114,7 @@ impl Daemon {
             day: Mutex::new(None),
             scheduler: tx.clone(),
             desktop: OnceLock::new(),
+            export,
         });
         // A channel cannot be waited on together with a timerfd, so this passes its wake-ups on.
         let waiting = timer.clone();
@@ -137,7 +151,7 @@ impl Daemon {
         // Resolved as the apps do. It is not the scheme in effect if that could not be saved.
         let shown = read_id(&self.saved).as_deref().and_then(at);
         if let Some(scheme) = shown.or_else(|| at(DEFAULT_ID)) {
-            desktop.publish(appearance(scheme));
+            desktop.publish(appearance(scheme), follow(&self.load(&all), scheme));
         }
         let _ = self.desktop.set(desktop);
     }
@@ -174,7 +188,7 @@ impl Daemon {
         if let Some(desktop) = self.desktop.get()
             && let Some(scheme) = all.iter().find(|s| s.id == now.id)
         {
-            desktop.publish(appearance(scheme));
+            desktop.publish(appearance(scheme), follow(c, scheme));
         }
         Ok(now)
     }
@@ -358,12 +372,31 @@ fn handle(req: Request, daemon: &Daemon) -> Reply {
             Ok(state_of(&daemon.load(&all), &all, day))
         }
         Request::Set(id) => daemon.apply(&all, |c| choice::from_scheme(&c, &id, &all)),
-        Request::Choose { light, dark, mode } => daemon.apply(&all, |c| {
+        Request::Choose {
+            apps: Some(true), ..
+        } if daemon.export.is_none() => Err(NO_FOLDERS.into()),
+        Request::Choose {
+            light,
+            dark,
+            mode,
+            apps,
+        } => daemon.apply(&all, |c| {
             let (light, dark) = (light.as_deref(), dark.as_deref());
-            choice::changed(&c, light, dark, mode.as_deref(), &all)
+            choice::changed(&c, light, dark, mode.as_deref(), apps, &all)
         }),
     };
-    applied.map_or_else(Reply::Error, Reply::Current)
+    match applied {
+        Ok(mut state) => {
+            if state.apps == Some(true) {
+                state.apps_notes = match &daemon.export {
+                    Some(export) => update::unavailable(&export.paths, &*export.tools),
+                    None => vec![NO_FOLDERS.into()],
+                };
+            }
+            Reply::Current(state)
+        }
+        Err(e) => Reply::Error(e),
+    }
 }
 
 /// Tells systemd the service is up; does nothing outside a `Type=notify` unit.
@@ -415,7 +448,7 @@ mod tests {
         fn daemon(&self) -> Arc<Daemon> {
             let weatherd = self.0.join("w");
             let retry_every = Duration::from_millis(100);
-            Daemon::start(self.state(), self.user(), weatherd, retry_every).unwrap()
+            Daemon::start(self.state(), self.user(), weatherd, retry_every, None).unwrap()
         }
     }
 
@@ -545,7 +578,8 @@ mod tests {
         saved_auto(&dir);
         let asked = weatherd(&dir, usize::MAX);
         let daemon = dir.daemon();
-        let dark = |c| choice::changed(&c, None, None, Some("dark"), &schemes_in(&dir.user()));
+        let dark =
+            |c| choice::changed(&c, None, None, Some("dark"), None, &schemes_in(&dir.user()));
         daemon.ensure_valid().unwrap();
         daemon.apply(&schemes_in(&dir.user()), dark).unwrap();
         std::thread::sleep(Duration::from_millis(500));
@@ -603,6 +637,7 @@ mod tests {
                                 light: Some(light.into()),
                                 dark: Some(dark.into()),
                                 mode: Some(mode.into()),
+                                apps: None,
                             };
                             assert_eq!(current(sock, req).0, effective);
                         }
@@ -630,6 +665,24 @@ mod tests {
             Reply::Error("no scheme \"nope\"".into())
         );
         assert_eq!(read_id(&dir.state()).as_deref(), Some(DEFAULT_ID));
+    }
+
+    #[test]
+    fn apps_cannot_be_turned_on_without_folders() {
+        let (dir, sock) = served("no-folders");
+        let choose = |apps| {
+            let req = Request::Choose {
+                light: None,
+                dark: None,
+                mode: Some("light".into()),
+                apps: Some(apps),
+            };
+            request_at(&sock, &req).unwrap()
+        };
+        let refused = Reply::Error("other apps: no home or config folder".into());
+        assert_eq!(choose(true), refused);
+        assert_eq!(read_id(&dir.state()).as_deref(), Some(DEFAULT_ID));
+        assert!(matches!(choose(false), Reply::Current(s) if s.apps == Some(false) && !s.dark));
     }
 
     #[test]

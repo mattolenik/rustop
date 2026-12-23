@@ -7,13 +7,28 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use themed::desktop::appearance;
+use themed::lock;
 use themed::proto::{Reply, Request, State, request_at};
 use zbus::blocking::connection::{Builder, Connection};
 use zbus::zvariant::{OwnedValue, Value};
+
+const COLOR_SCHEME: &str = "gsettings set org.gnome.desktop.interface color-scheme";
+/// Answers what the export reads, in GVariant text.
+const GSETTINGS: &str = r#"case "$*" in
+"get org.gnome.desktop.interface gtk-theme") echo "'Materia'" ;;
+"get org.gnome.desktop.interface icon-theme") echo "'breeze'" ;;
+"get org.gnome.desktop.interface font-name") echo "'Noto Sans  10'" ;;
+"get org.gnome.desktop.a11y.interface high-contrast") echo false ;;
+esac
+"#;
+/// As the real tool: names the scheme in `kdeglobals`.
+const PLASMA_APPLY: &str = r#"/bin/mkdir -p "$XDG_CONFIG_HOME"
+printf '[General]\nColorScheme=%s\n' "$1" > "$XDG_CONFIG_HOME/kdeglobals"
+"#;
 
 /// A scratch directory, a fake systemd notify socket and every daemon started in it.
 struct Rig {
@@ -31,28 +46,63 @@ impl Rig {
         let dir = std::env::temp_dir().join(format!("ti-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
-        // The real `gsettings` must never be reached: this one only records its arguments.
-        let stub = dir.join("bin/gsettings");
-        let log = dir.join("gsettings.log");
-        let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display());
-        std::fs::write(&stub, script).unwrap();
-        chmod(&stub, 0o755).unwrap();
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let sha1sum = std::env::split_paths(&inherited)
+            .map(|folder| folder.join("sha1sum"))
+            .find(|file| file.exists())
+            .expect("these tests need `sha1sum` on PATH");
+        std::os::unix::fs::symlink(sha1sum, dir.join("bin/sha1sum")).unwrap();
         let notify = UnixDatagram::bind(dir.join("notify")).unwrap();
         notify
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        Self {
+        let rig = Self {
             dir,
             notify,
             children: Vec::new(),
             tz: None,
             bus: "unix:path=/nonexistent".into(),
-        }
+        };
+        rig.stub("gsettings", GSETTINGS);
+        // Without a `SWAYSOCK` line the desktop's name alone makes it a sway session.
+        rig.stub("systemctl", "echo XDG_CURRENT_DESKTOP=sway\n");
+        rig.stub("plasma-apply-colorscheme", PLASMA_APPLY);
+        rig
+    }
+
+    /// Puts a script named `program` where the daemons look for programs. It records its name
+    /// and arguments, then does `body`.
+    fn stub(&self, program: &str, body: &str) {
+        let file = self.dir.join("bin").join(program);
+        let log = self.dir.join("commands.log");
+        let script = format!(
+            "#!/bin/sh\necho \"{program} $*\" >> '{}'\n{body}",
+            log.display()
+        );
+        std::fs::write(&file, script).unwrap();
+        chmod(&file, 0o755).unwrap();
+    }
+
+    /// Every command the daemons ran, a line each.
+    fn commands(&self) -> String {
+        std::fs::read_to_string(self.dir.join("commands.log")).unwrap_or_default()
+    }
+
+    /// A Breeze GTK theme for the daemons, whatever this machine has.
+    fn install_breeze(&self) {
+        std::fs::create_dir_all(self.dir.join("data/themes/Breeze")).unwrap();
+    }
+
+    fn save_choice(&self, json: &str) {
+        std::fs::create_dir_all(self.dir.join("state/rustop")).unwrap();
+        std::fs::write(self.dir.join("state/rustop/choice"), json).unwrap();
+    }
+
+    fn config(&self, file: &str) -> String {
+        std::fs::read_to_string(self.dir.join("config").join(file)).unwrap_or_default()
     }
 
     fn start(&mut self) -> &mut Child {
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
-        let path = std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited));
         let log = std::fs::File::options()
             .create(true)
             .append(true)
@@ -60,12 +110,14 @@ impl Rig {
             .unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_themed"))
             .env_clear()
-            .env("PATH", std::env::join_paths(path).unwrap())
+            // Only the stubs: the real tools would change the live desktop.
+            .env("PATH", self.dir.join("bin"))
             .env("DBUS_SESSION_BUS_ADDRESS", &self.bus)
             .env("XDG_RUNTIME_DIR", &self.dir)
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env("XDG_DATA_HOME", self.dir.join("data"))
+            .env("XDG_CACHE_HOME", self.dir.join("cache"))
             .env("HOME", self.dir.join("home"))
             .env("NOTIFY_SOCKET", self.dir.join("notify"))
             .envs(self.tz.iter().map(|tz| ("TZ", tz)))
@@ -76,19 +128,30 @@ impl Rig {
         self.children.last_mut().unwrap()
     }
 
+    /// Starts `themed` once more, with the same scratch environment, and waits for its end.
+    fn start_again(&mut self) -> ExitStatus {
+        let second = self.start();
+        let end = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = second.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < end, "second instance still running");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// What the daemons wrote to stderr.
     fn log(&self) -> PathBuf {
         self.dir.join("stderr.log")
     }
 
-    /// Waits until the stub `gsettings` has been called with exactly these values, in order.
+    /// Waits until the daemons have set `color-scheme` to exactly these values, in order, and
+    /// run no other command.
     fn gsettings_ran(&self, values: &[&str]) {
-        let line = |v| format!("set org.gnome.desktop.interface color-scheme {v}\n");
+        let line = |v| format!("{COLOR_SCHEME} {v}\n");
         let want: String = values.iter().map(line).collect();
-        let log = self.dir.join("gsettings.log");
-        eventually(Duration::from_secs(2), &want, || {
-            std::fs::read_to_string(&log).unwrap_or_default() == want
-        });
+        eventually(Duration::from_secs(2), &want, || self.commands() == want);
     }
 
     /// A fake weatherd that answers every request with the current text of what it returns.
@@ -221,17 +284,77 @@ fn second_instance_exits_zero() {
     let mut rig = Rig::new("second");
     rig.start();
     rig.wait_ready();
-    let second = rig.start();
-    let end = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(status) = second.try_wait().unwrap() {
-            break status;
-        }
-        assert!(Instant::now() < end, "second instance still running");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let status = rig.start_again();
     assert!(status.success(), "{status}");
     rig.assert_answers();
+}
+
+#[test]
+fn a_second_start_asks_the_running_one_to_publish_again() {
+    let mut rig = Rig::new("again");
+    rig.install_breeze();
+    // As at a login: systemd learns of the session only after it has started `themed`.
+    let marker = rig.dir.join("session-is-up");
+    let body = format!(
+        "if [ -e '{}' ]; then echo XDG_CURRENT_DESKTOP=sway; fi\n",
+        marker.display()
+    );
+    rig.stub("systemctl", &body);
+    rig.save_choice(r#"{"apps":true}"#);
+    rig.start();
+    rig.wait_ready();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(rig.commands().contains("systemctl "));
+    assert!(!rig.dir.join("config/gtk-3.0/colors.css").exists());
+
+    std::fs::write(marker, "").unwrap();
+    let status = rig.start_again();
+    assert!(status.success(), "{status}");
+    eventually(Duration::from_secs(3), "exported", || {
+        rig.dir.join("config/gtk-3.0/colors.css").exists()
+            && rig.commands().contains("gtk-theme Breeze\n")
+    });
+    assert!(rig.children[0].try_wait().unwrap().is_none());
+    rig.assert_answers();
+}
+
+#[test]
+fn a_second_start_changes_no_choice() {
+    let mut rig = started("again-same");
+    // Not the defaults, and a switch that is on.
+    rig.current(choose(
+        Some("solarized-light"),
+        Some("twilight"),
+        Some("light"),
+    ));
+    rig.current(apps(true));
+    let file = rig.dir.join("state/rustop/choice");
+    let before = (
+        rig.current(Request::Get),
+        rig.saved().0,
+        std::fs::read(&file).unwrap(),
+    );
+    let status = rig.start_again();
+    assert!(status.success(), "{status}");
+    let after = (
+        rig.current(Request::Get),
+        rig.saved().0,
+        std::fs::read(&file).unwrap(),
+    );
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_second_start_fails_when_the_running_one_does_not_answer() {
+    let mut rig = Rig::new("again-deaf");
+    // Holds the lock as a `themed` does that has not made its socket yet.
+    let _lock = lock::acquire(&rig.dir.join("themed.lock"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(rig.start_again().code(), Some(1));
+    let log = std::fs::read_to_string(rig.log()).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.starts_with("themed: ask the running one"), "{log}");
 }
 
 fn started(name: &str) -> Rig {
@@ -246,6 +369,16 @@ fn choose(light: Option<&str>, dark: Option<&str>, mode: Option<&str>) -> Reques
         light: light.map(Into::into),
         dark: dark.map(Into::into),
         mode: mode.map(Into::into),
+        apps: None,
+    }
+}
+
+fn apps(on: bool) -> Request {
+    Request::Choose {
+        light: None,
+        dark: None,
+        mode: None,
+        apps: Some(on),
     }
 }
 
@@ -261,6 +394,8 @@ fn get_reports_picks_and_mode() {
         id: "gruvbox-dark-medium".into(),
         name: "Gruvbox dark, medium".into(),
         dark: true,
+        apps: Some(false),
+        apps_notes: Vec::new(),
     };
     assert_eq!(got, want);
 }
@@ -532,9 +667,7 @@ fn ready_without_a_bus() {
 #[test]
 fn a_failing_gsettings_is_tried_again_and_logged_once() {
     let mut rig = Rig::new("failing");
-    let stub = rig.dir.join("bin/gsettings");
-    let script = std::fs::read_to_string(&stub).unwrap() + "exit 1\n";
-    std::fs::write(&stub, script).unwrap();
+    rig.stub("gsettings", "exit 1\n");
     rig.start();
     rig.wait_ready();
     rig.gsettings_ran(&["prefer-dark"]);
@@ -625,4 +758,175 @@ fn the_desktop_follows_until_its_bus_goes() {
         let log = std::fs::read_to_string(rig.log()).unwrap();
         log.matches("themed: portal: ").count() == 1
     });
+}
+
+/// The names in a folder; none if it does not exist.
+fn names(folder: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten();
+    let mut names: Vec<_> = entries
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn apps_off_by_default_and_nothing_is_written() {
+    let mut rig = started("apps-off");
+    let got = rig.current(Request::Get);
+    assert_eq!((got.apps, got.apps_notes), (Some(false), Vec::new()));
+    rig.current(Request::Set("twilight".into()));
+    rig.current(choose(Some("solarized-light"), Some("atelier-cave"), None));
+    let got = rig.current(apps(false));
+    assert_eq!((got.apps, got.apps_notes), (Some(false), Vec::new()));
+    let status = rig.start_again();
+    assert!(status.success(), "{status}");
+    // Time for the export thread to do what it must not.
+    std::thread::sleep(Duration::from_millis(500));
+
+    assert_eq!(rig.commands(), format!("{COLOR_SCHEME} prefer-dark\n"));
+    for folder in ["config", "data", "cache", "home"] {
+        assert_eq!(names(&rig.dir.join(folder)), [""; 0], "{folder}");
+    }
+    assert_eq!(names(&rig.dir.join("state")), ["rustop"]);
+    assert_eq!(names(&rig.dir.join("state/rustop")), ["choice", "theme"]);
+    let ours = [
+        "bin",
+        "commands.log",
+        "notify",
+        "state",
+        "stderr.log",
+        "themed.lock",
+        "themed.sock",
+    ];
+    assert_eq!(names(&rig.dir), ours);
+}
+
+#[test]
+fn turning_apps_on_writes_the_files_and_says_so() {
+    let mut rig = Rig::new("apps-on");
+    rig.install_breeze();
+    rig.start();
+    rig.wait_ready();
+    assert_eq!(rig.current(apps(true)).apps, Some(true));
+    let theme = "gsettings set org.gnome.desktop.interface gtk-theme";
+    eventually(Duration::from_secs(3), "exported", || {
+        rig.config("gtk-3.0/colors.css").contains("_breeze #")
+            && rig.commands().contains(&format!("{theme} Breeze\n"))
+    });
+
+    // Requests that do not name the switch, as an older picker sends, leave it on.
+    let before = rig.config("gtk-3.0/colors.css");
+    let got = rig.current(Request::Set("twilight".into()));
+    assert_eq!(got.apps, Some(true));
+    assert_eq!(rig.current(choose(None, None, None)).apps, Some(true));
+    assert_eq!(rig.current(Request::Get).apps, Some(true));
+    eventually(Duration::from_secs(3), "the new scheme exported", || {
+        rig.config("gtk-3.0/colors.css") != before
+    });
+
+    let got = rig.current(apps(false));
+    assert_eq!((got.apps, got.apps_notes), (Some(false), Vec::new()));
+    eventually(Duration::from_secs(5), "put back", || {
+        names(&rig.dir.join("state/rustop")) == ["choice", "theme"]
+    });
+    assert!(rig.commands().contains(&format!("{theme} Materia\n")));
+    // Left empty, not removed: `gtk.css` still imports it.
+    let left = std::fs::read_to_string(rig.dir.join("config/gtk-3.0/colors.css"));
+    assert_eq!(left.unwrap(), "");
+}
+
+#[test]
+fn ready_does_not_wait_for_the_export() {
+    let mut rig = Rig::new("apps-slow");
+    rig.install_breeze();
+    rig.stub("gsettings", &format!("/bin/sleep 3\n{GSETTINGS}"));
+    rig.save_choice(r#"{"apps":true}"#);
+    let start = Instant::now();
+    rig.start();
+    rig.wait_ready();
+    assert_eq!(rig.current(Request::Get).apps, Some(true));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    // Already on, so it exports without being asked.
+    eventually(Duration::from_secs(2), "the export began", || {
+        rig.commands().contains("gsettings get ")
+    });
+    let start = Instant::now();
+    rig.current(Request::Set("twilight".into()));
+    assert_eq!(rig.saved().0, "twilight\n");
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(rig.config("gtk-3.0/colors.css"), "");
+}
+
+#[test]
+fn apps_on_outside_sway_writes_nothing() {
+    let mut rig = Rig::new("apps-kde");
+    rig.stub("systemctl", "echo XDG_CURRENT_DESKTOP=KDE\n");
+    rig.start();
+    rig.wait_ready();
+    let got = rig.current(apps(true));
+    assert_eq!(got.apps, Some(true));
+    let note = "not a sway session".to_owned();
+    assert!(got.apps_notes.contains(&note), "{:?}", got.apps_notes);
+    // The reply's check and the update's.
+    let checks = || rig.commands().matches("systemctl ").count();
+    eventually(Duration::from_secs(3), "the update ran", || checks() == 2);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(names(&rig.dir.join("config")), [""; 0]);
+    assert_eq!(names(&rig.dir.join("data")), [""; 0]);
+    assert!(!rig.commands().contains("gtk-theme"));
+}
+
+#[test]
+fn a_reply_does_not_wait_for_a_hung_session_check() {
+    let mut rig = Rig::new("apps-hung");
+    let stub = "/bin/sleep 3\necho XDG_CURRENT_DESKTOP=sway\n";
+    rig.stub("systemctl", stub);
+    rig.save_choice(r#"{"apps":true}"#);
+    rig.start();
+    rig.wait_ready();
+    let start = Instant::now();
+    let got = rig.current(Request::Get);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    let note = "not a sway session".to_owned();
+    assert!(got.apps_notes.contains(&note), "{:?}", got.apps_notes);
+}
+
+#[test]
+fn a_restore_cut_short_is_finished_at_start() {
+    let mut rig = Rig::new("apps-cut");
+    rig.save_choice("{}");
+    let saved = rig.dir.join("state/rustop/apps-saved");
+    std::fs::write(&saved, r#"{"gtk_theme":"Materia"}"#).unwrap();
+    rig.start();
+    rig.wait_ready();
+    eventually(Duration::from_secs(3), "restored", || !saved.exists());
+    let theme = "gsettings set org.gnome.desktop.interface gtk-theme Materia\n";
+    assert!(rig.commands().contains(theme));
+}
+
+#[test]
+fn a_note_is_logged_once() {
+    let mut rig = Rig::new("apps-note");
+    std::fs::remove_file(rig.dir.join("bin/plasma-apply-colorscheme")).unwrap();
+    rig.start();
+    rig.wait_ready();
+    let got = rig.current(apps(true));
+    let note = "Qt: plasma-apply-colorscheme not installed".to_owned();
+    assert!(got.apps_notes.contains(&note), "{:?}", got.apps_notes);
+    // An update begins only after the one before it has been logged, so the third proves the
+    // second.
+    let mut before = String::new();
+    for id in ["twilight", "solarized-dark", "atelier-cave"] {
+        rig.current(Request::Set(id.into()));
+        eventually(Duration::from_secs(5), id, || {
+            let now = rig.config("gtk-4.0/rustop.css");
+            !now.is_empty() && now != before
+        });
+        before = rig.config("gtk-4.0/rustop.css");
+    }
+    let log = std::fs::read_to_string(rig.log()).unwrap();
+    let line = "themed: apps: plasma-apply-colorscheme: not installed, Qt skipped\n";
+    assert_eq!(log.matches(line).count(), 1, "{log}");
 }

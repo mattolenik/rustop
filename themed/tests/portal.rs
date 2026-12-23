@@ -2,21 +2,27 @@
 
 mod bus;
 
-use bus::Bus;
+use bus::{Bus, Session, pretend_export};
+use rustop_theme::{BUILTIN, Palette, parse};
 use std::collections::HashMap;
 use std::io;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use themed::desktop::{Appearance, Desktop, Runner, gsettings_args};
+use themed::export::{Export, breeze};
+use zbus::blocking::MessageIterator;
 use zbus::blocking::connection::{Builder, Connection};
-use zbus::blocking::{MessageIterator, fdo::PropertiesProxy};
+use zbus::blocking::fdo::{DBusProxy, PropertiesProxy};
 use zbus::zvariant::{OwnedValue, Value};
 
 const NAME: &str = "org.freedesktop.impl.portal.desktop.rustop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.impl.portal.Settings";
 const APPEARANCE: &str = "org.freedesktop.appearance";
+const GTK: &str = "org.gtk.Settings";
+const GTK_PATH: &str = "/org/gtk/Settings";
 const LIMIT: Duration = Duration::from_secs(5);
 
 const DARK: Appearance = Appearance {
@@ -57,7 +63,10 @@ struct Rig {
 
 impl Rig {
     fn new(name: &str, result: fn() -> io::Result<()>) -> Self {
-        let bus = Bus::new(name);
+        Self::on(Bus::new(name), result, None)
+    }
+
+    fn on(bus: Bus, result: fn() -> io::Result<()>, export: Option<Arc<Export>>) -> Self {
         let client = connect(&bus);
         let rule = format!("type='signal',interface='{INTERFACE}',member='SettingChanged'");
         let signals = MessageIterator::for_match_rule(rule.as_str(), &client, None).unwrap();
@@ -68,8 +77,8 @@ impl Rig {
             }
         });
         let (run, ran) = recorder(result);
-        let desktop = Desktop::start(Some(bus.address.clone()), run);
-        desktop.publish(DARK);
+        let desktop = Desktop::start(Some(bus.address.clone()), run, export);
+        desktop.publish(DARK, None);
         let rig = Self {
             desktop,
             client,
@@ -156,14 +165,17 @@ fn read_all_matches_patterns() {
 #[test]
 fn setting_changed_only_for_what_changed() {
     let rig = Rig::new("changed", || Ok(()));
-    rig.desktop.publish(LIGHT);
+    rig.desktop.publish(LIGHT, None);
     rig.expect_change("color-scheme", 2u32.into());
     rig.expect_change("accent-color", (0.1, 0.3, 0.5).into());
-    rig.desktop.publish(LIGHT);
-    rig.desktop.publish(Appearance {
-        accent: DARK.accent,
-        ..LIGHT
-    });
+    rig.desktop.publish(LIGHT, None);
+    rig.desktop.publish(
+        Appearance {
+            accent: DARK.accent,
+            ..LIGHT
+        },
+        None,
+    );
     rig.expect_change("accent-color", (0.2, 0.4, 0.6).into());
     silent(&rig.changes);
 }
@@ -172,12 +184,15 @@ fn setting_changed_only_for_what_changed() {
 fn runner_is_called_on_a_light_dark_change_only() {
     let rig = Rig::new("runner", || Ok(()));
     rig.expect_run(true);
-    rig.desktop.publish(LIGHT);
+    rig.desktop.publish(LIGHT, None);
     rig.expect_run(false);
-    rig.desktop.publish(Appearance {
-        accent: DARK.accent,
-        ..LIGHT
-    });
+    rig.desktop.publish(
+        Appearance {
+            accent: DARK.accent,
+            ..LIGHT
+        },
+        None,
+    );
     silent(&rig.ran);
 }
 
@@ -186,7 +201,7 @@ fn a_failing_runner_is_called_on_each_publish() {
     let rig = Rig::new("failing", || Err(io::Error::other("no such thing")));
     rig.expect_run(true);
     for _ in 0..3 {
-        rig.desktop.publish(LIGHT);
+        rig.desktop.publish(LIGHT, None);
         rig.expect_run(false);
     }
     silent(&rig.ran);
@@ -205,9 +220,9 @@ fn a_runner_that_failed_once_is_called_until_it_succeeds() {
         }
     });
     rig.expect_run(true);
-    rig.desktop.publish(DARK);
+    rig.desktop.publish(DARK, None);
     rig.expect_run(true);
-    rig.desktop.publish(DARK);
+    rig.desktop.publish(DARK, None);
     silent(&rig.ran);
 }
 
@@ -220,7 +235,7 @@ fn a_stuck_runner_holds_nothing_up() {
     });
     rig.expect_run(true);
     let start = Instant::now();
-    rig.desktop.publish(LIGHT);
+    rig.desktop.publish(LIGHT, None);
     assert!(start.elapsed() < Duration::from_millis(100));
     rig.expect_change("color-scheme", 2u32.into());
     let scheme = rig.read(APPEARANCE, "color-scheme").unwrap();
@@ -234,9 +249,9 @@ fn a_taken_name_does_not_stop_publish() {
     // zbus lets others take this name over; themed must not.
     owner.request_name(NAME).unwrap();
     let (run, ran) = recorder(|| Ok(()));
-    let desktop = Desktop::start(Some(bus.address.clone()), run);
+    let desktop = Desktop::start(Some(bus.address.clone()), run, None);
     for a in [DARK, LIGHT] {
-        desktop.publish(a);
+        desktop.publish(a, None);
         assert_eq!(ran.recv_timeout(LIMIT).unwrap(), gsettings_args(a.dark));
     }
     std::thread::sleep(Duration::from_millis(200));
@@ -249,10 +264,10 @@ fn a_taken_name_does_not_stop_publish() {
 fn no_bus_at_all() {
     let (run, ran) = recorder(|| Ok(()));
     let start = Instant::now();
-    let desktop = Desktop::start(Some("unix:path=/nonexistent/bus".into()), run);
+    let desktop = Desktop::start(Some("unix:path=/nonexistent/bus".into()), run, None);
     assert!(start.elapsed() < Duration::from_millis(500));
     for a in [DARK, LIGHT] {
-        desktop.publish(a);
+        desktop.publish(a, None);
         assert_eq!(ran.recv_timeout(LIMIT).unwrap(), gsettings_args(a.dark));
     }
 }
@@ -267,4 +282,224 @@ fn bad_arguments_get_an_error() {
     let number = &(APPEARANCE, 1u32);
     refused(rig.client.call_method(to, PATH, on, "Read", number));
     rig.read(APPEARANCE, "color-scheme").unwrap();
+}
+
+/// A `Rig` whose other apps can follow.
+struct Apps {
+    rig: Rig,
+    session: Arc<Session>,
+    palette: Palette,
+}
+
+impl Apps {
+    fn new(name: &str, desktop: &'static str, module: bool) -> Self {
+        let bus = Bus::new(name);
+        let (export, session) = pretend_export(&bus, desktop, module);
+        let (id, text) = BUILTIN[0];
+        Self {
+            rig: Rig::on(bus, || Ok(()), Some(export)),
+            session,
+            palette: Palette::from_scheme(&parse(id, text).unwrap()),
+        }
+    }
+
+    fn follow(&self) {
+        self.rig.desktop.publish(DARK, Some(self.palette));
+    }
+
+    /// Follows, and returns once what that means for the name has been acted on.
+    fn follow_and_settle(&self) {
+        for n in 1..=2 {
+            self.follow();
+            eventually("an update", || {
+                self.session.checks.load(Ordering::SeqCst) == n
+            });
+        }
+        // The second update began, so the first one's message is sent, and this comes after it.
+        self.rig.desktop.publish(LIGHT, Some(self.palette));
+        eventually("the light scheme", || {
+            let scheme = self.rig.read(APPEARANCE, "color-scheme").unwrap();
+            *scheme == Value::from(2u32)
+        });
+    }
+
+    /// Until updates and restores have waited `n` times since the last call, and no more.
+    fn expect_waits(&self, n: usize) {
+        let sleeps = &self.session.sleeps;
+        eventually("the waits", || sleeps.load(Ordering::SeqCst) >= n);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(sleeps.swap(0, Ordering::SeqCst), n);
+    }
+
+    /// The unique name of the connection that has the name `org.gtk.Settings`.
+    fn owner(&self) -> Option<String> {
+        self.owner_of(GTK)
+    }
+
+    fn owner_of(&self, name: &str) -> Option<String> {
+        let dbus = DBusProxy::new(&self.rig.client).unwrap();
+        let owner = dbus.get_name_owner(name.try_into().unwrap());
+        owner.ok().map(|owner| owner.to_string())
+    }
+}
+
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(2);
+    while !done() {
+        assert!(Instant::now() < end, "never: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn gtk_settings_is_offered_while_apps_follow() {
+    let apps = Apps::new("gtk", "sway", true);
+    assert_eq!(apps.owner(), None);
+    apps.follow();
+    eventually("the name", || apps.owner().is_some());
+    assert_eq!(apps.owner(), apps.owner_of(NAME));
+
+    let client = &apps.rig.client;
+    let properties = PropertiesProxy::new(client, GTK, GTK_PATH).unwrap();
+    let modules = Value::from("colorreload-gtk-module");
+    let got = properties.get(GTK.try_into().unwrap(), "Modules").unwrap();
+    assert_eq!(*got, modules);
+    let all = properties.get_all(GTK.try_into().unwrap()).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(*all["Modules"], modules);
+    // This asks to replace the owner.
+    let taken = client.request_name(GTK);
+    assert!(matches!(taken, Err(zbus::Error::NameTaken)), "{taken:?}");
+}
+
+#[test]
+fn gtk_settings_is_given_up_when_apps_stop_following() {
+    let apps = Apps::new("gtk-off", "sway", true);
+    apps.follow();
+    eventually("the name", || apps.owner().is_some());
+    apps.rig.desktop.publish(DARK, None);
+    eventually("no name", || apps.owner().is_none());
+    apps.rig.read(APPEARANCE, "color-scheme").unwrap();
+    apps.follow();
+    eventually("the name again", || apps.owner().is_some());
+}
+
+#[test]
+fn gtk_settings_is_given_up_when_the_sway_session_ends() {
+    let apps = Apps::new("gtk-ends", "sway", true);
+    apps.follow();
+    eventually("the name", || apps.owner().is_some());
+    // Nothing is published from here on.
+    apps.session.live.store(false, Ordering::SeqCst);
+    eventually("no name", || apps.owner().is_none());
+    apps.rig.read(APPEARANCE, "color-scheme").unwrap();
+}
+
+#[test]
+fn gtk_settings_is_given_up_when_the_next_update_is_outside_sway() {
+    let apps = Apps::new("gtk-to-kde", "sway", true);
+    apps.follow();
+    eventually("the name", || apps.owner().is_some());
+    *apps.session.desktop.lock().unwrap() = "KDE";
+    apps.follow();
+    eventually("no name", || apps.owner().is_none());
+}
+
+#[test]
+fn a_taken_gtk_settings_name_is_left_and_tried_again() {
+    let apps = Apps::new("gtk-taken", "sway", true);
+    // zbus lets others take this name over; themed must not.
+    apps.rig.client.request_name(GTK).unwrap();
+    apps.follow_and_settle();
+    let first = apps.rig.client.unique_name().unwrap().to_string();
+    assert_eq!(apps.owner(), Some(first));
+
+    apps.rig.client.release_name(GTK).unwrap();
+    apps.follow();
+    eventually("the name", || apps.owner() == apps.owner_of(NAME));
+}
+
+#[test]
+fn gtk_settings_is_not_offered_outside_sway() {
+    let apps = Apps::new("gtk-kde", "KDE", true);
+    apps.follow_and_settle();
+    assert_eq!(apps.owner(), None);
+}
+
+#[test]
+fn gtk_settings_is_not_offered_without_the_module() {
+    let apps = Apps::new("gtk-module", "sway", false);
+    apps.follow_and_settle();
+    assert_eq!(apps.owner(), None);
+}
+
+#[test]
+fn gtk_4_apps_are_told_to_read_their_files_again() {
+    let bus = Bus::new("reread");
+    let files = ["gtk-3.0/colors.css", "gtk-4.0/colors.css"].map(|f| bus.config(f));
+    let (export, session) = pretend_export(&bus, "sway", true);
+    let rig = Rig::on(bus, || Ok(()), Some(export));
+    for (high_contrast, id) in [(false, BUILTIN[0]), (true, BUILTIN[1])] {
+        session.high_contrast.store(high_contrast, Ordering::SeqCst);
+        let palette = Palette::from_scheme(&parse(id.0, id.1).unwrap());
+        rig.desktop.publish(DARK, Some(palette));
+        let now = u32::from(high_contrast);
+        rig.expect_change("contrast", (1 - now).into());
+        for file in &files {
+            assert_eq!(
+                std::fs::read_to_string(file).unwrap(),
+                breeze::css(&palette)
+            );
+        }
+        rig.expect_change("contrast", now.into());
+
+        rig.desktop.publish(DARK, Some(palette));
+        silent(&rig.changes);
+        let refused = rig.read(APPEARANCE, "contrast").unwrap_err();
+        assert!(refused.to_string().contains("NotFound"), "{refused}");
+    }
+    // The light or dark that belongs to the change comes first.
+    let palette = Palette::from_scheme(&parse(BUILTIN[2].0, BUILTIN[2].1).unwrap());
+    rig.desktop.publish(LIGHT, Some(palette));
+    rig.expect_change("color-scheme", 2u32.into());
+    rig.expect_change("accent-color", (0.1, 0.3, 0.5).into());
+    rig.expect_change("contrast", 0u32.into());
+    rig.expect_change("contrast", 1u32.into());
+
+    rig.desktop.publish(LIGHT, None);
+    rig.expect_change("contrast", 0u32.into());
+    rig.expect_change("contrast", 1u32.into());
+}
+
+/// Every update and restore has two waits after its writes; a new offer of the module adds one
+/// before them.
+#[test]
+fn an_update_waits_after_each_new_offer_only() {
+    let mut apps = Apps::new("gtk-waits", "sway", true);
+    let mut schemes = BUILTIN.iter();
+    let mut update = |apps: &mut Apps, waits| {
+        let (id, text) = schemes.next().unwrap();
+        apps.palette = Palette::from_scheme(&parse(id, text).unwrap());
+        apps.follow();
+        apps.expect_waits(waits);
+    };
+    update(&mut apps, 3);
+    update(&mut apps, 2);
+
+    apps.rig.desktop.publish(DARK, None);
+    apps.expect_waits(2);
+    eventually("no name", || apps.owner().is_none());
+    // While another program has the name, `themed` offers nothing.
+    apps.rig.client.request_name(GTK).unwrap();
+    update(&mut apps, 3);
+    apps.rig.client.release_name(GTK).unwrap();
+    update(&mut apps, 3);
+    update(&mut apps, 2);
+}
+
+#[test]
+fn without_the_module_no_update_waits_for_it() {
+    let apps = Apps::new("gtk-no-wait", "sway", false);
+    apps.follow();
+    apps.expect_waits(2);
 }

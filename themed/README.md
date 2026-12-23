@@ -5,7 +5,8 @@ and a mode (light, dark or auto), is the one writer of them and of the colour sc
 (`~/.local/state/rustop/choice` and `theme`), and serves `get`, `choose`, `set` and `list`
 requests on a Unix socket. In auto it switches at sunrise and sunset. It tells the rest of the
 desktop through the XDG portal's `color-scheme` and `accent-color` and GNOME's `color-scheme`
-setting. The rustop programs watch the `theme` file, so they keep their colours when the daemon
+setting. When its other-apps switch is on, it also makes Qt 6/KDE, GTK 3, GTK 4 and libadwaita
+apps [follow the scheme](../README.md#other-apps-follow), under sway only. The rustop programs watch the `theme` file, so they keep their colours when the daemon
 is down. The protocol, the files and the behaviour are in [API.md](API.md).
 
 ## Build and install
@@ -19,10 +20,14 @@ systemctl --user enable --now themed
 The unit is `Type=notify`, so `systemctl --user start themed` returns once the daemon is ready;
 the bar's [sway line](../README.md#sway-setup) relies on that. For other applications to get the
 light/dark and accent settings from the portal, do the
-[portal steps](../README.md#install) too.
+[portal steps](../README.md#install) too. For Other apps follow, add the
+[second sway line](../README.md#sway-setup) and the packages listed
+[there](../README.md#other-apps-follow).
 
-A second `themed` exits with status 0. If one started by hand holds the lock, the unit's instance
-exits and systemd retries it every 5 s until the hand-started one is stopped.
+A second `themed` asks the running one to publish again and exits with status 0, or with status 1
+if it gets no answer. If one started by hand holds the lock, the unit's instance exits and systemd
+retries it every 5 s until the hand-started one is stopped. That is why the second sway line
+starts the unit before it runs `themed`.
 
 ## Tests
 
@@ -30,12 +35,13 @@ exits and systemd retries it every 5 s until the hand-started one is stopped.
 cargo test                  # temporary directories and private buses; needs dbus-daemon
 ```
 
-To run it by hand, keep it away from the real socket, saved choice, session bus and GNOME
-settings:
+To run it by hand, keep it away from the real socket, saved choice, colour files, session bus and
+GNOME settings:
 
 ```sh
 mkdir -p /tmp/themed-test
 XDG_RUNTIME_DIR=/tmp/themed-test XDG_STATE_HOME=/tmp/themed-test XDG_CONFIG_HOME=/tmp/themed-test \
+XDG_DATA_HOME=/tmp/themed-test XDG_CACHE_HOME=/tmp/themed-test \
 DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent GSETTINGS_BACKEND=memory cargo run
 ```
 
@@ -45,7 +51,10 @@ runs `gsettings set`.
 
 Not verified: the portal part was tested on dbus-daemon, not dbus-broker; no change of the
 machine's clock and no suspend was exercised; and no real GTK or Qt application was watched
-reacting to the portal.
+reacting to the light/dark or accent setting. Other apps follow was watched with real GTK 3, GTK 4,
+libadwaita, Qt 6 and Firefox windows on an off-screen sway, with a private bus and settings in a
+keyfile: not on a live session or with dconf, and not with KDE apps such as Dolphin or Kate,
+Flatpak, Chromium or Electron apps.
 
 | File | What it holds |
 |---|---|
@@ -53,7 +62,9 @@ reacting to the portal.
 | `src/proto.rs` | The requests and replies, and the client call (`themed::proto`) |
 | `src/choice.rs` | The two picks and the mode, their file, repair and migration |
 | `src/sun.rs` | Sun times from `weatherd` or the clock, and the timer |
-| `src/desktop.rs` | The portal backend and GNOME's setting |
+| `src/desktop.rs` | The portal backend, GNOME's setting, `org.gtk.Settings` and the other-apps thread |
+| `src/export/` | Other apps: the three colour formats, the files, the order of an update and the restore |
+| `src/tools.rs` | The programs an update runs |
 | `src/daemon.rs` | The socket server, the scheduler, applying a change, the readiness message |
 | `src/lock.rs` | Single instance |
 | `portal/` | `rustop.portal` and the sway portal configuration |
