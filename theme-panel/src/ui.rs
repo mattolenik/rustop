@@ -1,8 +1,8 @@
 use crate::model::{Check, Mode, Model, Part, Want};
 use crate::sway_focus;
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Key, Modifiers, Painter, Rect, Sense, Shape,
-    Stroke, StrokeKind, WidgetInfo, pos2, text, vec2,
+    self, Align, Color32, CornerRadius, CursorIcon, Event, FontId, Key, Modifiers, Painter, Rect,
+    Sense, Shape, Stroke, StrokeKind, WidgetInfo, pos2, text, vec2,
 };
 use std::cell::Cell;
 use std::io;
@@ -133,6 +133,40 @@ fn print_refusal(reply: &io::Result<Reply>) {
     if let Ok(Reply::Error(msg)) = reply {
         eprintln!("theme-panel: {msg}");
     }
+}
+
+/// Takes the picking keys out of `events` and returns what they pick. A repeat, or one with a
+/// modifier held, is dropped: every pick makes every app reload. `focused`: a widget has the
+/// focus, and Space is egui's click on it.
+fn take_picks(events: &mut Vec<Event>, focused: bool) -> Vec<Part> {
+    let mut parts = Vec::new();
+    events.retain(|e| {
+        let &Event::Key {
+            key,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } = e
+        else {
+            return true;
+        };
+        let part = match key {
+            Key::Space => Part::Row,
+            Key::L => Part::Light,
+            Key::D => Part::Dark,
+            _ => return true,
+        };
+        if repeat || modifiers.any() {
+            return false;
+        }
+        if focused && key == Key::Space {
+            return true;
+        }
+        parts.push(part);
+        false
+    });
+    parts
 }
 
 pub struct App {
@@ -296,15 +330,20 @@ fn row(ui: &mut egui::Ui, model: &Model, i: usize) -> (egui::Response, Option<Pa
     });
     let painter = ui.painter();
     let round = CornerRadius::same(4);
-    let fill = if response.hovered() {
-        t.raised
-    } else if i == model.sel {
+    // Hover must not hide the highlight: it is the row the keys act on.
+    let fill = if i == model.sel {
         t.surface
+    } else if response.hovered() {
+        t.raised
     } else {
         t.bg
     };
     painter.rect_filled(rect, round, fill);
     let accent = t.on(fill, t.accent);
+    if i == model.sel {
+        let edge = rect.with_max_x(rect.left() + 3.0);
+        painter.rect_filled(edge, 0.0, accent);
+    }
     if response.has_focus() {
         painter.rect_stroke(rect, round, Stroke::new(1.0, accent), StrokeKind::Inside);
     }
@@ -342,6 +381,9 @@ fn row(ui: &mut egui::Ui, model: &Model, i: usize) -> (egui::Response, Option<Pa
             .is_some_and(|p| target.contains(p))
         {
             part = half;
+        }
+        if response.hover_pos().is_some_and(|p| target.contains(p)) {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
     }
 
@@ -393,17 +435,9 @@ impl eframe::App for App {
             self.model.step(steps);
             self.scroll = Some(None);
         }
-        // With something focused, Space is egui's click on it.
-        let space = ui.memory(|m| m.focused()).is_none();
-        for (key, part) in [
-            (Key::Space, Part::Row),
-            (Key::L, Part::Light),
-            (Key::D, Part::Dark),
-        ] {
-            if (key != Key::Space || space) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key))
-            {
-                self.link.choose(self.model.apply(self.model.sel, part));
-            }
+        let focused = ui.memory(|m| m.focused()).is_some();
+        for part in ui.input_mut(|i| take_picks(&mut i.events, focused)) {
+            self.link.choose(self.model.apply(self.model.sel, part));
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
@@ -616,5 +650,54 @@ mod tests {
         drop(gate);
         thread.join().unwrap();
         assert_eq!(log.iter().collect::<Vec<_>>(), [set("c")]);
+    }
+
+    fn press(key: Key, repeat: bool, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn a_held_key_picks_once() {
+        for (key, part) in [
+            (Key::Space, Part::Row),
+            (Key::L, Part::Light),
+            (Key::D, Part::Dark),
+        ] {
+            let held = |repeat| press(key, repeat, Modifiers::NONE);
+            let mut events = vec![held(false), held(true), held(true)];
+            assert_eq!(take_picks(&mut events, false), [part]);
+            assert_eq!(events, []);
+        }
+    }
+
+    #[test]
+    fn a_modifier_makes_it_another_key() {
+        for modifiers in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL] {
+            for key in [Key::Space, Key::L, Key::D] {
+                for focused in [false, true] {
+                    let mut events = vec![press(key, false, modifiers)];
+                    assert_eq!(take_picks(&mut events, focused), []);
+                    // Egui would click a focused row for it.
+                    assert_eq!(events, []);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn space_on_a_focused_widget_is_left_to_it_once() {
+        let space = |repeat| press(Key::Space, repeat, Modifiers::NONE);
+        let down = press(Key::ArrowDown, true, Modifiers::NONE);
+        let mut events = vec![space(false), space(true), down.clone()];
+        assert_eq!(take_picks(&mut events, true), []);
+        assert_eq!(events, [space(false), down]);
+        let mut events = vec![press(Key::L, false, Modifiers::NONE)];
+        assert_eq!(take_picks(&mut events, true), [Part::Light]);
     }
 }
