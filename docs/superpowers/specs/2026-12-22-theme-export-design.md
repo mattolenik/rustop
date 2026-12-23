@@ -299,6 +299,66 @@ build must find out, on the off-screen sway with a scratch configuration:
 - The switch's look in the picker, within the existing style.
 - Whether the waits are exactly 0.2 s and 0.3 s; they must not be shorter.
 
+## Changes made during the build (2026-12-22)
+
+Decided by the controller while executing the plan, from review findings and from an off-screen
+run with real apps. Each is recorded with its reason in the build ledger
+(`../plans/2026-12-22-theme-export-ledger.md`). Matt has not yet agreed to these. Where this
+section and the Design section above disagree, this section is what was built.
+
+- **No `high-contrast` flip.** The run showed that flipping the real setting turns every GTK 3
+  window to the light High Contrast theme for about 0.3 s at each change. A trial then proved
+  that GTK 4 and libadwaita re-read their colour files when `themed`'s own portal Settings
+  backend announces `org.freedesktop.appearance` `contrast` changed and changed back (the
+  opposite of the user's value, then the user's value, no wait). So `themed` never writes an
+  accessibility setting; the marker file, the start-up repair and the 300 ms wait are gone, and
+  the anti-goal about `high-contrast` holds by construction. The cost: live reload of GTK 4
+  and libadwaita apps needs the portal steps installed; without them those apps follow from
+  their next start, and the picker's note says so.
+- **Order of one update as built:** session check; offer the GTK 3 reload module, and wait
+  200 ms if it was not already offered; save the originals (first time); Qt; the colour files
+  and import lines; `gtk-theme`, `icon-theme`; 200 ms; the two portal signals; 200 ms; the
+  `font-name` nudge. The module is offered before the first write because it only watches the
+  file and does not read it when loaded.
+- **The session tells `themed` when it is up.** `themed` starts with the systemd user manager,
+  before sway has passed its environment on, and where the manager lingers it is not restarted
+  at a login. Starting `themed` while one is running now asks the running one to publish again,
+  and the sway config gets one line that does this once systemd knows this sway's socket.
+- **"Is this sway" also needs a live sway socket,** when `SWAYSOCK` is in systemd's
+  environment; and `themed` holds one idle connection to that socket, so that it notices the
+  end of the session and gives `org.gtk.Settings` up before a Plasma login needs it. Where
+  `SWAYSOCK` is not passed to systemd the name is given up at the next scheme change.
+- **A reply's session check gives up after one second,** so that the export can never make a
+  reply run into the picker's own timeout. On a machine where `systemctl` needs longer the
+  note says "not a sway session" while updates still run.
+- **Restoring:** the GTK theme is always set back, with no check that it still exists (GTK
+  falls back by itself; a check cannot know built-in themes). The KDE scheme is restored only
+  while `kdeglobals` still names one of rustop's two ids, and to `BreezeLight`, KDE's own
+  default, when no name had been saved. A `colors.css` that was a symbolic link, also a
+  dangling one, comes back as that link. The saved originals are flushed to disk before
+  anything is overwritten, and restore carries on past a folder it cannot write.
+- **`themed` runs its tools with `QT_QPA_PLATFORM=offscreen`:** KDE's tool aborts without a
+  display, and `themed` has none when systemd starts it.
+- **Colours:** disabled text is `dim` made readable, one step further than the design's "one
+  step dimmer", because one step did not read as disabled. Text on the accent, error, warning
+  and success fills is whichever of `bg` and `strong` reads better. In unfocused windows only
+  the fill of selected list rows is softened (accent mixed 23% into `bg`): Breeze uses the
+  other unfocused-selection name both as a fill and as link text.
+- **Living with kded6, as found:** it does not set `gtk-theme` back. At its start it sets the
+  icon theme to KDE's own until rustop's next change. While it runs it rewrites both
+  `colors.css` about 0.2 s after every rustop change, so the sentence above, "until rustop's
+  next update writes its own again", is wrong while it runs: the five main colours are
+  identical, disabled, unfocused and border colours are KDE's.
+- **Known limits, seen with real apps:** libadwaita apps (and GTK 4 apps where `gtk.css` lacked
+  the import) running at the very first turn-on need one restart. Firefox shows its own
+  colours for about half a second on a light/dark change. A selected GTK 3 row under the
+  pointer, and text selected in an entry of an unfocused window, are hard to read: Breeze
+  paints normal text on the selection there. Off leaves the import lines, an empty
+  `rustop.css`, the two `Rustop*.colors` files and a named scheme in `kdeglobals`.
+- **Not exercised by anyone:** the live session; dbus-broker with the new signals; real dconf
+  storage; KDE apps such as Dolphin; Flatpak, Chromium and Electron apps; `kded6` together
+  with the final version.
+
 ## My calls (Matt approved the design with these in it)
 
 - The export acts only under sway, and leaves its last colours in place for other logins.
