@@ -12,7 +12,8 @@ use std::time::Duration;
 const LIMIT: Duration = Duration::from_secs(5);
 /// For the session check of a reply: well within the 5 s the client waits.
 const REPLY_LIMIT: Duration = Duration::from_secs(1);
-/// Longer than GTK 3's reload module needs after a file changed, about 0.1 s.
+/// The wait after a new offer of GTK 3's reload module, after the files are written, and before the
+/// font nudge. The module needs about 0.1 s after a file changed.
 const SETTLE: Duration = Duration::from_millis(200);
 const INTERFACE: &str = "org.gnome.desktop.interface";
 const A11Y: &str = "org.gnome.desktop.a11y.interface";
@@ -72,7 +73,8 @@ fn unquote(text: &str) -> Option<String> {
 }
 
 /// The session, if it is sway. The environment outlives a logout, so sway's socket, if it is
-/// named, must answer too. A check that takes longer than `limit` counts as "not sway".
+/// named, must answer too. A command that takes longer than `limit` counts as "not sway"; the
+/// connection to the socket has no limit.
 pub fn session(t: &dyn Tools, limit: Duration) -> Option<Session> {
     let check = ["systemctl", "--user", "show-environment"];
     let environment = t.run(&check, limit).ok()?;
@@ -221,7 +223,8 @@ fn originals(p: &Paths, t: &dyn Tools) -> Result<Originals, String> {
     let now = Originals {
         gtk_theme: get(t, INTERFACE, "gtk-theme").ok(),
         icon_theme: get(t, INTERFACE, "icon-theme").ok(),
-        kde_scheme: files::kde_scheme_name(p, &sha1),
+        // One of rustop's own is left over from a restore that could not apply the user's.
+        kde_scheme: files::kde_scheme_name(p, &sha1).filter(|id| !kde::IDS.contains(&id.as_str())),
     };
     let why = match files::save_originals(p, &now) {
         Ok(true) => return Ok(now),
@@ -860,7 +863,7 @@ mod tests {
         assert_eq!(log[0], format!("{UI} gtk-theme Materia"));
         assert_eq!(log[1], format!("{UI} icon-theme breeze"));
         assert_eq!(log[2], "sleep 200");
-        assert!(!p.config.join("gtk-4.0/colors.css").exists());
+        assert_eq!(read(&p.config.join("gtk-4.0/colors.css")), "");
         assert_eq!(state_files(&p), 0);
     }
 
@@ -899,6 +902,25 @@ mod tests {
             // The user's later choice does not protect the GTK settings.
             assert_eq!(t.setting("gtk-theme"), "Materia", "{case}");
             assert_eq!(state_files(&p), 0, "{case}");
+        }
+    }
+
+    /// As after a turn-off that could not apply the user's scheme.
+    #[test]
+    fn rustop_s_own_kde_scheme_is_never_saved_as_the_original() {
+        for id in kde::IDS {
+            let t = Fake::new("own-original");
+            let p = t.paths();
+            let named = format!("[General]\nColorScheme={id}\n");
+            put(&p.config.join("kdeglobals"), &named);
+            put(&p.data.join("color-schemes/BreezeLight.colors"), "");
+            update(&p, &t, &palette(true, 0));
+            assert_eq!(files::saved(&p).unwrap().kde_scheme, None, "{id}");
+            t.take_log();
+            restore(&p, &t);
+            let light = format!("{APPLY} BreezeLight");
+            assert!(t.take_log().contains(&light), "{id}");
+            assert_eq!(state_files(&p), 0, "{id}");
         }
     }
 

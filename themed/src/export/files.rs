@@ -212,11 +212,16 @@ pub fn saved(p: &Paths) -> Option<Originals> {
     })
 }
 
-/// Puts the `colors.css` files or links back and empties `rustop.css`. Does nothing if nothing
-/// is saved. Tries all three and returns the first error.
+/// Puts the `colors.css` files or links back, and empties `rustop.css` and a `colors.css` the user
+/// did not have: the import lines stay, and must find a file. Does nothing if nothing is saved.
+/// Tries all three and returns the first error.
 pub fn restore_files(p: &Paths) -> io::Result<()> {
     let Some(json) = marker(p)? else {
         return Ok(());
+    };
+    let empty = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(_) => write(path, "").map(drop),
+        Err(_) => Ok(()),
     };
     let [three, four] = COPIES.map(|(gtk, copy, link)| {
         let colors = p.config.join(gtk).join("colors.css");
@@ -225,14 +230,10 @@ pub fn restore_files(p: &Paths) -> io::Result<()> {
         }
         match read(&p.state.join(copy))? {
             Some(bytes) => replace(&colors, &bytes, None),
-            None => remove(&colors),
+            None => empty(&colors),
         }
     });
-    let adw = p.config.join("gtk-4.0/rustop.css");
-    let emptied = match fs::symlink_metadata(&adw) {
-        Ok(_) => write(&adw, "").map(drop),
-        Err(_) => Ok(()),
-    };
+    let emptied = empty(&p.config.join("gtk-4.0/rustop.css"));
     three.and(four).and(emptied)
 }
 
@@ -442,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_files_puts_back_and_removes() {
+    fn restore_files_puts_back_and_empties() {
         let t = Temp::new("restore");
         let p = t.paths();
         let three = p.config.join("gtk-3.0/colors.css");
@@ -459,8 +460,18 @@ mod tests {
         write(&adw, "ours").unwrap();
         restore_files(&p).unwrap();
         assert_eq!(get(&three), "mine");
-        assert!(!four.exists());
+        // Not removed: `gtk.css` still imports it.
+        assert_eq!(get(&four), "");
         assert_eq!(get(&adw), "");
+    }
+
+    #[test]
+    fn restore_files_makes_no_new_files() {
+        let t = Temp::new("restore-none");
+        let p = t.paths();
+        save_originals(&p, &originals("Materia")).unwrap();
+        restore_files(&p).unwrap();
+        assert!(!p.config.exists());
     }
 
     #[test]

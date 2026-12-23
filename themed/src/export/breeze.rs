@@ -88,7 +88,8 @@ define_colors! { p,
     // Not `unfocused_row`: tree views write on this in `theme_selected_fg_color`, which is made for
     // the accent, and links in unfocused windows are written in it.
     "theme_unfocused_selected_bg_color_breeze" => p.accent,
-    "theme_unfocused_selected_fg_color_breeze" => p.on(unfocused_row(p), p.text),
+    // Breeze writes this on both fills: the row's in lists, the accent in entries.
+    "theme_unfocused_selected_fg_color_breeze" => p.on(p.accent, p.on(unfocused_row(p), p.text)),
     "theme_unfocused_text_color_breeze" => unfocused_text(p),
     "theme_unfocused_view_bg_color_breeze" => p.bg,
     "theme_unfocused_view_text_color_breeze" => muted(p, p.bg),

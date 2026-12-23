@@ -271,6 +271,23 @@ mod tests {
         }
     }
 
+    /// Breeze writes it on the accent in entries and spin buttons. It must also be readable on the
+    /// row fill, and in some schemes no colour is both.
+    #[test]
+    fn unfocused_selected_text_on_the_accent_is_better_than_before() {
+        let on_accent = builtins().into_iter().map(|(id, p)| {
+            let f = Files::of(&p);
+            let text = f.breeze("theme_unfocused_selected_fg_color");
+            (id, contrast(text, f.breeze("theme_selected_bg_color")))
+        });
+        let on_accent = Vec::from_iter(on_accent);
+        for (id, contrast) in &on_accent {
+            assert!(*contrast >= 1.75, "{id}: {contrast}");
+        }
+        let readable = on_accent.iter().filter(|(_, c)| *c >= FLOOR).count();
+        assert!(readable >= 24, "{readable}");
+    }
+
     #[test]
     fn an_unfocused_selection_is_still_visible() {
         for (id, p) in builtins() {

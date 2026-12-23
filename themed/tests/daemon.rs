@@ -831,7 +831,9 @@ fn turning_apps_on_writes_the_files_and_says_so() {
         names(&rig.dir.join("state/rustop")) == ["choice", "theme"]
     });
     assert!(rig.commands().contains(&format!("{theme} Materia\n")));
-    assert!(!rig.dir.join("config/gtk-3.0/colors.css").exists());
+    // Left empty, not removed: `gtk.css` still imports it.
+    let left = std::fs::read_to_string(rig.dir.join("config/gtk-3.0/colors.css"));
+    assert_eq!(left.unwrap(), "");
 }
 
 #[test]
