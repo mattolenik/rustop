@@ -4,7 +4,7 @@ use crate::choice::{self, Choice, Mode, choice_file, effective};
 use crate::desktop::{Desktop, appearance};
 use crate::proto::{Info, Reply, Request, State};
 use crate::sun::{self, Retries, Timer, Woke};
-use rustop_theme::{Scheme, schemes_in, write_id};
+use rustop_theme::{DEFAULT_ID, Scheme, read_id, schemes_in, write_id};
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::linux::net::SocketAddrExt;
@@ -59,13 +59,6 @@ fn state_of(c: &Choice, all: &[Scheme], day: bool) -> State {
         id: scheme.id.clone(),
         name: scheme.name.clone(),
         dark: scheme.is_dark(),
-    }
-}
-
-/// Publishes the scheme that `now` puts into effect.
-fn tell(desktop: &Desktop, now: &State, all: &[Scheme]) {
-    if let Some(scheme) = all.iter().find(|s| s.id == now.id) {
-        desktop.publish(appearance(scheme));
     }
 }
 
@@ -135,20 +128,18 @@ impl Daemon {
         self.apply(&schemes_in(&self.user), Ok)
     }
 
-    /// Tells `desktop` the scheme in effect now, even if it could not be saved, and every later
-    /// change.
+    /// Tells `desktop` the scheme the apps show now, and every later change.
     pub fn drive(&self, desktop: Desktop) {
         // Held so that no change falls between the two.
         let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let all = schemes_in(&self.user);
-        tell(&desktop, &self.current(&all), &all);
+        let at = |id: &str| all.iter().find(|s| s.id == id);
+        // Resolved as the apps do. It is not the scheme in effect if that could not be saved.
+        let shown = read_id(&self.saved).as_deref().and_then(at);
+        if let Some(scheme) = shown.or_else(|| at(DEFAULT_ID)) {
+            desktop.publish(appearance(scheme));
+        }
         let _ = self.desktop.set(desktop);
-    }
-
-    fn current(&self, all: &[Scheme]) -> State {
-        // Without an answer in auto, the choice file was edited by hand.
-        let day = self.day().unwrap_or_else(day_by_clock);
-        state_of(&self.load(all), all, day)
     }
 
     fn day(&self) -> Option<bool> {
@@ -180,8 +171,10 @@ impl Daemon {
         choice::save(&choice_path, c).map_err(|e| failed(&choice_path, e))?;
         // Rewritten even when unchanged: that is how the apps and the picker hear of a change.
         write_id(&self.saved, &now.id).map_err(|e| failed(&self.saved, e))?;
-        if let Some(desktop) = self.desktop.get() {
-            tell(desktop, &now, all);
+        if let Some(desktop) = self.desktop.get()
+            && let Some(scheme) = all.iter().find(|s| s.id == now.id)
+        {
+            desktop.publish(appearance(scheme));
         }
         Ok(now)
     }
@@ -359,7 +352,11 @@ fn handle(req: Request, daemon: &Daemon) -> Reply {
     let all = schemes_in(&daemon.user);
     let applied = match req {
         Request::List => return Reply::Schemes(all.iter().map(info).collect()),
-        Request::Get => Ok(daemon.current(&all)),
+        Request::Get => {
+            // Without an answer in auto, the choice file was edited by hand.
+            let day = daemon.day().unwrap_or_else(day_by_clock);
+            Ok(state_of(&daemon.load(&all), &all, day))
+        }
         Request::Set(id) => daemon.apply(&all, |c| choice::from_scheme(&c, &id, &all)),
         Request::Choose { light, dark, mode } => daemon.apply(&all, |c| {
             let (light, dark) = (light.as_deref(), dark.as_deref());
@@ -392,7 +389,6 @@ fn notify_ready_to(path: &OsStr) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::proto::{Reply, Request, request_at};
-    use rustop_theme::{DEFAULT_ID, read_id};
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
     use std::path::PathBuf;

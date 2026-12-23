@@ -1,6 +1,7 @@
 mod bus;
 
 use bus::Bus;
+use rustop_theme::{BUILTIN, DEFAULT_ID, parse};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -9,7 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use themed::desktop::appearance;
 use themed::proto::{Reply, Request, State, request_at};
+use zbus::blocking::connection::{Builder, Connection};
+use zbus::zvariant::{OwnedValue, Value};
 
 /// A scratch directory, a fake systemd notify socket and every daemon started in it.
 struct Rig {
@@ -488,6 +492,7 @@ fn ready_in_auto_though_weatherd_never_answers() {
     let start = Instant::now();
     assert_eq!(rig.current(Request::Get).day, Some(true));
     assert!(start.elapsed() < Duration::from_millis(500));
+    rig.gsettings_ran(&["prefer-light"]);
 }
 
 #[test]
@@ -523,24 +528,63 @@ fn ready_without_a_bus() {
     rig.gsettings_ran(&["prefer-dark"]);
 }
 
-/// The `color-scheme` that `client` reads from the portal backend.
-fn color_scheme(client: &zbus::blocking::Connection) -> Option<u32> {
+/// What `client` reads from the portal backend.
+fn portal_value(client: &Connection, key: &str) -> Option<OwnedValue> {
     let reply = client.call_method(
         Some("org.freedesktop.impl.portal.desktop.rustop"),
         "/org/freedesktop/portal/desktop",
         Some("org.freedesktop.impl.portal.Settings"),
         "Read",
-        &("org.freedesktop.appearance", "color-scheme"),
+        &("org.freedesktop.appearance", key),
     );
-    let value: zbus::zvariant::OwnedValue = reply.ok()?.body().deserialize().ok()?;
-    value.try_into().ok()
+    reply.ok()?.body().deserialize().ok()
+}
+
+fn color_scheme(client: &Connection) -> Option<u32> {
+    portal_value(client, "color-scheme")?.try_into().ok()
+}
+
+fn client_of(bus: &Bus) -> Connection {
+    let builder = Builder::address(bus.address.as_str()).unwrap();
+    builder.build().unwrap()
+}
+
+/// The apps read only the saved-choice file, so the desktop must not be told of a scheme that
+/// never got there.
+#[test]
+fn a_failed_start_tells_the_desktop_what_the_apps_show() {
+    for (saved, shown) in [("twilight", "twilight"), ("no-such", DEFAULT_ID)] {
+        let bus = Bus::new(&format!("failed-{saved}"));
+        let client = client_of(&bus);
+        let mut rig = Rig::new(&format!("failed-{saved}"));
+        rig.bus = bus.address.clone();
+        let folder = rig.dir.join("state/rustop");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("theme"), saved).unwrap();
+        std::fs::write(folder.join("choice"), r#"{"mode":"light"}"#).unwrap();
+        // `Rig` makes it writable again when dropped.
+        chmod(&folder, 0o555).unwrap();
+        rig.start();
+        rig.wait_ready();
+        assert_eq!(rig.current(Request::Get).mode, "light");
+        assert_eq!(rig.saved().0, saved);
+
+        eventually(Duration::from_secs(2), "served", || {
+            color_scheme(&client).is_some()
+        });
+        assert_eq!(color_scheme(&client), Some(1));
+        let text = BUILTIN.iter().find(|b| b.0 == shown).unwrap().1;
+        let [r, g, b] = appearance(&parse(shown, text).unwrap()).accent;
+        let accent = portal_value(&client, "accent-color").unwrap();
+        assert_eq!(*accent, Value::from((r, g, b)));
+        rig.gsettings_ran(&["prefer-dark"]);
+    }
 }
 
 #[test]
 fn the_desktop_follows_until_its_bus_goes() {
     let bus = Bus::new("follows");
-    let client = zbus::blocking::connection::Builder::address(bus.address.as_str());
-    let client = client.unwrap().build().unwrap();
+    let client = client_of(&bus);
     let mut rig = Rig::new("follows");
     rig.bus = bus.address.clone();
     rig.start();
