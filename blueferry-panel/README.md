@@ -39,6 +39,9 @@ statusbar moves it under the icon. Only one instance runs (lock in `$XDG_RUNTIME
 - Enter sends the reply. The text stays in the field until the daemon says it went out;
   a refused send shows the daemon's reason and keeps the text.
 - Escape goes back one step: typed text, then the conversation, then the window.
+- The buttons at the top right: × closes; Detach turns the popup into a tiled column at the
+  edge of the workspace (`scripts/blueferry-panel-detach`). It is one-way, and a detached window closes
+  from × only: Escape stops at the list and a click elsewhere leaves it open.
 - Clicking elsewhere closes it when sway focuses on click, except while a reply is typed
   or being sent.
 

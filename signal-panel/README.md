@@ -50,6 +50,9 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
   refused send shows signal-cli's reason and keeps the text.
 - Escape goes back one step: typed text, then the conversation or the new-message view, then
   the window.
+- The buttons at the top right: × closes; Detach turns the popup into a tiled column at the
+  edge of the workspace (`scripts/signal-panel-detach`). It is one-way, and a detached window closes
+  from × only: Escape stops at the list and a click elsewhere leaves it open.
 - Clicking elsewhere closes it when sway focuses on click, except while a reply is typed or
   being sent.
 - Without signald it says so, and connects by itself once signald is there.

@@ -22,6 +22,9 @@ The position is for a single 5120x1440 output.
 - Up and Down, or a click, apply a scheme at once.
 - Enter closes and keeps it. So does clicking elsewhere, when sway focuses on click.
 - Escape restores the scheme that was in use when the popup opened, then closes.
+- The buttons at the top right: × closes; Detach turns the popup into a tiled column at the
+  edge of the workspace (`scripts/theme-panel-detach`). It is one-way, and a detached window closes
+  from × only: Enter, Escape and a click elsewhere leave it open.
 
 Without `themed` it shows "themed isn't running" and choosing changes nothing. Only one instance
 runs (lock in `$XDG_RUNTIME_DIR`).

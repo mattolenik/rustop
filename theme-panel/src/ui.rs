@@ -4,6 +4,7 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind,
     WidgetInfo, pos2, text, vec2,
 };
+use std::cell::Cell;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,6 +56,9 @@ pub struct App {
     focused: bool,
     click_to_focus: Arc<AtomicBool>,
     blurred: Option<Instant>,
+    /// The Detach button was used (one-way): the window is a column now, and only its
+    /// Close button closes it.
+    detached: Cell<bool>,
 }
 
 impl App {
@@ -81,6 +85,7 @@ impl App {
             focused: false,
             click_to_focus: sway_focus::click_to_focus(),
             blurred: None,
+            detached: Cell::new(false),
         };
         // So "themed isn't running" shows before the first pick.
         app.send(Request::Get);
@@ -136,9 +141,10 @@ impl App {
         self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, Instant::now());
         if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
             let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            if sway_focus::closes_on_blur(click_to_focus, false, Some(gone)) {
+            let detached = self.detached.get();
+            if sway_focus::closes_on_blur(click_to_focus, detached, Some(gone)) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus {
+            } else if click_to_focus && !detached {
                 ctx.request_repaint_after(sway_focus::BLUR_GRACE.saturating_sub(gone));
             }
         }
@@ -201,7 +207,8 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.tick(ctx);
         self.sync();
-        let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+        // Detached, Escape does nothing: its restore comes with closing.
+        let escape = !self.detached.get() && ctx.input(|i| i.key_pressed(Key::Escape));
         if self.input(escape, 0, None) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -224,6 +231,13 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
             .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_height(32.0); // the window buttons', so the title is centred beside them
+                    ui.label(egui::RichText::new("Theme").size(17.0));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        rustop_theme::window_buttons(ui, "theme-panel", &self.detached);
+                    });
+                });
                 if self.offline {
                     ui.colored_label(t.error, "themed isn't running");
                 }
@@ -256,7 +270,7 @@ impl eframe::App for App {
                 self.input(false, 0, picked);
             });
         // After the rows, so Enter on a Tab-focused row picks it before closing.
-        if ui.input(|i| i.key_pressed(Key::Enter)) {
+        if !self.detached.get() && ui.input(|i| i.key_pressed(Key::Enter)) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }

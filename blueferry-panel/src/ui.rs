@@ -3,14 +3,17 @@ use crate::worker::{self, Reply, Req, Snapshot};
 use crate::setup::Setup;
 use crate::sway_focus;
 use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, vec2};
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
+/// For `<NAME>-detach`.
+const NAME: &str = "blueferry-panel";
 const MARGIN: f32 = 12.0;
 const GAP: f32 = 6.0;
-const HEADER: f32 = 28.0;
+const HEADER: f32 = 32.0; // the window buttons'
 const ROW_H: f32 = 46.0;
 /// The widest a message bubble's text gets.
 const BUBBLE: f32 = 250.0;
@@ -44,6 +47,9 @@ pub struct App {
     /// fails isn't repeated on every refresh.
     marked: Option<(String, String)>,
     last_refresh: Option<Instant>,
+    /// The Detach button was used (one-way): the window is a column now, and only its
+    /// Close button closes it.
+    detached: Cell<bool>,
 }
 
 impl App {
@@ -70,6 +76,7 @@ impl App {
             unlock_error: None,
             marked: None,
             last_refresh: Some(Instant::now()),
+            detached: Cell::new(false),
         }
     }
 
@@ -110,7 +117,7 @@ impl App {
         if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
             let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
             // The keyring's prompt takes the focus while it asks.
-            let keep = self.sending || self.unlocking || !self.draft.is_empty() || self.pairing();
+            let keep = self.detached.get() || self.sending || self.unlocking || !self.draft.is_empty() || self.pairing();
             if sway_focus::closes_on_blur(click_to_focus, keep, Some(gone)) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if click_to_focus && !keep {
@@ -155,7 +162,7 @@ impl App {
             // Stay to show whether the message went out, or how the pairing ends.
         } else if self.open.is_some() && !self.draft.is_empty() {
             self.draft.clear();
-        } else if self.open.take().is_none() {
+        } else if self.open.take().is_none() && !self.detached.get() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -163,9 +170,9 @@ impl App {
     fn setup(&mut self, ui: &mut egui::Ui, mut setup: Setup) {
         let t = rustop_theme::cur();
         if setup.finished() {
-            header(ui, "Paired", t.ok);
+            header(ui, "Paired", t.ok, &self.detached);
         } else {
-            header(ui, "Not set up", t.warn);
+            header(ui, "Not set up", t.warn, &self.detached);
         }
         let (reqs, leave) = setup.show(ui);
         for req in reqs {
@@ -189,9 +196,9 @@ impl App {
             }
         };
         if self.unlocking {
-            header(ui, "Unlocking history…", pal.warn);
+            header(ui, "Unlocking history…", pal.warn, &self.detached);
         } else {
-            header(ui, &text, color);
+            header(ui, &text, color, &self.detached);
         }
         if let Some(why) = self.locked().filter(|_| !self.unlocking).map(str::to_owned) {
             let why = if why.is_empty() { "The saved history is locked until the desktop keyring opens it.".to_owned() } else { why };
@@ -233,7 +240,11 @@ impl App {
             if back_button(ui).clicked() {
                 self.open = None;
             }
-            ui.add(Label::new(RichText::new(&t.name).size(17.0)).truncate());
+            // The buttons first, at the right; the name gets the width left of them.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                rustop_theme::window_buttons(ui, NAME, &self.detached);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(Label::new(RichText::new(&t.name).size(17.0)).truncate()));
+            });
         });
         // Bottom up: the reply field keeps its place and the messages take the rest.
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -359,12 +370,13 @@ impl eframe::App for App {
     }
 }
 
-/// The title, with one line of status at the right.
-fn header(ui: &mut egui::Ui, status: &str, color: Color32) {
+/// The title, with one line of status and the window buttons at the right.
+fn header(ui: &mut egui::Ui, status: &str, color: Color32, detached: &Cell<bool>) {
     ui.horizontal(|ui| {
         ui.set_height(HEADER);
         ui.label(RichText::new("Messages").size(17.0));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            rustop_theme::window_buttons(ui, NAME, detached);
             ui.add(Label::new(RichText::new(status).size(12.5).color(color)).truncate()).on_hover_text(status);
         });
     });

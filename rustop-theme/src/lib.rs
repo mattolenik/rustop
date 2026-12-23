@@ -1,8 +1,10 @@
+pub mod chrome;
 pub mod palette;
 pub mod scheme;
 pub mod state;
 pub mod visuals;
 
+pub use chrome::*;
 pub use palette::*;
 pub use scheme::*;
 pub use state::*;

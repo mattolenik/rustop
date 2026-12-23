@@ -2,14 +2,17 @@ use crate::worker::{self, Reply, Req};
 use crate::sway_focus;
 use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, vec2};
 use signal_panel::wire::{self, Chat, Entry, Message, Status, Store};
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
+/// For `<NAME>-detach`.
+const NAME: &str = "signal-panel";
 const MARGIN: f32 = 12.0;
 const GAP: f32 = 6.0;
-const HEADER: f32 = 28.0;
+const HEADER: f32 = 32.0; // the window buttons'
 const ROW_H: f32 = 46.0;
 /// The widest a message bubble's text gets.
 const BUBBLE: f32 = 250.0;
@@ -47,6 +50,9 @@ pub struct App {
     focus_input: bool,
     /// The conversation and newest message signald was last told were read, so it is told once.
     marked: Option<(String, i64)>,
+    /// The Detach button was used (one-way): the window is a column now, and only its
+    /// Close button closes it.
+    detached: Cell<bool>,
 }
 
 /// The open conversation as one frame draws it.
@@ -79,6 +85,7 @@ impl App {
             fresh: None,
             focus_input: false,
             marked: None,
+            detached: Cell::new(false),
         }
     }
 
@@ -164,7 +171,7 @@ impl App {
         self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, now);
         if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
             let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            let keep = self.sending.is_some() || !self.draft.is_empty() || self.picking.as_ref().is_some_and(|t| !t.is_empty());
+            let keep = self.detached.get() || self.sending.is_some() || !self.draft.is_empty() || self.picking.as_ref().is_some_and(|t| !t.is_empty());
             if sway_focus::closes_on_blur(click_to_focus, keep, Some(gone)) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if click_to_focus && !keep {
@@ -202,7 +209,7 @@ impl App {
             }
         } else if self.open.is_some() && !self.draft.is_empty() {
             self.draft.clear();
-        } else if self.open.take().is_none() {
+        } else if self.open.take().is_none() && !self.detached.get() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -210,9 +217,9 @@ impl App {
     fn list(&mut self, ui: &mut egui::Ui) {
         let t = rustop_theme::cur();
         let new = match (self.trouble(), &self.status) {
-            (Some(e), _) => header(ui, e, t.error),
-            (None, Some(Ok(Status::Connected))) => header(ui, "Connected", t.ok),
-            (None, _) => header(ui, "Connecting…", t.dim),
+            (Some(e), _) => header(ui, e, t.error, &self.detached),
+            (None, Some(Ok(Status::Connected))) => header(ui, "Connected", t.ok, &self.detached),
+            (None, _) => header(ui, "Connecting…", t.dim, &self.detached),
         };
         if new {
             self.start_picking();
@@ -250,6 +257,7 @@ impl App {
             ui.set_height(HEADER);
             back = back_button(ui).clicked();
             ui.label(RichText::new("New message").size(17.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| rustop_theme::window_buttons(ui, NAME, &self.detached));
         });
         let t = rustop_theme::cur();
         let field = egui::TextEdit::singleline(&mut text).hint_text("Name or +number").desired_width(f32::INFINITY);
@@ -300,7 +308,11 @@ impl App {
             if back_button(ui).clicked() {
                 self.open = None;
             }
-            ui.add(Label::new(RichText::new(&v.name).size(17.0)).truncate());
+            // The buttons first, at the right; the name gets the width left of them.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                rustop_theme::window_buttons(ui, NAME, &self.detached);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(Label::new(RichText::new(&v.name).size(17.0)).truncate()));
+            });
         });
         // Bottom up: the reply field keeps its place and the messages take the rest.
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -393,14 +405,15 @@ impl eframe::App for App {
     }
 }
 
-/// The title and the new-message button, with one line of status at the right. True when
-/// the button was clicked.
-fn header(ui: &mut egui::Ui, status: &str, color: Color32) -> bool {
+/// The title and the new-message button, with one line of status and the window buttons at
+/// the right. True when the new-message button was clicked.
+fn header(ui: &mut egui::Ui, status: &str, color: Color32, detached: &Cell<bool>) -> bool {
     ui.horizontal(|ui| {
         ui.set_height(HEADER);
         ui.label(RichText::new("Signal").size(17.0));
         let new = ui.button("+").on_hover_text("New message (Ctrl+N)").clicked();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            rustop_theme::window_buttons(ui, NAME, detached);
             ui.add(Label::new(RichText::new(status).size(12.5).color(color)).truncate()).on_hover_text(status);
         });
         new
