@@ -343,11 +343,12 @@ text is a blend of two of the scheme's greys.
 ### Other apps follow
 
 The switch **Other apps follow** in [theme-panel](#theme-panel) (key `O`) makes Qt 6 and KDE apps,
-GTK 3, GTK 4 and libadwaita apps, and Firefox with its system theme, take the colours of the scheme
-in use. It is off until you turn it on. While it is on, every change of scheme reaches them too,
-running windows included, within about a second. It works only under sway. Running GTK 4 and
-libadwaita windows also need the [portal steps](#install), and an app that gets its settings from the
-portal. That is the normal case, on a session bus that can start the portal on demand.
+GTK 3, GTK 4 and libadwaita apps, Firefox with its system theme, and the [Herdr desktop
+app](#the-herdr-desktop-app) take the colours of the scheme in use. It is off until you turn it on.
+While it is on, every change of scheme reaches them too, running windows included, within about a
+second. It works only under sway. Running GTK 4 and libadwaita windows also need the [portal
+steps](#install), and an app that gets its settings from the portal. That is the normal case, on a
+session bus that can start the portal on demand.
 
 **What it changes on your machine:**
 
@@ -361,13 +362,15 @@ portal. That is the normal case, on a session bus that can start the portal on d
   symbolic link, into a dotfiles repository for instance, the file it points to is edited.
 - The desktop's font setting gains or loses a space before its size. The font is the same; the
   change is what makes Firefox read its colours again.
+- `rustop.json` is written in `~/.config/herdr-app/themes/`, if that folder exists.
 
 **Turning it off** puts back your GTK theme, icon theme, KDE colour scheme (unless you have chosen
 another since) and both `colors.css`, as saved before the first change. A `colors.css` that was a
 link is a link again. Deliberately left behind: the `@import` lines, an empty `rustop.css`, an empty
 `colors.css` where you had none (GTK would report a missing file at every app start), the two
-`Rustop` colour schemes, possibly a `ColorScheme=` line in `~/.config/kdeglobals`, and the font
-setting's spacing.
+`Rustop` colour schemes, possibly a `ColorScheme=` line in `~/.config/kdeglobals`, the font
+setting's spacing, and Herdr's `rustop.json`: Herdr keeps the last colours until you choose another
+theme there.
 
 Turn it off before you uninstall rustop and before downgrading `themed`: a `themed` from before this
 switch drops it from its `choice` file at its first start, and your originals stay saved, not
@@ -385,6 +388,7 @@ names it under the switch:
 | Running GTK 4 and libadwaita apps | The [portal steps](#install), and an app that gets its settings from the portal (the app is not checked) | `GTK 4: live reload needs the portal steps` |
 | Qt 6 and KDE apps | `plasma-workspace` (`plasma-apply-colorscheme`) | `Qt: plasma-apply-colorscheme not installed` |
 | Qt 6 and KDE apps | `plasma-integration`, and `QT_QPA_PLATFORMTHEME=kde` in your session's environment | None: not checked |
+| The Herdr desktop app | The app installed, that is, the folder `~/.config/herdr-app/themes`; and **rustop** [chosen in it](#the-herdr-desktop-app) | None |
 
 Without the live-reload parts, running apps take a new scheme when they next start.
 
@@ -412,8 +416,26 @@ the next sway session, so the two can disagree.
   change sets the one that fits the scheme; any other is left alone. While it runs, it rewrites
   both `colors.css` just after each change, in its own rendering of the same scheme: window, text and
   selection colours are the same; disabled, unfocused and border colours differ.
-- **Left alone:** sway's own colours, the terminal and fonts. KDE applications such as Dolphin and
-  Kate, Flatpak, Chromium and Electron apps have not been tried.
+- **Left alone:** sway's own colours, the terminal (Herdr's panes do follow) and fonts. KDE
+  applications such as Dolphin and Kate, Flatpak, Chromium and Electron apps have not been tried.
+
+#### The Herdr desktop app
+
+`themed` only writes the theme; you choose it in Herdr, under **Settings**, **Look**, **Theme**, where
+it is called **rustop**. Or run:
+
+```sh
+herdr-app do app.theme '{"name":"rustop"}'
+```
+
+Do this twice: once while a dark scheme is in use and once while a light one is. Herdr keeps a light
+and a dark theme and, with its **Appearance** on **System**, changes between them with the desktop.
+rustop is listed under the kind it is at that moment, and choosing it sets only that one. After the
+first time alone, a scheme of the other kind shows Herdr's own theme. Each Herdr layout keeps its
+own two.
+
+From then on the window and its terminal panes follow each change while Herdr runs, text already on
+screen included. The terminal app `herdr` is not covered.
 
 ### The rest of the desktop
 
