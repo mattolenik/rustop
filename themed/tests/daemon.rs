@@ -799,6 +799,22 @@ fn apps_on_outside_sway_writes_nothing() {
 }
 
 #[test]
+fn a_reply_does_not_wait_for_a_hung_session_check() {
+    let mut rig = Rig::new("apps-hung");
+    let stub = "/bin/sleep 3\necho XDG_CURRENT_DESKTOP=sway\n";
+    rig.stub("systemctl", stub);
+    rig.save_choice(r#"{"apps":true}"#);
+    rig.start();
+    rig.wait_ready();
+    let start = Instant::now();
+    let got = rig.current(Request::Get);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    let note = "not a sway session".to_owned();
+    assert!(got.apps_notes.contains(&note), "{:?}", got.apps_notes);
+}
+
+#[test]
 fn a_restore_cut_short_is_finished_at_start() {
     let mut rig = Rig::new("apps-cut");
     rig.save_choice("{}");

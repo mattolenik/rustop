@@ -24,6 +24,8 @@ pub struct Fake {
     pub failing_once: Mutex<Vec<&'static str>>,
     /// Called with every logged line before it takes effect.
     pub hook: Option<Hook>,
+    /// Every command with the limit it was given.
+    pub limits: Mutex<Vec<(String, Duration)>>,
     settings: Mutex<HashMap<String, String>>,
     log: Mutex<Vec<String>>,
 }
@@ -39,6 +41,7 @@ impl Fake {
             failing: Mutex::default(),
             failing_once: Mutex::default(),
             hook: None,
+            limits: Mutex::default(),
             settings: Mutex::default(),
             log: Mutex::default(),
         };
@@ -134,8 +137,8 @@ impl Drop for Fake {
 
 impl Tools for Fake {
     fn run(&self, args: &[&str], limit: Duration) -> io::Result<String> {
-        assert_eq!(limit, Duration::from_secs(5));
         let line = args.join(" ");
+        lock(&self.limits).push((line.clone(), limit));
         self.record(&line);
         if !self.has(args[0]) {
             return Err(io::ErrorKind::NotFound.into());

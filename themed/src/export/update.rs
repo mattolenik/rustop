@@ -10,6 +10,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const LIMIT: Duration = Duration::from_secs(5);
+/// For the session check of a reply: well within the 5 s the client waits.
+const REPLY_LIMIT: Duration = Duration::from_secs(1);
 /// Longer than GTK 3's reload module needs after a file changed, about 0.1 s.
 const SETTLE: Duration = Duration::from_millis(200);
 const FLIPPED: Duration = Duration::from_millis(300);
@@ -60,8 +62,10 @@ fn unquote(text: &str) -> Option<String> {
     Some(value)
 }
 
-pub fn is_sway(t: &dyn Tools) -> bool {
-    run(t, &["systemctl", "--user", "show-environment"]).is_ok_and(|environment| {
+/// A check that takes longer than `limit` counts as "not sway".
+pub fn is_sway(t: &dyn Tools, limit: Duration) -> bool {
+    let check = ["systemctl", "--user", "show-environment"];
+    t.run(&check, limit).is_ok_and(|environment| {
         environment
             .lines()
             .filter_map(|line| line.strip_prefix("XDG_CURRENT_DESKTOP="))
@@ -91,7 +95,7 @@ pub fn reload_module(p: &Paths) -> bool {
 /// What cannot run on this machine, for the picker.
 pub fn unavailable(p: &Paths, t: &dyn Tools) -> Vec<String> {
     [
-        (is_sway(t), "not a sway session"),
+        (is_sway(t, REPLY_LIMIT), "not a sway session"),
         (t.has("gsettings"), "GTK: gsettings not installed"),
         (has_breeze(p), "GTK: Breeze theme not installed"),
         (reload_module(p), "GTK 3: live reload not installed"),
@@ -107,7 +111,7 @@ pub fn unavailable(p: &Paths, t: &dyn Tools) -> Vec<String> {
 pub fn update(p: &Paths, t: &dyn Tools, palette: &Palette) -> Vec<String> {
     // First: a flip left over must be undone whatever the session, or if nothing else is to do.
     repair(p, t);
-    if !is_sway(t) {
+    if !is_sway(t, LIMIT) {
         return Vec::new();
     }
     let originals = match originals(p, t) {
@@ -638,7 +642,7 @@ mod tests {
         for value in ["sway:wlroots", "Sway"] {
             let mut t = Fake::new("is-sway");
             t.environment = format!("XDG_CURRENT_DESKTOP={value}\n");
-            assert!(is_sway(&t), "{value}");
+            assert!(is_sway(&t, LIMIT), "{value}");
         }
     }
 
@@ -902,6 +906,23 @@ mod tests {
             t.take_actions(),
             [CHECK, "plasma-apply-colorscheme RustopA"]
         );
+    }
+
+    #[test]
+    fn only_a_replys_session_check_has_the_short_limit() {
+        let t = Fake::new("limits");
+        let p = t.paths();
+        unavailable(&p, &t);
+        let asked = std::mem::take(&mut *t.limits.lock().unwrap());
+        assert_eq!(asked, [(CHECK.to_owned(), Duration::from_secs(1))]);
+
+        update(&p, &t, &palette(true, 0));
+        restore(&p, &t);
+        let ran = t.limits.lock().unwrap();
+        assert_eq!(ran[0].0, CHECK);
+        for (line, limit) in ran.iter() {
+            assert_eq!(*limit, Duration::from_secs(5), "{line}");
+        }
     }
 
     #[test]
