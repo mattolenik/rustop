@@ -1,7 +1,8 @@
-//! The only writer of the saved choice, served over a Unix socket.
+//! The only writer of the choice and of the scheme in effect, served over a Unix socket.
 
-use crate::proto::{Info, Reply, Request};
-use rustop_theme::{DEFAULT_ID, Scheme, read_id, schemes_in, write_id};
+use crate::choice::{self, Choice, Mode, choice_file, effective};
+use crate::proto::{Info, Reply, Request, State};
+use rustop_theme::{Scheme, schemes_in, write_id};
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::linux::net::SocketAddrExt;
@@ -13,23 +14,82 @@ use std::time::Duration;
 
 const MAX_LINE: usize = 4096;
 
-/// `write_id` names its temp file by pid, so concurrent writes in one process would collide.
+/// Held from reading the choice to writing it: one writer at a time, and `write_id` names its
+/// temp file by pid, so concurrent writes in one process would collide.
 static WRITING: Mutex<()> = Mutex::new(());
 
-/// The saved id if it names a scheme in `all`, else the default.
-fn in_force(state: &Path, all: &[Scheme]) -> String {
-    read_id(state)
-        .filter(|id| all.iter().any(|s| s.id == *id))
-        .unwrap_or_else(|| DEFAULT_ID.into())
+/// Day is 07:00 to 19:00.
+pub fn day_by_clock(now_local_secs_of_day: u32) -> bool {
+    (7 * 3600..19 * 3600).contains(&now_local_secs_of_day)
 }
 
-/// Writes the default over a missing, empty or unknown choice; returns the id in force.
-pub fn ensure_valid(state: &Path, user: &Path) -> io::Result<String> {
-    let id = in_force(state, &schemes_in(user));
-    if read_id(state).as_ref() != Some(&id) {
-        write_id(state, &id)?;
+/// Seconds since local midnight at `now`; noon if the time cannot be converted.
+fn local_secs_of_day(now: libc::time_t) -> u32 {
+    // SAFETY: `tm` is plain data that `localtime_r` fills; both pointers outlive the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
+        return 12 * 3600;
     }
-    Ok(id)
+    (tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec) as u32
+}
+
+fn is_day() -> bool {
+    // SAFETY: a null pointer only asks for the return value.
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    day_by_clock(local_secs_of_day(now))
+}
+
+/// What `c` puts into effect; its picks must name schemes in `all`, as `choice` ensures.
+fn state_of(c: &Choice, all: &[Scheme], day: bool) -> State {
+    let id = effective(c, day);
+    let scheme = all.iter().find(|s| s.id == id).expect("picks are checked");
+    State {
+        light_id: c.light.clone(),
+        dark_id: c.dark.clone(),
+        mode: c.mode.as_str().into(),
+        day: (c.mode == Mode::Auto).then_some(day),
+        id: scheme.id.clone(),
+        name: scheme.name.clone(),
+        dark: scheme.is_dark(),
+    }
+}
+
+/// Saves the choice and writes the scheme in effect for the apps; call with `WRITING` held.
+/// Every change goes through here.
+fn put_into_effect(
+    choice_path: &Path,
+    saved: &Path,
+    all: &[Scheme],
+    c: &Choice,
+    day: bool,
+) -> Result<State, String> {
+    let now = state_of(c, all, day);
+    let failed = |path: &Path, e: io::Error| {
+        let error = format!("write {}: {e}", path.display());
+        eprintln!("themed: {error}");
+        error
+    };
+    choice::save(choice_path, c).map_err(|e| failed(choice_path, e))?;
+    // Rewritten even when unchanged: that is how the apps and the picker hear of a change.
+    write_id(saved, &now.id).map_err(|e| failed(saved, e))?;
+    Ok(now)
+}
+
+/// Loads the choice, applies `change` to it and puts the result into effect.
+fn apply(
+    saved: &Path,
+    all: &[Scheme],
+    change: impl FnOnce(Choice) -> Result<Choice, String>,
+) -> Result<State, String> {
+    let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = choice_file(saved);
+    let new = change(choice::load(&path, saved, all))?;
+    put_into_effect(&path, saved, all, &new, is_day())
+}
+
+/// Migrates or repairs the choice and writes both files.
+pub fn ensure_valid(state: &Path, user: &Path) -> Result<State, String> {
+    apply(state, &schemes_in(user), Ok)
 }
 
 pub fn serve(listener: UnixListener, state: PathBuf, user: PathBuf) {
@@ -78,26 +138,19 @@ fn info(s: &Scheme) -> Info {
 
 fn handle(req: Request, state: &Path, user: &Path) -> Reply {
     let all = schemes_in(user);
-    let current = |id: &str| match all.iter().find(|s| s.id == id) {
-        Some(s) => Reply::Current(info(s)),
-        None => Reply::Error(format!("no scheme \"{id}\"")),
-    };
-    match req {
-        Request::Get => current(&in_force(state, &all)),
-        Request::List => Reply::Schemes(all.iter().map(info).collect()),
-        Request::Set(id) => {
-            let reply = current(&id);
-            if matches!(reply, Reply::Current(_)) {
-                let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-                if let Err(e) = write_id(state, &id) {
-                    let error = format!("write {}: {e}", state.display());
-                    eprintln!("themed: {error}");
-                    return Reply::Error(error);
-                }
-            }
-            reply
+    let applied = match req {
+        Request::List => return Reply::Schemes(all.iter().map(info).collect()),
+        Request::Get => {
+            let c = choice::load(&choice_file(state), state, &all);
+            Ok(state_of(&c, &all, is_day()))
         }
-    }
+        Request::Set(id) => apply(state, &all, |c| choice::from_scheme(&c, &id, &all)),
+        Request::Choose { light, dark, mode } => apply(state, &all, |c| {
+            let (light, dark) = (light.as_deref(), dark.as_deref());
+            choice::changed(&c, light, dark, mode.as_deref(), &all)
+        }),
+    };
+    applied.map_or_else(Reply::Error, Reply::Current)
 }
 
 /// Tells systemd the service is up; does nothing outside a `Type=notify` unit.
@@ -189,18 +242,37 @@ mod tests {
             if let Some(text) = before {
                 std::fs::write(dir.state(), text).unwrap();
             }
-            assert_eq!(ensure_valid(&dir.state(), &dir.user()).unwrap(), DEFAULT_ID);
+            assert_eq!(
+                ensure_valid(&dir.state(), &dir.user()).unwrap().id,
+                DEFAULT_ID
+            );
             assert_eq!(read_id(&dir.state()).as_deref(), Some(DEFAULT_ID));
         }
     }
 
     #[test]
-    fn leaves_a_valid_choice_alone() {
+    fn keeps_a_valid_saved_scheme() {
         let dir = Temp::new("valid");
         std::fs::create_dir_all(dir.0.join("state")).unwrap();
         std::fs::write(dir.state(), "twilight\n\n").unwrap();
-        assert_eq!(ensure_valid(&dir.state(), &dir.user()).unwrap(), "twilight");
-        assert_eq!(std::fs::read(dir.state()).unwrap(), b"twilight\n\n");
+        assert_eq!(
+            ensure_valid(&dir.state(), &dir.user()).unwrap().id,
+            "twilight"
+        );
+        assert_eq!(read_id(&dir.state()).as_deref(), Some("twilight"));
+    }
+
+    #[test]
+    fn day_is_seven_to_nineteen() {
+        for (secs, day) in [
+            (0, false),
+            (7 * 3600 - 1, false),
+            (7 * 3600, true),
+            (19 * 3600 - 1, true),
+            (19 * 3600, false),
+        ] {
+            assert_eq!(day_by_clock(secs), day, "{secs}");
+        }
     }
 
     #[test]
