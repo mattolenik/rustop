@@ -40,8 +40,12 @@ The position is for a single 5120x1440 output.
   edge of the workspace (`scripts/theme-panel-detach`). It is one-way, and a detached window does
   not close on Enter, Escape or a click elsewhere: use × or `theme-panel-toggle`.
 
-Without `themed` it shows "themed isn't running" and nothing can be chosen. Only one instance
-runs (lock in `$XDG_RUNTIME_DIR`).
+Without `themed` it shows "themed isn't running" and nothing can be chosen. "themed needs a
+restart" means that `themed` answered but the reply could not be read, as when an older one is
+still running after an upgrade: run `systemctl --user restart themed`. Until then nothing can be
+chosen either.
+
+Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
 
 ## Build and install
 

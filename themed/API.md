@@ -125,7 +125,10 @@ exported only in a shell profile do not reach a systemd user service; then a req
 **Defaults and repair.** The defaults are light `gruvbox-light-medium`, dark
 `gruvbox-dark-medium`, mode `dark`. A pick that names no known scheme, or one of the wrong kind,
 is read as its default (if a user file has given the default the other kind's colours, as the
-first scheme of the right kind by name); an unknown mode is read as `dark`.
+first scheme of the right kind by name); an unknown mode is read as `dark`. The repaired choice is
+saved at startup, on the next accepted `choose` or `set` and on an automatic switch, so a user
+scheme that cannot be read at that moment is replaced by the default for good and must be chosen
+again.
 
 **Without a `choice` file** (the first start after a version that saved one scheme only), the
 choice is worked out from `theme`. If that scheme is half of a light and dark pair, both picks
@@ -151,8 +154,11 @@ sunrise to today's sunset at the place `weatherd` watches (the one chosen in the
 - **While `weatherd` is away** (not running, too slow, still restoring), the last good answer
   is used for as long as it covers today and tomorrow. It is not saved across restarts.
 - **Otherwise** day is 07:00 to 19:00 in the machine's local time: no good answer yet, no place
-  set, or a forecast without usable sunrise and sunset for today and tomorrow. (On the morning
-  of a daylight-saving change the 07:00 can be an hour off.)
+  set, or a forecast without usable sunrise and sunset for today and tomorrow.
+- **Clock changes.** Tomorrow's sunrise, from `weatherd` or the clock, is worked out with today's
+  UTC offset. So on the two mornings a year when the clocks change (at the watched place, or for
+  the 07:00 in the machine's zone) the switch can be an hour off, until the timer fires and
+  everything is worked out again.
 - **At startup** in auto, if there are no sun times yet, it asks again every 30 s, at most five
   times. So the desktop may switch once, shortly after login.
 
@@ -188,8 +194,9 @@ How to make the portal use it: the [install steps](../README.md#install), with
 
 **GNOME's setting.** Separately from the portal, `themed` runs
 `gsettings set org.gnome.desktop.interface color-scheme prefer-dark` (or `prefer-light`) at
-startup and whenever the scheme in use changes between dark and light. A missing `gsettings` or
-a failure is logged once and otherwise ignored. It never reads the desktop's preference back.
+startup and whenever the scheme in use changes between dark and light. If `gsettings` is
+missing or fails, that is logged once per run of `themed`, and it is run again on the next accepted
+`choose` or `set` or automatic switch. It never reads the desktop's preference back.
 
 ## Daemon behaviour
 

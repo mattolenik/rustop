@@ -149,9 +149,11 @@ Each program's `install` target builds its release binaries with the versions in
 install somewhere else, set `PREFIX`: `make install PREFIX=$HOME/opt` puts everything in
 `~/opt/bin`. The bar and the sway setup below expect `~/.local/bin`.
 
-A program that is running keeps running the old binary until it is restarted. After upgrading
-`themed`, run `systemctl --user restart themed`; on its first start the new one [works out the
-two picks](themed/API.md#state-files) from the scheme you had saved.
+A program that is running keeps running the old binary until it is restarted. After an
+upgrade `themed` must be restarted (`systemctl --user restart themed`); until then, if the old one
+is from before the light and dark picks, the picker shows "themed needs a restart" and changes
+nothing. On its first start the new one [works out the two picks](themed/API.md#state-files) from
+the scheme you had saved.
 
 Five products need one more step:
 
@@ -170,18 +172,24 @@ Five products need one more step:
   popup's place once one is chosen.
 
 **The desktop portal (optional).** These steps make `themed` the source of the light/dark
-preference and the accent colour that other applications get from xdg-desktop-portal. Run them
-from the repository root:
+preference and the accent colour that other applications get from xdg-desktop-portal. Before you
+run them:
+
+- The second command **replaces** a `sway-portals.conf` of your own. If you have one, skip that
+  command and add `org.freedesktop.impl.portal.Settings=rustop;gtk` under your file's
+  `[preferred]` section instead. If you do run it, the file it replaces is kept beside the new one
+  as `sway-portals.conf.~1~` (then `.~2~` and so on).
+- The third command restarts the portal, which ends a running screen share or an open file dialog.
+
+From the repository root:
 
 ```sh
 install -Dm644 themed/portal/rustop.portal ~/.local/share/xdg-desktop-portal/portals/rustop.portal
-install -Dm644 themed/portal/sway-portals.conf ~/.config/xdg-desktop-portal/sway-portals.conf
+install --backup=numbered -Dm644 themed/portal/sway-portals.conf ~/.config/xdg-desktop-portal/sway-portals.conf
 systemctl --user restart xdg-desktop-portal
 ```
 
-- The second command **overwrites** a `sway-portals.conf` of your own. If you have one, add
-  `org.freedesktop.impl.portal.Settings=rustop;gtk` under its `[preferred]` section instead. If
-  you keep `~/.config` in a dotfiles repository, add the file there.
+- If you keep `~/.config` in a dotfiles repository, add `sway-portals.conf` there.
 - [sway-portals.conf](themed/portal/sway-portals.conf) is for sway: it repeats the lines of the
   system's `/usr/share/xdg-desktop-portal/sway-portals.conf` on Arch and adds the `Settings`
   line. Another desktop needs its own file name (`<desktop>-portals.conf`) and its own base
@@ -297,7 +305,10 @@ older flat one) in `~/.config/rustop/themes/` (`$XDG_CONFIG_HOME/rustop/themes/`
 without `.yaml` is its id, and a file with a built-in's id replaces the built-in. A file missing
 one of the 16 colours, or larger than 64 KiB, is skipped. Reopen the picker to see a new file.
 The folder is not watched: after editing a scheme in use, apply it again (click its colour
-strip in the picker, or send `{"choose":{}}`) to re-apply it everywhere.
+strip in the picker, or send `{"choose":{}}`) to re-apply it everywhere. If the file of a picked
+scheme is missing, unreadable or of the other kind when `themed` starts, accepts a change or
+switches at sunrise or sunset, the default replaces that pick for good: mend the file, then pick
+the scheme again.
 
 Two files whose ids differ only by the words `light`, `dark` or `night` between hyphens
 (`mine-light.yaml` and `mine-dark.yaml`) make one theme, provided they are exactly two and one is
@@ -730,8 +741,9 @@ mode turns to it. A held Space, L or D acts once.
   closes from × (or the toggle script) only, not on Enter, Escape or a click elsewhere.
 
 It switches through [themed](#themed). Without it the list still shows, under the line
-"themed isn't running", and nothing can be chosen. See [Sway setup](#sway-setup) for its key and
-window rule.
+"themed isn't running", and nothing can be chosen; "themed needs a restart" means that an older
+`themed` is still running after an [upgrade](#install). See [Sway setup](#sway-setup) for its key
+and window rule.
 
 ## themed
 
