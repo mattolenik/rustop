@@ -2603,6 +2603,7 @@ dependencies = [
  "libc",
  "rustop-theme",
  "serde_json",
+ "zbus",
 ]
 
 [[package]]
