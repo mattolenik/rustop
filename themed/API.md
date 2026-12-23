@@ -3,7 +3,8 @@
 `themed` is a per-user daemon that controls which colour scheme the rustop apps use. It holds
 two **picks**, a light scheme and a dark scheme, and a **mode** (`light`, `dark` or `auto`), and
 puts one of the picks into effect. It is the one writer of both; the apps read and watch the
-saved-scheme file and never talk to the daemon. Other processes reach it in these ways:
+saved-scheme file and never talk to the daemon. When asked to, it also makes [other toolkits'
+apps](#other-apps) follow. Other processes reach it in these ways:
 
 | Channel | Direction | Use it for |
 |---|---|---|
@@ -12,8 +13,8 @@ saved-scheme file and never talk to the daemon. Other processes reach it in thes
 | [Settings portal](#settings-portal) | D-Bus | Light or dark and the accent colour, for other applications |
 
 The daemon takes no arguments and has no config file. It reads `XDG_RUNTIME_DIR`,
-`XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `HOME`, `NOTIFY_SOCKET`, `DBUS_SESSION_BUS_ADDRESS`,
-`PATH` (to find `gsettings`) and the machine's time zone, and logs to stderr
+`XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `HOME`, `NOTIFY_SOCKET`,
+`DBUS_SESSION_BUS_ADDRESS`, `PATH` (to find the programs it runs) and the machine's time zone, and logs to stderr
 (`journalctl --user -u themed`).
 
 ## Socket
@@ -41,7 +42,7 @@ printf '{"set":"solarized-light"}\n' \
 ```
 
 ```json
-{"dark":false,"dark_id":"gruvbox-dark-medium","day":null,"id":"solarized-light","light_id":"solarized-light","mode":"light","name":"Solarized Light","ok":true}
+{"apps":false,"apps_notes":[],"dark":false,"dark_id":"gruvbox-dark-medium","day":null,"id":"solarized-light","light_id":"solarized-light","mode":"light","name":"Solarized Light","ok":true}
 ```
 
 Rust code calls `themed::proto::request(&Request::Get)`, which returns a `Reply`
@@ -55,14 +56,15 @@ is a `bad request` error.
 | Request | Does | Successful reply |
 |---|---|---|
 | `{"get":"current"}` | Reports the choice and the scheme in use | [state](#reply) |
-| `{"choose":{"light":"<id>","dark":"<id>","mode":"light"\|"dark"\|"auto"}}` | Stores any of the three in one step | [state](#reply) |
+| `{"choose":{"light":"<id>","dark":"<id>","mode":"light"\|"dark"\|"auto","apps":true\|false}}` | Stores any of the four in one step | [state](#reply) |
 | `{"set":"<id>"}` | Puts that scheme into effect: makes it the pick of its kind and sets the mode to its kind | [state](#reply) |
 | `{"list":"schemes"}` | Lists built-in and user schemes, sorted by name | `ok`, `schemes` |
 
-- **`choose`:** each of `light`, `dark` and `mode` may be left out; `{"choose":{}}` changes
+- **`choose`:** each of `light`, `dark`, `mode` and `apps` may be left out; `{"choose":{}}` changes
   nothing and applies the current choice again (use it after editing a scheme file). `light`
   must name a light scheme and `dark` a dark one. All of it is checked first: a refused request
-  changes nothing, even if only one key is wrong.
+  changes nothing, even if only one key is wrong. `apps` is a boolean: whether [other toolkits'
+  apps](#other-apps) follow the scheme.
 - **`set`** leaves the other pick alone. Since it sets the mode to `light` or `dark`, it ends
   auto.
 - A pick that is not in effect can be changed without anything changing on screen.
@@ -88,6 +90,8 @@ built-in replaces it. The folder is read on every request, so new files need no 
 | `id` | string | `get`, `choose`, `set`: the scheme in use |
 | `name` | string | `get`, `choose`, `set`: its display name |
 | `dark` | bool | `get`, `choose`, `set`: true when its background is darker than the text |
+| `apps` | bool | `get`, `choose`, `set`: whether other toolkits' apps follow. A `themed` from before this leaves it out |
+| `apps_notes` | array of strings | `get`, `choose`, `set`: the [parts that cannot run](#notes) on this machine; empty when `apps` is false |
 | `schemes` | array of `{id, name, dark}` | `list` |
 | `error` | string | When `ok` is false |
 
@@ -101,7 +105,8 @@ A failed request is `{"ok":false,"error":"<message>"}`.
 |---|---|
 | `no scheme "<id>"` | `set` or `choose` named no known scheme. Nothing was changed |
 | `"<name>" is a dark scheme`, `"<name>" is a light scheme` | `choose` offered a scheme for the wrong pick. Nothing was changed |
-| `bad request: <detail>` | Not a valid request (this includes `unknown key "<key>"` and `unknown mode "<mode>"` in `choose`), or 5 s passed without data before it was complete. Nothing was changed |
+| `other apps: no home or config folder` | `choose` asked for `"apps":true`, but neither `HOME` nor the `XDG_CONFIG_HOME` and `XDG_DATA_HOME` pair gives a folder. Nothing was changed |
+| `bad request: <detail>` | Not a valid request (this includes `unknown key "<key>"`, `unknown mode "<mode>"` and an `apps` that is not a boolean, `expected a boolean`, in `choose`), or 5 s passed without data before it was complete. Nothing was changed |
 | `request too long` | The line was over 4096 bytes |
 | `write <path>: <detail>` | A state file could not be written. If it was the saved-scheme file, `choice` already holds the new choice |
 
@@ -113,7 +118,9 @@ unset or not an absolute path. Each is written by writing a temporary file and r
 | File | Content | Written |
 |---|---|---|
 | `theme` | The id of the scheme in use, on one line. This is what the apps read and watch | At startup, on every accepted `choose` or `set`, and on an automatic switch |
-| `choice` | The picks and the mode, one line of JSON: `{"dark":"<id>","light":"<id>","mode":"dark"}` | The same times |
+| `choice` | The picks, the mode and the other-apps switch, one line of JSON: `{"apps":false,"dark":"<id>","light":"<id>","mode":"dark"}` | The same times |
+
+The folder also holds [the saved originals](#files-and-settings) while other apps follow.
 
 Treat both as read only. `themed` overwrites a hand edit of `theme` the next time it writes, so
 use `choose` or `set`.
@@ -123,7 +130,7 @@ exported only in a shell profile do not reach a systemd user service; then a req
 `ok` and the apps do not change.
 
 **Defaults and repair.** The defaults are light `gruvbox-light-medium`, dark
-`gruvbox-dark-medium`, mode `dark`. A pick that names no known scheme, or one of the wrong kind,
+`gruvbox-dark-medium`, mode `dark`, `apps` false (also when the key is missing or not a boolean). A pick that names no known scheme, or one of the wrong kind,
 is read as its default (if a user file has given the default the other kind's colours, as the
 first scheme of the right kind by name); an unknown mode is read as `dark`. The repaired choice is
 saved at startup, on the next accepted `choose` or `set` and on an automatic switch, so a user
@@ -184,7 +191,8 @@ It serves two keys of the namespace `org.freedesktop.appearance`:
 - `ReadAll` returns the two keys when the list of namespaces is empty or has `""`,
   `org.freedesktop.appearance` or a prefix of it ending in `*`; otherwise nothing.
 - `SettingChanged` is sent for both keys once when the name is acquired, then for each key whose
-  value changes.
+  value changes. It is also sent for `contrast` when [other apps](#order-of-an-update) are to read
+  their colours again, though `Read` and `ReadAll` never give that key.
 - Without a session bus, or when the name is taken, `themed` logs one line and runs without the
   portal. It does not replace an owner and cannot be replaced.
 
@@ -196,15 +204,113 @@ How to make the portal use it: the [install steps](../README.md#install), with
 `gsettings set org.gnome.desktop.interface color-scheme prefer-dark` (or `prefer-light`) at
 startup and whenever the scheme in use changes between dark and light. If `gsettings` is
 missing or fails, that is logged once per run of `themed`, and it is run again on the next accepted
-`choose` or `set` or automatic switch. It never reads the desktop's preference back.
+`choose` or `set` or automatic switch. It never reads this preference back.
+
+## Other apps
+
+With `apps` true, `themed` makes Qt 6 and KDE, GTK 3, GTK 4 and libadwaita apps (and Firefox,
+through GTK) show the scheme in use. What a user needs installed and what they will notice is in
+the [manual](../README.md#other-apps-follow).
+
+### Sway only
+
+`themed` changes things only in a sway session, checked at each update: `systemctl --user
+show-environment` must print an `XDG_CURRENT_DESKTOP=` line whose value, split on `:`, contains
+`sway` (case ignored) and, if it prints a `SWAYSOCK=` line, that socket must accept a connection. A
+failed command means not sway. The command is given 5 s for an update and 1 s for a reply, so a
+slow `systemctl` can put `not a sway session` in a reply while updates still run.
+
+After an update with `SWAYSOCK` set, `themed` holds one idle connection to sway's socket. When sway
+closes it, `themed` checks again and gives `org.gtk.Settings` up. Without `SWAYSOCK` in systemd's
+user environment that happens only at the next publish.
+
+At a login, `themed` can be running before sway has passed its environment to systemd. Running
+`themed` again then makes the running one apply the choice again; the
+[sway setup](../README.md#sway-setup) has a line for that.
+
+### Files and settings
+
+`config` is `$XDG_CONFIG_HOME` or `~/.config`, `data` is `$XDG_DATA_HOME` or `~/.local/share`
+(a relative value counts as unset), and `state` is the folder of the [state files](#state-files).
+
+| What | Written | When `apps` is turned off |
+|---|---|---|
+| `data/color-schemes/RustopA.colors`, `RustopB.colors` | The KDE colour scheme. The one not in use is written and applied with `plasma-apply-colorscheme <id>`, so two ids take turns | Files stay. If KDE still names one of them, the saved scheme is applied, or `BreezeLight` when none was saved; skipped if that scheme is not installed |
+| `config/gtk-3.0/colors.css`, `config/gtk-4.0/colors.css` | Breeze's named colours; only with the Breeze GTK theme installed. A symbolic link is replaced by a file | Put back: the old content or link, or removed if there was none |
+| `config/gtk-4.0/rustop.css` | libadwaita's named colours | Emptied |
+| `config/gtk-3.0/gtk.css`, `config/gtk-4.0/gtk.css` | `@import 'colors.css';` added at the top of both, and `@import 'rustop.css';` of the GTK 4 one, unless already imported. A link is followed | Lines stay |
+| `org.gnome.desktop.interface gtk-theme` | `Breeze`; only with the Breeze GTK theme installed | Saved value |
+| `org.gnome.desktop.interface icon-theme` | `breeze` or `breeze-dark`; only if it is one of those two | Saved value |
+| `org.gnome.desktop.interface font-name` | One space or two before the size, the other each time, so that Firefox reads again | Changed once more; the original spacing is not saved |
+| `state/apps-saved` | Before the first change: the GTK theme, icon theme and KDE scheme name, and the target of a `colors.css` that was a link, as JSON | Removed |
+| `state/apps-saved-gtk3.css`, `state/apps-saved-gtk4.css` | Before the first change: a copy of each `colors.css` that was a file | Removed |
+
+`themed` also reads `org.gnome.desktop.a11y.interface high-contrast`; it never writes an
+accessibility setting. The settings are read and set with `gsettings`, and `sha1sum` is used to
+find the name of a KDE scheme that `kdeglobals` gives by hash only. The programs of an update are
+run with `QT_QPA_PLATFORM=offscreen`, since KDE's tool needs a display or that.
+
+If the originals cannot be saved, nothing is changed. A setting whose original could not be read is
+left alone. If something fails while turning off, the saved files stay and the next publish tries
+again. Failures are logged, once per message while updating.
+
+### Order of an update
+
+An update runs at startup, on every accepted `choose` or `set` and on an automatic switch, while
+`apps` is true. Newer changes that arrive during one are merged into the next.
+
+1. The sway check. If it is not sway, `org.gtk.Settings` is given up and nothing else happens.
+2. `org.gtk.Settings` is offered, if the reload module is installed, then 200 ms if it was not
+   offered already.
+3. The originals are saved (first time only).
+4. The KDE colour scheme is written and applied.
+5. The CSS files and import lines are written.
+6. `gtk-theme` and `icon-theme` are set.
+7. 200 ms.
+8. `SettingChanged("org.freedesktop.appearance", "contrast", …)` is emitted twice, with the opposite
+   of the user's high-contrast value and then the value itself. GTK 4 and libadwaita apps read their
+   colour files again on this; it needs the [portal](#settings-portal) set up.
+9. 200 ms, then the `font-name` change.
+
+If nothing would differ from what is there, steps 4 to 9 change nothing. Turning `apps` off restores
+in any session, not only sway, and ends with the same reload.
+
+### GTK 3's reload module
+
+To have running GTK 3 apps load KDE's `colorreload-gtk-module` (from `kde-gtk-config`), `themed`
+takes a second name on the session bus:
+
+| | |
+|---|---|
+| Bus name | `org.gtk.Settings` |
+| Object | `/org/gtk/Settings` |
+| Interface | `org.gtk.Settings`, property `Modules` = `"colorreload-gtk-module"` |
+
+It is requested only while other apps follow, in sway, with the module installed, and released
+otherwise. It is not queued for or taken from another owner: while `kded6` has it, `themed` logs
+that once and tries again at each update.
+
+### Notes
+
+The texts of `apps_notes`, in this order. Each is checked when a reply is made.
+
+| Note | When |
+|---|---|
+| `not a sway session` | The [sway check](#sway-only) fails within 1 s |
+| `GTK: gsettings not installed` | No executable `gsettings` on `PATH` |
+| `GTK: Breeze theme not installed` | Neither `/usr/share/themes/Breeze` nor `data/themes/Breeze` is a folder |
+| `GTK 3: live reload not installed` | No `gtk-3.0/modules/libcolorreload-gtk-module.so` under `/usr/lib`, `/usr/lib64` or a folder in `/usr/lib` |
+| `GTK 4: live reload needs the portal steps` | No `xdg-desktop-portal/portals/rustop.portal` in `data` or `/usr/share`, or no file ending in `portals.conf` that mentions `rustop` in `config/xdg-desktop-portal` or `/etc/xdg/xdg-desktop-portal` |
+| `Qt: plasma-apply-colorscheme not installed` | No executable `plasma-apply-colorscheme` on `PATH` |
+| `other apps: no home or config folder` | Alone: the switch was saved as on, but there is no folder to write to |
 
 ## Daemon behaviour
 
 | Behaviour | Value |
 |---|---|
 | Startup | Replaces a stale socket file, binds, reads or works out the choice (in auto asking `weatherd`), writes both state files, sends `READY=1` to `NOTIFY_SOCKET`, then tells the portal and GNOME. Nothing on D-Bus or `gsettings` delays `READY=1` |
-| Idle | Its threads sleep: no polling, and a timer only in auto |
-| Single instance | A lock on `themed.lock` beside the socket. A second `themed` exits with status 0 |
+| Idle | Its threads sleep: no polling, and a timer only in auto. The only other waits are the short ones inside an [update](#order-of-an-update) |
+| Single instance | A lock on `themed.lock` beside the socket. A second `themed` sends the running one `{"choose":{}}`, so that it publishes again, and exits with status 0; if it gets no answer, or an error, it logs one line and exits with status 1 |
 
 The user unit [systemd/themed.service](systemd/themed.service) is `Type=notify`, so
 `systemctl --user start themed` returns only once the scheme to use is written and the socket is

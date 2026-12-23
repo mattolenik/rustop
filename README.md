@@ -106,13 +106,14 @@ program behind it is installed.
 | maccel-panel | `maccel` | The [maccel](https://github.com/Gnarus-G/maccel) kernel module; your user in the `maccel` group |
 | power-button | `swaylock`, `systemctl`, `busctl`, `setsid` | systemd-logind |
 | theme-panel | `swaymsg` | `themed`'s socket |
-| themed | `gsettings` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
+| themed | `gsettings`; for [other apps](#other-apps-follow) also `systemctl`, `sha1sum`, `plasma-apply-colorscheme` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
 
 Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
 `wireplumber` (`wpctl`), `playerctl`, `pavucontrol`, `ddcutil`, `bluez-utils`, `vdirsyncer`,
 `libnotify`, `wl-clipboard`, `fd`, `plocate`, `swaylock`, `xdg-utils`, `ghostty`, `firefox`, `socat`,
 `glib2` and `gsettings-desktop-schemas` (`gsettings`), `xdg-desktop-portal`, `xdg-desktop-portal-gtk`.
-`sunsetr`, `maccel`, `owly` and BlueFerry are installed from their own projects.
+`sunsetr`, `maccel`, `owly` and BlueFerry are installed from their own projects. The optional packages
+for making Qt and GTK apps follow the theme are listed under [Other apps follow](#other-apps-follow).
 
 ## Build and test
 
@@ -152,7 +153,8 @@ install somewhere else, set `PREFIX`: `make install PREFIX=$HOME/opt` puts every
 A program that is running keeps running the old binary until it is restarted. After an
 upgrade `themed` must be restarted (`systemctl --user restart themed`); until then, if the old one
 is from before the light and dark picks, the picker shows "themed needs a restart" and changes
-nothing. On its first start the new one [works out the two picks](themed/API.md#state-files) from
+nothing. A `themed` from before [Other apps follow](#other-apps-follow) only hides that switch.
+On its first start the new one [works out the two picks](themed/API.md#state-files) from
 the scheme you had saved.
 
 Five products need one more step:
@@ -172,8 +174,9 @@ Five products need one more step:
   popup's place once one is chosen.
 
 **The desktop portal (optional).** These steps make `themed` the source of the light/dark
-preference and the accent colour that other applications get from xdg-desktop-portal. Before you
-run them:
+preference and the accent colour that other applications get from xdg-desktop-portal. With
+[Other apps follow](#other-apps-follow) on, they are also how running GTK 4 and libadwaita apps are
+told to read their colours again. Before you run them:
 
 - The second command **replaces** a `sway-portals.conf` of your own. If you have one, skip that
   command and add `org.freedesktop.impl.portal.Settings=rustop;gtk` under your file's
@@ -198,7 +201,9 @@ systemctl --user restart xdg-desktop-portal
 
 Without these steps the rustop programs still switch, and `themed` still sets GNOME's
 `color-scheme` with `gsettings`, so applications that read that setting through the gtk backend
-still follow light and dark. No other application gets the accent colour. With the steps done,
+still follow light and dark. No other application gets the accent colour from the portal, and with
+Other apps follow on, GTK 4 and libadwaita apps take a new scheme only when they next start. With
+the steps done,
 stopping `themed` makes the portal fall back to the gtk backend at once.
 
 ## Sway setup
@@ -210,6 +215,8 @@ sway's `PATH` does not include `~/.local/bin`, so use absolute paths.
 # The bar waits for the theme daemon first.
 exec sh -c 'systemctl --user start themed.service; until /home/matt/.local/bin/statusbar; do sleep 2; done'
 exec sh -c '[ "$WLR_BACKENDS" = headless ] || until /home/matt/.local/bin/notifications; do sleep 2; done'
+# Once systemd knows this sway's socket, have the theme daemon apply the theme again
+exec_always sh -c 'n=0; until systemctl --user show-environment | grep -qxF "SWAYSOCK=$SWAYSOCK" || [ $n -ge 25 ]; do n=$((n+1)); sleep 0.2; done; exec /home/matt/.local/bin/themed'
 
 # Woodhouse: one daemon per sway; `woodhouse apps|windows` starts it again if it died
 exec /home/matt/.local/bin/woodhouse daemon
@@ -247,6 +254,14 @@ for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move 
 The bar's line starts [themed](#themed) and waits until it is ready, so the scheme to use is
 settled before the bar is first drawn. The wait is at most 5 seconds (the unit's start
 timeout), and the bar starts even if `themed` fails or is not installed.
+
+The `themed` line is for [Other apps follow](#other-apps-follow): `themed` starts before sway has
+told systemd about the session, so without the line other apps can keep the last session's colours
+until the next scheme change. A second `themed` only asks the running one to apply its theme again;
+if none is running, this one becomes the daemon. The line waits up to about 5 seconds for systemd to
+show this sway's socket and never changes systemd's environment itself. For the socket to get there,
+keep `include /etc/sway/config.d/*` in your config (Arch's default config has it): a file there
+passes `XDG_CURRENT_DESKTOP=sway` and `SWAYSOCK` to the systemd user session.
 
 ## How the popups behave
 
@@ -321,6 +336,69 @@ light-only or dark-only theme of its own.
 against its background they are adjusted, so a few colours in some schemes differ, and secondary
 text is a blend of two of the scheme's greys.
 
+### Other apps follow
+
+The switch **Other apps follow** in [theme-panel](#theme-panel) (key `O`) makes Qt 6 and KDE apps,
+GTK 3, GTK 4 and libadwaita apps, and Firefox with its system theme, take the colours of the scheme
+in use. It is off until you turn it on. While it is on, every change of scheme reaches them too,
+running windows included, within about a second. It works only under sway.
+
+**What it changes on your machine:**
+
+- The GTK theme becomes `Breeze`. The icon theme switches between `breeze` and `breeze-dark`, only
+  if yours is one of the two.
+- The KDE colour scheme becomes one of rustop's own, `RustopA` or `RustopB`, both kept in
+  `~/.local/share/color-schemes/`.
+- `colors.css` in `~/.config/gtk-3.0/` and `~/.config/gtk-4.0/` is replaced, and
+  `gtk-4.0/rustop.css` is written.
+- `@import` lines are added to the top of `gtk-3.0/gtk.css` and `gtk-4.0/gtk.css`. If `gtk.css` is a
+  symbolic link, into a dotfiles repository for instance, the file it points to is edited.
+- The desktop's font setting gains or loses a space before its size. The font is the same; the
+  change is what makes Firefox read its colours again.
+
+**Turning it off** puts back your GTK theme, icon theme, KDE colour scheme (unless you have chosen
+another since) and both `colors.css`, as saved before the first change. A `colors.css` that was a
+link is a link again, and one you did not have is removed. Deliberately left behind: the `@import`
+lines, an empty `rustop.css`, the two `Rustop` colour schemes, possibly a `ColorScheme=` line in
+`~/.config/kdeglobals`, and the font setting's spacing. Turn it off before you uninstall rustop.
+
+**What each part needs** (Arch packages). A missing part is skipped on its own, and the picker
+names it under the switch:
+
+| Part | Needs | Note in the picker when missing |
+|---|---|---|
+| Everything | A sway session that systemd's user environment knows about ([sway setup](#sway-setup)) | `not a sway session` |
+| Setting the GTK and icon theme | `glib2` and `gsettings-desktop-schemas` (`gsettings`) | `GTK: gsettings not installed` |
+| GTK 3 and GTK 4 colours (libadwaita apps follow without it) | `breeze-gtk` | `GTK: Breeze theme not installed` |
+| Running GTK 3 apps | `kde-gtk-config` | `GTK 3: live reload not installed` |
+| Running GTK 4 and libadwaita apps | The [portal steps](#install) | `GTK 4: live reload needs the portal steps` |
+| Qt 6 and KDE apps | `plasma-workspace` (`plasma-apply-colorscheme`) | `Qt: plasma-apply-colorscheme not installed` |
+| Qt 6 and KDE apps | `plasma-integration`, and `QT_QPA_PLATFORMTHEME=kde` in your session's environment | None: not checked |
+
+Without the live-reload parts, running apps take a new scheme when they next start.
+
+**Only under sway.** In a Plasma or GNOME login, `themed` writes and sets nothing for other apps,
+and the picker shows `not a sway session` under the switch. What the last sway session set stays:
+Breeze and rustop's colours. To have your own back there, turn the switch off; that works in any
+session.
+
+**Limits:**
+
+- **One restart, once.** libadwaita apps (and GTK 4 apps whose `gtk.css` did not already import
+  `colors.css`) that are running the first time you turn the switch on need one restart.
+- **Firefox:** tab bar, sidebar, menus, text and accent follow. The toolbar is the window colour
+  mixed with white, web pages and the blank tab keep their own colours, a change between light and
+  dark shows Firefox's own colours for about half a second, and on some schemes (Solarized, Nord)
+  the accent looks like the window colour.
+- **Hard to read:** a selected row under the pointer in a GTK 3 list (Breeze does this with its own
+  colours too), and selected text in an entry box or spin button of an unfocused window.
+- **KDE's helper** `kded6` runs in a Plasma login, and once System Settings has been opened. When it
+  starts, it sets the icon theme to KDE's own until rustop's next change. While it runs, it rewrites
+  both `colors.css` just after each change, in its own rendering of the same scheme: window, text and
+  selection colours are the same; disabled, unfocused and border colours differ.
+- **Left alone:** sway's own colours, the terminal and fonts. KDE applications such as Dolphin and
+  Kate, Flatpak, Chromium and Electron apps have not been tried.
+
 ### The rest of the desktop
 
 `themed` also tells other applications what rustop is showing:
@@ -332,9 +410,9 @@ text is a blend of two of the scheme's greys.
 | Light or dark preference | GNOME's `org.gnome.desktop.interface color-scheme`, set with `gsettings` to `prefer-dark` or `prefer-light` | `gsettings` |
 
 Applications set to follow the system's appearance read these, such as libadwaita applications
-and browsers set to follow the device. That is all they get: sway, the terminal, GTK and Qt
-colours, contrast and fonts are left as they are. (This was checked by watching the portal's
-signals, not with real GTK or Qt applications.)
+and browsers set to follow the device. With [Other apps follow](#other-apps-follow) off, that is all
+they get: sway, the terminal, GTK and Qt colours, contrast and fonts are left as they are. (These
+settings were checked by watching the portal's signals, not with real applications.)
 
 ### From a script
 
@@ -704,15 +782,16 @@ cannot hibernate. If a command cannot be started, its row turns red and says so.
 
 ## theme-panel
 
-Picks the light scheme, the dark scheme and the mode for all the programs.
+Picks the light scheme, the dark scheme and the mode for all the programs, and turns
+[Other apps follow](#other-apps-follow) on and off.
 
-![The theme picker: a Light, Dark and Auto switch with Dark selected, then themes in three groups with their colour strips. Paper, a user's light-only scheme, is ticked; Gruvbox medium has a half mark and its dark strip outlined; the others are empty](theme-panel/docs/screenshots/theme-panel.png)
+![The theme picker: a Light, Dark and Auto switch with Dark selected, a ticked Other apps follow, then themes in two groups with their colour strips. Gruvbox medium is ticked and both its strips are outlined](theme-panel/docs/screenshots/theme-panel.png)
 
-*A mixed choice: a light-only scheme of the user's own ("Paper", added for this picture; none is
-built in) as the light pick, the dark half of Gruvbox medium as the dark pick (in Auto: by day
-and by night).*
+*Gruvbox medium is both picks, and other apps follow. Only built-in schemes are listed.*
 
-At the top is the Light / Dark / Auto switch. Below it the themes are listed by name in up to
+At the top is the Light / Dark / Auto switch, and below it **Other apps follow**, with a line for
+each part that cannot run on this machine when it is on. The switch is not shown without `themed`,
+or with one from before it. Then the themes are listed by name in up to
 three groups: **Themes** (those with a light and a dark scheme), **Light** (light only) and
 **Dark** (dark only). A group with nothing in it is not shown, so without schemes of your own
 there is no Light group. A theme's strips show the background and eight hues, the light scheme
@@ -725,6 +804,7 @@ in the left column and the dark one in the right.
 | Set only the light pick | Click its light strip | L |
 | Set only the dark pick | Click its dark strip | D |
 | Change the mode | Click a segment of the switch | Left, Right |
+| Turn Other apps follow on or off | Click its row | O, or Tab to it and Space or Enter |
 
 **Each strip of a theme can be clicked on its own.** Nothing on screen says so except the
 pointer, which turns into a hand over a strip. A theme with one scheme sets that one pick from
@@ -735,9 +815,10 @@ picked), a dash when it supplies one of the two, and empty otherwise. A picked s
 outlined. Everything applies at once, though a pick the mode is not using shows only when the
 mode turns to it. A held Space, L or D acts once.
 
-- Enter closes the popup and keeps the choice. So does `theme-panel-toggle`, and clicking
-  elsewhere.
-- Escape puts back both picks and the mode found when the popup opened, then closes.
+- Enter closes the popup and keeps the choice (on the Other apps follow row it only turns the
+  switch). So does `theme-panel-toggle`, and clicking elsewhere.
+- Escape puts back both picks and the mode found when the popup opened, then closes. It leaves
+  Other apps follow as it is.
 - The buttons at the top right are Detach and Close. A detached picker is a tiled column; it
   closes from × (or the toggle script) only, not on Enter, Escape or a click elsewhere.
 
@@ -750,11 +831,13 @@ and window rule.
 
 The theme daemon, the one writer of the picks, the mode and the scheme in use. It listens on
 `$XDG_RUNTIME_DIR/themed.sock` for four requests: `get` (what is chosen and in use), `choose`
-(change the picks or the mode), `set` (show one scheme) and `list` (all schemes); the protocol
+(change the picks, the mode or
+Other apps follow), `set` (show one scheme) and `list` (all schemes); the protocol
 is in [themed/API.md](themed/API.md). The programs do not talk to it: they watch the saved file,
 so they keep their colours when it is down.
 
-It also switches at sunrise and sunset in auto, and serves the light/dark and accent settings to
+It also switches at sunrise and sunset in auto, makes [other apps follow](#other-apps-follow) when
+that is on, and serves the light/dark and accent settings to
 [the rest of the desktop](#the-rest-of-the-desktop). If there is no session D-Bus, or another
 program has its portal name, it says so in its log and carries on without the portal part.
 
@@ -762,9 +845,10 @@ At startup it writes the scheme to use, repairing a missing or unusable choice, 
 systemd it is ready, which is what lets the bar wait for it. It takes no arguments and has no
 config file; its log is in `journalctl --user -u themed`.
 
-A second `themed` exits at once. So if you start one by hand and then start the systemd unit,
-the unit's instance exits, and systemd retries it every 5 seconds until you stop the one you
-started.
+A second `themed` asks the running one to apply its theme again (`{"choose":{}}`) and exits; if
+the running one does not answer, it exits with status 1 and one line in its log. So if you start one
+by hand and then start the systemd unit, the unit's instance exits, and systemd retries it every 5
+seconds until you stop the one you started.
 
 ## Built for one machine
 

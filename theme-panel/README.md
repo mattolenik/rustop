@@ -4,16 +4,14 @@ A small popup for the sway desktop (Rust + eframe, colours from the
 [shared theme](../README.md#themes)) that picks that theme's light scheme, dark scheme and mode,
 and switches through [themed](../themed/README.md).
 
-![The theme picker: the Light, Dark and Auto switch and the themes in three groups. A sample light-only scheme is ticked and Gruvbox medium, supplying the dark pick, has a half mark](docs/screenshots/theme-panel.png)
-
-"Paper" in the picture is a sample user scheme; no light-only scheme is built in.
+![The theme picker: the Light, Dark and Auto switch, a ticked Other apps follow, and the themes in two groups with Gruvbox medium ticked](docs/screenshots/theme-panel.png)
 
 The switch at the top is the mode. The themes below are in three groups, each sorted by name:
 "Themes" (a light and a dark scheme), "Light" (light only) and "Dark" (dark only). An empty
 group is not shown.
 
-Below the mode switch, **Other apps follow** makes Qt/KDE and GTK apps take on the scheme.
-When it is on, lines under it say which parts cannot run on this
+Below the mode switch, **Other apps follow** makes Qt/KDE and GTK apps
+[take on the scheme](../README.md#other-apps-follow). When it is on, lines under it say which parts cannot run on this
 machine. It is not shown until `themed` has said that it knows the switch.
 
 A tick beside a theme means it supplies both picks (a single-scheme theme: that it is picked), a
