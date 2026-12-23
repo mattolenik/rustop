@@ -447,7 +447,8 @@ light scheme is in use.
 From then on the window and its terminal panes follow each change while Herdr runs, text already on
 screen included. This was tried with Herdr 0.1.18 on the Herdr layout. Terminals brings its own
 background and takes only the terminal colours from rustop, so under a light scheme text can be hard
-to read there. Herdr 98 has a look of its own and was not tried.
+to read there. Herdr 98 has a look of its own and was not tried. The terminal app `herdr` is not
+covered.
 
 ### The rest of the desktop
 
