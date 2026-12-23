@@ -1,5 +1,5 @@
 //! Click on scripts/headless's sway through a virtual pointer: `click X [Y [left|right|middle]]`,
-//! or `click drag X1 X2 [Y]` (left press at X1, ten moves 20 ms apart to X2, release), in output
+//! or `click drag X1 X2 [Y [Y2]]` (left press at X1, ten moves 20 ms apart to X2 (and Y2), release), in output
 //! pixels. The headless seat has no input devices, so this is how tests reach the bar.
 //! Run it only with that sway's WAYLAND_DISPLAY (`scripts/headless click` does).
 use smithay_client_toolkit::reexports::protocols_wlr::virtual_pointer::v1::client::{
@@ -26,7 +26,7 @@ delegate_noop!(S: Manager);
 delegate_noop!(S: Pointer);
 
 fn main() {
-    const USAGE: &str = "usage: click X [Y [left|right|middle]] | click drag X1 X2 [Y]";
+    const USAGE: &str = "usage: click X [Y [left|right|middle]] | click drag X1 X2 [Y [Y2]]";
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let drag = args.first().is_some_and(|a| a == "drag");
     if drag {
@@ -34,6 +34,7 @@ fn main() {
     }
     let num = |i: usize, default: Option<u32>| args.get(i).map_or(default, |a| a.parse().ok()).expect(USAGE);
     let (x, to, y) = if drag { (num(0, None), Some(num(1, None)), num(2, Some(20))) } else { (num(0, None), None, num(1, Some(20))) };
+    let y2 = if drag { num(3, Some(y)) } else { y };
     let button = match args.get(2).filter(|_| !drag).map_or("left", String::as_str) {
         "left" => BTN_LEFT,
         "right" => BTN_RIGHT,
@@ -57,7 +58,8 @@ fn main() {
         for i in 1..=10 {
             conn.flush().expect("flush");
             std::thread::sleep(Duration::from_millis(20));
-            p.motion_absolute(0, (x as i64 + (to as i64 - x as i64) * i / 10) as u32, y, OUTPUT.0, OUTPUT.1);
+            let at = |a: u32, b: u32| (a as i64 + (b as i64 - a as i64) * i / 10) as u32;
+            p.motion_absolute(0, at(x, to), at(y, y2), OUTPUT.0, OUTPUT.1);
             p.frame();
         }
         conn.flush().expect("flush");

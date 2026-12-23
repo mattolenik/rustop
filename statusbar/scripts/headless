@@ -1,5 +1,5 @@
 #!/bin/sh
-# Off-screen sway for testing the bar and its popups: start | stop | env | click X [Y [BUTTON]] | drag X1 X2 [Y] | key [CODE [WAIT_MS]].
+# Off-screen sway for testing the bar and its popups: start | stop | env | click X [Y [BUTTON]] | drag X1 X2 [Y [Y2]] | key [CODE [WAIT_MS]].
 # Never touches the live session. It gets its own XDG_RUNTIME_DIR, so the bar's and the
 # popups' single-instance locks don't collide with the live ones.
 set -eu
@@ -18,12 +18,13 @@ start)
   if alive; then exit 0; fi
   mkdir -p "$dir/run" && chmod 700 "$dir/run"
   rm -f "$dir/env" "$dir/layout.json"
-  # Same output as the live desktop, plus the live popup rules so placement matches.
+  # Same output as the live desktop, plus the live popup rules and window frame (border colours,
+  # swayfx corners and shadows) so popups are placed and look as they do live.
   {
     echo 'xwayland disable'
     echo 'output HEADLESS-1 mode 5120x1440 pos 0 0'
     echo 'swaybg_command -'
-    grep -E '^(font|default_(floating_)?border|gaps|for_window \[app_id="me\.olenik\.)' "$HOME/.config/sway/config"
+    grep -E '^(font|default_(floating_)?border|gaps|client\.|corner_radius|smart_corner_radius|shadow|for_window \[app_id="me\.olenik\.)' "$HOME/.config/sway/config"
     # Audio stays on the real session's sockets, so the volume item shows.
     printf 'exec sh -c '\''printf "export XDG_RUNTIME_DIR=%%s WAYLAND_DISPLAY=%%s SWAYSOCK=%%s PIPEWIRE_RUNTIME_DIR=%s PULSE_SERVER=unix:%s/pulse/native STATUSBAR_LAYOUT=%s/layout.json\\n" "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$SWAYSOCK" > %s/env.tmp && mv %s/env.tmp %s/env'\''\n' \
       "$real_run" "$real_run" "$dir" "$dir" "$dir" "$dir"
@@ -51,13 +52,13 @@ env)
   ;;
 click | drag)
   # Click (left, or BUTTON: right|middle) at output coordinates (the bar is y 0–47), or drag: left press
-  # at X1, ten moves 20 ms apart to X2, release. The seat has no devices, so examples/click makes a
+  # at X1, ten moves 20 ms apart to X2 (and from Y to Y2), release. The seat has no devices, so examples/click makes a
   # virtual pointer; `swaymsg seat - cursor` would reach no client.
   . "$dir/env"
   root="$(cd "$(dirname "$0")/.." && pwd)"
   cargo build -q --release --example click --manifest-path "$root/Cargo.toml"
   if [ "$1" = drag ]; then
-    "$root/target/release/examples/click" drag "${2:?x1}" "${3:?x2}" "${4:-20}"
+    "$root/target/release/examples/click" drag "${2:?x1}" "${3:?x2}" "${4:-20}" ${5:+"$5"}
   else
     "$root/target/release/examples/click" "${2:?x}" "${3:-20}" ${4:+"$4"}
   fi
@@ -71,7 +72,7 @@ key)
   "$root/target/release/examples/key" ${2:+"$2"} ${3:+"$3"}
   ;;
 *)
-  echo "usage: $0 start|stop|env|click X [Y [left|right|middle]]|drag X1 X2 [Y]|key [CODE [WAIT_MS]]" >&2
+  echo "usage: $0 start|stop|env|click X [Y [left|right|middle]]|drag X1 X2 [Y [Y2]]|key [CODE [WAIT_MS]]" >&2
   exit 2
   ;;
 esac
