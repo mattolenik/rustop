@@ -1122,7 +1122,7 @@ dependencies = [
  "eframe",
  "libc",
  "roxmltree",
- "rustop-theme",
+ "rustop-common",
  "serde_json",
  "ureq",
  "uuid",
@@ -2988,7 +2988,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustop-theme"
+name = "rustop-common"
 version = "0.1.0"
 dependencies = [
  "egui",

@@ -11,7 +11,7 @@ eframe = "0.38"
 # flock for the single-instance lock (and kill(2)/sysconf if the app needs them).
 libc = "0.2"
 # Colours and font, shared by every widget.
-rustop-theme = { path = "../rustop-theme" }
+rustop-common = { path = "../rustop-common" }
 # Add only what the app's data needs, with a reason in the commit message.
 
 [profile.release]

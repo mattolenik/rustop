@@ -990,7 +990,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustop-theme"
+name = "rustop-common"
 version = "0.1.0"
 dependencies = [
  "egui",
@@ -1199,7 +1199,7 @@ dependencies = [
  "khronos-egl",
  "libc",
  "resvg",
- "rustop-theme",
+ "rustop-common",
  "serde_json",
  "smithay-client-toolkit",
  "system-tray",

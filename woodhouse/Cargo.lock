@@ -1526,7 +1526,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustop-theme"
+name = "rustop-common"
 version = "0.1.0"
 dependencies = [
  "egui",
@@ -2391,7 +2391,7 @@ dependencies = [
  "libc",
  "numbat",
  "resvg",
- "rustop-theme",
+ "rustop-common",
  "serde_json",
  "smithay-client-toolkit",
  "wayland-backend",

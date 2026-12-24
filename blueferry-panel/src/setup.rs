@@ -97,7 +97,7 @@ impl Setup {
     /// Draws the current screen. Returns what to ask the worker, and true once the user
     /// leaves setup for the conversations.
     pub fn show(&mut self, ui: &mut egui::Ui) -> (Vec<Req>, bool) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let mut reqs = Vec::new();
         let mut leave = false;
         if let Some(steps) = &self.done {
@@ -132,7 +132,7 @@ impl Setup {
     }
 
     fn pick_screen(&mut self, ui: &mut egui::Ui, c: &Compat, reqs: &mut Vec<Req>) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         ui.label(RichText::new("Pair an iPhone").size(15.0));
         ui.add(Label::new(dim("Unlock the iPhone and open Settings → Bluetooth, then scan.")).wrap());
         ui.horizontal(|ui| {
@@ -182,7 +182,7 @@ impl Setup {
     }
 
     fn pairing_screen(&mut self, ui: &mut egui::Ui, name: &str, reqs: &mut Vec<Req>) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         ui.add(Label::new(RichText::new(format!("Pairing with {name}")).size(15.0)).truncate());
         let code = self.confirm.as_ref().unwrap_or(&self.code);
         if code.len() == 6 {
@@ -233,7 +233,7 @@ impl Setup {
 }
 
 fn dim(text: &str) -> RichText {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     RichText::new(text).size(12.5).color(t.dim)
 }
 

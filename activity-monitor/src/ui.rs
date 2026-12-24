@@ -64,7 +64,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext, sort: SortSpec) -> App {
-        rustop_theme::init(&cc.egui_ctx);
+        rustop_common::init(&cc.egui_ctx);
         let mut app = App::build();
         app.view.sort = sort;
         app
@@ -269,7 +269,7 @@ impl App {
     }
 
     fn header(&self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let s = &self.snap;
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
 
@@ -314,7 +314,7 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         ui.horizontal(|ui| {
             label(ui, "Filter".into(), t.dim);
             let field = egui::TextEdit::singleline(&mut self.view.filter)
@@ -363,7 +363,7 @@ impl App {
     }
 
     fn column_header(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
         let cols = Columns::new(rect);
@@ -473,7 +473,7 @@ impl App {
 
     /// Paints one row. Returns the toggle's hit area if the row has children.
     fn draw_row(&self, ui: &egui::Ui, rect: Rect, row: &Row, hovered: bool) -> Option<Rect> {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let painter = ui.painter_at(rect);
         let cols = Columns::new(rect);
         let font = FontId::monospace(13.0);
@@ -577,7 +577,7 @@ fn label(ui: &mut egui::Ui, text: String, color: Color32) {
 
 /// A 60-sample line on a 0–100 scale.
 fn sparkline(ui: &mut egui::Ui, h: &History) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let (resp, painter) = ui.allocate_painter(Vec2::new(120.0, 18.0), Sense::hover());
     let r = resp.rect;
     painter.rect_filled(r, 2.0, t.surface);
@@ -597,7 +597,7 @@ fn sparkline(ui: &mut egui::Ui, h: &History) {
 
 /// One small vertical bar per core, filled to its usage.
 fn core_bars(ui: &mut egui::Ui, cores: &[f32]) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let (w, gap, h) = (8.0, 3.0, 18.0);
     let width = cores.len() as f32 * (w + gap);
     let (resp, painter) = ui.allocate_painter(Vec2::new(width, h), Sense::hover());
@@ -617,7 +617,7 @@ impl App {
     /// which eframe also runs while the window is hidden, replaying the last
     /// frame's input.
     fn frame(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let focused = ui.ctx().input(|i| i.focused);
         self.blurred = crate::sway_focus::blur_since(self.blurred, self.was_focused, focused, Instant::now());
         if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
@@ -682,7 +682,7 @@ fn window_buttons(ui: &mut egui::Ui, detached: bool) -> bool {
 
 /// A square button that paints its own icon, given its ink and the fill under it.
 fn icon_button(ui: &mut egui::Ui, tip: &str, icon: fn(&egui::Painter, egui::Rect, egui::Color32, egui::Color32)) -> egui::Response {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
     let v = ui.style().interact(&resp);
     ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
@@ -698,7 +698,7 @@ fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
 /// The bar across the top, a window under it, a blue arrow, a docked column;
 /// corners rounded 1 px (same as the weather widget's).
 fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, fill: egui::Color32) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let s = r.width() / 16.0;
     let line = egui::Stroke::new(1.1 * s, ink);
     let arrow = egui::Stroke::new(1.1 * s, t.on(fill, t.blue));

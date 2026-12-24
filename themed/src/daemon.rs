@@ -5,7 +5,7 @@ use crate::desktop::{Desktop, appearance};
 use crate::export::{Export, update};
 use crate::proto::{Info, Reply, Request, State};
 use crate::sun::{self, Retries, Timer, Woke};
-use rustop_theme::{DEFAULT_ID, Palette, Scheme, read_id, schemes_in, write_id};
+use rustop_common::{DEFAULT_ID, Palette, Scheme, read_id, schemes_in, write_id};
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::linux::net::SocketAddrExt;

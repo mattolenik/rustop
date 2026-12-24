@@ -1,4 +1,4 @@
-//! The launcher's text size and fonts; colours come from `rustop-theme`.
+//! The launcher's text size and fonts; colours come from `rustop-common`.
 
 use egui::{FontData, FontDefinitions, FontFamily};
 use std::sync::Arc;

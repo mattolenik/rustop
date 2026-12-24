@@ -43,7 +43,7 @@ pub fn write_id(path: &Path, id: &str) -> io::Result<()> {
 /// The watch is in place when this returns.
 pub fn watch_path(path: PathBuf, on_change: impl Fn() + Send + 'static) {
     if let Err(why) = spawn(&path, on_change) {
-        eprintln!("rustop-theme: not watching {}: {why}", path.display());
+        eprintln!("rustop-common: not watching {}: {why}", path.display());
     }
 }
 
@@ -61,7 +61,7 @@ fn spawn(path: &Path, on_change: impl Fn() + Send + 'static) -> io::Result<()> {
     let mut inotify = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
     let mut wd = add_watch(fd, &parent)?;
     std::thread::Builder::new()
-        .name("rustop-theme".into())
+        .name("rustop-common".into())
         .spawn(move || {
             const HEADER: usize = size_of::<libc::inotify_event>();
             const GONE: u32 = libc::IN_IGNORED | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
@@ -96,7 +96,7 @@ fn spawn(path: &Path, on_change: impl Fn() + Send + 'static) -> io::Result<()> {
                     wd = match add_watch(inotify.as_raw_fd(), &parent) {
                         Ok(wd) => wd,
                         Err(why) => {
-                            eprintln!("rustop-theme: stopped watching {}: {why}", parent.display());
+                            eprintln!("rustop-common: stopped watching {}: {why}", parent.display());
                             return;
                         }
                     };
@@ -137,7 +137,7 @@ mod tests {
 
     fn temp(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("rustop-theme-state-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("rustop-common-state-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

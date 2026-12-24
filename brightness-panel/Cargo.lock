@@ -435,7 +435,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "libc",
- "rustop-theme",
+ "rustop-common",
  "serde_json",
 ]
 
@@ -2330,7 +2330,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustop-theme"
+name = "rustop-common"
 version = "0.1.0"
 dependencies = [
  "egui",

@@ -1,7 +1,7 @@
 //! The colour files that make other toolkits' apps follow the scheme.
 
 use egui::Color32;
-use rustop_theme::{Palette, contrast};
+use rustop_common::{Palette, contrast};
 
 /// A list of `name => colour` pairs, as `NAMES` and `css`, so the two cannot drift apart.
 macro_rules! define_colors {
@@ -84,7 +84,7 @@ fn lines(names: &[&str], colours: &[Color32]) -> String {
 #[cfg(test)]
 mod testing {
     use egui::Color32;
-    use rustop_theme::{BUILTIN, Palette, parse};
+    use rustop_common::{BUILTIN, Palette, parse};
 
     pub fn builtins() -> Vec<(&'static str, Palette)> {
         BUILTIN
@@ -136,7 +136,7 @@ mod testing {
 mod tests {
     use super::testing::{builtins, define_colors, groups, rgb};
     use super::*;
-    use rustop_theme::{FLOOR, contrast};
+    use rustop_common::{FLOOR, contrast};
     use std::collections::HashMap;
 
     struct Files {

@@ -1,4 +1,4 @@
-//! The bar's text size and font; colours come from `rustop-theme`.
+//! The bar's text size and font; colours come from `rustop-common`.
 
 use egui::{FontData, FontDefinitions, FontFamily};
 use std::sync::Arc;

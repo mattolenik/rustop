@@ -2,7 +2,7 @@
 
 use crate::export::{disabled, muted, on_fill, surfaces};
 use egui::Color32;
-use rustop_theme::Palette;
+use rustop_common::Palette;
 
 /// The fill of a selected list row in an unfocused window. 23% is the most accent on which `subtle`
 /// stays readable in every built-in scheme but `tomorrow`, where `unfocused_text` moves it.

@@ -57,7 +57,7 @@ fn main() -> std::io::Result<()> {
     let (icon_req, icon_rx) = mpsc::channel::<String>();
     // Before wl::run applies the visuals, so a change made in between is not missed.
     let theme_tx = tx.clone();
-    rustop_theme::watch(move || {
+    rustop_common::watch(move || {
         let _ = theme_tx.send(Update::Theme);
     });
     // The loader replies as Update::Icon on the same channel, so wl::run wakes and marks dirty.

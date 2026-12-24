@@ -1,6 +1,6 @@
 //! The light pick, the dark pick and the mode, and the file that remembers them.
 
-use rustop_theme::{DEFAULT_ID, DEFAULT_LIGHT_ID, Scheme, group, read_id, write_id};
+use rustop_common::{DEFAULT_ID, DEFAULT_LIGHT_ID, Scheme, group, read_id, write_id};
 use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -197,7 +197,7 @@ pub fn effective(c: &Choice, day: bool) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustop_theme::{BUILTIN, DEFAULT_ID, DEFAULT_LIGHT_ID, Scheme, parse, write_id};
+    use rustop_common::{BUILTIN, DEFAULT_ID, DEFAULT_LIGHT_ID, Scheme, parse, write_id};
     use std::path::PathBuf;
 
     fn all() -> Vec<Scheme> {

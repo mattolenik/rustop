@@ -854,7 +854,7 @@ dependencies = [
  "khronos-egl",
  "libc",
  "resvg",
- "rustop-theme",
+ "rustop-common",
  "smithay-client-toolkit",
  "wayland-backend",
  "wayland-client",
@@ -1113,7 +1113,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustop-theme"
+name = "rustop-common"
 version = "0.1.0"
 dependencies = [
  "egui",

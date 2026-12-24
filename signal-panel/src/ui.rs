@@ -71,7 +71,7 @@ struct View {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        rustop_theme::init(&cc.egui_ctx);
+        rustop_common::init(&cc.egui_ctx);
         let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
         App {
             focused: false,
@@ -223,7 +223,7 @@ impl App {
     }
 
     fn list(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let new = match (self.trouble(), &self.status) {
             (Some(e), _) => header(ui, e, t.error, &self.detached),
             (None, Some(Ok(Status::Connected))) => header(ui, "Connected", t.ok, &self.detached),
@@ -265,9 +265,9 @@ impl App {
             ui.set_height(HEADER);
             back = back_button(ui).clicked();
             ui.label(RichText::new("New message").size(17.0));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| rustop_theme::window_buttons(ui, NAME, &self.detached));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| rustop_common::window_buttons(ui, NAME, &self.detached));
         });
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let field = egui::TextEdit::singleline(&mut text).hint_text("Name or +number").desired_width(f32::INFINITY);
         let resp = ui
             .scope(|ui| {
@@ -318,7 +318,7 @@ impl App {
             }
             // The buttons first, at the right; the name gets the width left of them.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                rustop_theme::window_buttons(ui, NAME, &self.detached);
+                rustop_common::window_buttons(ui, NAME, &self.detached);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(Label::new(RichText::new(&v.name).size(17.0)).truncate()));
             });
         });
@@ -326,7 +326,7 @@ impl App {
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             self.composer(ui, v);
             if let Some(e) = self.send_error.as_deref().or(self.trouble()) {
-                ui.add(Label::new(RichText::new(e).size(12.5).color(rustop_theme::cur().error)).wrap());
+                ui.add(Label::new(RichText::new(e).size(12.5).color(rustop_common::cur().error)).wrap());
             }
             egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -349,7 +349,7 @@ impl App {
             _ => "Connecting…",
         };
         let field = egui::TextEdit::singleline(&mut self.draft).hint_text(hint).desired_width(f32::INFINITY);
-        let outline = Stroke::new(1.0, rustop_theme::cur().raised);
+        let outline = Stroke::new(1.0, rustop_common::cur().raised);
         let resp = ui
             .scope(|ui| {
                 // At rest a field has a button's fill; the outline tells them apart.
@@ -399,7 +399,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(rustop_theme::cur().bg).inner_margin(MARGIN))
+            .frame(egui::Frame::new().fill(rustop_common::cur().bg).inner_margin(MARGIN))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = GAP;
                 if let Some(text) = self.picking.take() {
@@ -425,7 +425,7 @@ fn header(ui: &mut egui::Ui, status: &str, color: Color32, detached: &Cell<bool>
         ui.label(RichText::new("Signal").size(17.0));
         let new = ui.button("+").on_hover_text("New message (Ctrl+N)").clicked();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            rustop_theme::window_buttons(ui, NAME, detached);
+            rustop_common::window_buttons(ui, NAME, detached);
             ui.add(Label::new(RichText::new(status).size(12.5).color(color)).truncate()).on_hover_text(status);
         });
         new
@@ -449,7 +449,7 @@ fn back_button(ui: &mut egui::Ui) -> egui::Response {
 fn entry_row(ui: &mut egui::Ui, name: &str, detail: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
     if ui.is_rect_visible(rect) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let fill = if resp.hovered() { t.surface } else { t.bg };
         if resp.hovered() {
             ui.painter().rect_filled(rect, 6.0, fill);
@@ -467,7 +467,7 @@ fn row(ui: &mut egui::Ui, c: &Chat, name: &str) -> egui::Response {
     if !ui.is_rect_visible(rect) {
         return resp;
     }
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let fill = if resp.hovered() { t.surface } else { t.bg };
     let dim = t.on(fill, t.dim);
     let p = ui.painter();
@@ -529,7 +529,7 @@ fn picture_size(i: &Image, pic: Option<&Pic>) -> Vec2 {
 /// the reactions it got after the time. Returns the picture in it that was clicked.
 fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> Option<String> {
     const PAD: i8 = 9;
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     // A picture that can't be read is named after the text, as other attachments are.
     let (unread, drawn): (Vec<&Image>, Vec<&Image>) = m.images.iter().partition(|i| matches!(pics.peek(&i.id), Some(Pic::Failed)));
     let named: Vec<String> = unread.iter().map(|i| format!("[{}]", i.name)).collect();

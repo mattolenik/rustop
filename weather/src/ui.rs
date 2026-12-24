@@ -1,7 +1,7 @@
 //! The pull-out: current conditions or a chosen day, hourly rows, 7 day tiles, a place picker.
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, RichText, Sense, Stroke, vec2};
-use rustop_theme::Palette;
+use rustop_common::Palette;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use weather::clock::{LocalNow, local_now, parse_date, short_weekday, unix_now};
@@ -258,7 +258,7 @@ fn text(ui: &mut egui::Ui, s: impl Into<String>, size: f32, color: Color32) -> e
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        rustop_theme::init(&cc.egui_ctx);
+        rustop_common::init(&cc.egui_ctx);
         let (tx, rx) = spawn_worker(cc.egui_ctx.clone());
         let _ = tx.send(Req::Get);
         App::build(tx, rx)
@@ -462,7 +462,7 @@ impl App {
             }
         }
 
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         if let Some(f) = &self.forecast {
             egui::Panel::bottom("footer")
                 .frame(egui::Frame::new().fill(t.surface).inner_margin(8.0))
@@ -486,7 +486,7 @@ impl App {
 
     /// Everything above the footer; returns a clicked day's date.
     fn content(&mut self, ui: &mut egui::Ui, now: Option<&LocalNow>) -> Option<String> {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         // The button first, at the right; the place line gets the width left of it.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             // Close is rightmost; the floating popup also offers Detach beside it.
@@ -535,7 +535,7 @@ impl App {
     }
 
     fn place_line(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let Some(p) = &mut self.picker else {
             let name = self.forecast.as_ref().map(|f| f.place.label());
             let label = egui::Label::new(
@@ -627,7 +627,7 @@ fn clears_forecast(e: &str) -> bool {
 }
 
 fn big_icon(ui: &mut egui::Ui, icon: char) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     text(ui, icon.to_string(), 48.0, t.text);
     ui.add_space(24.0); // Nerd Font weather glyphs overhang their advance width by ~0.4 em
 }
@@ -694,7 +694,7 @@ fn sample_details(s: &view::Sample) -> String {
 /// title; icon, temperature (if any) and condition; high/low (+ note);
 /// precipitation; details; sun and AQI.
 fn top_block(ui: &mut egui::Ui, b: Block) {
-    let pal = rustop_theme::cur();
+    let pal = rustop_common::cur();
     text(ui, b.title, 16.0, pal.dim);
     if let Some((code, is_day, temp, at)) = b.head {
         let (cond, icon) = describe(code, is_day);
@@ -781,7 +781,7 @@ fn today_view(ui: &mut egui::Ui, f: &Forecast, now: &LocalNow, scrub: Scrub) {
     );
     ui.add_space(16.0);
     let shaded = day
-        .map(|d| view::shaded_spans(d, rustop_theme::cur().dark))
+        .map(|d| view::shaded_spans(d, rustop_common::cur().dark))
         .unwrap_or_default();
     precip_graph(ui, &hours, Some(now_frac), &shaded, scrub);
 }
@@ -833,7 +833,7 @@ fn day_view(ui: &mut egui::Ui, f: &Forecast, date: &str, scrub: Scrub) {
     );
     ui.add_space(16.0);
     let shaded = day
-        .map(|d| view::shaded_spans(d, rustop_theme::cur().dark))
+        .map(|d| view::shaded_spans(d, rustop_common::cur().dark))
         .unwrap_or_default();
     precip_graph(ui, &hours, None, &shaded, scrub);
 }
@@ -860,7 +860,7 @@ fn precip_graph(
     shaded: &[(f32, f32)],
     scrub: Scrub,
 ) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), GRAPH_H), Sense::hover());
     // A fixed id: an auto id would change with the widget count of the top block,
     // which differs while scrubbing, and egui would lose the drag mid-gesture.
@@ -1018,7 +1018,7 @@ const ROW_H: f32 = 40.0;
 
 /// The 7-day forecast as rows; returns the date of a clicked one.
 fn day_list(ui: &mut egui::Ui, days: &[&Day], selected: &str, today: &str) -> Option<String> {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let mut clicked = None;
     ui.spacing_mut().item_spacing.y = 2.0;
     for d in days {
@@ -1078,7 +1078,7 @@ fn day_list(ui: &mut egui::Ui, days: &[&Day], selected: &str, today: &str) -> Op
 }
 
 fn footer(ui: &mut egui::Ui, f: &Forecast, now_utc: i64) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let color = match view::staleness(now_utc - f.fetched) {
         Staleness::Fresh => t.dim,
         Staleness::Old | Staleness::Gone => t.warn,
@@ -1123,7 +1123,7 @@ fn icon_button(
     tip: &str,
     icon: fn(&egui::Painter, egui::Rect, Color32, Color32),
 ) -> egui::Response {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     let v = ui.style().interact(&resp);
     ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
@@ -1140,7 +1140,7 @@ fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
 /// The bar across the top, a window under it, a blue arrow, a docked column;
 /// corners rounded 1 px (docs/icons/detach-candidates/c2.svg, adjusted).
 fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: Color32, fill: Color32) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let s = r.width() / 16.0;
     let line = Stroke::new(1.1 * s, ink);
     let arrow = Stroke::new(1.1 * s, t.on(fill, t.blue));
@@ -1220,11 +1220,11 @@ mod tests {
 
     #[test]
     fn aqi_colors() {
-        let (id, yaml) = rustop_theme::BUILTIN
+        let (id, yaml) = rustop_common::BUILTIN
             .iter()
             .find(|b| b.0 == "gruvbox-dark-medium")
             .unwrap();
-        let t = Palette::from_scheme(&rustop_theme::parse(id, yaml).unwrap());
+        let t = Palette::from_scheme(&rustop_common::parse(id, yaml).unwrap());
         assert_eq!(aqi_color(&t, 42), t.green);
         assert_eq!(aqi_color(&t, 120), t.orange);
         assert_eq!(aqi_color(&t, 350), t.red);

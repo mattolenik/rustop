@@ -152,16 +152,16 @@ pub fn run(ctx: Ctx, wake: PingSource) -> Result<(), String> {
     handle.insert_source(wake, |_, _, app| app.dirty = true).map_err(|e| e.to_string())?;
 
     let ectx = egui::Context::default();
-    rustop_theme::fonts(&ectx);
+    rustop_common::fonts(&ectx);
     // The watcher thread only flags and wakes: the loop restyles before it next draws.
     let restyle = Arc::new(AtomicBool::new(false));
     let (flag, ping) = (restyle.clone(), ctx.wake.clone());
     // Watch first, so a change made in between is not missed.
-    rustop_theme::watch(move || {
+    rustop_common::watch(move || {
         flag.store(true, Ordering::Release);
         ping.ping();
     });
-    rustop_theme::apply(&ectx);
+    rustop_common::apply(&ectx);
     // Labels would otherwise take the clicks meant for the card under them.
     ectx.all_styles_mut(|s| s.interaction.selectable_labels = false);
     let mut textures = ui::Textures::default();
@@ -190,7 +190,7 @@ pub fn run(ctx: Ctx, wake: PingSource) -> Result<(), String> {
         }
 
         if restyle.swap(false, Ordering::Acquire) {
-            rustop_theme::apply(&ectx);
+            rustop_common::apply(&ectx);
             app.dirty = true;
         }
 

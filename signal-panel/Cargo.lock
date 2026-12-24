@@ -2411,7 +2411,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustop-theme"
+name = "rustop-common"
 version = "0.1.0"
 dependencies = [
  "egui",
@@ -2533,7 +2533,7 @@ dependencies = [
  "egui",
  "image",
  "libc",
- "rustop-theme",
+ "rustop-common",
  "serde_json",
 ]
 

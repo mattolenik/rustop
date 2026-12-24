@@ -2,7 +2,7 @@
 
 use crate::export::{on_fill, surfaces};
 use egui::Color32;
-use rustop_theme::Palette;
+use rustop_common::Palette;
 
 define_colors! { p,
     "window_bg_color" => surfaces(p).window,

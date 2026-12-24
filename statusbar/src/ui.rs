@@ -6,7 +6,7 @@ use crate::layout::{Arrange, Drag, Item};
 use crate::{clock, icons, net, tray, weather, wl};
 use egui::layers::ShapeIdx;
 use egui::{Color32, Event, FontId, Layout, Pos2, Rect, Response, Sense, Shape, TextureHandle, Ui, UiBuilder, pos2, vec2};
-use rustop_theme::Palette;
+use rustop_common::Palette;
 use std::collections::HashMap;
 
 const PAD: f32 = 17.0;
@@ -45,7 +45,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         Update::Sway(w) => set(&mut s.sway, w),
         Update::Cpu(c) => set(&mut s.cpu, c),
         Update::Mem(m) => {
-            let t = rustop_theme::cur();
+            let t = rustop_common::cur();
             let shown = |m: &Mem| (format_mem(m), swap_color(&t, m));
             let changed = s.mem.as_ref().map(shown) != m.as_ref().map(shown);
             s.mem = m;
@@ -69,7 +69,7 @@ fn font() -> FontId {
 }
 
 fn text_width(ui: &Ui, s: &str) -> f32 {
-    ui.painter().layout_no_wrap(s.to_owned(), font(), rustop_theme::cur().text).size().x
+    ui.painter().layout_no_wrap(s.to_owned(), font(), rustop_common::cur().text).size().x
 }
 
 /// One full-height clickable text item, optionally on a filled background.
@@ -89,7 +89,7 @@ fn text_sensing(ui: &mut Ui, s: &str, fg: Color32, bg: Option<Color32>, sense: S
 
 /// A clickable icon with a space's padding each side, or `fallback` text until it loads.
 fn icon_item(ui: &mut Ui, tex: Option<&TextureHandle>, fallback: &str) -> Response {
-    let Some(tex) = tex else { return text(ui, &format!(" {fallback} "), rustop_theme::cur().text, None) };
+    let Some(tex) = tex else { return text(ui, &format!(" {fallback} "), rustop_common::cur().text, None) };
     let side = icons::SIZE as f32;
     let (rect, r) = ui.allocate_exact_size(vec2(side + 2.0 * text_width(ui, " "), ui.available_height()), Sense::click());
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -99,7 +99,7 @@ fn icon_item(ui: &mut Ui, tex: Option<&TextureHandle>, fallback: &str) -> Respon
 
 /// Hover only, so a right-click on a divider reaches the bar's background.
 fn sep(ui: &mut Ui) -> Response {
-    text_sensing(ui, "\u{2502}", rustop_theme::cur().raised, None, Sense::hover())
+    text_sensing(ui, "\u{2502}", rustop_common::cur().raised, None, Sense::hover())
 }
 
 /// Extra space on top of the usual item gap, so the total gap is `px`.
@@ -160,7 +160,7 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
     }
     let full = ui.max_rect();
     // The surface is transparent: it reaches below the bar, over the popups' top borders.
-    ui.painter().rect_filled(full, 0.0, rustop_theme::cur().bg);
+    ui.painter().rect_filled(full, 0.0, rustop_common::cur().bg);
     frame.popup_tops.clone_from(&s.sway.popup_tops);
     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
     // Registered first, so every item drawn later sits on top and takes its own clicks.
@@ -187,7 +187,7 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
 }
 
 fn left_side(ui: &mut Ui, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     ui.add_space(PAD);
     if text(ui, "\u{f003b}  Apps", t.blue, None).clicked() {
         acts.push(actions::apps());
@@ -274,7 +274,7 @@ pub fn one_line(s: &str, max: usize) -> String {
 
 /// The hover preview: the live thumbnail (or the large icon until one arrives) over the title.
 pub fn preview(ui: &mut Ui, w: &ScratchWin, icon: Option<&TextureHandle>, thumb: Option<egui::load::SizedTexture>) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let full = ui.max_rect();
     let p = ui.painter();
     p.rect_filled(full, 0.0, t.bg); // the popup surface is transparent
@@ -396,7 +396,7 @@ fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], right: f32) -> bool {
     let dx = (pos.x - d.grab - rect.left()).min(right - PAD - rect.right()).max(drawn[0].1.left() - rect.left());
     drawn[k].1 = rect.translate(vec2(dx, 0.0));
     // Repainted last, on a backing, so it covers the items it passes over.
-    ui.painter().rect_filled(drawn[k].1.expand2(vec2(8.0, 0.0)), 0.0, rustop_theme::cur().bg);
+    ui.painter().rect_filled(drawn[k].1.expand2(vec2(8.0, 0.0)), 0.0, rustop_common::cur().bg);
     let lifted = ui.ctx().graphics_mut(|g| {
         let list = g.entry(ui.layer_id());
         let mut shapes = Vec::new();
@@ -458,7 +458,7 @@ fn move_shapes(ui: &Ui, (start, end): (ShapeIdx, ShapeIdx), pivot: Pos2, angle: 
 }
 
 fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>, right: f32) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     match item {
         Item::Notifications => {
             let (label, color) = notifications_label(&t, s.notifications);
@@ -631,7 +631,7 @@ const MENU_CHECK: f32 = 24.0;
 /// A menu (a tray item's, or the bar's) in a popup with `MENU_SHADOW` of room at the left, right
 /// and bottom; returns the size the menu needs without that room, and the row clicked.
 pub fn menu(ui: &mut Ui, entries: &[TrayEntry]) -> (egui::Vec2, Option<i32>) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let surface = ui.max_rect();
     let outer = Rect::from_min_max(surface.min + vec2(MENU_SHADOW, 0.0), surface.max - vec2(MENU_SHADOW, MENU_SHADOW));
     let shadow = egui::Shadow { offset: [0, 0], blur: 2 * MENU_SHADOW as u8, spread: 0, color: Color32::from_black_alpha(0x7f) };
@@ -732,8 +732,8 @@ mod tests {
 
     #[test]
     fn swap_color_rule() {
-        let text = rustop_theme::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap().1;
-        let t = Palette::from_scheme(&rustop_theme::parse("gruvbox-dark-medium", text).unwrap());
+        let text = rustop_common::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap().1;
+        let t = Palette::from_scheme(&rustop_common::parse("gruvbox-dark-medium", text).unwrap());
         assert_eq!(swap_color(&t, &mem(1.0, 2.0, 0.0, 64.0)), t.dim);
         assert_eq!(swap_color(&t, &mem(1.0, 2.0, 0.05, 64.0)), t.dim); // 0%
         assert_eq!(swap_color(&t, &mem(1.0, 2.0, 1.0, 64.0)), t.warn); // 1%
@@ -1169,8 +1169,8 @@ mod notif_tests {
 
     #[test]
     fn notifications_label_shows_count_and_dnd() {
-        let text = rustop_theme::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap().1;
-        let t = Palette::from_scheme(&rustop_theme::parse("gruvbox-dark-medium", text).unwrap());
+        let text = rustop_common::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap().1;
+        let t = Palette::from_scheme(&rustop_common::parse("gruvbox-dark-medium", text).unwrap());
         assert_eq!(notifications_label(&t, None), (" \u{f009c} ".into(), t.dim));
         assert_eq!(notifications_label(&t, Some((0, false))), (" \u{f009c} ".into(), t.dim));
         assert_eq!(notifications_label(&t, Some((3, false))), (" \u{f009a} 3 ".into(), t.accent));

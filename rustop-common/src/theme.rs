@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn themes_in_reads_the_user_folder() {
-        let dir = std::env::temp_dir().join(format!("rustop-theme-themes-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustop-common-themes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // A light override of a dark built-in breaks its pair.

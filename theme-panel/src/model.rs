@@ -1,7 +1,7 @@
 //! The picker's list, the two picks and the mode. No I/O.
 
 use eframe::egui::Color32;
-use rustop_theme::{Palette, Scheme, Theme};
+use rustop_common::{Palette, Scheme, Theme};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -260,7 +260,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustop_theme::{BUILTIN, Scheme, group, parse};
+    use rustop_common::{BUILTIN, Scheme, group, parse};
 
     fn builtins() -> Vec<Scheme> {
         BUILTIN

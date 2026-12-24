@@ -244,11 +244,11 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        rustop_theme::init(&cc.egui_ctx);
+        rustop_common::init(&cc.egui_ctx);
         // `init` repaints on every rewrite but does not tell one from another repaint.
         let stale = Arc::new(AtomicBool::new(false));
         let (flag, ctx) = (stale.clone(), cc.egui_ctx.clone());
-        rustop_theme::watch_path(rustop_theme::state_file(), move || {
+        rustop_common::watch_path(rustop_common::state_file(), move || {
             flag.store(true, Ordering::Relaxed);
             ctx.request_repaint();
         });
@@ -259,9 +259,9 @@ impl App {
             let _ = answer.send(a);
             ctx.request_repaint();
         });
-        let mut model = Model::new(rustop_theme::themes(), None);
+        let mut model = Model::new(rustop_common::themes(), None);
         // The scheme in effect is the light or the dark pick, whichever the mode gives.
-        model.aim(&rustop_theme::current_id());
+        model.aim(&rustop_common::current_id());
         App {
             model,
             link: Link::new(requests, answers, stale),
@@ -293,7 +293,7 @@ impl App {
 
 /// The Light / Dark / Auto switch; returns the segment clicked.
 fn switch(ui: &mut egui::Ui, mode: Option<Mode>) -> Option<Mode> {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let size = vec2(72.0, 26.0);
     let mut clicked = None;
     ui.horizontal(|ui| {
@@ -369,7 +369,7 @@ fn check_mark(p: &Painter, r: Rect, check: Check, edge: Color32, mark: Color32) 
 /// The other-apps switch, laid out as a theme row is.
 fn apps_row(ui: &mut egui::Ui, on: bool) -> egui::Response {
     const LABEL: &str = "Other apps follow";
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     response.widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, true, on, LABEL));
     let fill = if response.has_focus() {
@@ -410,7 +410,7 @@ fn scroll_to(ui: &egui::Ui, row: &egui::Response, align: Option<Align>) {
 
 /// Draws row `i`; also returns the part under a click.
 fn row(ui: &mut egui::Ui, model: &Model, i: usize) -> (egui::Response, Option<Part>) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let r = &model.rows[i];
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     let (light, dark) = (model.picked(i, Part::Light), model.picked(i, Part::Dark));
@@ -512,7 +512,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let (steps, turns) = ui.input_mut(|i| {
             let mut count = |key| i.count_and_consume_key(Modifiers::NONE, key) as isize;
             (
@@ -547,7 +547,7 @@ impl eframe::App for App {
                     ui.set_height(32.0); // the window buttons', so the title is centred beside them
                     ui.label(egui::RichText::new("Theme").size(17.0));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        rustop_theme::window_buttons(ui, "theme-panel", &self.detached);
+                        rustop_common::window_buttons(ui, "theme-panel", &self.detached);
                     });
                 });
                 if let Some(line) = self.link.offline {
@@ -648,7 +648,7 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustop_theme::{BUILTIN, group, parse};
+    use rustop_common::{BUILTIN, group, parse};
 
     fn choose(light: &str, mode: &str) -> Request {
         Request::Choose {

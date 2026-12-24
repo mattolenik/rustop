@@ -3,7 +3,7 @@
 mod bus;
 
 use bus::{Bus, Session, pretend_export};
-use rustop_theme::{BUILTIN, Palette, parse};
+use rustop_common::{BUILTIN, Palette, parse};
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;

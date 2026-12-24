@@ -35,7 +35,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        rustop_theme::init(&cc.egui_ctx);
+        rustop_common::init(&cc.egui_ctx);
         let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
         let _ = tx.send(Req::Refresh);
         App {
@@ -133,7 +133,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let pal = rustop_theme::cur();
+        let pal = rustop_common::cur();
         let status = self
             .snap
             .as_ref()
@@ -168,7 +168,7 @@ impl eframe::App for App {
 }
 
 fn tone(t: Tone) -> Color32 {
-    let pal = rustop_theme::cur();
+    let pal = rustop_common::cur();
     match t {
         Tone::Dim => pal.dim,
         Tone::Text => pal.text,
@@ -180,7 +180,7 @@ fn tone(t: Tone) -> Color32 {
 
 /// The on/off switch: a small pill with a knob (wifi-panel's radio switch).
 fn toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(34.0, 18.0), Sense::click());
     let resp = resp.on_hover_text(if on { "Turn Bluetooth off" } else { "Turn Bluetooth on" });
     let p = ui.painter();

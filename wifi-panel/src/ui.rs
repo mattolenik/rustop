@@ -129,7 +129,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext, started: Instant) -> App {
-        rustop_theme::init(&cc.egui_ctx);
+        rustop_common::init(&cc.egui_ctx);
         let timing =
             (std::env::var_os("WIFI_PANEL_TIMING").is_some_and(|v| v == "1")).then_some(started);
         App {
@@ -338,7 +338,7 @@ impl App {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         ui.add_space(4.0);
         let line = if let Some(b) = &self.busy {
             Some((b.clone(), t.dim))
@@ -367,7 +367,7 @@ impl App {
     }
 
     fn list(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let Some(snap) = &self.snap else {
             ui.label(RichText::new("Loading…").color(t.dim));
             return;
@@ -432,7 +432,7 @@ impl App {
     }
 
     fn password_field(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let mut submit = None;
         indented(ui, |ui| {
             let Some(p) = &mut self.pw else { return };
@@ -491,7 +491,7 @@ impl App {
     }
 
     fn details(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let (ssid, confirm) = match &self.view {
             View::Details { ssid } => (ssid.clone(), None),
             View::ConfirmForget { ssid, uuid } => (ssid.clone(), Some(uuid.clone())),
@@ -617,7 +617,7 @@ impl eframe::App for App {
                 t.elapsed().as_millis()
             );
         }
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let ctx = ui.ctx().clone();
         self.receive();
         self.refocus(&ctx);
@@ -664,7 +664,7 @@ fn indented(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 /// One network: signal, SSID, then fixed columns for saved, lock and ✓.
 fn row(ui: &mut egui::Ui, net: &Network) -> egui::Response {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -721,7 +721,7 @@ fn row(ui: &mut egui::Ui, net: &Network) -> egui::Response {
 
 /// The radio switch: a small pill with a knob.
 fn toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let size = Vec2::new(34.0, 18.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_text(if on {

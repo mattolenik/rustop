@@ -1,7 +1,7 @@
 //! Calendar colours and fonts.
 
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily};
-use rustop_theme::{Palette, contrast};
+use rustop_common::{Palette, contrast};
 use std::sync::Arc;
 
 const MESLO_PATH: &str = "/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf";
@@ -51,7 +51,7 @@ pub fn fonts(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustop_theme::{BUILTIN, parse};
+    use rustop_common::{BUILTIN, parse};
 
     #[test]
     fn on_color_contrast() {

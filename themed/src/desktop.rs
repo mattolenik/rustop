@@ -2,7 +2,7 @@
 //! backends, GNOME's own light/dark setting, and the colours of other toolkits' apps.
 
 use crate::export::{Export, update};
-use rustop_theme::{Palette, Scheme};
+use rustop_common::{Palette, Scheme};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::linux::net::SocketAddrExt;
@@ -381,7 +381,7 @@ mod tests {
     use super::*;
     use crate::export::fake::Fake;
     use crate::export::{adw, breeze};
-    use rustop_theme::{BUILTIN, Palette, parse};
+    use rustop_common::{BUILTIN, Palette, parse};
     use std::fs;
     use std::time::{Duration, Instant};
 

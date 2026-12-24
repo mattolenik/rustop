@@ -2,7 +2,7 @@
 
 use crate::export::{muted, on_fill, surfaces};
 use egui::Color32;
-use rustop_theme::Palette;
+use rustop_common::Palette;
 
 /// Two ids, because applying the one already current does nothing.
 pub const IDS: [&str; 2] = ["RustopA", "RustopB"];

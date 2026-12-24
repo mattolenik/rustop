@@ -56,7 +56,7 @@ off-screen sway with sample data.
 | [power-button](#power-button) | Lock, log out, suspend, hibernate, reboot, power off | The bar's power item |
 | [theme-panel](#theme-panel) | Picks the light and dark schemes and which is in use | The bar's theme item |
 | [themed](#themed) | Theme daemon: switches the scheme, tells the desktop light or dark, and can make [other apps follow](#other-apps-follow) | Started by systemd; a Unix socket |
-| `rustop-theme` | Not a program: the colour-theme library the others are built with | |
+| `rustop-common` | Not a program: the colour-theme library the others are built with | |
 | `sway-widget` | Not a program: the Claude skill and templates for writing a new widget | |
 
 ## Requirements
@@ -134,7 +134,7 @@ mouse driver, or an off-screen desktop) are marked `#[ignore]`, so `make test` s
 those by hand with `cargo test -- --ignored` after reading the project's own README.
 
 The root `Makefile` treats every folder that has a `Makefile` as a project, so a new widget
-joins `make build`, `make test` and `make install` by having one. `rustop-theme` is a library,
+joins `make build`, `make test` and `make install` by having one. `rustop-common` is a library,
 so its `install` does nothing.
 
 ## Install
@@ -288,7 +288,7 @@ same rules:
 ## Themes
 
 All the programs take their colours from one [base16](https://github.com/tinted-theming/home)
-scheme, through the `rustop-theme` library. A switch repaints the running ones at once.
+scheme, through the `rustop-common` library. A switch repaints the running ones at once.
 
 You choose two schemes, a **light pick** and a **dark pick**, and a **mode** that says which is
 in use: Light, Dark or Auto. Set all three in [theme-panel](#theme-panel); [themed](#themed)
@@ -317,7 +317,7 @@ only. The two picks are free: the light one of one theme goes with the dark one 
 | Twilight | 1 |
 
 They are unmodified files from [tinted-theming/schemes](https://github.com/tinted-theming/schemes),
-MIT-licensed; see [SOURCE.md](rustop-theme/schemes/SOURCE.md).
+MIT-licensed; see [SOURCE.md](rustop-common/schemes/SOURCE.md).
 
 **Your own schemes.** Put a base16 YAML file (either layout: colours under `palette:`, or the
 older flat one) in `~/.config/rustop/themes/` (`$XDG_CONFIG_HOME/rustop/themes/`). Its file name
@@ -986,7 +986,7 @@ elsewhere, expect to change:
 - **Layout.** One folder per product: `src/`, `scripts/` (the toggle and detach scripts),
   `docs/screenshots/`, and often `docs/superpowers/` with the design notes and plans it was
   built from. Eleven products have a README of their own with more detail than this manual.
-  `rustop-theme/` is the colour-theme library they all depend on by path.
+  `rustop-common/` is the colour-theme library they all depend on by path.
 - **Never test on the live session.** Anything that opens windows, clicks or places popups
   runs on an off-screen sway: `statusbar/scripts/headless start`, then
   `eval "$(statusbar/scripts/headless env)"`. [statusbar/AGENTS.md](statusbar/AGENTS.md) has
@@ -996,6 +996,6 @@ elsewhere, expect to change:
   those panels run without a phone, a Signal account, a DDC monitor or the driver.
 - **A new widget.** `sway-widget/SKILL.md` describes the conventions and `sway-widget/assets/`
   holds the templates (single-instance lock, window setup, theme example, toggle scripts).
-  Colours come from `rustop-theme`; a widget defines none of its own. Copy another widget's
+  Colours come from `rustop-common`; a widget defines none of its own. Copy another widget's
   `Makefile`, and name the new widget's scripts in its `install` target, so the root
   `make build`, `make test` and `make install` pick it up.

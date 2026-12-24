@@ -225,14 +225,14 @@ pub fn run(
     let popup_ctx = egui::Context::default();
     for c in [&ctx, &popup_ctx] {
         crate::theme::fonts(c);
-        rustop_theme::apply(c);
+        rustop_common::apply(c);
     }
     let themed = [ctx.clone(), popup_ctx.clone()];
     handle
         .insert_source(updates, move |ev, _, app| {
             if let channel::Event::Msg(u) = ev {
                 if u == Update::Theme {
-                    themed.iter().for_each(rustop_theme::apply);
+                    themed.iter().for_each(rustop_common::apply);
                 }
                 app.dirty |= (app.on_update)(u);
             }

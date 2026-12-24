@@ -60,7 +60,7 @@ fn run() -> Result<(), String> {
     // File permissions are the only access control.
     std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("chmod {}: {e}", sock.display()))?;
-    let saved = rustop_theme::state_file();
+    let saved = rustop_common::state_file();
     let export = Paths::from_env(&saved).map(|paths| {
         Arc::new(Export {
             paths,
@@ -69,7 +69,7 @@ fn run() -> Result<(), String> {
     });
     let daemon = Daemon::start(
         saved,
-        rustop_theme::user_dir(),
+        rustop_common::user_dir(),
         sock.with_file_name("weatherd.sock"),
         Duration::from_secs(30),
         export.clone(),

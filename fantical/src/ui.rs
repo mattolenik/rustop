@@ -4,7 +4,7 @@ use crate::agenda::{self, Day};
 use crate::events::{self, Occurrence, Store};
 use crate::quickadd::{self, Draft, Span, SpanKind};
 use crate::{permissions, theme, write};
-use rustop_theme::Palette;
+use rustop_common::Palette;
 use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone, Timelike, Utc};
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Key, Margin, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
@@ -214,7 +214,7 @@ fn paint_line(p: &egui::Painter, text: &str, font: FontId, color: Color32, at: P
 
 /// A details-card row: a grey Nerd Font icon, then the row's lines.
 fn detail_row(ui: &mut egui::Ui, divider: bool, icon: &str, add: impl FnOnce(&mut egui::Ui)) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     if divider {
         ui.separator();
     }
@@ -290,7 +290,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
         theme::fonts(&cc.egui_ctx);
-        rustop_theme::follow(&cc.egui_ctx);
+        rustop_common::follow(&cc.egui_ctx);
         let local = events::local_tz();
         let today = Utc::now().with_timezone(&local).date_naive();
         let month = today.with_day(1).unwrap();
@@ -343,7 +343,7 @@ impl App {
     }
 
     fn color(&self, cal: usize) -> Color32 {
-        theme::cal_color(&rustop_theme::cur(), self.store.as_ref().and_then(|s| s.calendars.get(cal)?.color))
+        theme::cal_color(&rustop_common::cur(), self.store.as_ref().and_then(|s| s.calendars.get(cal)?.color))
     }
 
     fn cal_name(&self, cal: usize) -> &str {
@@ -352,7 +352,7 @@ impl App {
 
     /// Colour of the `#tag`: the calendar it resolves to (as Enter would), red if it can't.
     fn tag_color(&self) -> Color32 {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let span = self.spans.iter().find(|s| s.kind == SpanKind::Calendar);
         match (&self.store, span.and_then(|s| self.text.get(s.start + 1..s.end))) {
             (Some(store), Some(tag)) => {
@@ -444,7 +444,7 @@ impl App {
 
     /// Under the input: Ok((calendar name, its colour, the rest)) or an error.
     fn preview(&self) -> Option<Result<(String, Color32, String), String>> {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let d = match self.draft.as_ref()? {
             Ok(d) => d,
             Err(e) => return Some(Err(e.clone())),
@@ -462,7 +462,7 @@ impl App {
     }
 
     fn quick_add(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let (spans, cal) = (&self.spans, self.tag_color());
         let mut layouter =
             |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| ui.painter().layout_job(input_job(&t, text.as_str(), spans, cal));
@@ -530,7 +530,7 @@ impl App {
     }
 
     fn grid(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         ui.horizontal(|ui| {
             ui.label(RichText::new(self.month.format("%B %Y").to_string()).family(theme::bold()).size(16.5));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -593,7 +593,7 @@ impl App {
     }
 
     fn list(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         if self.shown.is_none() {
             ui.label(RichText::new("Loading…").color(t.dim));
             return;
@@ -678,7 +678,7 @@ impl App {
 
     /// The card zooms in: it fades in while its margin shrinks to nothing.
     fn details_card(&mut self, ui: &mut egui::Ui, i: usize, t: f32) {
-        let pal = rustop_theme::cur();
+        let pal = rustop_common::cur();
         let Some(o) = self.occ.get(i) else {
             self.details = None;
             return;
@@ -777,7 +777,7 @@ impl App {
     }
 
     fn settings_view(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         if back_button(ui) {
             self.settings = false;
         }
@@ -825,7 +825,7 @@ impl App {
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let ctx = ui.ctx().clone();
         self.receive();
         let now = Utc::now().with_timezone(&self.local);
@@ -900,7 +900,7 @@ impl eframe::App for App {
 
 /// The way out of the details card and the settings; true when clicked.
 fn back_button(ui: &mut egui::Ui) -> bool {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let b = egui::Button::new(RichText::new("‹ Back").size(14.5).color(t.accent)).frame(false);
     let clicked = ui.add(b).clicked();
     ui.add_space(6.0);
@@ -917,7 +917,7 @@ fn window_buttons(ui: &mut egui::Ui, detached: bool) -> bool {
 
 /// A square button that paints its own icon, given its ink and the fill under it.
 fn icon_button(ui: &mut egui::Ui, tip: &str, icon: fn(&egui::Painter, egui::Rect, egui::Color32, egui::Color32)) -> egui::Response {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
     let v = ui.style().interact(&resp);
     ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
@@ -933,7 +933,7 @@ fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
 /// The bar across the top, a window under it, a blue arrow, a docked column;
 /// corners rounded 1 px (same as the weather widget's).
 fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, fill: egui::Color32) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let s = r.width() / 16.0;
     let line = egui::Stroke::new(1.1 * s, ink);
     let arrow = egui::Stroke::new(1.1 * s, t.on(fill, t.blue));
@@ -972,7 +972,7 @@ fn refresh_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, _: egui::C
 
 /// The refresh icon in red: the last sync failed.
 fn refresh_failed_icon(p: &egui::Painter, r: egui::Rect, _: egui::Color32, fill: egui::Color32) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     refresh_icon(p, r, t.on(fill, t.error), fill);
 }
 
@@ -1076,8 +1076,8 @@ mod tests {
     }
 
     fn pal() -> Palette {
-        let (id, yaml) = rustop_theme::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap();
-        Palette::from_scheme(&rustop_theme::parse(id, yaml).unwrap())
+        let (id, yaml) = rustop_common::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap();
+        Palette::from_scheme(&rustop_common::parse(id, yaml).unwrap())
     }
 
     /// (text, colour) of each run in the input's layout job.
@@ -1091,11 +1091,11 @@ mod tests {
         let now = d(2026, 12, 1).and_hms_opt(9, 0, 0).unwrap();
         let text = "Lunch fri noon @ Joe's #fam !15m weekly :: bring cake";
         let (_, spans) = quickadd::parse_with_spans(text, now);
-        for (id, yaml) in rustop_theme::BUILTIN {
-            let t = Palette::from_scheme(&rustop_theme::parse(id, yaml).unwrap());
+        for (id, yaml) in rustop_common::BUILTIN {
+            let t = Palette::from_scheme(&rustop_common::parse(id, yaml).unwrap());
             for [r, g, b] in [[0x71, 0x1a, 0x76], [0xa6, 0xe3, 0xa1], [0xf9, 0xe2, 0x4c], [0x3a, 0x6e, 0xc4]] {
                 for (s, c) in runs(&t, text, &spans, Color32::from_rgb(r, g, b)) {
-                    assert!(rustop_theme::contrast(c, t.surface) >= rustop_theme::FLOOR, "{id}: {s:?} {c:?}");
+                    assert!(rustop_common::contrast(c, t.surface) >= rustop_common::FLOOR, "{id}: {s:?} {c:?}");
                 }
             }
         }

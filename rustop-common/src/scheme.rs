@@ -229,7 +229,7 @@ pub fn schemes_in(user: &Path) -> Vec<Scheme> {
         }
         match load(&path) {
             Ok(s) => _ = all.insert(s.id.clone(), s),
-            Err(why) => eprintln!("rustop-theme: skipping {}: {why}", path.display()),
+            Err(why) => eprintln!("rustop-common: skipping {}: {why}", path.display()),
         }
     }
     let mut all: Vec<Scheme> = all.into_values().collect();
@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn default_is_builtin_and_dark() {
-        let all = schemes_in(Path::new("/nonexistent/rustop-theme"));
+        let all = schemes_in(Path::new("/nonexistent/rustop-common"));
         assert!(all.iter().find(|s| s.id == DEFAULT_ID).unwrap().is_dark());
     }
 
@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn user_file_wins_and_junk_is_skipped() {
-        let dir = std::env::temp_dir().join(format!("rustop-theme-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustop-common-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("dir.yaml")).unwrap();
         let write = |name: &str, data: &[u8]| std::fs::write(dir.join(name), data).unwrap();

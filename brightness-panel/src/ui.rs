@@ -75,7 +75,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        rustop_theme::init(&cc.egui_ctx);
+        rustop_common::init(&cc.egui_ctx);
         let worker = worker::spawn(cc.egui_ctx.clone());
         App {
             focused: false,
@@ -138,7 +138,7 @@ impl App {
     }
 
     fn draw(&mut self, ui: &mut Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let now = Instant::now();
         let level = shown(self.brightness, self.brightness_set, self.brightness_held, now);
         title(ui, SUN, "Brightness", &level.map_or("--".into(), |v| format!("{v}%")));
@@ -232,7 +232,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let content = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
             .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.draw(ui)).content_size.y)

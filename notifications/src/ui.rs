@@ -69,7 +69,7 @@ pub fn draw(ctx: &egui::Context, store: &Store, mode: Mode, tex: &mut Textures, 
 }
 
 fn panel(ui: &mut Ui, store: &Store, tex: &mut Textures, now: i64, f: &mut Frame) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     egui::Frame::new().fill(t.bg).stroke(Stroke::new(1.0, t.raised)).corner_radius(8.0).inner_margin(PAD).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -101,7 +101,7 @@ fn panel(ui: &mut Ui, store: &Store, tex: &mut Textures, now: i64, f: &mut Frame
 /// One notification. Left click runs its default action (else hides the bubble), right click dismisses.
 fn card(ui: &mut Ui, n: &Notification, in_panel: bool, tex: &mut Textures, now: i64, f: &mut Frame) -> Response {
     let img = n.n.image.as_ref().map(|img| texture(ui.ctx(), tex, n.id, img));
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let border = if n.n.urgency >= CRITICAL { t.error } else { t.raised };
     let fill = if in_panel { t.surface } else { t.bg };
     let dim = t.on(fill, t.dim);

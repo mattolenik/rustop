@@ -1,7 +1,7 @@
 mod bus;
 
 use bus::Bus;
-use rustop_theme::{BUILTIN, DEFAULT_ID, parse};
+use rustop_common::{BUILTIN, DEFAULT_ID, parse};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};

@@ -8,7 +8,7 @@ edition = "2024"
 eframe = "0.38"
 # flock for the single-instance lock.
 libc = "0.2"
-rustop-theme = { path = "../rustop-theme" }
+rustop-common = { path = "../rustop-common" }
 
 [profile.release]
 strip = true

@@ -1,7 +1,7 @@
 //! Value-to-colour scales.
 
 use eframe::egui::Color32;
-use rustop_theme::{FLOOR, Palette, contrast};
+use rustop_common::{FLOOR, Palette, contrast};
 
 /// `pct` as a share of 255.
 fn share(pct: f32) -> u8 {
@@ -44,7 +44,7 @@ pub fn psi_color(t: &Palette, pct: f32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustop_theme::{BUILTIN, parse};
+    use rustop_common::{BUILTIN, parse};
 
     fn palette(id: &str) -> Palette {
         let (id, yaml) = BUILTIN.iter().find(|b| b.0 == id).unwrap();

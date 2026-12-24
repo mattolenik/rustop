@@ -10,7 +10,7 @@ use crate::windows::{Win, app_for_window};
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
 use egui::text_edit::TextEditState;
 use egui::{Align2, Color32, Event, FontFamily, FontId, Id, Modifiers, Painter, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
-use rustop_theme::Palette;
+use rustop_common::Palette;
 use std::collections::HashMap;
 
 /// A near-black veil at 40 %, premultiplied; the same under every scheme.
@@ -74,7 +74,7 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         }
     }
     ctx.root_ui(|ui| {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let screen = ui.max_rect();
         let card = Rect::from_center_size(screen.center(), vec2(CARD_W, CARD_H));
         if scrim(ui, screen, card, None) {
@@ -181,7 +181,7 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
     let Some(s) = d.switcher() else { return fx };
     let (order, sel) = (s.order.clone(), s.sel);
     ctx.root_ui(|ui| {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let screen = ui.max_rect();
         let (per_row, shown) = grid(order.len(), sel, screen.size());
         let first = shown.start;
@@ -367,7 +367,7 @@ struct Item<'a> {
 }
 
 fn row_item<'a>(ctx: &egui::Context, d: &Daemon, row: &Row, icons: &'a HashMap<String, TextureHandle>) -> Item<'a> {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let hl_job = |text: &str, hl: &[usize]| hl_job(&t, text, hl);
     let item = |icon: Option<&'a TextureHandle>, glyph, text, tag: &str| Item { icon, glyph, text, tag: tag.into() };
     match row {
@@ -430,7 +430,7 @@ fn place(w: &Win) -> String {
 
 /// Paints `it` on a row filled with `fill`.
 fn paint_row(p: &Painter, rect: Rect, fill: Color32, it: Item) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let dim = t.on(fill, t.dim);
     p.rect_filled(rect.shrink2(vec2(2.0, 1.0)), 6.0, fill);
     let icon = Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(24.0));
@@ -463,7 +463,7 @@ fn paint_row(p: &Painter, rect: Rect, fill: Color32, it: Item) {
 /// The selected row's window thumbnail with its title and place, else its large icon,
 /// name and description.
 fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     if let Row::Clip { id, .. } = row {
         return clip_preview(p, pane, d, *id, icons);
     }
@@ -512,7 +512,7 @@ fn preview(p: &Painter, pane: Rect, d: &Daemon, row: &Row, icons: &HashMap<Strin
 
 /// A clipboard entry: its text wrapped to the pane, or its image.
 fn clip_preview(p: &Painter, pane: Rect, d: &Daemon, id: u64, icons: &HashMap<String, TextureHandle>) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let Some(e) = d.clips().get(id) else { return };
     match e.kind {
         Kind::Png { .. } => match icons.get(&clip_key(id)) {
@@ -572,7 +572,7 @@ fn clipped(text: String, size: f32, color: Color32, width: f32, rows: usize) -> 
 
 /// The 96 px icon `name`, or a glyph while it is missing, on `fill`.
 fn big_icon(p: &Painter, icons: &HashMap<String, TextureHandle>, name: &str, center: egui::Pos2, fill: Color32) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let rect = Rect::from_center_size(center, Vec2::splat(96.0));
     match icons.get(&big_key(name)) {
         Some(t) => {
@@ -632,8 +632,8 @@ mod tests {
 
     #[test]
     fn highlight_runs() {
-        let text = rustop_theme::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap().1;
-        let t = Palette::from_scheme(&rustop_theme::parse("gruvbox-dark-medium", text).unwrap());
+        let text = rustop_common::BUILTIN.iter().find(|b| b.0 == "gruvbox-dark-medium").unwrap().1;
+        let t = Palette::from_scheme(&rustop_common::parse("gruvbox-dark-medium", text).unwrap());
         let job = hl_job(&t, "Firefox", &[0, 1, 4]);
         let runs: Vec<(&str, bool)> = job.sections.iter().map(|s| (&job.text[s.byte_range.start.0..s.byte_range.end.0], s.format.color == t.yellow)).collect();
         assert_eq!(runs, [("Fi", true), ("re", false), ("f", true), ("ox", false)]);

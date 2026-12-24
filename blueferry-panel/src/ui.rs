@@ -54,7 +54,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        rustop_theme::init(&cc.egui_ctx);
+        rustop_common::init(&cc.egui_ctx);
         let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
         let _ = tx.send(Req::Refresh);
         App {
@@ -168,7 +168,7 @@ impl App {
     }
 
     fn setup(&mut self, ui: &mut egui::Ui, mut setup: Setup) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         if setup.finished() {
             header(ui, "Paired", t.ok, &self.detached);
         } else {
@@ -186,7 +186,7 @@ impl App {
     }
 
     fn list(&mut self, ui: &mut egui::Ui) {
-        let pal = rustop_theme::cur();
+        let pal = rustop_common::cur();
         let (text, color) = match &self.snap {
             None => ("Loading…".to_owned(), pal.dim),
             Some(Err(e)) => (e.clone(), pal.error),
@@ -234,7 +234,7 @@ impl App {
     }
 
     fn thread(&mut self, ui: &mut egui::Ui, t: &Thread) {
-        let pal = rustop_theme::cur();
+        let pal = rustop_common::cur();
         ui.horizontal(|ui| {
             ui.set_height(HEADER);
             if back_button(ui).clicked() {
@@ -242,7 +242,7 @@ impl App {
             }
             // The buttons first, at the right; the name gets the width left of them.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                rustop_theme::window_buttons(ui, NAME, &self.detached);
+                rustop_common::window_buttons(ui, NAME, &self.detached);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(Label::new(RichText::new(&t.name).size(17.0)).truncate()));
             });
         });
@@ -263,7 +263,7 @@ impl App {
     }
 
     fn composer(&mut self, ui: &mut egui::Ui, t: &Thread) {
-        let pal = rustop_theme::cur();
+        let pal = rustop_common::cur();
         if !t.can_reply {
             let why = if t.is_group { "Group conversation: reply on the iPhone" } else { "Reply on the iPhone" };
             ui.label(RichText::new(why).size(12.5).color(pal.dim));
@@ -350,7 +350,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let pal = rustop_theme::cur();
+        let pal = rustop_common::cur();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(MARGIN))
             .show(ui, |ui| {
@@ -376,14 +376,14 @@ fn header(ui: &mut egui::Ui, status: &str, color: Color32, detached: &Cell<bool>
         ui.set_height(HEADER);
         ui.label(RichText::new("Messages").size(17.0));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            rustop_theme::window_buttons(ui, NAME, detached);
+            rustop_common::window_buttons(ui, NAME, detached);
             ui.add(Label::new(RichText::new(status).size(12.5).color(color)).truncate()).on_hover_text(status);
         });
     });
 }
 
 fn tone_color(t: Tone) -> Color32 {
-    let pal = rustop_theme::cur();
+    let pal = rustop_common::cur();
     match t {
         Tone::Good => pal.ok,
         Tone::Warn => pal.warn,
@@ -405,7 +405,7 @@ fn back_button(ui: &mut egui::Ui) -> egui::Response {
 
 /// One conversation: unread dot, name and time, then the newest message.
 fn row(ui: &mut egui::Ui, t: &Thread) -> egui::Response {
-    let pal = rustop_theme::cur();
+    let pal = rustop_common::cur();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -446,7 +446,7 @@ fn clipped(ui: &egui::Ui, at: egui::Pos2, width: f32, text: &str, size: f32, col
 
 /// One message: mine on the right, theirs on the left with the sender's name in a group.
 fn bubble(ui: &mut egui::Ui, m: &wire::Message) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     const PAD: i8 = 9;
     let time = wire::when(&m.timestamp, true);
     let width = |text: &str, size: f32| {

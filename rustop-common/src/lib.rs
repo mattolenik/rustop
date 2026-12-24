@@ -74,7 +74,7 @@ mod tests {
 
     #[test]
     fn unknown_saved_id_falls_back() {
-        let user = Path::new("/nonexistent/rustop-theme");
+        let user = Path::new("/nonexistent/rustop-common");
         for (saved, id) in [
             (None, DEFAULT_ID),
             (Some("no-such"), DEFAULT_ID),

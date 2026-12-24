@@ -3,7 +3,7 @@
 
 use crate::export::files::{self, Originals, Paths};
 use crate::export::{adw, breeze, herdr, kde};
-use rustop_theme::Palette;
+use rustop_common::Palette;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -366,7 +366,7 @@ pub fn restore(p: &Paths, t: &dyn Tools, reread: impl FnOnce(bool)) {
 mod tests {
     use super::*;
     use crate::export::fake::{Fake, put};
-    use rustop_theme::{BUILTIN, parse};
+    use rustop_common::{BUILTIN, parse};
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
     use std::sync::atomic::Ordering;

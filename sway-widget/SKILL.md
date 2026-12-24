@@ -57,11 +57,11 @@ nothing while open. That drives every choice below.
   commit message. Prefer a few lines over a crate; prefer an existing system tool's
   data (`/proc`, `/sys`, vdirsyncer's `.ics` files, `nmcli`, …) over reimplementing it.
 - **Looks like the bar.** Colours and the MesloLGM Nerd Font come from the shared crate
-  `~/widgets/rustop/rustop-theme` (example: `assets/theme.rs`):
-  - depend on it by path (`rustop-theme = { path = "../rustop-theme" }`);
-  - call `rustop_theme::init(&cc.egui_ctx)` once at startup (an app that loads its own fonts
+  `~/widgets/rustop/rustop-common` (example: `assets/theme.rs`):
+  - depend on it by path (`rustop-common = { path = "../rustop-common" }`);
+  - call `rustop_common::init(&cc.egui_ctx)` once at startup (an app that loads its own fonts
     calls `follow` instead of `init`), and never `ctx.set_visuals` afterwards;
-  - read colours from `rustop_theme::cur()` at draw time; never define or store a colour
+  - read colours from `rustop_common::cur()` at draw time; never define or store a colour
     (rebuild a texture that has one baked in when the palette changes);
   - use `accent`, `warn`, `error`, `ok` only where the colour carries that meaning, the hue
     names (`blue`, `yellow`, …) otherwise;
@@ -75,7 +75,7 @@ nothing while open. That drives every choice below.
 - **App id `me.olenik.<name>`**, title-cased window title. sway rules key on the id.
 - **Idle at ~0 % CPU.** egui repaints only on input; don't call
   `request_repaint_after` unless the data really changes over time (activity-monitor
-  ticks at 1 s; fantical never ticks). `rustop-theme` already turns off the text cursor
+  ticks at 1 s; fantical never ticks). `rustop-common` already turns off the text cursor
   blink, which would otherwise repaint twice a second.
 - **Never block the UI thread** on disk, subprocesses or parsing. One worker thread
   owns slow work: requests in over an `mpsc` channel, coalesced so only the latest
@@ -167,7 +167,7 @@ script while the popup is still open and focused.
    - `Cargo.toml` from `assets/Cargo.toml`
    - `src/main.rs` from `assets/main.rs` (lock + window options)
    - `src/lock.rs` = `assets/lock.rs` verbatim
-   - no theme file: `App::new` calls `rustop_theme::init`; `assets/theme.rs` shows how to
+   - no theme file: `App::new` calls `rustop_common::init`; `assets/theme.rs` shows how to
      draw with the palette
    - `scripts/<name>-toggle` from the matching `assets/toggle-*.sh`
    - replace `__NAME__` / `__TITLE__` everywhere

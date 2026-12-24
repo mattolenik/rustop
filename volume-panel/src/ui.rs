@@ -89,7 +89,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        rustop_theme::init(&cc.egui_ctx);
+        rustop_common::init(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let (tx, rx) = worker::spawn(ctx.clone());
         let (icon_tx, icon_rx) = icons::spawn_loader(ctx.clone());
@@ -166,7 +166,7 @@ impl App {
     }
 
     fn draw(&mut self, ui: &mut Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let now = self.player.lock().ok().and_then(|p| p.clone());
         if let Some(np) = now {
             heading(ui, "NOW PLAYING");
@@ -331,7 +331,7 @@ fn current_source(s: &Snapshot) -> Option<&crate::pa::Device> {
 }
 
 fn heading(ui: &mut Ui, text: &str) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     ui.label(RichText::new(text).size(11.0).strong().color(t.dim));
 }
 
@@ -347,7 +347,7 @@ fn left<R>(ui: &mut Ui, reserve: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// Mute toggle, slider and percent; returns (mute clicked, new volume).
 fn volume_row(ui: &mut Ui, sliders: &mut Sliders, key: String, glyphs: [&str; 2], muted: bool, volume: u8) -> (bool, Option<u8>) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     ui.horizontal(|ui| {
         let (glyph, color, tip) = if muted { (glyphs[1], t.red, "Unmute") } else { (glyphs[0], t.text, "Mute") };
         let mute = ui.add(Button::new(RichText::new(glyph).size(18.0).color(color)).frame(false)).on_hover_text(tip).clicked();
@@ -398,7 +398,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let content = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
             .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.draw(ui)).content_size.y)

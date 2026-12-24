@@ -75,7 +75,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
-        rustop_theme::init(&cc.egui_ctx);
+        rustop_common::init(&cc.egui_ctx);
         // Read here, not on the worker: these files live in kernel memory, so it takes
         // microseconds and the first frame already has its final height.
         let state = maccel::read(&maccel::params_dir());
@@ -132,7 +132,7 @@ impl App {
     }
 
     fn draw(&mut self, ui: &mut Ui) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let state = self.state.clone();
         ui.horizontal(|ui| {
             ui.label(RichText::new(MOUSE).size(18.0));
@@ -209,7 +209,7 @@ impl App {
 
 /// Sensitivity over input speed: X in blue, and Y in green when the Y/X ratio sets it apart.
 fn graph(ui: &mut Ui, s: &State) {
-    let t = rustop_theme::cur();
+    let t = rustop_common::cur();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), GRAPH_HEIGHT), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 4.0, t.surface);
@@ -269,7 +269,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let t = rustop_theme::cur();
+        let t = rustop_common::cur();
         let content = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
             .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.draw(ui)).content_size.y)

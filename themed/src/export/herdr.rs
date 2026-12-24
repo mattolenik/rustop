@@ -2,7 +2,7 @@
 
 use crate::export::on_fill;
 use egui::Color32;
-use rustop_theme::{Palette, contrast};
+use rustop_common::{Palette, contrast};
 use serde_json::json;
 
 /// Relative to the config folder. Its folder is the app's; only the file is ours.
@@ -75,7 +75,7 @@ mod tests {
     use super::*;
     use crate::export::testing::builtins;
     use egui::Color32;
-    use rustop_theme::{FLOOR, contrast};
+    use rustop_common::{FLOOR, contrast};
     use serde_json::Value;
 
     fn theme(p: &Palette) -> Value {
