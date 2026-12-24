@@ -1,21 +1,30 @@
-//! The right side's item order and visibility, and the JSON file that keeps them.
+//! Which side of the bar each item is on, their order and visibility, and the JSON file that keeps them.
 
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Item { Tray, Airdrop, Bluetooth, Network, Cpu, Memory, Messages, Signal, Mouse, Brightness, Theme, Volume, Weather, Clock, Power, Notifications }
+pub enum Item { Apps, Workspaces, Buttons, Scratchpad, Title, Tray, Airdrop, Bluetooth, Network, Cpu, Memory, Messages, Signal, Mouse, Brightness, Theme, Volume, Weather, Clock, Power, Notifications }
 
 impl Item {
     /// Default order, left to right.
-    pub const ALL: [Item; 16] = [
+    pub const ALL: [Item; 21] = [
+        Item::Apps, Item::Workspaces, Item::Buttons, Item::Scratchpad, Item::Title,
         Item::Tray, Item::Airdrop, Item::Bluetooth, Item::Network, Item::Cpu, Item::Memory,
         Item::Messages, Item::Signal, Item::Mouse, Item::Brightness, Item::Theme, Item::Volume, Item::Weather, Item::Clock, Item::Power, Item::Notifications,
     ];
 
+    /// How many of `ALL`, from its start, begin on the left side.
+    const LEFT: usize = 5;
+
     pub fn id(self) -> &'static str {
         match self {
+            Item::Apps => "apps",
+            Item::Workspaces => "workspaces",
+            Item::Buttons => "workspace-buttons",
+            Item::Scratchpad => "scratchpad",
+            Item::Title => "title",
             Item::Tray => "tray",
             Item::Airdrop => "airdrop",
             Item::Bluetooth => "bluetooth",
@@ -37,6 +46,11 @@ impl Item {
 
     pub fn name(self) -> &'static str {
         match self {
+            Item::Apps => "Apps",
+            Item::Workspaces => "Workspaces",
+            Item::Buttons => "Workspace buttons",
+            Item::Scratchpad => "Scratchpad",
+            Item::Title => "Window title",
             Item::Tray => "Tray",
             Item::Airdrop => "AirDrop",
             Item::Bluetooth => "Bluetooth",
@@ -61,13 +75,14 @@ impl Item {
     }
 }
 
-/// `order` always holds every item, each once.
+/// `order` always holds every item, each once, left to right across the bar: its first `split`
+/// are on the left side, the rest on the right.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Layout { pub order: Vec<Item>, pub hidden: HashSet<Item> }
+pub struct Layout { pub order: Vec<Item>, split: usize, pub hidden: HashSet<Item> }
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { order: Item::ALL.to_vec(), hidden: HashSet::new() }
+        Layout { order: Item::ALL.to_vec(), split: Item::LEFT, hidden: HashSet::new() }
     }
 }
 
@@ -79,32 +94,56 @@ impl Layout {
             obj.get(key).and_then(Value::as_array).into_iter().flatten()
                 .filter_map(|s| s.as_str().and_then(Item::from_id)).collect()
         };
-        let mut order: Vec<Item> = Vec::new();
-        for i in items("right") {
-            if !order.contains(&i) { order.push(i); }
+        // Each id once: its first mention counts, the left side's before the right's.
+        let (mut left, mut right): (Vec<Item>, Vec<Item>) = (Vec::new(), Vec::new());
+        for i in items("left") {
+            if !left.contains(&i) { left.push(i); }
         }
-        let mut full: Vec<Item> = Item::ALL.into_iter().filter(|i| !order.contains(i)).collect();
-        full.extend(order);
-        Some(Layout { order: full, hidden: items("hidden").into_iter().collect() })
+        for i in items("right") {
+            if !left.contains(&i) && !right.contains(&i) { right.push(i); }
+        }
+        // Ids the file doesn't name join the side they start on, at its end nearest the middle.
+        let unnamed = |from: &[Item]| -> Vec<Item> { from.iter().copied().filter(|i| !left.contains(i) && !right.contains(i)).collect() };
+        let (new_left, new_right) = (unnamed(&Item::ALL[..Item::LEFT]), unnamed(&Item::ALL[Item::LEFT..]));
+        left.extend(new_left);
+        let split = left.len();
+        let order = left.into_iter().chain(new_right).chain(right).collect();
+        Some(Layout { order, split, hidden: items("hidden").into_iter().collect() })
     }
 
     pub fn to_json(&self) -> String {
-        let right: Vec<_> = self.order.iter().map(|i| i.id()).collect();
+        let ids = |items: &[Item]| -> Vec<&str> { items.iter().map(|i| i.id()).collect() };
+        let (left, right) = self.order.split_at(self.split);
         let hidden: Vec<_> = self.order.iter().filter(|i| self.hidden.contains(i)).map(|i| i.id()).collect();
-        json!({ "right": right, "hidden": hidden }).to_string()
+        json!({ "left": ids(left), "right": ids(right), "hidden": hidden }).to_string()
     }
 
-    pub fn visible(&self) -> impl Iterator<Item = Item> + '_ {
-        self.order.iter().copied().filter(|i| !self.hidden.contains(i))
+    /// The shown items of the left side and of the right, each left to right.
+    pub fn visible(&self) -> [Vec<Item>; 2] {
+        let (left, right) = self.order.split_at(self.split);
+        [left, right].map(|side| side.iter().copied().filter(|i| !self.hidden.contains(i)).collect())
+    }
+
+    /// Moves `item` to the other side, at that side's end nearest the middle.
+    pub fn cross(&mut self, item: Item) {
+        let Some(x) = self.order.iter().position(|&i| i == item) else { return };
+        let was_left = x < self.split;
+        self.order.remove(x);
+        if was_left { self.split -= 1; }
+        self.order.insert(self.split, item);
+        if !was_left { self.split += 1; }
     }
 
     pub fn toggle(&mut self, item: Item) {
         if !self.hidden.remove(&item) { self.hidden.insert(item); }
     }
 
-    pub fn swap(&mut self, a: Item, b: Item) {
+    /// Moves `a` to the other side of `b`, next to it; they must be on the same side of the bar.
+    /// Every other item keeps its place, the ones between them too (hidden, or with nothing to show).
+    pub fn move_past(&mut self, a: Item, b: Item) {
         let (Some(x), Some(y)) = (self.order.iter().position(|&i| i == a), self.order.iter().position(|&i| i == b)) else { return };
-        self.order.swap(x, y);
+        let a = self.order.remove(x);
+        self.order.insert(y, a);
     }
 }
 
@@ -132,7 +171,7 @@ pub fn save(path: &Path, l: &Layout) -> std::io::Result<()> {
     rustop_common::write_atomic(path, l.to_json())
 }
 
-/// The right side's layout and its edit state, owned by main.
+/// The bar's layout and its edit state, owned by main.
 #[derive(Debug, Default)]
 pub struct Arrange { pub layout: Layout, pub on: bool, pub drag: Option<Drag> }
 
@@ -151,29 +190,68 @@ mod tests {
 
     #[test]
     fn default_is_todays_order() {
-        assert_eq!(ids(&Layout::default()), ["tray", "airdrop", "bluetooth", "network", "cpu", "memory", "messages", "signal", "mouse", "brightness", "theme", "volume", "weather", "clock", "power", "notifications"]);
+        assert_eq!(ids(&Layout::default()), ["apps", "workspaces", "workspace-buttons", "scratchpad", "title", "tray", "airdrop", "bluetooth", "network", "cpu", "memory", "messages", "signal", "mouse", "brightness", "theme", "volume", "weather", "clock", "power", "notifications"]);
         assert!(Layout::default().hidden.is_empty());
+        let [left, right] = Layout::default().visible();
+        assert_eq!((left.last(), right.first()), (Some(&Item::Title), Some(&Item::Tray)));
     }
 
     #[test]
     fn round_trip() {
         let mut l = Layout::default();
-        l.swap(Item::Cpu, Item::Clock);
+        l.move_past(Item::Cpu, Item::Clock);
+        l.cross(Item::Power);
+        l.cross(Item::Apps);
         l.toggle(Item::Brightness);
         assert_eq!(Layout::parse(&l.to_json()), Some(l.clone()));
         l.toggle(Item::Brightness);
         assert!(l.hidden.is_empty());
-        assert_eq!(l.visible().count(), Item::ALL.len());
+        assert_eq!(l.visible().concat().len(), Item::ALL.len());
+    }
+
+    #[test]
+    fn move_past_leaves_the_items_between_in_place() {
+        let mut l = Layout::default();
+        l.move_past(Item::Apps, Item::Title); // over the scratchpad, say with nothing in it
+        assert_eq!(l.visible()[0], [Item::Workspaces, Item::Buttons, Item::Scratchpad, Item::Title, Item::Apps]);
+        l.move_past(Item::Apps, Item::Buttons);
+        assert_eq!(l.visible()[0], [Item::Workspaces, Item::Apps, Item::Buttons, Item::Scratchpad, Item::Title]);
+        assert_eq!(l.visible()[1], Item::ALL[Item::LEFT..]);
+    }
+
+    #[test]
+    fn cross_lands_at_the_end_nearest_the_middle() {
+        let mut l = Layout::default();
+        l.cross(Item::Clock);
+        let [left, right] = l.visible();
+        assert_eq!(&left[4..], [Item::Title, Item::Clock]);
+        assert!(!right.contains(&Item::Clock));
+        l.cross(Item::Apps);
+        let [left, right] = l.visible();
+        assert_eq!((left[0], &right[..2]), (Item::Workspaces, &[Item::Apps, Item::Tray][..]));
+        l.cross(Item::Apps);
+        l.cross(Item::Clock);
+        assert_eq!(l.visible().concat()[..7], [Item::Workspaces, Item::Buttons, Item::Scratchpad, Item::Title, Item::Apps, Item::Clock, Item::Tray]);
+        assert_eq!(l.order.len(), Item::ALL.len());
     }
 
     #[test]
     fn parse_repairs_the_order() {
-        // Unknown and repeated ids go; ids the file doesn't name are added at the left end.
+        // Unknown and repeated ids go; ids the file doesn't name join the side they start on, at
+        // its end nearest the middle. A file from before the left side could change has no "left".
         let l = Layout::parse(r#"{"right":["power","bogus","cpu","power",7],"hidden":["cpu","bogus"]}"#).unwrap();
         assert_eq!(l.order.len(), Item::ALL.len());
         assert_eq!(&ids(&l)[Item::ALL.len() - 2..], ["power", "cpu"]);
-        assert_eq!(ids(&l)[0], "tray");
+        let [left, right] = l.visible();
+        assert_eq!(left, Item::ALL[..Item::LEFT]);
+        assert_eq!((right[0], right.last()), (Item::Tray, Some(&Item::Power))); // CPU is hidden
         assert_eq!(l.hidden, HashSet::from([Item::Cpu]));
+        // An item is on the side that names it; named twice, the left side has it.
+        let l = Layout::parse(r#"{"left":["clock","title","clock"],"right":["apps","title","power"]}"#).unwrap();
+        let [left, right] = l.visible();
+        assert_eq!(left, [Item::Clock, Item::Title, Item::Workspaces, Item::Buttons, Item::Scratchpad]);
+        assert_eq!((right[0], &right[right.len() - 2..]), (Item::Tray, &[Item::Apps, Item::Power][..]));
+        assert_eq!(l.order.len(), Item::ALL.len());
         // Wrong shapes fall back to the default order rather than failing.
         assert_eq!(Layout::parse(r#"{"right":"tray","hidden":3}"#), Some(Layout::default()));
         assert_eq!(Layout::parse("{}"), Some(Layout::default()));

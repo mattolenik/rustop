@@ -2,6 +2,12 @@
 
 Date: 2026-12-19. Status: approved by Matt, 2026-12-19.
 
+**Changed 2026-12-23, at Matt's request:** the left side is no longer separate. Its five items
+(Apps, workspaces, workspace buttons, scratchpad, window title) are in the checklist, jiggle and
+can be dragged, and an item of either side moves to the other once dragged past the middle of the
+bar. The layout file gained a `left` list. What this document says below about the left side
+being fixed describes the first version.
+
 ## Intent
 
 Let Matt change what the right side of the bar shows, and in what order, from the bar itself.

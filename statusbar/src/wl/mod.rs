@@ -105,6 +105,8 @@ struct App {
     /// For the menu's popup grab: the seat, and the serial of the last button press on the bar.
     seat: Option<wl_seat::WlSeat>,
     press_serial: Option<u32>,
+    /// A button pressed on the bar is still down: sway keeps sending us the pointer wherever it goes.
+    held: bool,
     /// Logical size from the last configure; `None` until the first one.
     size: Option<(u32, u32)>,
     scale: i32,
@@ -206,6 +208,7 @@ pub fn run(
         keyboard: None,
         seat: None,
         press_serial: None,
+        held: false,
         size: None,
         scale: 1,
         events: Vec::new(),
@@ -429,15 +432,21 @@ impl PointerHandler for App {
             if &ev.surface == self.layer.wl_surface() {
                 // On the strip over a popup's top border the pointer is off the bar: nothing
                 // there is the bar's to click (egui would give a click this near to an item).
-                if ev.position.1 >= HEIGHT as f64 && !matches!(ev.kind, PointerEventKind::Release { .. } | PointerEventKind::Leave { .. }) {
+                // Not while a button pressed on the bar is held: a drag goes on below it.
+                if ev.position.1 >= HEIGHT as f64 && !self.held && !matches!(ev.kind, PointerEventKind::Release { .. } | PointerEventKind::Leave { .. }) {
                     if matches!(ev.kind, PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. }) {
                         self.events.push(egui::Event::PointerGone);
                         self.dirty = true;
                     }
                     continue;
                 }
-                if let PointerEventKind::Press { serial, .. } = ev.kind {
-                    self.press_serial = Some(serial);
+                match ev.kind {
+                    PointerEventKind::Press { serial, .. } => {
+                        self.press_serial = Some(serial);
+                        self.held = true;
+                    }
+                    PointerEventKind::Release { .. } | PointerEventKind::Leave { .. } => self.held = false,
+                    _ => {}
                 }
                 self.events.extend(input::pointer_to_egui(ev));
                 self.dirty = true;
