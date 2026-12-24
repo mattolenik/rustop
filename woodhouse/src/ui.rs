@@ -132,6 +132,10 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             }
             d.launcher_mut().sel = sel;
         }
+        if let Some((off, len)) = scroll_thumb(n, first, list.height()) {
+            // In the gutter between the rows and the divider.
+            p.rect_filled(Rect::from_min_size(pos2(divider - PAD / 2.0 - 2.0, list.top() + off), vec2(4.0, len)), 2.0, t.faint);
+        }
         let mut clicked = None;
         for i in first..n.min(first + ROWS) {
             let rect = row_rect(first, i);
@@ -321,7 +325,14 @@ fn cursor_to_end(ctx: &egui::Context, chars: usize) {
     s.store(ctx, id);
 }
 
-/// First visible row: moves only as far as needed to keep `sel` in view.
+/// The scroll bar's thumb on a track `track` long, as (offset, length); `None` when all `n`
+/// rows fit.
+fn scroll_thumb(n: usize, first: usize, track: f32) -> Option<(f32, f32)> {
+    let hidden = n.checked_sub(ROWS).filter(|&h| h > 0)?;
+    let len = (track * ROWS as f32 / n as f32).max(ROW_H);
+    Some(((track - len) * (first as f32 / hidden as f32).min(1.0), len))
+}
+
 /// Whole rows the wheel scrolls this frame (down positive): a notch is one row, trackpad
 /// points add up to rows across frames.
 fn wheel_steps(ctx: &egui::Context) -> isize {
@@ -350,6 +361,7 @@ fn wheel_rows(events: &[Event], acc: &mut f32) -> isize {
     whole as isize
 }
 
+/// First visible row: moves only as far as needed to keep `sel` in view.
 fn first_visible(ctx: &egui::Context, sel: usize) -> usize {
     let id = Id::unique("first");
     let first = ctx.data(|d| d.get_temp::<usize>(id)).unwrap_or(0).clamp(sel.saturating_sub(ROWS - 1), sel);
@@ -648,6 +660,16 @@ mod tests {
         assert_eq!(wheel_rows(&[wheel(egui::MouseWheelUnit::Point, -ROW_H * 0.75)], &mut acc), 0);
         assert_eq!(wheel_rows(&[wheel(egui::MouseWheelUnit::Point, -ROW_H * 0.5)], &mut acc), 1);
         assert_eq!(wheel_rows(&[], &mut acc), 0);
+    }
+
+    #[test]
+    fn scroll_thumb_only_on_overflow() {
+        assert_eq!(scroll_thumb(0, 0, 400.0), None);
+        assert_eq!(scroll_thumb(ROWS, 0, 400.0), None);
+        assert_eq!(scroll_thumb(2 * ROWS, 0, 400.0), Some((0.0, 200.0)));
+        assert_eq!(scroll_thumb(2 * ROWS, ROWS, 400.0), Some((200.0, 200.0)));
+        // A long list: the thumb stays a row tall and ends at the track's end.
+        assert_eq!(scroll_thumb(1000 + ROWS, 1000, 400.0), Some((400.0 - ROW_H, ROW_H)));
     }
 
     #[test]
