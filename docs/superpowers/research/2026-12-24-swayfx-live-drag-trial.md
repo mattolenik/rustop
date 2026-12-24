@@ -66,8 +66,6 @@ nothing Critical or Important and judged the branch safe to install.
 
 Left as they are, all minor:
 
-- A target change within 9 px of where the pointer rested does not restart the 200 ms. Crossing
-  from a side zone into the centre late in the wait makes the centre's move almost at once.
 - After a move, returning to within 9 px of that point leaves a shadow from elsewhere on screen
   for up to 200 ms.
 - Passing over a title bar and returning to a side already applied makes that same move once
@@ -79,6 +77,15 @@ Left as they are, all minor:
   handled. The second also leaves waiting switched off until sway restarts.
 - No scenario closes the dragged window itself, uses a stacked layout, a second output or
   Xwayland. No run under a memory checker.
+
+## Fixed afterwards
+
+Matt found the first of the second review's minors noticeable: a change of zone within 9 px of
+where the pointer rested did not restart the 200 ms, so crossing from a side zone into the
+centre late in the wait made the centre's move almost at once. The wait now starts again
+whenever the shadow moves. Scenario `zone` covers it: the move came 139 ms after the zone
+changed before the fix, 200 ms after. That is commit `579f701f`, the eighth on the branch; all eight scenarios
+pass at both animation settings.
 
 ## Installing
 
