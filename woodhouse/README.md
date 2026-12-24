@@ -28,7 +28,8 @@ you opened most recently (`recent_items_count`, see [Configuration](#configurati
 a faint line, then every other app by how often you open it. The pane on the right
 shows the selected app's icon and description, and at its foot the prefixes below (on an
 empty search) or the selected row's keys. Hover selects a row, a click opens it, and the
-wheel scrolls the list.
+wheel scrolls the list. When there are more rows than fit, a scroll bar at the list's right
+edge shows where you are in it.
 
 ![The launcher on an empty search: five recent apps above a divider, then the rest, and the prefixes](docs/screenshots/launcher.png)
 
