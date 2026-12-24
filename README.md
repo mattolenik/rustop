@@ -601,7 +601,9 @@ Settings…, which opens [system-settings](#system-settings) on its Status bar p
 item is shown or hidden. With Rearrange the items of both sides jiggle and can be dragged into a
 new order; an item stays on its side until it is dragged past the middle of the bar, and belongs
 to the other side from there. Escape or Done ends it. The layout is kept in
-`~/.config/statusbar/layout.json`; the bar takes up a change to that file at once.
+`~/.config/statusbar/layout.json`: the bar saves it at every step of a drag and takes up a
+change to the file at once, which is how it and [system-settings](#system-settings) follow
+each other.
 
 **Tray.** The bar is the StatusNotifierWatcher when nothing else is, and draws the apps'
 DBusMenu menus itself. Start the bar before tray apps, since many look for a watcher only when
@@ -923,9 +925,12 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
 - **Themes** is the picker of [theme-panel](#theme-panel), with the same mouse and keys, except
   that Enter and Escape do not close anything, so there is no putting back the previous picks.
   The popup on the bar is still there.
-- **Status bar** has a switch for every item of the bar, grouped by the side it is on. A switch
-  shows or hides its item at once. The page follows the bar: an item dragged to the other side
-  with Rearrange moves to the other group. The ♣ button has no switch.
+- **Status bar** lists every item of the bar in the bar's order, the left side's first, each
+  with a switch that shows or hides it at once (a click on the name does the same). **Drag a
+  name** to move its item: past its neighbours, and over the Right side heading to the other
+  side. Hidden items can be moved too. The bar follows at every step of the drag, and the list
+  follows a drag on the bar (Rearrange) the same way; both go through `layout.json`. The ♣
+  button is not in the list.
 
 ## theme-panel
 

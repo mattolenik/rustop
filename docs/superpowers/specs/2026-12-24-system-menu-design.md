@@ -42,6 +42,22 @@ not put to him first.
 - **The power commands moved to `rustop-common::power`**, used by the bar and woodhouse.
 - An old `layout.json` that names `power` still loads: unknown ids are ignored.
 
+## Rearranging from the settings list (Matt, later the same day)
+
+Matt asked that the list's names can be dragged, also from one side to the other, in step with
+the bar both ways, and chose that each side follows the other live, not only on the drop.
+
+- **`layout.json` stays the only channel** (my recommendation, which he took by choosing live
+  over a socket's finer steps). Both programs watch it. A socket to the bar would need one per
+  bar (the VNC sway has its own) and a bar that is running.
+- Each program **saves at every step** of its own drag and **ignores the file while it drags**;
+  after the drop the file counts again. A program never writes because it read a change, so the
+  two cannot ping-pong.
+- The list is the bar laid flat. A name steps once it passes the middle of the row before or
+  after it; at a side's end the Right side heading is that neighbour. The row hops from place to
+  place, highlighted, and does not float under the pointer. (My call: rows are all one height.)
+- A click on a name is still the switch; near the list's top or bottom a drag scrolls it.
+
 ## Not done
 
 - No screenshots of the two apps in the README.

@@ -363,7 +363,8 @@ fn side(ui: &mut Ui, items: &[Item], s: &BarState, icons: &HashMap<String, Textu
 /// places with a neighbour on its side once past that one's centre, and moves to the other side
 /// once past the middle of the bar. `drawn` runs left to right, its first `n_left` being the left
 /// side, which starts at x `left_start`; the lifted item's rect is moved to where it is painted.
-/// True when a drag ended.
+/// True when the layout is to be saved: at every step, so the settings app's list follows the
+/// drag, and when a drag ends.
 fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], n_left: usize, left_start: f32) -> bool {
     let full = ui.max_rect();
     for &(item, rect, ..) in drawn.iter() {
@@ -411,8 +412,10 @@ fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], n_left: usize, left_start
         && c > r.center().x
     {
         a.layout.move_past(d.item, next);
+    } else {
+        return false;
     }
-    false
+    true
 }
 
 /// The `index`-th drawn item's tilt at `t` seconds, in radians. Neighbours rock opposite ways,
@@ -1229,10 +1232,13 @@ mod tests {
         assert!(close(centre("item:cpu"), near.x));
         assert_eq!(order(&a), ["cpu", "weather", "clock"]);
         // Past it: they swap, and the item stays under the pointer, which may drift below the bar.
+        // The step is saved at once, for the settings app's list.
         let past = egui::pos2(weather.center().x + 5.0, 300.0);
-        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(past)]);
+        let (acts, _) = pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(past)]);
         assert_eq!(order(&a), ["weather", "cpu", "clock"]);
-        pass_with(&ctx, &s, &mut a, Vec::new());
+        assert_eq!(acts, vec![Action::SaveLayout]);
+        let (acts, _) = pass_with(&ctx, &s, &mut a, Vec::new());
+        assert!(acts.is_empty(), "{acts:?}"); // nothing moved: nothing to save
         assert!(close(centre("item:cpu"), past.x));
         assert_eq!(order(&a), ["weather", "cpu", "clock"]); // no swap back
         // Release: it settles into its slot and the layout is saved.

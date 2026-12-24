@@ -1,6 +1,6 @@
 use crate::pages::{self, Page};
 use eframe::egui::{self, Align, Button, Label, Layout, RichText, UiBuilder, vec2, widget_style::WidgetState};
-use rustop_common::bar;
+use rustop_common::bar::{self, Item};
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +27,8 @@ pub struct App {
     error: Option<String>,
     /// The Detach button was used (one-way): the window is a tiled column now.
     detached: Cell<bool>,
+    /// The item whose name is being dragged in the Status bar page's list.
+    dragging: Option<Item>,
 }
 
 /// A flag that a change to `path` sets, with a repaint.
@@ -58,6 +60,7 @@ impl App {
             asked: flag_on_change(&cc.egui_ctx, pages::request_file()),
             error: None,
             detached: Cell::new(false),
+            dragging: None,
         }
     }
 
@@ -67,30 +70,75 @@ impl App {
 
     fn statusbar(&mut self, ui: &mut egui::Ui) {
         let t = rustop_common::cur();
-        let hint = "What the bar shows. To move things, right-click an empty part of the bar and pick Rearrange. An item with nothing to show, like an empty tray, stays off the bar until it has.";
+        let hint = "What the bar shows, and where. Drag a name to move its item, also to the other side; the bar follows, and this list follows a drag on the bar (right-click an empty part of it and pick Rearrange). An item with nothing to show, like an empty tray, stays off the bar until it has.";
         ui.add(Label::new(RichText::new(hint).color(t.dim)).wrap());
         if let Some(e) = &self.error {
             ui.colored_label(t.error, e);
         }
-        let mut change = None;
+        let sides = self.layout.sides().map(<[Item]>::to_vec);
+        let (mut change, mut dragging) = (None, self.dragging);
+        // The middle of each row and of the heading between the sides, for the drag.
+        let (mut rows, mut boundary) = (Vec::new(), 0.0);
+        let pointer = ui.input(|i| i.pointer.latest_pos().filter(|_| i.pointer.primary_down()));
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for (side, items) in ["Left side", "Right side"].into_iter().zip(self.layout.sides()) {
+            for (n, (side, items)) in ["Left side", "Right side"].into_iter().zip(&sides).enumerate() {
                 ui.add_space(10.0);
-                ui.colored_label(t.subtle, side);
+                let heading = ui.colored_label(t.subtle, side);
+                if n == 1 {
+                    boundary = heading.rect.center().y;
+                }
                 ui.add_space(2.0);
                 for &item in items {
                     let on = !self.layout.hidden.contains(&item);
-                    ui.horizontal(|ui| {
+                    let lifted = dragging == Some(item);
+                    let fill = if lifted { t.raised } else { t.bg };
+                    let under = ui.painter().add(egui::Shape::Noop);
+                    let row = ui.horizontal(|ui| {
                         ui.set_height(28.0);
                         let switch = rustop_common::toggle(ui, on, item.name());
-                        let name = ui.add(Label::new(RichText::new(item.name()).color(if on { t.text } else { t.dim })).sense(egui::Sense::click()));
+                        // Only the name takes a drag, and shows the hand; a click on it is the switch's.
+                        let text = RichText::new(item.name()).color(t.on(fill, if on { t.text } else { t.dim }));
+                        let name = ui.add(Label::new(text).selectable(false).sense(egui::Sense::click_and_drag())).on_hover_cursor(egui::CursorIcon::PointingHand);
                         if switch.clicked() || name.clicked() {
                             change = Some((item, !on));
                         }
+                        if name.drag_started_by(egui::PointerButton::Primary) {
+                            dragging = Some(item);
+                        }
                     });
+                    let rect = row.response.rect.with_max_x(ui.max_rect().right());
+                    rows.push((item, rect.center().y));
+                    if lifted {
+                        ui.painter().set(under, egui::epaint::RectShape::filled(rect.expand2(vec2(4.0, 1.0)), 5.0, fill));
+                    }
+                }
+            }
+            // Near the top or bottom edge a drag scrolls the list, so every place can be reached.
+            if let (Some(_), Some(p)) = (dragging, pointer) {
+                let view = ui.clip_rect();
+                let pull = (view.top() + 24.0 - p.y).max(0.0) - (p.y - (view.bottom() - 24.0)).max(0.0);
+                if pull != 0.0 {
+                    ui.scroll_with_delta(vec2(0.0, pull.clamp(-12.0, 12.0)));
+                    ui.ctx().request_repaint();
                 }
             }
         });
+        if let Some(item) = dragging {
+            match pointer {
+                Some(p) => {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    if let Some(forward) = pages::drag_step(&self.layout, item, p.y, &rows, boundary)
+                        && pages::step(&mut self.layout, item, forward)
+                    {
+                        // Saved at every step: the bar follows the drag.
+                        self.error = bar::save(&bar::path(), &self.layout).err().map(|e| format!("Could not save the bar's layout: {e}"));
+                        ui.ctx().request_repaint(); // one step a frame
+                    }
+                }
+                None => dragging = None,
+            }
+        }
+        self.dragging = dragging;
         if let Some((item, shown)) = change {
             match pages::set_shown(&bar::path(), item, shown) {
                 Ok(layout) => (self.layout, self.error) = (layout, None),
@@ -109,7 +157,8 @@ impl eframe::App for App {
     // A window of its own, not a popup: it stays open when the focus leaves, and Escape does nothing.
     fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
         self.picker.sync();
-        if self.layout_changed.swap(false, Ordering::Relaxed) {
+        // Not under a drag here: its steps are what the file holds, and the next one saves over it.
+        if self.dragging.is_none() && self.layout_changed.swap(false, Ordering::Relaxed) {
             self.layout = bar::load(&bar::path()).unwrap_or_default();
         }
         if self.asked.swap(false, Ordering::Relaxed)

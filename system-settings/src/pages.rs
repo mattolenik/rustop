@@ -67,6 +67,48 @@ pub fn set_shown(path: &Path, item: Item, shown: bool) -> io::Result<Layout> {
     Ok(layout)
 }
 
+/// One step of `item` along the bar: past its neighbour on its side, or over to the other side
+/// when it is at its side's end nearest the middle. False at an end of the bar.
+pub fn step(layout: &mut Layout, item: Item, forward: bool) -> bool {
+    let [left, right] = layout.sides();
+    let at_middle = if forward { left.last() == Some(&item) } else { right.first() == Some(&item) };
+    let side = if left.contains(&item) { left } else { right };
+    let at = side.iter().position(|&i| i == item);
+    let neighbour = at.and_then(|k| if forward { side.get(k + 1) } else { k.checked_sub(1).and_then(|k| side.get(k)) }).copied();
+    match (at_middle, neighbour) {
+        (true, _) => layout.cross(item),
+        (false, Some(n)) => layout.move_past(item, n),
+        (false, None) => return false,
+    }
+    true
+}
+
+/// Which way a name dragged to height `y` in the list should step, if at all: up (false) once
+/// above the middle of the row before it, down (true) once below the middle of the row after it.
+/// `rows` has the middle of each item's row, and `boundary` that of the heading between the two
+/// sides, which stands in for the neighbour where a side ends.
+pub fn drag_step(layout: &Layout, item: Item, y: f32, rows: &[(Item, f32)], boundary: f32) -> Option<bool> {
+    let [left, right] = layout.sides();
+    let (side, on_left) = if left.contains(&item) { (left, true) } else { (right, false) };
+    let k = side.iter().position(|&i| i == item)?;
+    let middle = |i: &Item| rows.iter().find(|r| r.0 == *i).map(|r| r.1);
+    let above = match k.checked_sub(1) {
+        Some(k) => middle(&side[k]),
+        None => (!on_left).then_some(boundary),
+    };
+    let below = match side.get(k + 1) {
+        Some(next) => middle(next),
+        None => on_left.then_some(boundary),
+    };
+    if above.is_some_and(|a| y < a) {
+        Some(false)
+    } else if below.is_some_and(|b| y > b) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +139,47 @@ mod tests {
         std::fs::write(&file, "garbage").unwrap();
         assert_eq!(take_request(&file), None);
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn steps_walk_an_item_along_the_bar_and_across_the_middle() {
+        let mut l = Layout::default();
+        let left = |l: &Layout| l.sides()[0].to_vec();
+        // Apps is the bar's first item: it cannot go further up.
+        assert!(!step(&mut l, Item::Apps, false));
+        assert!(step(&mut l, Item::Apps, true));
+        assert_eq!(left(&l)[..2], [Item::Workspaces, Item::Apps]);
+        // The left side's last item steps over to the right side, as its first; and back.
+        assert!(step(&mut l, Item::Title, true));
+        assert_eq!((left(&l).len(), l.sides()[1][0]), (4, Item::Title));
+        assert!(step(&mut l, Item::Title, true));
+        assert_eq!(l.sides()[1][..2], [Item::Tray, Item::Title]);
+        assert!(step(&mut l, Item::Title, false) && step(&mut l, Item::Title, false));
+        assert_eq!(left(&l).last(), Some(&Item::Title));
+        // The bar's last item cannot go further down; every item is still there once.
+        assert!(!step(&mut l, Item::Notifications, true));
+        assert_eq!(l.order.len(), Item::ALL.len());
+    }
+
+    #[test]
+    fn a_dragged_name_steps_past_the_middle_of_its_neighbours() {
+        let l = Layout::default();
+        // Rows 30 apart from y 100; the "Right side" heading sits at 260, between Title and Tray.
+        let rows: Vec<(Item, f32)> = l.order.iter().enumerate().map(|(n, &i)| (i, 100.0 + 30.0 * n as f32 + if n >= Item::LEFT { 50.0 } else { 0.0 })).collect();
+        let dir = |item, y| drag_step(&l, item, y, &rows, 260.0);
+        // Workspaces is at 130, between Apps (100) and Workspace buttons (160).
+        assert_eq!(dir(Item::Workspaces, 130.0), None);
+        assert_eq!(dir(Item::Workspaces, 101.0), None);
+        assert_eq!(dir(Item::Workspaces, 99.0), Some(false));
+        assert_eq!(dir(Item::Workspaces, 161.0), Some(true));
+        // At a side's end the heading is the neighbour.
+        assert_eq!(dir(Item::Title, 259.0), None);
+        assert_eq!(dir(Item::Title, 261.0), Some(true));
+        assert_eq!(dir(Item::Tray, 261.0), None);
+        assert_eq!(dir(Item::Tray, 259.0), Some(false));
+        // The ends of the bar have nothing beyond them.
+        assert_eq!(dir(Item::Apps, -500.0), None);
+        assert_eq!(dir(Item::Notifications, 5000.0), None);
     }
 
     #[test]
