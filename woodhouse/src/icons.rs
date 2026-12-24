@@ -1,7 +1,7 @@
 //! Icon lookup (icon name or absolute path -> file) and rasterising.
 use crate::daemon::Msg;
 use egui::ColorImage;
-pub use rustop_common::icons::find_icon;
+pub use rustop_common::icons::find_app_icon as find_icon;
 use resvg::tiny_skia::{Pixmap, PixmapPaint, Transform};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::collections::HashSet;

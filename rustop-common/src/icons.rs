@@ -48,12 +48,30 @@ pub fn find_desktop(app_id: &str, app_dirs: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Icon files of `name` under one theme dir, as (size, path); size 0 = scalable.
-fn theme_candidates(theme_dir: &Path, name: &str) -> Vec<(u32, PathBuf)> {
+/// Which folders of a theme are searched.
+#[derive(Clone, Copy, PartialEq)]
+enum Context {
+    /// Every context: tray icons live in status/, panel/ and the like.
+    Any,
+    /// Only apps/: an app's own icon, never an action or status icon of the same name.
+    Apps,
+}
+
+fn theme_candidates(theme_dir: &Path, name: &str, context: Context) -> Vec<(u32, PathBuf)> {
     // Layouts: <theme>/<size>/<context> (hicolor: 48x48/apps), <theme>/<context>/<size> (breeze: apps/48).
-    // Every context, not only apps: tray icons live in status/, panel/ and the like.
     let mut dirs = Vec::new();
     for top in fs::read_dir(theme_dir).into_iter().flatten().flatten() {
         let t = top.file_name().to_string_lossy().into_owned();
+        if context == Context::Apps {
+            if t == "apps" {
+                for sz in fs::read_dir(top.path()).into_iter().flatten().flatten() {
+                    dirs.push((sz.file_name().to_string_lossy().into_owned(), sz.path()));
+                }
+            } else {
+                dirs.push((t, top.path().join("apps")));
+            }
+            continue;
+        }
         let top_is_size = t == "scalable" || t.starts_with(|c: char| c.is_ascii_digit());
         for sub in fs::read_dir(top.path()).into_iter().flatten().flatten() {
             let size = if top_is_size { t.clone() } else { sub.file_name().to_string_lossy().into_owned() };
@@ -80,14 +98,25 @@ fn theme_candidates(theme_dir: &Path, name: &str) -> Vec<(u32, PathBuf)> {
     out
 }
 
+/// The file of icon `name` (or `name` itself if it is a path) in the first of `themes` that
+/// has it in any context, at the smallest size that is at least `size`.
 pub fn find_icon(name: &str, roots: &[PathBuf], themes: &[&str], size: u32) -> Option<PathBuf> {
+    find(name, roots, themes, size, Context::Any)
+}
+
+/// [`find_icon`], looking only in the themes' apps folders.
+pub fn find_app_icon(name: &str, roots: &[PathBuf], themes: &[&str], size: u32) -> Option<PathBuf> {
+    find(name, roots, themes, size, Context::Apps)
+}
+
+fn find(name: &str, roots: &[PathBuf], themes: &[&str], size: u32, context: Context) -> Option<PathBuf> {
     if name.starts_with('/') {
         return Path::new(name).is_file().then(|| PathBuf::from(name));
     }
     for theme in themes {
         let cands: Vec<_> = roots
             .iter()
-            .flat_map(|r| theme_candidates(&r.join(theme), name))
+            .flat_map(|r| theme_candidates(&r.join(theme), name, context))
             .collect();
         if let Some((_, p)) = cands.iter().find(|(s, _)| *s == 0) {
             return Some(p.clone());
@@ -227,6 +256,11 @@ mod tests {
         fs::write(dir.join("nm-signal-75.svg"), SVG).unwrap();
         let got = find_icon("nm-signal-75", &[t.0.join("icons")], &["breeze", "hicolor"], 24);
         assert_eq!(got, Some(dir.join("nm-signal-75.svg")));
+        assert_eq!(find_app_icon("nm-signal-75", &[t.0.join("icons")], &["breeze", "hicolor"], 24), None);
+        // An app's own icon is found either way.
+        let app = Some(t.0.join("icons/hicolor/48x48/apps/firefox.png"));
+        assert_eq!(find_app_icon("firefox", &[t.0.join("icons")], &["breeze", "hicolor"], 24), app);
+        assert_eq!(find_icon("firefox", &[t.0.join("icons")], &["breeze", "hicolor"], 24), app);
     }
 
     #[test]

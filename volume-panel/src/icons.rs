@@ -26,7 +26,7 @@ pub fn spawn_loader(
                     [from_desktop, Some(key.clone()), Some(key.to_lowercase())]
                         .into_iter()
                         .flatten()
-                        .find_map(|n| find_icon(&n, &roots, &["breeze", "hicolor"], SIZE).and_then(|p| load(&p, SIZE)))
+                        .find_map(|n| find_app_icon(&n, &roots, &["breeze", "hicolor"], SIZE).and_then(|p| load(&p, SIZE)))
                 })
                 .clone();
             if tx.send((key, img)).is_err() {
