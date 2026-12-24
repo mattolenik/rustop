@@ -1,0 +1,18 @@
+#!/bin/sh
+# Toggle a popup: close it if open, else launch it. Run from a statusbar click and/or a sway
+# bindsym; sway's for_window rule floats and places the window.
+#
+# One script for every popup: each project links it as scripts/<name>-toggle and installs it
+# under that name, and the name is read from there. $<NAME>_BIN (FANTICAL_BIN for fantical),
+# or $WIDGET_BIN for any popup, names another program to launch: tests point it at a build.
+set -eu
+
+name=$(basename "$0" -toggle)
+APP_ID=me.olenik.$name
+
+if swaymsg -t get_tree | jq -e --arg id "$APP_ID" '[.. | objects | select(.app_id? == $id)] | length > 0' >/dev/null; then
+  exec swaymsg -q "[app_id=$APP_ID] kill"
+fi
+var=$(printf %s "$name" | tr 'a-z-' 'A-Z_')_BIN
+eval "bin=\${$var:-}"
+exec "${bin:-${WIDGET_BIN:-$HOME/.local/bin/$name}}"
