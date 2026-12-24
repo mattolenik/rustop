@@ -917,8 +917,8 @@ or a click on another window, closes it.
 
 The settings app, opened by **System settings…** in the bar's ♣ menu. Unlike the popups it is a
 window of its own: it stays open when the focus leaves it, a click on the bar does not close it,
-and Escape does nothing; close it as you close any window. Starting it again brings the open
-window forward. `system-settings themes` and `system-settings statusbar` open it on that page.
+and Escape does nothing. The buttons at its top right are Detach, which makes it a tiled column
+at the nearer edge of the workspace, and Close. Starting it again brings the open window forward. `system-settings themes` and `system-settings statusbar` open it on that page.
 
 - **Themes** is the picker of [theme-panel](#theme-panel), with the same mouse and keys, except
   that Enter and Escape do not close anything, so there is no putting back the previous picks.

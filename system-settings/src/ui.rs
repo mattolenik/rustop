@@ -1,6 +1,7 @@
 use crate::pages::{self, Page};
-use eframe::egui::{self, Button, Label, RichText, UiBuilder, vec2, widget_style::WidgetState};
-use rustop_common::bar::{self, Layout};
+use eframe::egui::{self, Align, Button, Label, Layout, RichText, UiBuilder, vec2, widget_style::WidgetState};
+use rustop_common::bar;
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use theme_panel::ui::Picker;
@@ -17,13 +18,15 @@ pub struct App {
     /// The Themes page: the popup's picker.
     picker: Picker,
     /// The bar's layout as last read or saved, for the Status bar page.
-    layout: Layout,
+    layout: bar::Layout,
     /// The layout file changed: the bar rearranged, or another program wrote it.
     layout_changed: Arc<AtomicBool>,
     /// A second launch left a page to show.
     asked: Arc<AtomicBool>,
     /// A change that could not be saved.
     error: Option<String>,
+    /// The Detach button was used (one-way): the window is a tiled column now.
+    detached: Cell<bool>,
 }
 
 /// A flag that a change to `path` sets, with a repaint.
@@ -54,6 +57,7 @@ impl App {
             layout_changed: flag_on_change(&cc.egui_ctx, file),
             asked: flag_on_change(&cc.egui_ctx, pages::request_file()),
             error: None,
+            detached: Cell::new(false),
         }
     }
 
@@ -121,7 +125,10 @@ impl eframe::App for App {
             let full = ui.available_rect_before_wrap();
             let (side, main) = full.split_left_right_at_x(full.left() + SIDE);
             ui.scope_builder(UiBuilder::new().max_rect(side.with_max_x(side.right() - MARGIN)), |ui| {
-                ui.label(RichText::new("System settings").size(17.0));
+                ui.horizontal(|ui| {
+                    ui.set_height(32.0); // the window buttons', so both titles sit on one line
+                    ui.label(RichText::new("System settings").size(17.0));
+                });
                 ui.add_space(8.0);
                 for page in Page::ALL {
                     if row(ui, page.title(), page == self.page).clicked() {
@@ -131,7 +138,13 @@ impl eframe::App for App {
             });
             ui.painter().vline(side.right(), full.y_range(), (1.0, t.raised));
             ui.scope_builder(UiBuilder::new().max_rect(main.with_min_x(main.left() + MARGIN)), |ui| {
-                ui.label(RichText::new(self.page.title()).size(17.0));
+                ui.horizontal(|ui| {
+                    ui.set_height(32.0);
+                    ui.label(RichText::new(self.page.title()).size(17.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        rustop_common::window_buttons(ui, "system-settings", &self.detached);
+                    });
+                });
                 ui.add_space(8.0);
                 match self.page {
                     Page::Themes => self.themes(ui),

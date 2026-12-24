@@ -7,3 +7,4 @@ test:
 	cargo test
 install:
 	cargo install --locked --path . --root $(PREFIX)
+	install -Dm755 -t $(PREFIX)/bin scripts/system-settings-detach

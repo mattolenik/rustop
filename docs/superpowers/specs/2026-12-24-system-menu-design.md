@@ -24,7 +24,8 @@ not put to him first.
   every line the window shows. No fallback without it: the window says fastfetch failed.
 - **system-settings is a window of its own**, not a popup: floating and centred, not sticky, and
   without close-on-click-elsewhere. Changing what the bar shows means looking at and clicking the
-  bar, which closes sticky popups.
+  bar, which closes sticky popups. It has the popups' Detach and Close buttons (asked for by Matt
+  after the first build).
 - **Force Quit… opens activity-monitor**, which already ends processes (Kill and Force). Matt
   asked for two new apps, not three.
 - **Restart…, Shut Down… and Log Out… need a second click** in the menu ("Click again to
