@@ -66,6 +66,5 @@ Electron apps. The Herdr desktop app was watched at 0.1.18, on an off-screen swa
 | `src/export/` | Other apps: the four colour formats, the files, the order of an update and the restore |
 | `src/tools.rs` | The programs an update runs |
 | `src/daemon.rs` | The socket server, the scheduler, applying a change, the readiness message |
-| `src/lock.rs` | Single instance |
 | `portal/` | `rustop.portal` and the sway portal configuration |
 | `systemd/themed.service` | The user unit |

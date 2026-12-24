@@ -56,7 +56,7 @@ off-screen sway with sample data.
 | [power-button](#power-button) | Lock, log out, suspend, hibernate, reboot, power off | The bar's power item |
 | [theme-panel](#theme-panel) | Picks the light and dark schemes and which is in use | The bar's theme item |
 | [themed](#themed) | Theme daemon: switches the scheme, tells the desktop light or dark, and can make [other apps follow](#other-apps-follow) | Started by systemd; a Unix socket |
-| `rustop-common` | Not a program: the colour-theme library the others are built with | |
+| `rustop-common` | Not a program: the library the others are built with (colour themes, and the code and scripts more than one of them needs) | |
 | `sway-widget` | Not a program: the Claude skill and templates for writing a new widget | |
 
 ## Requirements
@@ -135,7 +135,7 @@ those by hand with `cargo test -- --ignored` after reading the project's own REA
 
 The root `Makefile` treats every folder that has a `Makefile` as a project, so a new widget
 joins `make build`, `make test` and `make install` by having one. `rustop-common` is a library,
-so its `install` does nothing.
+so its `install` does nothing; its `test` builds every optional part.
 
 ## Install
 
@@ -986,7 +986,20 @@ elsewhere, expect to change:
 - **Layout.** One folder per product: `src/`, `scripts/` (the toggle and detach scripts),
   `docs/screenshots/`, and often `docs/superpowers/` with the design notes and plans it was
   built from. Eleven products have a README of their own with more detail than this manual.
-  `rustop-common/` is the colour-theme library they all depend on by path.
+  `rustop-common/` is the library they all depend on by path.
+- **Shared code lives in `rustop-common`, not in copies.** Besides the colour themes it holds
+  the single-instance lock (`single_instance`), closing a popup when it loses focus (`Focus`),
+  the XDG folders and `write_atomic` (`dirs`), the Close, Detach, Back and on/off buttons
+  (`chrome`), a command runner with a time limit (`run`), Bluetooth state (`bt`) and sway IPC
+  (`sway`). Two parts are Cargo features, so only the programs that need them build their
+  dependencies: `icons` (app-icon lookup, SVG and PNG loading) and `layer` (pointer input,
+  dma-buf capture support and a test helper for the layer-shell programs). Before writing a
+  helper in a widget, look there; when a second widget needs one, move it there.
+- **One toggle script, one detach script.** `rustop-common/scripts/rustop-toggle` and
+  `rustop-detach` read the popup's name from the name they are run as. A project's
+  `scripts/<name>-toggle` and `scripts/<name>-detach` are links to them, installed under the
+  project's own names. `activity-monitor-toggle` and `notifications-toggle` are their own
+  scripts.
 - **Never test on the live session.** Anything that opens windows, clicks or places popups
   runs on an off-screen sway: `statusbar/scripts/headless start`, then
   `eval "$(statusbar/scripts/headless env)"`. [statusbar/AGENTS.md](statusbar/AGENTS.md) has

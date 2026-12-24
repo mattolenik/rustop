@@ -72,4 +72,4 @@ A `themed` started there also needs the settings in [its README](../themed/READM
 |---|---|
 | `src/model.rs` | The list and its groups, the highlight, the picks and mode, and Escape's restore |
 | `src/ui.rs` | The window, and the thread that talks to `themed` |
-| `src/sway_focus.rs`, `src/lock.rs` | Shared with the other widgets: close on click-away, single instance |
+| `rustop-common` (`Focus`, `single_instance`) | Shared with the other widgets: close on click-away, single instance |
