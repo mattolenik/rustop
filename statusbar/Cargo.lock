@@ -998,6 +998,7 @@ dependencies = [
  "khronos-egl",
  "libc",
  "resvg",
+ "serde_json",
  "smithay-client-toolkit",
 ]
 

@@ -1,3 +1,6 @@
+/// Not re-exported from the root, like `bt`.
+#[cfg(feature = "bar")]
+pub mod bar;
 /// Not re-exported from the root, unlike the rest: its names (`Snapshot`, `snapshot`) need the
 /// module's name in front.
 pub mod bt;
@@ -12,6 +15,8 @@ pub mod icons;
 pub mod layer;
 pub mod lock;
 pub mod palette;
+/// Not re-exported from the root, like `bt`.
+pub mod power;
 pub mod run;
 pub mod scheme;
 /// Not re-exported from the root, like `bt`.

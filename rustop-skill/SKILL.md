@@ -1,6 +1,6 @@
 ---
 name: rustop-skill
-description: Build or change a small native desktop app ("widget") in rustop, Matt's monorepo of Rust/egui programs for his sway (Wayland) Linux desktop at ~/widgets/rustop. Use this whenever Matt wants a new widget, popup, panel, mini app, tray-style tool or bar-launched utility on his Linux desktop (a clipboard viewer, network panel, timer, notes popup, system info…), says "like activity-monitor/fantical", or wants any existing rustop program extended, fixed, restyled or rewired - statusbar (the sway bar, not Claude Code's status line), woodhouse, notifications, activity-monitor, weather, fantical, volume-panel, brightness-panel, wifi-panel, bluetooth-panel, airdrop-panel, blueferry-panel, signal-panel, maccel-panel, power-button, theme-panel, themed - or the shared library rustop-common, even if he doesn't say "widget", "rustop", Rust or eframe.
+description: Build or change a small native desktop app ("widget") in rustop, Matt's monorepo of Rust/egui programs for his sway (Wayland) Linux desktop at ~/widgets/rustop. Use this whenever Matt wants a new widget, popup, panel, mini app, tray-style tool or bar-launched utility on his Linux desktop (a clipboard viewer, network panel, timer, notes popup, system info…), says "like activity-monitor/fantical", or wants any existing rustop program extended, fixed, restyled or rewired - statusbar (the sway bar, not Claude Code's status line), woodhouse, notifications, activity-monitor, weather, fantical, volume-panel, brightness-panel, wifi-panel, bluetooth-panel, airdrop-panel, blueferry-panel, signal-panel, maccel-panel, about-computer, system-settings, theme-panel, themed - or the shared library rustop-common, even if he doesn't say "widget", "rustop", Rust or eframe.
 ---
 
 # rustop: tiny native apps for Matt's desktop
@@ -16,7 +16,8 @@ program you are changing. Then read the current widget nearest to the task:
 
 | Read | For |
 |---|---|
-| `power-button` | the smallest complete popup |
+| `about-computer` | the smallest complete popup: one command run on a thread, refreshed on refocus |
+| `system-settings` | a window of its own (not a popup) with pages; it embeds `theme-panel`'s picker and edits the bar's layout file |
 | `bluetooth-panel` | a worker thread, requests coalesced, refresh on refocus |
 | `volume-panel` | a window as tall as its content; app icons |
 | `signal-panel` | Detach, list → conversation → Escape back, text fields, its own daemon |
@@ -46,6 +47,8 @@ Used as `rustop_common::…`:
 | `runtime_dir()`, `state_dir()`, `config_dir()`, `data_dir()` | the XDG folders (these are the roots: join your program's name) |
 | `write_atomic(&path, contents)` | write a file through a temporary one and a rename. It **replaces** what is there |
 | `watch_path(path, f)` | call `f`, on another thread, when a file is written, replaced or deleted |
+| `power::{LOCK, SUSPEND, …}`, `power::can_hibernate()` | the session and power commands, and logind's answer on hibernation (blocks) |
+| `bar::{Item, Layout, load, save, path}` (feature `bar`) | statusbar's layout file: which items are shown, their side and order |
 | `bt::snapshot(parse)` | Bluetooth state: rfkill and BlueZ; `parse` reads `bluetoothctl show`. Blocks |
 | `sway::{Conn, Commander, socket_path}` | sway IPC from a program |
 | `icons::…` (feature `icons`) | find an app's icon and load SVG/PNG |
@@ -118,9 +121,9 @@ Every widget opens as a floating popup under the bar; there is no separate tiled
    mkdir -p $n/src $n/scripts
    cp $S/assets/Cargo.toml $n/ && cp $S/assets/main.rs $S/assets/ui.rs $n/src/
    sed -i "s/__NAME__/$n/g; s/__TITLE__/$t/g" $n/Cargo.toml $n/src/*.rs
-   sed "s/power-button/$n/g" power-button/Makefile > $n/Makefile
-   cp power-button/.gitignore power-button/Cargo.lock $n/                # cargo renames the package in it
-   cp -a --reflink=always power-button/target $n/target                  # see "Disk" below
+   sed "s/about-computer/$n/g" about-computer/Makefile > $n/Makefile
+   cp about-computer/.gitignore about-computer/Cargo.lock $n/            # cargo renames the package in it
+   cp -a --reflink=always about-computer/target $n/target                # see "Disk" below
    ln -s ../../rustop-common/scripts/rustop-toggle $n/scripts/$n-toggle
    # Only with a Detach button; then add scripts/$n-detach to the Makefile's install line too:
    # ln -s ../../rustop-common/scripts/rustop-detach $n/scripts/$n-detach
@@ -188,8 +191,8 @@ When done, source it once more and run `scripts/headless stop`.
 ## Wiring into the desktop
 
 **The bar** (`statusbar/src/`; commit 04065e7 is a complete example). An item that opens a popup
-needs: a function calling `popup("<name>", …)` in `actions.rs`; an `Item` in `layout.rs` (enum,
-`ALL` and its length, `id`, `name`); its case in `shows` and its glyph and click in `ui.rs`; and
+needs: a function calling `popup("<name>", …)` in `actions.rs`; an `Item` in `rustop-common/src/bar.rs` (enum,
+`ALL` and its length, `id`, `name`; system-settings then lists it by itself); its case in `shows` and its glyph and click in `ui.rs`; and
 the tests that list the items; describe it in `statusbar/README.md` too. The bar runs the
 installed `~/.local/bin/<name>-toggle`, so install the popup before you test its item, and
 centres the popup under the item. Matt's saved layout puts an item it doesn't know at the left of

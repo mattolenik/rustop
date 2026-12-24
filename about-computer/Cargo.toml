@@ -1,10 +1,12 @@
 [package]
-name = "power-button"
+name = "about-computer"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+# glow, not eframe's default wgpu: about 200 MB less GPU memory. Add "clipboard" if there are text fields.
 eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts"] }
+# Theme, lock, focus, buttons, folders, command runner. Add features = ["icons"] only to draw app icons.
 rustop-common = { path = "../rustop-common" }
 
 [profile.release]

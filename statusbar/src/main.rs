@@ -9,6 +9,7 @@ mod nightlight;
 mod notif;
 mod sway;
 mod sys;
+mod system;
 mod theme;
 mod tray;
 mod ui;
@@ -47,6 +48,16 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     };
     let (tx, updates) = channel::channel::<Update>();
+    // The settings app writes the layout file too.
+    let layout_file = layout::path();
+    if let Some(dir) = layout_file.parent() {
+        let _ = std::fs::create_dir_all(dir); // the watch is on the folder
+    }
+    let arrange = Rc::new(RefCell::new(Arrange { layout: layout::load(&layout_file).unwrap_or_default(), ..Default::default() }));
+    let layout_tx = tx.clone();
+    rustop_common::watch_path(layout_file, move || {
+        let _ = layout_tx.send(Update::Layout);
+    });
     let brightness = workers::spawn_all(tx.clone());
     let tray = tray::spawn_worker(tx.clone());
     let (icon_req, icon_rx) = mpsc::channel::<String>();
@@ -72,9 +83,16 @@ fn main() -> std::io::Result<()> {
     let (panel_tx, mut panel_open) = (brightness.clone(), false);
     // The night light pauses while a window is fullscreen.
     let (night, mut fullscreen) = (nightlight::spawn_worker(), None);
+    let saved = arrange.clone();
     let on_update = move |u: Update| {
         let (bar, pending, pending_big) = &mut *shared.borrow_mut();
         match u {
+            Update::Layout => {
+                let a = &mut *saved.borrow_mut();
+                // Not under a drag: its drop saves what the bar has.
+                let new = a.drag.is_none().then(|| layout::load(&layout::path())).flatten().filter(|l| *l != a.layout);
+                new.map(|l| a.layout = l).is_some()
+            }
             Update::KeyboardReleased => {
                 sway::refocus();
                 false
@@ -106,17 +124,31 @@ fn main() -> std::io::Result<()> {
         }
     };
 
-    let arrange = Rc::new(RefCell::new(Arrange { layout: layout::load(&layout::path()).unwrap_or_default(), ..Default::default() }));
     let shared = state.clone();
     let tray_menu = tray.clone();
     let menu_arrange = arrange.clone();
+    let system_menu = Rc::new(RefCell::new(system::Menu::new()));
+    let (opened, user) = (system_menu.clone(), std::env::var("USER").unwrap_or_default());
+    // What a menu row starts: a program, or a popup under the bar.
+    let run = |act: Option<Action>| match act {
+        Some(Action::Exec(argv)) => actions::spawn_detached(&argv),
+        Some(Action::Popup { argv, app_id, center, right }) => sway::open_popup(argv, app_id, center, right),
+        _ => {}
+    };
     let draw_menu = move |ctx: &egui::Context, addr: &str| {
         if addr == ui::BAR_MENU {
             let a = &mut *menu_arrange.borrow_mut();
             let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &ui::bar_menu(a)));
             let Some(id) = clicked else { return Some(size) };
-            let close = ui::bar_menu_click(a, id);
-            save_layout(&a.layout);
+            run(ui::bar_menu_click(a, id));
+            return None;
+        }
+        if addr == system::MENU {
+            let m = &mut *system_menu.borrow_mut();
+            let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &m.rows(&user)));
+            let Some(id) = clicked else { return Some(size) };
+            let (act, close) = m.click(id);
+            run(act);
             return (!close).then_some(size);
         }
         let (bar, _, _) = &*shared.borrow();
@@ -144,7 +176,6 @@ fn main() -> std::io::Result<()> {
         if ctx.input(|i| i.pointer.any_click()) {
             sway::close_popups(acts.iter().filter_map(|a| if let Action::Popup { app_id, .. } = a { Some(app_id.clone()) } else { None }).collect());
         }
-        // Saved before the reload below can replace the layout.
         for a in acts {
             match a {
                 Action::Sway(cmd) => commander.run(cmd),
@@ -159,15 +190,12 @@ fn main() -> std::io::Result<()> {
                 Action::SaveLayout => save_layout(&arrange.borrow().layout),
             }
         }
-        if let Some((_, addr)) = &frame.menu {
-            if addr == ui::BAR_MENU {
-                // Another process may have edited the file since the last open.
-                if let Some(l) = layout::load(&layout::path()) {
-                    arrange.borrow_mut().layout = l;
-                }
-            } else {
+        match &frame.menu {
+            Some((_, addr)) if addr == system::MENU => opened.borrow_mut().opened(),
+            Some((_, addr)) if addr != ui::BAR_MENU => {
                 let _ = tray.send(tray::Cmd::MenuOpened(addr.clone()));
             }
+            _ => {}
         }
     };
     let mut big_icons: HashMap<String, TextureHandle> = HashMap::new();

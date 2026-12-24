@@ -7,4 +7,4 @@ test:
 	cargo test
 install:
 	cargo install --locked --path . --root $(PREFIX)
-	install -Dm755 -t $(PREFIX)/bin scripts/power-button-toggle
+	install -Dm755 -t $(PREFIX)/bin scripts/about-computer-toggle

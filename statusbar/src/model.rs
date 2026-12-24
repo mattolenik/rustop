@@ -144,4 +144,6 @@ pub enum Update {
     KeyboardReleased,
     /// The saved colour scheme changed.
     Theme,
+    /// The layout file changed (the settings app shows and hides items).
+    Layout,
 }

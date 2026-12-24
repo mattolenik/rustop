@@ -1,0 +1,15 @@
+[package]
+name = "system-settings"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# glow, not eframe's default wgpu: about 200 MB less GPU memory. Add "clipboard" if there are text fields.
+eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts"] }
+# Theme, lock, folders, command runner; `bar` is statusbar's layout file, for the Status bar page.
+rustop-common = { path = "../rustop-common", features = ["bar"] }
+# The Themes page is the popup's picker.
+theme-panel = { path = "../theme-panel" }
+
+[profile.release]
+strip = true

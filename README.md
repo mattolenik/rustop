@@ -30,8 +30,8 @@ off-screen sway with sample data.
   [volume-panel](#volume-panel) · [brightness-panel](#brightness-panel) ·
   [wifi-panel](#wifi-panel) · [bluetooth-panel](#bluetooth-panel) ·
   [airdrop-panel](#airdrop-panel) · [blueferry-panel](#blueferry-panel) ·
-  [signal-panel](#signal-panel) · [maccel-panel](#maccel-panel) · [power-button](#power-button) ·
-  [theme-panel](#theme-panel) · [themed](#themed)
+  [signal-panel](#signal-panel) · [maccel-panel](#maccel-panel) · [about-computer](#about-computer) ·
+  [system-settings](#system-settings) · [theme-panel](#theme-panel) · [themed](#themed)
 - [Built for one machine](#built-for-one-machine)
 - [Development](#development)
 
@@ -53,7 +53,8 @@ off-screen sway with sample data.
 | [blueferry-panel](#blueferry-panel) | iPhone messages through BlueFerry | The bar's messages item |
 | [signal-panel](#signal-panel) | Signal conversations, and its daemon `signald` that runs signal-cli | The bar's Signal item |
 | [maccel-panel](#maccel-panel) | Mouse acceleration curve editor | The bar's mouse item |
-| [power-button](#power-button) | Lock, log out, suspend, hibernate, reboot, power off | The bar's power item |
+| [about-computer](#about-computer) | What this machine is: system, hardware, memory and disk | The bar's ♣ menu |
+| [system-settings](#system-settings) | The settings app: themes, and what the bar shows | The bar's ♣ menu, or Settings… in the bar's right-click menu |
 | [theme-panel](#theme-panel) | Picks the light and dark schemes and which is in use | The bar's theme item |
 | [themed](#themed) | Theme daemon: switches the scheme, tells the desktop light or dark, and can make [other apps follow](#other-apps-follow) | Started by systemd; a Unix socket |
 | `rustop-common` | Not a program: the library the others are built with (colour themes, and the code and scripts more than one of them needs) | |
@@ -90,7 +91,7 @@ program behind it is installed.
 
 | Product | Programs it runs | Services and files |
 |---|---|---|
-| statusbar | `nmcli`, `pactl`, `wpctl`, `ddcutil`, `sunsetr`, the `*-toggle` scripts, `woodhouse` | sway IPC, `weatherd`'s socket, the notification daemon on D-Bus, `/proc`, `/sys/class/rfkill` |
+| statusbar | `nmcli`, `pactl`, `wpctl`, `ddcutil`, `sunsetr`, the `*-toggle` scripts, `woodhouse`, `system-settings`; from the ♣ menu `swaylock`, `systemctl`, `swaymsg`, `busctl` | sway IPC, `weatherd`'s socket, the notification daemon on D-Bus, systemd-logind, `/proc`, `/sys/class/rfkill` |
 | woodhouse | `wl-copy`, `wl-paste`, `fd`, `plocate`, `firefox`, `xdg-open`, `busctl`, `systemctl`, `swaylock` | sway IPC; the European Central Bank's daily rates over HTTPS |
 | notifications | `busctl` (toggle script) | Session D-Bus, name `org.freedesktop.Notifications` |
 | activity-monitor | | `/proc`, `/sys/block`, `/etc/passwd` |
@@ -104,13 +105,14 @@ program behind it is installed.
 | blueferry-panel | `blueferry`, `busctl`, `gdbus` | The [BlueFerry](https://github.com/erikwb/blueferry) backend and a paired iPhone |
 | signal-panel | `signal-cli` (run by `signald`) | `signald`'s socket; a [signal-cli](https://github.com/AsamK/signal-cli) account, registered or linked |
 | maccel-panel | `maccel` | The [maccel](https://github.com/Gnarus-G/maccel) kernel module; your user in the `maccel` group |
-| power-button | `swaylock`, `systemctl`, `busctl`, `setsid` | systemd-logind |
+| about-computer | `fastfetch` | |
+| system-settings | `swaymsg` | `themed`'s socket; the bar's `layout.json` |
 | theme-panel | `swaymsg` | `themed`'s socket |
 | themed | `gsettings`; for [other apps](#other-apps-follow) also `systemctl`, `sha1sum`, `plasma-apply-colorscheme` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
 
 Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
 `wireplumber` (`wpctl`), `playerctl`, `pavucontrol`, `ddcutil`, `bluez-utils`, `vdirsyncer`,
-`libnotify`, `wl-clipboard`, `fd`, `plocate`, `swaylock`, `xdg-utils`, `ghostty`, `firefox`, `socat`,
+`libnotify`, `wl-clipboard`, `fd`, `plocate`, `swaylock`, `xdg-utils`, `ghostty`, `firefox`, `socat`, `fastfetch`,
 `glib2` and `gsettings-desktop-schemas` (`gsettings`), `xdg-desktop-portal`, `xdg-desktop-portal-gtk`.
 `sunsetr`, `maccel`, `owly` and BlueFerry are installed from their own projects. The optional packages
 for making Qt and GTK apps follow the theme are listed under [Other apps follow](#other-apps-follow).
@@ -246,9 +248,11 @@ for_window [app_id="me.olenik.bluetooth-panel"] floating enable, sticky enable, 
 for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 98, move position 3852 0
 for_window [app_id="me.olenik.blueferry-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
 for_window [app_id="me.olenik.signal-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
-for_window [app_id="me.olenik.power-button"] floating enable, sticky enable, resize set 200 230, move position 4910 0
+for_window [app_id="me.olenik.about-computer"] floating enable, sticky enable, resize set 640 440, move position 10 0
 for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resize set 400 640, move position 4710 0
 for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move position center
+# The settings app is a window of its own: not sticky, so a click on the bar leaves it open
+for_window [app_id="me.olenik.system-settings"] floating enable, resize set 860 640, move position center
 ```
 
 The bar's line starts [themed](#themed) and waits until it is ready, so the scheme to use is
@@ -269,8 +273,8 @@ would try again every 5 seconds, each time making every program read its colours
 
 ## How the popups behave
 
-Every popup (all products except statusbar, woodhouse, notifications and themed) follows the
-same rules:
+Every popup (all products except statusbar, woodhouse, notifications, themed and system-settings,
+which is a window of its own) follows the same rules:
 
 - **One instance.** A second copy exits at once; the lock is `$XDG_RUNTIME_DIR/<name>.lock`.
 - **Toggle.** `<name>-toggle` closes the popup if it is open and starts it otherwise. The bar
@@ -564,6 +568,7 @@ Left to right:
 
 | Item | Shows | Click | Other |
 |---|---|---|---|
+| ♣ | | Opens the system menu (below) | Always first: it cannot be hidden or moved |
 | Apps | | Opens the [woodhouse](#woodhouse) launcher | |
 | Workspaces | One button each, the focused one lit | Switches to it | Right-click moves the focused window there; the wheel steps through workspaces |
 | ← → + | | Previous, next, new workspace | Right-click on + takes the focused window to the new workspace |
@@ -581,12 +586,22 @@ Left to right:
 | Volume | Output volume, mute | Opens [volume-panel](#volume-panel) | The wheel steps 5 %, up to 100 % |
 | Weather | Icon, temperature, and rain about to start ("light rain in 20 min") | Opens [weather](#weather) | Needs `weatherd` |
 | Clock | Date and time | Opens [fantical](#fantical) | |
-| Power | | Opens [power-button](#power-button) | |
 | Bell | Count of waiting notifications, do not disturb | Opens the [notifications](#notifications) panel | Right-click toggles do not disturb |
 
-**Arranging the bar.** Right-click an empty part of the bar for its menu. Tick an item to show
-or hide it, or pick Rearrange: the right-side items jiggle and can be dragged into a new order;
-Escape or Done ends it. The layout is kept in `~/.config/statusbar/layout.json`.
+**The system menu.** ♣ opens a menu of nine rows: About this computer
+([about-computer](#about-computer)), System settings… ([system-settings](#system-settings)),
+Force Quit… ([activity-monitor](#activity-monitor), where Kill and Force end a program), Sleep,
+Restart…, Hibernate, Shut Down…, Lock Screen and Log Out *you*…. **Restart, Shut Down and Log Out
+need a second click**: the first turns the row into "Click again to restart" and leaves the menu
+open; Escape, another row or closing the menu calls it off. Sleep, Hibernate and Lock Screen act
+at once. Hibernate is greyed out when systemd-logind says the machine cannot hibernate.
+
+**Arranging the bar.** Right-click an empty part of the bar for its menu: Rearrange, and
+Settings…, which opens [system-settings](#system-settings) on its Status bar page, where each
+item is shown or hidden. With Rearrange the items of both sides jiggle and can be dragged into a
+new order; an item stays on its side until it is dragged past the middle of the bar, and belongs
+to the other side from there. Escape or Done ends it. The layout is kept in
+`~/.config/statusbar/layout.json`; the bar takes up a change to that file at once.
 
 **Tray.** The bar is the StatusNotifierWatcher when nothing else is, and draws the apps'
 DBusMenu menus itself. Start the bar before tray apps, since many look for a watcher only when
@@ -890,13 +905,27 @@ Settings are written through the `maccel` CLI, so they survive a reboot. The oth
 driver's quirks and the stub for trying it without the driver:
 [maccel-panel/README.md](maccel-panel/README.md).
 
-## power-button
+## about-computer
 
-![The power menu](power-button/docs/screenshots/power-button.png)
+Opened by **About this computer** in the bar's ♣ menu, as a popup under it. It shows the user and
+host name and the system's name, then what `fastfetch` reports: kernel, uptime, packages,
+displays, window manager, CPU, GPU, memory, swap and disks. What fastfetch cannot find on a
+machine is left out. The figures are read again each time the window gets the focus back. Escape,
+or a click on another window, closes it.
 
-Six actions: Lock, Log out, Suspend, Hibernate, Reboot, Power off. **A click acts at once;
-nothing asks for confirmation.** Hibernate is greyed out when systemd-logind says the machine
-cannot hibernate. If a command cannot be started, its row turns red and says so.
+## system-settings
+
+The settings app, opened by **System settings…** in the bar's ♣ menu. Unlike the popups it is a
+window of its own: it stays open when the focus leaves it, a click on the bar does not close it,
+and Escape does nothing; close it as you close any window. Starting it again brings the open
+window forward. `system-settings themes` and `system-settings statusbar` open it on that page.
+
+- **Themes** is the picker of [theme-panel](#theme-panel), with the same mouse and keys, except
+  that Enter and Escape do not close anything, so there is no putting back the previous picks.
+  The popup on the bar is still there.
+- **Status bar** has a switch for every item of the bar, grouped by the side it is on. A switch
+  shows or hides its item at once. The page follows the bar: an item dragged to the other side
+  with Rearrange moves to the other group. The ♣ button has no switch.
 
 ## theme-panel
 
@@ -939,6 +968,8 @@ mode turns to it. A held Space, L or D acts once.
   Other apps follow as it is.
 - The buttons at the top right are Detach and Close. A detached picker is a tiled column; it
   closes from × (or the toggle script) only, not on Enter, Escape or a click elsewhere.
+
+The same picker is the Themes page of [system-settings](#system-settings).
 
 It switches through [themed](#themed). Without it the list still shows, under the line
 "themed isn't running", and nothing can be chosen; "themed needs a restart" means that an older

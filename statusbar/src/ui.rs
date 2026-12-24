@@ -60,7 +60,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         Update::Tray(t) => set(&mut s.tray, t),
         Update::Notifications(n) => set(&mut s.notifications, n),
         Update::Theme => true,
-        Update::Icon(..) | Update::KeyboardReleased => false, // handled in main
+        Update::Icon(..) | Update::KeyboardReleased | Update::Layout => false, // handled in main
     }
 }
 
@@ -143,28 +143,26 @@ fn truncate(s: &str, max: usize) -> String {
 /// The context menu's reserved address: tray addresses are D-Bus names, so it can't collide.
 pub const BAR_MENU: &str = "bar";
 
-/// Row 0 starts or ends rearranging; the item rows' ids follow `Item::ALL`, so they survive a reorder.
+/// The context menu's Settings row.
+pub const BAR_SETTINGS: i32 = 1;
+
+/// Row 0 starts or ends rearranging. Showing and hiding items is the settings app's.
 pub fn bar_menu(a: &Arrange) -> Vec<TrayEntry> {
-    let row = |id, label: &str, checked| TrayEntry { id, label: label.into(), enabled: true, checked, ..Default::default() };
-    let mut rows = vec![row(0, if a.on { "Done" } else { "Rearrange" }, None), TrayEntry { separator: true, ..Default::default() }];
-    for &item in &a.layout.order {
-        let id = 1 + Item::ALL.iter().position(|&i| i == item).unwrap_or_default() as i32;
-        rows.push(row(id, item.name(), Some(!a.layout.hidden.contains(&item))));
-    }
-    rows
+    let row = |id, label: &str| TrayEntry { id, label: label.into(), enabled: true, ..Default::default() };
+    vec![row(0, if a.on { "Done" } else { "Rearrange" }), TrayEntry { separator: true, ..Default::default() }, row(BAR_SETTINGS, "Settings…")]
 }
 
-/// True when the menu should close.
-pub fn bar_menu_click(a: &mut Arrange, id: i32) -> bool {
-    if id == 0 {
-        a.on = !a.on;
-        a.drag = None;
-        return true;
+/// A click on the context menu's row `id`: what to run, if anything. Every row closes the menu.
+pub fn bar_menu_click(a: &mut Arrange, id: i32) -> Option<Action> {
+    match id {
+        0 => {
+            a.on = !a.on;
+            a.drag = None;
+            None
+        }
+        BAR_SETTINGS => Some(actions::settings(Some("statusbar"))),
+        _ => None,
     }
-    if let Some(&item) = usize::try_from(id - 1).ok().and_then(|n| Item::ALL.get(n)) {
-        a.layout.toggle(item);
-    }
-    false
 }
 
 pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame) -> Vec<Action> {
@@ -196,14 +194,26 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
     let (f, ac) = if a.on { (&mut no_frame, &mut no_acts) } else { (&mut *frame, &mut acts) };
     // The right side first: the left side gets what room it leaves.
     let right = ui.scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(egui::Align::Center)), |ui| {
+        ui.add_space(PAD);
         side(ui, &right_items, s, icons, f, ac, full.right())
     });
     let left = Rect::from_min_max(full.min, pos2(right.response.rect.left() - GAP, full.max.y));
     let left = ui.scope_builder(UiBuilder::new().max_rect(left).layout(Layout::left_to_right(egui::Align::Center)), |ui| {
         ui.set_clip_rect(left);
-        side(ui, &left_items, s, icons, f, ac, full.right())
+        ui.add_space(PAD);
+        // The system menu's button: always first, never hidden or moved, and live while rearranging.
+        let system = text(ui, " \u{2663} ", rustop_common::cur().text, None);
+        record("system", system.rect);
+        if !left_items.is_empty() {
+            sep(ui);
+        }
+        (system, ui.cursor().left(), side(ui, &left_items, s, icons, f, ac, full.right()))
     });
-    let (mut drawn, n_left) = (left.inner, left_items.len());
+    let (system, left_start, mut drawn) = left.inner;
+    if system.clicked() {
+        frame.menu = Some((system.rect, crate::system::MENU.into()));
+    }
+    let n_left = left_items.len();
     drawn.extend(right.inner);
     if drawn.is_empty() {
         // Nothing to jiggle: don't hold the keyboard for it.
@@ -212,7 +222,7 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
             acts.push(Action::SaveLayout);
         }
     } else if a.on {
-        if drag(ui, a, &mut drawn, n_left) {
+        if drag(ui, a, &mut drawn, n_left, left_start) {
             acts.push(Action::SaveLayout);
         }
         let t = ui.input(|i| i.time);
@@ -298,7 +308,7 @@ fn shows(item: Item, s: &BarState, rearranging: bool) -> bool {
         Item::Memory => s.mem.is_some(),
         Item::Volume => s.volume.is_some(),
         // Brightness shows "--" when the monitor is silent: it is the only way to its panel.
-        Item::Apps | Item::Buttons | Item::Messages | Item::Signal | Item::Mouse | Item::Brightness | Item::Theme | Item::Weather | Item::Clock | Item::Power | Item::Notifications => true,
+        Item::Apps | Item::Buttons | Item::Messages | Item::Signal | Item::Mouse | Item::Brightness | Item::Theme | Item::Weather | Item::Clock | Item::Notifications => true,
     }
 }
 
@@ -318,14 +328,13 @@ fn lead(item: Item) -> Option<f32> {
     }
 }
 
-/// Draws `items` (given left to right) along `ui`'s direction from its edge of the bar, with a
+/// Draws `items` (given left to right) along `ui`'s direction from where its cursor is, with a
 /// divider between each two. Returns them as drawn, left to right.
 fn side(ui: &mut Ui, items: &[Item], s: &BarState, icons: &HashMap<String, TextureHandle>, frame: &mut wl::Frame, acts: &mut Vec<Action>, right: f32) -> Vec<Drawn> {
     let rtl = rtl(ui);
     // Where the next thing starts, and the gap the cursor steps on its own after each one.
     let edge = |ui: &Ui| if rtl { ui.cursor().right() } else { ui.cursor().left() };
     let step = if rtl { -ui.spacing().item_spacing.x } else { ui.spacing().item_spacing.x };
-    ui.add_space(PAD);
     let mut drawn: Vec<Drawn> = Vec::new();
     for (n, item) in ltr(ui, items.iter().copied()).into_iter().enumerate() {
         if n > 0 {
@@ -353,8 +362,9 @@ fn side(ui: &mut Ui, items: &[Item], s: &BarState, icons: &HashMap<String, Textu
 /// Rearrange mode: a press lifts an item, which then follows the pointer along the bar. It swaps
 /// places with a neighbour on its side once past that one's centre, and moves to the other side
 /// once past the middle of the bar. `drawn` runs left to right, its first `n_left` being the left
-/// side; the lifted item's rect is moved to where it is painted. True when a drag ended.
-fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], n_left: usize) -> bool {
+/// side, which starts at x `left_start`; the lifted item's rect is moved to where it is painted.
+/// True when a drag ended.
+fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], n_left: usize, left_start: f32) -> bool {
     let full = ui.max_rect();
     for &(item, rect, ..) in drawn.iter() {
         let r = ui.interact(rect, ui.scope_id().with(("drag", item.id())), Sense::drag());
@@ -370,9 +380,9 @@ fn drag(ui: &Ui, a: &mut Arrange, drawn: &mut [Drawn], n_left: usize) -> bool {
     };
     let (_, rect, start, end) = drawn[k];
     // Relative to the item's own edges, so a clamped edge lands exactly on its limit.
-    let dx = (pos.x - d.grab - rect.left()).min(full.right() - PAD - rect.right()).max(full.left() + PAD - rect.left());
+    let dx = (pos.x - d.grab - rect.left()).min(full.right() - PAD - rect.right()).max(left_start - rect.left());
     // Where the sides meet: the bar's middle, unless a side reaches past it.
-    let left_end = n_left.checked_sub(1).map_or(full.left(), |i| drawn[i].1.right());
+    let left_end = n_left.checked_sub(1).map_or(left_start, |i| drawn[i].1.right());
     let right_start = drawn.get(n_left).map_or(full.right(), |e| e.1.left());
     let mid = full.center().x.max(left_end).min(right_start);
     drawn[k].1 = rect.translate(vec2(dx, 0.0));
@@ -533,12 +543,6 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
                 acts.push(actions::notifications(r.secondary_clicked()));
             }
         }
-        Item::Power => {
-            let r = text(ui, " \u{f0425} ", t.error, None);
-            if r.clicked() {
-                acts.push(actions::power(r.rect.center().x, right));
-            }
-        }
         Item::Clock => {
             let (date, time) = &s.clock;
             let r = pair(ui, (&format!("  {date}"), t.dim), (&format!("  {time}"), t.blue));
@@ -675,12 +679,12 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
     }
 }
 
-// Sizes and colours copied from ~/widgets/rustop/power-button so the menu looks like the other widgets.
+// Sizes as the power-button widget had them, so the menus look like the popups.
 // The frame is what sway gives their windows and not an xdg popup: `default_border pixel 4` in
 // `client.*`'s child_border black, `corner_radius 8`, and the shadow (`shadow_color #0000007f`).
 // shortcut: copied from Matt's sway config, not read from it; change both together.
 const MENU_FONT: f32 = 15.0;
-/// A 34 px row plus power-button's 2 px gap; the hover fill covers the 34.
+/// A 34 px row plus a 2 px gap; the hover fill covers the 34.
 const MENU_ROW: f32 = 36.0;
 const MENU_SEP: f32 = 9.0;
 const MENU_PAD: f32 = 8.0;
@@ -845,7 +849,7 @@ mod tests {
         test_rects::clear();
         pass_with(&ctx, &s, &mut a, Vec::new());
         // Today's order: AirDrop left of Bluetooth, then CPU … notifications at the far right.
-        let x = xs(&["item:airdrop", "item:bluetooth", "item:cpu", "item:weather", "item:clock", "item:power", "item:notifications"]);
+        let x = xs(&["item:airdrop", "item:bluetooth", "item:cpu", "item:weather", "item:clock", "item:notifications"]);
         assert!(x.is_sorted(), "{x:?}");
         assert!(test_rects::get("item:volume").is_none()); // nothing to show
         // An item's rect is its own extent, without the gaps beside it.
@@ -857,7 +861,7 @@ mod tests {
         a.layout.toggle(Item::Bluetooth);
         test_rects::clear();
         pass_with(&ctx, &s, &mut a, Vec::new());
-        let x = xs(&["item:airdrop", "item:weather", "item:clock", "item:cpu", "item:power"]);
+        let x = xs(&["item:airdrop", "item:weather", "item:clock", "item:cpu", "item:notifications"]);
         assert!(x.is_sorted(), "{x:?}");
         assert!(test_rects::get("item:bluetooth").is_none());
         assert!(test_rects::get("item:airdrop").is_some()); // AirDrop doesn't need the Bluetooth item
@@ -867,26 +871,38 @@ mod tests {
     fn bar_menu_rows_and_clicks() {
         let mut a = Arrange::default();
         let rows = bar_menu(&a);
-        assert_eq!(rows.len(), Item::ALL.len() + 2);
-        assert_eq!((rows[0].id, rows[0].label.as_str(), rows[0].checked), (0, "Rearrange", None));
-        assert!(rows[1].separator);
-        assert_eq!((rows[2].label.as_str(), rows[2].checked), ("Apps", Some(true)));
-        assert_eq!((rows[6].label.as_str(), rows[7].label.as_str()), ("Window title", "Tray"));
-        let cpu = rows.iter().find(|r| r.label == "CPU").unwrap().id;
-
-        assert!(!bar_menu_click(&mut a, cpu)); // a tick leaves the menu open
-        assert!(a.layout.hidden.contains(&Item::Cpu));
-        assert_eq!(bar_menu(&a).iter().find(|r| r.label == "CPU").unwrap().checked, Some(false));
-        // Ids name items, not rows: they survive a reorder.
-        a.layout.cross(Item::Cpu);
-        assert_eq!(bar_menu(&a)[7].id, cpu);
-
-        assert!(bar_menu_click(&mut a, 0)); // Rearrange closes it
+        assert_eq!(rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Rearrange", "", "Settings…"]);
+        assert!(rows[1].separator && rows.iter().all(|r| r.checked.is_none()));
+        assert_eq!(bar_menu_click(&mut a, 0), None);
         assert!(a.on);
         assert_eq!(bar_menu(&a)[0].label, "Done");
-        assert!(bar_menu_click(&mut a, 0));
+        assert_eq!(bar_menu_click(&mut a, 0), None);
         assert!(!a.on);
-        assert!(!bar_menu_click(&mut a, 99));
+        // Settings opens the settings app on the bar's page, and changes nothing here.
+        assert_eq!(bar_menu_click(&mut a, BAR_SETTINGS), Some(actions::settings(Some("statusbar"))));
+        assert_eq!(bar_menu_click(&mut a, 99), None);
+        assert!(!a.on && a.layout == crate::layout::Layout::default());
+    }
+
+    #[test]
+    fn the_system_button_is_first_and_always_there() {
+        let s = state(Vec::new());
+        let ctx = egui::Context::default();
+        let mut a = Arrange::default();
+        for i in Item::ALL { a.layout.toggle(i); } // nothing else on the bar
+        test_rects::clear();
+        pass_with(&ctx, &s, &mut a, Vec::new());
+        let at = test_rects::get("system").unwrap();
+        assert_eq!(at.left(), PAD);
+        let click = |a: &mut Arrange| pass_with(&ctx, &s, a, vec![Event::PointerMoved(at.center()), press(at.center(), true), press(at.center(), false)]).1.menu;
+        assert_eq!(click(&mut a), Some((at, crate::system::MENU.to_string())));
+        // Left of every item, and it opens its menu while rearranging too.
+        let mut a = Arrange { on: true, ..Default::default() };
+        test_rects::clear();
+        pass_with(&ctx, &s, &mut a, Vec::new());
+        assert!(test_rects::get("system").unwrap().right() < test_rects::get("item:apps").unwrap().left());
+        assert_eq!(click(&mut a).map(|m| m.1), Some(crate::system::MENU.to_string()));
+        assert!(a.drag.is_none());
     }
 
     /// Right-clicks at `pos` and returns the menu the bar asked for.
@@ -1233,7 +1249,9 @@ mod tests {
         let mut a = Arrange::default();
         let (ctx, at) = lifted(&s, &mut a);
         pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(1.0, at.y))]);
-        assert!(close(test_rects::get("item:cpu").unwrap().left(), PAD));
+        // Not over the system button: the left side starts after it and its divider.
+        let (cpu, system) = (test_rects::get("item:cpu").unwrap(), test_rects::get("system").unwrap());
+        assert!(cpu.left() > system.right() + GAP && cpu.left() < system.right() + 3.0 * GAP, "{cpu:?} {system:?}");
         pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(2559.0, at.y))]);
         assert!(close(test_rects::get("item:cpu").unwrap().right(), 2560.0 - PAD));
     }

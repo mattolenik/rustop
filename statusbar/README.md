@@ -2,20 +2,26 @@
 
 A status bar for sway, written in Rust with egui (layer-shell, EGL). It replaces yambar:
 workspaces, title, scratchpad (app icons with hover previews), messages, CPU, memory, mouse, brightness, volume,
-network, clock, power and a system tray. Its colours come from the
+network, clock, a system menu and a system tray. Its colours come from the
 [shared theme](../README.md#themes). One instance per compositor (flock on `$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.lock`).
 
 The tray speaks StatusNotifierItem and DBusMenu (the `system-tray` crate). The bar runs the
 StatusNotifierWatcher when no one else does, and draws the menus itself. Start the bar before
 tray apps: many only look for a watcher at startup. Apps on the old X11 tray need `snixembed`.
 
-Right-click an empty part of the bar for its menu: tick the items to show or hide them, or
-pick Rearrange. In rearrange mode the items of both sides jiggle and can be dragged to a new
-place. An item stays on its side, swapping places with its neighbours, until it is dragged past
-the middle of the bar; from there it belongs to the other side. Escape (or Done in the menu) ends
-the mode. While it is on, no window has the focus, so the window title shows as "Window title".
-Each side's order and the hidden items are kept in `$XDG_CONFIG_HOME/statusbar/layout.json`
-(`~/.config/statusbar/layout.json`).
+The first thing on the bar is ♣, which opens the system menu: About this computer, System
+settings…, Force Quit… (the activity monitor), Sleep, Restart…, Hibernate, Shut Down…, Lock Screen
+and Log Out. Restart, Shut Down and Log Out act on a second click of the row. ♣ is not part of
+the layout: it cannot be hidden or moved.
+
+Right-click an empty part of the bar for its menu: Rearrange, and Settings…, which opens
+`system-settings` on its Status bar page, where the items are shown and hidden. In rearrange mode
+the items of both sides jiggle and can be dragged to a new place. An item stays on its side,
+swapping places with its neighbours, until it is dragged past the middle of the bar; from there it
+belongs to the other side. Escape (or Done in the menu) ends the mode. While it is on, no window
+has the focus, so the window title shows as "Window title". Each side's order and the hidden items
+are kept in `$XDG_CONFIG_HOME/statusbar/layout.json` (`~/.config/statusbar/layout.json`), which
+the bar reads again whenever it changes.
 
 ## Brightness
 

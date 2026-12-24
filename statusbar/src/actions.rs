@@ -22,7 +22,7 @@ fn popup(name: &str, args: &[&str], center: f32, right: f32) -> Action {
     Action::Popup { argv, app_id: format!("me.olenik.{name}"), center, right }
 }
 
-fn exec(argv: &[&str]) -> Action {
+pub fn exec(argv: &[&str]) -> Action {
     Action::Exec(argv.iter().map(|s| s.to_string()).collect())
 }
 
@@ -97,8 +97,13 @@ pub fn calendar(center: f32, right: f32) -> Action {
 pub fn weather(center: f32, right: f32) -> Action {
     popup("weather", &[], center, right)
 }
-pub fn power(center: f32, right: f32) -> Action {
-    popup("power-button", &[], center, right)
+pub fn about_computer(center: f32, right: f32) -> Action {
+    popup("about-computer", &[], center, right)
+}
+/// The settings app, on `page` if given. It is a window of its own, not a popup under the bar.
+pub fn settings(page: Option<&str>) -> Action {
+    let argv: Vec<&str> = ["/home/matt/.local/bin/system-settings"].into_iter().chain(page).collect();
+    exec(&argv)
 }
 
 /// Toggles the notifications panel (`dnd`: do-not-disturb) over D-Bus; the panel places itself.
@@ -184,7 +189,8 @@ mod tests {
         assert_eq!(vol_step(false), exec(&["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%-"]));
         assert_eq!(calendar(1.0, 2.0), pop(&["/home/matt/.local/bin/fantical-toggle"], "me.olenik.fantical"));
         assert_eq!(weather(1.0, 2.0), pop(&["/home/matt/.local/bin/weather-toggle"], "me.olenik.weather"));
-        assert_eq!(power(1.0, 2.0), pop(&["/home/matt/.local/bin/power-button-toggle"], "me.olenik.power-button"));
+        assert_eq!(about_computer(1.0, 2.0), pop(&["/home/matt/.local/bin/about-computer-toggle"], "me.olenik.about-computer"));
+        assert_eq!(settings(Some("statusbar")), exec(&["/home/matt/.local/bin/system-settings", "statusbar"]));
         let bt = pop(&["/home/matt/.local/bin/bluetooth-panel-toggle"], "me.olenik.bluetooth-panel");
         assert_eq!(bluetooth_panel(1.0, 2.0), bt);
         let airdrop = pop(&["/home/matt/.local/bin/airdrop-panel-toggle"], "me.olenik.airdrop-panel");

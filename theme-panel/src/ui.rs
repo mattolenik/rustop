@@ -226,12 +226,69 @@ fn o_pressed(events: &[Event]) -> bool {
     })
 }
 
-pub struct App {
+/// The picker itself: the mode switch, Other apps follow and the list of themes, with their
+/// keys. The popup shows it under its title; the settings app shows it as a page.
+pub struct Picker {
     model: Model,
     link: Link,
     thread: Option<JoinHandle<()>>,
     /// A scroll to the highlighted row, still to do, and where it should land.
     scroll: Option<Option<Align>>,
+}
+
+impl Picker {
+    /// Starts the talk with themed. `rustop_common::init` must have run on `ctx`.
+    pub fn new(ctx: &egui::Context) -> Picker {
+        // `init` repaints on every rewrite but does not tell one from another repaint.
+        let stale = Arc::new(AtomicBool::new(false));
+        let (flag, repaint) = (stale.clone(), ctx.clone());
+        rustop_common::watch_path(rustop_common::state_file(), move || {
+            flag.store(true, Ordering::Relaxed);
+            repaint.request_repaint();
+        });
+        let (answer, answers) = mpsc::channel();
+        let ctx = ctx.clone();
+        let (requests, thread) = worker(proto::request, move |a| {
+            // The receiver is gone only while closing.
+            let _ = answer.send(a);
+            ctx.request_repaint();
+        });
+        let mut model = Model::new(rustop_common::themes(), None);
+        // The scheme in effect is the light or the dark pick, whichever the mode gives.
+        model.aim(&rustop_common::current_id());
+        Picker {
+            model,
+            link: Link::new(requests, answers, stale),
+            thread: Some(thread),
+            scroll: Some(Some(Align::Center)),
+        }
+    }
+
+    /// Takes in themed's answers. Once a frame, before `show`.
+    pub fn sync(&mut self) {
+        self.link.sync(&mut self.model);
+    }
+
+    /// Puts back both picks and the mode found when the picker started.
+    pub fn restore(&mut self) {
+        self.link.choose(self.model.escape());
+    }
+
+    /// Waits for the last pick (or `restore`) to reach themed. Call it when closing.
+    pub fn finish(&mut self) {
+        self.link.requests = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        // The window is gone, so a refusal of that last request can only go to stderr.
+        while let Ok((_, reply)) = self.link.answers.try_recv() {
+            print_refusal(&reply);
+        }
+    }
+}
+
+pub struct App {
+    picker: Picker,
     focus: rustop_common::Focus,
     /// The Detach button was used (one-way): the window is a column now, and only its
     /// Close button closes it.
@@ -241,28 +298,8 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
         rustop_common::init(&cc.egui_ctx);
-        // `init` repaints on every rewrite but does not tell one from another repaint.
-        let stale = Arc::new(AtomicBool::new(false));
-        let (flag, ctx) = (stale.clone(), cc.egui_ctx.clone());
-        rustop_common::watch_path(rustop_common::state_file(), move || {
-            flag.store(true, Ordering::Relaxed);
-            ctx.request_repaint();
-        });
-        let (answer, answers) = mpsc::channel();
-        let ctx = cc.egui_ctx.clone();
-        let (requests, thread) = worker(proto::request, move |a| {
-            // The receiver is gone only while closing.
-            let _ = answer.send(a);
-            ctx.request_repaint();
-        });
-        let mut model = Model::new(rustop_common::themes(), None);
-        // The scheme in effect is the light or the dark pick, whichever the mode gives.
-        model.aim(&rustop_common::current_id());
         App {
-            model,
-            link: Link::new(requests, answers, stale),
-            thread: Some(thread),
-            scroll: Some(Some(Align::Center)),
+            picker: Picker::new(&cc.egui_ctx),
             focus: rustop_common::Focus::new(),
             detached: Cell::new(false),
         }
@@ -485,16 +522,46 @@ impl eframe::App for App {
 
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.tick(ctx);
-        self.link.sync(&mut self.model);
+        self.picker.sync();
         // Detached, Escape does nothing: its restore comes with closing.
         let escape = !self.detached.get() && ctx.input(|i| i.key_pressed(Key::Escape));
         if escape {
-            self.link.choose(self.model.escape());
+            self.picker.restore();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let t = rustop_common::cur();
+        let mut on_apps = false;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_height(32.0); // the window buttons', so the title is centred beside them
+                    ui.label(egui::RichText::new("Theme").size(17.0));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        rustop_common::window_buttons(ui, "theme-panel", &self.detached);
+                    });
+                });
+                on_apps = self.picker.show(ui);
+            });
+        // After the rows, so Enter on a Tab-focused row picks it before closing.
+        if !on_apps && !self.detached.get() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Waits for the last pick (or Escape's restore) to reach themed.
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.picker.finish();
+    }
+}
+
+impl Picker {
+    /// Handles the picker's keys and draws it in what is left of `ui`. True while the Other apps
+    /// follow row has the keyboard focus: Enter there turns the switch.
+    pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
         let t = rustop_common::cur();
         let (steps, turns) = ui.input_mut(|i| {
             let mut count = |key| i.count_and_consume_key(Modifiers::NONE, key) as isize;
@@ -523,108 +590,82 @@ impl eframe::App for App {
         }
         // Enter on the focused other-apps row flips it and does not close.
         let mut on_apps = false;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
-            .show(ui, |ui| {
+        if let Some(line) = self.link.offline {
+            ui.colored_label(t.error, line);
+        }
+        if let (Some(to), Some(now)) = (switch(ui, self.model.mode()), self.model.mode()) {
+            self.link
+                .choose(self.model.switch(to as isize - now as isize));
+        }
+        if let Some((on, notes)) = self.model.apps() {
+            ui.add_space(4.0);
+            let response = apps_row(ui, on);
+            on_apps = response.has_focus();
+            for note in notes.iter().filter(|_| on) {
                 ui.horizontal(|ui| {
-                    ui.set_height(32.0); // the window buttons', so the title is centred beside them
-                    ui.label(egui::RichText::new("Theme").size(17.0));
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        rustop_common::window_buttons(ui, "theme-panel", &self.detached);
-                    });
+                    ui.add_space(24.0);
+                    ui.add(egui::Label::new(egui::RichText::new(note).color(t.dim)).wrap());
                 });
-                if let Some(line) = self.link.offline {
-                    ui.colored_label(t.error, line);
-                }
-                if let (Some(to), Some(now)) = (switch(ui, self.model.mode()), self.model.mode()) {
-                    self.link
-                        .choose(self.model.switch(to as isize - now as isize));
-                }
-                if let Some((on, notes)) = self.model.apps() {
-                    ui.add_space(4.0);
-                    let response = apps_row(ui, on);
-                    on_apps = response.has_focus();
-                    for note in notes.iter().filter(|_| on) {
-                        ui.horizontal(|ui| {
-                            ui.add_space(24.0);
-                            ui.add(egui::Label::new(egui::RichText::new(note).color(t.dim)).wrap());
-                        });
-                    }
-                    if on && !notes.is_empty() {
-                        // Keeps a scrolled list off the last note.
-                        ui.add_space(4.0);
-                    }
-                    // Egui clicks a focused row for every repeat of a held Enter.
-                    let held = ui.input(|i| {
-                        i.events.iter().any(|e| {
-                            matches!(
-                                e,
-                                Event::Key {
-                                    key: Key::Enter,
-                                    repeat: true,
-                                    ..
-                                }
-                            )
-                        })
-                    });
-                    if response.clicked() && !held {
-                        self.link.follow(self.model.toggle_apps());
-                    }
-                }
-                let mut picked = None;
-                let mut sel = self.model.sel;
-                egui::ScrollArea::vertical()
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for (label, rows) in self.model.groups() {
-                            ui.add_space(4.0);
-                            ui.colored_label(t.subtle, label);
-                            ui.add_space(2.0);
-                            for i in rows {
-                                let (response, clicked) = row(ui, &self.model, i);
-                                // The highlight follows Tab, so L and D mean the focused row.
-                                if response.gained_focus() {
-                                    scroll_to(ui, &response, None);
-                                    sel = i;
-                                }
-                                if i == self.model.sel
-                                    && let Some(align) = self.scroll.take()
-                                {
-                                    scroll_to(ui, &response, align);
-                                }
-                                if let Some(part) = clicked {
-                                    picked = Some(part);
-                                    sel = i;
-                                }
-                            }
+            }
+            if on && !notes.is_empty() {
+                // Keeps a scrolled list off the last note.
+                ui.add_space(4.0);
+            }
+            // Egui clicks a focused row for every repeat of a held Enter.
+            let held = ui.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        Event::Key {
+                            key: Key::Enter,
+                            repeat: true,
+                            ..
                         }
-                    });
-                if sel != self.model.sel {
-                    self.model.sel = sel;
-                    ui.ctx().request_repaint();
-                }
-                if let Some(part) = picked {
-                    self.link.choose(self.model.apply(sel, part));
-                    ui.ctx().request_repaint();
+                    )
+                })
+            });
+            if response.clicked() && !held {
+                self.link.follow(self.model.toggle_apps());
+            }
+        }
+        let mut picked = None;
+        let mut sel = self.model.sel;
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (label, rows) in self.model.groups() {
+                    ui.add_space(4.0);
+                    ui.colored_label(t.subtle, label);
+                    ui.add_space(2.0);
+                    for i in rows {
+                        let (response, clicked) = row(ui, &self.model, i);
+                        // The highlight follows Tab, so L and D mean the focused row.
+                        if response.gained_focus() {
+                            scroll_to(ui, &response, None);
+                            sel = i;
+                        }
+                        if i == self.model.sel
+                            && let Some(align) = self.scroll.take()
+                        {
+                            scroll_to(ui, &response, align);
+                        }
+                        if let Some(part) = clicked {
+                            picked = Some(part);
+                            sel = i;
+                        }
+                    }
                 }
             });
-        // After the rows, so Enter on a Tab-focused row picks it before closing.
-        if !on_apps && !self.detached.get() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        if sel != self.model.sel {
+            self.model.sel = sel;
+            ui.ctx().request_repaint();
         }
-    }
-
-    /// Waits for the last pick (or Escape's restore) to reach themed.
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.link.requests = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(part) = picked {
+            self.link.choose(self.model.apply(sel, part));
+            ui.ctx().request_repaint();
         }
-        // The window is gone, so a refusal of that last request can only go to stderr.
-        while let Ok((_, reply)) = self.link.answers.try_recv() {
-            print_refusal(&reply);
-        }
+        on_apps
     }
 }
 

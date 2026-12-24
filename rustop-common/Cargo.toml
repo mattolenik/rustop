@@ -10,8 +10,11 @@ resvg = { version = "0.46", default-features = false, optional = true }
 smithay-client-toolkit = { version = "0.21.1", features = ["calloop"], optional = true }
 egui_glow = { version = "0.38", optional = true }
 khronos-egl = { version = "6", features = ["dynamic"], optional = true }
+serde_json = { version = "1", optional = true }
 
 [features]
+# statusbar's layout file (`bar`), for the bar and the settings app.
+bar = ["dep:serde_json"]
 # App-icon lookup and SVG/PNG loading (`icons`), for the programs that draw app icons.
 icons = ["dep:resvg"]
 # What the layer-shell programs share (`layer`); needs the Wayland and GL libraries.
