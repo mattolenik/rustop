@@ -4,11 +4,17 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// Stdout on success. `Err` is "timed out" or the command's last line of output.
+/// Runs `argv` with C-locale messages, so its output reads the same on every machine, and
+/// kills it at `limit`. Stdout on success. `Err` is "timed out" or the command's last line
+/// of output.
 pub fn run(argv: &[&str], limit: Duration) -> Result<String, String> {
     let deadline = Instant::now() + limit;
     let mut child = Command::new(argv[0])
         .args(&argv[1..])
+        .env("LC_MESSAGES", "C")
+        .env("LANGUAGE", "C")
+        // It would override LC_MESSAGES.
+        .env_remove("LC_ALL")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -109,6 +115,13 @@ mod tests {
         // sunsetr prints its errors on stdout inside box-drawing decoration.
         let script = "printf '\u{250f} sunsetr v0.12.8\n\u{2523}[\\033[31mERROR\\033[0m] Preset nosuch not found at:\n\u{2503}   ~/x\n\u{2579}\n'; exit 1";
         assert_eq!(run(&["sh", "-c", script], Duration::from_secs(2)), Err("Preset nosuch not found at".into()));
+    }
+
+    #[test]
+    fn run_uses_c_messages_and_drops_lc_all() {
+        // The test process may well have LC_ALL set.
+        let out = run(&["sh", "-c", "echo \"$LC_MESSAGES [$LC_ALL]\""], Duration::from_secs(2)).unwrap();
+        assert_eq!(out, "C []\n");
     }
 
     #[test]

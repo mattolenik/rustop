@@ -1,5 +1,5 @@
 //! Monitor backlight over DDC/CI (`ddcutil`, VCP feature 0x10).
-use crate::run::run;
+use rustop_common::run;
 use std::time::Duration;
 
 const LIMIT: Duration = Duration::from_secs(10);

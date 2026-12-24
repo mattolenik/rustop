@@ -1,6 +1,6 @@
 //! Slow work off the UI thread: one thread for `ddcutil`, one for the `sunsetr` CLI, one following
 //! sunsetr's event socket.
-use crate::run::run;
+use rustop_common::run;
 use crate::sunsetr::{self, State};
 use crate::{ddc, pause};
 use eframe::egui;

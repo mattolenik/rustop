@@ -1,24 +1,8 @@
 //! Bluetooth state: the rfkill block (the switch), `bluetoothctl show` (the adapter),
 //! and the one status line they add up to. No egui and no subprocesses here.
 
-use std::path::Path;
 use std::time::Duration;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rfkill {
-    pub soft: bool,
-    pub hard: bool,
-}
-
-/// The first `type == bluetooth` entry under `root` (`/sys/class/rfkill`), by name.
-pub fn read_rfkill(root: &Path) -> Option<Rfkill> {
-    let read = |d: &Path, f: &str| std::fs::read_to_string(d.join(f)).ok().map(|s| s.trim().to_owned());
-    let mut dirs: Vec<_> = std::fs::read_dir(root).ok()?.filter_map(|e| Some(e.ok()?.path())).collect();
-    dirs.sort();
-    dirs.iter().find(|d| read(d, "type").as_deref() == Some("bluetooth")).and_then(|d| {
-        Some(Rfkill { soft: read(d, "soft")? == "1", hard: read(d, "hard")? == "1" })
-    })
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Adapter {
@@ -41,20 +25,8 @@ pub fn parse_show(out: &str) -> Option<Adapter> {
     })
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Bluez {
-    NotRunning,
-    /// bluetoothd is active but `bluetoothctl show` failed or timed out.
-    NotResponding,
-    NoController,
-    Adapter(Adapter),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Snapshot {
-    pub rfkill: Option<Rfkill>,
-    pub bluez: Bluez,
-}
+pub type Bluez = rustop_common::bt::Bluez<Adapter>;
+pub type Snapshot = rustop_common::bt::Snapshot<Adapter>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Switch {
@@ -115,7 +87,7 @@ pub fn status(s: &Snapshot, since_unblock: Option<Duration>) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use rustop_common::bt::Rfkill;
 
     fn adapter(powered: bool) -> Bluez {
         Bluez::Adapter(Adapter { alias: "host".into(), powered, power_state: String::new() })
@@ -125,20 +97,6 @@ mod tests {
     }
     fn secs(n: u64) -> Option<Duration> {
         Some(Duration::from_secs(n))
-    }
-
-    /// A fake `/sys/class/rfkill`: (dir name, type, soft, hard).
-    fn fake_sysfs(name: &str, entries: &[(&str, &str, &str, &str)]) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("bt-panel-test-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for (dir, ty, soft, hard) in entries {
-            let d = root.join(dir);
-            std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join("type"), format!("{ty}\n")).unwrap();
-            std::fs::write(d.join("soft"), format!("{soft}\n")).unwrap();
-            std::fs::write(d.join("hard"), format!("{hard}\n")).unwrap();
-        }
-        root
     }
 
     #[test]
@@ -160,21 +118,6 @@ mod tests {
     fn show_garbage_is_none() {
         assert!(parse_show("").is_none());
         assert!(parse_show("No default controller available\n").is_none());
-    }
-
-    #[test]
-    fn rfkill_found_by_type() {
-        let root = fake_sysfs("found", &[("rfkill0", "wlan", "0", "0"), ("rfkill3", "bluetooth", "1", "0")]);
-        assert_eq!(read_rfkill(&root), Some(Rfkill { soft: true, hard: false }));
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn rfkill_missing() {
-        let root = fake_sysfs("missing", &[("rfkill0", "wlan", "0", "0")]);
-        assert_eq!(read_rfkill(&root), None);
-        assert_eq!(read_rfkill(&root.join("nope")), None);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

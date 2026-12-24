@@ -1,8 +1,12 @@
+/// Not re-exported from the root, unlike the rest: its names (`Snapshot`, `snapshot`) need the
+/// module's name in front.
+pub mod bt;
 pub mod chrome;
 pub mod dirs;
 pub mod focus;
 pub mod lock;
 pub mod palette;
+pub mod run;
 pub mod scheme;
 pub mod state;
 pub mod theme;
@@ -13,6 +17,7 @@ pub use dirs::*;
 pub use focus::*;
 pub use lock::*;
 pub use palette::*;
+pub use run::run;
 pub use scheme::*;
 pub use state::*;
 pub use theme::*;
