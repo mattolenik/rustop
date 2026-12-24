@@ -69,7 +69,7 @@ impl Item {
         }
     }
 
-    fn from_id(id: &str) -> Option<Item> {
+    pub fn from_id(id: &str) -> Option<Item> {
         Item::ALL.into_iter().find(|i| i.id() == id)
     }
 }
@@ -155,6 +155,25 @@ impl Layout {
 pub fn path() -> PathBuf {
     if let Some(p) = std::env::var_os("STATUSBAR_LAYOUT") { return p.into(); }
     crate::config_dir().join("statusbar/layout.json")
+}
+
+/// The socket of the bar on this compositor (`WAYLAND_DISPLAY`, which may be a full path): there
+/// is a bar for each sway. The bar listens there; see `highlight_line` for what it is told.
+pub fn socket_path() -> PathBuf {
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    crate::runtime_dir().join(format!("statusbar-{}.sock", display.replace('/', "_")))
+}
+
+/// The message that has the bar highlight `item`, or nothing: one line, `highlight cpu`.
+pub fn highlight_line(item: Option<Item>) -> String {
+    item.map_or("highlight\n".into(), |i| format!("highlight {}\n", i.id()))
+}
+
+/// Reads `highlight_line`'s message: the item to highlight or `Some(None)` for none; `None` if
+/// the line is something else. An id this build does not know highlights nothing.
+pub fn parse_highlight(line: &str) -> Option<Option<Item>> {
+    let mut words = line.split_whitespace();
+    (words.next() == Some("highlight")).then(|| words.next().and_then(Item::from_id))
 }
 
 /// None when the file is missing or unusable; logs one line to stderr only when unusable.
@@ -249,6 +268,17 @@ mod tests {
         assert_eq!(Layout::parse("{}"), Some(Layout::default()));
         assert_eq!(Layout::parse("[1,2]"), None);
         assert_eq!(Layout::parse("not json"), None);
+    }
+
+    #[test]
+    fn highlight_messages_round_trip() {
+        for item in Item::ALL.into_iter().map(Some).chain([None]) {
+            assert_eq!(parse_highlight(&highlight_line(item)), Some(item));
+        }
+        assert_eq!((highlight_line(Some(Item::Cpu)), highlight_line(None)), ("highlight cpu\n".into(), "highlight\n".into()));
+        assert_eq!(parse_highlight("highlight no-such-item"), Some(None));
+        assert_eq!(parse_highlight("something else"), None);
+        assert_eq!(parse_highlight(""), None);
     }
 
     #[test]

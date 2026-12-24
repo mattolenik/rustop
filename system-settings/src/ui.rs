@@ -29,6 +29,8 @@ pub struct App {
     detached: Cell<bool>,
     /// The item whose name is being dragged in the Status bar page's list.
     dragging: Option<Item>,
+    /// Tells the bar which item the pointer is on in that list.
+    bar: crate::remote::BarLink,
 }
 
 /// A flag that a change to `path` sets, with a repaint.
@@ -61,6 +63,7 @@ impl App {
             error: None,
             detached: Cell::new(false),
             dragging: None,
+            bar: crate::remote::BarLink::new(bar::socket_path()),
         }
     }
 
@@ -76,7 +79,7 @@ impl App {
             ui.colored_label(t.error, e);
         }
         let sides = self.layout.sides().map(<[Item]>::to_vec);
-        let (mut change, mut dragging) = (None, self.dragging);
+        let (mut change, mut dragging, mut pointed) = (None, self.dragging, None);
         // The middle of each row and of the heading between the sides, for the drag.
         let (mut rows, mut boundary) = (Vec::new(), 0.0);
         let pointer = ui.input(|i| i.pointer.latest_pos().filter(|_| i.pointer.primary_down()));
@@ -96,9 +99,16 @@ impl App {
                     let row = ui.horizontal(|ui| {
                         ui.set_height(28.0);
                         let switch = rustop_common::toggle(ui, on, item.name());
+                        // Filled in below while the pointer is on the item: painted first, it is under the name.
+                        let lit = ui.painter().add(egui::Shape::Noop);
                         // Only the name takes a drag, and shows the hand; a click on it is the switch's.
-                        let text = RichText::new(item.name()).color(t.on(fill, if on { t.text } else { t.dim }));
+                        let text = RichText::new(item.name()).color(t.on(t.raised, if on { t.text } else { t.dim }));
                         let name = ui.add(Label::new(text).selectable(false).sense(egui::Sense::click_and_drag())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        // The pointer on the switch or the name is on the item; a drag keeps its item.
+                        if lifted || (dragging.is_none() && ui.rect_contains_pointer(switch.rect.union(name.rect))) {
+                            pointed = Some(item);
+                            ui.painter().set(lit, egui::epaint::RectShape::filled(name.rect.expand2(vec2(5.0, 3.0)), 5.0, t.raised));
+                        }
                         if switch.clicked() || name.clicked() {
                             change = Some((item, !on));
                         }
@@ -139,6 +149,8 @@ impl App {
             }
         }
         self.dragging = dragging;
+        // The bar lights the same item, for as long as the pointer is on it here.
+        self.bar.highlight(pointed);
         if let Some((item, shown)) = change {
             match pages::set_shown(&bar::path(), item, shown) {
                 Ok(layout) => (self.layout, self.error) = (layout, None),
@@ -196,7 +208,10 @@ impl eframe::App for App {
                 });
                 ui.add_space(8.0);
                 match self.page {
-                    Page::Themes => self.themes(ui),
+                    Page::Themes => {
+                        self.bar.highlight(None); // the list is not on screen
+                        self.themes(ui)
+                    }
                     Page::Statusbar => self.statusbar(ui),
                 }
             });

@@ -1,6 +1,7 @@
 mod actions;
 mod brightness;
 mod clock;
+mod control;
 mod icons;
 mod layout;
 mod model;
@@ -57,6 +58,10 @@ fn main() -> std::io::Result<()> {
     let layout_tx = tx.clone();
     rustop_common::watch_path(layout_file, move || {
         let _ = layout_tx.send(Update::Layout);
+    });
+    let highlight_tx = tx.clone();
+    control::spawn(layout::socket_path(), move |item| {
+        let _ = highlight_tx.send(Update::Highlight(item));
     });
     let brightness = workers::spawn_all(tx.clone());
     let tray = tray::spawn_worker(tx.clone());

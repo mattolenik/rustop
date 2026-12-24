@@ -120,6 +120,8 @@ pub struct BarState {
     pub tray: Vec<TrayItem>,
     /// Notification count and do-not-disturb, from ~/widgets/rustop/notifications; `None` until it answers.
     pub notifications: Option<(u32, bool)>,
+    /// The item the settings app has the pointer on, drawn on a lit background.
+    pub highlight: Option<crate::layout::Item>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +146,8 @@ pub enum Update {
     KeyboardReleased,
     /// The saved colour scheme changed.
     Theme,
-    /// The layout file changed (the settings app shows and hides items).
+    /// The layout file changed (the settings app shows, hides and moves items).
     Layout,
+    /// The settings app's pointer is on this item's name, or left it.
+    Highlight(Option<crate::layout::Item>),
 }

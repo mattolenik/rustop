@@ -106,7 +106,7 @@ program behind it is installed.
 | signal-panel | `signal-cli` (run by `signald`) | `signald`'s socket; a [signal-cli](https://github.com/AsamK/signal-cli) account, registered or linked |
 | maccel-panel | `maccel` | The [maccel](https://github.com/Gnarus-G/maccel) kernel module; your user in the `maccel` group |
 | about-computer | `fastfetch` | |
-| system-settings | `swaymsg` | `themed`'s socket; the bar's `layout.json` |
+| system-settings | `swaymsg` | `themed`'s socket; the bar's `layout.json` and its socket |
 | theme-panel | `swaymsg` | `themed`'s socket |
 | themed | `gsettings`; for [other apps](#other-apps-follow) also `systemctl`, `sha1sum`, `plasma-apply-colorscheme` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
 
@@ -605,6 +605,12 @@ to the other side from there. Escape or Done ends it. The layout is kept in
 change to the file at once, which is how it and [system-settings](#system-settings) follow
 each other.
 
+**The bar's socket.** Each bar listens on `$XDG_RUNTIME_DIR/statusbar-<WAYLAND_DISPLAY>.sock`
+for one-line messages. There is one so far: `highlight <item id>` lights that item's background
+on the bar and `highlight` alone puts it out, as does closing the connection, so a program that
+goes away never leaves the bar lit. [system-settings](#system-settings) sends it while the
+pointer is on an item in its list. The ids are those in `layout.json`.
+
 **Tray.** The bar is the StatusNotifierWatcher when nothing else is, and draws the apps'
 DBusMenu menus itself. Start the bar before tray apps, since many look for a watcher only when
 they start. Apps that only know the old X11 tray need `snixembed`.
@@ -930,7 +936,10 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   name** to move its item: past its neighbours, and over the Right side heading to the other
   side. Hidden items can be moved too. The bar follows at every step of the drag, and the list
   follows a drag on the bar (Rearrange) the same way; both go through `layout.json`. The ♣
-  button is not in the list.
+  button is not in the list. **With the pointer on an item** (its switch or its name) the name
+  is lit, and so is that item on the bar, so you can see which one it is; during a drag the
+  light stays with the dragged item. That goes to the bar as a message on its socket, not
+  through the file.
 
 ## theme-panel
 

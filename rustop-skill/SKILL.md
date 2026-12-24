@@ -49,6 +49,7 @@ Used as `rustop_common::…`:
 | `watch_path(path, f)` | call `f`, on another thread, when a file is written, replaced or deleted |
 | `power::{LOCK, SUSPEND, …}`, `power::can_hibernate()` | the session and power commands, and logind's answer on hibernation (blocks) |
 | `bar::{Item, Layout, load, save, path}` (feature `bar`) | statusbar's layout file: which items are shown, their side and order |
+| `bar::{socket_path, highlight_line, parse_highlight}` | the bar's socket and the one message it takes: light an item's background |
 | `bt::snapshot(parse)` | Bluetooth state: rfkill and BlueZ; `parse` reads `bluetoothctl show`. Blocks |
 | `sway::{Conn, Commander, socket_path}` | sway IPC from a program |
 | `icons::…` (feature `icons`) | find an app's icon and load SVG/PNG |

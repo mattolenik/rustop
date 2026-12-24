@@ -23,6 +23,12 @@ has the focus, so the window title shows as "Window title". Each side's order an
 are kept in `$XDG_CONFIG_HOME/statusbar/layout.json` (`~/.config/statusbar/layout.json`), which
 the bar reads again whenever it changes.
 
+The bar listens on `$XDG_RUNTIME_DIR/statusbar-<WAYLAND_DISPLAY>.sock` (`src/control.rs`). A
+line `highlight <item id>` lights that item's background, `highlight` or the end of the
+connection puts it out. `system-settings` sends it for the item under the pointer in its list.
+Try it by hand: `socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.sock`, then
+type `highlight clock`.
+
 ## Brightness
 
 The brightness item shows the monitor's backlight over DDC/CI (`ddcutil`), or `--` when the

@@ -1,4 +1,5 @@
 mod pages;
+mod remote;
 mod ui;
 
 const APP_ID: &str = "me.olenik.system-settings";

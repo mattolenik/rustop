@@ -13,6 +13,8 @@ const PAD: f32 = 17.0;
 /// Between modules: yambar's `spacing: 10` pads both sides of each module.
 const GAP: f32 = 20.0;
 const TITLE_MAX: usize = 80;
+/// How far the highlight behind an item reaches past it on each side, into the gaps.
+const HIGHLIGHT_PAD: f32 = 7.0;
 const PREVIEW_TITLE_MAX: usize = 60;
 const PREVIEW_PAD: f32 = 10.0;
 const JIGGLE_DEG: f32 = 2.0;
@@ -60,6 +62,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         Update::Tray(t) => set(&mut s.tray, t),
         Update::Notifications(n) => set(&mut s.notifications, n),
         Update::Theme => true,
+        Update::Highlight(item) => set(&mut s.highlight, item),
         Update::Icon(..) | Update::KeyboardReleased | Update::Layout => false, // handled in main
     }
 }
@@ -348,10 +351,18 @@ fn side(ui: &mut Ui, items: &[Item], s: &BarState, icons: &HashMap<String, Textu
             }
         }
         let (x0, start) = (edge(ui), next_shape(ui));
+        // Filled in below if the item is highlighted: painted first, it is under the item.
+        let under = ui.painter().add(Shape::Noop);
         draw_item(ui, item, s, icons, frame, acts, right);
         // The cursor has already stepped past the gap to the next item.
         let x1 = edge(ui) - step;
-        drawn.push((item, Rect::from_x_y_ranges(x0.min(x1)..=x0.max(x1), ui.max_rect().y_range()), start, next_shape(ui)));
+        let rect = Rect::from_x_y_ranges(x0.min(x1)..=x0.max(x1), ui.max_rect().y_range());
+        if s.highlight == Some(item) {
+            let lit = rect.expand2(vec2(HIGHLIGHT_PAD, 0.0)).shrink2(vec2(0.0, 7.0));
+            record("highlight", lit);
+            ui.painter().set(under, egui::epaint::RectShape::filled(lit, 6.0, rustop_common::cur().raised));
+        }
+        drawn.push((item, rect, start, next_shape(ui)));
     }
     if rtl {
         drawn.reverse();
@@ -885,6 +896,32 @@ mod tests {
         assert_eq!(bar_menu_click(&mut a, BAR_SETTINGS), Some(actions::settings(Some("statusbar"))));
         assert_eq!(bar_menu_click(&mut a, 99), None);
         assert!(!a.on && a.layout == crate::layout::Layout::default());
+    }
+
+    #[test]
+    fn the_highlighted_item_gets_a_lit_background() {
+        let mut s = state(Vec::new());
+        let ctx = egui::Context::default();
+        test_rects::clear();
+        pass(&ctx, &s, Vec::new());
+        assert!(test_rects::get("highlight").is_none());
+        assert!(apply(&mut s, Update::Highlight(Some(Item::Cpu))));
+        assert!(!apply(&mut s, Update::Highlight(Some(Item::Cpu)))); // no redraw for the same again
+        test_rects::clear();
+        pass(&ctx, &s, Vec::new());
+        let (lit, cpu) = (test_rects::get("highlight").unwrap(), test_rects::get("item:cpu").unwrap());
+        assert_eq!((lit.left(), lit.right()), (cpu.left() - HIGHLIGHT_PAD, cpu.right() + HIGHLIGHT_PAD));
+        assert!(lit.top() > cpu.top() && lit.bottom() < cpu.bottom());
+        // A click still reaches the item.
+        let at = cpu.center();
+        assert!(pass(&ctx, &s, vec![Event::PointerMoved(at), press(at, true), press(at, false)]).iter().any(|a| matches!(a, Action::Popup { .. })));
+        // An item that is not on the bar lights nothing; nor does none.
+        for h in [Some(Item::Volume), None] {
+            assert!(apply(&mut s, Update::Highlight(h)));
+            test_rects::clear();
+            pass(&ctx, &s, Vec::new());
+            assert!(test_rects::get("highlight").is_none(), "{h:?}");
+        }
     }
 
     #[test]

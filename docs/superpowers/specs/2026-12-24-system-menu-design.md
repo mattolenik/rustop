@@ -58,6 +58,21 @@ the bar both ways, and chose that each side follows the other live, not only on 
   place, highlighted, and does not float under the pointer. (My call: rows are all one height.)
 - A click on a name is still the switch; near the list's top or bottom a drag scrolls it.
 
+## Lighting the item under the pointer (Matt, later the same day)
+
+Matt asked that an item under the pointer in the list has its name lit there and its background
+lit on the bar, and said that this needs a real message to the bar.
+
+- The bar listens on a Unix socket of its own, one per compositor
+  (`statusbar-<WAYLAND_DISPLAY>.sock`), so the settings app lights the bar of the sway it is on.
+- One line a message: `highlight <id>` or `highlight`. **The light lasts no longer than the
+  connection** (my call): if the settings app closes or dies, the bar puts it out by itself. A
+  file in the runtime folder could carry the same word but would stay behind.
+- The message and the socket's path are in `rustop_common::bar`, used by both ends.
+- "On an item" is the pointer on its switch or its name; while a name is dragged the light stays
+  with it. An item that is hidden or has nothing to show lights nothing on the bar.
+- The layout still goes through `layout.json` only.
+
 ## Not done
 
 - No screenshots of the two apps in the README.
