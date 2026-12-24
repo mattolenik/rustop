@@ -217,12 +217,9 @@ impl Reply {
     }
 }
 
-/// `$XDG_RUNTIME_DIR/themed.sock`, or `/tmp/themed.sock` when unset or empty.
+/// `themed.sock` in `rustop_common::runtime_dir`.
 pub fn socket_path() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
-        .join("themed.sock")
+    rustop_common::runtime_dir().join("themed.sock")
 }
 
 pub fn request(req: &Request) -> io::Result<Reply> {

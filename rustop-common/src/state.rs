@@ -5,13 +5,7 @@ use std::path::{Path, PathBuf};
 
 /// Where the saved choice lives.
 pub fn state_file() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
-        })
-        .join("rustop/theme")
+    crate::state_dir().join("rustop/theme")
 }
 
 /// The first line of `path`, trimmed; `None` if missing or empty.
@@ -27,15 +21,7 @@ pub fn read_id(path: &Path) -> Option<String> {
 
 /// Replaces `path` atomically, creating its folder if needed.
 pub fn write_id(path: &Path, id: &str) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let done = std::fs::write(&temp, format!("{id}\n")).and_then(|()| std::fs::rename(&temp, path));
-    if done.is_err() {
-        _ = std::fs::remove_file(&temp);
-    }
-    done
+    crate::write_atomic(path, format!("{id}\n"))
 }
 
 /// Calls `on_change` from a new thread whenever `path` is written, renamed into place,

@@ -28,11 +28,7 @@ pub struct App {
     /// The detach button was used (one-way): it goes away, and Escape no longer
     /// closes the window (the × button still does).
     detached: bool,
-    /// sway moves focus only on click, so losing focus means the user clicked off.
-    click_to_focus: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// When focus was lost, until it returns or the popup closes.
-    blurred: Option<Instant>,
-    was_focused: bool,
+    focus: rustop_common::Focus,
     sys: SystemSampler,
     snap: SystemSnapshot,
     last_sample: Instant,
@@ -79,9 +75,7 @@ impl App {
         let tree = build_tree(latest.clone(), false);
         App {
             detached: false,
-            click_to_focus: crate::sway_focus::click_to_focus(),
-            blurred: None,
-            was_focused: false,
+            focus: rustop_common::Focus::new(),
             sys,
             snap,
             last_sample: now,
@@ -618,17 +612,7 @@ impl App {
     /// frame's input.
     fn frame(&mut self, ui: &mut egui::Ui) {
         let t = rustop_common::cur();
-        let focused = ui.ctx().input(|i| i.focused);
-        self.blurred = crate::sway_focus::blur_since(self.blurred, self.was_focused, focused, Instant::now());
-        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self.click_to_focus.load(std::sync::atomic::Ordering::Relaxed);
-            if crate::sway_focus::closes_on_blur(click_to_focus, self.detached, Some(gone)) {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus && !self.detached {
-                ui.ctx().request_repaint_after(crate::sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.was_focused = focused;
+        self.focus.tick(ui.ctx(), self.detached);
         // Keys act on current rows; refresh again so key changes draw this frame.
         self.refresh_rows();
         self.handle_keys(ui.ctx());
@@ -638,9 +622,9 @@ impl App {
             .show(ui, |ui| {
                 // The buttons first, at the right; the stats get the width left of them.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    if window_buttons(ui, self.detached) {
-                        self.detached = detach();
-                    }
+                    let detached = std::cell::Cell::new(self.detached);
+                    rustop_common::window_buttons(ui, "activity-monitor", &detached);
+                    self.detached = detached.get();
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| self.header(ui));
                 });
             });
@@ -669,72 +653,6 @@ impl eframe::App for App {
     // egui otherwise grows the font atlas up to the GPU max (16384 under glow).
     fn raw_input_hook(&mut self, _: &egui::Context, i: &mut egui::RawInput) {
         i.max_texture_side = Some(2048);
-    }
-}
-
-/// Close (rightmost) and, while floating, Detach; returns true if Detach was clicked.
-fn window_buttons(ui: &mut egui::Ui, detached: bool) -> bool {
-    if icon_button(ui, "Close", close_icon).clicked() {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-    }
-    !detached && icon_button(ui, "Detach: move into the workspace as a column", detach_icon).clicked()
-}
-
-/// A square button that paints its own icon, given its ink and the fill under it.
-fn icon_button(ui: &mut egui::Ui, tip: &str, icon: fn(&egui::Painter, egui::Rect, egui::Color32, egui::Color32)) -> egui::Response {
-    let t = rustop_common::cur();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
-    let v = ui.style().interact(&resp);
-    ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
-    icon(ui.painter(), rect.shrink(4.0), t.text, v.weak_bg_fill);
-    resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// Maps a point on a 16-unit icon grid into `r`.
-fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
-    r.min + egui::vec2(x, y) * (r.width() / 16.0)
-}
-
-/// The bar across the top, a window under it, a blue arrow, a docked column;
-/// corners rounded 1 px (same as the weather widget's).
-fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, fill: egui::Color32) {
-    let t = rustop_common::cur();
-    let s = r.width() / 16.0;
-    let line = egui::Stroke::new(1.1 * s, ink);
-    let arrow = egui::Stroke::new(1.1 * s, t.on(fill, t.blue));
-    let g = |x, y| grid(r, x, y);
-    let rect = |x, y, w, h| egui::Rect::from_min_size(g(x, y), egui::vec2(w, h) * s);
-    p.rect_stroke(rect(11.5, 3.5, 3.0, 11.0), 1.0, line, egui::StrokeKind::Middle);
-    // Out by half the stroke, so the bar reaches the rectangles' outer edges (lines have no caps).
-    p.line_segment([g(0.95, 1.5), g(15.05, 1.5)], line);
-    p.rect_stroke(rect(1.5, 3.5, 5.0, 5.5), 1.0, line, egui::StrokeKind::Middle);
-    p.line_segment([g(7.25, 6.25), g(10.25, 6.25)], arrow);
-    p.add(egui::Shape::line(vec![g(8.75, 4.75), g(10.25, 6.25), g(8.75, 7.75)], arrow));
-}
-
-fn close_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, _: egui::Color32) {
-    let line = egui::Stroke::new(1.5 * r.width() / 16.0, ink);
-    let g = |x, y| grid(r, x, y);
-    p.line_segment([g(3.5, 3.5), g(12.5, 12.5)], line);
-    p.line_segment([g(12.5, 3.5), g(3.5, 12.5)], line);
-}
-
-/// Runs `activity-monitor-detach`, which turns this popup into a tiled column (sway).
-fn detach() -> bool {
-    let bin = std::env::var_os("ACTIVITY_MONITOR_DETACH").unwrap_or_else(|| {
-        let mut p = std::env::var_os("HOME").unwrap_or_default();
-        p.push("/.local/bin/activity-monitor-detach");
-        p
-    });
-    match std::process::Command::new(&bin).stdin(std::process::Stdio::null()).spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-            true
-        }
-        Err(e) => {
-            eprintln!("activity-monitor: {}: {e}", std::path::Path::new(&bin).display());
-            false
-        }
     }
 }
 

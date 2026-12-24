@@ -1,12 +1,7 @@
 //! The panel window.
 use crate::sunsetr::{self, Mode, State};
 use crate::worker::{self, Cmd, Msg, Worker};
-use crate::sway_focus;
 use eframe::egui::{self, Align, Button, Layout, RichText, Slider, Ui, vec2};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 use std::time::{Duration, Instant};
 
 const SUN: &str = "\u{f00e0}";
@@ -54,9 +49,7 @@ fn shown(confirmed: Option<u32>, pending: Option<(u32, Instant)>, dragging: bool
 }
 
 pub struct App {
-    focused: bool,
-    click_to_focus: Arc<AtomicBool>,
-    blurred: Option<Instant>,
+    focus: rustop_common::Focus,
     worker: Worker,
     /// Backlight percent last read back, what the user set and when, and whether the slider is held.
     brightness: Option<u32>,
@@ -78,9 +71,7 @@ impl App {
         rustop_common::init(&cc.egui_ctx);
         let worker = worker::spawn(cc.egui_ctx.clone());
         App {
-            focused: false,
-            click_to_focus: sway_focus::click_to_focus(),
-            blurred: None,
+            focus: rustop_common::Focus::new(),
             worker,
             brightness: None,
             brightness_set: None,
@@ -95,17 +86,7 @@ impl App {
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
-        self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, Instant::now());
-        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            if sway_focus::closes_on_blur(click_to_focus, false, Some(gone)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus {
-                ctx.request_repaint_after(sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.focused = focused;
+        self.focus.tick(ctx, false);
     }
 
     fn drain(&mut self) {

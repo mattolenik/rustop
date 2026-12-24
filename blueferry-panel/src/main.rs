@@ -1,28 +1,14 @@
-mod lock;
 mod setup;
-mod sway_focus;
 mod ui;
 mod wire;
 mod worker;
-
-use std::path::PathBuf;
 
 const APP_ID: &str = "me.olenik.blueferry-panel";
 
 fn main() -> eframe::Result {
     // One instance at a time: a second launch exits silently, so a double click
     // in the bar or a repeated keybinding can't stack windows.
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    let _lock = match lock::acquire(&dir.join("blueferry-panel.lock")) {
-        Ok(Some(file)) => file,
-        Ok(None) => return Ok(()),
-        Err(e) => {
-            eprintln!("blueferry-panel: cannot take lock: {e}");
-            std::process::exit(1);
-        }
-    };
+    let Some(_lock) = rustop_common::single_instance("blueferry-panel") else { return Ok(()) };
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

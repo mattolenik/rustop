@@ -11,7 +11,6 @@ mod daemon;
 mod history;
 mod icons;
 mod launcher;
-mod lock;
 mod matcher;
 mod results;
 mod sway;
@@ -36,12 +35,9 @@ fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["daemon"] => {
-            let dir = std::env::var_os("XDG_RUNTIME_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir);
             // One daemon per compositor: a second sway (the VNC desktop) shares XDG_RUNTIME_DIR.
             let lock_name = format!("woodhouse-{}.lock", ctl::display_tag(&std::env::var("WAYLAND_DISPLAY").unwrap_or_default()));
-            let Some(_lock) = lock::acquire(&dir.join(lock_name))? else {
+            let Some(_lock) = rustop_common::lock::acquire(&rustop_common::runtime_dir().join(lock_name))? else {
                 return Ok(());
             };
             let (tx, updates) = channel::channel::<daemon::Msg>();
@@ -64,7 +60,7 @@ fn main() -> std::io::Result<()> {
             let clip_saver = clipboard::spawn_writer(clip_dir);
             // Two sessions share this dir and each rewrites the whole history: only the lock holder saves.
             let _ = std::fs::create_dir_all(&state);
-            let history_lock = lock::acquire(&state.join("history.lock")).ok().flatten();
+            let history_lock = rustop_common::lock::acquire(&state.join("history.lock")).ok().flatten();
             if history_lock.is_none() {
                 eprintln!("woodhouse: another woodhouse saves history in {}; not saving", state.display());
             }

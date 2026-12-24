@@ -135,7 +135,6 @@ name = "airdrop-panel"
 version = "0.1.0"
 dependencies = [
  "eframe",
- "libc",
  "rustop-common",
 ]
 

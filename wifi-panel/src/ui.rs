@@ -2,14 +2,11 @@
 //! a command itself.
 
 use crate::model::{self, Network, Snapshot};
-use crate::sway_focus;
 use crate::worker::{self, Handle, Reply, Req};
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Key, Layout, RichText, Sense, Stroke, Vec2, vec2,
+    self, Align, Align2, FontId, Key, Layout, RichText, Sense, Stroke, vec2,
 };
 use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const ROW_H: f32 = 30.0;
@@ -118,10 +115,7 @@ pub struct App {
     pw: Option<PwField>,
     /// Network that needs the settings app (enterprise etc.).
     unsupported: Option<String>,
-    focused: bool,
-    /// Whether sway focuses on click only (read off-thread), and when focus was lost.
-    click_to_focus: Arc<AtomicBool>,
-    blurred: Option<Instant>,
+    focus: rustop_common::Focus,
     last_refresh: Option<Instant>,
     /// Set when `WIFI_PANEL_TIMING=1`: launch time, reported on the first frame.
     timing: Option<Instant>,
@@ -141,9 +135,7 @@ impl App {
             view: View::List,
             pw: None,
             unsupported: None,
-            focused: false,
-            click_to_focus: sway_focus::click_to_focus(),
-            blurred: None,
+            focus: rustop_common::Focus::new(),
             last_refresh: Some(Instant::now()),
             timing,
         }
@@ -281,29 +273,16 @@ impl App {
     }
 
     /// Refreshes on regaining focus, rate-limited. Closes after focus is lost, but
-    /// only when sway focuses on click (see sway_focus), and not while a password
+    /// only when sway focuses on click (see `rustop_common::Focus`), and not while a password
     /// is being asked for: that is when you click away to copy one.
     fn refocus(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
         let now = Instant::now();
-        if focused && !self.focused && should_refocus_refresh(self.last_refresh, now) {
+        if self.focus.tick(ctx, self.pw.is_some()) && should_refocus_refresh(self.last_refresh, now) {
             self.last_refresh = Some(now);
             if let Some(h) = &self.handle {
                 h.send(Req::Refresh);
             }
         }
-        self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, now);
-        if let Some(gone) = self.blurred.map(|t| t.elapsed())
-            && self.pw.is_none()
-        {
-            let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            if sway_focus::closes_on_blur(click_to_focus, false, Some(gone)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus {
-                ctx.request_repaint_after(sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.focused = focused;
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
@@ -319,7 +298,7 @@ impl App {
                     }
                 });
                 if let Some(on) = radio
-                    && toggle(ui, on).clicked()
+                    && rustop_common::toggle(ui, on, "Wi-Fi").clicked()
                 {
                     self.send(Req::Radio(!on));
                 }
@@ -716,33 +695,6 @@ fn row(ui: &mut egui::Ui, net: &Network) -> egui::Response {
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     p.galley(egui::pos2(x, y - galley.size().y / 2.0), galley, color);
-    resp
-}
-
-/// The radio switch: a small pill with a knob.
-fn toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
-    let t = rustop_common::cur();
-    let size = Vec2::new(34.0, 18.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let resp = resp.on_hover_text(if on {
-        "Turn Wi-Fi off"
-    } else {
-        "Turn Wi-Fi on"
-    });
-    let p = ui.painter();
-    let r = rect.height() / 2.0;
-    let (fill, knob): (Color32, Color32) = if on {
-        (t.accent, t.bg)
-    } else {
-        (t.raised, t.on(t.raised, t.dim))
-    };
-    p.rect(rect, r, fill, Stroke::NONE, egui::StrokeKind::Inside);
-    let cx = if on {
-        rect.right() - r
-    } else {
-        rect.left() + r
-    };
-    p.circle_filled(egui::pos2(cx, rect.center().y), r - 3.0, knob);
     resp
 }
 

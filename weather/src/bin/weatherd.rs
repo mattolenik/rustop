@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use weather::daemon::{Daemon, Fetcher, Timing};
 use weather::forecast::{Forecast, Place};
-use weather::{clock, lock, nominatim, openmeteo, proto};
+use weather::{clock, nominatim, openmeteo, proto};
 
 /// The widget's socket gives up after 45 s: search + forecast + AQI must fit.
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -85,7 +85,7 @@ impl Fetcher for HttpFetcher {
 fn run() -> Result<(), String> {
     let sock = proto::socket_path();
     let lock_path = sock.with_file_name("weatherd.lock");
-    let _lock = match lock::acquire(&lock_path).map_err(|e| format!("lock: {e}"))? {
+    let _lock = match rustop_common::lock::acquire(&lock_path).map_err(|e| format!("lock: {e}"))? {
         Some(f) => f,
         None => return Ok(()),
     };

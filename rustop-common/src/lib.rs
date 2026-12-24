@@ -1,4 +1,7 @@
 pub mod chrome;
+pub mod dirs;
+pub mod focus;
+pub mod lock;
 pub mod palette;
 pub mod scheme;
 pub mod state;
@@ -6,6 +9,9 @@ pub mod theme;
 pub mod visuals;
 
 pub use chrome::*;
+pub use dirs::*;
+pub use focus::*;
+pub use lock::*;
 pub use palette::*;
 pub use scheme::*;
 pub use state::*;

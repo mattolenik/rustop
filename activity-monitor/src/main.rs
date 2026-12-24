@@ -1,15 +1,12 @@
 mod fmt;
 mod kill;
-mod lock;
 mod procs;
-mod sway_focus;
 mod sysinfo;
 mod theme;
 mod tree;
 mod ui;
 mod view;
 
-use std::path::PathBuf;
 use view::{SortSpec, parse_sort};
 
 const APP_ID: &str = "me.olenik.activity-monitor";
@@ -37,17 +34,7 @@ fn main() -> eframe::Result {
         std::process::exit(2);
     });
 
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    let _lock = match lock::acquire(&dir.join("activity-monitor.lock")) {
-        Ok(Some(file)) => file,
-        Ok(None) => return Ok(()), // another instance is running
-        Err(e) => {
-            eprintln!("activity-monitor: cannot take lock: {e}");
-            std::process::exit(1);
-        }
-    };
+    let Some(_lock) = rustop_common::single_instance("activity-monitor") else { return Ok(()) };
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

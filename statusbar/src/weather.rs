@@ -10,11 +10,7 @@ const NONE_LABEL: &str = "\u{f0590} --";
 
 /// Same rule as weatherd's `proto::socket_path`.
 fn socket_path() -> PathBuf {
-    let dir = std::env::var("XDG_RUNTIME_DIR")
-        .ok()
-        .filter(|d| !d.is_empty())
-        .unwrap_or_else(|| "/tmp".into());
-    Path::new(&dir).join("weatherd.sock")
+    rustop_common::runtime_dir().join("weatherd.sock")
 }
 
 pub fn parse_reply(line: &str) -> Option<Weather> {

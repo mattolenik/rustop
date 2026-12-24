@@ -1,5 +1,4 @@
 use crate::model::{Check, Mode, Model, Part, Want};
-use crate::sway_focus;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, CursorIcon, Event, FontId, Key, Modifiers, Painter, Rect,
     Sense, Shape, Stroke, StrokeKind, WidgetInfo, pos2, text, vec2,
@@ -10,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
-use std::time::Instant;
 use themed::proto::{self, Reply, Request, State};
 
 pub const WIDTH: f32 = 400.0;
@@ -234,9 +232,7 @@ pub struct App {
     thread: Option<JoinHandle<()>>,
     /// A scroll to the highlighted row, still to do, and where it should land.
     scroll: Option<Option<Align>>,
-    focused: bool,
-    click_to_focus: Arc<AtomicBool>,
-    blurred: Option<Instant>,
+    focus: rustop_common::Focus,
     /// The Detach button was used (one-way): the window is a column now, and only its
     /// Close button closes it.
     detached: Cell<bool>,
@@ -267,27 +263,14 @@ impl App {
             link: Link::new(requests, answers, stale),
             thread: Some(thread),
             scroll: Some(Some(Align::Center)),
-            focused: false,
-            click_to_focus: sway_focus::click_to_focus(),
-            blurred: None,
+            focus: rustop_common::Focus::new(),
             detached: Cell::new(false),
         }
     }
 
-    /// Closes after focus is lost, but only when sway focuses on click (see sway_focus).
+    /// Closes after focus is lost, but only when sway focuses on click (see `rustop_common::Focus`).
     fn tick(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
-        self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, Instant::now());
-        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            let detached = self.detached.get();
-            if sway_focus::closes_on_blur(click_to_focus, detached, Some(gone)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus && !detached {
-                ctx.request_repaint_after(sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.focused = focused;
+        self.focus.tick(ctx, self.detached.get());
     }
 }
 

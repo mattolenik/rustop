@@ -1,22 +1,17 @@
 mod dbus;
 mod image;
-mod lock;
 mod store;
 mod text;
 mod ui;
 mod wl;
 
 use smithay_client_toolkit::reexports::calloop::ping::make_ping;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc;
 
 fn main() -> ExitCode {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let _lock = match lock::acquire(&dir.join("notifications.lock")) {
-        Ok(Some(l)) => l,
-        Ok(None) => return ExitCode::SUCCESS, // already running
-        Err(e) => return fail(format!("lock: {e}")),
+    let Some(_lock) = rustop_common::single_instance("notifications") else {
+        return ExitCode::SUCCESS; // already running
     };
     let (ping, wake) = match make_ping() {
         Ok(p) => p,

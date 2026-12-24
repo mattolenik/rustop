@@ -1,14 +1,10 @@
 use crate::pictures::{self, Pic, Pics};
 use crate::worker::{self, Reply, Req};
-use crate::sway_focus;
 use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, Vec2, vec2};
 use signal_panel::wire::{self, Chat, Entry, Image, Message, Status, Store};
 use std::cell::Cell;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Instant;
 
 /// For `<NAME>-detach`.
 const NAME: &str = "signal-panel";
@@ -28,9 +24,7 @@ pub const WIDTH: f32 = 380.0;
 pub const HEIGHT: f32 = 520.0;
 
 pub struct App {
-    focused: bool,
-    click_to_focus: Arc<AtomicBool>,
-    blurred: Option<Instant>,
+    focus: rustop_common::Focus,
     tx: Sender<Req>,
     rx: Receiver<Reply>,
     /// The conversations; None until signald has sent its log.
@@ -74,9 +68,7 @@ impl App {
         rustop_common::init(&cc.egui_ctx);
         let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
         App {
-            focused: false,
-            click_to_focus: sway_focus::click_to_focus(),
-            blurred: None,
+            focus: rustop_common::Focus::new(),
             tx,
             rx,
             store: None,
@@ -171,29 +163,18 @@ impl App {
         }
     }
 
-    /// Closes after focus is lost, but only when sway focuses on click (see sway_focus)
+    /// Closes after focus is lost, but only when sway focuses on click (see `rustop_common::Focus`)
     /// and nothing typed or being sent would be lost.
     fn tick(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
-        let now = Instant::now();
-        self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, now);
-        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            let keep = self.detached.get() || self.sending.is_some() || !self.draft.is_empty() || self.picking.as_ref().is_some_and(|t| !t.is_empty());
-            if sway_focus::closes_on_blur(click_to_focus, keep, Some(gone)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus && !keep {
-                ctx.request_repaint_after(sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.focused = focused;
+        let keep = self.detached.get() || self.sending.is_some() || !self.draft.is_empty() || self.picking.as_ref().is_some_and(|t| !t.is_empty());
+        self.focus.tick(ctx, keep);
     }
 
     /// Reading a conversation has signald mark it read: here, on my other devices, and to
     /// the senders if the account sends read receipts. signald only does that while
     /// signal-cli is up, so it isn't asked before.
     fn mark_read(&mut self) {
-        if !self.focused || !self.connected() {
+        if !self.focus.focused() || !self.connected() {
             return;
         }
         let Some(c) = self.open_chat().filter(|c| c.unread()) else { return };
@@ -263,7 +244,7 @@ impl App {
         let mut back = false;
         ui.horizontal(|ui| {
             ui.set_height(HEADER);
-            back = back_button(ui).clicked();
+            back = rustop_common::back_button(ui).clicked();
             ui.label(RichText::new("New message").size(17.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| rustop_common::window_buttons(ui, NAME, &self.detached));
         });
@@ -313,7 +294,7 @@ impl App {
     fn chat(&mut self, ui: &mut egui::Ui, v: &View) {
         ui.horizontal(|ui| {
             ui.set_height(HEADER);
-            if back_button(ui).clicked() {
+            if rustop_common::back_button(ui).clicked() {
                 self.open = None;
             }
             // The buttons first, at the right; the name gets the width left of them.
@@ -433,18 +414,6 @@ fn header(ui: &mut egui::Ui, status: &str, color: Color32, detached: &Cell<bool>
     .inner
 }
 
-/// The back button: a chevron drawn in the middle of the button, not a font glyph, which
-/// sits off-centre and thin.
-fn back_button(ui: &mut egui::Ui) -> egui::Response {
-    let resp = ui.add(egui::Button::new("").min_size(vec2(26.0, 22.0)));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Back"));
-    let ink = ui.style().interact(&resp).fg_stroke.color;
-    let c = resp.rect.center();
-    let points = vec![c + vec2(2.5, -5.0), c + vec2(-2.5, 0.0), c + vec2(2.5, 5.0)];
-    ui.painter().add(egui::Shape::line(points, Stroke::new(2.0, ink)));
-    resp.on_hover_text("Back (Esc)")
-}
-
 /// One person or group in the new-message view: the name, and under it what it is.
 fn entry_row(ui: &mut egui::Ui, name: &str, detail: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
@@ -455,8 +424,8 @@ fn entry_row(ui: &mut egui::Ui, name: &str, detail: &str) -> egui::Response {
             ui.painter().rect_filled(rect, 6.0, fill);
         }
         let (x, width) = (rect.left() + 18.0, rect.width() - 26.0);
-        clipped(ui, egui::pos2(x, rect.top() + 14.0), width, name, 14.5, t.text);
-        clipped(ui, egui::pos2(x, rect.bottom() - 13.0), width, detail, 12.5, t.on(fill, t.dim));
+        rustop_common::clipped(ui, egui::pos2(x, rect.top() + 14.0), width, name, 14.5, t.text);
+        rustop_common::clipped(ui, egui::pos2(x, rect.bottom() - 13.0), width, detail, 12.5, t.on(fill, t.dim));
     }
     resp
 }
@@ -487,21 +456,13 @@ fn row(ui: &mut egui::Ui, c: &Chat, name: &str) -> egui::Response {
         dim,
     );
     let x = rect.left() + 18.0;
-    clipped(ui, egui::pos2(x, top), time.left() - 8.0 - x, name, 14.5, t.text);
+    rustop_common::clipped(ui, egui::pos2(x, top), time.left() - 8.0 - x, name, 14.5, t.text);
     if let Some(m) = c.messages.last() {
         let body = if m.body.is_empty() && !m.images.is_empty() { "Photo".to_owned() } else { m.body.split_whitespace().collect::<Vec<_>>().join(" ") };
         let preview = if m.outgoing { format!("You: {body}") } else { body };
-        clipped(ui, egui::pos2(x, bottom), right - x, &preview, 12.5, dim);
+        rustop_common::clipped(ui, egui::pos2(x, bottom), right - x, &preview, 12.5, dim);
     }
     resp
-}
-
-/// One line of text, vertically centred on `at` and cut off with … at `width`.
-fn clipped(ui: &egui::Ui, at: egui::Pos2, width: f32, text: &str, size: f32, color: Color32) {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(10.0));
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    ui.painter().galley(egui::pos2(at.x, at.y - galley.size().y / 2.0), galley, color);
 }
 
 /// Shows a picture whole, in whatever the desktop opens pictures with.

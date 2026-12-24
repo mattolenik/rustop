@@ -30,11 +30,7 @@ impl Default for Config {
 
 /// `$XDG_CONFIG_HOME/woodhouse/woodhouse.ini`, else under `~/.config`.
 pub fn path() -> PathBuf {
-    let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    var("XDG_CONFIG_HOME")
-        .or_else(|| var("HOME").map(|h| h.join(".config")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("woodhouse/woodhouse.ini")
+    rustop_common::config_dir().join("woodhouse/woodhouse.ini")
 }
 
 /// Reads the file, writing one with the defaults if there is none.

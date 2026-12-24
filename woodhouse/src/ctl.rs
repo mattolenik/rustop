@@ -32,9 +32,7 @@ pub fn line(cmd: Cmd) -> &'static str {
 }
 
 pub fn socket_path() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
+    rustop_common::runtime_dir()
         .join(format!("woodhouse-{}.sock", display_tag(&std::env::var("WAYLAND_DISPLAY").unwrap_or_default())))
 }
 

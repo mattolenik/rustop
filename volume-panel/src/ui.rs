@@ -2,7 +2,7 @@ use crate::meter::{Meter, meter_source};
 use crate::pa::Snapshot;
 use crate::player::{self, NowPlaying};
 use crate::worker::{self, Cmd, Status};
-use crate::{icons, sway_focus};
+use crate::icons;
 use eframe::egui::{
     self, Align, Button, ColorImage, ComboBox, Label, Layout, RichText, Sense, Slider,
     TextureHandle, Ui, vec2,
@@ -12,7 +12,6 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -69,9 +68,7 @@ struct Sliders {
 }
 
 pub struct App {
-    focused: bool,
-    click_to_focus: Arc<AtomicBool>,
-    blurred: Option<Instant>,
+    focus: rustop_common::Focus,
     tx: Sender<Cmd>,
     rx: Receiver<Status>,
     status: Status,
@@ -94,9 +91,7 @@ impl App {
         let (tx, rx) = worker::spawn(ctx.clone());
         let (icon_tx, icon_rx) = icons::spawn_loader(ctx.clone());
         App {
-            focused: false,
-            click_to_focus: sway_focus::click_to_focus(),
-            blurred: None,
+            focus: rustop_common::Focus::new(),
             tx,
             rx,
             status: Status::Loading,
@@ -111,17 +106,7 @@ impl App {
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
-        self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, Instant::now());
-        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            if sway_focus::closes_on_blur(click_to_focus, false, Some(gone)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus {
-                ctx.request_repaint_after(sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.focused = focused;
+        self.focus.tick(ctx, false);
     }
 
     fn drain(&mut self, ctx: &egui::Context) {

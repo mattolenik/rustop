@@ -11,7 +11,7 @@ use themed::desktop::Desktop;
 use themed::export::Export;
 use themed::export::files::Paths;
 use themed::proto::{Reply, Request};
-use themed::{daemon, lock, proto};
+use themed::{daemon, proto};
 
 fn run_quietly(args: &[&str]) -> io::Result<()> {
     let status = Command::new(args[0])
@@ -47,7 +47,7 @@ fn publish_again() -> Result<(), String> {
 fn run() -> Result<(), String> {
     let sock = proto::socket_path();
     let lock_path = sock.with_file_name("themed.lock");
-    let _lock = match lock::acquire(&lock_path).map_err(|e| format!("lock: {e}"))? {
+    let _lock = match rustop_common::lock::acquire(&lock_path).map_err(|e| format!("lock: {e}"))? {
         Some(f) => f,
         None => return publish_again(),
     };

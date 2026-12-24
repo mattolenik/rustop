@@ -26,13 +26,24 @@ pub fn acquire(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
+/// The lock of the program `name`, `<name>.lock` in [`crate::runtime_dir`], held for as long
+/// as the `File` lives. `None` means another instance runs: exit quietly, so a double click
+/// in the bar or a repeated keybinding can't stack windows. Exits with 1 if the lock can't
+/// be taken at all.
+pub fn single_instance(name: &str) -> Option<File> {
+    acquire(&crate::runtime_dir().join(format!("{name}.lock"))).unwrap_or_else(|e| {
+        eprintln!("{name}: cannot take lock: {e}");
+        std::process::exit(1);
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn second_acquire_is_refused() {
-        let p = std::env::temp_dir().join(format!("widget-lock-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("rustop-common-lock-{}", std::process::id()));
         let a = acquire(&p).unwrap();
         assert!(a.is_some());
         assert!(acquire(&p).unwrap().is_none());

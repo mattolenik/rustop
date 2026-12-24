@@ -122,26 +122,17 @@ pub fn clamp_warmth(k: f64) -> u32 {
     ((k / 100.0).round() * 100.0) as u32
 }
 
-pub(crate) fn env_dir(var: &str, home_default: &str) -> PathBuf {
-    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
-        if home_default.starts_with('/') {
-            return PathBuf::from(home_default);
-        }
-        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(home_default)
-    })
-}
-
 pub fn socket_path() -> PathBuf {
-    env_dir("XDG_RUNTIME_DIR", "/tmp").join("sunsetr-events.sock")
+    rustop_common::runtime_dir().join("sunsetr-events.sock")
 }
 
 pub fn config_path() -> PathBuf {
-    env_dir("XDG_CONFIG_HOME", ".config").join("sunsetr/sunsetr.toml")
+    rustop_common::config_dir().join("sunsetr/sunsetr.toml")
 }
 
 /// weatherd's saved place (same rule as its `proto::state_file`).
 pub fn place_path() -> PathBuf {
-    env_dir("XDG_STATE_HOME", ".local/state").join("weather/location")
+    rustop_common::state_dir().join("weather/location")
 }
 
 #[cfg(test)]

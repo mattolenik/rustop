@@ -80,23 +80,12 @@ impl Response {
     }
 }
 
-fn env_dir(var: &str) -> Option<PathBuf> {
-    std::env::var_os(var)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
 pub fn socket_path() -> PathBuf {
-    env_dir("XDG_RUNTIME_DIR")
-        .unwrap_or_else(|| "/tmp".into())
-        .join("weatherd.sock")
+    rustop_common::runtime_dir().join("weatherd.sock")
 }
 
 pub fn state_file() -> PathBuf {
-    let base = env_dir("XDG_STATE_HOME").unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
-    });
-    base.join("weather/location")
+    rustop_common::state_dir().join("weather/location")
 }
 
 pub fn request(req: &Request) -> Result<Response, String> {

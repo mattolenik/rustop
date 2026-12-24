@@ -1,24 +1,12 @@
 use volume_panel::ui;
 
-use std::path::PathBuf;
-use volume_panel::lock;
 
 const APP_ID: &str = "me.olenik.volume-panel";
 
 fn main() -> eframe::Result {
     // One instance at a time: a second launch exits silently, so a double click
     // in the bar or a repeated keybinding can't stack windows.
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    let _lock = match lock::acquire(&dir.join("volume-panel.lock")) {
-        Ok(Some(file)) => file,
-        Ok(None) => return Ok(()),
-        Err(e) => {
-            eprintln!("volume-panel: cannot take lock: {e}");
-            std::process::exit(1);
-        }
-    };
+    let Some(_lock) = rustop_common::single_instance("volume-panel") else { return Ok(()) };
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

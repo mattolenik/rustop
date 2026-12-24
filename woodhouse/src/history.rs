@@ -185,29 +185,18 @@ impl History {
         counts.sort_by(|a, b| a.0.cmp(b.0));
         let tsv: String = counts.iter().map(|(k, u)| format!("{}\t{}\t{k}\n", u.score, u.last)).collect();
         let adapt: String = self.adapt.iter().map(|a| format!("{}\t{}\t{}\t{}\n", a.uses, a.last, a.input, a.key)).collect();
-        write_atomic(&dir.join("adaptive.tsv"), &adapt)?;
+        rustop_common::write_atomic(&dir.join("adaptive.tsv"), &adapt)?;
         let queries: String = self.queries.iter().map(|q| format!("{q}\n")).collect();
-        write_atomic(&dir.join("history.tsv"), &tsv)?;
+        rustop_common::write_atomic(&dir.join("history.tsv"), &tsv)?;
         let recents: String = self.recents.iter().map(|a| format!("{a}\n")).collect();
-        write_atomic(&dir.join("queries.txt"), &queries)?;
-        write_atomic(&dir.join("recents.txt"), &recents)
+        rustop_common::write_atomic(&dir.join("queries.txt"), &queries)?;
+        rustop_common::write_atomic(&dir.join("recents.txt"), &recents)
     }
 }
 
-fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
-}
-
-/// `$XDG_STATE_HOME/woodhouse`, else `~/.local/state/woodhouse`, else under the temp dir.
+/// `woodhouse` in `rustop_common::state_dir`.
 pub fn state_dir() -> PathBuf {
-    let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    var("XDG_STATE_HOME")
-        .or_else(|| var("HOME").map(|h| h.join(".local/state")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("woodhouse")
+    rustop_common::state_dir().join("woodhouse")
 }
 
 #[cfg(test)]

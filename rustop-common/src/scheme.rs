@@ -203,13 +203,7 @@ pub const BUILTIN: &[(&str, &str)] = &[
 
 /// Where the user's own scheme files live.
 pub fn user_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
-        })
-        .join("rustop/themes")
+    crate::config_dir().join("rustop/themes")
 }
 
 /// Built-ins plus the `*.yaml` files in `user`, which win on id; sorted by name.

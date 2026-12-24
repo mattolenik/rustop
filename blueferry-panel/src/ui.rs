@@ -1,11 +1,8 @@
 use crate::wire::{self, Thread, Tone};
 use crate::worker::{self, Reply, Req, Snapshot};
 use crate::setup::Setup;
-use crate::sway_focus;
 use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, vec2};
 use std::cell::Cell;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -22,9 +19,7 @@ pub const WIDTH: f32 = 380.0;
 pub const HEIGHT: f32 = 520.0;
 
 pub struct App {
-    focused: bool,
-    click_to_focus: Arc<AtomicBool>,
-    blurred: Option<Instant>,
+    focus: rustop_common::Focus,
     tx: Sender<Req>,
     rx: Receiver<Reply>,
     /// The last answer; None until the worker's first reply.
@@ -58,9 +53,7 @@ impl App {
         let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
         let _ = tx.send(Req::Refresh);
         App {
-            focused: false,
-            click_to_focus: sway_focus::click_to_focus(),
-            blurred: None,
+            focus: rustop_common::Focus::new(),
             tx,
             rx,
             snap: None,
@@ -102,29 +95,18 @@ impl App {
         self.open = Some(key);
     }
 
-    /// Closes after focus is lost, but only when sway focuses on click (see sway_focus)
+    /// Closes after focus is lost, but only when sway focuses on click (see `rustop_common::Focus`)
     /// and nothing typed or being sent would be lost. Refreshes on regaining focus.
     fn tick(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
         let now = Instant::now();
         let in_setup = self.setup.as_ref().is_some_and(|s| !s.finished());
+        // The keyring's prompt takes the focus while it asks.
+        let keep = self.detached.get() || self.sending || self.unlocking || !self.draft.is_empty() || self.pairing();
         // Not during setup: each refresh would ask systemd to start a daemon that can't yet.
-        if focused && !self.focused && !in_setup && refocus_due(self.last_refresh, now) {
+        if self.focus.tick(ctx, keep) && !in_setup && refocus_due(self.last_refresh, now) {
             self.last_refresh = Some(now);
             let _ = self.tx.send(Req::Refresh);
         }
-        self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, now);
-        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            // The keyring's prompt takes the focus while it asks.
-            let keep = self.detached.get() || self.sending || self.unlocking || !self.draft.is_empty() || self.pairing();
-            if sway_focus::closes_on_blur(click_to_focus, keep, Some(gone)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus && !keep {
-                ctx.request_repaint_after(sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.focused = focused;
     }
 
     /// The daemon's reason while its encrypted history is locked.
@@ -150,7 +132,7 @@ impl App {
     fn mark_read(&mut self) {
         let Some(t) = self.open_thread().filter(|t| t.unread()) else { return };
         let mark = (t.key.clone(), t.last_ts.clone());
-        if self.focused && self.marked.as_ref() != Some(&mark) {
+        if self.focus.focused() && self.marked.as_ref() != Some(&mark) {
             let _ = self.tx.send(Req::MarkRead(mark.0.clone()));
             self.marked = Some(mark);
         }
@@ -237,7 +219,7 @@ impl App {
         let pal = rustop_common::cur();
         ui.horizontal(|ui| {
             ui.set_height(HEADER);
-            if back_button(ui).clicked() {
+            if rustop_common::back_button(ui).clicked() {
                 self.open = None;
             }
             // The buttons first, at the right; the name gets the width left of them.
@@ -391,18 +373,6 @@ fn tone_color(t: Tone) -> Color32 {
     }
 }
 
-/// The back button: a chevron drawn in the middle of the button, not a font glyph, which
-/// sits off-centre and thin.
-fn back_button(ui: &mut egui::Ui) -> egui::Response {
-    let resp = ui.add(egui::Button::new("").min_size(vec2(26.0, 22.0)));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Back"));
-    let ink = ui.style().interact(&resp).fg_stroke.color;
-    let c = resp.rect.center();
-    let points = vec![c + vec2(2.5, -5.0), c + vec2(-2.5, 0.0), c + vec2(2.5, 5.0)];
-    ui.painter().add(egui::Shape::line(points, Stroke::new(2.0, ink)));
-    resp.on_hover_text("Back (Esc)")
-}
-
 /// One conversation: unread dot, name and time, then the newest message.
 fn row(ui: &mut egui::Ui, t: &Thread) -> egui::Response {
     let pal = rustop_common::cur();
@@ -427,21 +397,13 @@ fn row(ui: &mut egui::Ui, t: &Thread) -> egui::Response {
         dim,
     );
     let x = rect.left() + 18.0;
-    clipped(ui, egui::pos2(x, top), time.left() - 8.0 - x, &t.name, 14.5, pal.text);
+    rustop_common::clipped(ui, egui::pos2(x, top), time.left() - 8.0 - x, &t.name, 14.5, pal.text);
     if let Some(m) = t.messages.last() {
         let body = m.body.split_whitespace().collect::<Vec<_>>().join(" ");
         let preview = if m.outgoing { format!("You: {body}") } else { body };
-        clipped(ui, egui::pos2(x, bottom), right - x, &preview, 12.5, dim);
+        rustop_common::clipped(ui, egui::pos2(x, bottom), right - x, &preview, 12.5, dim);
     }
     resp
-}
-
-/// One line of text, vertically centred on `at` and cut off with … at `width`.
-fn clipped(ui: &egui::Ui, at: egui::Pos2, width: f32, text: &str, size: f32, color: Color32) {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(10.0));
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    ui.painter().galley(egui::pos2(at.x, at.y - galley.size().y / 2.0), galley, color);
 }
 
 /// One message: mine on the right, theirs on the left with the sender's name in a group.

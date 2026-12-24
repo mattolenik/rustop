@@ -1,9 +1,6 @@
 use crate::power::{self, Choice};
-use crate::sway_focus;
 use eframe::egui::{self, Button, RichText, vec2, widget_style::WidgetState};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 const ROW: f32 = 34.0;
 const GAP: f32 = 2.0;
@@ -13,9 +10,7 @@ pub const WIDTH: f32 = 200.0;
 pub const HEIGHT: f32 = 6.0 * ROW + 5.0 * GAP + 2.0 * MARGIN;
 
 pub struct App {
-    focused: bool,
-    click_to_focus: Arc<AtomicBool>,
-    blurred: Option<Instant>,
+    focus: rustop_common::Focus,
     /// logind's CanHibernate answer, None until it replies (or if busctl fails).
     hibernate: Arc<Mutex<Option<String>>>,
     /// A choice whose command couldn't start, and why.
@@ -33,22 +28,12 @@ impl App {
                 ctx.request_repaint();
             }
         });
-        App { focused: false, click_to_focus: sway_focus::click_to_focus(), blurred: None, hibernate, failed: None }
+        App { focus: rustop_common::Focus::new(), hibernate, failed: None }
     }
 
-    /// Closes after focus is lost, but only when sway focuses on click (see sway_focus).
+    /// Closes after focus is lost, but only when sway focuses on click (see `rustop_common::Focus`).
     fn tick(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
-        self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, Instant::now());
-        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            if sway_focus::closes_on_blur(click_to_focus, false, Some(gone)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus {
-                ctx.request_repaint_after(sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.focused = focused;
+        self.focus.tick(ctx, false);
     }
 
     fn row(&mut self, ui: &mut egui::Ui, c: Choice) {

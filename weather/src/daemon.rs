@@ -225,14 +225,7 @@ impl Daemon {
     }
 
     fn persist(&self, place: &Place) -> std::io::Result<()> {
-        let dir = self
-            .state_file
-            .parent()
-            .unwrap_or(std::path::Path::new("."));
-        std::fs::create_dir_all(dir)?;
-        let tmp = dir.join("location.tmp");
-        std::fs::write(&tmp, serde_json::to_string(place)? + "\n")?;
-        std::fs::rename(tmp, &self.state_file)
+        rustop_common::write_atomic(&self.state_file, serde_json::to_string(place)? + "\n")
     }
 
     pub fn start(self: &Arc<Self>) {

@@ -120,7 +120,7 @@ impl Store {
             return s;
         }
         s.dir = Some(dir.to_path_buf());
-        match crate::lock::acquire(&dir.join("lock")) {
+        match rustop_common::lock::acquire(&dir.join("lock")) {
             Ok(Some(f)) => s._lock = Some(f),
             Ok(None) => {
                 eprintln!("woodhouse: another woodhouse records the clipboard into {}; not recording", dir.display());

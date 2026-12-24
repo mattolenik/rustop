@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub fn dir() -> PathBuf {
-    crate::sunsetr::env_dir("XDG_STATE_HOME", ".local/state").join("brightness-panel")
+    rustop_common::state_dir().join("brightness-panel")
 }
 
 /// The toggle: `pause-fullscreen` exists when it is ticked.

@@ -7,7 +7,6 @@ edition = "2024"
 # Default backend and features (winit + wgpu): native Wayland.
 eframe = "0.38"
 # flock for the single-instance lock.
-libc = "0.2"
 rustop-common = { path = "../rustop-common" }
 
 [profile.release]

@@ -2,13 +2,8 @@
 use crate::maccel::{self, COMMON, Mode, Param, Set, State};
 use crate::curve;
 use crate::worker::{self, Cmd, Worker};
-use crate::sway_focus;
 use eframe::egui::{self, Align, Align2, Button, FontId, Layout, Rect, RichText, Sense, Shape, Slider, SliderClamping, Stroke, Ui, pos2, vec2};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const MOUSE: &str = "\u{f037d}";
 
@@ -53,9 +48,7 @@ fn short(v: f64) -> String {
 }
 
 pub struct App {
-    focused: bool,
-    click_to_focus: Arc<AtomicBool>,
-    blurred: Option<Instant>,
+    focus: rustop_common::Focus,
     worker: Worker,
     /// What the driver holds as far as the panel knows: a change shows here at once.
     state: Result<State, String>,
@@ -80,9 +73,7 @@ impl App {
         // microseconds and the first frame already has its final height.
         let state = maccel::read(&maccel::params_dir());
         App {
-            focused: false,
-            click_to_focus: sway_focus::click_to_focus(),
-            blurred: None,
+            focus: rustop_common::Focus::new(),
             worker: worker::spawn(cc.egui_ctx.clone()),
             opened: state.clone().ok(),
             state,
@@ -94,21 +85,10 @@ impl App {
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
-        if focused && !self.focused {
+        if self.focus.tick(ctx, false) {
             // Back in front, perhaps after `maccel` was used in a terminal: read again.
             self.worker.send(Cmd { seq: self.seq, set: None });
         }
-        self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, Instant::now());
-        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            if sway_focus::closes_on_blur(click_to_focus, false, Some(gone)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus {
-                ctx.request_repaint_after(sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.focused = focused;
     }
 
     fn drain(&mut self) {

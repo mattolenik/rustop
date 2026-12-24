@@ -167,14 +167,10 @@ pub struct App {
     scrub_blocked: bool,
     last_get: Instant,
     last_focus_get: Instant,
-    focused: bool,
     /// The detach button was used (one-way): it goes away, and Escape no longer
     /// closes the window (the × button still does).
     detached: bool,
-    /// sway moves focus only on click, so losing focus means the user clicked off.
-    click_to_focus: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// When focus was lost, until it returns or the popup closes.
-    blurred: Option<Instant>,
+    focus: rustop_common::Focus,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -277,10 +273,8 @@ impl App {
             scrub_blocked: false,
             last_get: now,
             last_focus_get: now,
-            focused: false,
             detached: false,
-            click_to_focus: crate::sway_focus::click_to_focus(),
-            blurred: None,
+            focus: rustop_common::Focus::new(),
         }
     }
 
@@ -348,24 +342,12 @@ impl App {
             }
         }
         let now = Instant::now();
-        let focused = ctx.input(|i| i.focused);
-        if focus_refresh_due(self.focused, focused, self.last_focus_get, now) {
+        let was_focused = self.focus.focused();
+        self.focus.tick(ctx, self.detached);
+        if focus_refresh_due(was_focused, self.focus.focused(), self.last_focus_get, now) {
             self.last_focus_get = now;
             self.get(now);
         }
-        self.blurred =
-            crate::sway_focus::blur_since(self.blurred, self.focused, focused, Instant::now());
-        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self
-                .click_to_focus
-                .load(std::sync::atomic::Ordering::Relaxed);
-            if crate::sway_focus::closes_on_blur(click_to_focus, self.detached, Some(gone)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus && !self.detached {
-                ctx.request_repaint_after(crate::sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.focused = focused;
         if now.saturating_duration_since(self.last_get) >= TICK {
             self.get(now);
         }
@@ -490,19 +472,9 @@ impl App {
         // The button first, at the right; the place line gets the width left of it.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             // Close is rightmost; the floating popup also offers Detach beside it.
-            if icon_button(ui, "Close", close_icon).clicked() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            if !self.detached
-                && icon_button(
-                    ui,
-                    "Detach: move into the workspace as a column",
-                    detach_icon,
-                )
-                .clicked()
-            {
-                self.detached = detach();
-            }
+            let detached = std::cell::Cell::new(self.detached);
+            rustop_common::window_buttons(ui, "weather", &detached);
+            self.detached = detached.get();
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 self.place_line(ui);
             });
@@ -1114,85 +1086,6 @@ impl eframe::App for App {
     // egui otherwise grows the font atlas up to the GPU max (16384 under glow).
     fn raw_input_hook(&mut self, _: &egui::Context, i: &mut egui::RawInput) {
         i.max_texture_side = Some(2048);
-    }
-}
-
-/// A square button that paints its own icon (given its ink and the fill under it), sized for the 18 px place line.
-fn icon_button(
-    ui: &mut egui::Ui,
-    tip: &str,
-    icon: fn(&egui::Painter, egui::Rect, Color32, Color32),
-) -> egui::Response {
-    let t = rustop_common::cur();
-    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-    let v = ui.style().interact(&resp);
-    ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
-    icon(ui.painter(), rect.shrink(4.0), t.text, v.weak_bg_fill);
-    resp.on_hover_text(tip)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// Maps a point on a 16-unit icon grid into `r`.
-fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
-    r.min + vec2(x, y) * (r.width() / 16.0)
-}
-
-/// The bar across the top, a window under it, a blue arrow, a docked column;
-/// corners rounded 1 px (docs/icons/detach-candidates/c2.svg, adjusted).
-fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: Color32, fill: Color32) {
-    let t = rustop_common::cur();
-    let s = r.width() / 16.0;
-    let line = Stroke::new(1.1 * s, ink);
-    let arrow = Stroke::new(1.1 * s, t.on(fill, t.blue));
-    let g = |x, y| grid(r, x, y);
-    let rect = |x, y, w, h| egui::Rect::from_min_size(g(x, y), vec2(w, h) * s);
-    p.rect_stroke(
-        rect(11.5, 3.5, 3.0, 11.0),
-        1.0,
-        line,
-        egui::StrokeKind::Middle,
-    );
-    // Out by half the stroke, so the bar reaches the rectangles' outer edges (lines have no caps).
-    p.line_segment([g(0.95, 1.5), g(15.05, 1.5)], line);
-    p.rect_stroke(
-        rect(1.5, 3.5, 5.0, 5.5),
-        1.0,
-        line,
-        egui::StrokeKind::Middle,
-    );
-    p.line_segment([g(7.25, 6.25), g(10.25, 6.25)], arrow);
-    p.add(egui::Shape::line(
-        vec![g(8.75, 4.75), g(10.25, 6.25), g(8.75, 7.75)],
-        arrow,
-    ));
-}
-
-fn close_icon(p: &egui::Painter, r: egui::Rect, ink: Color32, _: Color32) {
-    let line = Stroke::new(1.5 * r.width() / 16.0, ink);
-    let g = |x, y| grid(r, x, y);
-    p.line_segment([g(3.5, 3.5), g(12.5, 12.5)], line);
-    p.line_segment([g(12.5, 3.5), g(3.5, 12.5)], line);
-}
-
-/// Runs `weather-detach`, which turns this popup into a tiled column (sway).
-fn detach() -> bool {
-    let bin = std::env::var_os("WEATHER_DETACH").unwrap_or_else(|| {
-        let mut p = std::env::var_os("HOME").unwrap_or_default();
-        p.push("/.local/bin/weather-detach");
-        p
-    });
-    match std::process::Command::new(&bin)
-        .stdin(std::process::Stdio::null())
-        .spawn()
-    {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-            true
-        }
-        Err(e) => {
-            eprintln!("weather: {}: {e}", std::path::Path::new(&bin).display());
-            false
-        }
     }
 }
 

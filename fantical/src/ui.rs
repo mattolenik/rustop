@@ -244,10 +244,7 @@ pub struct App {
     /// The detach button was used (one-way): it goes away, and Escape no longer
     /// closes the window (the × button still does).
     detached: bool,
-    /// sway moves focus only on click, so losing focus means the user clicked off.
-    click_to_focus: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// When focus was lost, until it returns or the popup closes.
-    blurred: Option<std::time::Instant>,
+    focus: rustop_common::Focus,
     tx: mpsc::Sender<Req>,
     rx: mpsc::Receiver<Reply>,
     local: chrono_tz::Tz,
@@ -274,7 +271,6 @@ pub struct App {
     scroll_to_day: bool,
     scroll_to_row: bool,
     /// The popup can stay open for hours: these keep "today" and the data fresh.
-    focused: bool,
     last_sync: std::time::Instant,
     /// The last sync failed: the footer's refresh icon is red until one succeeds.
     sync_failed: Arc<AtomicBool>,
@@ -302,8 +298,7 @@ impl App {
         start_sync(&tx, &sync_failed, false);
         App {
             detached: false,
-            click_to_focus: crate::sway_focus::click_to_focus(),
-            blurred: None,
+            focus: rustop_common::Focus::new(),
             tx,
             rx,
             local,
@@ -323,7 +318,6 @@ impl App {
             new_uid: None,
             scroll_to_day: false,
             scroll_to_row: false,
-            focused: false,
             last_sync: std::time::Instant::now(),
             sync_failed,
             settings: false,
@@ -832,21 +826,12 @@ impl App {
         self.today = now.date_naive();
         // Frames are drawn only on input: without this a window left open overnight keeps yesterday.
         ctx.request_repaint_after(until_tomorrow(now.time()));
-        let focused = ctx.input(|i| i.viewport().focused) == Some(true);
-        if should_resync(self.focused, focused, self.last_sync.elapsed()) {
+        let was_focused = self.focus.focused();
+        self.focus.tick(&ctx, self.detached);
+        if should_resync(was_focused, self.focus.focused(), self.last_sync.elapsed()) {
             start_sync(&self.tx, &self.sync_failed, false);
             self.last_sync = std::time::Instant::now();
         }
-        self.blurred = crate::sway_focus::blur_since(self.blurred, self.focused, focused, std::time::Instant::now());
-        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self.click_to_focus.load(std::sync::atomic::Ordering::Relaxed);
-            if crate::sway_focus::closes_on_blur(click_to_focus, self.detached, Some(gone)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus && !self.detached {
-                ctx.request_repaint_after(crate::sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.focused = focused;
         self.handle_keys(&ctx);
         let zoom = ctx.animate_bool_with_time(Id::unique("zoom"), self.details.is_some(), 0.15);
         egui::CentralPanel::default()
@@ -857,9 +842,9 @@ impl App {
                 None => {
                     // The buttons first, at the right; quick add gets the width left of them.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        if window_buttons(ui, self.detached) {
-                            self.detached = detach();
-                        }
+                        let detached = std::cell::Cell::new(self.detached);
+                        rustop_common::window_buttons(ui, "fantical", &detached);
+                        self.detached = detached.get();
                         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| self.quick_add(ui));
                     });
                     ui.add_space(4.0);
@@ -907,14 +892,6 @@ fn back_button(ui: &mut egui::Ui) -> bool {
     clicked
 }
 
-/// Close (rightmost) and, while floating, Detach; returns true if Detach was clicked.
-fn window_buttons(ui: &mut egui::Ui, detached: bool) -> bool {
-    if icon_button(ui, "Close", close_icon).clicked() {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-    }
-    !detached && icon_button(ui, "Detach: move into the workspace as a column", detach_icon).clicked()
-}
-
 /// A square button that paints its own icon, given its ink and the fill under it.
 fn icon_button(ui: &mut egui::Ui, tip: &str, icon: fn(&egui::Painter, egui::Rect, egui::Color32, egui::Color32)) -> egui::Response {
     let t = rustop_common::cur();
@@ -923,35 +900,6 @@ fn icon_button(ui: &mut egui::Ui, tip: &str, icon: fn(&egui::Painter, egui::Rect
     ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
     icon(ui.painter(), rect.shrink(4.0), t.text, v.weak_bg_fill);
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// Maps a point on a 16-unit icon grid into `r`.
-fn grid(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
-    r.min + egui::vec2(x, y) * (r.width() / 16.0)
-}
-
-/// The bar across the top, a window under it, a blue arrow, a docked column;
-/// corners rounded 1 px (same as the weather widget's).
-fn detach_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, fill: egui::Color32) {
-    let t = rustop_common::cur();
-    let s = r.width() / 16.0;
-    let line = egui::Stroke::new(1.1 * s, ink);
-    let arrow = egui::Stroke::new(1.1 * s, t.on(fill, t.blue));
-    let g = |x, y| grid(r, x, y);
-    let rect = |x, y, w, h| egui::Rect::from_min_size(g(x, y), egui::vec2(w, h) * s);
-    p.rect_stroke(rect(11.5, 3.5, 3.0, 11.0), 1.0, line, egui::StrokeKind::Middle);
-    // Out by half the stroke, so the bar reaches the rectangles' outer edges (lines have no caps).
-    p.line_segment([g(0.95, 1.5), g(15.05, 1.5)], line);
-    p.rect_stroke(rect(1.5, 3.5, 5.0, 5.5), 1.0, line, egui::StrokeKind::Middle);
-    p.line_segment([g(7.25, 6.25), g(10.25, 6.25)], arrow);
-    p.add(egui::Shape::line(vec![g(8.75, 4.75), g(10.25, 6.25), g(8.75, 7.75)], arrow));
-}
-
-fn close_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, _: egui::Color32) {
-    let line = egui::Stroke::new(1.5 * r.width() / 16.0, ink);
-    let g = |x, y| grid(r, x, y);
-    p.line_segment([g(3.5, 3.5), g(12.5, 12.5)], line);
-    p.line_segment([g(12.5, 3.5), g(3.5, 12.5)], line);
 }
 
 /// A Nerd Font glyph, centred by its ink: it sits off-centre in its line box.
@@ -974,25 +922,6 @@ fn refresh_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, _: egui::C
 fn refresh_failed_icon(p: &egui::Painter, r: egui::Rect, _: egui::Color32, fill: egui::Color32) {
     let t = rustop_common::cur();
     refresh_icon(p, r, t.on(fill, t.error), fill);
-}
-
-/// Runs `fantical-detach`, which turns this popup into a tiled column (sway).
-fn detach() -> bool {
-    let bin = std::env::var_os("FANTICAL_DETACH").unwrap_or_else(|| {
-        let mut p = std::env::var_os("HOME").unwrap_or_default();
-        p.push("/.local/bin/fantical-detach");
-        p
-    });
-    match std::process::Command::new(&bin).stdin(std::process::Stdio::null()).spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-            true
-        }
-        Err(e) => {
-            eprintln!("fantical: {}: {e}", std::path::Path::new(&bin).display());
-            false
-        }
-    }
 }
 
 #[cfg(test)]

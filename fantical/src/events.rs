@@ -95,13 +95,7 @@ fn config_path(name: &str) -> PathBuf {
 }
 
 fn write_config(name: &str, text: &str) -> std::io::Result<()> {
-    let path = config_path(name);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, path)
+    rustop_common::write_atomic(&config_path(name), text)
 }
 
 /// A set of calendar ids kept in `~/.config/fantical/<name>`, one per line.

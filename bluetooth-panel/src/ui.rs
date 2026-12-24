@@ -1,9 +1,6 @@
 use crate::bt::{self, Bluez, Snapshot, Switch, Tone};
 use crate::worker::{self, Reply, Req};
-use crate::sway_focus;
-use eframe::egui::{self, Align, Color32, Label, Layout, RichText, Sense, Stroke, Vec2};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use eframe::egui::{self, Align, Color32, Label, Layout, RichText};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -18,9 +15,7 @@ pub const WIDTH: f32 = 380.0;
 pub const HEIGHT: f32 = 2.0 * MARGIN + HEADER + LINE + STATUS + 2.0 * GAP;
 
 pub struct App {
-    focused: bool,
-    click_to_focus: Arc<AtomicBool>,
-    blurred: Option<Instant>,
+    focus: rustop_common::Focus,
     tx: Sender<Req>,
     rx: Receiver<Reply>,
     /// The last state read; None until the worker's first reply.
@@ -39,9 +34,7 @@ impl App {
         let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
         let _ = tx.send(Req::Refresh);
         App {
-            focused: false,
-            click_to_focus: sway_focus::click_to_focus(),
-            blurred: None,
+            focus: rustop_common::Focus::new(),
             tx,
             rx,
             snap: None,
@@ -65,24 +58,13 @@ impl App {
         let _ = self.tx.send(req);
     }
 
-    /// Closes after focus is lost, but only when sway focuses on click (see sway_focus).
+    /// Closes after focus is lost, but only when sway focuses on click (see `rustop_common::Focus`).
     /// Refreshes on regaining focus, rate-limited.
     fn tick(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
         let now = Instant::now();
-        if focused && !self.focused && refocus_due(self.last_refresh, now) {
+        if self.focus.tick(ctx, false) && refocus_due(self.last_refresh, now) {
             self.send(Req::Refresh);
         }
-        self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, now);
-        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            if sway_focus::closes_on_blur(click_to_focus, false, Some(gone)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus {
-                ctx.request_repaint_after(sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.focused = focused;
     }
 
     fn follow_up(&mut self, ctx: &egui::Context) {
@@ -105,7 +87,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let on = switch == Switch::On;
                 let enabled = matches!(switch, Switch::On | Switch::Off);
-                if switch != Switch::Hidden && ui.add_enabled_ui(enabled, |ui| toggle(ui, on)).inner.clicked() {
+                if switch != Switch::Hidden && ui.add_enabled_ui(enabled, |ui| rustop_common::toggle(ui, on, "Bluetooth")).inner.clicked() {
                     self.send(Req::Set(!on));
                 }
             });
@@ -176,20 +158,6 @@ fn tone(t: Tone) -> Color32 {
         Tone::Bad => pal.error,
         Tone::Good => pal.ok,
     }
-}
-
-/// The on/off switch: a small pill with a knob (wifi-panel's radio switch).
-fn toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
-    let t = rustop_common::cur();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(34.0, 18.0), Sense::click());
-    let resp = resp.on_hover_text(if on { "Turn Bluetooth off" } else { "Turn Bluetooth on" });
-    let p = ui.painter();
-    let r = rect.height() / 2.0;
-    let (fill, knob) = if on { (t.accent, t.bg) } else { (t.raised, t.on(t.raised, t.dim)) };
-    p.rect(rect, r, fill, Stroke::NONE, egui::StrokeKind::Inside);
-    let cx = if on { rect.right() - r } else { rect.left() + r };
-    p.circle_filled(egui::pos2(cx, rect.center().y), r - 3.0, knob);
-    resp
 }
 
 /// Refocus refreshes at most this often; a toggle schedules its own follow-ups.

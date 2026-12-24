@@ -1120,7 +1120,6 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "eframe",
- "libc",
  "roxmltree",
  "rustop-common",
  "serde_json",

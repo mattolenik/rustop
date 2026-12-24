@@ -112,11 +112,7 @@ impl Layout {
 /// else `$HOME/.config/statusbar/layout.json`.
 pub fn path() -> PathBuf {
     if let Some(p) = std::env::var_os("STATUSBAR_LAYOUT") { return p.into(); }
-    let base = match std::env::var_os("XDG_CONFIG_HOME") {
-        Some(x) => PathBuf::from(x),
-        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"),
-    };
-    base.join("statusbar/layout.json")
+    rustop_common::config_dir().join("statusbar/layout.json")
 }
 
 /// None when the file is missing or unusable; logs one line to stderr only when unusable.
@@ -131,13 +127,9 @@ pub fn load(path: &Path) -> Option<Layout> {
     l
 }
 
-/// Creates the directory, writes `<path>.tmp` beside it, renames into place.
+/// Creates the directory and replaces the file by rename.
 pub fn save(path: &Path, l: &Layout) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    std::fs::write(&tmp, l.to_json())?;
-    std::fs::rename(&tmp, path)
+    rustop_common::write_atomic(path, l.to_json())
 }
 
 /// The right side's layout and its edit state, owned by main.
@@ -199,7 +191,7 @@ mod tests {
         l.toggle(Item::Power);
         save(&file, &l).unwrap(); // creates sub/
         assert_eq!(load(&file), Some(l));
-        assert!(!dir.join("sub/layout.json.tmp").exists());
+        assert_eq!(std::fs::read_dir(dir.join("sub")).unwrap().count(), 1); // no temporary file left
         std::fs::write(&file, "{ truncated").unwrap();
         assert_eq!(load(&file), None); // corrupt
         // A file where the directory should be: the save fails, it doesn't panic.

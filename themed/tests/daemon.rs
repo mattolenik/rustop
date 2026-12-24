@@ -11,7 +11,6 @@ use std::process::{Child, Command, ExitStatus};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use themed::desktop::appearance;
-use themed::lock;
 use themed::proto::{Reply, Request, State, request_at};
 use zbus::blocking::connection::{Builder, Connection};
 use zbus::zvariant::{OwnedValue, Value};
@@ -348,7 +347,7 @@ fn a_second_start_changes_no_choice() {
 fn a_second_start_fails_when_the_running_one_does_not_answer() {
     let mut rig = Rig::new("again-deaf");
     // Holds the lock as a `themed` does that has not made its socket yet.
-    let _lock = lock::acquire(&rig.dir.join("themed.lock"))
+    let _lock = rustop_common::lock::acquire(&rig.dir.join("themed.lock"))
         .unwrap()
         .unwrap();
     assert_eq!(rig.start_again().code(), Some(1));

@@ -91,11 +91,8 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<App> {
 
 pub fn app_dirs() -> Vec<PathBuf> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let home = env("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env("HOME").map(|h| PathBuf::from(h).join(".local/share")));
     let sys = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    home.into_iter()
+    std::iter::once(rustop_common::data_dir())
         .chain(sys.split(':').filter(|s| !s.is_empty()).map(PathBuf::from))
         .map(|d| d.join("applications"))
         .collect()

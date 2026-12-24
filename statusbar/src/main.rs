@@ -3,7 +3,6 @@ mod brightness;
 mod clock;
 mod icons;
 mod layout;
-mod lock;
 mod model;
 mod net;
 mod nightlight;
@@ -27,7 +26,6 @@ use model::{BarState, Update};
 use smithay_client_toolkit::reexports::calloop::channel;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 
@@ -43,12 +41,9 @@ fn save_layout(l: &layout::Layout) {
 }
 
 fn main() -> std::io::Result<()> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
     // One bar per compositor: a second sway (the VNC desktop) shares XDG_RUNTIME_DIR.
     let lock_name = lock_name(&std::env::var("WAYLAND_DISPLAY").unwrap_or_default());
-    let Some(_lock) = lock::acquire(&dir.join(lock_name))? else {
+    let Some(_lock) = rustop_common::lock::acquire(&rustop_common::runtime_dir().join(lock_name))? else {
         return Ok(());
     };
     let (tx, updates) = channel::channel::<Update>();

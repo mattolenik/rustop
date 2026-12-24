@@ -119,7 +119,7 @@ fn w7_click_elsewhere_keeps_it_without_click_to_focus() {
     holds_for("the popup stays open, unfocused", SEC, || app.window().is_some_and(|w| !w.focused));
 }
 
-/// W8: a focus blip shorter than the 150 ms grace (`sway_focus::BLUR_GRACE`) does not close the popup.
+/// W8: a focus blip shorter than the 150 ms grace (in `rustop_common::Focus`) does not close the popup.
 #[test]
 #[ignore = "needs scripts/test-headless"]
 fn w8_a_focus_blip_does_not_close() {

@@ -9,7 +9,6 @@
 //! to every client as one step, so no client sees a record twice or misses one.
 
 use crate::wire::{self, Ask, Entry, Line, Status, Store};
-use crate::lock;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::File;
@@ -31,28 +30,20 @@ const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 /// A client that doesn't take what it is told within this is dropped.
 const CLIENT_WRITE: Duration = Duration::from_secs(5);
 
-fn env_dir(var: &str) -> Option<PathBuf> {
-    std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute())
-}
-
 /// `$XDG_RUNTIME_DIR/signald.sock`.
 pub fn socket_path() -> PathBuf {
-    env_dir("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into()).join("signald.sock")
-}
-
-fn data_home() -> PathBuf {
-    env_dir("XDG_DATA_HOME").unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"))
+    rustop_common::runtime_dir().join("signald.sock")
 }
 
 /// `$XDG_DATA_HOME/signal-panel/log.jsonl`.
 fn log_path() -> PathBuf {
-    data_home().join("signal-panel/log.jsonl")
+    rustop_common::data_dir().join("signal-panel/log.jsonl")
 }
 
 /// `$XDG_DATA_HOME/signal-cli/attachments`: where signal-cli saves what it downloads, each
 /// file under the `id` its event gives.
 pub fn attachments_dir() -> PathBuf {
-    data_home().join("signal-cli/attachments")
+    rustop_common::data_dir().join("signal-cli/attachments")
 }
 
 fn now() -> i64 {
@@ -499,7 +490,7 @@ pub fn run() -> Result<(), String> {
     // SAFETY: umask only sets this process's file mode mask.
     unsafe { libc::umask(0o077) };
     let sock = socket_path();
-    let Some(_lock) = lock::acquire(&sock.with_file_name("signald.lock")).map_err(|e| format!("lock: {e}"))? else {
+    let Some(_lock) = rustop_common::lock::acquire(&sock.with_file_name("signald.lock")).map_err(|e| format!("lock: {e}"))? else {
         return Ok(());
     };
     match std::fs::remove_file(&sock) {

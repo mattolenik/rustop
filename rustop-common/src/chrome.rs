@@ -1,11 +1,12 @@
-//! The window buttons a popup offers: Close, and Detach, which docks it as a column.
-//! Same as the copies in activity-monitor, fantical and weather.
+//! The window buttons a popup offers (Close, and Detach, which docks it as a column) and
+//! other small widgets more than one app draws.
 
 use std::cell::Cell;
 
 /// Close (rightmost: call this in a right-to-left layout) and, while the window is still a
-/// popup, Detach. Detach runs `~/.local/bin/<name>-detach`, which has sway turn the popup
-/// into a tiled column; it is one-way, so `detached` turns true and the button goes away.
+/// popup, Detach. Detach runs `~/.local/bin/<name>-detach` (or the program `$<NAME>_DETACH`
+/// names, as in `FANTICAL_DETACH`), which has sway turn the popup into a tiled column; it is
+/// one-way, so `detached` turns true and the button goes away.
 pub fn window_buttons(ui: &mut egui::Ui, name: &str, detached: &Cell<bool>) {
     if icon_button(ui, "Close", close_icon).clicked() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -55,8 +56,11 @@ fn close_icon(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, _: egui::Col
 
 /// Runs `<name>-detach`; false if it couldn't be started.
 fn detach(name: &str) -> bool {
-    let mut bin = std::env::var_os("HOME").unwrap_or_default();
-    bin.push(format!("/.local/bin/{name}-detach"));
+    let bin = std::env::var_os(detach_var(name)).unwrap_or_else(|| {
+        let mut bin = std::env::var_os("HOME").unwrap_or_default();
+        bin.push(format!("/.local/bin/{name}-detach"));
+        bin
+    });
     match std::process::Command::new(&bin).stdin(std::process::Stdio::null()).spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
@@ -66,5 +70,54 @@ fn detach(name: &str) -> bool {
             eprintln!("{name}: {}: {e}", std::path::Path::new(&bin).display());
             false
         }
+    }
+}
+
+/// The variable that names another program to run for Detach: tests point it at a build.
+fn detach_var(name: &str) -> String {
+    format!("{}_DETACH", name.to_uppercase().replace('-', "_"))
+}
+
+/// The back button: a chevron drawn in the middle of the button, not a font glyph, which
+/// sits off-centre and thin.
+pub fn back_button(ui: &mut egui::Ui) -> egui::Response {
+    let resp = ui.add(egui::Button::new("").min_size(egui::vec2(26.0, 22.0)));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Back"));
+    let ink = ui.style().interact(&resp).fg_stroke.color;
+    let c = resp.rect.center();
+    let points = vec![c + egui::vec2(2.5, -5.0), c + egui::vec2(-2.5, 0.0), c + egui::vec2(2.5, 5.0)];
+    ui.painter().add(egui::Shape::line(points, egui::Stroke::new(2.0, ink)));
+    resp.on_hover_text("Back (Esc)")
+}
+
+/// One line of text, vertically centred on `at` and cut off with … at `width`.
+pub fn clipped(ui: &egui::Ui, at: egui::Pos2, width: f32, text: &str, size: f32, color: egui::Color32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::proportional(size), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(10.0));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    ui.painter().galley(egui::pos2(at.x, at.y - galley.size().y / 2.0), galley, color);
+}
+
+/// The on/off switch: a small pill with a knob. `what` is the thing it turns on, for the
+/// hover text ("Turn Wi-Fi off").
+pub fn toggle(ui: &mut egui::Ui, on: bool, what: &str) -> egui::Response {
+    let t = crate::cur();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 18.0), egui::Sense::click());
+    let resp = resp.on_hover_text(format!("Turn {what} {}", if on { "off" } else { "on" }));
+    let p = ui.painter();
+    let r = rect.height() / 2.0;
+    let (fill, knob) = if on { (t.accent, t.bg) } else { (t.raised, t.on(t.raised, t.dim)) };
+    p.rect(rect, r, fill, egui::Stroke::NONE, egui::StrokeKind::Inside);
+    let cx = if on { rect.right() - r } else { rect.left() + r };
+    p.circle_filled(egui::pos2(cx, rect.center().y), r - 3.0, knob);
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn detach_var_is_the_name_in_capitals() {
+        assert_eq!(super::detach_var("activity-monitor"), "ACTIVITY_MONITOR_DETACH");
+        assert_eq!(super::detach_var("fantical"), "FANTICAL_DETACH");
     }
 }

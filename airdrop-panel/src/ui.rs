@@ -1,8 +1,6 @@
 use crate::bt::{self, Snapshot, Tone};
-use crate::{sway_focus, worker};
+use crate::worker;
 use eframe::egui::{self, Label, RichText};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -16,9 +14,7 @@ pub const WIDTH: f32 = 380.0;
 pub const HEIGHT: f32 = 2.0 * MARGIN + HEADER + STATUS + GAP;
 
 pub struct App {
-    focused: bool,
-    click_to_focus: Arc<AtomicBool>,
-    blurred: Option<Instant>,
+    focus: rustop_common::Focus,
     tx: Sender<()>,
     rx: Receiver<Snapshot>,
     /// The last state read; None until the worker's first reply.
@@ -32,9 +28,7 @@ impl App {
         let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
         let _ = tx.send(());
         App {
-            focused: false,
-            click_to_focus: sway_focus::click_to_focus(),
-            blurred: None,
+            focus: rustop_common::Focus::new(),
             tx,
             rx,
             snap: None,
@@ -42,25 +36,14 @@ impl App {
         }
     }
 
-    /// Closes after focus is lost, but only when sway focuses on click (see sway_focus).
+    /// Closes after focus is lost, but only when sway focuses on click (see `rustop_common::Focus`).
     /// Refreshes on regaining focus, rate-limited: Bluetooth is switched from elsewhere.
     fn tick(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
         let now = Instant::now();
-        if focused && !self.focused && refocus_due(self.last_refresh, now) {
+        if self.focus.tick(ctx, false) && refocus_due(self.last_refresh, now) {
             self.last_refresh = now;
             let _ = self.tx.send(());
         }
-        self.blurred = sway_focus::blur_since(self.blurred, self.focused, focused, now);
-        if let Some(gone) = self.blurred.map(|t| t.elapsed()) {
-            let click_to_focus = self.click_to_focus.load(Ordering::Relaxed);
-            if sway_focus::closes_on_blur(click_to_focus, false, Some(gone)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if click_to_focus {
-                ctx.request_repaint_after(sway_focus::BLUR_GRACE.saturating_sub(gone));
-            }
-        }
-        self.focused = focused;
     }
 }
 
