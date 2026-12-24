@@ -1,10 +1,11 @@
 mod pages;
 mod remote;
 mod ui;
+mod windows;
 
 const APP_ID: &str = "me.olenik.system-settings";
 
-/// `system-settings [themes|statusbar]`: opens the settings on that page, or on the first one.
+/// `system-settings [themes|statusbar|windows]`: opens the settings on that page, or on the first one.
 fn main() -> eframe::Result {
     let page = std::env::args().nth(1).and_then(|word| pages::Page::parse(&word));
     // One window: a second launch shows its page in the open one and brings that forward.

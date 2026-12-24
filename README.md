@@ -253,6 +253,9 @@ for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resi
 for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move position center
 # The settings app is a window of its own: not sticky, so a click on the bar leaves it open
 for_window [app_id="me.olenik.system-settings"] floating enable, resize set 860 640, move position center
+
+# What system-settings' Windows page sets; below your own default_border, gaps and corner_radius lines
+include ~/.config/system-settings/windows.conf
 ```
 
 The bar's line starts [themed](#themed) and waits until it is ready, so the scheme to use is
@@ -926,7 +929,8 @@ or a click on another window, closes it.
 The settings app, opened by **System settings…** in the bar's ♣ menu. Unlike the popups it is a
 window of its own: it stays open when the focus leaves it, a click on the bar does not close it,
 and Escape does nothing. The buttons at its top right are Detach, which makes it a tiled column
-at the nearer edge of the workspace, and Close. Starting it again brings the open window forward. `system-settings themes` and `system-settings statusbar` open it on that page.
+at the nearer edge of the workspace, and Close. Starting it again brings the open window forward. `system-settings themes`, `system-settings statusbar` and
+`system-settings windows` open it on that page.
 
 - **Themes** is the picker of [theme-panel](#theme-panel), with the same mouse and keys, except
   that Enter and Escape do not close anything, so there is no putting back the previous picks.
@@ -940,6 +944,17 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   is lit, and so is that item on the bar, so you can see which one it is; during a drag the
   light stays with the dragged item. That goes to the bar as a message on its socket, not
   through the file.
+- **Windows** has the space between tiled windows, the radius of the windows' corners, and a
+  switch for a space of the same width under the bar. A change shows at once: the page sends it
+  to the running sway. It is also kept, as three sway config lines, in
+  `~/.config/system-settings/windows.conf`, which sway's config must include to have the values
+  after a reload or a login (see [Sway setup](#sway-setup)); the page says so while it does
+  not. The page starts from what sway's config says, so opening it changes nothing. The space
+  between windows is made the way the config above makes it, with a border on each window in
+  the background's colour (so it is an even number, and the borders can still be dragged to
+  resize); only the space under the bar is a sway gap. The sway of the VNC desktop takes the
+  values at its next reload. woodhouse's switcher reads the radius from the file; the bar's
+  menus keep their own.
 
 ## theme-panel
 

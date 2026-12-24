@@ -9,16 +9,18 @@ use std::time::Duration;
 pub enum Page {
     Themes,
     Statusbar,
+    Windows,
 }
 
 impl Page {
-    pub const ALL: [Page; 2] = [Page::Themes, Page::Statusbar];
+    pub const ALL: [Page; 3] = [Page::Themes, Page::Statusbar, Page::Windows];
 
     /// The command-line word: `system-settings statusbar`.
     pub fn word(self) -> &'static str {
         match self {
             Page::Themes => "themes",
             Page::Statusbar => "statusbar",
+            Page::Windows => "windows",
         }
     }
 
@@ -26,6 +28,7 @@ impl Page {
         match self {
             Page::Themes => "Themes",
             Page::Statusbar => "Status bar",
+            Page::Windows => "Windows",
         }
     }
 

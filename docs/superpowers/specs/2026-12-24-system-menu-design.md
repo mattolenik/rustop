@@ -73,6 +73,28 @@ lit on the bar, and said that this needs a real message to the bar.
   with it. An item that is hidden or has nothing to show lights nothing on the bar.
 - The layout still goes through `layout.json` only.
 
+## The Windows page (Matt, later the same day)
+
+Matt asked for a Windows page with the width between windows, the radius of the windows' corners
+and whether there is a space, as wide as between windows, between the windows and the bar. He
+assumed the settings would be written to sway's config, sent to sway, or both.
+
+- **Both** (my call): the page sends the commands to the running sway, so a change shows at
+  once, and writes the same three lines to `~/.config/system-settings/windows.conf`, which sway's
+  config includes, so they hold after a reload. The page does not edit Matt's own config file:
+  that is in his dotfiles, often with changes of his not yet committed. It needs one `include`
+  line there, and says so while sway's config lacks it.
+- **The space between windows stays a border, not a gap** (my call). Matt's config draws a
+  border on each tiled window in the background's colour, hidden at the screen's edges, and
+  notes that the borders can be dragged to resize. The setting is twice `default_border`, so
+  today's 8 px reads back as 8 and nothing changes on opening the page. A true sway gap would
+  look the same on his black background but could not be dragged.
+- The space under the bar is `gaps top`, as wide as the space between windows.
+- The page starts from sway's own config (asked over IPC) with the file's lines after it.
+- Commands go to sway one to a message (see the memory note on commas).
+- woodhouse reads the corner radius from the file too. The bar's menus still draw sway's frame
+  from constants (border 4, radius 8).
+
 ## Not done
 
 - No screenshots of the two apps in the README.

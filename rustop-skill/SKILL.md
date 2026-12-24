@@ -45,6 +45,7 @@ Used as `rustop_common::…`:
 | `back_button(ui)`, `toggle(ui, on, "Wi-Fi")`, `clipped(…)` | the back chevron, the on/off switch, one line of text cut off with … |
 | `run(&argv, limit)` | run a command with a time limit: stdout, or its last error line. It blocks, so call it on a worker thread |
 | `runtime_dir()`, `state_dir()`, `config_dir()`, `data_dir()` | the XDG folders (these are the roots: join your program's name) |
+| `windows_conf()` | the sway lines system-settings' Windows page writes (border, top gap, corner radius): read it to draw to match |
 | `write_atomic(&path, contents)` | write a file through a temporary one and a rename. It **replaces** what is there |
 | `watch_path(path, f)` | call `f`, on another thread, when a file is written, replaced or deleted |
 | `power::{LOCK, SUSPEND, …}`, `power::can_hibernate()` | the session and power commands, and logind's answer on hibernation (blocks) |

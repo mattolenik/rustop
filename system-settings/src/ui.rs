@@ -1,4 +1,5 @@
 use crate::pages::{self, Page};
+use crate::windows::{self, Windows};
 use eframe::egui::{self, Align, Button, Label, Layout, RichText, UiBuilder, vec2, widget_style::WidgetState};
 use rustop_common::bar::{self, Item};
 use std::cell::Cell;
@@ -31,6 +32,12 @@ pub struct App {
     dragging: Option<Item>,
     /// Tells the bar which item the pointer is on in that list.
     bar: crate::remote::BarLink,
+    /// The Windows page: its settings and whether sway's config includes their file, once sway
+    /// has been asked for its config; then an error from asking, or from saving.
+    windows: Option<(Windows, bool)>,
+    windows_error: Option<String>,
+    asked_sway: std::sync::mpsc::Receiver<Result<String, String>>,
+    sway: rustop_common::sway::Commander,
 }
 
 /// A flag that a change to `path` sets, with a repaint.
@@ -54,6 +61,13 @@ impl App {
         }
         // A request from before this window is not for it.
         pages::take_request(&pages::request_file());
+        // The Windows page starts from what sway's config says (`-p` prints the text itself).
+        let (answer, asked_sway) = std::sync::mpsc::channel();
+        let ctx = cc.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let _ = answer.send(rustop_common::run(&["swaymsg", "-p", "-t", "get_config"], std::time::Duration::from_secs(5)));
+            ctx.request_repaint();
+        });
         App {
             page: page.unwrap_or(Page::ALL[0]),
             picker: Picker::new(&cc.egui_ctx),
@@ -64,11 +78,62 @@ impl App {
             detached: Cell::new(false),
             dragging: None,
             bar: crate::remote::BarLink::new(bar::socket_path()),
+            windows: None,
+            windows_error: None,
+            asked_sway,
+            sway: rustop_common::sway::Commander::new("system-settings"),
         }
     }
 
     fn themes(&mut self, ui: &mut egui::Ui) {
         self.picker.show(ui);
+    }
+
+    fn windows(&mut self, ui: &mut egui::Ui) {
+        let t = rustop_common::cur();
+        if let Some(e) = &self.windows_error {
+            ui.add(Label::new(RichText::new(e).color(t.error)).wrap());
+        }
+        let Some((now, included)) = self.windows else { return };
+        let mut w = now;
+        let row = |ui: &mut egui::Ui, name: &str, control: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.horizontal(|ui| {
+                ui.set_height(34.0);
+                ui.allocate_ui_with_layout(vec2(250.0, 34.0), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_width(250.0);
+                    ui.label(RichText::new(name).color(t.text));
+                });
+                control(ui);
+            });
+        };
+        let pixels = |ui: &mut egui::Ui, value: &mut u32, max: u32, step: f64| {
+            ui.spacing_mut().slider_width = 260.0;
+            ui.add(egui::Slider::new(value, 0..=max).step_by(step).suffix(" px"));
+        };
+        ui.add_space(4.0);
+        // Two borders make the space, so it is an even number.
+        row(ui, "Space between windows", &mut |ui| pixels(ui, &mut w.between, windows::BETWEEN_MAX, 2.0));
+        row(ui, "Corner radius", &mut |ui| pixels(ui, &mut w.radius, windows::RADIUS_MAX, 1.0));
+        row(ui, "Space under the status bar", &mut |ui| {
+            if rustop_common::toggle(ui, w.bar_gap, "the space under the status bar").clicked() {
+                w.bar_gap = !w.bar_gap;
+            }
+            ui.label(RichText::new("as wide as between windows").color(t.dim));
+        });
+        if !included {
+            ui.add_space(12.0);
+            let line = format!("include {}", rustop_common::windows_conf().display());
+            let note = format!("These apply at once, but sway forgets them when it reloads: its config does not include the file they are kept in. Add this line to it, below its own border, gaps and corner_radius lines:\n{line}");
+            ui.add(Label::new(RichText::new(note).color(t.warn)).wrap());
+        }
+        if w != now {
+            self.windows = Some((w, included));
+            // Kept first, then shown: a reload of sway must not bring back what was there before.
+            self.windows_error = rustop_common::write_atomic(&rustop_common::windows_conf(), w.conf()).err().map(|e| format!("Could not save the settings: {e}"));
+            for cmd in w.commands() {
+                self.sway.run(cmd);
+            }
+        }
     }
 
     fn statusbar(&mut self, ui: &mut egui::Ui) {
@@ -173,6 +238,17 @@ impl eframe::App for App {
         if self.dragging.is_none() && self.layout_changed.swap(false, Ordering::Relaxed) {
             self.layout = bar::load(&bar::path()).unwrap_or_default();
         }
+        if let Ok(config) = self.asked_sway.try_recv() {
+            let file = rustop_common::windows_conf();
+            match config {
+                // The file's lines come after the config's own, as where it is included.
+                Ok(config) => {
+                    let kept = std::fs::read_to_string(&file).unwrap_or_default();
+                    self.windows = Some((Windows::parse(&format!("{config}\n{kept}")), windows::included(&config, &file)));
+                }
+                Err(e) => self.windows_error = Some(format!("Could not ask sway for its config: {e}")),
+            }
+        }
         if self.asked.swap(false, Ordering::Relaxed)
             && let Some(page) = pages::take_request(&pages::request_file())
         {
@@ -213,6 +289,10 @@ impl eframe::App for App {
                         self.themes(ui)
                     }
                     Page::Statusbar => self.statusbar(ui),
+                    Page::Windows => {
+                        self.bar.highlight(None);
+                        self.windows(ui)
+                    }
                 }
             });
         });

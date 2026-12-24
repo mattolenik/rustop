@@ -32,6 +32,12 @@ pub fn data_dir() -> PathBuf {
     under_home("XDG_DATA_HOME", ".local/share")
 }
 
+/// The sway config lines that system-settings' Windows page writes (space between windows,
+/// corner radius), for sway's config to include and for programs that draw to match.
+pub fn windows_conf() -> PathBuf {
+    config_dir().join("system-settings/windows.conf")
+}
+
 /// Replaces `path` by writing a temporary file beside it and renaming that, so a reader
 /// never sees half a file; creates the folder if needed.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
