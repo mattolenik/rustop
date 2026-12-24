@@ -26,9 +26,9 @@ fn tree(q: &mut Conn) -> io::Result<crate::windows::Snapshot> {
     // Fetched with every snapshot, so a `swaymsg reload` is picked up too.
     let (_, body) = q.request(GET_CONFIG, "")?;
     let c: serde_json::Value = serde_json::from_slice(&body).map_err(io::Error::other)?;
-    // The settings app keeps its Windows page in a file the config includes: its line is the later one.
-    let settings = std::fs::read_to_string(rustop_common::windows_conf()).unwrap_or_default();
-    s.corner_radius = corner_radius(&format!("{}\n{settings}", c["config"].as_str().unwrap_or("")));
+    // The settings app's Windows page sets the radius without touching the config: what it saved counts.
+    let saved = rustop_common::windows::load(&rustop_common::windows::file());
+    s.corner_radius = saved.map_or_else(|| corner_radius(c["config"].as_str().unwrap_or("")), |w| w.radius as f32);
     Ok(s)
 }
 

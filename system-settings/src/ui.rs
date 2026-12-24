@@ -1,5 +1,5 @@
 use crate::pages::{self, Page};
-use crate::windows::{self, Windows};
+use rustop_common::windows::{self, Windows};
 use eframe::egui::{self, Align, Button, Label, Layout, RichText, UiBuilder, vec2, widget_style::WidgetState};
 use rustop_common::bar::{self, Item};
 use std::cell::Cell;
@@ -32,9 +32,9 @@ pub struct App {
     dragging: Option<Item>,
     /// Tells the bar which item the pointer is on in that list.
     bar: crate::remote::BarLink,
-    /// The Windows page: its settings and whether sway's config includes their file, once sway
-    /// has been asked for its config; then an error from asking, or from saving.
-    windows: Option<(Windows, bool)>,
+    /// The Windows page: its settings, as saved or, before anything was, as sway's config has
+    /// them (once sway has answered); then an error from asking sway, or from saving.
+    windows: Option<Windows>,
     windows_error: Option<String>,
     asked_sway: std::sync::mpsc::Receiver<Result<String, String>>,
     sway: rustop_common::sway::Commander,
@@ -78,7 +78,7 @@ impl App {
             detached: Cell::new(false),
             dragging: None,
             bar: crate::remote::BarLink::new(bar::socket_path()),
-            windows: None,
+            windows: windows::load(&windows::file()),
             windows_error: None,
             asked_sway,
             sway: rustop_common::sway::Commander::new("system-settings"),
@@ -94,7 +94,7 @@ impl App {
         if let Some(e) = &self.windows_error {
             ui.add(Label::new(RichText::new(e).color(t.error)).wrap());
         }
-        let Some((now, included)) = self.windows else { return };
+        let Some(now) = self.windows else { return };
         let mut w = now;
         let row = |ui: &mut egui::Ui, name: &str, control: &mut dyn FnMut(&mut egui::Ui)| {
             ui.horizontal(|ui| {
@@ -120,17 +120,14 @@ impl App {
             }
             ui.label(RichText::new("as wide as between windows").color(t.dim));
         });
-        if !included {
-            ui.add_space(12.0);
-            let line = format!("include {}", rustop_common::windows_conf().display());
-            let note = format!("These apply at once, but sway forgets them when it reloads: its config does not include the file they are kept in. Add this line to it, below its own border, gaps and corner_radius lines:\n{line}");
-            ui.add(Label::new(RichText::new(note).color(t.warn)).wrap());
-        }
+        ui.add_space(12.0);
+        let note = "The space between windows is an invisible border on each window: drag it to resize. Changes go to sway at once and are not written to its config; they are set up again at each login, when themed starts.";
+        ui.add(Label::new(RichText::new(note).color(t.dim)).wrap());
         if w != now {
-            self.windows = Some((w, included));
-            // Kept first, then shown: a reload of sway must not bring back what was there before.
-            self.windows_error = rustop_common::write_atomic(&rustop_common::windows_conf(), w.conf()).err().map(|e| format!("Could not save the settings: {e}"));
-            for cmd in w.commands(now) {
+            self.windows = Some(w);
+            // Saved for themed, which sets the windows up again at the next login; sway is told now.
+            self.windows_error = windows::save(&windows::file(), w).err().map(|e| format!("Could not save the settings: {e}"));
+            for cmd in w.commands(Some(now)) {
                 self.sway.run(cmd);
             }
         }
@@ -238,14 +235,12 @@ impl eframe::App for App {
         if self.dragging.is_none() && self.layout_changed.swap(false, Ordering::Relaxed) {
             self.layout = bar::load(&bar::path()).unwrap_or_default();
         }
-        if let Ok(config) = self.asked_sway.try_recv() {
-            let file = rustop_common::windows_conf();
+        // Only for a start with nothing saved: what was saved is what sway was last told.
+        if let Ok(config) = self.asked_sway.try_recv()
+            && self.windows.is_none()
+        {
             match config {
-                // The file's lines come after the config's own, as where it is included.
-                Ok(config) => {
-                    let kept = std::fs::read_to_string(&file).unwrap_or_default();
-                    self.windows = Some((Windows::parse(&format!("{config}\n{kept}")), windows::included(&config, &file)));
-                }
+                Ok(config) => self.windows = Some(Windows::from_sway_config(&config)),
                 Err(e) => self.windows_error = Some(format!("Could not ask sway for its config: {e}")),
             }
         }

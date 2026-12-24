@@ -1,5 +1,6 @@
 mod tools;
 
+use rustop_common::windows;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -43,8 +44,24 @@ fn publish_again() -> Result<(), String> {
     }
 }
 
+/// Puts the saved window settings (system-settings' Windows page) into the sway this `themed`
+/// was started from; sway's config has nothing of them. A sway session starts `themed` at every
+/// login, as the daemon or, when systemd has that running, as the second one that only asks it
+/// to publish again: either way this runs. Without saved settings, or outside a sway session
+/// (systemd starts the daemon before there is one), it does nothing.
+fn set_up_windows() {
+    let Some(saved) = windows::load(&windows::file()) else { return };
+    if std::env::var_os("SWAYSOCK").is_none() {
+        return;
+    }
+    if let Err(e) = rustop_common::sway::run_now(&saved.commands(None), Duration::from_secs(2)) {
+        eprintln!("themed: window settings: {e}");
+    }
+}
+
 /// Serves until killed; if a `themed` is running already, only asks that one to publish again.
 fn run() -> Result<(), String> {
+    set_up_windows();
     let sock = proto::socket_path();
     let lock_path = sock.with_file_name("themed.lock");
     let _lock = match rustop_common::lock::acquire(&lock_path).map_err(|e| format!("lock: {e}"))? {

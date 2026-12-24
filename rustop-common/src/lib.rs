@@ -24,6 +24,8 @@ pub mod sway;
 pub mod state;
 pub mod theme;
 pub mod visuals;
+/// Not re-exported from the root, like `bt`.
+pub mod windows;
 
 pub use chrome::*;
 pub use dirs::*;

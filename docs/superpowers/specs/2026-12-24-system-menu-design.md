@@ -103,6 +103,23 @@ assumed the settings would be written to sway's config, sent to sway, or both.
 - woodhouse reads the corner radius from the file too. The bar's menus still draw sway's frame
   from constants (border 4, radius 8).
 
+### Changed the same night: nothing in sway's config
+
+Matt confirmed the look (an invisible border that makes windows easy to grab, and rounded
+corners) and decided against keeping the settings in sway's config: the page sends them with
+sway commands, and they are set up live when themed starts. So the include file is gone.
+
+- The settings are saved in a file of rustop's own, `~/.config/rustop/windows` (three plain
+  lines), and the model lives in `rustop_common::windows`.
+- `themed` sends the saved settings to the sway it was started from, first thing, on both of its
+  paths: as the daemon, and as the second `themed` that sway's config runs at each login when
+  systemd already has the daemon up. With nothing saved, or no `SWAYSOCK`, it does nothing.
+- A `swaymsg reload` puts back the config's radius (for all windows) and border (for new ones)
+  until `themed` runs again; the space under the bar and the open windows' borders stay. Not
+  solved, since Matt asked for "when themed starts": running `themed` restores them. The bar
+  hears sway's reload event and could run it, if that is wanted.
+- woodhouse takes the radius from the saved file, else from sway's config as before.
+
 ## Not done
 
 - No screenshots of the two apps in the README.

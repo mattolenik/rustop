@@ -253,9 +253,6 @@ for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resi
 for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move position center
 # The settings app is a window of its own: not sticky, so a click on the bar leaves it open
 for_window [app_id="me.olenik.system-settings"] floating enable, resize set 860 640, move position center
-
-# What system-settings' Windows page sets; below your own default_border, gaps and corner_radius lines
-include ~/.config/system-settings/windows.conf
 ```
 
 The bar's line starts [themed](#themed) and waits until it is ready, so the scheme to use is
@@ -945,20 +942,22 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   light stays with the dragged item. That goes to the bar as a message on its socket, not
   through the file.
 - **Windows** has the space between tiled windows, the radius of the windows' corners, and a
-  switch for a space of the same width under the bar. A change shows at once: the page sends it
-  to the running sway. It is also kept, as three sway config lines, in
-  `~/.config/system-settings/windows.conf`, which sway's config must include to have the values
-  after a reload or a login (see [Sway setup](#sway-setup)); the page says so while it does
-  not. The page starts from what sway's config says, so opening it changes nothing. The space
-  between windows is made the way the config above makes it, with a border on each window in
-  the background's colour (so it is an even number, and the borders can still be dragged to
-  resize); only the space under the bar is a sway gap. The radius reaches the windows that are
-  open too, although swayfx by itself gives a new `corner_radius` only to windows opened later:
-  the page sets it from a workspace that is empty for the length of one message, where swayfx
-  resets every window. Nothing shows of that, but a program listening to sway hears a workspace
-  come and go and the focus leave and return at each step of the slider. The sway of the VNC desktop takes the
-  values at its next reload. woodhouse's switcher reads the radius from the file; the bar's
-  menus keep their own.
+  switch for a space of the same width under the bar. The space between windows is made the way
+  the sway config under [Sway setup](#sway-setup) makes it: an invisible border on each window,
+  in the background's colour and hidden at the screen's edges, which is easy to grab and drag to
+  resize. So it is an even number; only the space under the bar is a sway gap.
+
+  **Nothing is written to sway's config.** A change goes to the running sway at once, as sway
+  commands, and is saved in `~/.config/rustop/windows`. [themed](#themed) sends the saved
+  settings to sway each time it starts, which sway's config has it do at every login. Before
+  anything is saved the page shows what sway's config sets, so opening it changes nothing.
+  `swaymsg reload` puts back the config's radius for every window, and its border for windows
+  opened from then on: run `themed` to set the windows up again. The radius reaches the windows
+  that are open too, although swayfx by itself gives a new `corner_radius` only to windows
+  opened later: it is set from a workspace that is empty for the length of one message, where
+  swayfx resets every window. Nothing shows of that, but a program listening to sway hears a
+  workspace come and go and the focus leave and return, at each step of the slider and when
+  themed starts. woodhouse's switcher uses the saved radius; the bar's menus keep their own.
 
 ## theme-panel
 
@@ -1010,6 +1009,11 @@ It switches through [themed](#themed). Without it the list still shows, under th
 and window rule.
 
 ## themed
+
+It also sets the windows up: started from a sway session, `themed` sends that sway the settings
+saved by the Windows page of [system-settings](#system-settings) (space between windows, corner
+radius, space under the bar) before it does anything else. That happens whether it becomes the
+daemon or finds one running, and does nothing when no settings are saved or there is no sway.
 
 The theme daemon, the one writer of the picks, the mode and the scheme in use. It listens on
 `$XDG_RUNTIME_DIR/themed.sock` for four requests: `get` (what is chosen and in use), `choose`
