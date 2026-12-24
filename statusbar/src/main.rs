@@ -17,7 +17,7 @@ mod weather;
 mod wl;
 mod workers;
 #[cfg(test)]
-mod test_util;
+use rustop_common::layer::test_util;
 
 use actions::Action;
 use egui::{ColorImage, TextureHandle, TextureOptions};
@@ -129,7 +129,7 @@ fn main() -> std::io::Result<()> {
         Some(size)
     };
 
-    let commander = sway::Commander::new();
+    let commander = sway::Commander::new("statusbar");
     let mut textures: HashMap<String, TextureHandle> = HashMap::new();
     let shared = state.clone();
     let draw = move |ctx: &egui::Context, frame: &mut wl::Frame| {

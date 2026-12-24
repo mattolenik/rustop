@@ -3,7 +3,7 @@
 
 mod backdrop;
 mod gl;
-mod input;
+use rustop_common::layer::input;
 
 use crate::dbus::{self, Ctx};
 use crate::store::{DISMISSED, Signal};

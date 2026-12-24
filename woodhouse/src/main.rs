@@ -17,7 +17,7 @@ mod sway;
 mod switcher;
 mod system;
 #[cfg(test)]
-mod test_util;
+use rustop_common::layer::test_util;
 mod theme;
 mod thumbs;
 mod ui;

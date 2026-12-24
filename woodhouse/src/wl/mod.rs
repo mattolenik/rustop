@@ -5,7 +5,7 @@ mod capture;
 mod clip;
 mod dmabuf;
 mod gl;
-mod input;
+use rustop_common::layer::input;
 mod keyboard;
 mod thumbs;
 
@@ -190,7 +190,7 @@ pub fn run(daemon: Daemon, updates: channel::Channel<Msg>, tx: channel::Sender<M
         exit: false,
         shown_at: None,
         daemon,
-        commander: Commander::new(),
+        commander: Commander::new("woodhouse"),
         tx,
         watch_poke,
         icon_req,

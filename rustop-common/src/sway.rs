@@ -7,9 +7,11 @@ use std::sync::mpsc;
 
 const MAGIC: &[u8; 6] = b"i3-ipc";
 pub const RUN_COMMAND: u32 = 0;
+pub const GET_WORKSPACES: u32 = 1;
 pub const SUBSCRIBE: u32 = 2;
 pub const GET_TREE: u32 = 4;
 pub const GET_CONFIG: u32 = 9;
+pub const GET_BINDING_STATE: u32 = 12;
 
 pub fn encode(kind: u32, payload: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(14 + payload.len());
@@ -52,6 +54,11 @@ impl Conn {
         self.read_msg()
     }
 
+    /// How long `read_msg` waits for a frame; `None` is for ever.
+    pub fn set_read_timeout(&self, limit: Option<std::time::Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(limit)
+    }
+
     /// True when another frame is already queued (never blocks).
     pub fn pending(&self) -> io::Result<bool> {
         let mut p = libc::pollfd {
@@ -82,7 +89,8 @@ pub fn socket_path() -> Option<PathBuf> {
 pub struct Commander(mpsc::Sender<String>);
 
 impl Commander {
-    pub fn new() -> Commander {
+    /// `name` is the program's, for the line logged when a command is dropped.
+    pub fn new(name: &'static str) -> Commander {
         let (tx, rx) = mpsc::channel::<String>();
         std::thread::spawn(move || {
             let mut conn: Option<Conn> = None;
@@ -96,7 +104,7 @@ impl Commander {
                 })();
                 if let Err(e) = r {
                     conn = None;
-                    eprintln!("woodhouse: dropped sway command {cmd:?}: {e}");
+                    eprintln!("{name}: dropped sway command {cmd:?}: {e}");
                 }
             }
         });

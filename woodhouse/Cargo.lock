@@ -1530,8 +1530,11 @@ name = "rustop-common"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "egui_glow",
+ "khronos-egl",
  "libc",
  "resvg",
+ "smithay-client-toolkit",
 ]
 
 [[package]]

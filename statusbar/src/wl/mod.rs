@@ -5,7 +5,7 @@ mod dmabuf;
 mod gl;
 mod menu;
 mod preview;
-pub mod input;
+pub use rustop_common::layer::input;
 
 use crate::{clock, model::Update};
 use gl::Gl;

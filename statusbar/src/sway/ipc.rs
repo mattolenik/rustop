@@ -1,83 +1,21 @@
 //! sway IPC (i3-ipc framing) client, the event worker and the command runner.
 use super::tree;
+pub use rustop_common::sway::*;
 use crate::model::{ScratchWin, SwayState, Update};
 use serde_json::Value;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
-use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::time::Duration;
 
-const MAGIC: &[u8; 6] = b"i3-ipc";
-pub const RUN_COMMAND: u32 = 0;
-pub const GET_WORKSPACES: u32 = 1;
-pub const SUBSCRIBE: u32 = 2;
-pub const GET_TREE: u32 = 4;
 const SEND_TICK: u32 = 10;
-pub const GET_BINDING_STATE: u32 = 12;
 const EVENT_BIT: u32 = 0x8000_0000;
 const EV_MODE: u32 = EVENT_BIT | 2;
 const EV_WINDOW: u32 = EVENT_BIT | 3;
 
-pub fn encode(kind: u32, payload: &[u8]) -> Vec<u8> {
-    let mut v = Vec::with_capacity(14 + payload.len());
-    v.extend_from_slice(MAGIC);
-    v.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    v.extend_from_slice(&kind.to_le_bytes());
-    v.extend_from_slice(payload);
-    v
-}
-
-pub fn decode_header(buf: &[u8; 14]) -> Option<(u32, u32)> {
-    if &buf[..6] != MAGIC {
-        return None;
-    }
-    Some((
-        u32::from_le_bytes(buf[6..10].try_into().ok()?),
-        u32::from_le_bytes(buf[10..14].try_into().ok()?),
-    ))
-}
-
-pub struct Conn(UnixStream);
-
-impl Conn {
-    pub fn connect(path: &Path) -> io::Result<Conn> {
-        UnixStream::connect(path).map(Conn)
-    }
-
-    fn read_msg(&mut self) -> io::Result<(u32, Vec<u8>)> {
-        let mut h = [0u8; 14];
-        self.0.read_exact(&mut h)?;
-        let (len, kind) = decode_header(&h)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad ipc magic"))?;
-        let mut body = vec![0; len as usize];
-        self.0.read_exact(&mut body)?;
-        Ok((kind, body))
-    }
-
-    pub fn request(&mut self, kind: u32, payload: &str) -> io::Result<(u32, Vec<u8>)> {
-        self.0.write_all(&encode(kind, payload.as_bytes()))?;
-        self.read_msg()
-    }
-
-    pub fn read_event(&mut self) -> io::Result<(u32, Vec<u8>)> {
-        self.read_msg()
-    }
-
-    fn json(&mut self, kind: u32) -> io::Result<Value> {
-        let (_, b) = self.request(kind, "")?;
-        serde_json::from_slice(&b).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-    }
-}
-
-fn socket_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("SWAYSOCK") {
-        return Some(p.into());
-    }
-    let out = std::process::Command::new("sway").arg("--get-socketpath").output().ok()?;
-    let s = String::from_utf8(out.stdout).ok()?;
-    Some(s.trim().into()).filter(|p: &PathBuf| !p.as_os_str().is_empty())
+fn json(q: &mut Conn, kind: u32) -> io::Result<Value> {
+    let (_, b) = q.request(kind, "")?;
+    serde_json::from_slice(&b).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 pub fn spawn_worker(tx: Sender<Update>) {
@@ -103,8 +41,8 @@ fn spawn_worker_at(path: PathBuf, tx: Sender<Update>, backoff: Duration) {
 }
 
 fn snapshot(q: &mut Conn, mode: &str, prev: &mut Vec<ScratchWin>) -> io::Result<SwayState> {
-    let ws = q.json(GET_WORKSPACES)?;
-    let t = q.json(GET_TREE)?;
+    let ws = json(q, GET_WORKSPACES)?;
+    let t = json(q, GET_TREE)?;
     *prev = tree::stable_order(prev, tree::scratch(&t));
     Ok(SwayState {
         workspaces: tree::workspaces(&ws),
@@ -128,13 +66,13 @@ fn session(
     let mut q = Conn::connect(path)?;
     let mut ev = Conn::connect(path)?;
     ev.request(SUBSCRIBE, r#"["workspace","window","mode","tick"]"#)?; // tick: from `place_popup`
-    *mode = q.json(GET_BINDING_STATE)?["name"].as_str().unwrap_or("default").to_string();
+    *mode = json(&mut q, GET_BINDING_STATE)?["name"].as_str().unwrap_or("default").to_string();
     *delay = initial; // connected: reset backoff
     if tx.send(Update::Sway(snapshot(&mut q, mode, prev)?)).is_err() {
         return Ok(());
     }
     loop {
-        let (kind, body) = ev.read_event()?;
+        let (kind, body) = ev.read_msg()?;
         if kind == EV_MODE
             && let Ok(v) = serde_json::from_slice::<Value>(&body)
         {
@@ -173,8 +111,8 @@ fn place_popup(argv: &[String], app_id: &str, center: f32, right: f32) -> io::Re
         let Some(left) = deadline.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) else {
             return Ok(());
         };
-        ev.0.set_read_timeout(Some(left))?;
-        let (kind, body) = match ev.read_event() {
+        ev.set_read_timeout(Some(left))?;
+        let (kind, body) = match ev.read_msg() {
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Ok(()),
             r => r?,
         };
@@ -188,7 +126,7 @@ fn place_popup(argv: &[String], app_id: &str, center: f32, right: f32) -> io::Re
     };
     // sway applies for_window before it sends "new", so the tree has the popup's final width.
     let mut q = Conn::connect(&path)?;
-    let w = tree::width_of(&q.json(GET_TREE)?, id).ok_or_else(|| io::Error::other("window gone"))?;
+    let w = tree::width_of(&json(&mut q, GET_TREE)?, id).ok_or_else(|| io::Error::other("window gone"))?;
     let x = popup_x(center, w as f32, right);
     q.request(RUN_COMMAND, &format!("[con_id={id}] move position {x} 0"))?;
     // sway sends no window event for a move, and the bar's state has where its popups are
@@ -205,7 +143,7 @@ pub fn close_popups(keep: Vec<String>) {
     std::thread::spawn(move || {
         let r = (|| {
             let mut q = Conn::connect(&socket_path().ok_or_else(|| io::Error::other("no sway socket"))?)?;
-            for id in tree::popups(&q.json(GET_TREE)?, &keep) {
+            for id in tree::popups(&json(&mut q, GET_TREE)?, &keep) {
                 q.request(RUN_COMMAND, &format!("[con_id={id}] kill"))?;
             }
             io::Result::Ok(())
@@ -224,7 +162,7 @@ pub fn refocus() {
     std::thread::spawn(|| {
         let r = (|| {
             let mut q = Conn::connect(&socket_path().ok_or_else(|| io::Error::other("no sway socket"))?)?;
-            if let Some(id) = tree::focus_inactive(&q.json(GET_TREE)?) {
+            if let Some(id) = tree::focus_inactive(&json(&mut q, GET_TREE)?) {
                 q.request(RUN_COMMAND, &format!("[con_id={id}] focus"))?;
             }
             io::Result::Ok(())
@@ -235,63 +173,19 @@ pub fn refocus() {
     });
 }
 
-/// Runs sway commands on its own thread; `run` never blocks the caller.
-pub struct Commander(mpsc::Sender<String>);
-
-impl Commander {
-    pub fn new() -> Commander {
-        let (tx, rx) = mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            let mut conn: Option<Conn> = None;
-            for cmd in rx {
-                let r = (|| {
-                    if conn.is_none() {
-                        let p = socket_path().ok_or_else(|| io::Error::other("no sway socket"))?;
-                        conn = Some(Conn::connect(&p)?);
-                    }
-                    conn.as_mut().unwrap().request(RUN_COMMAND, &cmd)
-                })();
-                if let Err(e) = r {
-                    conn = None;
-                    eprintln!("statusbar: dropped sway command {cmd:?}: {e}");
-                }
-            }
-        });
-        Commander(tx)
-    }
-
-    pub fn run(&self, cmd: String) {
-        let _ = self.0.send(cmd);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_util::drain;
     use smithay_client_toolkit::reexports::calloop::channel;
-    use std::os::unix::net::UnixListener;
-
-    #[test]
-    fn encode_roundtrip() {
-        let b = encode(4, b"");
-        assert_eq!(b.len(), 14);
-        assert!(b.starts_with(b"i3-ipc"));
-        assert_eq!(decode_header(b[..14].try_into().unwrap()), Some((0, 4)));
-    }
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
 
     #[test]
     fn popup_x_centres_and_clamps() {
         assert_eq!(popup_x(1000.0, 380.0, 5120.0), 810); // centred
         assert_eq!(popup_x(5050.0, 380.0, 5120.0), 4730); // right edge 10 px in
         assert_eq!(popup_x(50.0, 380.0, 5120.0), 10); // left edge 10 px in
-    }
-
-    #[test]
-    fn decode_rejects_bad_magic() {
-        let mut b = encode(4, b"");
-        b[0] = b'x';
-        assert_eq!(decode_header(b[..14].try_into().unwrap()), None);
     }
 
     fn serve(mut s: UnixStream) {
@@ -339,7 +233,7 @@ mod tests {
     #[ignore]
     fn live_snapshot() {
         let mut q = Conn::connect(&socket_path().unwrap()).unwrap();
-        let n = tree::workspaces(&q.json(GET_WORKSPACES).unwrap()).len();
+        let n = tree::workspaces(&json(&mut q, GET_WORKSPACES).unwrap()).len();
         println!("workspaces: {n}");
         assert!(n >= 1);
     }
