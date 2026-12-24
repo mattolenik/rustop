@@ -2,113 +2,10 @@
 //! does it (desktop file -> icon name -> file in a theme), rasterised to a square.
 //! Lookup code copied from ~/widgets/rustop/statusbar/src/icons.rs.
 use crate::store::Image;
+use rustop_common::icons::{app_dirs, find_desktop, find_icon, icon_name, icon_roots};
 use resvg::tiny_skia::{ColorU8, IntSize, Pixmap, PixmapPaint, Transform};
 use std::fs;
-use std::path::{Path, PathBuf};
-
-/// Value of `key` in the `[Desktop Entry]` section.
-fn entry_value(desktop: &str, key: &str) -> Option<String> {
-    let mut in_entry = false;
-    for line in desktop.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
-        } else if in_entry && let Some((k, v)) = line.split_once('=') && k.trim() == key {
-            return Some(v.trim().to_string());
-        }
-    }
-    None
-}
-
-pub fn icon_name(desktop: &str) -> Option<String> {
-    entry_value(desktop, "Icon").filter(|s| !s.is_empty())
-}
-
-/// `<app_id>.desktop` (case-insensitive) in any dir, else a `StartupWMClass` match.
-pub fn find_desktop(app_id: &str, app_dirs: &[PathBuf]) -> Option<PathBuf> {
-    let files: Vec<PathBuf> = app_dirs
-        .iter()
-        .filter_map(|d| fs::read_dir(d).ok())
-        .flatten()
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "desktop"))
-        .collect();
-    let want = format!("{app_id}.desktop").to_lowercase();
-    let by_name = files.iter().find(|p| {
-        p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase() == want)
-    });
-    by_name
-        .or_else(|| {
-            files.iter().find(|p| {
-                // fs::read_to_string fails on non-UTF-8, which skips the file.
-                fs::read_to_string(p)
-                    .ok()
-                    .and_then(|s| entry_value(&s, "StartupWMClass"))
-                    .is_some_and(|c| c.eq_ignore_ascii_case(app_id))
-            })
-        })
-        .cloned()
-}
-
-/// Icon files of `name` under one theme dir, as (size, path); size 0 = scalable.
-fn theme_candidates(theme_dir: &Path, name: &str) -> Vec<(u32, PathBuf)> {
-    // Layouts: <theme>/<size>/<context> (hicolor: 48x48/apps), <theme>/<context>/<size> (breeze: apps/48).
-    // Every context, not only apps: tray icons live in status/, panel/ and the like.
-    let mut dirs = Vec::new();
-    for top in fs::read_dir(theme_dir).into_iter().flatten().flatten() {
-        let t = top.file_name().to_string_lossy().into_owned();
-        let top_is_size = t == "scalable" || t.starts_with(|c: char| c.is_ascii_digit());
-        for sub in fs::read_dir(top.path()).into_iter().flatten().flatten() {
-            let size = if top_is_size { t.clone() } else { sub.file_name().to_string_lossy().into_owned() };
-            dirs.push((size, sub.path()));
-        }
-    }
-    let mut out = Vec::new();
-    for (sz, dir) in dirs {
-        let size = if sz == "scalable" {
-            0
-        } else {
-            match sz.split('x').next().and_then(|n| n.parse().ok()) {
-                Some(n) if !sz.contains('@') => n,
-                _ => continue,
-            }
-        };
-        for ext in ["svg", "png"] {
-            let p = dir.join(format!("{name}.{ext}"));
-            if p.is_file() {
-                out.push((size, p));
-            }
-        }
-    }
-    out
-}
-
-pub fn find_icon(name: &str, roots: &[PathBuf], themes: &[&str], size: u32) -> Option<PathBuf> {
-    if name.starts_with('/') {
-        return Path::new(name).is_file().then(|| PathBuf::from(name));
-    }
-    for theme in themes {
-        let cands: Vec<_> = roots
-            .iter()
-            .flat_map(|r| theme_candidates(&r.join(theme), name))
-            .collect();
-        if let Some((_, p)) = cands.iter().find(|(s, _)| *s == 0) {
-            return Some(p.clone());
-        }
-        // Smallest size >= requested, else the largest available.
-        let best = cands
-            .iter()
-            .filter(|(s, _)| *s >= size)
-            .min_by_key(|(s, _)| *s)
-            .or_else(|| cands.iter().max_by_key(|(s, _)| *s));
-        if let Some((_, p)) = best {
-            return Some(p.clone());
-        }
-    }
-    ["svg", "png"]
-        .iter()
-        .map(|e| Path::new("/usr/share/pixmaps").join(format!("{name}.{e}")))
-        .find(|p| p.is_file())
-}
+use std::path::Path;
 
 /// Rasterise an SVG or PNG into a `size`x`size` image, scaled to fit.
 pub fn load(path: &Path, size: u32) -> Option<Image> {
@@ -175,17 +72,14 @@ const THEMES: [&str; 3] = ["breeze-dark", "breeze", "hicolor"];
 /// An `app_icon` / `image-path` value (file:// URI, absolute path or theme icon name), or the
 /// icon of desktop entry `desktop` (a file name without `.desktop`), as an image.
 pub fn lookup(icon: &str, desktop: &str, size: u32) -> Option<Image> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let roots = [format!("{home}/.local/share/icons"), "/usr/share/icons".into()].map(PathBuf::from);
     let name = if !icon.is_empty() {
         icon.strip_prefix("file://").unwrap_or(icon).to_string()
     } else if !desktop.is_empty() {
-        let apps = [format!("{home}/.local/share/applications"), "/usr/share/applications".into()].map(PathBuf::from);
-        find_desktop(desktop, &apps).and_then(|d| icon_name(&fs::read_to_string(d).ok()?))?
+        find_desktop(desktop, &app_dirs()).and_then(|d| icon_name(&fs::read_to_string(d).ok()?))?
     } else {
         return None;
     };
-    load(&find_icon(&name, &roots, &THEMES, size)?, size)
+    load(&find_icon(&name, &icon_roots(), &THEMES, size)?, size)
 }
 
 #[cfg(test)]

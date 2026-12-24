@@ -14,7 +14,7 @@ khronos-egl = { version = "6", features = ["dynamic"] }
 wayland-egl = "0.32"
 resvg = { version = "0.46", default-features = false }
 libc = "0.2"
-rustop-common = { path = "../rustop-common" }
+rustop-common = { path = "../rustop-common", features = ["icons"] }
 zbus = "5"
 
 [profile.release]

@@ -4,6 +4,9 @@ pub mod bt;
 pub mod chrome;
 pub mod dirs;
 pub mod focus;
+/// Not re-exported from the root, like `bt`.
+#[cfg(feature = "icons")]
+pub mod icons;
 pub mod lock;
 pub mod palette;
 pub mod run;

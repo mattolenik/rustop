@@ -995,6 +995,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "libc",
+ "resvg",
 ]
 
 [[package]]
@@ -1198,7 +1199,6 @@ dependencies = [
  "egui_glow",
  "khronos-egl",
  "libc",
- "resvg",
  "rustop-common",
  "serde_json",
  "smithay-client-toolkit",

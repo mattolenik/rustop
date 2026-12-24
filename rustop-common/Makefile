@@ -1,7 +1,7 @@
 .PHONY: build test install
 build:
-	cargo build --release
+	cargo build --release --all-features
 test:
-	cargo test
+	cargo test --all-features
 install:
 	@:
