@@ -92,6 +92,14 @@ assumed the settings would be written to sway's config, sent to sway, or both.
 - The space under the bar is `gaps top`, as wide as the space between windows.
 - The page starts from sway's own config (asked over IPC) with the file's lines after it.
 - Commands go to sway one to a message (see the memory note on commas).
+- **The radius reaches open windows live** (Matt asked whether it could). swayfx 0.6 resets
+  the radius of existing windows only when `corner_radius` runs with no window in focus, as on a
+  reload; from IPC with a window in focus only later windows get it, and its source has a TODO
+  for the rest. The page sends `workspace __system-settings; corner_radius N; workspace
+  back_and_forth` as one message: sway draws once a message, so the hop does not show. The cost:
+  listeners get workspace and focus events at each step, and "back and forth" then remembers the
+  helper workspace (Matt's config does not use it). The other way was `swaymsg reload` on
+  releasing the slider, which is heavier and not live.
 - woodhouse reads the corner radius from the file too. The bar's menus still draw sway's frame
   from constants (border 4, radius 8).
 

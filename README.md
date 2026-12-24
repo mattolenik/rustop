@@ -952,7 +952,11 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   not. The page starts from what sway's config says, so opening it changes nothing. The space
   between windows is made the way the config above makes it, with a border on each window in
   the background's colour (so it is an even number, and the borders can still be dragged to
-  resize); only the space under the bar is a sway gap. The sway of the VNC desktop takes the
+  resize); only the space under the bar is a sway gap. The radius reaches the windows that are
+  open too, although swayfx by itself gives a new `corner_radius` only to windows opened later:
+  the page sets it from a workspace that is empty for the length of one message, where swayfx
+  resets every window. Nothing shows of that, but a program listening to sway hears a workspace
+  come and go and the focus leave and return at each step of the slider. The sway of the VNC desktop takes the
   values at its next reload. woodhouse's switcher reads the radius from the file; the bar's
   menus keep their own.
 

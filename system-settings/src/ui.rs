@@ -130,7 +130,7 @@ impl App {
             self.windows = Some((w, included));
             // Kept first, then shown: a reload of sway must not bring back what was there before.
             self.windows_error = rustop_common::write_atomic(&rustop_common::windows_conf(), w.conf()).err().map(|e| format!("Could not save the settings: {e}"));
-            for cmd in w.commands() {
+            for cmd in w.commands(now) {
                 self.sway.run(cmd);
             }
         }

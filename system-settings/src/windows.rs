@@ -17,6 +17,9 @@ pub struct Windows {
     pub bar_gap: bool,
 }
 
+/// The empty workspace the radius is set from (see `commands`); it is gone again at once.
+const RADIUS_WORKSPACE: &str = "__system-settings";
+
 pub const BETWEEN_MAX: u32 = 40;
 pub const RADIUS_MAX: u32 = 24;
 
@@ -59,15 +62,31 @@ impl Windows {
         )
     }
 
-    /// The commands that put the settings into a running sway, one to a message: sent together,
-    /// sway would split them at commas and run the tail on whichever window has the focus.
-    pub fn commands(self) -> Vec<String> {
-        vec![
-            format!("default_border pixel {}", self.border()), // windows opened from now on
-            format!("[tiling] border pixel {}", self.border()), // the tiled ones already open
-            format!("gaps top all set {}", self.top_gap()),
-            format!("corner_radius {}", self.radius),
-        ]
+    /// The messages that take a running sway from `before` to these settings: only what
+    /// changed, so moving one control does not disturb the rest.
+    ///
+    /// Each is one message. The first three hold one command each: joined, sway would split
+    /// them at commas and run the tail on whichever window has the focus.
+    ///
+    /// The radius is three commands in one message, on purpose. swayfx gives a new
+    /// `corner_radius` to the windows that are open only when the command runs with no window in
+    /// focus, as on a reload (its source: "TODO: handle setting per container"); with one in
+    /// focus only windows opened later get it. So the message steps to an empty workspace,
+    /// sets the radius there, and steps back. sway shows nothing in between, since it draws once
+    /// per message, but it does announce the workspace and the focus changes to its listeners.
+    pub fn commands(self, before: Windows) -> Vec<String> {
+        let mut cmds = Vec::new();
+        if self.border() != before.border() {
+            cmds.push(format!("default_border pixel {}", self.border())); // windows opened from now on
+            cmds.push(format!("[tiling] border pixel {}", self.border())); // the tiled ones already open
+        }
+        if self.top_gap() != before.top_gap() {
+            cmds.push(format!("gaps top all set {}", self.top_gap()));
+        }
+        if self.radius != before.radius {
+            cmds.push(format!("workspace {RADIUS_WORKSPACE}; corner_radius {}; workspace back_and_forth", self.radius));
+        }
+        cmds
     }
 }
 
@@ -105,11 +124,21 @@ mod tests {
     }
 
     #[test]
-    fn commands_go_one_to_a_message() {
-        let cmds = Windows { between: 12, radius: 6, bar_gap: true }.commands();
-        assert_eq!(cmds, ["default_border pixel 6", "[tiling] border pixel 6", "gaps top all set 12", "corner_radius 6"]);
+    fn commands_cover_only_what_changed() {
+        let was = Windows { between: 8, radius: 8, bar_gap: false };
+        assert!(was.commands(was).is_empty());
+        // The space between windows: the border of new and of open windows. No commas: sway
+        // would run what follows one on the focused window.
+        let cmds = Windows { between: 12, ..was }.commands(was);
+        assert_eq!(cmds, ["default_border pixel 6", "[tiling] border pixel 6"]);
         assert!(cmds.iter().all(|c| !c.contains([',', ';'])));
-        assert!(Windows { between: 12, radius: 6, bar_gap: false }.commands().contains(&"gaps top all set 0".to_string()));
+        // The space under the bar follows its switch, and the space between windows while it is on.
+        assert_eq!(Windows { bar_gap: true, ..was }.commands(was), ["gaps top all set 8"]);
+        let on = Windows { bar_gap: true, ..was };
+        assert_eq!(Windows { between: 12, ..on }.commands(on), ["default_border pixel 6", "[tiling] border pixel 6", "gaps top all set 12"]);
+        assert_eq!(was.commands(on), ["gaps top all set 0"]);
+        // The radius: one message, set from an empty workspace so that open windows take it.
+        assert_eq!(Windows { radius: 6, ..was }.commands(was), ["workspace __system-settings; corner_radius 6; workspace back_and_forth"]);
     }
 
     #[test]
