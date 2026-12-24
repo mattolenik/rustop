@@ -322,6 +322,18 @@ fn next_shape(ui: &Ui) -> ShapeIdx {
     ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx())
 }
 
+/// The box around everything painted by the shapes in `start..end`.
+fn ink(ui: &Ui, (start, end): (ShapeIdx, ShapeIdx)) -> Rect {
+    let mut all = Rect::NOTHING;
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(ui.layer_id());
+        for i in start.0..end.0 {
+            list.mutate_shape(ShapeIdx(i), |c| all = all.union(c.shape.visual_bounding_rect()));
+        }
+    });
+    all
+}
+
 /// Space between `item` and the divider on its left, where it is not the usual gap.
 fn lead(item: Item) -> Option<f32> {
     match item {
@@ -358,7 +370,11 @@ fn side(ui: &mut Ui, items: &[Item], s: &BarState, icons: &HashMap<String, Textu
         let x1 = edge(ui) - step;
         let rect = Rect::from_x_y_ranges(x0.min(x1)..=x0.max(x1), ui.max_rect().y_range());
         if s.highlight == Some(item) {
-            let lit = rect.expand2(vec2(HIGHLIGHT_PAD, 0.0)).shrink2(vec2(0.0, 7.0));
+            // Around what is painted, not the space laid out for it: an icon's glyph is wider than
+            // its cell and overhangs it on the right, and some items begin with spaces.
+            let ink = ink(ui, (start, next_shape(ui)));
+            let across = if ink.is_positive() { ink.x_range() } else { rect.x_range() };
+            let lit = Rect::from_x_y_ranges(across, rect.y_range()).expand2(vec2(HIGHLIGHT_PAD, 0.0)).shrink2(vec2(0.0, 7.0));
             record("highlight", lit);
             ui.painter().set(under, egui::epaint::RectShape::filled(lit, 6.0, rustop_common::cur().raised));
         }
@@ -909,8 +925,10 @@ mod tests {
         assert!(!apply(&mut s, Update::Highlight(Some(Item::Cpu)))); // no redraw for the same again
         test_rects::clear();
         pass(&ctx, &s, Vec::new());
+        // Around the item's ink, which here lies inside the space laid out for it.
         let (lit, cpu) = (test_rects::get("highlight").unwrap(), test_rects::get("item:cpu").unwrap());
-        assert_eq!((lit.left(), lit.right()), (cpu.left() - HIGHLIGHT_PAD, cpu.right() + HIGHLIGHT_PAD));
+        assert!(lit.width() > 2.0 * HIGHLIGHT_PAD + 10.0, "{lit:?}");
+        assert!(lit.left() >= cpu.left() - HIGHLIGHT_PAD - 1.0 && lit.right() <= cpu.right() + HIGHLIGHT_PAD + 1.0, "{lit:?} {cpu:?}");
         assert!(lit.top() > cpu.top() && lit.bottom() < cpu.bottom());
         // A click still reaches the item.
         let at = cpu.center();
