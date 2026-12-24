@@ -57,7 +57,7 @@ off-screen sway with sample data.
 | [theme-panel](#theme-panel) | Picks the light and dark schemes and which is in use | The bar's theme item |
 | [themed](#themed) | Theme daemon: switches the scheme, tells the desktop light or dark, and can make [other apps follow](#other-apps-follow) | Started by systemd; a Unix socket |
 | `rustop-common` | Not a program: the library the others are built with (colour themes, and the code and scripts more than one of them needs) | |
-| `sway-widget` | Not a program: the Claude skill and templates for writing a new widget | |
+| `rustop-skill` | Not a program: the Claude skill and templates for writing or changing a widget | |
 
 ## Requirements
 
@@ -280,9 +280,10 @@ same rules:
 - **Clicking elsewhere** closes it, but only when sway's config has `focus_follows_mouse no`;
   otherwise the pointer passing over another window would close it. A popup stays open while
   you are in the middle of something: typing a Wi-Fi password, writing a reply.
-- **Detach.** activity-monitor, weather and fantical have a detach button (top right, left of
-  the ×) that turns the popup into a tiled column at the nearer edge of the workspace. A
-  detached window no longer closes on Escape or on a click elsewhere, and cannot be reattached.
+- **Detach.** activity-monitor, weather, fantical, blueferry-panel, signal-panel and theme-panel
+  have a detach button (top right, left of the ×) that turns the popup into a tiled column at
+  the nearer edge of the workspace. A detached window no longer closes on Escape or on a click
+  elsewhere, and cannot be reattached.
 - **Floating and position** come from the `for_window` rules above, not from the programs.
 
 ## Themes
@@ -1007,8 +1008,8 @@ elsewhere, expect to change:
 - **Stand-ins.** `blueferry-panel/scripts/fake-daemon`, `signal-panel/scripts/fake-signal-cli`,
   `brightness-panel/dev/stubs` with `examples/fake_sunsetr`, and `maccel-panel/dev/stubs` let
   those panels run without a phone, a Signal account, a DDC monitor or the driver.
-- **A new widget.** `sway-widget/SKILL.md` describes the conventions and `sway-widget/assets/`
-  holds the templates (single-instance lock, window setup, theme example, toggle scripts).
-  Colours come from `rustop-common`; a widget defines none of its own. Copy another widget's
-  `Makefile`, and name the new widget's scripts in its `install` target, so the root
-  `make build`, `make test` and `make install` pick it up.
+- **A new widget.** `rustop-skill/SKILL.md` describes the conventions and `rustop-skill/assets/`
+  holds the templates (`Cargo.toml`, `main.rs`, `ui.rs`). Colours and shared helpers come from
+  `rustop-common`; a widget defines no colour and copies no helper. Copy another widget's
+  `Makefile`, link its toggle script to the shared one, and name the scripts in its `install`
+  target, so the root `make build`, `make test` and `make install` pick it up.
