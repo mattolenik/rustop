@@ -350,7 +350,8 @@ second. It works only under sway. Running GTK 4 and libadwaita windows also need
 steps](#install), and an app that gets its settings from the portal. That is the normal case, on a
 session bus that can start the portal on demand.
 
-**What it changes on your machine:**
+**What it changes on your machine** (every file and setting, one by one, is
+[listed below](#what-rustops-theming-changes-in-your-home-folder)):
 
 - The GTK theme becomes `Breeze`. The icon theme switches between `breeze` and `breeze-dark`, only
   if yours is one of the two.
@@ -416,6 +417,12 @@ the next sway session, so the two can disagree.
   change sets the one that fits the scheme; any other is left alone. While it runs, it rewrites
   both `colors.css` just after each change, in its own rendering of the same scheme: window, text and
   selection colours are the same; disabled, unfocused and border colours differ.
+- **KDE's own day and night look.** If Plasma's automatic day/night switching is on
+  (`AutomaticLookAndFeel=true` under `[KDE]` in `~/.config/kdeglobals`), `kded6` applies KDE's
+  light or dark look by its own clock while it runs, over rustop's colours. Seen once: the desktop
+  turned light 17 minutes before rustop's sunrise. Use one switcher, not both. To turn KDE's off:
+  `kwriteconfig6 --file kdeglobals --group KDE --key AutomaticLookAndFeel --type bool --notify false`
+  (a Plasma login then no longer switches by itself either).
 - **Left alone:** sway's own colours, the terminal (Herdr's panes do follow) and fonts. KDE
   applications such as Dolphin and Kate, Flatpak, Chromium and Electron apps have not been tried.
 
@@ -464,6 +471,64 @@ Applications set to follow the system's appearance read these, such as libadwait
 and browsers set to follow the device. With [Other apps follow](#other-apps-follow) off, that is all
 they get: sway, the terminal, GTK and Qt colours, contrast and fonts are left as they are. (These
 settings were checked by watching the portal's signals, not with real applications.)
+
+### What rustop's theming changes in your home folder
+
+Every file and setting outside rustop's own that the theming writes, by whose it is. "On" means
+[Other apps follow](#other-apps-follow) is on and the session is sway. `~/.config` stands for
+`$XDG_CONFIG_HOME` and `~/.local/share` for `$XDG_DATA_HOME` where those are set.
+
+**GNOME and GTK** (also read by Budgie, Cinnamon, Xfce and anything else built on GTK):
+
+| File or setting | What rustop does | When | Turning the switch off |
+|---|---|---|---|
+| GNOME setting `org.gnome.desktop.interface color-scheme` | Set to `prefer-dark` or `prefer-light` | At every change between light and dark, switch on or off, in any session | Not put back: rustop keeps setting it |
+| GNOME setting `org.gnome.desktop.interface gtk-theme` | Set to `Breeze` | On, with the Breeze GTK theme installed | Your saved value is put back |
+| GNOME setting `org.gnome.desktop.interface icon-theme` | Set to `breeze` or `breeze-dark` to fit the scheme; only if it already is one of the two | On | Your saved value is put back |
+| GNOME setting `org.gnome.desktop.interface font-name` | One space or two before the size, the other each time; the font is the same | On, after each change of scheme | Changed once more; the spacing you had is not kept |
+| `~/.config/gtk-3.0/colors.css`, `~/.config/gtk-4.0/colors.css` | Replaced with rustop's colours under the names the Breeze theme reads. A symbolic link is replaced by a file; the file it pointed to is left alone | On, with the Breeze GTK theme installed | Your file or link is put back; where you had none, an empty file is left |
+| `~/.config/gtk-4.0/rustop.css` | Written: libadwaita's named colours | On | Emptied, not removed |
+| `~/.config/gtk-3.0/gtk.css`, `~/.config/gtk-4.0/gtk.css` | Lines added at the top, unless already there: `@import 'colors.css';` in both (only with the Breeze GTK theme installed), and `@import 'rustop.css';` in the GTK 4 one. Nothing else in the file is touched. A symbolic link is followed, so the file it points to gains the line | On, the first time | The lines stay |
+
+The GNOME settings are kept by dconf, in `~/.config/dconf/user`; rustop changes them with
+`gsettings` and never writes that file itself. rustop reads `org.gnome.desktop.a11y.interface
+high-contrast` and never writes it.
+
+**KDE and Qt:**
+
+| File or setting | What rustop does | When | Turning the switch off |
+|---|---|---|---|
+| `~/.local/share/color-schemes/RustopA.colors`, `RustopB.colors` | Written: the scheme as a KDE colour scheme. The two take turns | On | The files stay |
+| `~/.config/kdeglobals` | Not written by rustop itself. rustop runs KDE's `plasma-apply-colorscheme`, which copies the scheme's colours into this file and names it under `[General]` `ColorScheme` | On, at each change of scheme | The same tool applies the scheme you had, or Breeze Light if none was named, unless you have chosen another since. A `ColorScheme=` line can remain where there was none |
+
+**The desktop portal** (the [portal steps](#install), which you run yourself; rustop never writes
+these):
+
+| File | What the steps do | Undo |
+|---|---|---|
+| `~/.local/share/xdg-desktop-portal/portals/rustop.portal` | Added: tells the portal that `themed` can answer for settings | Delete it |
+| `~/.config/xdg-desktop-portal/sway-portals.conf` | Added, or replaced with your old one kept beside it as `sway-portals.conf.~1~`: puts `themed` first for settings | Delete it, or put yours back; then restart `xdg-desktop-portal` |
+
+**The Herdr desktop app:**
+
+| File | What rustop does | When | Turning the switch off |
+|---|---|---|---|
+| `~/.config/herdr-app/themes/rustop.json` | Written, whole, by renaming a finished file over it | On, where that folder exists | The file stays, with the last colours |
+
+**rustop's own,** in `~/.local/state/rustop/` (`$XDG_STATE_HOME/rustop/`): `theme` and `choice` (what
+is picked), and while the switch is on `apps-saved`, `apps-saved-gtk3.css` and `apps-saved-gtk4.css`:
+your GTK theme, icon theme, KDE colour scheme and both `colors.css` as they were before the first
+change. Turning the switch off restores from them and removes them.
+
+**Never written by rustop:** `settings.ini` in the GTK folders, `~/.gtkrc-2.0`, `~/.config/xsettingsd/`,
+`~/.config/kdedefaults/`, Qt's `qt5ct`, `qt6ct` and Kvantum settings, Firefox's profile, Herdr's
+`settings.json` and layouts, your sway config, and `high-contrast`. KDE's helper `kded6`, when it is
+running, writes some of these itself: when it starts, `~/.gtkrc-2.0`,
+`~/.config/xsettingsd/xsettingsd.conf` and several GNOME settings (fonts, cursor, icon theme); and
+both `colors.css` again each time the KDE colour scheme changes.
+
+These files are shared: a Plasma, GNOME or Budgie login on the same account reads them too, and
+shows Breeze and rustop's colours until you turn the switch off.
 
 ### From a script
 
