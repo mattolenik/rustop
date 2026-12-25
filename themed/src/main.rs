@@ -1,6 +1,6 @@
 mod tools;
 
-use rustop_common::windows;
+use rustop_common::{sway_settings, windows};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -50,11 +50,20 @@ fn publish_again() -> Result<(), String> {
 /// to publish again: either way this runs. Without saved settings, or outside a sway session
 /// (systemd starts the daemon before there is one), it does nothing.
 fn set_up_windows() {
-    let Some(saved) = windows::load(&windows::file()) else { return };
     if std::env::var_os("SWAYSOCK").is_none() {
         return;
     }
-    if let Err(e) = rustop_common::sway::run_now(&saved.commands(None), Duration::from_secs(2)) {
+    let mut cmds = windows::load(&windows::file()).map(|saved| saved.commands(None)).unwrap_or_default();
+    let more = sway_settings::load(&sway_settings::file());
+    if more != sway_settings::Values::default() {
+        // A border colour is set with the four other colours of its line in sway's config.
+        let config = rustop_common::run(&["swaymsg", "-p", "-t", "get_config"], Duration::from_secs(2)).unwrap_or_default();
+        cmds.extend(more.commands(None, &config));
+    }
+    if cmds.is_empty() {
+        return;
+    }
+    if let Err(e) = rustop_common::sway::run_now(&cmds, Duration::from_secs(2)) {
         eprintln!("themed: window settings: {e}");
     }
 }

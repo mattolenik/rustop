@@ -941,11 +941,27 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   is lit, and so is that item on the bar, so you can see which one it is; during a drag the
   light stays with the dragged item. That goes to the bar as a message on its socket, not
   through the file.
-- **Windows** has the space between tiled windows, the radius of the windows' corners, and a
-  switch for a space of the same width under the bar. The space between windows is made the way
+- **Windows** has its settings on cards, each row a name at the left and its control at the
+  right. **Layout** has the space between tiled windows, a switch for a space of the same width
+  under the bar, and the radius of the windows' corners. **Borders** has the colour of the
+  focused window's border and of the other windows'. **Pointer** has how long a dragged window
+  rests on a spot before the windows rearrange, whether the gap under the pointer is marked as
+  draggable (both are commands of Matt's swayfx fork: `tiling_drag_delay`, `divider_hint`), and
+  whether focus follows the pointer. **Effects** has shadows with their size and colour, blur
+  and its strength, the dimming of unfocused windows, and the length of animations.
+
+  The space between windows is made the way
   the sway config under [Sway setup](#sway-setup) makes it: an invisible border on each window,
   in the background's colour and hidden at the screen's edges, which is easy to grab and drag to
   resize. So it is an even number; only the space under the bar is a sway gap.
+
+  Borders, Effects and all of Pointer but the delay come from one table,
+  `rustop_common::sway_settings`: a setting sway takes over IPC is one more row there. Only the
+  ones that were changed on the page are saved, in `~/.config/rustop/sway-settings`, and sent;
+  for the rest sway's config stands, and the page shows what it has. A border colour is sent
+  with the four other colours of its `client.*` line in sway's config, since sway sets the five
+  together. On stock swayfx `shadows` and `blur` reach only the focused window, and the fork's
+  two commands are refused, unseen.
 
   **Nothing is written to sway's config.** A change goes to the running sway at once, as sway
   commands, and is saved in `~/.config/rustop/windows`. [themed](#themed) sends the saved
@@ -1012,7 +1028,8 @@ and window rule.
 
 It also sets the windows up: started from a sway session, `themed` sends that sway the settings
 saved by the Windows page of [system-settings](#system-settings) (space between windows, corner
-radius, space under the bar) before it does anything else. That happens whether it becomes the
+radius, space under the bar, the drag delay, and whichever of the page's other settings were
+changed there) before it does anything else. That happens whether it becomes the
 daemon or finds one running, and does nothing when no settings are saved or there is no sway.
 
 The theme daemon, the one writer of the picks, the mode and the scheme in use. It listens on

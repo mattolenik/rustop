@@ -1,5 +1,7 @@
 use crate::pages::{self, Page};
+use rustop_common::sway_settings::{self, Kind, Values};
 use rustop_common::windows::{self, Windows};
+use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
 use eframe::egui::{self, Align, Button, Label, Layout, RichText, UiBuilder, vec2, widget_style::WidgetState};
 use rustop_common::bar::{self, Item};
 use std::cell::Cell;
@@ -36,6 +38,11 @@ pub struct App {
     /// them (once sway has answered); then an error from asking sway, or from saving.
     windows: Option<Windows>,
     windows_error: Option<String>,
+    /// The Windows page's other settings: the ones that were set here, as saved.
+    settings: Values,
+    /// And all of them as sway's config has them, once sway has answered: what the page shows
+    /// for a setting that was not set here. With the config's text, which some commands need.
+    sway_config: Option<(Values, String)>,
     asked_sway: std::sync::mpsc::Receiver<Result<String, String>>,
     sway: rustop_common::sway::Commander,
 }
@@ -80,6 +87,8 @@ impl App {
             bar: crate::remote::BarLink::new(bar::socket_path()),
             windows: windows::load(&windows::file()),
             windows_error: None,
+            settings: sway_settings::load(&sway_settings::file()),
+            sway_config: None,
             asked_sway,
             sway: rustop_common::sway::Commander::new("system-settings"),
         }
@@ -91,38 +100,62 @@ impl App {
 
     fn windows(&mut self, ui: &mut egui::Ui) {
         let t = rustop_common::cur();
+        let note = "Changes reach sway at once, and again at each login. A setting never changed here is left as sway's config has it.";
+        ui.add(Label::new(RichText::new(note).color(t.dim)).wrap());
         if let Some(e) = &self.windows_error {
             ui.add(Label::new(RichText::new(e).color(t.error)).wrap());
         }
         let Some(now) = self.windows else { return };
         let mut w = now;
-        let row = |ui: &mut egui::Ui, name: &str, control: &mut dyn FnMut(&mut egui::Ui)| {
-            ui.horizontal(|ui| {
-                ui.set_height(34.0);
-                ui.allocate_ui_with_layout(vec2(250.0, 34.0), Layout::left_to_right(Align::Center), |ui| {
-                    ui.set_min_width(250.0);
-                    ui.label(RichText::new(name).color(t.text));
+        // The table's settings. One that was not set here shows what sway's config has, so there
+        // are none to show until sway has answered.
+        let shown = self.sway_config.as_ref().map(|(config, _)| self.settings.or(*config));
+        let mut next = shown;
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            section(ui, "Layout", |ui| {
+                // Two borders make the space, so it is an even number.
+                setting(ui, "Space between windows", "Invisible borders: drag one to resize", |ui| slider(ui, &mut w.between, 0, windows::BETWEEN_MAX, 2, " px"));
+                setting(ui, "Space under the status bar", "As wide as the space between windows", |ui| {
+                    if rustop_common::toggle(ui, w.bar_gap, "the space under the status bar").clicked() {
+                        w.bar_gap = !w.bar_gap;
+                    }
                 });
-                control(ui);
+                setting(ui, "Corner radius", "", |ui| slider(ui, &mut w.radius, 0, windows::RADIUS_MAX, 1, " px"));
             });
-        };
-        let pixels = |ui: &mut egui::Ui, value: &mut u32, max: u32, step: f64| {
-            ui.spacing_mut().slider_width = 260.0;
-            ui.add(egui::Slider::new(value, 0..=max).step_by(step).suffix(" px"));
-        };
-        ui.add_space(4.0);
-        // Two borders make the space, so it is an even number.
-        row(ui, "Space between windows", &mut |ui| pixels(ui, &mut w.between, windows::BETWEEN_MAX, 2.0));
-        row(ui, "Corner radius", &mut |ui| pixels(ui, &mut w.radius, windows::RADIUS_MAX, 1.0));
-        row(ui, "Space under the status bar", &mut |ui| {
-            if rustop_common::toggle(ui, w.bar_gap, "the space under the status bar").clicked() {
-                w.bar_gap = !w.bar_gap;
+            for group in ["Borders", "Pointer", "Effects"] {
+                if group != "Pointer" && next.is_none() {
+                    continue;
+                }
+                section(ui, group, |ui| {
+                    if group == "Pointer" {
+                        let hint = "Hold still this long and the windows rearrange";
+                        setting(ui, "Window drag delay", hint, |ui| slider(ui, &mut w.drag_delay, windows::DRAG_DELAY_MIN, windows::DRAG_DELAY_MAX, 50, " ms"));
+                    }
+                    let Some(next) = &mut next else { return };
+                    for (s, value) in sway_settings::SETTINGS.iter().zip(&mut next.0).filter(|(s, _)| s.group == group) {
+                        let v = value.get_or_insert(s.default);
+                        setting(ui, s.label, "", |ui| match s.kind {
+                            Kind::Switch => {
+                                if rustop_common::toggle(ui, *v > 0, &s.label.to_lowercase()).clicked() {
+                                    *v = (*v == 0).into();
+                                }
+                            }
+                            Kind::Range { min, max, step, unit } => slider(ui, v, min, max, step, unit),
+                            Kind::Colour { alpha } => {
+                                let [r, g, b, a] = v.to_be_bytes();
+                                let mut colour = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+                                let how = if alpha { Alpha::OnlyBlend } else { Alpha::Opaque };
+                                // Only a pick is taken back: the round trip alone can shift a see-through colour.
+                                if color_edit_button_srgba(ui, &mut colour, how).changed() {
+                                    *v = u32::from_be_bytes(colour.to_srgba_unmultiplied());
+                                }
+                            }
+                        });
+                    }
+                });
             }
-            ui.label(RichText::new("as wide as between windows").color(t.dim));
+            ui.add_space(4.0);
         });
-        ui.add_space(12.0);
-        let note = "The space between windows is an invisible border on each window: drag it to resize. Changes go to sway at once and are not written to its config; they are set up again at each login, when themed starts.";
-        ui.add(Label::new(RichText::new(note).color(t.dim)).wrap());
         if w != now {
             self.windows = Some(w);
             // Saved for themed, which sets the windows up again at the next login; sway is told now.
@@ -131,11 +164,26 @@ impl App {
                 self.sway.run(cmd);
             }
         }
+        if let (Some(next), Some(shown)) = (next, shown)
+            && next != shown
+        {
+            // Only what was moved is saved: the rest stays sway's config's to set.
+            for (saved, (new, old)) in self.settings.0.iter_mut().zip(next.0.iter().zip(shown.0)) {
+                if *new != old {
+                    *saved = *new;
+                }
+            }
+            self.windows_error = sway_settings::save(&sway_settings::file(), self.settings).err().map(|e| format!("Could not save the settings: {e}"));
+            let config = self.sway_config.as_ref().map_or("", |(_, text)| text);
+            for cmd in next.commands(Some(shown), config) {
+                self.sway.run(cmd);
+            }
+        }
     }
 
     fn statusbar(&mut self, ui: &mut egui::Ui) {
         let t = rustop_common::cur();
-        let hint = "What the bar shows, and where. Drag a name to move its item, also to the other side; the bar follows, and this list follows a drag on the bar (right-click an empty part of it and pick Rearrange). An item with nothing to show, like an empty tray, stays off the bar until it has.";
+        let hint = "What the bar shows, and where. Drag a name to move its item, also to the other side; the bar follows. An item with nothing to show, like an empty tray, stays off the bar until it has.";
         ui.add(Label::new(RichText::new(hint).color(t.dim)).wrap());
         if let Some(e) = &self.error {
             ui.colored_label(t.error, e);
@@ -153,10 +201,9 @@ impl App {
                     boundary = heading.rect.center().y;
                 }
                 ui.add_space(2.0);
-                for &item in items {
+                card(ui, |ui| for &item in items {
                     let on = !self.layout.hidden.contains(&item);
                     let lifted = dragging == Some(item);
-                    let fill = if lifted { t.raised } else { t.bg };
                     let under = ui.painter().add(egui::Shape::Noop);
                     let row = ui.horizontal(|ui| {
                         ui.set_height(28.0);
@@ -181,9 +228,9 @@ impl App {
                     let rect = row.response.rect.with_max_x(ui.max_rect().right());
                     rows.push((item, rect.center().y));
                     if lifted {
-                        ui.painter().set(under, egui::epaint::RectShape::filled(rect.expand2(vec2(4.0, 1.0)), 5.0, fill));
+                        ui.painter().set(under, egui::epaint::RectShape::filled(rect.expand2(vec2(4.0, 1.0)), 5.0, t.raised));
                     }
-                }
+                });
             }
             // Near the top or bottom edge a drag scrolls the list, so every place can be reached.
             if let (Some(_), Some(p)) = (dragging, pointer) {
@@ -235,12 +282,13 @@ impl eframe::App for App {
         if self.dragging.is_none() && self.layout_changed.swap(false, Ordering::Relaxed) {
             self.layout = bar::load(&bar::path()).unwrap_or_default();
         }
-        // Only for a start with nothing saved: what was saved is what sway was last told.
-        if let Ok(config) = self.asked_sway.try_recv()
-            && self.windows.is_none()
-        {
+        if let Ok(config) = self.asked_sway.try_recv() {
             match config {
-                Ok(config) => self.windows = Some(Windows::from_sway_config(&config)),
+                Ok(config) => {
+                    // Only for a start with nothing saved: what was saved is what sway was last told.
+                    self.windows.get_or_insert_with(|| Windows::from_sway_config(&config));
+                    self.sway_config = Some((Values::from_sway_config(&config), config));
+                }
                 Err(e) => self.windows_error = Some(format!("Could not ask sway for its config: {e}")),
             }
         }
@@ -297,6 +345,63 @@ impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.picker.finish();
     }
+}
+
+/// Rows of settings on a rounded panel a shade off the window's.
+fn card(ui: &mut egui::Ui, rows: impl FnOnce(&mut egui::Ui)) {
+    let t = rustop_common::cur();
+    egui::Frame::new().fill(t.surface).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        rows(ui);
+    });
+}
+
+/// A group of settings: its name, then its rows on a card.
+fn section(ui: &mut egui::Ui, title: &str, rows: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(6.0);
+    ui.colored_label(rustop_common::cur().subtle, title);
+    ui.add_space(2.0);
+    card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0; // the rows touch, with a line between them
+        rows(ui);
+    });
+}
+
+/// One setting on a card: its name at the left, with `hint` (what it means) smaller under it
+/// unless that is empty, and its control at the right. A line parts it from the row above.
+fn setting(ui: &mut egui::Ui, name: &str, hint: &str, control: impl FnOnce(&mut egui::Ui)) {
+    let t = rustop_common::cur();
+    let height = if hint.is_empty() { 34.0 } else { 46.0 };
+    if ui.cursor().top() > ui.max_rect().top() + 1.0 {
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), (1.0, t.raised));
+    }
+    ui.horizontal(|ui| {
+        ui.set_height(height);
+        // Painted, not laid out: two lines of text centred as one in the row.
+        let (rect, _) = ui.allocate_exact_size(vec2(310.0, height), egui::Sense::hover());
+        let painter = ui.painter().with_clip_rect(rect); // never under the control
+        let mut font = egui::TextStyle::Body.resolve(ui.style());
+        let y = rect.center().y - if hint.is_empty() { 0.0 } else { 8.0 };
+        painter.text(egui::pos2(rect.left(), y), egui::Align2::LEFT_CENTER, name, font.clone(), t.text);
+        if !hint.is_empty() {
+            font.size -= 2.5;
+            painter.text(egui::pos2(rect.left(), y + 16.0), egui::Align2::LEFT_CENTER, hint, font, t.on(t.surface, t.dim));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), control);
+    });
+}
+
+/// A slider with its value in a box after it. Every one is as wide, so they line up in a card.
+fn slider(ui: &mut egui::Ui, value: &mut u32, min: u32, max: u32, step: u32, unit: &str) {
+    ui.allocate_ui_with_layout(vec2(272.0, 24.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().slider_width = 200.0;
+        ui.spacing_mut().interact_size.x = 64.0; // the box's width, whatever the number's
+        // The rail and the box are the card's colour otherwise, and so not to be seen on it
+        let t = rustop_common::cur();
+        let still = &mut ui.visuals_mut().widgets.inactive;
+        (still.bg_fill, still.weak_bg_fill) = (t.raised, t.raised);
+        ui.add(egui::Slider::new(value, min..=max).step_by(step.into()).suffix(unit));
+    });
 }
 
 /// A page's row in the list. The palette is read on every draw; neither it nor a colour is ever stored.

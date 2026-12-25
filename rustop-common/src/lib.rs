@@ -21,6 +21,7 @@ pub mod run;
 pub mod scheme;
 /// Not re-exported from the root, like `bt`.
 pub mod sway;
+pub mod sway_settings;
 pub mod state;
 pub mod theme;
 pub mod visuals;

@@ -1,0 +1,303 @@
+//! More of sway's settings that it takes over IPC, for system-settings' Windows page: the table
+//! of them, the file of rustop's own that keeps the ones that were set there, and the commands
+//! that put them into a running sway. As with `windows`, nothing is written to sway's config:
+//! the page sends a change as it is made, and `themed` sends what is saved when it starts.
+//!
+//! A setting that was never touched on the page is not saved and never sent: sway's config
+//! stands for it. To offer another setting, add a row to `SETTINGS`.
+use std::path::{Path, PathBuf};
+
+pub enum Kind {
+    /// On or off: 1 or 0.
+    Switch,
+    Range { min: u32, max: u32, step: u32, unit: &'static str },
+    /// 0xRRGGBBAA. Without `alpha` it is opaque.
+    Colour { alpha: bool },
+}
+
+pub struct Setting {
+    /// Its command in sway's config, and its line in the saved file.
+    pub key: &'static str,
+    pub label: &'static str,
+    /// The heading it is shown under.
+    pub group: &'static str,
+    pub kind: Kind,
+    /// sway's own value, where its config does not set one.
+    pub default: u32,
+    /// Which word after the command holds it in sway's config: the first, but for the colours
+    /// of `client.*`, where the window's border is the fifth.
+    word: usize,
+    /// A value as sway's config has it (`no`, `0.25`, `#285577`) to the number kept here.
+    read: fn(&str) -> Option<u32>,
+    /// The messages that set it, given sway's config for what the command needs beside it. One
+    /// command each: joined, sway would split them at commas and run the tail on whichever
+    /// window has the focus.
+    send: fn(u32, &str) -> Vec<String>,
+}
+
+fn switch(word: &str) -> Option<u32> {
+    match word {
+        "yes" | "enable" | "enabled" | "on" | "true" | "always" | "1" => Some(1),
+        "no" | "disable" | "disabled" | "off" | "false" | "0" => Some(0),
+        _ => None,
+    }
+}
+
+fn whole(word: &str) -> Option<u32> {
+    word.parse::<f32>().ok().map(|v| v.round() as u32)
+}
+
+/// sway has 0.25 where the page has 25 %.
+fn fraction(word: &str) -> Option<u32> {
+    word.parse::<f32>().ok().map(|v| (v * 100.0).round() as u32)
+}
+
+/// `#rrggbb` or `#rrggbbaa`.
+fn colour(word: &str) -> Option<u32> {
+    let hex = word.strip_prefix('#')?;
+    let v = u32::from_str_radix(hex, 16).ok()?;
+    match hex.len() {
+        6 => Some(v << 8 | 0xff),
+        8 => Some(v),
+        _ => None,
+    }
+}
+
+/// `client.<class>` with the window's border in `border`. The command takes five colours and
+/// has none to set one alone: the other four are the ones in sway's config, or sway's own
+/// (`stock`) where its config has no such line.
+/// shortcut: a config line with fewer than four colours gets sway's own for all four; read
+/// what sway derives for the missing ones when a config is written that way.
+fn client(class: &str, stock: [&str; 4], border: u32, config: &str) -> String {
+    let line = config.lines().filter(|l| l.split_whitespace().next() == Some(class)).next_back();
+    let theirs: Vec<&str> = line.map(|l| l.split_whitespace().skip(1).take(4).collect()).unwrap_or_default();
+    let four = if theirs.len() == 4 && theirs.iter().all(|c| colour(c).is_some()) { theirs } else { stock.to_vec() };
+    format!("{class} {} #{:06x}", four.join(" "), border >> 8)
+}
+
+fn able(on: u32) -> &'static str {
+    if on > 0 { "enable" } else { "disable" }
+}
+
+/// `divider_hint` is Matt's swayfx fork's; another sway refuses it, unseen. The fork also makes
+/// `shadows` and `blur` reach every open window; stock swayfx sets only the focused one.
+pub static SETTINGS: [Setting; 11] = [
+    Setting {
+        key: "client.focused",
+        label: "Border of the focused window",
+        group: "Borders",
+        kind: Kind::Colour { alpha: false },
+        default: 0x285577ff,
+        word: 5,
+        read: colour,
+        send: |v, config| vec![client("client.focused", ["#4c7899", "#285577", "#ffffff", "#2e9ef4"], v, config)],
+    },
+    // A window that is not focused, and the one that was last focused in a container that is not.
+    Setting {
+        key: "client.unfocused",
+        label: "Border of the other windows",
+        group: "Borders",
+        kind: Kind::Colour { alpha: false },
+        default: 0x222222ff,
+        word: 5,
+        read: colour,
+        send: |v, config| vec![client("client.unfocused", ["#333333", "#222222", "#888888", "#292d2e"], v, config), client("client.focused_inactive", ["#333333", "#5f676a", "#ffffff", "#484e50"], v, config)],
+    },
+    Setting { key: "divider_hint", label: "Dividers shown under the pointer", group: "Pointer", kind: Kind::Switch, default: 1, word: 1, read: switch, send: |v, _| vec![format!("divider_hint {}", able(v))] },
+    Setting { key: "focus_follows_mouse", label: "Focus follows the pointer", group: "Pointer", kind: Kind::Switch, default: 1, word: 1, read: switch, send: |v, _| vec![format!("focus_follows_mouse {}", if v > 0 { "yes" } else { "no" })] },
+    Setting { key: "shadows", label: "Shadows", group: "Effects", kind: Kind::Switch, default: 0, word: 1, read: switch, send: |v, _| vec![format!("shadows {}", able(v))] },
+    Setting { key: "shadow_blur_radius", label: "Shadow size", group: "Effects", kind: Kind::Range { min: 0, max: 60, step: 2, unit: " px" }, default: 20, word: 1, read: whole, send: |v, _| vec![format!("shadow_blur_radius {v}")] },
+    Setting { key: "shadow_color", label: "Shadow colour", group: "Effects", kind: Kind::Colour { alpha: true }, default: 0x0000007f, word: 1, read: colour, send: |v, _| vec![format!("shadow_color #{v:08x}")] },
+    Setting { key: "blur", label: "Blur behind see-through windows", group: "Effects", kind: Kind::Switch, default: 0, word: 1, read: switch, send: |v, _| vec![format!("blur {}", able(v))] },
+    Setting { key: "blur_radius", label: "Blur strength", group: "Effects", kind: Kind::Range { min: 0, max: 10, step: 1, unit: "" }, default: 5, word: 1, read: whole, send: |v, _| vec![format!("blur_radius {v}")] },
+    // The first is for windows opened from now on, the second for the ones already open.
+    Setting {
+        key: "default_dim_inactive",
+        label: "Dimming of unfocused windows",
+        group: "Effects",
+        kind: Kind::Range { min: 0, max: 50, step: 5, unit: " %" },
+        default: 0,
+        word: 1,
+        read: fraction,
+        send: |v, _| vec![format!("default_dim_inactive {:.2}", v as f32 / 100.0), format!("[all] dim_inactive {:.2}", v as f32 / 100.0)],
+    },
+    Setting { key: "animation_duration_ms", label: "Animation length", group: "Effects", kind: Kind::Range { min: 0, max: 500, step: 25, unit: " ms" }, default: 0, word: 1, read: whole, send: |v, _| vec![format!("animation_duration_ms {v}")] },
+];
+
+impl Setting {
+    /// Holds a value to what the page can show.
+    fn fit(&self, v: u32) -> u32 {
+        match self.kind {
+            Kind::Switch => v.min(1),
+            Kind::Range { min, max, .. } => v.clamp(min, max),
+            Kind::Colour { alpha: true } => v,
+            Kind::Colour { alpha: false } => v | 0xff,
+        }
+    }
+}
+
+/// A value for each of `SETTINGS`, in its order; `None` where none is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Values(pub [Option<u32>; SETTINGS.len()]);
+
+/// `$XDG_CONFIG_HOME/rustop/sway-settings`: a line for each setting that was set, `shadows 1`,
+/// `shadow_color #0000007f`.
+pub fn file() -> PathBuf {
+    crate::config_dir().join("rustop/sway-settings")
+}
+
+/// The saved settings; none if the file is not there or cannot be read.
+pub fn load(path: &Path) -> Values {
+    std::fs::read_to_string(path).map(|text| Values::from_saved(&text)).unwrap_or_default()
+}
+
+pub fn save(path: &Path, v: Values) -> std::io::Result<()> {
+    crate::write_atomic(path, v.to_saved())
+}
+
+/// The `word`th word after `key` on the last line that starts with it.
+fn last<'a>(text: &'a str, key: &str, word: usize) -> Option<&'a str> {
+    text.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some(key)).then(|| words.nth(word - 1)).flatten()
+        })
+        .next_back()
+}
+
+impl Values {
+    fn from_saved(text: &str) -> Values {
+        Values(std::array::from_fn(|i| last(text, SETTINGS[i].key, 1).and_then(|v| colour(v).or_else(|| v.parse().ok())).map(|v| SETTINGS[i].fit(v))))
+    }
+
+    fn to_saved(self) -> String {
+        SETTINGS
+            .iter()
+            .zip(self.0)
+            .filter_map(|(s, v)| Some(if matches!(s.kind, Kind::Colour { .. }) { format!("{} #{:08x}\n", s.key, v?) } else { format!("{} {}\n", s.key, v?) }))
+            .collect()
+    }
+
+    /// What sway's config sets, and sway's own value for what it does not: a value for each.
+    pub fn from_sway_config(config: &str) -> Values {
+        Values(std::array::from_fn(|i| {
+            let s = &SETTINGS[i];
+            Some(s.fit(last(config, s.key, s.word).and_then(s.read).unwrap_or(s.default)))
+        }))
+    }
+
+    /// These values, and `base`'s where there is none.
+    pub fn or(self, base: Values) -> Values {
+        Values(std::array::from_fn(|i| self.0[i].or(base.0[i])))
+    }
+
+    /// The messages that take a running sway from `before` to these values: only what changed,
+    /// and nothing for a setting without a value. With `None`, where sway's state is not known
+    /// (a start), every setting that has a value. `config` is sway's config's text.
+    pub fn commands(self, before: Option<Values>, config: &str) -> Vec<String> {
+        SETTINGS
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| self.0[i].filter(|&v| before.is_none_or(|b| b.0[i] != Some(v))).map(|v| (s.send)(v, config)))
+            .flatten()
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(key: &str) -> usize {
+        SETTINGS.iter().position(|s| s.key == key).unwrap()
+    }
+
+    fn with(pairs: &[(&str, u32)]) -> Values {
+        let mut v = Values::default();
+        for (key, value) in pairs {
+            v.0[at(key)] = Some(*value);
+        }
+        v
+    }
+
+    /// The colours in Matt's config: black borders, which pass for gaps.
+    const MATTS: &str = "client.focused          #45475a   #45475a    #ffffff   #000000   #000000\nclient.focused_inactive #45475a   #45475a    #cdd6f4   #000000   #000000\nclient.unfocused        #313244   #1e1e2e    #6c7086   #000000   #000000\n";
+
+    fn get(v: Values, key: &str) -> Option<u32> {
+        v.0[at(key)]
+    }
+
+    #[test]
+    fn reads_sways_config_and_sways_own_values() {
+        // Matt's config says these; the rest is as sway starts.
+        let v = Values::from_sway_config(&format!("{MATTS}# shadows disable\nshadows enable\nfocus_follows_mouse no\nshadow_blur_radius 24\nshadow_color #0000007f\n"));
+        assert!(v.0.iter().all(Option::is_some));
+        assert_eq!((get(v, "shadows"), get(v, "focus_follows_mouse"), get(v, "shadow_blur_radius"), get(v, "shadow_color")), (Some(1), Some(0), Some(24), Some(0x7f)));
+        assert_eq!((get(v, "client.focused"), get(v, "client.unfocused")), (Some(0xff), Some(0xff)));
+        let own = Values::from_sway_config("");
+        assert_eq!((get(own, "divider_hint"), get(own, "blur"), get(own, "blur_radius"), get(own, "default_dim_inactive"), get(own, "animation_duration_ms")), (Some(1), Some(0), Some(5), Some(0), Some(0)));
+        assert_eq!((get(own, "client.focused"), get(own, "client.unfocused"), get(own, "shadow_color")), (Some(0x285577ff), Some(0x222222ff), Some(0x7f)));
+        // sway's fractions and floats; the last line counts; out of the page's range is held to it.
+        let v = Values::from_sway_config("default_dim_inactive 0.1\ndefault_dim_inactive 0.25\nanimation_duration_ms 150.0\nblur enable\ndivider_hint disable");
+        assert_eq!((get(v, "default_dim_inactive"), get(v, "animation_duration_ms"), get(v, "blur"), get(v, "divider_hint")), (Some(25), Some(150), Some(1), Some(0)));
+        let v = Values::from_sway_config("default_dim_inactive 0.9\nanimation_duration_ms 4000\nshadows $s\nblur\nfocus_follows_mouse always\nshadow_color red\nclient.focused #111111 #222222 #333333");
+        assert_eq!((get(v, "default_dim_inactive"), get(v, "animation_duration_ms"), get(v, "shadows"), get(v, "blur"), get(v, "focus_follows_mouse")), (Some(50), Some(500), Some(0), Some(0), Some(1)));
+        assert_eq!((get(v, "shadow_color"), get(v, "client.focused")), (Some(0x7f), Some(0x285577ff)));
+    }
+
+    #[test]
+    fn only_what_was_set_is_saved() {
+        let dir = std::env::temp_dir().join(format!("rustop-sway-settings-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("rustop/sway-settings");
+        assert_eq!(load(&path), Values::default()); // nothing saved: nothing is known
+        let v = with(&[("shadows", 0), ("default_dim_inactive", 20), ("client.focused", 0x88c0d0ff), ("shadow_color", 0x10203040)]);
+        save(&path, v).unwrap(); // makes the folder
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "client.focused #88c0d0ff\nshadows 0\nshadow_color #10203040\ndefault_dim_inactive 20\n");
+        assert_eq!(load(&path), v);
+        // A damaged file gives what it still says, in range, and never a panic.
+        std::fs::write(&path, "shadows 7\nblur maybe\nanimation_duration_ms 9000\nclient.focused #12345\nclient.unfocused #abcdef\nnoise\n\n").unwrap();
+        assert_eq!(load(&path), with(&[("shadows", 1), ("animation_duration_ms", 500), ("client.unfocused", 0xabcdefff)]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn untouched_settings_show_what_sway_has() {
+        let sway = Values::from_sway_config("shadows enable\nfocus_follows_mouse no");
+        let shown = with(&[("shadows", 0)]).or(sway);
+        assert_eq!((get(shown, "shadows"), get(shown, "focus_follows_mouse"), get(shown, "divider_hint")), (Some(0), Some(0), Some(1)));
+    }
+
+    #[test]
+    fn commands_cover_only_what_is_set_and_changed() {
+        // A start: what is saved goes, and nothing else, so sway's config stands for the rest.
+        assert!(Values::default().commands(None, "").is_empty());
+        assert_eq!(with(&[("focus_follows_mouse", 0), ("divider_hint", 1)]).commands(None, ""), ["divider_hint enable", "focus_follows_mouse no"]);
+        // A change on the page: that setting only.
+        let was = Values::from_sway_config("");
+        assert!(was.commands(Some(was), "").is_empty());
+        let mut now = was;
+        now.0[at("shadows")] = Some(1);
+        assert_eq!(now.commands(Some(was), ""), ["shadows enable"]);
+        now.0[at("blur")] = Some(1);
+        assert_eq!(now.commands(Some(was), ""), ["shadows enable", "blur enable"]);
+        // Dimming: windows opened later, and the ones open now.
+        assert_eq!(with(&[("default_dim_inactive", 25)]).commands(None, ""), ["default_dim_inactive 0.25", "[all] dim_inactive 0.25"]);
+        assert_eq!(with(&[("animation_duration_ms", 150), ("shadow_blur_radius", 30), ("blur_radius", 3)]).commands(Some(was), ""), ["shadow_blur_radius 30", "blur_radius 3", "animation_duration_ms 150"]);
+        assert_eq!(with(&[("shadow_color", 0x10203040)]).commands(None, ""), ["shadow_color #10203040"]);
+        // No message holds two commands.
+        let all = Values(std::array::from_fn(|i| Some(SETTINGS[i].fit(1)))).commands(None, MATTS);
+        assert!(all.len() == SETTINGS.len() + 2 && all.iter().all(|c| !c.contains([',', ';'])));
+    }
+
+    #[test]
+    fn a_border_colour_keeps_the_other_four_of_its_line() {
+        // sway sets five colours at once: the title bar's stay as the config has them.
+        assert_eq!(with(&[("client.focused", 0x88c0d0ff)]).commands(None, MATTS), ["client.focused #45475a #45475a #ffffff #000000 #88c0d0"]);
+        assert_eq!(with(&[("client.unfocused", 0x112233ff)]).commands(None, MATTS), ["client.unfocused #313244 #1e1e2e #6c7086 #000000 #112233", "client.focused_inactive #45475a #45475a #cdd6f4 #000000 #112233"]);
+        // A config without the line, or with one sway could not have taken whole: sway's own.
+        for config in ["", "client.focused #111111 #222222 #333333", "client.focused a b c d e"] {
+            assert_eq!(with(&[("client.focused", 0x88c0d0ff)]).commands(None, config), ["client.focused #4c7899 #285577 #ffffff #2e9ef4 #88c0d0"], "{config:?}");
+        }
+    }
+}
