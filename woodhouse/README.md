@@ -43,17 +43,18 @@ edge shows where you are in it.
 
 ### Search
 
-Typing fuzzy-searches installed apps, running windows (by title), [snippets](#snippets),
-[session commands](#session-commands), commands on `$PATH`, and ends with a row that
-searches the web with DuckDuckGo in Firefox. Matched letters are highlighted. `!w`, `!aw`,
+Typing fuzzy-searches installed apps, running windows (by title), [snippets](#snippets) and
+[session commands](#session-commands) (these two from the second letter), then lists up to five
+commands on `$PATH` that start with the text, and ends with a row that searches the web with
+DuckDuckGo in Firefox. A command typed with arguments gets a "Run …" row. Matched letters are highlighted. `!w`, `!aw`,
 `!yt` and other DuckDuckGo bangs work in the web row.
 
-Apps you open often rank higher, and that fades: a use counts half as much after 30
+Among equally good matches, apps you open often come first, and that fades: a use counts half as much after 30
 days. Woodhouse also learns what you type for what: once you have picked an app twice
 after typing the start of a word (`fi` → Files), that app leads whenever you type it again;
 the habit fades over a few weeks if you stop.
 
-![Searching "nvim": the Neovim app, two open nvim windows, the nvim command and a web search](docs/screenshots/search.png)
+![Searching "nvim": the Neovim app, other apps that match, three open nvim windows, the nvim command and a web search](docs/screenshots/search.png)
 
 ### Running apps and windows
 
@@ -87,8 +88,9 @@ minute until it works. Until they arrive, currency text searches the web.
 
 Woodhouse keeps what you copy: text (up to 1 MiB) and PNG images (up to 16 MiB), newest
 first, with pinned entries at the top. `;` (or `woodhouse clipboard`, Super+Shift+V) lists
-it; words after the `;` filter it. Enter copies an entry back, Ctrl+S pins or unpins it,
-Ctrl+D deletes it. The right pane shows the whole text or the image. Copying something
+it; words after the `;` filter it by each text's first 200 characters (images never match). Enter copies an entry back, Ctrl+S pins or unpins it,
+Ctrl+D deletes it. The right pane shows the image, or the text's first 16 lines (only its
+first 200 characters when it is over 64 KiB). Copying something
 again moves it to the top.
 
 ![The clipboard history: a pinned note at the top, then four entries; the note shown whole on the right](docs/screenshots/clipboard.png)
@@ -98,7 +100,8 @@ stay. They live in `$XDG_STATE_HOME/woodhouse/clipboard/` (files 0600, folder 07
 Copies that a password manager marks as secret (`x-kde-passwordManagerHint`, as KeePassXC
 and `wl-copy --sensitive` do) are never read or stored; managers that do not mark them
 (Bitwarden, browsers) are recorded like anything else, so set `clipboard_max_items = 0`
-if that matters to you. Only the primary clipboard is kept, not the middle-click selection.
+if that matters to you. Only the regular clipboard is kept, not the
+middle-click (primary) selection.
 
 ### Emoji
 
@@ -113,8 +116,8 @@ sequences) show a smiley but copy fine.
 
 `~/…` or `/…` lists that folder, the last part filtering it (folders first; hidden ones
 only once you type a dot). Tab goes into the selected folder. `'` then words finds files
-by name: in your home folder with `fd` (it skips hidden and git-ignored files unless the
-search has a dot), elsewhere with plocate's database. Enter opens with the default app,
+by name: in your home folder with `fd` (it skips git-ignored files, and hidden ones unless the search has
+a dot), elsewhere with plocate's database; at most 50 are listed. Enter opens with the default app,
 Shift+Enter opens the containing folder, Alt+Enter copies the path, and Ctrl+Enter runs
 the typed text as a command.
 
@@ -154,7 +157,7 @@ used first and minimized ones last. Hold Alt and press Tab to step; release Alt 
 switch. A quick Alt+Tab goes straight to the previous window. When the selected window
 is on screen, it stays undimmed behind the switcher and gets an outline in the accent colour.
 
-![The window switcher with three window thumbnails, the second selected](docs/screenshots/switcher.png)
+![The window switcher with four window thumbnails, the second selected](docs/screenshots/switcher.png)
 
 ## Keys
 
@@ -164,16 +167,18 @@ Launcher:
 |---|---|
 | Enter | Launch the app (or focus it if running), switch to the window, run the command, search the web, open the file, or copy the calculator result, emoji, snippet or clipboard entry |
 | Shift+Enter | Open a second instance of a running app; open a file's folder |
-| Ctrl+Enter | Run the typed text as a shell command |
+| Ctrl+Enter | Run the typed text as a shell command (not in the clipboard and emoji lists) |
 | Alt+Enter | Copy a file's path |
 | Tab | Go into the selected folder; elsewhere the same as Down |
 | Ctrl+S / Ctrl+D | Pin or unpin / delete a clipboard entry |
 | Up / Down | Move the selection; Up on an empty search shows past searches |
+| Shift+Tab, Ctrl+P / Ctrl+N | Same as Up / Down |
 | Ctrl+V, Shift+Insert | Paste the clipboard into the search |
 | Esc | Clear the typed text; on an empty search, close |
 | Click outside | Close |
 
-Switcher: Alt+Tab / Alt+Shift+Tab to step while Alt is held, release Alt to switch.
+Switcher: Alt+Tab / Alt+Shift+Tab or the arrow keys to step while Alt is held; release Alt or press
+Enter to switch; Esc or a click outside cancels.
 
 ## Configuration
 
@@ -184,18 +189,19 @@ written with the defaults on first start and read when the daemon starts, so res
 | Key | Default | What it does |
 |---|---|---|
 | `recent_items_count` | `6` | Recently opened apps listed first on an empty search; `0` lists none |
-| `clipboard_max_items` | `200` | Clipboard entries kept (pinned ones count but are never dropped); `0` records nothing |
+| `clipboard_max_items` | `200` | Clipboard entries kept (pinned ones count but are never dropped); `0` records nothing and deletes the unpinned ones at the next start |
 | `clipboard_days` | `30` | Days an unpinned clipboard entry is kept |
 | `[snippets]` | | `name = text` lines, see [Snippets](#snippets) |
 
 Recently opened apps, usage and search history are kept in `$XDG_STATE_HOME/woodhouse/`
 (`recents.txt`, `history.tsv`, `adaptive.tsv`, `queries.txt`), the clipboard history in
 its `clipboard/` folder. With two sway sessions, the first daemon saves launch history; the other ranks with it but doesn't add to it.
+The same goes for the clipboard: only the first records, pins and deletes.
 
 ## Install
 
 ```sh
-cargo install --path . --root ~/.local
+make install        # into ~/.local/bin
 ```
 
 ## Starting
@@ -212,4 +218,5 @@ cargo clippy --all-targets
 ```
 
 Visual and input tests run on the headless sway (`~/widgets/rustop/statusbar/scripts/headless`,
-see that repo's AGENTS.md), never on the live session.
+see [its AGENTS.md](../statusbar/AGENTS.md)), never on the live session. `examples/keys.rs` types,
+clicks and scrolls there.

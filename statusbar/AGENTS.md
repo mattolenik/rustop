@@ -7,7 +7,7 @@ the live session, `swaymsg seat … cursor` included.
 ## Headless sway
 
 `scripts/headless start` starts a sway with one 5120×1440 output, like the live one. It copies
-the live config's font, borders, gaps and `me.olenik.*` window rules, so popups size and place
+the live config's font, borders and their colours, gaps, corners, shadows and `me.olenik.*` window rules, so popups size and place
 as they do live. It has its own `XDG_RUNTIME_DIR`, so the bar's and the popups' single-instance
 locks never collide with the live ones. Audio uses the real PipeWire/Pulse sockets.
 

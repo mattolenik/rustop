@@ -1,22 +1,36 @@
 # notifications
 
-Matt's notification daemon for sway (replaced mako). It implements the freedesktop
+Matt's notification daemon for sway. It implements the freedesktop
 [Desktop Notifications spec](https://specifications.freedesktop.org/notification/latest-single/)
 1.3: bubbles at the top right, and a panel of recent notifications opened from the bell at
 the statusbar's far right. Rust + egui on a wlr-layer-shell surface (glue from
 `~/widgets/rustop/statusbar`), zbus for D-Bus. Design: `docs/superpowers/specs/2026-12-10-notifications-design.md`.
 
+| Bubbles | Panel |
+|---|---|
+| ![Four notification bubbles](docs/screenshots/bubbles.png) | ![The panel with four entries](docs/screenshots/panel.png) |
+
 ## Install
 
 ```sh
-cargo install --path . --root ~/.local
-install -m755 scripts/notifications-toggle ~/.local/bin/
+make install        # the program and its toggle script, into ~/.local/bin
 install -Dm644 assets/org.freedesktop.Notifications.service ~/.local/share/dbus-1/services/org.freedesktop.Notifications.service
 ```
 
-sway starts it at login (`exec sh -c 'until /home/matt/.local/bin/notifications; do sleep 2; done'`
-in `~/.dotfiles/config/sway/config`), and D-Bus starts it on demand through the service file.
+sway starts it at login (the line is under
+[Sway setup](../README.md#sway-setup); not on a headless sway), and D-Bus starts it on demand through the service file.
 The bar item lives in `~/widgets/rustop/statusbar` (`src/notif.rs`).
+
+## Behaviour
+
+- A bubble stays 4 s (low urgency) or 8 s (normal), or as long as its sender asks; critical ones
+  stay until clicked. One under the pointer waits, then goes 2 s after the pointer leaves. At most
+  five show at once, the newest on top.
+- Left click runs the notification's default action, or else hides the bubble. Right click
+  dismisses it. Other actions are buttons.
+- The panel keeps the last 100, in memory only. A transient notification goes when its bubble
+  does. While the panel is open no bubbles show. Escape or a click elsewhere closes it.
+- Do not disturb hides all bubbles but critical ones, and is off again after a restart.
 
 ## Control
 

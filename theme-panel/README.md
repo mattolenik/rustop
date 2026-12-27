@@ -4,7 +4,7 @@ A small popup for the sway desktop (Rust + eframe, colours from the
 [shared theme](../README.md#themes)) that picks that theme's light scheme, dark scheme and mode,
 and switches through [themed](../themed/README.md).
 
-![The theme picker: the Light, Dark and Auto switch, a ticked Other apps follow, and the themes in two groups with Gruvbox medium ticked](docs/screenshots/theme-panel.png)
+![The theme picker: the Light, Dark and Auto switch, an Other apps follow box, not ticked, and the themes in two groups with Gruvbox medium ticked](docs/screenshots/theme-panel.png)
 
 The switch at the top is the mode. The themes below are in three groups, each sorted by name:
 "Themes" (a light and a dark scheme), "Light" (light only) and "Dark" (dark only). An empty
@@ -55,7 +55,7 @@ Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
 ## Build and install
 
 ```sh
-make install                # theme-panel and theme-panel-toggle into ~/.local/bin
+make install                # theme-panel, theme-panel-toggle and theme-panel-detach into ~/.local/bin
 ```
 
 ## Tests
@@ -71,5 +71,5 @@ A `themed` started there also needs the settings in [its README](../themed/READM
 | File | What it holds |
 |---|---|
 | `src/model.rs` | The list and its groups, the highlight, the picks and mode, and Escape's restore |
-| `src/ui.rs` | The window, and the thread that talks to `themed` |
+| `src/ui.rs` | The picker (`Picker`, also the Themes page of [system-settings](../README.md#system-settings)), the popup's window, and the thread that talks to `themed` |
 | `rustop-common` (`Focus`, `single_instance`) | Shared with the other widgets: close on click-away, single instance |

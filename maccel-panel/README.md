@@ -64,8 +64,7 @@ integer; see Development.
 ## Install
 
 ```sh
-cargo install --path . --root ~/.local
-install -m755 scripts/maccel-panel-toggle ~/.local/bin/
+make install        # the program and its toggle script, into ~/.local/bin
 ```
 
 `maccel-panel-toggle` closes the panel if it is open and starts it otherwise. Bind it to a key or
@@ -77,7 +76,7 @@ bindsym $mod+m exec ~/.local/bin/maccel-panel-toggle
 ```
 
 The position is for a single 5120×1440 output; the window sets its own size (380 px wide, as tall
-as its content). [statusbar](https://github.com/mattolenik/statusbar) opens the panel from its
+as its content). [statusbar](../statusbar/README.md) opens the panel from its
 mouse item and moves it under the icon.
 
 ## Development

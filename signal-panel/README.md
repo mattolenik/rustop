@@ -2,6 +2,8 @@
 
 Signal on the sway desktop, in two programs:
 
+![The Signal panel listing two conversations](docs/screenshots/conversations.png)
+
 - **signald**, a user service that keeps [signal-cli](https://github.com/AsamK/signal-cli)
   running (`signal-cli jsonRpc`), logs what it receives, and sends. It holds everything: the
   connection to Signal, the history, the names.
@@ -50,7 +52,7 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
 
 - Click a conversation to read it. That marks it read here and on your other devices, and
   tells the senders if the account has read receipts on.
-- `+` (or Ctrl+N in the list) starts a new one: type part of a name or of a number, and pick a
+- `+` (or Ctrl+N in the list) starts a new one: type part of a name, or three or more digits of a number, and pick a
   person or a group signal-cli knows (Enter takes the first). A full number with its country
   code, such as `+1 555 222 3333`, can be written to even when no one listed has it. The
   conversation begins with the first message sent.
@@ -61,8 +63,8 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
 - The buttons at the top right: × closes; Detach turns the popup into a tiled column at the
   edge of the workspace (`scripts/signal-panel-detach`). It is one-way, and a detached window closes
   from × only: Escape stops at the list and a click elsewhere leaves it open.
-- Clicking elsewhere closes it when sway focuses on click, except while a reply is typed or
-  being sent.
+- Clicking elsewhere closes it when sway focuses on click, except while a reply or a new-message search is typed, or a
+message is being sent.
 - Without signald it says so, and connects by itself once signald is there.
 
 ## signald
@@ -128,14 +130,14 @@ socat - UNIX-CONNECT:"$XDG_RUNTIME_DIR/signald.sock" | jq -c 'del(.envelope)'
 ## Build and install
 
 ```sh
-make install        # both programs and the toggle script, into ~/.local
+make install        # both programs and the toggle and detach scripts, into ~/.local/bin
 ```
 
 After installing a new signald: `systemctl --user restart signald`.
 
 ## Tests
 
-`cargo test` runs three kinds:
+`cargo test` runs four kinds:
 
 - `src/wire.rs` replays `src/testdata/events.jsonl`: `receive` notifications in signal-cli's
   shape, from its man page and the fields of its `Json*` records. The contact, group, account
@@ -145,6 +147,7 @@ After installing a new signald: `systemctl --user restart signald`.
 - `tests/signald.rs` starts the real `signald` with `scripts/fake-signal-cli` (python3) in
   scratch directories and talks to its socket: two clients, a message arriving, signal-cli
   killed and started again.
+- `src/pictures.rs` decodes pictures and scales them down.
 
 To try the panel without an account, run a signald of your own in scratch directories and
 point the panel at it:

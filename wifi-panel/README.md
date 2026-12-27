@@ -1,12 +1,14 @@
 # wifi-panel
 
-A small Wi-Fi popup for the sway/yambar desktop (Rust + eframe, colours from the [shared theme](../README.md#themes)).
+A small Wi-Fi popup for the sway desktop (Rust + eframe, colours from the [shared theme](../README.md#themes)).
 Lists networks, joins them (saved or new, with password), shows details, disconnects,
 forgets, toggles the radio and rescans. It talks to NetworkManager through `nmcli`.
 
+![The Wi-Fi panel](docs/screenshots/wifi-panel.png)
+
 ## Opening it
 
-Clicking the network item in yambar runs `~/.local/bin/wifi-panel-toggle`, which closes the
+Clicking the network item in the [statusbar](../statusbar/README.md) runs `~/.local/bin/wifi-panel-toggle`, which closes the
 popup (`swaymsg kill`, a graceful close) if it is open and launches it otherwise. A sway
 `for_window` rule for app id `me.olenik.wifi-panel` makes it a floating, sticky 380x392
 window under the bar. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
@@ -18,8 +20,7 @@ close it), except while it is asking for a password, so you can go and copy one.
 ## Build and install
 
 ```sh
-cargo install --path . --root ~/.local
-install -m755 scripts/wifi-panel-toggle ~/.local/bin/
+make install        # the program and its toggle script, into ~/.local/bin
 ```
 
 ## Tests

@@ -45,8 +45,9 @@ Used as `rustop_common::…`:
 | `back_button(ui)`, `toggle(ui, on, "Wi-Fi")`, `clipped(…)` | the back chevron, the on/off switch, one line of text cut off with … |
 | `run(&argv, limit)` | run a command with a time limit: stdout, or its last error line. It blocks, so call it on a worker thread |
 | `runtime_dir()`, `state_dir()`, `config_dir()`, `data_dir()` | the XDG folders (these are the roots: join your program's name) |
-| `windows::{Windows, load, save, file}` | how the windows are set up (space between them, corner radius, space under the bar) and the sway commands for it: saved by system-settings, sent to sway by it and by themed at start |
-| `sway::run_now(&cmds, limit)` | send sway commands and wait for the answers, in a program about to exit |
+| `windows::{Windows, load, save, file}` | how the windows are set up (space between them, border, corner radius, space under the bar, drag delay) and the sway commands for it: saved by system-settings, sent to sway by it and by themed at start |
+| `sway_settings::{SETTINGS, Values, load, save, file}` | the table of sway's other settings on system-settings' Windows page: to offer another, add a row to `SETTINGS` |
+| `sway::run_now(&socket, &cmds, limit)` | send sway commands and wait for the answers, in a program about to exit |
 | `write_atomic(&path, contents)` | write a file through a temporary one and a rename. It **replaces** what is there |
 | `watch_path(path, f)` | call `f`, on another thread, when a file is written, replaced or deleted |
 | `power::{LOCK, SUSPEND, …}`, `power::can_hibernate()` | the session and power commands, and logind's answer on hibernation (blocks) |

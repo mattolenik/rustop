@@ -8,6 +8,8 @@ and the adapter powered and able to advertise (LE advertising instances in
 `bluetoothctl show`). The files themselves go over Wi-Fi (AWDL), which this panel
 doesn't check; `owly doctor` does.
 
+![The AirDrop panel](docs/screenshots/airdrop-panel.png)
+
 It only reads. Switching Bluetooth on and off is bluetooth-panel's job.
 
 ## Opening it
@@ -28,13 +30,11 @@ the window regains focus (at most every 10 s).
 ## Build and install
 
 ```sh
-cargo install --path . --root ~/.local
-install -m755 scripts/airdrop-panel-toggle ~/.local/bin/
+make install        # the program and its toggle script, into ~/.local/bin
 ```
 
 ## Tests
 
 ```sh
 cargo test                  # unit tests, fixtures recorded on this machine
-cargo test -- --ignored     # compares a live snapshot with rfkill and bluetoothctl
 ```

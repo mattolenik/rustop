@@ -6,7 +6,9 @@ and a mode (light, dark or auto), is the one writer of them and of the colour sc
 requests on a Unix socket. In auto it switches at sunrise and sunset. It tells the rest of the
 desktop through the XDG portal's `color-scheme` and `accent-color` and GNOME's `color-scheme`
 setting. When its other-apps switch is on, it also makes Qt 6/KDE, GTK 3, GTK 4 and libadwaita
-apps [follow the scheme](../README.md#other-apps-follow), under sway only. The rustop programs watch the `theme` file, so they keep their colours when the daemon
+apps [follow the scheme](../README.md#other-apps-follow), under sway only. Started from a sway session it first sends
+that sway the window settings saved by [system-settings](../README.md#system-settings), and at each
+change of scheme it gives the borders their new colours. The rustop programs watch the `theme` file, so they keep their colours when the daemon
 is down. The protocol, the files and the behaviour are in [API.md](API.md).
 
 ## Build and install
@@ -35,19 +37,20 @@ starts the unit before it runs `themed`.
 cargo test                  # temporary directories and private buses; needs dbus-daemon
 ```
 
-To run it by hand, keep it away from the real socket, saved choice, colour files, session bus and
-GNOME settings:
+To run it by hand, keep it away from the real socket, saved choice, colour files, session bus,
+sway and GNOME settings:
 
 ```sh
 mkdir -p /tmp/themed-test
-XDG_RUNTIME_DIR=/tmp/themed-test XDG_STATE_HOME=/tmp/themed-test XDG_CONFIG_HOME=/tmp/themed-test \
+env -u SWAYSOCK XDG_RUNTIME_DIR=/tmp/themed-test XDG_STATE_HOME=/tmp/themed-test XDG_CONFIG_HOME=/tmp/themed-test \
 XDG_DATA_HOME=/tmp/themed-test XDG_CACHE_HOME=/tmp/themed-test \
 DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent GSETTINGS_BACKEND=memory cargo run
 ```
 
-Never start it without all of these, on the headless sway either: the saved theme is shared by
-the whole desktop, a `themed` on the real session bus takes over the portal's settings, and it
-runs `gsettings set`.
+Never start it without all of these, on the headless sway either (there, keep that sway's own
+`SWAYSOCK`): the saved theme is shared by the whole desktop, a `themed` on the real session bus
+takes over the portal's settings, it runs `gsettings set`, and with the live `SWAYSOCK` it sends
+window settings to the real sway.
 
 Not verified: the portal part was tested on dbus-daemon, not dbus-broker; no change of the machine's
 clock and no suspend was exercised; and no real GTK or Qt application was watched reacting to the
@@ -58,7 +61,7 @@ Electron apps. The Herdr desktop app was watched at 0.1.18, on an off-screen swa
 
 | File | What it holds |
 |---|---|
-| `src/main.rs` | The single instance, the socket, startup |
+| `src/main.rs` | The single instance, the socket, startup, and the window settings and border colours sent to sway |
 | `src/proto.rs` | The requests and replies, and the client call (`themed::proto`) |
 | `src/choice.rs` | The two picks and the mode, their file, repair and migration |
 | `src/sun.rs` | Sun times from `weatherd` or the clock, and the timer |

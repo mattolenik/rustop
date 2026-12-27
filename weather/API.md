@@ -18,7 +18,7 @@ The daemon takes no arguments and has no config file. It reads `XDG_RUNTIME_DIR`
 ### Transport
 
 - **Address:** a Unix stream socket at `$XDG_RUNTIME_DIR/weatherd.sock`, or `/tmp/weatherd.sock`
-  when `XDG_RUNTIME_DIR` is unset or empty.
+  when `XDG_RUNTIME_DIR` is unset, empty or not an absolute path.
 - **Framing:** send one JSON object followed by `\n`. The daemon answers with one JSON object
   followed by `\n` and closes the connection. Closing your write side in place of the `\n` also
   works.
@@ -374,7 +374,7 @@ the widget and the outlook read it ([src/wmo.rs](src/wmo.rs)).
 ## State file
 
 - **Path:** `$XDG_STATE_HOME/weather/location`, or `~/.local/state/weather/location` when
-  `XDG_STATE_HOME` is unset or empty.
+  `XDG_STATE_HOME` is unset, empty or not an absolute path.
 - **Content:** the watched [Place](#place) as one line of JSON.
 - **Written:** when a `watch` request changes the watched place, by writing a temporary file
   and renaming it, so a reader never sees half a file.

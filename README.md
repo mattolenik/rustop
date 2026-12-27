@@ -1,16 +1,17 @@
 # rustop
 
 A desktop for [sway](https://swaywm.org/) in small native programs: a status bar, a launcher
-and window switcher, a notification daemon, and a set of popups the bar opens (calendar,
-weather, volume, Wi-Fi, Bluetooth, brightness, processes, messages, Signal, power). Everything
+and window switcher, a notification daemon, a settings app, and a set of popups the bar opens
+(calendar, weather, volume, Wi-Fi, Bluetooth, AirDrop, brightness, processes, messages, Signal,
+mouse, themes, about this computer). Everything
 is Rust with [egui](https://github.com/emilk/egui). They share one base16
 [colour theme](#themes) that you can switch while they run, by hand or at sunrise and sunset,
 and are built to use no CPU while they sit idle.
 
 ![The right end of the bar with the calendar popup open under the clock](statusbar/docs/screenshots/desktop.png)
 
-The screenshots, except the theme picker's, predate the theme system and show the earlier fixed
-palette.
+The screenshots show the default theme, Gruvbox medium in dark, and the default window frame: a
+1 px border and corners of 8 px.
 
 Each product is its own Cargo project in its own folder, with its own `Cargo.lock`, tests and
 `Makefile`. This file is the manual for all of them. Every screenshot below was taken on an
@@ -54,7 +55,7 @@ off-screen sway with sample data.
 | [signal-panel](#signal-panel) | Signal conversations, and its daemon `signald` that runs signal-cli | The bar's Signal item |
 | [maccel-panel](#maccel-panel) | Mouse acceleration curve editor | The bar's mouse item |
 | [about-computer](#about-computer) | What this machine is: system, hardware, memory and disk | The bar's ♣ menu |
-| [system-settings](#system-settings) | The settings app: themes, and what the bar shows | The bar's ♣ menu, or Settings… in the bar's right-click menu |
+| [system-settings](#system-settings) | The settings app: themes, what the bar shows, and how windows look | The bar's ♣ menu, or Settings… in the bar's right-click menu |
 | [theme-panel](#theme-panel) | Picks the light and dark schemes and which is in use | The bar's theme item |
 | [themed](#themed) | Theme daemon: switches the scheme, tells the desktop light or dark, and can make [other apps follow](#other-apps-follow) | Started by systemd; a Unix socket |
 | `rustop-common` | Not a program: the library the others are built with (colour themes, and the code and scripts more than one of them needs) | |
@@ -91,24 +92,24 @@ program behind it is installed.
 
 | Product | Programs it runs | Services and files |
 |---|---|---|
-| statusbar | `nmcli`, `pactl`, `wpctl`, `ddcutil`, `sunsetr`, the `*-toggle` scripts, `woodhouse`, `system-settings`; from the ♣ menu `swaylock`, `systemctl`, `swaymsg`, `busctl` | sway IPC, `weatherd`'s socket, the notification daemon on D-Bus, systemd-logind, `/proc`, `/sys/class/rfkill` |
-| woodhouse | `wl-copy`, `wl-paste`, `fd`, `plocate`, `firefox`, `xdg-open`, `busctl`, `systemctl`, `swaylock` | sway IPC; the European Central Bank's daily rates over HTTPS |
+| statusbar | `nmcli`, `pactl`, `wpctl`, `ddcutil`, `sunsetr`, `setsid`, the `*-toggle` scripts, `~/.config/sway/scripts/new-workspace.sh` (the + button; not in this repository), `woodhouse`, `system-settings`; from the ♣ menu `swaylock`, `systemctl`, `swaymsg`, `busctl` | sway IPC, `weatherd`'s socket, the notification daemon on D-Bus, systemd-logind, `/proc`, `/sys/class/rfkill` |
+| woodhouse | `wl-copy`, `wl-paste`, `fd`, `plocate`, `firefox`, `xdg-open`, `busctl`, `systemctl`, `systemd-run`, `setsid`, `swaymsg`, `swaylock`; `ghostty` for terminal apps | sway IPC; the European Central Bank's daily rates over HTTPS |
 | notifications | `busctl` (toggle script) | Session D-Bus, name `org.freedesktop.Notifications` |
 | activity-monitor | | `/proc`, `/sys/block`, `/etc/passwd` |
 | weather | `notify-send` | Open-Meteo and Nominatim over HTTPS, no API key |
-| fantical | `vdirsyncer`, `xdg-open` | Calendars as `.ics` files under `~/.local/share/calendars/fastmail/` |
+| fantical | `vdirsyncer`, `xdg-open` | Calendars as `.ics` files under `~/.local/share/calendars/fastmail/`; when discovering calendars, the CalDAV server over HTTPS, with the account from vdirsyncer's config |
 | volume-panel | `pactl`, `parec`, `playerctl`, `pavucontrol` | PulseAudio, or PipeWire with pipewire-pulse |
 | brightness-panel | `ddcutil`, `sunsetr` | A monitor that answers DDC/CI; sunsetr's event socket |
 | wifi-panel | `nmcli`, `iw`, `ghostty` with `nmtui` | NetworkManager |
-| bluetooth-panel | `bluetoothctl`, `systemctl` | `bluetooth.service`, `/dev/rfkill` |
+| bluetooth-panel | `bluetoothctl`, `systemctl`, `rfkill` | `bluetooth.service`, `/sys/class/rfkill`; permission to write `/dev/rfkill`, for `rfkill` |
 | airdrop-panel | `bluetoothctl`, `systemctl` | `bluetooth.service`; `owly` does the sending |
 | blueferry-panel | `blueferry`, `busctl`, `gdbus` | The [BlueFerry](https://github.com/erikwb/blueferry) backend and a paired iPhone |
-| signal-panel | `signal-cli` (run by `signald`) | `signald`'s socket; a [signal-cli](https://github.com/AsamK/signal-cli) account, registered or linked |
+| signal-panel | `signal-cli` and `notify-send` (run by `signald`), `xdg-open` | `signald`'s socket; a [signal-cli](https://github.com/AsamK/signal-cli) account, registered or linked |
 | maccel-panel | `maccel` | The [maccel](https://github.com/Gnarus-G/maccel) kernel module; your user in the `maccel` group |
 | about-computer | `fastfetch` | |
-| system-settings | `swaymsg` | `themed`'s socket; the bar's `layout.json` and its socket |
+| system-settings | `swaymsg` | `themed`'s socket; the bar's `layout.json` and its socket; sway IPC; `windows` and `sway-settings` in `~/.config/rustop/` |
 | theme-panel | `swaymsg` | `themed`'s socket |
-| themed | `gsettings`; for [other apps](#other-apps-follow) also `systemctl`, `sha1sum`, `plasma-apply-colorscheme` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
+| themed | `gsettings`, `swaymsg` (for the window settings); for [other apps](#other-apps-follow) also `systemctl`, `sha1sum`, `plasma-apply-colorscheme` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
 
 Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
 `wireplumber` (`wpctl`), `playerctl`, `pavucontrol`, `ddcutil`, `bluez-utils`, `vdirsyncer`,
@@ -572,21 +573,21 @@ Left to right:
 |---|---|---|---|
 | ♣ | | Opens the system menu (below) | Always first: it cannot be hidden or moved |
 | Apps | | Opens the [woodhouse](#woodhouse) launcher | |
-| Workspaces | One button each, the focused one lit | Switches to it | Right-click moves the focused window there; the wheel steps through workspaces |
+| Workspaces | One button each, the focused one lit; then sway's binding mode, unless it is the default | Switches to it | Right-click moves the focused window there; the wheel steps through workspaces |
 | ← → + | | Previous, next, new workspace | Right-click on + takes the focused window to the new workspace |
-| Title | The focused window's title | | |
 | Scratchpad | An icon per scratchpad window; hover for a preview | Shows or focuses the window | Right-click puts it back in the layout |
-| Tray | StatusNotifierItem icons with their menus | The app's own action | |
+| Title | The focused window's title | | |
+| Tray | StatusNotifierItem icons | The app's own action, or its menu if it has no action | Right-click opens its menu; middle-click is the app's second action |
 | AirDrop, Bluetooth | State icons | Open [airdrop-panel](#airdrop-panel), [bluetooth-panel](#bluetooth-panel) | Hidden on a machine without a Bluetooth adapter |
-| Network | Wi-Fi name and signal | Opens [wifi-panel](#wifi-panel) | |
+| Network | Wi-Fi name and signal, or "offline"; "wired" with a cable in | Opens [wifi-panel](#wifi-panel) | |
 | CPU, memory | CPU %, memory and swap in use | Open [activity-monitor](#activity-monitor) sorted by CPU or by memory | |
 | Messages | | Opens [blueferry-panel](#blueferry-panel) | |
 | Signal | | Opens [signal-panel](#signal-panel) | |
 | Mouse | | Opens [maccel-panel](#maccel-panel) | |
-| Theme | | Opens [theme-panel](#theme-panel) | |
 | Brightness | Backlight %, or `--` when the monitor does not answer | Opens [brightness-panel](#brightness-panel) | The wheel steps 5 % |
+| Theme | | Opens [theme-panel](#theme-panel) | |
 | Volume | Output volume, mute | Opens [volume-panel](#volume-panel) | The wheel steps 5 %, up to 100 % |
-| Weather | Icon, temperature, and rain about to start ("light rain in 20 min") | Opens [weather](#weather) | Needs `weatherd` |
+| Weather | Icon, temperature, and rain about to start or stop ("light rain in 20 min", "light rain for 20 min") | Opens [weather](#weather) | Needs `weatherd`; `--` without it |
 | Clock | Date and time | Opens [fantical](#fantical) | |
 | Bell | Count of waiting notifications, do not disturb | Opens the [notifications](#notifications) panel | Right-click toggles do not disturb |
 
@@ -597,6 +598,8 @@ Restart…, Hibernate, Shut Down…, Lock Screen and Log Out *you*…. **Restart
 need a second click**: the first turns the row into "Click again to restart" and leaves the menu
 open; Escape, another row or closing the menu calls it off. Sleep, Hibernate and Lock Screen act
 at once. Hibernate is greyed out when systemd-logind says the machine cannot hibernate.
+
+![The system menu open under ♣](statusbar/docs/screenshots/system-menu.png)
 
 **Arranging the bar.** Right-click an empty part of the bar for its menu: Rearrange, and
 Settings…, which opens [system-settings](#system-settings) on its Status bar page, where each
@@ -621,7 +624,7 @@ they start. Apps that only know the old X11 tray need `snixembed`.
 [brightness-panel](#brightness-panel), the bar switches sunsetr to its `day` preset while a
 window on a visible workspace is fullscreen, and back afterwards.
 
-More, including the test hooks and how to go back to yambar: [statusbar/README.md](statusbar/README.md).
+More, including the test hooks: [statusbar/README.md](statusbar/README.md).
 
 ## woodhouse
 
@@ -635,11 +638,12 @@ once, covers fullscreen windows, and shows live window thumbnails.
 | `woodhouse daemon` | The resident process, started by sway |
 | `woodhouse apps` | Show the launcher, or close it if it is showing |
 | `woodhouse windows` / `windows --prev` | Show the switcher, or step to the next or previous window |
-| `woodhouse clipboard` | Show the clipboard history |
+| `woodhouse clipboard` | Show the clipboard history, or close it if it is showing |
 
 **Launcher.** An empty search lists the apps you opened most recently, then the rest by how
-often you open them. Typing fuzzy-searches apps, open windows, snippets, session commands
-(lock, suspend, reboot…) and commands on `$PATH`, and ends with a web search row. Enter on an
+often you open them. Typing fuzzy-searches apps, open windows, snippets and
+session commands (lock, suspend, reboot…), lists commands on `$PATH` that start with the text, and
+ends with a web search row. Enter on an
 app that is already running focuses it; Shift+Enter opens another instance.
 
 What you type first chooses a mode:
@@ -676,7 +680,7 @@ panel of the recent ones.
 
 | Bubbles | Panel |
 |---|---|
-| ![Three notification bubbles](notifications/docs/screenshots/bubbles.png) | ![The notifications panel with four entries](notifications/docs/screenshots/panel.png) |
+| ![Four notification bubbles](notifications/docs/screenshots/bubbles.png) | ![The notifications panel with four entries](notifications/docs/screenshots/panel.png) |
 
 - In the panel, × dismisses one notification and **Clear all** dismisses the lot.
 - **Do not disturb** (in the panel, or right-click the bell) stops the bubbles, except for
@@ -687,7 +691,7 @@ panel of the recent ones.
   `/org/freedesktop/Notifications`: `TogglePanel`, `ToggleDnd`, `GetState` (count, do not
   disturb) and the signal `StateChanged`.
 
-Only one notification daemon can own the D-Bus name, so stop mako, dunst or another one first.
+Only one notification daemon can own the D-Bus name, so stop any other one first.
 
 ## activity-monitor
 
@@ -706,7 +710,7 @@ processes in it; expanded, it shows its own values. 100 % CPU is one busy core.
 | To | Do this |
 |---|---|
 | Sort | Click the PID, Name, CPU% or Mem heading; click again to reverse |
-| Expand or collapse | Click the ▸ or ▾, or select the row and press Right or Left |
+| Expand or collapse | Click the ▸ or ▾, or select the row and press Right or Left (not while filtering) |
 | Filter | Type; matches by process name, with their parents kept in view |
 | Show kernel threads | Tick the box beside the filter |
 | End a process | Select it, then **Kill** or Delete (SIGTERM, that process only) |
@@ -717,7 +721,7 @@ bottom. Row order holds still ("sorting paused") while the pointer is over the l
 selected, so a row does not move away as you reach for it.
 
 `activity-monitor --sort cpu|mem|name|pid` chooses the starting order, and
-`activity-monitor-toggle` passes its argument on the same way.
+`activity-monitor-toggle cpu|mem|name|pid` does the same when it opens the popup.
 
 ## weather
 
@@ -730,7 +734,7 @@ OpenStreetMap's Nominatim; neither needs an account.
 - **Today:** conditions, temperature, high and low, how today compares with yesterday, chance
   of rain, feels-like, wind and gusts, humidity, UV, sunrise and sunset, and the US air quality
   index.
-- **Graph:** the chance of precipitation hour by hour, night shaded, with a line at now. Press
+- **Graph:** the chance of precipitation hour by hour, night drawn darker, with a line at now. Press
   or drag on it to read the conditions at another time of day.
 - **Days:** seven days. Click one, or use the arrow keys, to see that day's summary and graph.
 - **Place:** click the place name or press `/`, type a name and press Enter. One match is used
@@ -768,17 +772,18 @@ saves it.
 `!15m`, `!2h` or `!1d` a reminder. Dates with a slash are month/day. A time with no date means
 today, or tomorrow if that time has passed.
 
-**Month and agenda.** Dots under a day are its events, in their calendars' colours. Click a day
+**Month and agenda.** Dots under a day are the calendars with events on it, in their
+colours, three at most. Click a day
 to scroll the agenda to it; ‹ and › change the month. Up and Down move through the agenda, and
 Enter on an empty field opens the highlighted event: its calendar, time, location, repeat,
 attendees, notes and links.
 
-**Settings** (the gear): show or hide calendars, choose the default calendar for new events,
+**Settings** (the gear): show or hide calendars (a hidden one is not synced either), choose the default calendar for new events,
 and discover calendars added on the server.
 
 **Sync.** fantical reads and writes `.ics` files and runs `vdirsyncer` to sync them: when it
-opens, after adding an event, and from the refresh button, whose icon turns red if a sync
-fails.
+opens, after adding an event, when it gets the focus back more than 30 seconds after the last sync,
+after discovering calendars, and from the refresh button, whose icon turns red if a sync fails.
 
 Events cannot be edited or deleted here, and invitations cannot be answered; use the
 calendar's own app for those.
@@ -839,7 +844,8 @@ Wi-Fi through NetworkManager.
 
 ![The Bluetooth panel](bluetooth-panel/docs/screenshots/bluetooth-panel.png)
 
-A switch for Bluetooth, with a line saying whether the adapter came up, or why not. It needs
+A switch for Bluetooth, with a line saying whether the adapter came up, or why not. If Bluetooth is
+unblocked but the adapter is off, a **Power on** button turns it on. It needs
 `bluetooth.service` running (`sudo systemctl enable --now bluetooth`, once) and says so if it
 is not. Switching needs no password.
 
@@ -917,6 +923,8 @@ driver's quirks and the stub for trying it without the driver:
 
 ## about-computer
 
+![About this computer: the user, host and system, then a table of hardware](about-computer/docs/screenshots/about-computer.png)
+
 Opened by **About this computer** in the bar's ♣ menu, as a popup under it. It shows the user and
 host name and the system's name, then what `fastfetch` reports: kernel, uptime, packages,
 displays, window manager, CPU, GPU, memory, swap and disks. What fastfetch cannot find on a
@@ -930,6 +938,12 @@ window of its own: it stays open when the focus leaves it, a click on the bar do
 and Escape does nothing. The buttons at its top right are Detach, which makes it a tiled column
 at the nearer edge of the workspace, and Close. Starting it again brings the open window forward. `system-settings themes`, `system-settings statusbar` and
 `system-settings windows` open it on that page.
+
+| Themes | Status bar |
+|---|---|
+| ![The Themes page](system-settings/docs/screenshots/themes.png) | ![The Status bar page: a switch for each item](system-settings/docs/screenshots/statusbar.png) |
+| **Windows** | **A border's colour picker** |
+| ![The Windows page, with nothing changed yet](system-settings/docs/screenshots/windows.png) | ![The colour picker, with the theme's sixteen colours at the top](system-settings/docs/screenshots/picker.png) |
 
 - **Themes** is the picker of [theme-panel](#theme-panel), with the same mouse and keys, except
   that Enter and Escape do not close anything, so there is no putting back the previous picks.
@@ -945,10 +959,11 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   through the file.
 - **Windows** has its settings on cards, each row a name at the left and its control at the
   right. **Layout** has the space between tiled windows, a switch for a space of the same width
-  under the bar, the radius of the windows' corners, and **Smart corners** (swayfx's
+  under the bar, the radius of the windows' corners (8 px by default), and **Smart corners** (swayfx's
   `smart_corner_radius`): on, it squares the corners on a workspace without a gap at the top. It is
   off by default, which is sent at login even if never touched, whatever sway's config says.
-  **Borders** has the thickness of a tiled window's border (up to 4 px); **Inset borders** (the
+  **Borders** has the thickness of a window's border (1 px by default, up to 4 px; at 0 there is none, and
+  the settings below it are grayed out); **Inset borders** (the
   fork's `border_inset`, on by default and sent in the same way), which draws the border inward over
   the edges of the focused window and none on the others, so it takes no space; a switch that takes
   the borders' colours from the theme (on unless switched off; off, it shows a colour picker, with
@@ -956,7 +971,9 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   other windows'); and whether the borders at the screen's edges are shown. **Pointer** has how long a dragged window
   rests on a spot before the windows rearrange, whether the gap under the pointer is marked as
   draggable (both are commands of Matt's swayfx fork: `tiling_drag_delay`, `divider_hint`), and
-  whether focus follows the pointer. **Effects** has shadows with their size and colour, blur
+  whether focus follows the pointer. **Effects** has shadows with their size, their
+  colour for the focused window and for the others (black at 65 % and 40 %, sent at login even if
+  never touched; in the fork only floating windows have shadows), blur
   and its strength, the dimming of unfocused windows, and the length of animations.
 
   The space between windows is sway's inner gap, which Matt's swayfx fork lets the pointer drag
@@ -967,37 +984,45 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   background's colour (as the sway config under [Sway setup](#sway-setup) still makes it), keep
   their space and have no border.
 
-  Borders, Effects and all of Pointer but the delay come from one table,
+  Smart corners, Borders but the thickness, Effects, and Pointer but the delay come from one table,
   `rustop_common::sway_settings`: a setting sway takes over IPC is one more row there. Only the
   ones that were changed on the page are saved, in `~/.config/rustop/sway-settings`, and sent;
-  for the rest sway's config stands, and the page shows what it has. The borders' colours are the
-  exception: unless **Use theme colors for borders** is off, they are the theme's accent for the
+  for the rest sway's config stands, and the page shows what it has. The exceptions are Smart
+  corners, Inset borders and the two shadow colours, whose defaults are the page's own (above), and
+  the borders' colours: unless **Use theme colors for borders** is off, they are the theme's accent for the
   focused window and its raised fill for the others, and [themed](#themed) changes them with the
-  theme. Colours picked before stay saved for when it is off. A border colour is sent
+  theme. Colours picked before stay saved for when it is off. The picker of
+  a border's colour has the theme's sixteen colours at its top: one picked there is saved as its
+  place in the theme and its alpha (`client.focused base0Dff`), so a new theme brings its own
+  colour for that place. Making it see-through keeps the place; any other change makes it a fixed
+  colour. A border colour is sent
   with the four other colours of its `client.*` line in sway's config, since sway sets the five
   together. On stock swayfx `shadows` and `blur` reach only the focused window, and the fork's
   own commands are refused, unseen, so there borders are never inset.
 
   **Nothing is written to sway's config.** A change goes to the running sway at once, as sway
   commands, and is saved in `~/.config/rustop/windows`. [themed](#themed) sends the saved
-  settings to sway each time it starts, which sway's config has it do at every login. Before
-  anything is saved the page shows what sway's config sets, so opening it changes nothing.
+  settings to sway each time it starts, which sway's config has it do at every login. Before anything is saved the page shows the gaps and the drag delay of sway's config, and the default
+  border and radius, which `themed` sends at login whatever that config says; opening the page changes
+  nothing.
   `swaymsg reload` puts back the config's radius for every window, and its border for windows
   opened from then on; the `themed` line in [Sway setup](#sway-setup) sets the windows up again. The radius reaches the windows
   that are open too, although swayfx by itself gives a new `corner_radius` only to windows
   opened later: it is set from a workspace that is empty for the length of one message, where
   swayfx resets every window. Nothing shows of that, but a program listening to sway hears a
   workspace come and go and the focus leave and return, at each step of the slider and when
-  themed starts. woodhouse's switcher uses the saved radius; the bar's menus keep their own.
+  themed starts. woodhouse's switcher uses the saved radius; the bar's
+  menus are drawn with the saved radius and the focused window's border: an open menu has the
+  keyboard, and the fork takes the border off the window that had it.
 
 ## theme-panel
 
 Picks the light scheme, the dark scheme and the mode for all the programs, and turns
 [Other apps follow](#other-apps-follow) on and off.
 
-![The theme picker: a Light, Dark and Auto switch with Dark selected, a ticked Other apps follow, then themes in two groups with their colour strips. Gruvbox medium is ticked and both its strips are outlined](theme-panel/docs/screenshots/theme-panel.png)
+![The theme picker: a Light, Dark and Auto switch with Dark selected, an Other apps follow box, not ticked, then themes in two groups with their colour strips. Gruvbox medium is ticked and both its strips are outlined](theme-panel/docs/screenshots/theme-panel.png)
 
-*Gruvbox medium is both picks, and other apps follow. Only built-in schemes are listed.*
+*As it is at first: Gruvbox medium is both picks. Only built-in schemes are listed.*
 
 At the top is the Light / Dark / Auto switch, and below it **Other apps follow**, with a line for
 each part that cannot run on this machine when it is on. The switch is not shown without `themed`,
@@ -1043,8 +1068,9 @@ and window rule.
 
 It also sets the windows up: started from a sway session, `themed` sends that sway the settings
 saved by the Windows page of [system-settings](#system-settings) (space between windows, border,
-corner radius, space under the bar, the drag delay, and whichever of the page's other settings were
-changed there) and, unless that is switched off, the theme's colours for the borders, before it does
+corner radius, space under the bar, the drag delay, whichever of the page's other settings were changed there, and the ones with a default of the page's
+own even if they were not: a border of 1 px, corners of 8 px, Smart corners, Inset borders and the
+shadow colours) and, unless that is switched off, the theme's colours for the borders, before it does
 anything else. That happens whether it becomes the daemon or finds one running, and does nothing
 when there is no sway. At every scheme change the daemon sends the borders' new colours to each
 sway whose socket is in `$XDG_RUNTIME_DIR`.
@@ -1063,7 +1089,8 @@ program has its portal name, it says so in its log and carries on without the po
 
 At startup it writes the scheme to use, repairing a missing or unusable choice, then tells
 systemd it is ready, which is what lets the bar wait for it. It takes no arguments and has no
-config file; its log is in `journalctl --user -u themed`.
+config file of its own (it reads the two that [system-settings](#system-settings) saves for the
+windows); its log is in `journalctl --user -u themed`.
 
 A second `themed` asks the running one to apply its theme again (`{"choose":{}}`) and exits; if
 the running one does not answer, it exits with status 1 and one line in its log. So if you start one
@@ -1079,7 +1106,8 @@ elsewhere, expect to change:
   and `/home/matt/.config/sway/scripts/new-workspace.sh` (`statusbar/src/actions.rs`). The
   notifications D-Bus service file names the same home folder.
 - **Screen.** The `for_window` positions are for one 5120×1440 output.
-- **Network device.** The bar reads Wi-Fi from `wlan0` (`statusbar/src/net.rs`).
+- **Network devices.** The bar reads Wi-Fi from `wlan0` and the cable from `enp4s0`
+  (`statusbar/src/net.rs`).
 - **Calendar.** fantical's folder and vdirsyncer pair are named for Fastmail.
 - **Units.** weather is °F, mph and inches.
 - **Font.** The icon font is read from one fixed path.
@@ -1093,9 +1121,10 @@ elsewhere, expect to change:
 - **Shared code lives in `rustop-common`, not in copies.** Besides the colour themes it holds
   the single-instance lock (`single_instance`), closing a popup when it loses focus (`Focus`),
   the XDG folders and `write_atomic` (`dirs`), the Close, Detach, Back and on/off buttons
-  (`chrome`), a command runner with a time limit (`run`), Bluetooth state (`bt`) and sway IPC
-  (`sway`). Two parts are Cargo features, so only the programs that need them build their
-  dependencies: `icons` (app-icon lookup, SVG and PNG loading) and `layer` (pointer input,
+  (`chrome`), a command runner with a time limit (`run`), Bluetooth state (`bt`), sway IPC
+  (`sway`), the session and power commands (`power`) and the window settings (`windows`,
+  `sway_settings`). Three parts are Cargo features, so only the programs that need them build their
+  dependencies: `bar` (the bar's layout file and socket messages), `icons` (app-icon lookup, SVG and PNG loading) and `layer` (pointer input,
   dma-buf capture support and a test helper for the layer-shell programs). Before writing a
   helper in a widget, look there; when a second widget needs one, move it there.
 - **One toggle script, one detach script.** `rustop-common/scripts/rustop-toggle` and

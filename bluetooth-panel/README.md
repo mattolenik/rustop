@@ -5,6 +5,8 @@ switches Bluetooth on and off (the rfkill block) and says whether the adapter ca
 up, or why not. Design: `docs/superpowers/specs/2026-12-10-bluetooth-panel-design.md`;
 the AirDrop readiness line it describes moved to `~/widgets/rustop/airdrop-panel`.
 
+![The Bluetooth panel](docs/screenshots/bluetooth-panel.png)
+
 ## Opening it
 
 Clicking the Bluetooth icon in the statusbar runs `~/.local/bin/bluetooth-panel-toggle`,
@@ -14,14 +16,14 @@ statusbar moves it under the icon. Esc closes it, and so does clicking elsewhere
 sway focuses on click. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
 
 It needs `bluetooth.service` running (`sudo systemctl enable --now bluetooth`, once);
-the panel says so if it isn't. On/off needs no password: `/dev/rfkill` is writable from
+the panel says so if it isn't. If Bluetooth is unblocked but the adapter is off, a **Power on**
+button turns it on. On/off needs no password: `/dev/rfkill` is writable from
 the user's session.
 
 ## Build and install
 
 ```sh
-cargo install --path . --root ~/.local
-install -m755 scripts/bluetooth-panel-toggle ~/.local/bin/
+make install        # the program and its toggle script, into ~/.local/bin
 ```
 
 ## Tests

@@ -12,7 +12,9 @@ apps](#other-apps) follow. Other processes reach it in these ways:
 | [State files](#state-files) | read only | The scheme in use, the picks and the mode, without the daemon |
 | [Settings portal](#settings-portal) | D-Bus | Light or dark and the accent colour, for other applications |
 
-The daemon takes no arguments and has no config file. It reads `XDG_RUNTIME_DIR`,
+The daemon takes no arguments and has no config file of its own; it reads the window settings that
+system-settings saves in `$XDG_CONFIG_HOME/rustop/windows` and `sway-settings`. It reads
+`SWAYSOCK`, `XDG_RUNTIME_DIR`,
 `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `HOME`, `NOTIFY_SOCKET`,
 `DBUS_SESSION_BUS_ADDRESS`, `PATH` (to find the programs it runs) and the machine's time zone, and logs to stderr
 (`journalctl --user -u themed`).
@@ -22,7 +24,7 @@ The daemon takes no arguments and has no config file. It reads `XDG_RUNTIME_DIR`
 ### Transport
 
 - **Address:** a Unix stream socket at `$XDG_RUNTIME_DIR/themed.sock`, or `/tmp/themed.sock`
-  when `XDG_RUNTIME_DIR` is unset or empty.
+  when `XDG_RUNTIME_DIR` is unset or not an absolute path.
 - **Framing:** send one JSON object followed by `\n`. The daemon answers with one JSON object
   followed by `\n` and closes the connection. Closing your write side in place of the `\n` also
   works.
@@ -310,9 +312,11 @@ The texts of `apps_notes`, in this order. Each is checked when a reply is made.
 
 | Behaviour | Value |
 |---|---|
-| Startup | Replaces a stale socket file, binds, reads or works out the choice (in auto asking `weatherd`), writes both state files, sends `READY=1` to `NOTIFY_SOCKET`, then tells the portal and GNOME. Nothing on D-Bus or `gsettings` delays `READY=1` |
+| Startup | With `SWAYSOCK` set, sends that sway the window settings. Then replaces a stale socket file, binds, reads or works out the choice (in auto asking `weatherd`), writes both state files, sends `READY=1` to `NOTIFY_SOCKET`, then tells the portal and GNOME. Nothing on D-Bus or `gsettings` delays `READY=1` |
 | Idle | Its threads sleep: no polling, and a timer only in auto. The only other waits are the short ones inside an [update](#order-of-an-update) |
-| Single instance | A lock on `themed.lock` beside the socket. A second `themed` sends the running one `{"choose":{}}`, so that it publishes again, and exits with status 0; if it gets no answer, or an error, it logs one line and exits with status 1 |
+| Window settings | Those saved by system-settings, or a 1 px border and 8 px corners when none are, and the settings with a default of rustop's own |
+| Border colours | At every write of `theme`, sends the colours that come from the scheme to each sway whose `sway-ipc.*` socket in `$XDG_RUNTIME_DIR` accepts a connection |
+| Single instance | A lock on `themed.lock` beside the socket. A second `themed` also sends the window settings when `SWAYSOCK` is set, then sends the running one `{"choose":{}}`, so that it publishes again, and exits with status 0; if it gets no answer, or an error, it logs one line and exits with status 1 |
 
 The user unit [systemd/themed.service](systemd/themed.service) is `Type=notify`, so
 `systemctl --user start themed` returns only once the scheme to use is written and the socket is

@@ -6,6 +6,8 @@ iPhone's SMS and iMessage conversations through the
 It lists the newest 50 conversations, opens one to read it, and replies to one-to-one
 conversations. Group conversations are read-only: reply to those on the iPhone.
 
+![The messages panel listing three conversations](docs/screenshots/conversations.png)
+
 It needs the BlueFerry backend installed (BlueFerry's README: `./build.sh -si`, or the
 `blueferry-backend` package). Without it the panel says "BlueFerry isn't running".
 
@@ -42,22 +44,20 @@ statusbar moves it under the icon. Only one instance runs (lock in `$XDG_RUNTIME
 - The buttons at the top right: × closes; Detach turns the popup into a tiled column at the
   edge of the workspace (`scripts/blueferry-panel-detach`). It is one-way, and a detached window closes
   from × only: Escape stops at the list and a click elsewhere leaves it open.
-- Clicking elsewhere closes it when sway focuses on click, except while a reply is typed
-  or being sent.
+- Clicking elsewhere closes it when sway focuses on click, except while a reply is typed or being sent, an iPhone is
+being paired, or the history is being unlocked.
 
 ## How it talks to BlueFerry
 
 The daemon's session D-Bus API (`io.weirdware.BlueFerry`, `Messages1`) answers in JSON.
 The panel calls `GetStatus`, `ListThreads`, `MarkThreadRead`, `SendToThreadChecked` and
 `UnlockStorage` through `busctl`, and runs `gdbus monitor` to refresh when the daemon signals
-`HistoryChanged` or `StatusChanged`, or starts or stops. It also refreshes when the window
-regains focus.
+`HistoryChanged` or `StatusChanged`, or starts or stops. It also refreshes when the window regains focus (at most every 10 seconds, and not during setup).
 
 ## Build and install
 
 ```sh
-cargo install --path . --root ~/.local
-install -m755 scripts/blueferry-panel-toggle ~/.local/bin/
+make install        # the program and its toggle and detach scripts, into ~/.local/bin
 ```
 
 ## Tests
@@ -80,7 +80,7 @@ export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
 
 # Conversations: a reply "fail" is refused; kill -USR1 delivers a message.
 # FAKE_LOCKED=1 starts with the history locked; FAKE_LOCKED=refuse also fails the unlock.
-scripts/fake-daemon &
+python3 scripts/fake-daemon &
 target/release/blueferry-panel
 
 # Setup instead: no daemon, and a stand-in `blueferry` first in PATH. Its "pairing" asks

@@ -1,9 +1,12 @@
 # statusbar
 
-A status bar for sway, written in Rust with egui (layer-shell, EGL). It replaces yambar:
-workspaces, title, scratchpad (app icons with hover previews), messages, CPU, memory, mouse, brightness, volume,
-network, clock, a system menu and a system tray. Its colours come from the
+A status bar for sway, written in Rust with egui (layer-shell, EGL):
+Apps, workspaces and their buttons, scratchpad (app icons with hover previews), title, system tray,
+AirDrop, Bluetooth, network, CPU, memory, messages, Signal, mouse, brightness, theme, volume,
+weather, clock, notifications, and a system menu. Its colours come from the
 [shared theme](../README.md#themes). One instance per compositor (flock on `$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.lock`).
+
+![The right end of the bar](docs/screenshots/bar-right.png)
 
 The tray speaks StatusNotifierItem and DBusMenu (the `system-tray` crate). The bar runs the
 StatusNotifierWatcher when no one else does, and draws the menus itself. Start the bar before
@@ -13,6 +16,9 @@ The first thing on the bar is ♣, which opens the system menu: About this compu
 settings…, Force Quit… (the activity monitor), Sleep, Restart…, Hibernate, Shut Down…, Lock Screen
 and Log Out. Restart, Shut Down and Log Out act on a second click of the row. ♣ is not part of
 the layout: it cannot be hidden or moved.
+
+The menus are drawn with the border and corners saved on `system-settings`' Windows page (1 px and
+8 px until something is saved). An open menu has the keyboard: Escape or a click elsewhere closes it.
 
 Right-click an empty part of the bar for its menu: Rearrange, and Settings…, which opens
 `system-settings` on its Status bar page, where the items are shown and hidden. In rearrange mode
@@ -27,7 +33,8 @@ The bar listens on `$XDG_RUNTIME_DIR/statusbar-<WAYLAND_DISPLAY>.sock` (`src/con
 line `highlight <item id>` lights that item's background, `highlight` or the end of the
 connection puts it out. `system-settings` sends it for the item under the pointer in its list.
 Try it by hand: `socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.sock`, then
-type `highlight clock`.
+type `highlight clock`. Where `WAYLAND_DISPLAY` is a full path, as on the headless sway, each `/` in
+it is `_` in the file name.
 
 ## Brightness
 
@@ -39,20 +46,20 @@ reads the monitor again when the panel closes and before a scroll step while it 
 ## Mouse
 
 The mouse item opens `~/widgets/rustop/maccel-panel` (the maccel acceleration driver's mode, curve and
-sliders). It shows nothing of its own and is always there; hide it from the bar's menu on a
-machine without maccel.
+sliders). It shows nothing of its own and is always there; on a machine without
+maccel, hide it on the Status bar page of `system-settings`.
 
 ## Messages
 
 The messages item opens `~/widgets/rustop/blueferry-panel` (the iPhone's conversations through the
-BlueFerry daemon). It shows nothing of its own and is always there; hide it from the bar's menu
-on a machine without BlueFerry.
+BlueFerry daemon). It shows nothing of its own and is always there; on a machine without
+BlueFerry, hide it on the Status bar page of `system-settings`.
 
 ## Signal
 
 The Signal item opens `~/widgets/rustop/signal-panel` (Signal conversations through `signal-cli`).
-It shows nothing of its own, no unread count included, and is always there; hide it from the
-bar's menu on a machine without signal-cli.
+It shows nothing of its own, no unread count included, and is always there; on a machine
+without signal-cli, hide it on the Status bar page of `system-settings`.
 
 ## Theme
 
@@ -91,10 +98,5 @@ or another instance already holds the lock.
 ## Test hooks
 
 - `STATUSBAR_DEBUG_FRAMES=1` prints `frame N` for every drawn frame.
-- `STATUSBAR_TICK_MS=N` ticks every N ms instead of on the minute.
-
-## Back to yambar
-
-Replace the exec line with `exec yambar -c ~/.config/yambar/sway.yml`, then
-`pkill -f 'until /home/matt/.local/bin/statusbar'; pkill -x statusbar; swaymsg exec 'yambar -c ~/.config/yambar/sway.yml'`
-(stop the restart loop first, or it brings the bar back).
+- `STATUSBAR_TICK_MS=N` checks the clock every N ms, instead of at each minute and at least every 5 s.
+- `STATUSBAR_LAYOUT=FILE` keeps the layout in FILE instead of `layout.json` in the config folder.
