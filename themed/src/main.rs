@@ -55,14 +55,13 @@ fn set_up_windows() {
     let Some(socket) = std::env::var_os("SWAYSOCK").map(PathBuf::from) else {
         return;
     };
-    let cmds = windows::load(&windows::file()).map(|saved| saved.commands(None)).unwrap_or_default();
-    send(&socket, cmds, sway_settings::load(&sway_settings::file()).or(Values::defaults()).with_theme(&rustop_common::cur()));
+    send(&socket, windows::start_commands(windows::load(&windows::file())), sway_settings::load(&sway_settings::file()).or(Values::defaults()).with_theme(&rustop_common::cur()));
 }
 
-/// The scheme changed: gives the borders of every sway that is running its colours, unless they are
-/// not to come from the theme.
+/// The scheme changed: gives every sway that is running the colours that come from it.
 fn recolour_borders() {
-    if !sway_settings::load(&sway_settings::file()).theme_borders() {
+    let colours = sway_settings::load(&sway_settings::file()).of_theme(&rustop_common::cur());
+    if colours == Values::default() {
         return;
     }
     // The daemon is older than the session, so its own environment does not name the socket.
@@ -70,7 +69,7 @@ fn recolour_borders() {
         let socket = entry.path();
         // One left behind by a sway that crashed refuses.
         if entry.file_name().to_string_lossy().starts_with("sway-ipc.") && UnixStream::connect(&socket).is_ok() {
-            send(&socket, Vec::new(), Values::default().with_theme(&rustop_common::cur()));
+            send(&socket, Vec::new(), colours);
         }
     }
 }

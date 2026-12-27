@@ -26,7 +26,7 @@ pub struct Windows {
 
 impl Default for Windows {
     fn default() -> Windows {
-        Windows { between: 0, border: 0, radius: 0, bar_gap: false, drag_delay: DRAG_DELAY_DEFAULT }
+        Windows { between: 0, border: 1, radius: 8, bar_gap: false, drag_delay: DRAG_DELAY_DEFAULT }
     }
 }
 
@@ -48,13 +48,23 @@ pub fn file() -> PathBuf {
 }
 
 /// The saved settings; `None` if none were saved (or the file cannot be read): sway's own
-/// config then stands.
+/// config then stands, but for the border and the radius (see `start_commands`).
 pub fn load(path: &Path) -> Option<Windows> {
     Some(Windows::from_saved(&std::fs::read_to_string(path).ok()?))
 }
 
 pub fn save(path: &Path, w: Windows) -> std::io::Result<()> {
     crate::write_atomic(path, w.to_saved())
+}
+
+/// What a sway that has just started is sent. With nothing saved that is the default border and
+/// radius, whatever its config says; the rest stays as the config has it.
+pub fn start_commands(saved: Option<Windows>) -> Vec<String> {
+    let default = Windows::default();
+    match saved {
+        Some(w) => w.commands(None),
+        None => default.commands(Some(Windows { border: u32::MAX, radius: u32::MAX, ..default })),
+    }
 }
 
 impl Windows {
@@ -76,8 +86,9 @@ impl Windows {
     }
 
     /// What sway's config sets, for a start when nothing is saved yet: `gaps inner N`,
-    /// `gaps top N`, `default_border pixel N`, `corner_radius N` and `tiling_drag_delay N`, the
-    /// last of each, as sway takes them. What the text does not set is 0, the delay its default.
+    /// `gaps top N` and `tiling_drag_delay N`, the last of each, as sway takes them. What the text
+    /// does not set is 0, the delay its default. The border and the radius are not read: `themed`
+    /// has sent sway the defaults over them (see `start_commands`).
     /// shortcut: `gaps outer` and `gaps vertical` set the top too and are not read; read them
     /// when a config sets the top that way.
     pub fn from_sway_config(config: &str) -> Windows {
@@ -90,10 +101,9 @@ impl Windows {
         let between: u32 = last(config, &["gaps", "inner"]).unwrap_or(0);
         Windows {
             between,
-            border: last(config, &["default_border", "pixel"]).unwrap_or(0),
-            radius: last(config, &["corner_radius"]).unwrap_or(0),
             bar_gap: i64::from(between) + last::<i64>(config, &["gaps", "top"]).unwrap_or(0) > 0,
             drag_delay: last(config, &["tiling_drag_delay"]).unwrap_or(DRAG_DELAY_DEFAULT),
+            ..Windows::default()
         }
         .clamped()
     }
@@ -132,6 +142,8 @@ impl Windows {
         if changed(|w| w.border) {
             cmds.push(format!("default_border pixel {}", self.border)); // windows opened from now on
             cmds.push(format!("[tiling] border pixel {}", self.border)); // the tiled ones already open
+            // Our own that float: they opened with the default too. Another's may be meant to have none.
+            cmds.push(format!("[floating app_id=\"^me.olenik\"] border pixel {}", self.border));
         }
         if changed(|w| w.drag_delay) {
             cmds.push(format!("tiling_drag_delay {}", self.drag_delay));
@@ -147,27 +159,27 @@ impl Windows {
 mod tests {
     use super::*;
 
-    const MATTS: &str = "default_border pixel 4\ndefault_floating_border none\nhide_edge_borders both\ngaps inner 0\n# corner_radius 99\ncorner_radius 8\nsmart_corner_radius disable\n";
-
     fn w(between: u32, border: u32, radius: u32, bar_gap: bool) -> Windows {
         Windows { between, border, radius, bar_gap, drag_delay: 400 }
     }
 
     #[test]
     fn reads_todays_look_from_sways_config() {
-        assert_eq!(Windows::from_sway_config(MATTS), w(0, 4, 8, false));
+        // The border and the radius are never the config's: a start sends the defaults over them.
+        assert_eq!(Windows::from_sway_config("default_border pixel 4\ncorner_radius 20\ngaps inner 0"), w(0, 1, 8, false));
+        assert_eq!(Windows::default(), w(0, 1, 8, false));
         assert_eq!(Windows::from_sway_config(""), Windows::default());
         assert_eq!(Windows::default().drag_delay, 400);
         assert_eq!(Windows::from_sway_config("tiling_drag_delay 300\ntiling_drag_delay 650").drag_delay, 650);
         // sway puts its inner gap at the screen's edges too, so under the bar, unless the gap at
         // the top takes it away again.
-        assert_eq!(Windows::from_sway_config("gaps inner 6\ngaps inner 12"), w(12, 0, 0, true));
-        assert_eq!(Windows::from_sway_config("gaps inner 12\ngaps top -12"), w(12, 0, 0, false));
-        assert_eq!(Windows::from_sway_config("gaps top 3"), w(0, 0, 0, true));
+        assert_eq!(Windows::from_sway_config("gaps inner 6\ngaps inner 12"), w(12, 1, 8, true));
+        assert_eq!(Windows::from_sway_config("gaps inner 12\ngaps top -12"), w(12, 1, 8, false));
+        assert_eq!(Windows::from_sway_config("gaps top 3"), w(0, 1, 8, true));
         // Nothing here is a number of pixels: left at 0, never a panic.
-        assert_eq!(Windows::from_sway_config("default_border normal\ncorner_radius $r\ngaps top\ngaps inner lots\ndefault_border pixel -3\n"), Windows::default());
+        assert_eq!(Windows::from_sway_config("gaps top\ngaps inner lots\ngaps inner -3\n"), Windows::default());
         // Out of the page's range: held to it.
-        assert_eq!(Windows::from_sway_config("default_border pixel 4000000000\ndefault_border pixel 99\ngaps inner 500\ncorner_radius 500"), w(BETWEEN_MAX, 4, RADIUS_MAX, true));
+        assert_eq!(Windows::from_sway_config("gaps inner 4000000000\ngaps inner 500"), w(BETWEEN_MAX, 1, 8, true));
     }
 
     #[test]
@@ -214,11 +226,21 @@ mod tests {
         assert_eq!(Windows { between: 12, ..on }.commands(Some(on))[2..], ["gaps outer -12", "gaps outer all set -12", "gaps top 0", "gaps top all set 0"]);
         assert_eq!(was.commands(Some(on)), ["gaps top -8", "gaps top all set -8"]);
         // The border: of new and of open windows.
-        assert_eq!(Windows { border: 3, ..was }.commands(Some(was)), ["default_border pixel 3", "[tiling] border pixel 3"]);
+        assert_eq!(Windows { border: 3, ..was }.commands(Some(was)), ["default_border pixel 3", "[tiling] border pixel 3", "[floating app_id=\"^me.olenik\"] border pixel 3"]);
         // The rest before a dragged window moves in: one command, which only the swayfx fork knows.
         assert_eq!(Windows { drag_delay: 600, ..was }.commands(Some(was)), ["tiling_drag_delay 600"]);
         // The radius: one message, set from an empty workspace so that open windows take it.
         assert_eq!(Windows { radius: 6, ..was }.commands(Some(was)), ["workspace __system-settings; corner_radius 6; workspace back_and_forth"]);
+    }
+
+    #[test]
+    fn a_start_with_nothing_saved_sends_the_default_border_and_radius() {
+        // The gaps and the delay stay as sway's config has them.
+        assert_eq!(
+            start_commands(None),
+            ["default_border pixel 1", "[tiling] border pixel 1", "[floating app_id=\"^me.olenik\"] border pixel 1", "workspace __system-settings; corner_radius 8; workspace back_and_forth"]
+        );
+        assert_eq!(start_commands(Some(w(8, 0, 0, true))), w(8, 0, 0, true).commands(None));
     }
 
     #[test]
@@ -227,7 +249,7 @@ mod tests {
         let cmds = w(8, 2, 8, true).commands(None);
         assert_eq!(
             cmds,
-            ["gaps inner 8", "gaps inner all set 8", "gaps outer -8", "gaps outer all set -8", "gaps top 0", "gaps top all set 0", "default_border pixel 2", "[tiling] border pixel 2", "tiling_drag_delay 400", "workspace __system-settings; corner_radius 8; workspace back_and_forth"]
+            ["gaps inner 8", "gaps inner all set 8", "gaps outer -8", "gaps outer all set -8", "gaps top 0", "gaps top all set 0", "default_border pixel 2", "[tiling] border pixel 2", "[floating app_id=\"^me.olenik\"] border pixel 2", "tiling_drag_delay 400", "workspace __system-settings; corner_radius 8; workspace back_and_forth"]
         );
     }
 }

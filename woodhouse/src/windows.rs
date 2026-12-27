@@ -78,12 +78,6 @@ fn walk(n: &Value, output: Option<&str>, origin: (i64, i64), ws: Option<&str>, s
     }
 }
 
-/// The last `corner_radius N` in a sway config's text (swayfx), else 0.
-/// shortcut: reads the main config only (sway's get_config does not expand `include`), and not `$vars`.
-pub fn corner_radius(config: &str) -> f32 {
-    config.lines().filter_map(|l| l.trim().strip_prefix("corner_radius")?.trim().parse().ok()).next_back().unwrap_or(0.0)
-}
-
 /// `focus` arrays depth-first, most recent first; ids repeat (a shown scratchpad window), first wins.
 fn seed(n: &Value, out: &mut Vec<i64>) {
     for id in n["focus"].as_array().into_iter().flatten().filter_map(Value::as_i64) {
@@ -199,14 +193,6 @@ mod tests {
             "app_id":null,"window_properties":{"class":"Steam"},"rect":{"width":3,"height":4}}]});
         let s = snapshot(&t);
         assert_eq!(s.wins[0].app_id, "Steam");
-    }
-
-    #[test]
-    fn corner_radius_from_config() {
-        assert_eq!(corner_radius("gaps 0\n  corner_radius 8\nsmart_corner_radius disable\n"), 8.0);
-        assert_eq!(corner_radius("corner_radius 4\ncorner_radius 12"), 12.0);
-        assert_eq!(corner_radius("# corner_radius 8\ncorner_radius $r\n"), 0.0);
-        assert_eq!(corner_radius(""), 0.0);
     }
 
     #[test]

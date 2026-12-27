@@ -1,7 +1,7 @@
 //! Background thread: a Sway snapshot at start and after every window/workspace event.
-use super::ipc::{Conn, GET_CONFIG, GET_TREE, SUBSCRIBE, socket_path};
+use super::ipc::{Conn, GET_TREE, SUBSCRIBE, socket_path};
 use crate::daemon::Msg;
-use crate::windows::{corner_radius, snapshot};
+use crate::windows::snapshot;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,12 +23,8 @@ fn tree(q: &mut Conn) -> io::Result<crate::windows::Snapshot> {
     let (_, body) = q.request(GET_TREE, "")?;
     let v = serde_json::from_slice(&body).map_err(io::Error::other)?;
     let mut s = snapshot(&v);
-    // Fetched with every snapshot, so a `swaymsg reload` is picked up too.
-    let (_, body) = q.request(GET_CONFIG, "")?;
-    let c: serde_json::Value = serde_json::from_slice(&body).map_err(io::Error::other)?;
-    // The settings app's Windows page sets the radius without touching the config: what it saved counts.
-    let saved = rustop_common::windows::load(&rustop_common::windows::file());
-    s.corner_radius = saved.map_or_else(|| corner_radius(c["config"].as_str().unwrap_or("")), |w| w.radius as f32);
+    // What the settings app's Windows page saved, or the default; read with every snapshot, so a change is picked up.
+    s.corner_radius = rustop_common::windows::load(&rustop_common::windows::file()).unwrap_or_default().radius as f32;
     Ok(s)
 }
 
@@ -80,7 +76,7 @@ mod tests {
                 return; // then close
             }
             s.write_all(&encode(kind, tree.as_bytes())).unwrap();
-            if kind == GET_CONFIG {
+            if kind == GET_TREE {
                 snapshots.fetch_add(1, Ordering::SeqCst);
             }
         }

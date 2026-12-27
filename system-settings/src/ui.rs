@@ -1,8 +1,8 @@
 use crate::pages::{self, Page};
 use rustop_common::sway_settings::{self, Kind, Values};
 use rustop_common::windows::{self, Windows};
-use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
-use eframe::egui::{self, Align, Button, Label, Layout, RichText, UiBuilder, vec2, widget_style::WidgetState};
+use eframe::egui::color_picker::{Alpha, color_picker_hsva_2d, show_color_at};
+use eframe::egui::{self, Align, Button, ecolor::Hsva, Label, Layout, RichText, UiBuilder, vec2, widget_style::WidgetState};
 use rustop_common::bar::{self, Item};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -100,7 +100,7 @@ impl App {
 
     fn windows(&mut self, ui: &mut egui::Ui) {
         let t = rustop_common::cur();
-        let note = "Changes reach sway at once, and again at each login. A setting never changed here is left as sway's config has it.";
+        let note = "Changes reach sway at once, and again at each login. One never changed here has its default, or what sway's config sets.";
         ui.add(Label::new(RichText::new(note).color(t.dim)).wrap());
         if let Some(e) = &self.windows_error {
             ui.add(Label::new(RichText::new(e).color(t.error)).wrap());
@@ -137,6 +137,9 @@ impl App {
                         setting(ui, "Window drag delay", hint, |ui| slider(ui, &mut w.drag_delay, windows::DRAG_DELAY_MIN, windows::DRAG_DELAY_MAX, 50, " ms"));
                     }
                     let Some(next) = &mut next else { return };
+                    if group == "Borders" && w.border == 0 {
+                        ui.disable(); // no border, so nothing for the rest to change
+                    }
                     table(ui, group, next);
                 });
             }
@@ -154,9 +157,9 @@ impl App {
             && next != shown
         {
             // Only what was moved is saved: the rest stays sway's config's to set.
-            for (saved, (new, old)) in self.settings.0.iter_mut().zip(next.0.iter().zip(shown.0)) {
-                if *new != old {
-                    *saved = *new;
+            for i in 0..next.0.len() {
+                if (next.0[i], next.1[i]) != (shown.0[i], shown.1[i]) {
+                    (self.settings.0[i], self.settings.1[i]) = (next.0[i], next.1[i]);
                 }
             }
             self.windows_error = sway_settings::save(&sway_settings::file(), self.settings).err().map(|e| format!("Could not save the settings: {e}"));
@@ -258,7 +261,7 @@ impl App {
 /// The rows of `sway_settings`' table under one heading.
 fn table(ui: &mut egui::Ui, group: &str, next: &mut Values) {
     let now = *next;
-    for (s, value) in sway_settings::SETTINGS.iter().zip(&mut next.0).filter(|(s, _)| s.group == group) {
+    for (s, (value, place)) in sway_settings::SETTINGS.iter().zip(next.0.iter_mut().zip(&mut next.1)).filter(|(s, _)| s.group == group) {
         if !now.offers(s) {
             continue;
         }
@@ -275,16 +278,65 @@ fn table(ui: &mut egui::Ui, group: &str, next: &mut Values) {
                 }
             }
             Kind::Range { min, max, step, unit } => slider(ui, v, min, max, step, unit),
-            Kind::Colour => {
-                let [r, g, b, a] = v.to_be_bytes();
-                let mut colour = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
-                // Only a pick is taken back: the round trip alone can shift a see-through colour.
-                if color_edit_button_srgba(ui, &mut colour, Alpha::OnlyBlend).changed() {
-                    *v = u32::from_be_bytes(colour.to_srgba_unmultiplied());
-                }
-            }
+            Kind::Colour => colour(ui, s.label, v, place, s.group == "Borders"),
         });
     }
+}
+
+/// A button that shows the colour and opens a picker for it, with the theme's colours above if
+/// `presets`. One of those is kept by its `place` in the theme, so it changes with the theme; it
+/// stays that when only made see-through, and any other change makes it a colour of its own.
+fn colour(ui: &mut egui::Ui, label: &str, v: &mut u32, place: &mut Option<u8>, presets: bool) {
+    let t = rustop_common::cur();
+    if let Some(place) = *place {
+        *v = sway_settings::theme_value(&t, place, *v);
+    }
+    let button = swatch(ui, *v, ui.spacing().interact_size, label, false);
+    egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.spacing_mut().slider_width = 275.0;
+        if presets {
+            ui.label(RichText::new("From the theme; changes with it").color(t.dim));
+            egui::Grid::new("theme").min_col_width(0.0).spacing(vec2(5.0, 5.0)).show(ui, |ui| {
+                for i in 0..16 {
+                    let name = format!("base{i:02X}");
+                    if swatch(ui, sway_settings::theme_value(&t, i, 0xff), vec2(30.0, 24.0), &name, *place == Some(i)).on_hover_text(&name).clicked() {
+                        (*v, *place) = (sway_settings::theme_value(&t, i, *v), Some(i));
+                    }
+                    if i == 7 {
+                        ui.end_row();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
+        // The picker's own numbers are kept while the colour is the one they gave: a grey has no
+        // hue, so its slider would jump back at each step.
+        let id = ui.scope_id().with("hsva");
+        let kept: Option<(u32, Hsva)> = ui.data(|d| d.get_temp(id));
+        let mut hsva = kept.filter(|(of, _)| of == v).map_or_else(|| Hsva::from_srgba_unmultiplied(v.to_be_bytes()), |(_, hsva)| hsva);
+        let before = hsva.to_srgba_unmultiplied();
+        if color_picker_hsva_2d(ui, &mut hsva, Alpha::OnlyBlend) {
+            let after = hsva.to_srgba_unmultiplied();
+            if after[..3] != before[..3] {
+                (*v, *place) = (u32::from_be_bytes(after), None);
+            } else {
+                *v = *v & !0xff | u32::from(after[3]);
+            }
+            ui.data_mut(|d| d.insert_temp(id, (*v, hsva)));
+        }
+    });
+}
+
+/// A colour to click, `0xRRGGBBAA`.
+fn swatch(ui: &mut egui::Ui, v: u32, size: egui::Vec2, label: &str, selected: bool) -> egui::Response {
+    let t = rustop_common::cur();
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ColorWell, ui.is_enabled(), selected, label));
+    let [r, g, b, a] = v.to_be_bytes();
+    show_color_at(ui.painter(), egui::Color32::from_rgba_unmultiplied(r, g, b, a), rect.shrink(1.0));
+    let edge = if selected || response.hovered() || response.has_focus() { (2.0, t.text) } else { (1.0, t.raised) };
+    ui.painter().rect_stroke(rect, 2.0, edge, egui::StrokeKind::Inside);
+    response
 }
 
 impl eframe::App for App {

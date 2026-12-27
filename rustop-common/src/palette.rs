@@ -28,6 +28,8 @@ pub struct Palette {
     pub warn: Color32,
     pub error: Color32,
     pub ok: Color32,
+    /// The scheme's sixteen colours as they are (base00 to base0F), for picking one by its place.
+    pub base: [Color32; 16],
     pub dark: bool,
 }
 
@@ -61,6 +63,7 @@ impl Palette {
             warn: yellow,
             error: red,
             ok: green,
+            base: s.base.map(colour),
             dark: s.is_dark(),
         }
     }

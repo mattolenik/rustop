@@ -5,7 +5,10 @@
 //!
 //! A setting that was never touched on the page is not saved and never sent: sway's config
 //! stands for it. The exceptions: the borders' colours come from the theme unless
-//! `theme_borders` was switched off, and smart corners and inset borders have defaults of the page's own. To offer another setting, add a row to `SETTINGS`.
+//! `theme_borders` was switched off (then one can still be picked as a place in the theme, and
+//! follows it), and smart corners, inset borders and
+//! the shadows' colours have defaults of the page's own. To offer another setting, add a row to
+//! `SETTINGS`.
 use crate::Palette;
 use std::path::{Path, PathBuf};
 
@@ -65,6 +68,19 @@ fn colour(word: &str) -> Option<u32> {
     }
 }
 
+/// A colour of the theme as it is saved, `base0Dff`: its place there and its alpha.
+fn theme_colour(word: &str) -> Option<(u8, u32)> {
+    let v = word.strip_prefix("base").filter(|hex| hex.len() == 4).and_then(|hex| u16::from_str_radix(hex, 16).ok())?;
+    let [place, alpha] = v.to_be_bytes();
+    (place < 16).then_some((place, alpha.into()))
+}
+
+/// The colour at `place` in the theme, as see-through as `v`.
+pub fn theme_value(t: &Palette, place: u8, v: u32) -> u32 {
+    let c = t.base[place as usize];
+    u32::from_be_bytes([c.r(), c.g(), c.b(), v as u8])
+}
+
 /// `client.<class>` with the window's border in `border`. The command takes five colours and
 /// has none to set one alone: the other four are the ones in sway's config, or sway's own
 /// (`stock`) where its config has no such line.
@@ -83,7 +99,7 @@ fn able(on: u32) -> &'static str {
 
 /// `divider_hint` and `border_inset` are Matt's swayfx fork's; another sway refuses them, unseen. The fork also makes
 /// `shadows` and `blur` reach every open window; stock swayfx sets only the focused one.
-pub static SETTINGS: [Setting; 15] = [
+pub static SETTINGS: [Setting; 16] = [
     // On, swayfx rounds no corner on a workspace without a gap at the top.
     Setting { key: "smart_corner_radius", label: "Smart corners", group: "Layout", kind: Kind::Switch, default: 0, word: 1, read: switch, send: |v, _| vec![format!("smart_corner_radius {}", able(v))] },
     // The fork's: the border is drawn over the focused window's edges, and only there.
@@ -131,7 +147,12 @@ pub static SETTINGS: [Setting; 15] = [
     Setting { key: "focus_follows_mouse", label: "Focus follows the pointer", group: "Pointer", kind: Kind::Switch, default: 1, word: 1, read: switch, send: |v, _| vec![format!("focus_follows_mouse {}", if v > 0 { "yes" } else { "no" })] },
     Setting { key: "shadows", label: "Shadows", group: "Effects", kind: Kind::Switch, default: 0, word: 1, read: switch, send: |v, _| vec![format!("shadows {}", able(v))] },
     Setting { key: "shadow_blur_radius", label: "Shadow size", group: "Effects", kind: Kind::Range { min: 0, max: 60, step: 2, unit: " px" }, default: 20, word: 1, read: whole, send: |v, _| vec![format!("shadow_blur_radius {v}")] },
-    Setting { key: "shadow_color", label: "Shadow colour", group: "Effects", kind: Kind::Colour, default: 0x0000007f, word: 1, read: colour, send: |v, _| vec![format!("shadow_color #{v:08x}")] },
+    Setting { key: "shadow_color", label: "Shadow colour", group: "Effects", kind: Kind::Colour, default: 0x000000a6, word: 1, read: colour, send: |v, _| vec![format!("shadow_color #{v:08x}")] },
+    // 40 % to the focused window's 65 %; sway's own has both at 50 %. After `shadow_color`,
+    // which sets this one too while the two are equal.
+    // shortcut: so with equal colours picked, a new `shadow_color` moves both and the page shows
+    // the old one here until the next login; send this one again too if that bothers anyone.
+    Setting { key: "shadow_inactive_color", label: "Shadow colour of unfocused windows", group: "Effects", kind: Kind::Colour, default: 0x00000066, word: 1, read: colour, send: |v, _| vec![format!("shadow_inactive_color #{v:08x}")] },
     Setting { key: "blur", label: "Blur behind see-through windows", group: "Effects", kind: Kind::Switch, default: 0, word: 1, read: switch, send: |v, _| vec![format!("blur {}", able(v))] },
     Setting { key: "blur_radius", label: "Blur strength", group: "Effects", kind: Kind::Range { min: 0, max: 10, step: 1, unit: "" }, default: 5, word: 1, read: whole, send: |v, _| vec![format!("blur_radius {v}")] },
     // The first is for windows opened from now on, the second for the ones already open.
@@ -151,7 +172,7 @@ pub static SETTINGS: [Setting; 15] = [
 impl Setting {
     /// Whether its default is the page's own, sent to sway even if it was never touched.
     fn ours(&self) -> bool {
-        matches!(self.key, "smart_corner_radius" | "border_inset")
+        matches!(self.key, "smart_corner_radius" | "border_inset" | "shadow_color" | "shadow_inactive_color")
     }
 
     /// Holds a value to what the page can show.
@@ -164,12 +185,14 @@ impl Setting {
     }
 }
 
-/// A value for each of `SETTINGS`, in its order; `None` where none is known.
+/// A value for each of `SETTINGS`, in its order; `None` where none is known. Then, for a colour
+/// that was picked from the theme, its place there (13 for base0D): of the value itself only the
+/// alpha counts then, and `with_theme` puts in the rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Values(pub [Option<u32>; SETTINGS.len()]);
+pub struct Values(pub [Option<u32>; SETTINGS.len()], pub [Option<u8>; SETTINGS.len()]);
 
 /// `$XDG_CONFIG_HOME/rustop/sway-settings`: a line for each setting that was set, `shadows 1`,
-/// `shadow_color #0000007f`.
+/// `shadow_color #0000007f`, `client.focused base0Dff` (a colour of the theme, opaque).
 pub fn file() -> PathBuf {
     crate::config_dir().join("rustop/sway-settings")
 }
@@ -195,14 +218,30 @@ fn last<'a>(text: &'a str, key: &str, word: usize) -> Option<&'a str> {
 
 impl Values {
     fn from_saved(text: &str) -> Values {
-        Values(std::array::from_fn(|i| last(text, SETTINGS[i].key, 1).and_then(|v| colour(v).or_else(|| v.parse().ok())).map(|v| SETTINGS[i].fit(v))))
+        let mut all = Values::default();
+        for (i, s) in SETTINGS.iter().enumerate() {
+            let Some(word) = last(text, s.key, 1) else { continue };
+            if let (Kind::Colour, Some((place, alpha))) = (&s.kind, theme_colour(word)) {
+                (all.0[i], all.1[i]) = (Some(alpha), Some(place));
+            } else {
+                all.0[i] = colour(word).or_else(|| word.parse().ok()).map(|v| s.fit(v));
+            }
+        }
+        all
     }
 
     fn to_saved(self) -> String {
         SETTINGS
             .iter()
-            .zip(self.0)
-            .filter_map(|(s, v)| Some(if matches!(s.kind, Kind::Colour) { format!("{} #{:08x}\n", s.key, v?) } else { format!("{} {}\n", s.key, v?) }))
+            .zip(self.0.into_iter().zip(self.1))
+            .filter_map(|(s, (v, place))| {
+                let v = v?;
+                Some(match (&s.kind, place) {
+                    (Kind::Colour, Some(place)) => format!("{} base{place:02X}{:02x}\n", s.key, v & 0xff),
+                    (Kind::Colour, None) => format!("{} #{v:08x}\n", s.key),
+                    _ => format!("{} {v}\n", s.key),
+                })
+            })
             .collect()
     }
 
@@ -211,22 +250,27 @@ impl Values {
         Values(std::array::from_fn(|i| {
             let s = &SETTINGS[i];
             Some(s.fit(last(config, s.key, s.word).filter(|_| !s.ours()).and_then(s.read).unwrap_or(s.default)))
-        }))
+        }), Default::default())
     }
 
     /// These values, and `base`'s where there is none.
     pub fn or(self, base: Values) -> Values {
-        Values(std::array::from_fn(|i| self.0[i].or(base.0[i])))
+        Values(std::array::from_fn(|i| self.0[i].or(base.0[i])), std::array::from_fn(|i| if self.0[i].is_some() { self.1[i] } else { base.1[i] }))
     }
 
     /// Values for the settings whose default is the page's own, whatever sway's config says.
     pub fn defaults() -> Values {
-        Values(std::array::from_fn(|i| SETTINGS[i].ours().then_some(SETTINGS[i].default)))
+        Values(std::array::from_fn(|i| SETTINGS[i].ours().then_some(SETTINGS[i].default)), Default::default())
     }
 
     /// Whether the borders' colours come from the theme: unless that was switched off.
     pub fn theme_borders(self) -> bool {
         self.not_off("theme_borders")
+    }
+
+    /// The value of the setting with this `key`.
+    pub fn get(self, key: &str) -> Option<u32> {
+        SETTINGS.iter().zip(self.0).find(|(s, _)| s.key == key)?.1
     }
 
     /// For the switches that are on until they are switched off.
@@ -244,19 +288,23 @@ impl Values {
         }
     }
 
-    /// What sway is to have: these values, but for the borders' colours if the theme gives them.
-    /// The picked ones stay in what is saved, for when the switch is turned off again.
-    pub fn with_theme(mut self, t: &Palette) -> Values {
-        if self.theme_borders() {
-            for (s, v) in SETTINGS.iter().zip(&mut self.0) {
-                match s.key {
-                    "client.focused" => *v = Some(u32::from_be_bytes(t.accent.to_array())),
-                    "client.unfocused" => *v = Some(u32::from_be_bytes(t.raised.to_array())),
-                    _ => {}
-                }
-            }
+    /// The colours that change with the theme, and nothing else.
+    pub fn of_theme(self, t: &Palette) -> Values {
+        let mut v = Values::default();
+        for (i, s) in SETTINGS.iter().enumerate() {
+            v.0[i] = match s.key {
+                "client.focused" if self.theme_borders() => Some(u32::from_be_bytes(t.accent.to_array())),
+                "client.unfocused" if self.theme_borders() => Some(u32::from_be_bytes(t.raised.to_array())),
+                _ => self.1[i].zip(self.0[i]).map(|(place, v)| theme_value(t, place, v)),
+            };
         }
-        self
+        v
+    }
+
+    /// What sway is to have: these values, with the theme's colours where they come from it.
+    /// What was picked stays in what is saved, for when `theme_borders` is turned off again.
+    pub fn with_theme(self, t: &Palette) -> Values {
+        self.of_theme(t).or(self)
     }
 
     /// The messages that take a running sway from `before` to these values: only what changed,
@@ -300,7 +348,7 @@ mod tests {
         // Matt's config says these; the rest is as sway starts.
         let v = Values::from_sway_config(&format!("{MATTS}# shadows disable\nshadows enable\nfocus_follows_mouse no\nshadow_blur_radius 24\nshadow_color #0000007f\n"));
         assert!(v.0.iter().all(Option::is_some));
-        assert_eq!((get(v, "shadows"), get(v, "focus_follows_mouse"), get(v, "shadow_blur_radius"), get(v, "shadow_color")), (Some(1), Some(0), Some(24), Some(0x7f)));
+        assert_eq!((get(v, "shadows"), get(v, "focus_follows_mouse"), get(v, "shadow_blur_radius"), get(v, "shadow_color")), (Some(1), Some(0), Some(24), Some(0xa6)));
         assert_eq!((get(v, "client.focused"), get(v, "client.unfocused")), (Some(0xff), Some(0xff)));
         // The switch says whether the borders at the screen's edges are shown.
         assert_eq!(get(Values::from_sway_config("hide_edge_borders both"), "hide_edge_borders"), Some(0));
@@ -308,13 +356,13 @@ mod tests {
         let own = Values::from_sway_config("");
         assert_eq!(get(own, "hide_edge_borders"), Some(1));
         assert_eq!((get(own, "divider_hint"), get(own, "blur"), get(own, "blur_radius"), get(own, "default_dim_inactive"), get(own, "animation_duration_ms")), (Some(1), Some(0), Some(5), Some(0), Some(0)));
-        assert_eq!((get(own, "client.focused"), get(own, "client.unfocused"), get(own, "shadow_color")), (Some(0x285577ff), Some(0x222222ff), Some(0x7f)));
+        assert_eq!((get(own, "client.focused"), get(own, "client.unfocused"), get(own, "shadow_color")), (Some(0x285577ff), Some(0x222222ff), Some(0xa6)));
         // sway's fractions and floats; the last line counts; out of the page's range is held to it.
         let v = Values::from_sway_config("default_dim_inactive 0.1\ndefault_dim_inactive 0.25\nanimation_duration_ms 150.0\nblur enable\ndivider_hint disable");
         assert_eq!((get(v, "default_dim_inactive"), get(v, "animation_duration_ms"), get(v, "blur"), get(v, "divider_hint")), (Some(25), Some(150), Some(1), Some(0)));
         let v = Values::from_sway_config("default_dim_inactive 0.9\nanimation_duration_ms 4000\nshadows $s\nblur\nfocus_follows_mouse always\nshadow_color red\nclient.focused #111111 #222222 #333333");
         assert_eq!((get(v, "default_dim_inactive"), get(v, "animation_duration_ms"), get(v, "shadows"), get(v, "blur"), get(v, "focus_follows_mouse")), (Some(50), Some(500), Some(0), Some(0), Some(1)));
-        assert_eq!((get(v, "shadow_color"), get(v, "client.focused")), (Some(0x7f), Some(0x285577ff)));
+        assert_eq!((get(v, "shadow_color"), get(v, "client.focused")), (Some(0xa6), Some(0x285577ff)));
     }
 
     #[test]
@@ -360,7 +408,7 @@ mod tests {
         assert_eq!(with(&[("hide_edge_borders", 0)]).commands(None, ""), ["hide_edge_borders both"]);
         assert_eq!(with(&[("hide_edge_borders", 1)]).commands(None, ""), ["hide_edge_borders none"]);
         // No message holds two commands.
-        let all = Values(std::array::from_fn(|i| Some(SETTINGS[i].fit(1)))).commands(None, MATTS);
+        let all = Values(std::array::from_fn(|i| Some(SETTINGS[i].fit(1))), Default::default()).commands(None, MATTS);
         assert!(all.len() == SETTINGS.len() + 1 && all.iter().all(|c| !c.contains([',', ';'])));
     }
 
@@ -377,15 +425,15 @@ mod tests {
     }
 
     #[test]
-    fn smart_corners_and_inset_borders_have_the_pages_defaults() {
+    fn some_settings_have_the_pages_defaults() {
         // Not sway's config's, which may say otherwise: they are sent even if never touched.
         let config = "smart_corner_radius enable\nborder_inset disable\n";
-        assert_eq!(Values::defaults().commands(None, config), ["smart_corner_radius disable", "border_inset enable"]);
+        assert_eq!(Values::defaults().commands(None, config), ["smart_corner_radius disable", "border_inset enable", "shadow_color #000000a6", "shadow_inactive_color #00000066"]);
         let shown = Values::from_sway_config(config);
         assert_eq!((get(shown, "smart_corner_radius"), get(shown, "border_inset")), (Some(0), Some(1)));
         // What was set on the page goes before them.
         let set = with(&[("smart_corner_radius", 1), ("border_inset", 0)]).or(Values::defaults());
-        assert_eq!(set.commands(None, config), ["smart_corner_radius enable", "border_inset disable"]);
+        assert_eq!(set.commands(None, config), ["smart_corner_radius enable", "border_inset disable", "shadow_color #000000a6", "shadow_inactive_color #00000066"]);
     }
 
     #[test]
@@ -398,6 +446,37 @@ mod tests {
         assert_eq!(offered(&[("theme_borders", 0)]), [true, false]);
         assert_eq!(offered(&[("theme_borders", 0), ("border_inset", 0)]), [true, true]);
         assert!(Values::default().offers(&SETTINGS[at("shadow_color")]) && Values::default().offers(&SETTINGS[at("border_inset")]));
+    }
+
+    #[test]
+    fn a_colour_picked_from_the_theme_follows_it() {
+        let user = Path::new("/nonexistent/rustop-common");
+        let [dark, light] = ["twilight", "gruvbox-light-medium"].map(|id| Palette::from_scheme(&crate::schemes_in(user).into_iter().find(|s| s.id == id).unwrap()));
+        assert_ne!(dark.base[8], light.base[8]);
+        // Saved by its place in the theme, with how see-through it is.
+        let text = "theme_borders 0\nclient.focused base0880\nclient.unfocused #112233ff\n";
+        let v = Values::from_saved(text);
+        assert_eq!(v.to_saved(), text);
+        assert_eq!(v.1[at("client.focused")], Some(8));
+        for t in [dark, light] {
+            let c = t.base[8];
+            let picked = u32::from_be_bytes([c.r(), c.g(), c.b(), 0x80]);
+            assert_eq!(v.with_theme(&t).get("client.focused"), Some(picked));
+            // A new theme changes this colour and not the fixed one.
+            assert_eq!(v.of_theme(&t), with(&[("client.focused", picked)]));
+        }
+        // Another base's place never lands on a value it does not belong to.
+        let sway = Values::from_sway_config("");
+        assert_eq!(v.or(sway).1, v.1);
+        assert_eq!(with(&[("client.focused", 0x445566ff)]).or(v).1[at("client.focused")], None);
+        // Under the switch the theme's own choice of colours goes first; the pick stays saved.
+        let on = Values::from_saved("client.focused base08ff\n");
+        assert_eq!(on.with_theme(&dark).get("client.focused"), Some(u32::from_be_bytes(dark.accent.to_array())));
+        assert_eq!(on.to_saved(), "client.focused base08ff\n");
+        // Not a place in a theme, not a colour's line, not whole.
+        for bad in ["client.focused base10ff", "client.focused base08", "client.focused base0é80", "shadows base01ff"] {
+            assert_eq!(Values::from_saved(bad), Values::default(), "{bad}");
+        }
     }
 
     #[test]

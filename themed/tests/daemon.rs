@@ -974,4 +974,11 @@ fn borders_follow_the_theme_unless_switched_off() {
     settle();
     rig.current(Request::Set("gruvbox-dark-medium".into()));
     assert!(commands.recv_timeout(Duration::from_millis(700)).is_err());
+
+    // Off, a colour that was picked from the theme still follows it, and it alone.
+    std::fs::write(folder.join("sway-settings"), "theme_borders 0\nclient.focused base0880\nclient.unfocused #112233ff\n").unwrap();
+    rig.current(Request::Set("twilight".into()));
+    let c = p.base[8];
+    ends(&hex([c.r(), c.g(), c.b(), 0x80]));
+    assert!(commands.recv_timeout(Duration::from_millis(700)).is_err());
 }
