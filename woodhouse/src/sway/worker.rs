@@ -24,7 +24,7 @@ fn tree(q: &mut Conn) -> io::Result<crate::windows::Snapshot> {
     let v = serde_json::from_slice(&body).map_err(io::Error::other)?;
     let mut s = snapshot(&v);
     // What the settings app's Windows page saved, or the default; read with every snapshot, so a change is picked up.
-    s.corner_radius = rustop_common::windows::load(&rustop_common::windows::file()).unwrap_or_default().radius as f32;
+    s.windows = rustop_common::windows::load(&rustop_common::windows::file()).unwrap_or_default();
     Ok(s)
 }
 

@@ -33,6 +33,9 @@ edge shows where you are in it.
 
 ![The launcher on an empty search: five recent apps above a divider, then the rest, and the prefixes](docs/screenshots/launcher.png)
 
+The launcher and the switcher have the windows' border and corners, as saved on the Windows page of
+[system-settings](../README.md#system-settings) (1 px and 8 px until something is saved).
+
 | Typed first | Lists |
 |---|---|
 | `=` | [The calculator](#calculator) only |

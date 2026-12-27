@@ -21,8 +21,8 @@ pub struct Snapshot {
     pub focused: Option<i64>,
     pub focused_output: Option<String>,
     pub seed_order: Vec<i64>,
-    /// swayfx's `corner_radius`; 0 when the config does not set it.
-    pub corner_radius: f32,
+    /// The windows' border and corners, which the launcher and the switcher have too.
+    pub windows: rustop_common::windows::Windows,
 }
 
 pub fn snapshot(tree: &Value) -> Snapshot {

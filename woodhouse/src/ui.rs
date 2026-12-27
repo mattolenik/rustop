@@ -81,7 +81,8 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             fx.extend(d.hide());
         }
         let p = ui.painter().clone();
-        p.rect(card, 10.0, t.bg, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+        let windows = d.snapshot().windows;
+        card_frame(&p, card, windows, &t);
 
         let input = Rect::from_min_size(card.min + vec2(PAD + 12.0, PAD), vec2(CARD_W - 2.0 * PAD - 24.0, INPUT_H));
         let edit = egui::TextEdit::singleline(&mut d.launcher_mut().query)
@@ -97,9 +98,9 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             d.on_query_edited();
         }
         let top = input.bottom() + PAD / 2.0;
-        p.hline(card.x_range().shrink(2.0), top, Stroke::new(1.0, t.raised));
+        p.hline(card.x_range().shrink(windows.border as f32), top, Stroke::new(1.0, t.raised));
         let divider = card.left() + LIST_W;
-        p.vline(divider, top..=card.bottom() - 2.0, Stroke::new(1.0, t.raised));
+        p.vline(divider, top..=card.bottom() - windows.border as f32, Stroke::new(1.0, t.raised));
 
         let list = Rect::from_min_max(pos2(card.left() + PAD, top + PAD), pos2(divider - PAD, card.bottom() - PAD));
         let history = d.launcher().mode == Mode::History;
@@ -177,6 +178,11 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
     fx
 }
 
+/// The launcher's or the switcher's card, framed like the windows.
+fn card_frame(p: &Painter, card: Rect, w: rustop_common::windows::Windows, t: &Palette) {
+    p.rect(card, w.radius as f32, t.bg, Stroke::new(w.border as f32, t.accent), StrokeKind::Inside);
+}
+
 pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>, output: Option<&str>) -> Vec<Effect> {
     let mut fx = Vec::new();
     for k in take_keys(ctx, switcher_key) {
@@ -195,7 +201,7 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         let card = Rect::from_center_size(screen.center(), block + Vec2::splat(2.0 * GAP));
         // The selected window itself, when it is on this output: left undimmed and outlined.
         let snap = d.snapshot();
-        let radius = snap.corner_radius;
+        let windows = snap.windows;
         let hole = snap.wins.iter().find(|w| order.get(sel) == Some(&w.con_id)).and_then(|w| w.on_screen.as_ref())
             .filter(|(o, _)| Some(o.as_str()) == output)
             .map(|(_, [x, y, w, h])| Rect::from_min_size(pos2(*x as f32, *y as f32), vec2(*w as f32, *h as f32)).intersect(screen))
@@ -205,9 +211,9 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         }
         let p = ui.painter().clone();
         if let Some(h) = hole {
-            p.rect_stroke(h, radius, Stroke::new(4.0, t.accent), StrokeKind::Inside);
+            p.rect_stroke(h, windows.radius as f32, Stroke::new(4.0, t.accent), StrokeKind::Inside);
         }
-        p.rect(card, 10.0, t.bg, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+        card_frame(&p, card, windows, &t);
         if order.is_empty() {
             p.text(card.center(), Align2::CENTER_CENTER, "No windows", FontId::proportional(FONT_SIZE), t.dim);
         }
@@ -219,7 +225,7 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             let tile = Rect::from_min_size(pos2(x, card.top() + GAP + r as f32 * (TILE_H + GAP)), vec2(TILE_W, TILE_H));
             let fill = if first + i == sel { t.surface } else { t.bg };
             if first + i == sel {
-                p.rect(tile, 8.0, fill, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+                p.rect(tile, 8.0, fill, Stroke::new(1.0, t.accent), StrokeKind::Inside);
             }
             let Some(w) = d.snapshot().wins.iter().find(|w| w.con_id == *con) else { continue };
             let icon = win_icon(w, d.apps());
@@ -633,6 +639,36 @@ mod tests {
         assert_eq!(keys_hint(&Row::System { idx: 5, hl: vec![] }, true), "Enter twice to confirm");
         assert_eq!(keys_hint(&Row::System { idx: 0, hl: vec![] }, false), "Enter run");
         assert!(PREFIXES.contains("; clipboard") && PREFIXES.contains(": emoji"));
+    }
+
+    #[test]
+    fn cards_have_the_frame_of_the_windows() {
+        use crate::windows::Snapshot;
+        let frame = |snap: Snapshot, switcher: bool| {
+            let mut d = Daemon::new(Default::default(), None, 6);
+            d.on_msg(crate::daemon::Msg::Sway(snap));
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
+            ctx.begin_pass(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 900.0))), ..Default::default() });
+            let (icons, thumbs) = (HashMap::new(), HashMap::new());
+            if switcher {
+                d.on_msg(crate::daemon::Msg::Ctl(crate::ctl::Cmd::Windows));
+                super::switcher(&ctx, &mut d, &icons, &thumbs, None);
+            } else {
+                launcher(&ctx, &mut d, &icons, &thumbs);
+            }
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == rustop_common::cur().bg => Some((r.stroke.width, r.corner_radius.nw)),
+                _ => None,
+            })
+        };
+        for switcher in [false, true] {
+            assert_eq!(frame(Snapshot::default(), switcher), Some((1.0, 8)), "default, switcher: {switcher}");
+            let windows = rustop_common::windows::Windows { border: 3, radius: 12, ..Default::default() };
+            assert_eq!(frame(Snapshot { windows, ..Default::default() }, switcher), Some((3.0, 12)), "saved, switcher: {switcher}");
+        }
     }
 
     #[test]
