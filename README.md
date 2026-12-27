@@ -217,8 +217,9 @@ sway's `PATH` does not include `~/.local/bin`, so use absolute paths.
 # The bar waits for the theme daemon first.
 exec sh -c 'systemctl --user start themed.service; until /home/matt/.local/bin/statusbar; do sleep 2; done'
 exec sh -c '[ "$WLR_BACKENDS" = headless ] || until /home/matt/.local/bin/notifications; do sleep 2; done'
-# Once systemd knows this sway's socket, have the theme daemon apply the theme again
-exec sh -c 'n=0; until systemctl --user show-environment | grep -qxF "SWAYSOCK=$SWAYSOCK" || [ $n -ge 25 ]; do n=$((n+1)); sleep 0.2; done; systemctl --user start themed.service; exec /home/matt/.local/bin/themed'
+# Once systemd knows this sway's socket, have themed send the saved window settings and apply the
+# theme again; exec_always, since a reload puts the config's own window settings back
+exec_always sh -c 'n=0; until systemctl --user show-environment | grep -qxF "SWAYSOCK=$SWAYSOCK" || [ $n -ge 25 ]; do n=$((n+1)); sleep 0.2; done; systemctl --user start themed.service; exec /home/matt/.local/bin/themed'
 
 # Woodhouse: one daemon per sway; `woodhouse apps|windows` starts it again if it died
 exec /home/matt/.local/bin/woodhouse daemon
@@ -259,15 +260,16 @@ The bar's line starts [themed](#themed) and waits until it is ready, so the sche
 settled before the bar is first drawn. The wait is at most 5 seconds (the unit's start
 timeout), and the bar starts even if `themed` fails or is not installed.
 
-The `themed` line is for [Other apps follow](#other-apps-follow): `themed` starts before sway has
+The `themed` line is what sends the saved window settings to sway: without it they are gone at the
+next login. It is also for [Other apps follow](#other-apps-follow): `themed` starts before sway has
 told systemd about the session, so without the line other apps can keep the last session's colours
 until the next scheme change. The line waits up to about 5 seconds for systemd to show this sway's
 socket and never changes systemd's environment itself. Then it starts the unit, which does nothing if
 it is running, and runs `themed` once more: a second `themed` only asks the running one to apply its
-theme again. With no unit installed, the line starts `themed` itself. Keep the two in this order: a
+theme again, after sending this sway the window settings. With no unit installed, the line starts `themed` itself. Keep the two in this order: a
 `themed` started from sway while the unit is stopped would keep the unit from starting, and systemd
 would try again every 5 seconds, each time making every program read its colours again. The line is
-`exec`, not `exec_always`, because once per login is enough. For the socket to get to systemd, keep
+`exec_always`, not `exec`, because a reload puts back the window settings of sway's config. For the socket to get to systemd, keep
 `include /etc/sway/config.d/*` in your config (Arch's default config has it): a file there passes
 `XDG_CURRENT_DESKTOP=sway` and `SWAYSOCK` to the systemd user session.
 
@@ -943,32 +945,45 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   through the file.
 - **Windows** has its settings on cards, each row a name at the left and its control at the
   right. **Layout** has the space between tiled windows, a switch for a space of the same width
-  under the bar, and the radius of the windows' corners. **Borders** has the colour of the
-  focused window's border and of the other windows'. **Pointer** has how long a dragged window
+  under the bar, the radius of the windows' corners, and **Smart corners** (swayfx's
+  `smart_corner_radius`): on, it squares the corners on a workspace without a gap at the top. It is
+  off by default, which is sent at login even if never touched, whatever sway's config says.
+  **Borders** has the thickness of a tiled window's border (up to 4 px); **Inset borders** (the
+  fork's `border_inset`, on by default and sent in the same way), which draws the border inward over
+  the edges of the focused window and none on the others, so it takes no space; a switch that takes
+  the borders' colours from the theme (on unless switched off; off, it shows a colour picker, with
+  how see-through it is, for the focused window's border and, if borders are not inset, one for the
+  other windows'); and whether the borders at the screen's edges are shown. **Pointer** has how long a dragged window
   rests on a spot before the windows rearrange, whether the gap under the pointer is marked as
   draggable (both are commands of Matt's swayfx fork: `tiling_drag_delay`, `divider_hint`), and
   whether focus follows the pointer. **Effects** has shadows with their size and colour, blur
   and its strength, the dimming of unfocused windows, and the length of animations.
 
-  The space between windows is made the way
-  the sway config under [Sway setup](#sway-setup) makes it: an invisible border on each window,
-  in the background's colour and hidden at the screen's edges, which is easy to grab and drag to
-  resize. So it is an even number; only the space under the bar is a sway gap.
+  The space between windows is sway's inner gap, which Matt's swayfx fork lets the pointer drag
+  to resize; on another sway it cannot be dragged. sway puts that gap at the screen's edges
+  too, so the page takes it away again there with an outer gap as wide the other way, on every
+  side but, with the space under the bar switched on, the top. Each gap is set for the
+  workspaces that are open and for the ones opened later. The border is apart from the space and can be 0. Settings saved before the two were apart, when the space was made of borders in the
+  background's colour (as the sway config under [Sway setup](#sway-setup) still makes it), keep
+  their space and have no border.
 
   Borders, Effects and all of Pointer but the delay come from one table,
   `rustop_common::sway_settings`: a setting sway takes over IPC is one more row there. Only the
   ones that were changed on the page are saved, in `~/.config/rustop/sway-settings`, and sent;
-  for the rest sway's config stands, and the page shows what it has. A border colour is sent
+  for the rest sway's config stands, and the page shows what it has. The borders' colours are the
+  exception: unless **Use theme colors for borders** is off, they are the theme's accent for the
+  focused window and its raised fill for the others, and [themed](#themed) changes them with the
+  theme. Colours picked before stay saved for when it is off. A border colour is sent
   with the four other colours of its `client.*` line in sway's config, since sway sets the five
   together. On stock swayfx `shadows` and `blur` reach only the focused window, and the fork's
-  two commands are refused, unseen.
+  own commands are refused, unseen, so there borders are never inset.
 
   **Nothing is written to sway's config.** A change goes to the running sway at once, as sway
   commands, and is saved in `~/.config/rustop/windows`. [themed](#themed) sends the saved
   settings to sway each time it starts, which sway's config has it do at every login. Before
   anything is saved the page shows what sway's config sets, so opening it changes nothing.
   `swaymsg reload` puts back the config's radius for every window, and its border for windows
-  opened from then on: run `themed` to set the windows up again. The radius reaches the windows
+  opened from then on; the `themed` line in [Sway setup](#sway-setup) sets the windows up again. The radius reaches the windows
   that are open too, although swayfx by itself gives a new `corner_radius` only to windows
   opened later: it is set from a workspace that is empty for the length of one message, where
   swayfx resets every window. Nothing shows of that, but a program listening to sway hears a
@@ -1027,10 +1042,12 @@ and window rule.
 ## themed
 
 It also sets the windows up: started from a sway session, `themed` sends that sway the settings
-saved by the Windows page of [system-settings](#system-settings) (space between windows, corner
-radius, space under the bar, the drag delay, and whichever of the page's other settings were
-changed there) before it does anything else. That happens whether it becomes the
-daemon or finds one running, and does nothing when no settings are saved or there is no sway.
+saved by the Windows page of [system-settings](#system-settings) (space between windows, border,
+corner radius, space under the bar, the drag delay, and whichever of the page's other settings were
+changed there) and, unless that is switched off, the theme's colours for the borders, before it does
+anything else. That happens whether it becomes the daemon or finds one running, and does nothing
+when there is no sway. At every scheme change the daemon sends the borders' new colours to each
+sway whose socket is in `$XDG_RUNTIME_DIR`.
 
 The theme daemon, the one writer of the picks, the mode and the scheme in use. It listens on
 `$XDG_RUNTIME_DIR/themed.sock` for four requests: `get` (what is chosen and in use), `choose`

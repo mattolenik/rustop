@@ -113,45 +113,31 @@ impl App {
         let mut next = shown;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             section(ui, "Layout", |ui| {
-                // Two borders make the space, so it is an even number.
-                setting(ui, "Space between windows", "Invisible borders: drag one to resize", |ui| slider(ui, &mut w.between, 0, windows::BETWEEN_MAX, 2, " px"));
+                setting(ui, "Space between windows", "Drag it to resize the windows beside it", |ui| slider(ui, &mut w.between, 0, windows::BETWEEN_MAX, 1, " px"));
                 setting(ui, "Space under the status bar", "As wide as the space between windows", |ui| {
                     if rustop_common::toggle(ui, w.bar_gap, "the space under the status bar").clicked() {
                         w.bar_gap = !w.bar_gap;
                     }
                 });
                 setting(ui, "Corner radius", "", |ui| slider(ui, &mut w.radius, 0, windows::RADIUS_MAX, 1, " px"));
+                if let Some(next) = &mut next {
+                    table(ui, "Layout", next);
+                }
             });
             for group in ["Borders", "Pointer", "Effects"] {
-                if group != "Pointer" && next.is_none() {
+                if group == "Effects" && next.is_none() {
                     continue;
                 }
                 section(ui, group, |ui| {
+                    if group == "Borders" {
+                        setting(ui, "Border thickness", "", |ui| slider(ui, &mut w.border, 0, windows::BORDER_MAX, 1, " px"));
+                    }
                     if group == "Pointer" {
                         let hint = "Hold still this long and the windows rearrange";
                         setting(ui, "Window drag delay", hint, |ui| slider(ui, &mut w.drag_delay, windows::DRAG_DELAY_MIN, windows::DRAG_DELAY_MAX, 50, " ms"));
                     }
                     let Some(next) = &mut next else { return };
-                    for (s, value) in sway_settings::SETTINGS.iter().zip(&mut next.0).filter(|(s, _)| s.group == group) {
-                        let v = value.get_or_insert(s.default);
-                        setting(ui, s.label, "", |ui| match s.kind {
-                            Kind::Switch => {
-                                if rustop_common::toggle(ui, *v > 0, &s.label.to_lowercase()).clicked() {
-                                    *v = (*v == 0).into();
-                                }
-                            }
-                            Kind::Range { min, max, step, unit } => slider(ui, v, min, max, step, unit),
-                            Kind::Colour { alpha } => {
-                                let [r, g, b, a] = v.to_be_bytes();
-                                let mut colour = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
-                                let how = if alpha { Alpha::OnlyBlend } else { Alpha::Opaque };
-                                // Only a pick is taken back: the round trip alone can shift a see-through colour.
-                                if color_edit_button_srgba(ui, &mut colour, how).changed() {
-                                    *v = u32::from_be_bytes(colour.to_srgba_unmultiplied());
-                                }
-                            }
-                        });
-                    }
+                    table(ui, group, next);
                 });
             }
             ui.add_space(4.0);
@@ -175,7 +161,7 @@ impl App {
             }
             self.windows_error = sway_settings::save(&sway_settings::file(), self.settings).err().map(|e| format!("Could not save the settings: {e}"));
             let config = self.sway_config.as_ref().map_or("", |(_, text)| text);
-            for cmd in next.commands(Some(shown), config) {
+            for cmd in next.with_theme(&t).commands(Some(shown.with_theme(&t)), config) {
                 self.sway.run(cmd);
             }
         }
@@ -266,6 +252,38 @@ impl App {
                 Err(e) => self.error = Some(format!("Could not save the bar's layout: {e}")),
             }
         }
+    }
+}
+
+/// The rows of `sway_settings`' table under one heading.
+fn table(ui: &mut egui::Ui, group: &str, next: &mut Values) {
+    let now = *next;
+    for (s, value) in sway_settings::SETTINGS.iter().zip(&mut next.0).filter(|(s, _)| s.group == group) {
+        if !now.offers(s) {
+            continue;
+        }
+        let v = value.get_or_insert(s.default);
+        let hint = match s.key {
+            "smart_corner_radius" => "Square corners if there is no space under the bar",
+            "border_inset" => "Over the edges of the focused window only",
+            _ => "",
+        };
+        setting(ui, s.label, hint, |ui| match s.kind {
+            Kind::Switch => {
+                if rustop_common::toggle(ui, *v > 0, &s.label.to_lowercase()).clicked() {
+                    *v = (*v == 0).into();
+                }
+            }
+            Kind::Range { min, max, step, unit } => slider(ui, v, min, max, step, unit),
+            Kind::Colour => {
+                let [r, g, b, a] = v.to_be_bytes();
+                let mut colour = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+                // Only a pick is taken back: the round trip alone can shift a see-through colour.
+                if color_edit_button_srgba(ui, &mut colour, Alpha::OnlyBlend).changed() {
+                    *v = u32::from_be_bytes(colour.to_srgba_unmultiplied());
+                }
+            }
+        });
     }
 }
 

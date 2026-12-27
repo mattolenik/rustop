@@ -929,3 +929,49 @@ fn a_note_is_logged_once() {
     let line = "themed: apps: plasma-apply-colorscheme: not installed, Qt skipped\n";
     assert_eq!(log.matches(line).count(), 1, "{log}");
 }
+
+/// A stand-in for sway at `path`: says yes to every message and passes the commands on.
+fn fake_sway(path: &Path) -> std::sync::mpsc::Receiver<String> {
+    use std::io::{Read, Write};
+    let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+    let (tx, commands) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut c in listener.incoming().flatten() {
+            let mut head = [0; 14];
+            while c.read_exact(&mut head).is_ok() {
+                let mut body = vec![0; u32::from_le_bytes(head[6..10].try_into().unwrap()) as usize];
+                c.read_exact(&mut body).unwrap();
+                let _ = tx.send(String::from_utf8(body).unwrap());
+                c.write_all(&rustop_common::sway::encode(0, b"[]")).unwrap();
+            }
+        }
+    });
+    commands
+}
+
+#[test]
+fn borders_follow_the_theme_unless_switched_off() {
+    let rig = started("borders");
+    let commands = fake_sway(&rig.dir.join("sway-ipc.1000.1.sock"));
+    let ends = |hex: &str| {
+        let c = commands.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(c.starts_with("client.") && c.ends_with(hex), "{c} {hex}");
+    };
+    let all = rustop_common::schemes_in(&rig.dir.join("none"));
+    let p = rustop_common::Palette::from_scheme(all.iter().find(|s| s.id == "twilight").unwrap());
+    let hex = |c: [u8; 4]| format!("#{:08x}", u32::from_be_bytes(c));
+    // The start's own write of the scheme may be heard late.
+    let settle = || while commands.recv_timeout(Duration::from_millis(500)).is_ok() {};
+    settle();
+    rig.current(Request::Set("twilight".into()));
+    ends(&hex(p.accent.to_array()));
+    ends(&hex(p.raised.to_array()));
+    ends(&hex(p.raised.to_array()));
+
+    let folder = rig.dir.join("config/rustop");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("sway-settings"), "theme_borders 0\n").unwrap();
+    settle();
+    rig.current(Request::Set("gruvbox-dark-medium".into()));
+    assert!(commands.recv_timeout(Duration::from_millis(700)).is_err());
+}

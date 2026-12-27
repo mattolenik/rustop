@@ -85,12 +85,11 @@ pub fn socket_path() -> Option<PathBuf> {
     Some(s.trim().into()).filter(|p: &PathBuf| !p.as_os_str().is_empty())
 }
 
-/// Sends each of `cmds` to sway as a message of its own and waits for the answers, at most
+/// Sends each of `cmds` to the sway at `path` as a message of its own and waits for the answers, at most
 /// `limit` each: for a program that is about to exit, where `Commander`'s thread would not get to
 /// them. Stops at the first that cannot be sent.
-pub fn run_now(cmds: &[String], limit: std::time::Duration) -> io::Result<()> {
-    let path = socket_path().ok_or_else(|| io::Error::other("no sway socket"))?;
-    let mut conn = Conn::connect(&path)?;
+pub fn run_now(path: &Path, cmds: &[String], limit: std::time::Duration) -> io::Result<()> {
+    let mut conn = Conn::connect(path)?;
     conn.set_read_timeout(Some(limit))?;
     for cmd in cmds {
         conn.request(RUN_COMMAND, cmd)?;
