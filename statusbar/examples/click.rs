@@ -1,6 +1,7 @@
 //! Click on scripts/headless's sway through a virtual pointer: `click X [Y [left|right|middle]]`,
 //! or `click drag X1 X2 [Y [Y2]]` (left press at X1, ten moves 20 ms apart to X2 (and Y2), release), in output
-//! pixels. The headless seat has no input devices, so this is how tests reach the bar.
+//! pixels. `CLICK_HOLD_MS=N` keeps the button down N ms after a drag's last move.
+//! The headless seat has no input devices, so this is how tests reach the bar.
 //! Run it only with that sway's WAYLAND_DISPLAY (`scripts/headless click` does).
 use smithay_client_toolkit::reexports::protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1 as Manager,
@@ -63,7 +64,8 @@ fn main() {
             p.frame();
         }
         conn.flush().expect("flush");
-        std::thread::sleep(Duration::from_millis(20));
+        let hold = std::env::var("CLICK_HOLD_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(0);
+        std::thread::sleep(Duration::from_millis(20 + hold));
     }
     p.button(0, button, ButtonState::Released);
     p.frame();
