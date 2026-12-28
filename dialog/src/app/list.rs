@@ -87,11 +87,12 @@ impl View for ListView {
         Value::Rows(self.list.chosen().into_iter().map(row).collect())
     }
 
-    fn update(&mut self, u: Update) {
+    fn update(&mut self, u: Update) -> Event {
         if let Update::Row(row) = u {
             self.push(row);
             self.select();
         }
+        Event::None
     }
 
     fn wants_escape(&self) -> bool {

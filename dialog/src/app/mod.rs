@@ -2,6 +2,7 @@
 //! between the title and the buttons is a [`View`].
 
 mod list;
+mod more;
 mod simple;
 
 use crate::request::{Answer, Dialog, How, Kind, Update, Value};
@@ -59,7 +60,10 @@ pub struct Hooks {
 pub trait View {
     fn ui(&mut self, ui: &mut egui::Ui) -> Event;
     fn value(&self) -> Value;
-    fn update(&mut self, _u: Update) {}
+    /// Also called while the window is hidden, when `ui` is not.
+    fn update(&mut self, _u: Update) -> Event {
+        Event::None
+    }
     /// Whether the button can be pressed, e.g. OK while a checkbox is unticked.
     fn enabled(&self, _how: &How) -> bool {
         true
@@ -86,9 +90,11 @@ pub enum Event {
     /// the focus the window leaves Enter to the view.
     Accept,
     Changed,
+    /// Ends the dialog, whatever its buttons.
+    Answer(How),
 }
 
-/// The kind's name, until its own view is built (Tasks 5 and 10).
+/// The kind's name, until its own view is built (Task 10).
 struct Placeholder(String);
 
 impl View for Placeholder {
@@ -102,7 +108,7 @@ impl View for Placeholder {
 }
 
 fn view(kind: &Kind) -> Box<dyn View> {
-    simple::view(kind).or_else(|| list::view(kind)).unwrap_or_else(|| {
+    simple::view(kind).or_else(|| list::view(kind)).or_else(|| more::view(kind)).unwrap_or_else(|| {
         let name = format!("{kind:?}");
         Box::new(Placeholder(name.split([' ', '(']).next().unwrap_or_default().into()))
     })
@@ -197,7 +203,11 @@ impl eframe::App for App {
             match u {
                 Update::Buttons(buttons) => self.dialog.buttons = buttons,
                 Update::Close(how) => self.answer(ctx, how),
-                u => self.view.update(u),
+                u => {
+                    if let Event::Answer(how) = self.view.update(u) {
+                        self.answer(ctx, how);
+                    }
+                }
             }
             if n == BATCH {
                 ctx.request_repaint();
@@ -229,6 +239,8 @@ impl eframe::App for App {
             changed(&self.view.value());
         }
         if let Some(how) = drawn.pressed {
+            self.answer(&ctx, how);
+        } else if let Event::Answer(how) = drawn.event {
             self.answer(&ctx, how);
         } else if enter || matches!(drawn.event, Event::Accept) {
             self.press_default(&ctx);
@@ -292,6 +304,13 @@ fn draw(ui: &mut egui::Ui, dialog: &Dialog, view: &mut dyn View) -> Drawn {
     egui::CentralPanel::default().frame(panel).show(ui, show).inner
 }
 
+const MEASURING: &str = "measuring";
+
+/// Whether the view is drawn only for its size: then it needs to load nothing.
+fn measuring(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(egui::Id::unique(MEASURING))).unwrap_or(false)
+}
+
 /// The size to open at: the caller's, else the view's, else what the content needs. Known before
 /// the window opens, because sway centres a window once, as it appears.
 fn size(dialog: &Dialog, view: &dyn View) -> Vec2 {
@@ -304,6 +323,7 @@ fn size(dialog: &Dialog, view: &dyn View) -> Vec2 {
     // Drawn without a window, with a view of its own: textures and focus belong to one context.
     let mut view = self::view(&dialog.kind);
     let ctx = egui::Context::default();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(MEASURING), true));
     rustop_common::fonts(&ctx);
     rustop_common::apply(&ctx);
     let mut pass = |size: Vec2, f: &mut dyn FnMut(&mut egui::Ui, &mut dyn View)| {

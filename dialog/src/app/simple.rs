@@ -3,13 +3,13 @@
 use super::{Event, View};
 use crate::request::{How, Icon, Kind, Number, Text, Value};
 use eframe::egui::{self, Key, TextureHandle, vec2};
-use rustop_common::dialog::{frame, markup};
+use rustop_common::dialog::{frame, markup, picture};
 use rustop_common::{cur, icons};
 use std::path::Path;
 
 const ICON: f32 = 36.0;
 /// The widest a wrapped text makes the window by itself, about 50 letters.
-const TEXT: f32 = 420.0;
+pub(super) const TEXT: f32 = 420.0;
 const FIELD: f32 = 320.0;
 /// The column of the password dialog's labels.
 const LABEL: f32 = 76.0;
@@ -59,7 +59,7 @@ pub(super) fn prompt(ui: &mut egui::Ui, spans: &[markup::Span]) {
 }
 
 /// The width a field fills: all there is, but `FIELD` while the window's own width is measured.
-fn field_width(ui: &egui::Ui) -> f32 {
+pub(super) fn field_width(ui: &egui::Ui) -> f32 {
     if ui.is_sizing_pass() { FIELD } else { ui.available_width() }
 }
 
@@ -136,9 +136,12 @@ impl MessageView {
             Icon::Question => frame::Icon::Question,
             Icon::Password => frame::Icon::Password,
             Icon::Named(name) => {
-                let picture = self.picture.get_or_insert_with(|| picture(ui.ctx(), name));
+                let picture = self.picture.get_or_insert_with(|| icon_texture(ui.ctx(), name));
                 if let Some(picture) = picture {
-                    ui.add(egui::Image::new(&*picture).fit_to_exact_size(vec2(ICON, ICON)));
+                    let (rect, _) = ui.allocate_exact_size(vec2(ICON, ICON), egui::Sense::hover());
+                    let size = picture.resolution_vec2();
+                    let size = size * (ICON / size.max_elem());
+                    egui::Image::new(&*picture).paint_at(ui, egui::Rect::from_center_size(rect.center(), size));
                 }
                 return picture.is_some();
             }
@@ -148,12 +151,11 @@ impl MessageView {
     }
 }
 
-// shortcut: svg and png only; use `dialog::picture::load` once it exists, for jpg and the rest.
-fn picture(ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
+fn icon_texture(ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
     let size = (ICON * ctx.pixels_per_point()).ceil() as u32;
     let path = Path::new(name);
     let file = if path.is_file() { path.into() } else { icons::find_icon(name, &icons::icon_roots(), &["breeze", "hicolor"], size)? };
-    Some(ctx.load_texture("icon", icons::load(&file, size)?, egui::TextureOptions::LINEAR))
+    Some(ctx.load_texture("icon", picture::load(&file, size).ok()?, egui::TextureOptions::LINEAR))
 }
 
 impl View for MessageView {
@@ -200,24 +202,29 @@ impl View for MessageView {
     }
 }
 
-struct EntryView {
+pub(super) struct EntryView {
     text: Vec<markup::Span>,
+    /// The widget with the field's name, in a form.
+    pub label: Option<egui::Id>,
     value: String,
     hide: bool,
     choices: Vec<String>,
     /// With choices: another text can be typed too.
     free: bool,
     number: Option<Number>,
-    focus: bool,
+    pub focus: bool,
     /// The height an open list had to fit in, in the last frame.
     room: f32,
+    /// The height an open list needs below the field.
+    pub below: f32,
 }
 
 impl EntryView {
-    fn new(text: &Text, value: &str, hide: bool, choices: &[String], free: bool, number: Option<Number>) -> EntryView {
+    pub fn new(text: &Text, value: &str, hide: bool, choices: &[String], free: bool, number: Option<Number>) -> EntryView {
         let known = choices.is_empty() || free || choices.iter().any(|c| c == value);
         EntryView {
             text: spans(text),
+            label: None,
             value: if known { value.into() } else { String::new() },
             hide,
             choices: choices.to_vec(),
@@ -225,11 +232,12 @@ impl EntryView {
             number,
             focus: true,
             room: 0.0,
+            below: 0.0,
         }
     }
 
     /// The list of choices, with the one chosen in the button unless there is a field for it.
-    fn combo(&mut self, ui: &mut egui::Ui, width: f32) {
+    pub fn combo(&mut self, ui: &mut egui::Ui, width: f32) {
         let shown = if self.free { "" } else { &self.value };
         // A popup can't leave the window.
         let room = ui.ctx().content_rect().height() - 24.0;
@@ -249,26 +257,24 @@ impl EntryView {
             }
             ui.min_rect().height()
         });
+        if let Some(label) = self.label {
+            list.response.clone().labelled_by(label);
+        }
         // An open list needs them to move through it.
         lock_arrows(ui, list.response.id, list.inner.is_none());
         if list.inner.is_none() && list.response.has_focus() {
             let presses = |key| ui.input_mut(|i| i.count_and_consume_key(egui::Modifiers::NONE, key));
             let (up, down) = (presses(Key::ArrowUp), presses(Key::ArrowDown));
-            if up + down > 0 {
+            if up + down > 0 && !self.choices.is_empty() {
                 let now = self.choices.iter().position(|c| *c == self.value);
                 let next = now.map_or(0, |i| (i + down).saturating_sub(up).min(self.choices.len() - 1));
                 self.value.clone_from(&self.choices[next]);
             }
         }
-        if let Some(height) = list.inner {
-            // The window follows its content: this makes it tall enough for the list and its frame.
-            ui.add_space(height.min(200.0) + 16.0);
-        }
+        self.below = list.inner.map_or(0.0, |height| height.min(200.0) + 16.0); // and its frame
     }
-}
 
-impl View for EntryView {
-    fn ui(&mut self, ui: &mut egui::Ui) -> Event {
+    pub fn show(&mut self, ui: &mut egui::Ui) -> Event {
         prompt(ui, &self.text);
         let width = field_width(ui);
         let focus = std::mem::take(&mut self.focus);
@@ -287,7 +293,7 @@ impl View for EntryView {
             return accept(entered(ui, &response));
         }
         if self.choices.is_empty() {
-            return accept(field(ui, &mut self.value, self.hide, width, focus, None));
+            return accept(field(ui, &mut self.value, self.hide, width, focus, self.label));
         }
         if !self.free {
             self.combo(ui, width);
@@ -295,11 +301,20 @@ impl View for EntryView {
         }
         ui.horizontal_top(|ui| {
             let button = 36.0;
-            let enter = field(ui, &mut self.value, self.hide, width - button - ui.spacing().item_spacing.x, focus, None);
+            let enter = field(ui, &mut self.value, self.hide, width - button - ui.spacing().item_spacing.x, focus, self.label);
             ui.vertical(|ui| self.combo(ui, button));
             accept(enter)
         })
         .inner
+    }
+}
+
+impl View for EntryView {
+    fn ui(&mut self, ui: &mut egui::Ui) -> Event {
+        let event = self.show(ui);
+        // The window follows its content: this makes it tall enough for an open list.
+        ui.add_space(self.below);
+        event
     }
 
     fn value(&self) -> Value {

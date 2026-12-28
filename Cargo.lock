@@ -3954,6 +3954,7 @@ dependencies = [
 name = "rustop-dialog"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "eframe",
  "rustop-common",
  "serde",
