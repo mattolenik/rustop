@@ -95,6 +95,13 @@ fn entered(ui: &egui::Ui, response: &egui::Response) -> bool {
     enter
 }
 
+/// Whether the arrow keys stay with a widget that has the focus. Consuming them is not enough:
+/// egui has moved the focus before anything is drawn.
+fn lock_arrows(ui: &egui::Ui, id: egui::Id, lock: bool) {
+    let filter = egui::EventFilter { horizontal_arrows: lock, vertical_arrows: lock, ..Default::default() };
+    ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+}
+
 fn accept(yes: bool) -> Event {
     if yes { Event::Accept } else { Event::None }
 }
@@ -247,6 +254,17 @@ impl EntryView {
             }
             ui.min_rect().height()
         });
+        // An open list needs them to move through it.
+        lock_arrows(ui, list.response.id, list.inner.is_none());
+        if list.inner.is_none() && list.response.has_focus() {
+            let presses = |key| ui.input_mut(|i| i.count_and_consume_key(egui::Modifiers::NONE, key));
+            let (up, down) = (presses(Key::ArrowUp), presses(Key::ArrowDown));
+            if up + down > 0 {
+                let now = self.choices.iter().position(|c| *c == self.value);
+                let next = now.map_or(0, |i| (i + down).saturating_sub(up).min(self.choices.len() - 1));
+                self.value.clone_from(&self.choices[next]);
+            }
+        }
         if let Some(height) = list.inner {
             // The window follows its content: this makes it tall enough for the list and its frame.
             ui.add_space(height.min(200.0) + 16.0);
@@ -400,6 +418,9 @@ impl View for ScaleView {
             self.id = Some(slider.id);
             slider.request_focus();
         }
+        if self.id == Some(slider.id) {
+            lock_arrows(ui, slider.id, true);
+        }
         // Either has the focus: the slider, or the number beside it.
         if (slider.has_focus() || slider.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter)) {
             Event::Accept
@@ -455,5 +476,52 @@ mod tests {
         let mut s = ScaleView::new(&Text::default(), 0, (i64::MIN, i64::MAX), i64::MAX, false);
         s.step(-3);
         assert_eq!(s.value, i64::MIN);
+    }
+
+    /// Draws `view` with a button below it, one frame per key, after a frame that gives it the
+    /// focus. The ids that have the focus before and after the keys.
+    fn press(view: &mut dyn View, keys: &[Key]) -> [Option<egui::Id>; 2] {
+        let ctx = egui::Context::default();
+        let mut frame = |key: Option<Key>| {
+            let event = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 300.0));
+            let input = egui::RawInput { screen_rect: Some(screen), events: key.map(event).into_iter().collect(), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                view.ui(ui);
+                let _ = ui.button("Cancel");
+            });
+            output.textures_delta.clear(); // epaint insists they are handled
+            ctx.memory(|m| m.focused())
+        };
+        frame(None);
+        if frame(None).is_none() {
+            frame(Some(Key::Tab));
+        }
+        let before = frame(None);
+        let after = keys.iter().fold(before, |_, key| frame(Some(*key)));
+        [before, after]
+    }
+
+    #[test]
+    fn arrows_change_the_value_and_keep_the_focus() {
+        let c = ["one", "two", "three"].map(String::from);
+        let text = Text::default();
+        let down = [Key::ArrowDown, Key::ArrowDown];
+        let views: [(Box<dyn View>, Value); 3] = [
+            (Box::new(ScaleView::new(&text, 30, (0, 100), 7, false)), Value::Number(16.0)),
+            (Box::new(EntryView::new(&text, "", false, &[], false, Some(Number::Int(5)))), Value::Number(3.0)),
+            (Box::new(EntryView::new(&text, "one", false, &c, false, None)), Value::Text("three".into())),
+        ];
+        for (mut view, want) in views {
+            let [before, after] = press(view.as_mut(), &down);
+            assert_eq!(view.value(), want);
+            assert!(before.is_some() && before == after, "{want:?}");
+        }
+        // Up and Down stop at the ends, and from no choice Down takes the first.
+        let mut combo = EntryView::new(&text, "", false, &c, false, None);
+        press(&mut combo, &[Key::ArrowDown]);
+        assert_eq!(combo.value(), Value::Text("one".into()));
+        press(&mut combo, &[Key::ArrowUp]);
+        assert_eq!(combo.value(), Value::Text("one".into()));
     }
 }
