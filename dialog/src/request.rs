@@ -1,6 +1,7 @@
 //! What a dialog shows and what the user answered: every front-end speaks these types.
 
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -153,7 +154,8 @@ pub struct Files {
     pub mode: FilesMode,
     #[serde(with = "paths")]
     pub folder: Option<PathBuf>,
-    pub name: Option<String>,
+    /// Not a `String`: a name can be any bytes.
+    pub name: Option<OsString>,
     pub filters: Vec<Filter>,
     pub filter: usize,
     /// The label of the button that accepts, if it is not Open or Save.
@@ -288,7 +290,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Answer>(&serde_json::to_string(&a).unwrap()).unwrap(), a);
         for kind in [
             Kind::Picture { path: p.clone(), text: None, entry: false },
-            Kind::Files(Files { folder: Some(p), ..Default::default() }),
+            Kind::Files(Files { name: Some(p.clone().into()), folder: Some(p), ..Default::default() }),
             Kind::Files(Files::default()),
         ] {
             assert_eq!(serde_json::from_str::<Kind>(&serde_json::to_string(&kind).unwrap()).unwrap(), kind);

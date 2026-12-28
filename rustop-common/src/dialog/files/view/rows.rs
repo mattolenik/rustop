@@ -52,17 +52,19 @@ impl Picker {
         let all = ui.max_rect();
         self.headers(ui);
         ui.add_space(3.0);
-        if let Some(message) = &self.message {
-            ui.add_space(3.0);
-            ui.horizontal(|ui| {
-                ui.add_space(PAD);
-                ui.add(egui::Label::new(RichText::new(message).color(cur().error)).wrap());
-            });
-            ui.add_space(6.0);
-        }
         self.new_folder_row(ui);
         let asking = self.question.is_some();
-        let double_clicked = ui.add_enabled_ui(!asking, |ui| self.entries(ui)).inner;
+        let clicked = ui.add_enabled_ui(!asking, |ui| self.entries(ui)).inner;
+        let double_clicked = match clicked {
+            Some((name, double)) => self.click(ui, name, double),
+            None => {
+                if ui.input(|i| i.pointer.any_click()) {
+                    self.clicked = None;
+                }
+                false
+            }
+        };
+        self.notice(ui, all);
         if asking {
             return ui.scope_builder(egui::UiBuilder::new().max_rect(all), |ui| self.replace_question(ui)).inner;
         }
@@ -112,8 +114,33 @@ impl Picker {
         }
     }
 
-    /// True on a double click.
-    fn entries(&mut self, ui: &mut egui::Ui) -> bool {
+    /// What went wrong, or what takes long: over the end of the list, so that it moves no row as it
+    /// comes and goes.
+    fn notice(&mut self, ui: &mut egui::Ui, pane: Rect) {
+        let t = cur();
+        let (text, ink) = match (&self.message, &self.checking) {
+            (Some(message), _) => (message.clone(), t.error),
+            (None, Some((_, since))) => match SLOW.checked_sub(since.elapsed()) {
+                Some(left) => return ui.ctx().request_repaint_after(left),
+                None => (format!("Checking {}…", self.name_text), t.dim),
+            },
+            _ => return,
+        };
+        let galley = ui.painter().layout(text, egui::TextStyle::Body.resolve(ui.style()), ink, (pane.width() - 2.0 * PAD).max(0.0));
+        let cover = pane.with_min_y((pane.bottom() - galley.size().y - 12.0).max(pane.top()));
+        ui.painter().rect_filled(cover, 0.0, t.bg);
+        ui.painter().hline(cover.x_range(), cover.top(), Stroke::new(1.0, t.surface));
+        // What is under it gets no clicks.
+        let response = ui.interact(cover, id("notice"), Sense::CLICK);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, galley.text()));
+        ui.painter().galley(cover.min + vec2(PAD, 6.0), galley, ink);
+        if response.clicked() {
+            self.message = None;
+        }
+    }
+
+    /// The entry clicked, and whether egui takes that for a double click.
+    fn entries(&mut self, ui: &mut egui::Ui) -> Option<(OsString, bool)> {
         let note = |ui: &mut egui::Ui, text: &str, ink| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -123,18 +150,20 @@ impl Picker {
         };
         if let Some(error) = self.model.error() {
             note(ui, error, cur().error);
-            return false;
+            return None;
         }
         if let Some(since) = self.listing {
             match SLOW.checked_sub(since.elapsed()) {
                 Some(left) => ui.ctx().request_repaint_after(left),
                 None => note(ui, "Reading this folder…", cur().dim),
             }
-            return false;
+            return None;
         }
 
+        #[cfg(test)]
+        let mut drawn = Vec::new();
         let height = height(ui);
-        let (mut clicked, mut double_clicked, mut bookmark) = (None, false, None);
+        let (mut clicked, mut bookmark) = (None, None);
         let visible = self.model.visible();
         let scroll = std::mem::take(&mut self.scroll).then(|| visible.iter().position(|e| Some(&e.name) == self.cursor.as_ref())).flatten();
         // Each folder keeps its own place.
@@ -150,10 +179,11 @@ impl Picker {
             }
             for n in range.clone() {
                 let entry = visible[n];
+                #[cfg(test)]
+                drawn.push((entry.name.clone(), rect(n)));
                 let response = row(ui, rect(n), entry, self.model.is_selected(&entry.name));
                 if response.clicked() {
-                    clicked = Some(entry.name.clone());
-                    double_clicked = response.double_clicked();
+                    clicked = Some((entry.name.clone(), response.double_clicked()));
                 }
                 if entry.dir {
                     response.context_menu(|ui| {
@@ -165,21 +195,25 @@ impl Picker {
                 }
             }
         });
+        #[cfg(test)]
+        (self.drawn = drawn);
         if let Some(folder) = bookmark {
             self.ask(Req::Bookmark { folder, add: true });
         }
-        clicked.is_some_and(|name| self.clicked(ui, name, double_clicked))
+        clicked
     }
 
     /// Whether the click opens or accepts what it was on.
-    fn clicked(&mut self, ui: &egui::Ui, name: OsString, double: bool) -> bool {
+    fn click(&mut self, ui: &egui::Ui, name: OsString, double: bool) -> bool {
+        // To egui two quick clicks on one spot, whatever has moved there in between.
+        let same = self.clicked.replace(name.clone()).is_some_and(|before| before == name);
         let modifiers = ui.input(|i| i.modifiers);
         let plain = !modifiers.command && !modifiers.shift;
         self.path = None;
         self.pick(&name, modifiers.command, modifiers.shift);
         self.scroll = false; // else a row half in view moves away from a second click
         ui.ctx().request_repaint(); // the preview and the name are drawn before the list
-        double && plain
+        double && same && plain
     }
 
     /// Over the list; the answer if it is Replace.

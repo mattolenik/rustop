@@ -407,9 +407,9 @@ impl Model {
     /// The answer if the user accepts now. Save: folder + `name` (None if `name` is empty, contains
     /// '/' or is `.` or `..`). Folder with nothing selected: the folder shown. Open with no file
     /// selected: None, so that Open on a folder is for the view to enter it.
-    pub fn answer(&self, name: &str) -> Option<Vec<PathBuf>> {
+    pub fn answer(&self, name: &OsStr) -> Option<Vec<PathBuf>> {
         let paths: Vec<PathBuf> = match self.mode {
-            Mode::Save => return (!matches!(name, "" | "." | "..") && !name.contains('/')).then(|| vec![self.folder.join(name)]),
+            Mode::Save => return (!["", ".", ".."].iter().any(|bad| name == *bad) && !name.as_encoded_bytes().contains(&b'/')).then(|| vec![self.folder.join(name)]),
             Mode::Open | Mode::OpenMany => self.chosen().filter(|e| !e.dir).map(|e| self.folder.join(&e.name)).collect(),
             Mode::Folder | Mode::Folders => {
                 let paths = self.selected();
@@ -565,35 +565,35 @@ mod tests {
         let t = fixture("answers");
         let dir = &t.0;
         let mut m = open(Mode::Open, dir, vec![]);
-        assert_eq!(m.answer(""), None);
+        assert_eq!(m.answer("".as_ref()), None);
         m.select("A.txt".as_ref(), false);
-        assert_eq!(m.answer(""), Some(vec![dir.join("A.txt")]));
+        assert_eq!(m.answer("".as_ref()), Some(vec![dir.join("A.txt")]));
         m.select("b.png".as_ref(), true); // one file only
         assert_eq!(m.selected(), [dir.join("b.png")]);
         m.select("sub".as_ref(), false); // a folder is not a file to open
-        assert_eq!(m.answer(""), None);
+        assert_eq!(m.answer("".as_ref()), None);
 
         let mut many = open(Mode::OpenMany, dir, vec![]);
         many.select("b.png".as_ref(), false);
         many.select("A.txt".as_ref(), true);
-        assert_eq!(many.answer(""), Some(vec![dir.join("A.txt"), dir.join("b.png")]));
+        assert_eq!(many.answer("".as_ref()), Some(vec![dir.join("A.txt"), dir.join("b.png")]));
         many.set_typed("png"); // what is filtered out is not answered
-        assert_eq!(many.answer(""), Some(vec![dir.join("b.png")]));
+        assert_eq!(many.answer("".as_ref()), Some(vec![dir.join("b.png")]));
         many.set_typed("");
         many.select("A.txt".as_ref(), true); // again: off
         assert_eq!(many.selected(), [dir.join("b.png")]);
 
         let s = Model::new(Mode::Save, dir.clone(), vec![], 0);
-        assert_eq!(s.answer("new.pdf"), Some(vec![dir.join("new.pdf")]));
+        assert_eq!(s.answer("new.pdf".as_ref()), Some(vec![dir.join("new.pdf")]));
         for bad in ["", "a/b", ".", ".."] {
-            assert_eq!(s.answer(bad), None, "{bad}");
+            assert_eq!(s.answer(bad.as_ref()), None, "{bad}");
         }
 
         let mut f = open(Mode::Folder, dir, vec![]);
         assert_eq!(names(&f), ["sub"]);
-        assert_eq!(f.answer(""), Some(vec![dir.clone()]));
+        assert_eq!(f.answer("".as_ref()), Some(vec![dir.clone()]));
         f.select("sub".as_ref(), false);
-        assert_eq!(f.answer(""), Some(vec![dir.join("sub")]));
+        assert_eq!(f.answer("".as_ref()), Some(vec![dir.join("sub")]));
     }
 
     #[test]
@@ -621,7 +621,7 @@ mod tests {
         let by = |name: &str| m.visible().into_iter().find(|e| e.name == name).map(|e| (e.dir, e.size));
         assert_eq!((by("to-sub"), by("broken")), (Some((true, 2)), Some((false, 0))));
         m.select(&odd, false);
-        assert_eq!(m.answer(""), Some(vec![dir.join(&odd)]));
+        assert_eq!(m.answer("".as_ref()), Some(vec![dir.join(&odd)]));
         m.go("/nonexistent/x".into());
         m.loaded("/nonexistent/x".as_ref(), list("/nonexistent/x".as_ref()));
         assert!(m.error().unwrap().starts_with("Can't read this folder"));

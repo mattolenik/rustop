@@ -6,7 +6,7 @@ use crate::request::{Button, Dialog, Fail, Field, Files, FilesMode, Filter, How,
 use crate::text::compress;
 use rustop_common::dialog::files::{absolute, places};
 use rustop_common::dialog::{calendar, markup};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -263,13 +263,13 @@ fn files(dialect: Dialect, options: &Options) -> Files {
 }
 
 /// `--filename`'s folder and name: a path or a URI, of which either can be missing.
-fn place(given: &OsStr) -> (Option<PathBuf>, Option<String>) {
+fn place(given: &OsStr) -> (Option<PathBuf>, Option<OsString>) {
     let uri = given.to_str().and_then(places::from_uri);
     let bytes = uri.as_deref().map_or(given, Path::as_os_str).as_bytes();
     let (folder, name) = bytes.split_at(bytes.iter().rposition(|b| *b == b'/').map_or(0, |slash| slash + 1));
     let (folder, name) = if matches!(name, b"." | b"..") { (bytes, &b""[..]) } else { (folder, name) };
     let folder = (!folder.is_empty()).then(|| absolute(Path::new(OsStr::from_bytes(folder))));
-    (folder, (!name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned()))
+    (folder, (!name.is_empty()).then(|| OsStr::from_bytes(name).into()))
 }
 
 /// The parts between the bars; an empty text has none.

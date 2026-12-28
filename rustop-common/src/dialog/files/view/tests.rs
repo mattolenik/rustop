@@ -1,6 +1,6 @@
 use super::toolbar::label;
 use super::*;
-use egui::{Event, PointerButton, Pos2, pos2};
+use egui::{Event, PointerButton, Pos2};
 use std::fs;
 use std::time::Duration;
 
@@ -38,7 +38,7 @@ impl Window {
         let ctx = egui::Context::default();
         let roots = Roots { home: dir.0.clone(), config: dir.0.join(".config"), state: dir.0.join(".state") };
         let folder = folder.map(|f| absolute(&dir.0.join(f))).unwrap_or_default();
-        let picker = Picker::with_roots(&ctx, roots, Model::new(mode, folder, vec![], 0), name.map(str::to_string));
+        let picker = Picker::with_roots(&ctx, roots, Model::new(mode, folder, vec![], 0), name.map(OsString::from));
         let mut w = Window { dir, picker, ctx, time: 0.0 };
         w.settle();
         w
@@ -59,25 +59,25 @@ impl Window {
     }
 
     /// Until the worker has answered everything asked so far.
-    fn settle(&mut self) {
+    fn settle(&mut self) -> Option<Vec<PathBuf>> {
+        let mut picked = None;
         let start = Instant::now();
         // It answers in turn, and nothing else asks for this.
         self.picker.sidebar.devices = vec![Place { name: "waiting".into(), path: "/".into() }];
         self.picker.ask(Req::Sidebar);
         while self.picker.sidebar.devices.first().is_some_and(|d| d.name == "waiting") || self.picker.listing.is_some() {
             assert!(start.elapsed() < Duration::from_secs(5), "the worker does not answer");
-            self.frame(vec![], Modifiers::NONE);
+            picked = self.frame(vec![], Modifiers::NONE).or(picked);
             std::thread::sleep(Duration::from_millis(1));
         }
-        self.frame(vec![], Modifiers::NONE);
+        self.frame(vec![], Modifiers::NONE).or(picked)
     }
 
     fn press_with(&mut self, key: Key, modifiers: Modifiers) -> Option<Vec<PathBuf>> {
         let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
         let picked = self.frame(vec![event(true)], modifiers);
-        self.frame(vec![event(false)], Modifiers::NONE);
-        self.settle();
-        picked
+        let picked = picked.or(self.frame(vec![event(false)], Modifiers::NONE));
+        picked.or(self.settle())
     }
 
     fn press(&mut self, key: Key) -> Option<Vec<PathBuf>> {
@@ -97,18 +97,29 @@ impl Window {
             let event = Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers };
             picked = self.frame(vec![event], modifiers).or(picked);
         }
-        self.settle();
-        picked
+        picked.or(self.settle())
     }
 
     /// The middle of the `n`th entry's name.
     fn row(&self, n: usize) -> Pos2 {
-        let mut at = Pos2::ZERO;
-        let mut output = self.ctx.run_ui(Default::default(), |ui| at.y = rows::height(ui));
-        output.textures_delta.clear();
-        // The toolbar, its gap, a line, the headers and theirs.
-        let top = 28.0 + if self.picker.saving() { 28.0 + GAP + 6.0 } else { 0.0 } + GAP + 1.0 + at.y + 3.0;
-        pos2(SIDEBAR + 60.0, top + (n as f32 + 0.5) * at.y)
+        self.picker.drawn[n].1.left_center() + vec2(60.0, 0.0)
+    }
+
+    /// Two quick clicks on `at`, with idle frames after each, as in a window; `between` them.
+    fn double_click(&mut self, at: Pos2, between: impl FnOnce(&mut Window)) -> Option<Vec<PathBuf>> {
+        self.time += 5.0;
+        self.frame(vec![Event::PointerMoved(at)], Modifiers::NONE);
+        let click = |w: &mut Window| {
+            let button = |pressed| vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }];
+            w.frame(button(true), Modifiers::NONE);
+            let picked = w.frame(button(false), Modifiers::NONE);
+            w.frame(vec![], Modifiers::NONE);
+            picked.or(w.frame(vec![], Modifiers::NONE))
+        };
+        let first = click(self);
+        between(self);
+        let second = click(self);
+        first.or(second)
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -265,11 +276,11 @@ fn saving_asks_before_it_replaces() {
     // The name of a folder leads into it, and stays for the user to change.
     w.picker.set_name("sub".into());
     assert_eq!(w.press(Key::Enter), None);
-    assert_eq!((w.folder(), w.picker.name.as_str()), (w.at("sub").as_path(), "sub"));
+    assert_eq!((w.folder(), w.picker.name_text.as_str()), (w.at("sub").as_path(), "sub"));
     w.text("~");
     w.text("/c.txt");
     assert_eq!(w.press(Key::Enter), None);
-    assert_eq!((w.folder(), w.picker.name.as_str()), (w.at("").as_path(), "c.txt"));
+    assert_eq!((w.folder(), w.picker.name_text.as_str()), (w.at("").as_path(), "c.txt"));
     // A click on a file takes its name.
     assert_eq!(w.click(w.row(1), 1, Modifiers::NONE), None);
     assert_eq!(w.picker.name, "a.txt");
@@ -279,7 +290,7 @@ fn saving_asks_before_it_replaces() {
 fn typing_at_once_replaces_the_name_before_the_extension() {
     let mut w = Window::new("stem", Mode::Save, Some("a.tar.gz"));
     w.text("new");
-    assert_eq!(w.picker.name, "new.gz");
+    assert_eq!((w.picker.name.to_str(), w.picker.name_text.as_str()), (Some("new.gz"), "new.gz"));
 }
 
 #[test]
@@ -301,7 +312,8 @@ fn a_new_folder() {
     assert!(w.picker.new_folder.is_none());
     new(&mut w, "made");
     assert_eq!(w.folder(), w.at("made"));
-    assert_eq!(w.picker.accept(), Some(vec![w.at("made/x")]));
+    assert_eq!(w.picker.accept(), None);
+    assert_eq!(w.settle(), Some(vec![w.at("made/x")]));
 }
 
 #[test]
@@ -331,4 +343,96 @@ fn hidden_files_bookmarks_and_a_name_to_select() {
     w.press_with(Key::D, Modifiers::COMMAND);
     assert_eq!(w.picker.sidebar.bookmarks.iter().map(|b| b.path.clone()).collect::<Vec<_>>(), [absolute(&w.at(""))]);
     assert!(w.at(".config/gtk-3.0/bookmarks").exists());
+}
+
+#[test]
+fn a_double_click_under_a_message_opens_what_it_was_on() {
+    for (n, name) in [(1, "a.txt"), (2, "b.png"), (3, "c.txt")] {
+        let mut w = Window::new("message", Mode::Open, None);
+        w.picker.message = Some("something went wrong".into());
+        w.frame(vec![], Modifiers::NONE);
+        assert_eq!(w.picker.drawn[n].0, name);
+        let at = w.row(n);
+        assert_eq!(w.double_click(at, |_| {}), Some(vec![w.at(name)]));
+    }
+}
+
+#[test]
+fn two_clicks_on_two_entries_are_no_double_click() {
+    // `.hid` pushes the files one row down.
+    let mut w = Window::new("moved", Mode::Open, None);
+    let at = w.row(2);
+    let show_hidden = |w: &mut Window| {
+        w.picker.model.toggle_hidden();
+        w.frame(vec![], Modifiers::NONE); // egui looks where the rows were in the frame before
+    };
+    assert_eq!(w.double_click(at, show_hidden), None);
+    assert_eq!(w.chosen(), ["a.txt"]);
+}
+
+#[test]
+fn a_name_that_is_not_utf8_is_saved_over_as_it_is() {
+    let odd = OsStr::from_bytes(b"a\xff.txt");
+    let mut w = Window::new("odd", Mode::Save, Some("new.txt"));
+    fs::write(w.dir.0.join(odd), "x").unwrap();
+    w.picker.go(w.dir.0.clone());
+    w.settle();
+    let at = w.row(2);
+    assert_eq!(w.picker.drawn[2].0, odd);
+    assert_eq!(w.double_click(at, |_| {}), None);
+    w.settle();
+    assert_eq!(w.picker.question, Some(w.dir.0.join(odd)));
+    // Until the field is edited.
+    w.press(Key::Escape);
+    w.text("b");
+    assert_eq!(w.picker.name.to_str(), Some(w.picker.name_text.as_str()));
+}
+
+#[test]
+fn a_given_name_keeps_its_bytes() {
+    let odd = |b: &[u8]| OsStr::from_bytes(b).to_os_string();
+    let mut w = Window::new("given", Mode::Save, None);
+    w.picker.set_name(odd(b"\xff.txt"));
+    assert_eq!(w.press(Key::Enter), Some(vec![w.dir.0.join(odd(b"\xff.txt"))]));
+    // Of two that look the same, the one named.
+    for name in [b"\xfe.png", b"\xff.png"] {
+        fs::write(w.dir.0.join(odd(name)), "").unwrap();
+    }
+    let roots = w.picker.roots.clone();
+    for name in [b"\xfe.png", b"\xff.png"] {
+        w.picker = Picker::with_roots(&w.ctx, roots.clone(), Model::new(Mode::Open, w.dir.0.clone(), vec![], 0), Some(odd(name)));
+        w.settle();
+        assert_eq!(w.picker.accept(), Some(vec![w.dir.0.join(odd(name))]));
+    }
+}
+
+#[test]
+fn what_is_found_for_another_name_or_folder_is_dropped() {
+    let mut w = Window::new("stale", Mode::Save, Some("new.txt"));
+    assert_eq!(w.picker.accept(), None);
+    w.picker.set_name("a.txt".into());
+    assert_eq!(w.settle(), None);
+    assert!(w.picker.question.is_none() && w.picker.checking.is_none());
+    assert_eq!(w.picker.accept(), None);
+    w.picker.go(w.at("sub"));
+    assert_eq!(w.settle(), None);
+    assert!(w.picker.question.is_none());
+    // An old reply for the path that is asked about again is as good as the new one; another is not.
+    assert_eq!(w.picker.accept(), None);
+    assert_eq!(w.picker.checked(w.at("a.txt"), Ok(There::Nothing)), None);
+    assert!(w.picker.checking.is_some());
+    assert_eq!(w.settle(), Some(vec![w.at("sub/a.txt")]));
+}
+
+#[test]
+fn nothing_is_answered_before_the_folder_is_read() {
+    let mut w = Window::new("early", Mode::Folder, None);
+    w.picker.list();
+    assert_eq!(w.picker.accept(), None);
+    w.settle();
+    assert_eq!(w.picker.accept(), Some(vec![w.at("")]));
+    // Nor the folder shown, while the user looks for one that is not in it.
+    w.text("zzz");
+    assert_eq!(w.picker.accept(), None);
+    assert!(w.picker.message.is_some());
 }

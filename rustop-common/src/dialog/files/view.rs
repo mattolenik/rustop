@@ -7,14 +7,13 @@ mod sidebar;
 mod toolbar;
 
 use super::places::Place;
-use super::worker::{self, Found, Reply, Req, Roots, Sidebar};
+use super::worker::{self, Found, Reply, Req, Roots, Sidebar, There};
 use super::{Filter, Mode, Model, absolute};
 use crate::cur;
 use crate::dialog::frame;
 use egui::text::{CCursor, CCursorRange};
 use egui::{Id, Key, Modifiers, Rect, Stroke, UiBuilder, vec2};
 use std::ffi::{OsStr, OsString};
-use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
@@ -40,12 +39,14 @@ pub struct Picker {
     listing: Option<Instant>,
     /// The folder is the one remembered, which can be gone by now.
     remembered: bool,
-    /// Save: the Name field.
-    name: String,
+    /// Save: the name, and the text of its field. Not every name is text: this one is answered as it
+    /// was given or picked until the field is edited.
+    name: OsString,
+    name_text: String,
     /// Its text before the extension is yet to be selected.
     select_stem: bool,
     /// To select in the folder once it is read, and whether the user asked for it.
-    select: Option<(String, bool)>,
+    select: Option<(OsString, bool)>,
     /// The entry the arrow keys move from, and the one Shift selects from.
     cursor: Option<OsString>,
     anchor: Option<OsString>,
@@ -54,11 +55,18 @@ pub struct Picker {
     /// The path, while it is a text field.
     path: Option<PathField>,
     new_folder: Option<NewFolder>,
+    /// The file to save as, while the worker looks what is there, and since when.
+    checking: Option<(PathBuf, Instant)>,
     /// The file that would be replaced.
     question: Option<PathBuf>,
-    /// What went wrong, above the list.
+    /// The entry the last click was on.
+    clicked: Option<OsString>,
+    /// What went wrong, over the end of the list.
     message: Option<String>,
     preview: Option<preview::Preview>,
+    /// The rows as they were drawn last.
+    #[cfg(test)]
+    drawn: Vec<(OsString, Rect)>,
 }
 
 #[derive(Default)]
@@ -90,14 +98,14 @@ fn select_text(ctx: &egui::Context, id: Id, from: usize, to: usize) {
 impl Picker {
     /// `folder`: where to open (None: the folder last used, else home). `name` is the file to save
     /// as, or the one to select.
-    pub fn new(ctx: &egui::Context, mode: Mode, folder: Option<PathBuf>, name: Option<String>, filters: Vec<Filter>, filter: usize) -> Picker {
+    pub fn new(ctx: &egui::Context, mode: Mode, folder: Option<PathBuf>, name: Option<OsString>, filters: Vec<Filter>, filter: usize) -> Picker {
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute()).unwrap_or_else(|| "/".into());
         let roots = Roots { home, config: crate::config_dir(), state: crate::state_dir() };
         Picker::with_roots(ctx, roots, Model::new(mode, folder.map(|f| absolute(&f)).unwrap_or_default(), filters, filter), name)
     }
 
     /// A `model` with an empty folder opens in the one last used.
-    fn with_roots(ctx: &egui::Context, roots: Roots, mut model: Model, name: Option<String>) -> Picker {
+    fn with_roots(ctx: &egui::Context, roots: Roots, mut model: Model, name: Option<OsString>) -> Picker {
         let remembered = model.folder().as_os_str().is_empty();
         if remembered {
             let last = std::fs::read(roots.last_folder()).map(|b| PathBuf::from(OsString::from_vec(b)));
@@ -113,7 +121,8 @@ impl Picker {
             sidebar: Sidebar::default(),
             listing: None,
             remembered,
-            name: String::new(),
+            name: OsString::new(),
+            name_text: String::new(),
             select_stem: false,
             select: None,
             cursor: None,
@@ -121,12 +130,16 @@ impl Picker {
             scroll: false,
             path: None,
             new_folder: None,
+            checking: None,
             question: None,
+            clicked: None,
             message: None,
             preview: None,
+            #[cfg(test)]
+            drawn: Vec::new(),
         };
+        picker.ask(Req::Sidebar); // first: the folder can take long
         picker.list();
-        picker.ask(Req::Sidebar);
         match name {
             Some(name) if picker.saving() => picker.set_name(name),
             name => picker.select = name.map(|name| (name, false)),
@@ -152,7 +165,7 @@ impl Picker {
     /// Everything between the title row and the button row. `Accept` on Enter or a double click on
     /// a file.
     pub fn show(&mut self, ui: &mut egui::Ui) -> Picked {
-        self.receive();
+        let checked = self.receive();
         self.keys(ui);
 
         let mut done = None;
@@ -195,11 +208,12 @@ impl Picker {
             ui.memory_mut(|m| m.request_focus(id(home)));
             ui.ctx().request_repaint(); // the field gets the keys from its next frame on
         }
-        done.map_or(Picked::None, Picked::Accept)
+        checked.or(done).map_or(Picked::None, Picked::Accept)
     }
 
     /// The paths if the user pressed the accept button now; None if there is nothing to accept yet,
-    /// or if a Save over an existing file still needs its question answered (the question is then shown).
+    /// and for a Save: whether there is a file to replace is found out first, and then `show` accepts or
+    /// asks.
     pub fn accept(&mut self) -> Option<Vec<PathBuf>> {
         self.ctx.request_repaint(); // most of what follows changes what is shown
         if self.path.is_some() {
@@ -216,8 +230,12 @@ impl Picker {
             self.go(folder);
             return None;
         }
-        // The list says why the folder can't be read.
-        if self.model.error().is_some() {
+        // The list says why the folder can't be read, or that it still is being.
+        if self.model.error().is_some() || self.listing.is_some() {
+            return None;
+        }
+        if !self.saving() && !self.model.typed().is_empty() && self.model.visible().is_empty() {
+            self.message = Some(format!("Nothing here matches {}", self.model.typed()));
             return None;
         }
         let paths = self.model.answer(&self.name);
@@ -225,15 +243,31 @@ impl Picker {
             return paths;
         }
         let Some(paths) = paths else {
-            self.message = Some(if self.name.is_empty() { "Type a name for the file first".into() } else { format!("A file can't be named {}", self.name) });
+            self.message = Some(if self.name.is_empty() { "Type a name for the file first".into() } else { format!("A file can't be named {}", self.name_text) });
             return None;
         };
-        // On this thread: one file of a folder that was just read, and the answer is needed now.
-        match std::fs::symlink_metadata(&paths[0]) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(paths),
-            Err(e) => self.message = Some(format!("Can't save as {}: {e}", self.name)),
-            Ok(_) if paths[0].is_dir() => self.go(paths[0].clone()),
-            Ok(_) => self.question = paths.into_iter().next(),
+        let path = paths.into_iter().next()?;
+        if self.checking.as_ref().is_none_or(|(asked, _)| *asked != path) {
+            self.message = None;
+            self.ask(Req::Check(path.clone()));
+            self.checking = Some((path, Instant::now()));
+        }
+        None
+    }
+
+    /// What is at the path to save to is known: the answer, if nothing is.
+    fn checked(&mut self, path: PathBuf, there: std::io::Result<There>) -> Option<Vec<PathBuf>> {
+        // Not if the name or the folder is another one by now.
+        self.checking.take_if(|(asked, _)| *asked == path)?;
+        match there {
+            Ok(There::Nothing) => return Some(vec![path]),
+            Ok(There::Folder) => self.go(path),
+            Ok(There::File) => {
+                self.question = Some(path);
+                // For its Cancel button to take.
+                self.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
+            }
+            Err(e) => self.message = Some(format!("Can't save as {}: {e}", self.name_text)),
         }
         None
     }
@@ -284,8 +318,8 @@ impl Picker {
 
     /// The model shows another folder.
     fn arrived(&mut self) {
-        (self.path, self.new_folder, self.question, self.message) = (None, None, None, None);
-        (self.select, self.cursor, self.anchor) = (None, None, None);
+        (self.path, self.new_folder, self.checking, self.question, self.message) = (None, None, None, None, None);
+        (self.select, self.cursor, self.anchor, self.clicked) = (None, None, None, None);
         self.remembered = false;
         self.list();
     }
@@ -296,7 +330,9 @@ impl Picker {
         self.ctx.request_repaint();
     }
 
-    fn receive(&mut self) {
+    /// Takes the worker's replies; the answer, if one of them settles it.
+    fn receive(&mut self) -> Option<Vec<PathBuf>> {
+        let mut done = None;
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
                 Reply::Listed(folder, result) if folder == self.model.folder() => {
@@ -333,6 +369,7 @@ impl Picker {
                         Err(e) => (path.error, path.candidates) = (Some(e), Vec::new()),
                     }
                 }
+                Reply::Checked(path, there) => done = self.checked(path, there).or(done),
                 Reply::Sidebar(sidebar) => self.sidebar = sidebar,
                 Reply::Failed(message) => self.message = Some(message),
                 Reply::Made(path, result) => {
@@ -346,34 +383,30 @@ impl Picker {
                 }
             }
         }
+        done
     }
 
     fn select_asked(&mut self) {
         let Some((name, asked)) = self.select.take() else { return };
-        if asked && name.starts_with('.') && !self.model.hidden() {
+        if asked && name.as_encoded_bytes().starts_with(b".") && !self.model.hidden() {
             self.model.toggle_hidden();
         }
-        // A name that is not UTF-8 was made text the same way.
-        let found = self.model.visible().iter().find(|e| e.name.to_string_lossy() == name).map(|e| e.name.clone());
-        match found {
-            Some(name) => self.pick(&name, false, false),
-            None if asked => self.message = Some(format!("{name} is not of the kind to choose here")),
-            None => {}
+        if self.model.visible().iter().any(|e| e.name == name) {
+            self.pick(&name, false, false);
+        } else if asked {
+            self.message = Some(format!("{} is not of the kind to choose here", name.display()));
         }
     }
 
     /// What a click on an entry does.
     fn pick(&mut self, name: &OsStr, ctrl: bool, shift: bool) {
-        (self.message, self.question) = (None, None);
+        (self.message, self.checking, self.question) = (None, None, None);
         let visible = self.model.visible();
         let place = |name: &OsStr| visible.iter().position(|e| e.name == name);
         let Some(to) = place(name) else { return };
-        if self.saving()
-            && !visible[to].dir
-            && let Some(name) = name.to_str()
-        {
-            // What is saved over is asked about later.
-            self.name = name.into();
+        if self.saving() && !visible[to].dir {
+            // Whether to replace it is asked later.
+            (self.name, self.name_text) = (name.into(), name.to_string_lossy().into_owned());
         }
         let many = matches!(self.model.mode(), Mode::OpenMany | Mode::Folders);
         if shift && many {
@@ -406,7 +439,9 @@ impl Picker {
     }
 
     /// The Name field's text as the caller or a typed path gave it.
-    fn set_name(&mut self, name: String) {
+    fn set_name(&mut self, name: OsString) {
+        self.checking = None;
+        self.name_text = name.to_string_lossy().into_owned();
         (self.name, self.select_stem) = (name, true);
     }
 
@@ -414,6 +449,7 @@ impl Picker {
         let end = text.chars().count();
         select_text(&self.ctx, id("path"), end, end);
         self.ctx.memory_mut(|m| m.request_focus(id("path")));
+        self.checking = None;
         self.path = Some(PathField { text, ..Default::default() });
     }
 
@@ -457,7 +493,7 @@ impl Picker {
         if self.select_stem && ui.memory(|m| m.has_focus(id("name"))) {
             self.select_stem = false;
             // The extension mostly stays.
-            let stem = Path::new(&self.name).file_stem().unwrap_or_default().to_string_lossy().chars().count();
+            let stem = Path::new(&self.name_text).file_stem().unwrap_or_default().to_string_lossy().chars().count();
             select_text(&self.ctx, id("name"), 0, stem);
         }
         if egui::Popup::is_any_open(ui.ctx()) {
@@ -519,7 +555,7 @@ impl Picker {
     fn typed_path(&mut self, ui: &egui::Ui, name: bool) {
         let selected = |id| egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|s| s.cursor.char_range());
         let replaced = || selected(id("name")).is_some_and(|r| !r.is_empty() && r.sorted_cursors()[0].index == CCursor::new(0).index);
-        let at_start = if name { self.name.is_empty() || replaced() } else { self.model.typed().is_empty() };
+        let at_start = if name { self.name_text.is_empty() || replaced() } else { self.model.typed().is_empty() };
         let starts = |t: &str| t.starts_with('/') || t.starts_with("~/") || (t.starts_with('~') && at_start);
         let mut path: Option<String> = None;
         ui.input_mut(|i| {

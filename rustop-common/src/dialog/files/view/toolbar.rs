@@ -40,11 +40,12 @@ impl Picker {
             ui.set_min_height(HEIGHT);
             let label = ui.label(RichText::new("Name").color(cur().subtle));
             frame::outline(ui);
-            let response = ui.add(field(&mut self.name, "name").desired_width(f32::INFINITY)).labelled_by(label.id);
+            let response = ui.add(field(&mut self.name_text, "name").desired_width(f32::INFINITY)).labelled_by(label.id);
             if response.changed() {
                 // The name is typed now, and not one from the list.
+                self.name = self.name_text.clone().into();
                 self.model.select_none();
-                (self.question, self.message) = (None, None);
+                (self.checking, self.question, self.message) = (None, None, None);
             }
             entered(ui, &response)
         })
@@ -73,7 +74,7 @@ impl Picker {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.saving() && ui.add(Button::new(NEW_FOLDER).min_size(vec2(0.0, HEIGHT))).clicked() {
-                    (self.path, self.question, self.message) = (None, None, None);
+                    (self.path, self.checking, self.question, self.message) = (None, None, None, None);
                     self.new_folder = Some(NewFolder::default());
                     ui.memory_mut(|m| m.request_focus(id("new folder")));
                 }

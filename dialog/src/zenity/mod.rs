@@ -507,6 +507,8 @@ mod tests {
             let inv = parse(Dialect::Zenity, &args, &env()).unwrap();
             assert_eq!(files(dialog(&inv)).folder.unwrap().as_os_str().as_bytes(), b"/\xff/=");
         }
+        let args = ["--file-selection".into(), OsStr::from_bytes(b"--filename=/x/\xff").to_os_string()];
+        assert_eq!(files(dialog(&parse(Dialect::Zenity, &args, &env()).unwrap())).name.unwrap().as_bytes(), b"\xff");
 
         let d = show(&["--file-selection", "--save", "--title=T", "--ok-label=_Keep", "--width=300"]);
         let button = |label: &str, how| Button { label: label.into(), how };

@@ -3,6 +3,7 @@
 use super::places::{self, Place};
 use super::{Entry, Model, absolute, list};
 use crate::dialog::picture;
+use std::ffi::OsString;
 use std::io;
 use std::mem::discriminant;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,8 @@ pub enum Req {
     Complete(String),
     /// Where a typed path leads from `folder`; with `new`, it may name a file that is not there yet.
     Find { text: String, folder: PathBuf, new: bool },
+    /// What is at a path that would be saved to.
+    Check(PathBuf),
     Sidebar,
     Bookmark { folder: PathBuf, add: bool },
     NewFolder(PathBuf),
@@ -49,6 +52,7 @@ pub enum Reply {
     /// For the text that was asked about: it completed, and the candidates.
     Completed(String, String, Vec<String>),
     Found(String, Result<Found, String>),
+    Checked(PathBuf, io::Result<There>),
     Sidebar(Sidebar),
     /// The bookmarks could not be changed.
     Failed(String),
@@ -62,10 +66,17 @@ pub struct Picture {
 }
 
 #[derive(Debug, PartialEq)]
+pub enum There {
+    Nothing,
+    File,
+    Folder,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Found {
     pub folder: PathBuf,
     /// Of the file in it, if the path was one's.
-    pub name: Option<String>,
+    pub name: Option<OsString>,
 }
 
 #[derive(Default)]
@@ -125,6 +136,10 @@ fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
             let found = find(&text, &folder, &roots.home, new);
             vec![Reply::Found(text, found)]
         }
+        Req::Check(path) => {
+            let there = check(&path);
+            vec![Reply::Checked(path, there)]
+        }
         Req::Sidebar => vec![Reply::Sidebar(sidebar(roots))],
         Req::Bookmark { folder, add } => {
             let failed = bookmark(&roots.bookmarks(), &folder, add).err().map(Reply::Failed);
@@ -137,20 +152,31 @@ fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
     }
 }
 
+fn check(path: &Path) -> io::Result<There> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(There::Nothing),
+        Err(e) => Err(e),
+        Ok(_) if path.is_dir() => Ok(There::Folder),
+        // A link that leads nowhere too: it would be replaced.
+        Ok(_) => Ok(There::File),
+    }
+}
+
 fn find(text: &str, folder: &Path, home: &Path, new: bool) -> Result<Found, String> {
     let path = match text.strip_prefix('~') {
         Some("") => home.into(),
         Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
         _ => folder.join(text),
     };
+    let path = absolute(&path);
     let there = std::fs::metadata(&path);
     if there.as_ref().is_ok_and(|m| m.is_dir()) {
-        return Ok(Found { folder: absolute(&path), name: None });
+        return Ok(Found { folder: path, name: None });
     }
     let file = path.parent().zip(path.file_name()).filter(|(parent, _)| !text.ends_with('/') && parent.is_dir());
     match (there, file) {
         (Err(e), _) if !new || e.kind() != io::ErrorKind::NotFound => Err(format!("{text}: {e}")),
-        (_, Some((parent, name))) => Ok(Found { folder: absolute(parent), name: Some(name.to_string_lossy().into_owned()) }),
+        (_, Some((parent, name))) => Ok(Found { folder: parent.into(), name: Some(name.into()) }),
         _ => Err(format!("{text}: no such folder")),
     }
 }
@@ -170,8 +196,12 @@ fn bookmark(file: &Path, folder: &Path, add: bool) -> Result<(), String> {
     if new == text {
         return Ok(());
     }
-    // A link to it stays a link.
-    let target = file.canonicalize().unwrap_or_else(|_| file.into());
+    // A link to it stays a link: one that leads nowhere is no place to write to.
+    let target = match file.canonicalize() {
+        Ok(target) => target,
+        Err(_) if file.is_symlink() => return Err(format!("{shown} is a link that leads nowhere, so it was not changed")),
+        Err(_) => file.into(),
+    };
     crate::write_atomic(&target, new).map_err(|e| format!("{shown}: {e}"))
 }
 
@@ -204,11 +234,11 @@ mod tests {
         std::fs::create_dir_all(root.join("sub/deep")).unwrap();
         std::fs::write(root.join("sub/f.txt"), "").unwrap();
         let found = |text: &str, new| find(text, &root.join("sub"), &root, new);
-        let is = |folder: &str, name: Option<&str>| Ok(Found { folder: absolute(&root.join(folder)), name: name.map(str::to_string) });
+        let is = |folder: &str, name: Option<&str>| Ok(Found { folder: absolute(&root.join(folder)), name: name.map(OsString::from) });
         assert_eq!(found("~", false), is("", None));
         assert_eq!(found("~/sub/", false), is("sub", None));
         assert_eq!(found("deep", false), is("sub/deep", None));
-        assert_eq!(found("..", false).unwrap().folder, root.canonicalize().unwrap());
+        assert_eq!(found("..", false).unwrap().folder, absolute(&root));
         assert_eq!(found("~/sub/f.txt", false), is("sub", Some("f.txt")));
         assert_eq!(found("~/sub/new.txt", true), is("sub", Some("new.txt")));
         for (text, new) in [("~/sub/new.txt", false), ("~/nope/new.txt", true), ("~/new/", true), ("~nobody", false)] {
@@ -225,12 +255,21 @@ mod tests {
         bookmark(&link, "/a b".as_ref(), false).unwrap();
         assert!(link.is_symlink());
         assert_eq!(std::fs::read(&file).unwrap(), b"file:///c\n");
+        let gone = root.join("gone");
+        let dangling = root.join("dangling");
+        std::os::unix::fs::symlink(&gone, &dangling).unwrap();
+        assert!(bookmark(&dangling, "/c".as_ref(), true).is_err());
+        assert!(dangling.is_symlink() && !gone.exists());
         // One that is not text is neither shown nor written.
         std::fs::write(&file, b"file:///\xff\n").unwrap();
         assert!(bookmark(&file, "/d".as_ref(), true).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"file:///\xff\n");
         let roots = Roots { home: root.clone(), config: root.join("config"), state: root.join("state") };
         assert!(sidebar(&roots).bookmarks.is_empty());
+
+        let there = |name: &str| check(&root.join(name)).unwrap();
+        assert_eq!([there("sub/f.txt"), there("dangling"), there("sub"), there("nope")], [There::File, There::File, There::Folder, There::Nothing]);
+        assert!(check(&root.join("sub/f.txt/x")).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
