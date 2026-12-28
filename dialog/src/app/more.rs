@@ -34,7 +34,8 @@ pub fn view(kind: &Kind) -> Option<Box<dyn View>> {
         Kind::Calendar { text, year, month, day } => Box::new(CalendarView::new(text, (*year, *month, *day))),
         // `palette` changes nothing: the one picker has both the field of colours and the numbers.
         Kind::Color { rgba, alpha, .. } => Box::new(ColorView::new(*rgba, *alpha)),
-        Kind::TextView { text, editable, checkbox, auto_scroll, wrap, font_size, entry } => Box::new(TextViewState {
+        Kind::TextView { prompt, text, editable, checkbox, auto_scroll, wrap, font_size, entry } => Box::new(TextViewState {
+            prompt: spans(prompt),
             auto_scroll: *auto_scroll,
             wrap: *wrap,
             font_size: *font_size,
@@ -111,6 +112,7 @@ impl View for ColorView {
 }
 
 struct TextViewState {
+    prompt: Vec<markup::Span>,
     lines: Lines,
     editable: bool,
     /// Was given too much text to edit. Not for what the user puts in: he could not undo it.
@@ -129,6 +131,7 @@ struct TextViewState {
 impl TextViewState {
     fn new(text: &str, editable: bool, checkbox: Option<String>) -> TextViewState {
         TextViewState {
+            prompt: Vec::new(),
             lines: Lines::new(text),
             editable,
             too_long: editable && text.len() > EDITABLE,
@@ -167,6 +170,9 @@ impl TextViewState {
 impl View for TextViewState {
     fn ui(&mut self, ui: &mut egui::Ui) -> Event {
         const NOTE: f32 = 12.0;
+        // A long prompt must leave room for the text.
+        let most = ui.available_height() * 0.4;
+        egui::ScrollArea::vertical().id_salt("prompt").max_height(most).show(ui, |ui| prompt(ui, &self.prompt));
         let gap = ui.spacing().item_spacing.y;
         let box_height = if self.checkbox.is_some() { frame::BUTTON_HEIGHT + gap } else { 0.0 };
         let note_height = if self.too_long { ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(NOTE))).ceil() + gap } else { 0.0 };

@@ -73,17 +73,23 @@ pub fn strftime(pattern: &str, year: i32, month: u32, day: u32) -> String {
     }
 }
 
-/// Qt date patterns: d dd ddd dddd M MM MMM MMMM yy yyyy, text in single quotes literal.
-pub fn qt_date(pattern: &str, year: i32, month: u32, day: u32) -> String {
-    let Some(date) = NaiveDate::from_ymd_opt(year, month, day) else { return pattern.into() };
-    let mut out = String::new();
+/// A part of a Qt date pattern.
+enum Part {
+    /// d dd ddd dddd M MM MMM MMMM yy yyyy: the letter and how many.
+    Field(char, usize),
+    Literal(char),
+}
+
+/// Text in single quotes is literal.
+fn qt_parts(pattern: &str) -> Vec<Part> {
+    let mut parts = Vec::new();
     let mut rest = pattern;
     let mut quoted = false;
     while let Some(c) = rest.chars().next() {
         if c == '\'' {
             let double = rest.starts_with("''");
             if double {
-                out.push('\'');
+                parts.push(Part::Literal('\''));
             } else {
                 quoted = !quoted;
             }
@@ -91,24 +97,78 @@ pub fn qt_date(pattern: &str, year: i32, month: u32, day: u32) -> String {
             continue;
         }
         let run = rest.chars().take(4).take_while(|x| *x == c).count();
-        let (used, text) = match (c, run) {
-            _ if quoted => (1, c.to_string()),
-            ('d', 1) => (1, date.day().to_string()),
-            ('d', 2) => (2, date.format("%d").to_string()),
-            ('d', 3) => (3, date.format("%a").to_string()),
-            ('d', _) => (4, date.format("%A").to_string()),
-            ('M', 1) => (1, date.month().to_string()),
-            ('M', 2) => (2, date.format("%m").to_string()),
-            ('M', 3) => (3, date.format("%b").to_string()),
-            ('M', _) => (4, date.format("%B").to_string()),
-            ('y', 4) => (4, date.format("%Y").to_string()),
-            ('y', 2 | 3) => (2, date.format("%y").to_string()),
-            _ => (1, c.to_string()),
+        let field = match (c, run) {
+            _ if quoted => None,
+            ('d' | 'M', _) | ('y', 4) => Some(run),
+            ('y', 2 | 3) => Some(2),
+            _ => None,
         };
-        out.push_str(&text);
-        rest = &rest[used * c.len_utf8()..];
+        parts.push(field.map_or(Part::Literal(c), |n| Part::Field(c, n)));
+        rest = &rest[field.unwrap_or(1) * c.len_utf8()..];
     }
-    out
+    parts
+}
+
+/// The date in a Qt date pattern.
+pub fn qt_date(pattern: &str, year: i32, month: u32, day: u32) -> String {
+    let Some(date) = NaiveDate::from_ymd_opt(year, month, day) else { return pattern.into() };
+    let part = |part| match part {
+        Part::Literal(c) => c.to_string(),
+        Part::Field('d', 1) => date.day().to_string(),
+        Part::Field('d', 2) => date.format("%d").to_string(),
+        Part::Field('d', 3) => date.format("%a").to_string(),
+        Part::Field('d', _) => date.format("%A").to_string(),
+        Part::Field('M', 1) => date.month().to_string(),
+        Part::Field('M', 2) => date.format("%m").to_string(),
+        Part::Field('M', 3) => date.format("%b").to_string(),
+        Part::Field('M', _) => date.format("%B").to_string(),
+        Part::Field(_, 4) => date.format("%Y").to_string(),
+        Part::Field(..) => date.format("%y").to_string(),
+    };
+    qt_parts(pattern).into_iter().map(part).collect()
+}
+
+/// The year, month and day of `text`, which is in a Qt date pattern. As for QDate, what the
+/// pattern leaves out is 1900, January or 1, and a year of two digits is in the 1900s.
+pub fn qt_parse(pattern: &str, text: &str) -> Option<(i32, u32, u32)> {
+    let (mut year, mut month, mut day, mut weekday) = (1900, 1, 1, None);
+    let mut rest = text;
+    for part in qt_parts(pattern) {
+        match part {
+            Part::Literal(c) => rest = rest.strip_prefix(c)?,
+            Part::Field(c @ ('d' | 'M'), n @ 3..) => {
+                // The first week of January 2001 starts on a Monday.
+                let name = |i: u32| {
+                    let date = if c == 'd' { NaiveDate::from_ymd_opt(2001, 1, i) } else { NaiveDate::from_ymd_opt(2001, i, 1) };
+                    date.map(|date| date.format(if c == 'd' { ["%a", "%A"] } else { ["%b", "%B"] }[n - 3]).to_string())
+                };
+                let starts = |name: &str| rest.get(..name.len()).is_some_and(|start| start.eq_ignore_ascii_case(name));
+                let (i, name) = (1..=if c == 'd' { 7 } else { 12 }).filter_map(|i| Some((i, name(i)?))).find(|(_, name)| starts(name))?;
+                rest = &rest[name.len()..];
+                if c == 'd' {
+                    weekday = Some(i);
+                } else {
+                    month = i;
+                }
+            }
+            Part::Field(c, n) => {
+                let digits = rest.bytes().take(n.max(2)).take_while(u8::is_ascii_digit).count();
+                if digits < n {
+                    return None;
+                }
+                let number: u32 = rest[..digits].parse().ok()?;
+                rest = &rest[digits..];
+                match c {
+                    'd' => day = number,
+                    'M' => month = number,
+                    _ => year = i32::try_from(number).ok()? + if n == 2 { 1900 } else { 0 },
+                }
+            }
+        }
+    }
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let fits = weekday.is_none_or(|w| w == date.weekday().number_from_monday());
+    (rest.is_empty() && year > 0 && fits).then_some((year, month, day))
 }
 
 #[cfg(test)]
@@ -174,5 +234,27 @@ mod tests {
             assert_eq!(qt_date(pattern, 2024, 2, 3), want, "{pattern:?}");
         }
         assert_eq!(qt_date("yyyy", 2024, 2, 31), "yyyy");
+    }
+    #[test]
+    fn dates_are_read_as_qdate_reads_them() {
+        for (text, pattern, want) in [
+            ("Mon Dec 28 2026", "ddd MMM d yyyy", Some((2026, 12, 28))),
+            ("monday, december 28 2026", "dddd, MMMM d yyyy", Some((2026, 12, 28))),
+            ("Tue Dec 28 2026", "ddd MMM d yyyy", None),
+            ("28.12.26", "dd.MM.yy", Some((1926, 12, 28))),
+            ("05/3/2026", "d/M/yyyy", Some((2026, 3, 5))),
+            ("5", "d", Some((1900, 1, 5))),
+            ("12/2026", "MM/yyyy", Some((2026, 12, 1))),
+            ("20261228", "yyyyMMdd", Some((2026, 12, 28))),
+            ("5 of March 26", "d 'of' MMMM yy", Some((1926, 3, 5))),
+            ("2026-1-02", "yyyy-MM-dd", None),
+            (" 2026-01-02 ", "yyyy-MM-dd", None),
+            ("2026-02-30", "yyyy-MM-dd", None),
+            ("0000-01-01", "yyyy-MM-dd", None),
+            ("é", "MMM", None),
+            ("", "d", None),
+        ] {
+            assert_eq!(qt_parse(pattern, text), want, "{text:?}");
+        }
     }
 }

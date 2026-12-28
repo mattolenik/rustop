@@ -77,7 +77,18 @@ pub enum Kind {
     Scale { text: Text, value: i64, min: i64, max: i64, step: i64, hide_value: bool },
     Calendar { text: Text, year: i32, month: u32, day: u32 },
     Color { rgba: [u8; 4], palette: bool, alpha: bool },
-    TextView { text: String, editable: bool, checkbox: Option<String>, auto_scroll: bool, wrap: bool, font_size: Option<f32>, entry: bool },
+    TextView {
+        /// Above the text.
+        #[serde(default)]
+        prompt: Text,
+        text: String,
+        editable: bool,
+        checkbox: Option<String>,
+        auto_scroll: bool,
+        wrap: bool,
+        font_size: Option<f32>,
+        entry: bool,
+    },
     Picture {
         #[serde(with = "paths")]
         path: PathBuf,

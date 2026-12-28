@@ -128,6 +128,7 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
             // Of a font only the size: the text is always in the desktop's monospace one.
             let size = options.last("font").and_then(|font| font.split_whitespace().last()?.parse::<f32>().ok());
             let kind = Kind::TextView {
+                prompt: Text::default(),
                 text: file.unwrap_or_default(),
                 editable: options.has("editable"),
                 checkbox: options.last("checkbox").map(str::to_owned),

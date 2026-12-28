@@ -1,5 +1,6 @@
 mod app;
 mod handover;
+mod kdialog;
 mod notify;
 mod request;
 mod text;
@@ -19,7 +20,8 @@ fn main() {
         },
         Some("zenity") => zenity::main(zenity::Dialect::Zenity, &arguments()),
         Some("qarma") => zenity::main(zenity::Dialect::Qarma, &arguments()),
-        Some(name @ ("kdialog" | "portal")) => {
+        Some("kdialog") => kdialog::main(&arguments()),
+        Some(name @ "portal") => {
             let _ = writeln!(std::io::stderr(), "rustop-dialog: {name}: not built yet");
             2
         }

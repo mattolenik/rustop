@@ -3,7 +3,7 @@
 
 mod args;
 mod build;
-mod colour;
+pub mod colour;
 mod feed;
 mod print;
 
@@ -982,7 +982,7 @@ mod tests {
         let inv = p(&["--text-info"]).unwrap();
         assert_eq!((inv.stdin, dialog(&p(&["--text-info"]).unwrap()).title.as_str()), (Stdin::Text { editable: false }, "Text View"));
         assert_eq!(p(&["--text-info", "--editable"]).unwrap().stdin, Stdin::Text { editable: true });
-        assert!(matches!(view(&[]), Kind::TextView { text, editable: false, checkbox: None, auto_scroll: false, wrap: true, font_size: None, entry: false } if text.is_empty()));
+        assert!(matches!(view(&[]), Kind::TextView { text, editable: false, checkbox: None, auto_scroll: false, wrap: true, font_size: None, entry: false, .. } if text.is_empty()));
         let kind = view(&["--editable", "--checkbox=_I agree", "--auto-scroll", "--no-wrap"]);
         assert!(matches!(kind, Kind::TextView { editable: true, checkbox: Some(label), auto_scroll: true, wrap: false, .. } if label == "_I agree"));
         for (font, size) in [("Monospace Bold 12", Some(12.0)), ("12.5", Some(12.5)), ("Sans", None), ("", None), ("Sans inf", None), ("Sans -3", None)] {
