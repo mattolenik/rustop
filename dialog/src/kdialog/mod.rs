@@ -5,6 +5,9 @@ mod args;
 mod build;
 mod dontagain;
 mod print;
+mod progress;
+
+pub use progress::helper as progress_helper;
 
 use crate::request::{Dialog, Fail, Kind};
 use crate::{app, handover, notify};
@@ -160,10 +163,7 @@ pub fn main(args: &[OsString]) -> i32 {
                 }
             };
         }
-        Action::Progress { .. } => {
-            complain("rustop-dialog: kdialog --progressbar: not built yet\n");
-            return 2;
-        }
+        Action::Progress { text, title, total } => return progress::start(&text, &title, total),
         Action::HandOver => {
             let e = handover::exec("kdialog", args);
             complain(&if e.kind() == io::ErrorKind::NotFound {

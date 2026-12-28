@@ -21,6 +21,8 @@ fn main() {
         Some("zenity") => zenity::main(zenity::Dialect::Zenity, &arguments()),
         Some("qarma") => zenity::main(zenity::Dialect::Qarma, &arguments()),
         Some("kdialog") => kdialog::main(&arguments()),
+        // Only for the program itself.
+        Some("kdialog-progress") => kdialog::progress_helper(&arguments()),
         Some(name @ "portal") => {
             let _ = writeln!(std::io::stderr(), "rustop-dialog: {name}: not built yet");
             2
