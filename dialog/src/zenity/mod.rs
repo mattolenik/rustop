@@ -132,6 +132,16 @@ fn parent() -> libc::pid_t {
 /// Sends the notifications; the exit code.
 fn notify(dialect: Dialect, (title, body, icon): (String, String, String), listen: bool, timeout: Option<u32>, env: &Env) -> i32 {
     let (app, expire) = if dialect == Dialect::Zenity { ("zenity", -1) } else { ("Qarma", 0) };
+    if !listen && let Some(seconds) = timeout {
+        return match notify::clicked(app, &icon, &title, &body, Duration::from_secs(seconds.into())) {
+            Ok(true) => print::code(&env.vars, "OK", 0),
+            Ok(false) => print::code(&env.vars, "TIMEOUT", 5),
+            Err(e) => {
+                complain(&format!("rustop-dialog: {e}\n"));
+                1
+            }
+        };
+    }
     let mut last = 0;
     let mut send = move |icon: &str, title: &str, body: &str| match notify::send(app, last, icon, title, body, expire) {
         Ok(id) => {
@@ -147,15 +157,14 @@ fn notify(dialect: Dialect, (title, body, icon): (String, String, String), liste
     if given && !send(&icon, &title, &body) && !listen {
         return 1;
     }
-    if listen {
-        std::thread::spawn(move || {
-            feed::listen(dialect, stdin(), &icon, |icon, title, body| {
-                send(icon, title, body);
-            });
-        });
-    } else if timeout.is_none() {
+    if !listen {
         return 0;
     }
+    std::thread::spawn(move || {
+        feed::listen(dialect, stdin(), &icon, |icon, title, body| {
+            send(icon, title, body);
+        });
+    });
     match timeout {
         Some(seconds) => std::thread::sleep(Duration::from_secs(seconds.into())),
         // The end of stdin is not the end: until it is killed.
@@ -719,6 +728,23 @@ mod tests {
     }
 
     #[test]
+    fn cells_a_row_does_not_have() {
+        let two = ["--list", "--multiple", "--column=A", "--column=B"];
+        let printed = |option| out(&[&two[..], &[option]].concat(), rows(&[&["a", "b"], &["c"]])).0;
+        assert_eq!(printed("--print-column=ALL"), b"a|b|c\n");
+        assert_eq!(printed("--print-column=2"), b"b\n");
+        assert_eq!(out(&[&two[..], &["--print-column=2"]].concat(), rows(&[&["c"]])).0, b"");
+        // A cell that is there and empty is printed.
+        assert_eq!(out(&[&two[..], &["--print-column=ALL"]].concat(), rows(&[&["c", ""]])).0, b"c|\n");
+        let check = ["--list", "--checklist", "--column=x", "--column=N"];
+        assert_eq!(out(&check, rows(&[&["TRUE"]])).0, b"");
+        // To qarma every row is full.
+        assert_eq!(qout(&[&two[..], &["--print-column=ALL"]].concat(), rows(&[&["a", "b"], &["c"]])).0, b"a\tb|c\t\n");
+        assert_eq!(qout(&[&two[..], &["--print-column=2"]].concat(), rows(&[&["a", "b"], &["c"]])).0, b"b|\n");
+        assert_eq!(qout(&check, rows(&[&["TRUE"]])).0, b"\n");
+    }
+
+    #[test]
     fn qarma_list_printing() {
         let two = |option| qout(&["--list", "--multiple", "--column=A", "--column=B", option, "a", "b"], rows(&[&["a", "b"], &["c", "d"]])).0;
         assert_eq!(two("--print-column=ALL"), b"a\tb|c\td\n");
@@ -797,11 +823,12 @@ mod tests {
         // The view's answer for an empty choice is a space too.
         assert_eq!(out(&["--forms", "--add-combo=C", "--combo-values=|a"], text(" ")).0, b"\n");
         assert_eq!(out(&["--forms", "--add-combo=C", "--combo-values= |a"], text(" ")).0, b" \n");
-        // Nothing chosen, and a last row that is not full: the view fills it up.
+        // Nothing chosen, a last row that is not full, and a full one with an empty cell.
         let list = ["--forms", "--add-list=L", "--column-values=A|B", "--list-values=1|2|3"];
         let row = |rows| ok(Value::Fields(vec![Value::Rows(rows)]));
         assert_eq!(out(&list, row(vec![])).0, b"\n");
-        assert_eq!(out(&list, row(vec![strings(&["3", ""])])).0, b"3\n");
+        assert_eq!(out(&list, row(vec![strings(&["3"])])).0, b"3\n");
+        assert_eq!(out(&list, row(vec![strings(&["3", ""])])).0, b"3,\n");
         assert_eq!(out(&list, row(vec![strings(&["1", "2"])])).0, b"1,2\n");
     }
 

@@ -108,11 +108,12 @@ fn columns(out: &Out, first: usize, count: usize) -> Vec<usize> {
 
 fn rows(out: &Out, chosen: &[Vec<String>], list: &List) -> String {
     let columns = columns(out, list.state_column.into(), list.columns.len());
-    let cells = |row: &Vec<String>| columns.iter().filter_map(|c| row.get(*c)).cloned().collect::<Vec<_>>();
     if out.dialect == Dialect::Qarma {
+        // To qarma a cell the row does not have is an empty one, zenity skips it.
+        let cells = |row: &Vec<String>| columns.iter().map(|c| row.get(*c).cloned().unwrap_or_default()).collect::<Vec<_>>();
         return chosen.iter().map(|row| cells(row).join("\t")).collect::<Vec<_>>().join(&out.separator) + "\n";
     }
-    let cells: Vec<String> = chosen.iter().flat_map(cells).collect();
+    let cells: Vec<String> = chosen.iter().flat_map(|row| columns.iter().filter_map(|c| row.get(*c)).cloned()).collect();
     if cells.is_empty() { String::new() } else { cells.join(&text::compress(&out.separator)) + "\n" }
 }
 
@@ -125,14 +126,7 @@ fn field(out: &Out, value: &Value, field: &Field) -> String {
         }
         (Value::Text(text), _) => text.clone(),
         (Value::Date { year, month, day }, _) => date(out, *year, *month, *day),
-        (Value::Rows(chosen), Field::List { rows, .. }) => {
-            let cells = |row: &Vec<String>| {
-                // The view fills up a last row that is not full; zenity prints the cells it has.
-                let filled = |last: &&Vec<String>| row.strip_prefix(last.as_slice()).is_some_and(|more| more.iter().all(String::is_empty));
-                rows.last().filter(filled).unwrap_or(row).join(if out.dialect == Dialect::Zenity { "," } else { "" })
-            };
-            chosen.iter().map(cells).collect()
-        }
+        (Value::Rows(chosen), _) => chosen.iter().map(|row| row.join(if out.dialect == Dialect::Zenity { "," } else { "" })).collect(),
         _ => String::new(),
     }
 }

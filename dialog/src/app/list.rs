@@ -82,7 +82,7 @@ impl View for ListView {
     fn value(&self) -> Value {
         let row = |i: usize| {
             let state = self.states.iter().map(|s| &s[i]);
-            state.chain(self.list.row(i)).cloned().collect()
+            state.chain(self.list.given(i)).cloned().collect()
         };
         Value::Rows(self.list.chosen().into_iter().map(row).collect())
     }
@@ -122,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    fn a_checklist_answers_whole_rows() {
+    fn a_checklist_answers_the_cells_it_was_given() {
         let mut v = ListView::new(&request::List {
             columns: strings(&["", "Tag", "Name", "Id"]),
             rows: vec![strings(&["TRUE", "a", "Alpha", "1"]), strings(&["no", "b", "Beta", "2"]), strings(&["true"]), vec![]],
@@ -131,9 +131,11 @@ mod tests {
             hidden: vec![0, 3],
             ..Default::default()
         });
-        assert_eq!(v.value(), rows(&[&["TRUE", "a", "Alpha", "1"], &["true", "", "", ""]]));
+        assert_eq!(v.value(), rows(&[&["TRUE", "a", "Alpha", "1"], &["true"]]));
         v.update(Update::Row(strings(&["True", "c"])));
-        assert_eq!(v.value(), rows(&[&["TRUE", "a", "Alpha", "1"], &["true", "", "", ""], &["True", "c", "", ""]]));
+        assert_eq!(v.value(), rows(&[&["TRUE", "a", "Alpha", "1"], &["true"], &["True", "c"]]));
+        v.update(Update::Row(strings(&["true", "d", "", ""])));
+        assert!(matches!(v.value(), Value::Rows(r) if r[3] == strings(&["true", "d", "", ""])));
         // Column 3 of the request is hidden: its cells are not searched.
         v.list.set_filter("1");
         assert!(v.list.visible().is_empty());

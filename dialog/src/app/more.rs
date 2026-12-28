@@ -547,7 +547,7 @@ impl View for FormView {
             },
             Input::Multiline { text, .. } => Value::Text(text.clone()),
             Input::Calendar(date) => date_value(*date),
-            Input::List(list) => Value::Rows(list.chosen().into_iter().map(|i| list.row(i).to_vec()).collect()),
+            Input::List(list) => Value::Rows(list.chosen().into_iter().map(|i| list.given(i).to_vec()).collect()),
             Input::Checkbox(on) => Value::Text(on.to_string()),
         };
         Value::Fields(self.fields.iter().map(value).collect())
@@ -676,6 +676,10 @@ mod tests {
         let Input::List(list) = &mut f.fields[0].1 else { panic!() };
         list.select_row(0);
         assert!(matches!(f.value(), Value::Fields(v) if v[0] == Value::Rows(vec![vec!["1".into(), "2".into()]])));
+        let Input::List(list) = &mut f.fields[0].1 else { panic!() };
+        list.push(vec!["3".into()], false);
+        list.select_row(1);
+        assert!(matches!(f.value(), Value::Fields(v) if v[0] == Value::Rows(vec![vec!["3".into()]])));
     }
 
     /// Opened with the keyboard, the grid gets the keys, although a list wants the focus too.

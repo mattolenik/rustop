@@ -17,18 +17,19 @@ pub enum Stdin {
 
 /// The bytes kept of a line.
 const LONGEST: usize = 1 << 20;
+/// U+2029, the paragraph separator.
+const SEPARATOR: [u8; 3] = [0xe2, 0x80, 0xa9];
 /// The most text given to an editable view, which keeps all it gets.
 const MOST: usize = 64 << 20;
 
 /// Reads `input` until its end and feeds the dialog. A line is lossy UTF-8.
 pub fn run(stdin: Stdin, dialect: Dialect, input: impl BufRead, feeder: Feeder) {
-    let lines = |input| Lines { input, after_return: false };
     match stdin {
         Stdin::None => {}
-        Stdin::Progress => lines(input).flat_map(|line| progress_line(dialect, &line)).for_each(|u| feeder.send(u)),
+        Stdin::Progress => lines(dialect, input).flat_map(|line| progress_line(dialect, &line)).for_each(|u| feeder.send(u)),
         Stdin::ListCells { columns } => {
             let mut row = Vec::new();
-            for cell in lines(input) {
+            for cell in lines(dialect, input) {
                 row.push(if dialect == Dialect::Zenity { cell.trim_end_matches(SPACE).to_owned() } else { cell });
                 if row.len() >= columns {
                     feeder.send(Update::Row(std::mem::take(&mut row)));
@@ -74,9 +75,15 @@ fn number(line: &str) -> Option<f32> {
     digits.collect::<String>().parse().ok()
 }
 
-/// The lines of `input`, which end as GLib ends them: also with a lone `\r`.
+/// The lines of `input`. zenity's end as GLib ends them: with `\n`, `\r`, `\r\n`, a NUL or
+/// U+2029; qarma's with `\n`.
+fn lines<R: BufRead>(dialect: Dialect, input: R) -> Lines<R> {
+    Lines { input, glib: dialect == Dialect::Zenity, after_return: false }
+}
+
 struct Lines<R> {
     input: R,
+    glib: bool,
     /// The last line ended with `\r`: a `\n` that follows belongs to it.
     after_return: bool,
 }
@@ -93,14 +100,27 @@ impl<R: BufRead> Iterator for Lines<R> {
                 continue;
             }
             begun = true;
-            let end = chunk.iter().position(|b| matches!(b, b'\n' | b'\r'));
+            // U+2029's last byte, which other letters have too.
+            let last = SEPARATOR[2];
+            let end = chunk.iter().position(|&b| b == b'\n' || self.glib && (b == b'\r' || b == 0 || b == last));
             let part = &chunk[..end.unwrap_or(chunk.len())];
+            let by = end.map(|i| chunk[i]);
             line.extend_from_slice(&part[..part.len().min(LONGEST - line.len())]);
-            self.after_return = end.is_some_and(|i| chunk[i] == b'\r');
+            self.after_return = by == Some(b'\r');
             let used = part.len() + usize::from(end.is_some());
             self.input.consume(used);
-            if end.is_some() {
-                break;
+            match by {
+                None => {}
+                Some(b) if b == last => {
+                    if line.ends_with(&SEPARATOR[..2]) {
+                        line.truncate(line.len() - 2);
+                        break;
+                    }
+                    if line.len() < LONGEST {
+                        line.push(b);
+                    }
+                }
+                Some(_) => break,
             }
         }
         begun.then(|| String::from_utf8_lossy(&line).into_owned())
@@ -179,7 +199,7 @@ pub fn decode_all(bytes: &[u8]) -> String {
 pub fn listen(dialect: Dialect, input: impl BufRead, icon: &str, mut send: impl FnMut(&str, &str, &str)) {
     let zenity = dialect == Dialect::Zenity;
     let mut icon = icon.to_owned();
-    for line in (Lines { input, after_return: false }) {
+    for line in lines(dialect, input) {
         let Some((command, value)) = line.split_once(':') else {
             complain("Could not parse command from stdin\n");
             continue;
@@ -267,12 +287,15 @@ mod tests {
             sent(Stdin::ListCells { columns: 1 }, dialect, input).into_iter().filter_map(|u| if let Update::Row(row) = u { row.into_iter().next() } else { None }).collect()
         };
         assert_eq!(cells(Dialect::Zenity, "a\r\nb\rc\n\n  d \t"), ["a", "b", "c", "", "  d"]);
+        assert_eq!(cells(Dialect::Zenity, "a b\0c\0"), ["a b", "c"]); // find -print0
+        assert_eq!(cells(Dialect::Zenity, "a\u{2029}b\u{a9}\u{2028}c"), ["a", "b\u{a9}\u{2028}c"]);
         assert_eq!(cells(Dialect::Qarma, "a \n\nb"), ["a ", "", "b"]);
+        assert_eq!(cells(Dialect::Qarma, "a\r\nb\rc\0d\u{2029}"), ["a\r", "b\rc\0d\u{2029}"]);
         assert!(cells(Dialect::Zenity, "").is_empty());
-        // The two bytes of a line's end can come apart.
-        let mut lines = Lines { input: std::io::BufReader::with_capacity(1, Cursor::new("ab\r\ncd")), after_return: false };
-        assert_eq!([lines.next(), lines.next(), lines.next()], [Some("ab".into()), Some("cd".into()), None]);
-        let long = Lines { input: Cursor::new("x".repeat(LONGEST + 9)), after_return: false }.next();
+        // The bytes of a line's end can come apart.
+        let apart = std::io::BufReader::with_capacity(1, Cursor::new("ab\r\ncd\u{2029}ef"));
+        assert_eq!(lines(Dialect::Zenity, apart).collect::<Vec<_>>(), ["ab", "cd", "ef"]);
+        let long = lines(Dialect::Zenity, Cursor::new("x".repeat(LONGEST + 9))).next();
         assert_eq!(long.map(|l| l.len()), Some(LONGEST));
     }
 

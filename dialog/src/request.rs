@@ -167,7 +167,7 @@ pub enum Value {
     Number(f64),
     Date { year: i32, month: u32, day: u32 },
     Color([u8; 4]),
-    /// The chosen rows, every cell, as they are now.
+    /// The chosen rows with the cells they were given, as they are now: a row can be short.
     Rows(Vec<Vec<String>>),
     UserPass { user: String, pass: String },
     Fields(Vec<Value>),

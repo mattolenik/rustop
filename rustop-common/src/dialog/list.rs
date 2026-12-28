@@ -35,6 +35,8 @@ struct Edit {
 pub struct List {
     columns: Vec<String>,
     rows: Vec<Vec<String>>,
+    /// Per row: how many cells it was given; the others are empty.
+    given: Vec<usize>,
     select: Select,
     /// Per row: checked, or selected in One and Many.
     marks: Vec<bool>,
@@ -65,6 +67,7 @@ pub struct List {
 impl List {
     /// `rows` hold only the cells to show. `checked.len() == rows.len()` for Check and Radio, else empty.
     pub fn new(columns: Vec<String>, mut rows: Vec<Vec<String>>, select: Select, checked: Vec<bool>) -> List {
+        let given = rows.iter().map(Vec::len).collect();
         for row in &mut rows {
             pad(row, columns.len());
         }
@@ -77,6 +80,7 @@ impl List {
         List {
             columns,
             rows,
+            given,
             select,
             marks,
             header: true,
@@ -138,6 +142,7 @@ impl List {
     }
 
     pub fn push(&mut self, mut row: Vec<String>, checked: bool) {
+        self.given.push(row.len());
         pad(&mut row, self.columns.len());
         let checked = checked && boxes(self.select);
         if checked && self.select == Select::Radio {
@@ -180,6 +185,11 @@ impl List {
     /// As it is now, after edits.
     pub fn row(&self, i: usize) -> &[String] {
         &self.rows[i]
+    }
+
+    /// The same without the cells the row was not given.
+    pub fn given(&self, i: usize) -> &[String] {
+        &self.rows[i][..self.given[i]]
     }
 
     /// Escape would clear the filter or end an edit. Ask before `show`, which does it.
@@ -305,7 +315,7 @@ impl List {
     }
 
     fn start_edit(&mut self, row: usize, column: usize) {
-        if self.editable && !(self.pictures && column == 0) {
+        if self.editable && column < self.given[row] && !(self.pictures && column == 0) {
             self.edit = Some(Edit { row, column, old: self.rows[row][column].clone(), new: true });
         }
     }
@@ -870,6 +880,20 @@ mod tests {
         let mut w = Window::new(letters(Select::One).header(false));
         w.click(w.row(0), 1, Modifiers::NONE);
         assert_eq!(w.list.chosen(), [0]);
+    }
+
+    #[test]
+    fn a_short_row_keeps_its_length() {
+        let columns = vec!["a".into(), "b".into()];
+        let mut l = List::new(columns, vec![vec!["x".into()]], Select::One, vec![]).editable(true);
+        l.push(vec!["y".into(), String::new()], false);
+        assert_eq!((l.row(0), l.given(0)), (&["x".to_string(), String::new()][..], &["x".to_string()][..]));
+        assert_eq!(l.given(1), ["y", ""]);
+        // There is nothing to edit in a cell it does not have.
+        l.start_edit(0, 1);
+        assert!(l.edit.is_none());
+        l.start_edit(1, 1);
+        assert!(l.edit.is_some());
     }
 
     #[test]
