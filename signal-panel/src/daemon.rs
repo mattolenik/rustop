@@ -4,6 +4,7 @@
 //!
 //! signal-cli saves a message's attachments as files. signald keeps the pictures, which a
 //! client reads from there, for as long as their message, and deletes the rest at once.
+//! A picture a client sends is copied there too, so that the conversation shows it.
 //!
 //! One lock guards everything (`Inner`): a record is applied, written to the log and told
 //! to every client as one step, so no client sees a record twice or misses one.
@@ -58,6 +59,17 @@ struct Pending {
     chat: String,
     group: bool,
     body: String,
+    /// The paths of the pictures to send with it.
+    pictures: Vec<String>,
+}
+
+/// What kind of picture a file is, by its content: (MIME type, extension, [width, height]).
+/// None if it isn't one a client draws.
+fn picture_kind(path: &Path) -> Option<(&'static str, &'static str, [u32; 2])> {
+    let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let format = reader.format()?;
+    let (width, height) = reader.into_dimensions().ok()?;
+    wire::DRAWN.contains(&format.to_mime_type()).then(|| (format.to_mime_type(), format.extensions_str()[0], [width, height]))
 }
 
 struct Inner {
@@ -215,18 +227,32 @@ impl Inner {
         wire::directory_line(&all)
     }
 
+    /// Copies picture `n` of the message sent at `ts` to where signal-cli saves the ones it
+    /// receives, and describes it as signal-cli does those: a client draws both alike.
+    /// Only now that it went out, so that a refused message leaves no file behind.
+    fn keep_picture(&self, path: &str, ts: i64, n: usize) -> Option<Value> {
+        let (mime, ext, [width, height]) = picture_kind(Path::new(path))?;
+        let id = format!("sent-{ts}-{n}.{ext}");
+        use std::os::unix::fs::PermissionsExt;
+        let to = self.files.join(&id);
+        std::fs::create_dir_all(&self.files).and_then(|()| std::fs::copy(path, &to)).ok()?;
+        // For this user only, as signal-cli's own files there are.
+        let _ = std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o600));
+        Some(json!({ "contentType": mime, "id": id, "width": width, "height": height }))
+    }
+
     fn refuse(&mut self, client: u64, id: i64, why: &str) {
         self.tell_one(client, &wire::answer_line(id, &Err(why.to_owned())));
     }
 
     /// Hands a message to signal-cli; its answer comes to `on_signal_cli`.
-    fn send(&mut self, client: u64, id: i64, chat: String, body: String) {
+    fn send(&mut self, client: u64, id: i64, chat: String, body: String, pictures: Vec<String>) {
         // A conversation with no messages yet is a group if signal-cli lists it as one.
         let group = self.store.chat(&chat).map_or_else(|| self.groups.iter().any(|g| g.key == chat), |c| c.group);
         let n = self.next;
         self.next += 1;
-        match self.call(&format!("send:{n}"), "send", wire::send_params(&chat, group, &body)) {
-            Ok(()) => drop(self.pending.insert(n, Pending { client, id, chat, group, body })),
+        match self.call(&format!("send:{n}"), "send", wire::send_params(&chat, group, &body, &pictures)) {
+            Ok(()) => drop(self.pending.insert(n, Pending { client, id, chat, group, body, pictures })),
             Err(_) => self.refuse(client, id, "Not sent: signal-cli isn't running"),
         }
     }
@@ -303,7 +329,7 @@ impl Inner {
                                         self.record(rec);
                                     }
                                 }
-                                self.send(p.client, p.id, who, p.body);
+                                self.send(p.client, p.id, who, p.body, p.pictures);
                                 // signal-cli now lists them by ACI.
                                 self.ask_directory();
                             }
@@ -313,7 +339,15 @@ impl Inner {
                             Some(ts) => {
                                 // signal-cli sent it with the conversation's timer; the log entry ends with it.
                                 let timer = self.store.timer(&p.chat);
-                                self.record(json!({ "sent": { "chat": p.chat, "group": p.group, "ts": ts, "body": p.body, "expiresInSeconds": timer } }));
+                                let mut sent = json!({ "chat": p.chat, "group": p.group, "ts": ts, "body": p.body, "expiresInSeconds": timer });
+                                let kept: Vec<Value> = p.pictures.iter().enumerate().filter_map(|(n, path)| self.keep_picture(path, ts, n)).collect();
+                                if kept.len() < p.pictures.len() {
+                                    eprintln!("signald: a picture that was sent couldn't be copied to {}", self.files.display());
+                                }
+                                if !kept.is_empty() {
+                                    sent["attachments"] = json!(kept);
+                                }
+                                self.record(json!({ "sent": sent }));
                                 self.tell_one(p.client, &wire::answer_line(p.id, &Ok(p.chat)));
                             }
                             None => self.refuse(p.client, p.id, "signal-cli gave no timestamp"),
@@ -330,22 +364,26 @@ impl Inner {
     /// One request from a client.
     fn on_ask(&mut self, client: u64, ask: Ask) {
         match ask {
-            Ask::Send { id, chat, body } => {
+            Ask::Send { id, chat, body, pictures } => {
                 if self.status != Status::Connected {
                     return self.refuse(client, id, "Not sent: signal-cli isn't running");
                 }
-                if body.trim().is_empty() {
+                if body.trim().is_empty() && pictures.is_empty() {
                     return self.refuse(client, id, "Not sent: nothing to send");
                 }
+                // Pictures only: what a client can draw in the conversation afterwards.
+                if let Some(other) = pictures.iter().find(|p| picture_kind(Path::new(p)).is_none()) {
+                    return self.refuse(client, id, &format!("Not sent: {other} isn't a picture"));
+                }
                 if !chat.starts_with('+') || self.store.chat(&chat).is_some() {
-                    return self.send(client, id, chat, body);
+                    return self.send(client, id, chat, body, pictures);
                 }
                 // A number with no conversation yet. Their answers will name their ACI, so
                 // the message goes to that, found first, and both land in one conversation.
                 let n = self.next;
                 self.next += 1;
                 match self.call(&format!("who:{n}"), "getUserStatus", json!({ "recipient": [chat] })) {
-                    Ok(()) => drop(self.pending.insert(n, Pending { client, id, chat, group: false, body })),
+                    Ok(()) => drop(self.pending.insert(n, Pending { client, id, chat, group: false, body, pictures })),
                     Err(_) => self.refuse(client, id, "Not sent: signal-cli isn't running"),
                 }
             }
@@ -668,7 +706,7 @@ mod tests {
         let mut inner = Inner::open(dir.join("log.jsonl"), dir.join("files"), 0).unwrap();
         let (ours, mut theirs) = UnixStream::pair().unwrap();
         inner.clients.push((1, ours));
-        let ask = |body: &str| Ask::Send { id: 7, chat: ALEX.into(), body: body.into() };
+        let ask = |body: &str| Ask::Send { id: 7, chat: ALEX.into(), body: body.into(), pictures: Vec::new() };
 
         // Before signal-cli answers nothing can be sent.
         inner.on_ask(1, ask("hi"));
@@ -699,7 +737,7 @@ mod tests {
         ]);
 
         // A first message to a group goes to the group.
-        inner.on_ask(1, Ask::Send { id: 1, chat: "Ym9vaw==".into(), body: "hello all".into() });
+        inner.on_ask(1, Ask::Send { id: 1, chat: "Ym9vaw==".into(), body: "hello all".into(), pictures: Vec::new() });
         let req = pipe.take().remove(0);
         assert_eq!(req["params"]["groupId"], "Ym9vaw==");
         inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "result": {"timestamp": 50}}).to_string());
@@ -710,7 +748,7 @@ mod tests {
 
         // A first message to a number: who it is on Signal is asked first, and the message,
         // the name and the answer go by that.
-        inner.on_ask(1, Ask::Send { id: 2, chat: "+15552223333".into(), body: "hi Dana".into() });
+        inner.on_ask(1, Ask::Send { id: 2, chat: "+15552223333".into(), body: "hi Dana".into(), pictures: Vec::new() });
         let who = pipe.take().remove(0);
         assert_eq!((who["method"].as_str(), &who["params"]["recipient"]), (Some("getUserStatus"), &json!(["+15552223333"])));
         assert!(told(&mut theirs).is_empty());
@@ -726,7 +764,7 @@ mod tests {
         ]);
 
         // A number no one has on Signal is refused, with nothing sent.
-        inner.on_ask(1, Ask::Send { id: 3, chat: "+15559999999".into(), body: "anyone?".into() });
+        inner.on_ask(1, Ask::Send { id: 3, chat: "+15559999999".into(), body: "anyone?".into(), pictures: Vec::new() });
         let who = pipe.take().remove(0);
         inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": who["id"], "result": [{"recipient": "+15559999999", "uuid": null, "isRegistered": false}]}).to_string());
         assert!(pipe.take().is_empty());
@@ -775,6 +813,51 @@ mod tests {
             Told::Status(Status::Failed("signal-cli stopped".into())),
         ]);
         assert_eq!(bodies(&inner), ["hello", "hi"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_picture_goes_out_and_a_copy_stays() {
+        use wire::Told;
+        const SAM: &str = "22222222-2222-4222-8222-222222222222";
+        let dir = scratch("picture");
+        let mut inner = Inner::open(dir.join("log.jsonl"), dir.join("files"), 0).unwrap();
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        inner.clients.push((1, ours));
+        let pipe = Pipe::default();
+        inner.started(Box::new(pipe.clone()));
+        inner.on_signal_cli(r#"{"jsonrpc":"2.0","id":"accounts","result":[{"number":"+15550000000"}]}"#);
+        pipe.take();
+        told(&mut theirs);
+        // What a file is called says nothing.
+        let (shot, notes) = (dir.join("shot"), dir.join("notes.png"));
+        image::RgbaImage::new(4, 3).save_with_format(&shot, image::ImageFormat::Png).unwrap();
+        std::fs::write(&notes, "not a picture").unwrap();
+        let ask = |file: &Path| Ask::Send { id: 7, chat: SAM.into(), body: String::new(), pictures: vec![file.to_str().unwrap().into()] };
+        let kept = || std::fs::read_dir(dir.join("files")).map_or(0, |files| files.count());
+
+        inner.on_ask(1, ask(&notes));
+        assert!(pipe.take().is_empty());
+        assert_eq!(told(&mut theirs), [Told::Answer { id: 7, result: Err(format!("Not sent: {} isn't a picture", notes.display())) }]);
+
+        // Refused by signal-cli, it leaves no file.
+        inner.on_ask(1, ask(&shot));
+        let req = pipe.take().remove(0);
+        assert_eq!((&req["params"]["message"], &req["params"]["attachments"]), (&json!(""), &json!([shot])));
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "error": {"code": -1, "message": "Unregistered user"}}).to_string());
+        assert_eq!((told(&mut theirs).len(), kept()), (1, 0));
+
+        // Sent, it is copied beside the pictures signal-cli saves and named in the record.
+        inner.on_ask(1, ask(&shot));
+        let req = pipe.take().remove(0);
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "result": {"timestamp": 200}}).to_string());
+        let picture = json!({"contentType": "image/png", "id": "sent-200-0.png", "width": 4, "height": 3});
+        assert_eq!(told(&mut theirs), [
+            Told::Record(json!({"sent": {"chat": SAM, "group": false, "ts": 200, "body": "", "expiresInSeconds": 0, "attachments": [picture]}})),
+            Told::Answer { id: 7, result: Ok(SAM.into()) },
+        ]);
+        assert_eq!(std::fs::read(dir.join("files/sent-200-0.png")).unwrap(), std::fs::read(&shot).unwrap());
+        assert_eq!(inner.store.chat(SAM).unwrap().messages[0].images[0].id, "sent-200-0.png");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

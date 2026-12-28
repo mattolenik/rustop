@@ -109,7 +109,7 @@ impl Client {
 
     /// Sends and waits for the answer.
     fn send(&mut self, id: i64, chat: &str, body: &str) -> Result<String, String> {
-        self.ask(Ask::Send { id, chat: chat.into(), body: body.into() });
+        self.ask(Ask::Send { id, chat: chat.into(), body: body.into(), pictures: Vec::new() });
         self.until("answer to a send", |c| c.answers.iter().any(|(i, _)| *i == id));
         self.answers.iter().find(|(i, _)| *i == id).unwrap().1.clone()
     }

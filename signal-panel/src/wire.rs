@@ -5,10 +5,11 @@
 //! signal-cli keeps no messages, so signald logs what it receives, and a client builds
 //! its conversations by applying that log. A log line is either the `params` of a
 //! `receive` notification, as signal-cli wrote it, or one of signald's own records:
-//! `{"sent": {"chat", "group", "ts", "body", "expiresInSeconds"}}`, `{"read": {"chat", "ts"}}`,
-//! `{"names": {id: name}}`.
+//! `{"sent": {"chat", "group", "ts", "body", "expiresInSeconds", "attachments"}}`,
+//! `{"read": {"chat", "ts"}}`, `{"names": {id: name}}`.
 //!
 //! A picture is not in the log: signal-cli saves it as a file, and an event names that file.
+//! signald saves a picture it sent beside those, and names it in `attachments` the same way.
 
 use chrono::{DateTime, Local, NaiveDateTime};
 use serde_json::{Value, json};
@@ -91,7 +92,7 @@ fn id(v: &Value, prefix: &str) -> String {
 }
 
 /// The kinds of picture a client can draw.
-const DRAWN: [&str; 4] = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+pub const DRAWN: [&str; 4] = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 
 /// Whether signal-cli's name for an attachment's file is only a name. Part of it comes
 /// from the sender's own file name, and it is joined to a directory here.
@@ -147,7 +148,8 @@ impl Store {
         }
         let sent = &rec["sent"];
         if let Some(ts) = sent["ts"].as_i64() {
-            let m = Message { ts, rev: ts, body: s(sent, "body"), outgoing: true, ..Default::default() };
+            let images = attachments(sent).filter_map(|a| picture(sent, a)).collect();
+            let m = Message { ts, rev: ts, body: s(sent, "body"), outgoing: true, images, ..Default::default() };
             self.insert(&s(sent, "chat"), sent["group"].as_bool().unwrap_or(false), "", m);
         }
 
@@ -344,9 +346,8 @@ impl Store {
 // message can go before its time; the phone still has it until then.
 pub fn expires_at(rec: &Value) -> Option<i64> {
     let env = &rec["envelope"];
-    [&rec["sent"]]
+    data_messages(rec)
         .into_iter()
-        .chain(data_messages(rec))
         .find_map(|d| {
             let secs = d["expiresInSeconds"].as_i64().filter(|secs| *secs > 0)?;
             let ts = d["timestamp"].as_i64().or(d["ts"].as_i64()).or(env["timestamp"].as_i64())?;
@@ -383,16 +384,17 @@ pub fn announcement(store: &Store, ev: &Value) -> Option<(String, String)> {
     })
 }
 
-/// The data messages an event can carry: one received or its edit, one I sent from another
-/// device or its edit.
-fn data_messages(rec: &Value) -> [&Value; 4] {
+/// The messages a record can carry: one received or its edit, one I sent from another
+/// device or its edit, one sent through signald.
+fn data_messages(rec: &Value) -> [&Value; 5] {
     let env = &rec["envelope"];
     let synced = &env["syncMessage"]["sentMessage"];
-    [&env["dataMessage"], &env["editMessage"]["dataMessage"], synced, &synced["editMessage"]["dataMessage"]]
+    [&env["dataMessage"], &env["editMessage"]["dataMessage"], synced, &synced["editMessage"]["dataMessage"], &rec["sent"]]
 }
 
-/// The name of every file signal-cli may have saved for an event: attachments, and the
-/// thumbnails of link previews, quotes and shared contacts.
+/// The name of every file saved for a record: what signal-cli may have saved for an event
+/// (attachments, and the thumbnails of link previews, quotes and shared contacts), and the
+/// pictures signald kept of a message it sent.
 pub fn files(rec: &Value) -> Vec<String> {
     // Wherever it sits, signal-cli writes an attachment as an object with these two fields.
     fn walk(v: &Value, out: &mut Vec<String>) {
@@ -408,7 +410,7 @@ pub fn files(rec: &Value) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    walk(&rec["envelope"], &mut out);
+    walk(rec, &mut out);
     out
 }
 
@@ -469,8 +471,13 @@ pub fn request(id: &str, method: &str, account: Option<&str>, mut params: Value)
     json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()
 }
 
-pub fn send_params(key: &str, group: bool, body: &str) -> Value {
-    if group { json!({ "groupId": key, "message": body }) } else { json!({ "recipient": [key], "message": body }) }
+/// `pictures` are files' paths, sent as attachments.
+pub fn send_params(key: &str, group: bool, body: &str, pictures: &[String]) -> Value {
+    let mut params = if group { json!({ "groupId": key, "message": body }) } else { json!({ "recipient": [key], "message": body }) };
+    if !pictures.is_empty() {
+        params["attachments"] = json!(pictures);
+    }
+    params
 }
 
 pub fn receipt_params(sender: &str, timestamps: &[i64]) -> Value {
@@ -632,8 +639,9 @@ impl Status {
 /// What a client asks of signald, one JSON object per line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
-    /// Send `body` to a conversation; the answer carries `id` back.
-    Send { id: i64, chat: String, body: String },
+    /// Send `body` and `pictures` (files' absolute paths) to a conversation; the answer
+    /// carries `id` back.
+    Send { id: i64, chat: String, body: String, pictures: Vec<String> },
     /// The conversation has been read up to its newest message.
     Read { chat: String },
 }
@@ -641,7 +649,7 @@ pub enum Ask {
 impl Ask {
     pub fn line(&self) -> String {
         match self {
-            Ask::Send { id, chat, body } => json!({ "id": id, "send": { "chat": chat, "body": body } }),
+            Ask::Send { id, chat, body, pictures } => json!({ "id": id, "send": { "chat": chat, "body": body, "pictures": pictures } }),
             Ask::Read { chat } => json!({ "read": { "chat": chat } }),
         }
         .to_string()
@@ -654,7 +662,8 @@ pub fn parse_ask(line: &str) -> Option<Ask> {
         return Some(Ask::Read { chat: chat.to_owned() });
     }
     let send = &v["send"];
-    Some(Ask::Send { id: v["id"].as_i64().unwrap_or(0), chat: send["chat"].as_str()?.to_owned(), body: send["body"].as_str()?.to_owned() })
+    let pictures = send["pictures"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_owned)).collect();
+    Some(Ask::Send { id: v["id"].as_i64().unwrap_or(0), chat: send["chat"].as_str()?.to_owned(), body: send["body"].as_str()?.to_owned(), pictures })
 }
 
 /// The answer to an `Ask::Send`: the key of the conversation the message went to (not the
@@ -803,6 +812,11 @@ mod tests {
         st.apply(&json!({"sent": {"chat": CREW, "group": true, "ts": 1700000020000i64, "body": "running late"}}));
         st.apply(&json!({"sent": {"chat": "+15553334444", "group": false, "ts": 1700000021000i64, "body": "hi"}}));
         assert_eq!(bodies(st.chat(CREW).unwrap()).last(), Some(&(true, "running late")));
+        // A picture sent through signald is a file of the record's, drawn like one received.
+        let shot = json!({"sent": {"chat": CREW, "group": true, "ts": 1700000022000i64, "body": "", "expiresInSeconds": 60, "attachments": [{"contentType": "image/png", "id": "sent-1.png", "width": 4, "height": 3}]}});
+        st.apply(&shot);
+        assert_eq!(st.chat(CREW).unwrap().messages.last().unwrap().images, [Image { id: "sent-1.png".into(), name: "image/png".into(), size: [4.0, 3.0] }]);
+        assert_eq!((files(&shot), super::pictures(&shot), expires_at(&shot)), (vec!["sent-1.png".to_owned()], vec!["sent-1.png".to_owned()], Some(1700000082000)));
         let new = st.chat("+15553334444").unwrap();
         assert_eq!((new.group, st.name(new)), (false, "+15553334444"), "no name yet: the number");
 
@@ -927,11 +941,12 @@ mod tests {
 
     #[test]
     fn requests() {
-        let line = request("send", "send", Some("+15550000000"), send_params(CREW, true, "hi"));
+        let line = request("send", "send", Some("+15550000000"), send_params(CREW, true, "hi", &[]));
         assert!(!line.contains('\n'));
         let v: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v, json!({"jsonrpc": "2.0", "id": "send", "method": "send", "params": {"account": "+15550000000", "groupId": CREW, "message": "hi"}}));
-        assert_eq!(send_params(ALEX, false, "-x\n\"y\""), json!({"recipient": [ALEX], "message": "-x\n\"y\""}));
+        assert_eq!(send_params(ALEX, false, "-x\n\"y\"", &[]), json!({"recipient": [ALEX], "message": "-x\n\"y\""}));
+        assert_eq!(send_params(ALEX, false, "", &["/tmp/a.png".into()]), json!({"recipient": [ALEX], "message": "", "attachments": ["/tmp/a.png"]}));
         assert_eq!(receipt_params(ALEX, &[1, 2]), json!({"recipient": ALEX, "targetTimestamp": [1, 2], "type": "read"}));
         let v: Value = serde_json::from_str(&request("accounts", "listAccounts", None, json!({}))).unwrap();
         assert_eq!(v["params"], json!({}));
@@ -939,7 +954,7 @@ mod tests {
 
     #[test]
     fn the_socket_lines_round_trip() {
-        for ask in [Ask::Send { id: 7, chat: CREW.into(), body: "hi\n\"there\"".into() }, Ask::Read { chat: ALEX.into() }] {
+        for ask in [Ask::Send { id: 7, chat: CREW.into(), body: "hi\n\"there\"".into(), pictures: vec!["/tmp/a.png".into()] }, Ask::Read { chat: ALEX.into() }] {
             assert!(!ask.line().contains('\n'));
             assert_eq!(parse_ask(&ask.line()), Some(ask));
         }

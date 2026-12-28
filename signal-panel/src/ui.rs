@@ -3,6 +3,7 @@ use crate::worker::{self, Reply, Req};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, Vec2, vec2};
 use signal_panel::wire::{self, Chat, Entry, Image, Message, Status, Store};
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -16,6 +17,8 @@ const ROW_H: f32 = 46.0;
 const BUBBLE: f32 = 250.0;
 /// The tallest a picture in one gets.
 const PICTURE_H: f32 = 320.0;
+/// How tall the picture waiting to be sent is shown.
+const ATTACHED_H: f32 = 64.0;
 // shortcut: a conversation shows its newest messages only, all laid out on every frame;
 // lay out just the visible ones (and load older on scroll) if more are wanted.
 const SHOWN: usize = 200;
@@ -36,6 +39,14 @@ pub struct App {
     /// The reply being typed, and the conversation it belongs to.
     draft: String,
     draft_key: String,
+    /// The picture to go with it, and whether it was pasted: then its file is the panel's
+    /// own, deleted once sent. One chosen in the file browser is never touched.
+    // shortcut: one picture a message; make this a list if more are wanted.
+    attached: Option<(PathBuf, bool)>,
+    /// The file browser is open.
+    browsing: bool,
+    /// How many pictures have been pasted: each gets a file name of its own.
+    pastes: u32,
     /// The key of the conversation a message is on its way out to.
     sending: Option<String>,
     send_error: Option<String>,
@@ -76,6 +87,9 @@ impl App {
             open: None,
             draft: String::new(),
             draft_key: String::new(),
+            attached: None,
+            browsing: false,
+            pastes: 0,
             sending: None,
             send_error: None,
             directory: Vec::new(),
@@ -117,9 +131,37 @@ impl App {
         Some(View { key: c.key.clone(), name: store.name(c).to_owned(), messages: tail.iter().map(|m| (m.clone(), label(m))).collect() })
     }
 
+    /// Drops the picture waiting to be sent, and its file if that was pasted.
+    fn detach(&mut self) {
+        if let Some((file, true)) = self.attached.take() {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    /// A picture pasted or chosen takes the place of the one before.
+    fn attach(&mut self, file: PathBuf, pasted: bool) {
+        self.detach();
+        self.send_error = None;
+        self.attached = Some((file, pasted));
+        // The conversation was left meanwhile.
+        if self.open.is_none() {
+            self.detach();
+        }
+        // Enter sends it, wherever the keys went before.
+        self.focus_input = true;
+    }
+
+    /// Ctrl+V with a picture on the clipboard, in a conversation: the worker fetches it.
+    fn paste(&mut self, text: String) {
+        self.pastes += 1;
+        let to = rustop_common::runtime_dir().join(format!("signal-panel-{}-{}.png", std::process::id(), self.pastes));
+        let _ = self.tx.send(Req::Paste { to, text });
+    }
+
     fn show_chat(&mut self, key: String) {
         if self.draft_key != key {
             self.draft.clear();
+            self.detach();
             self.draft_key = key.clone();
         }
         self.send_error = None;
@@ -151,6 +193,7 @@ impl App {
                 match res {
                     Ok(chat) => {
                         self.draft.clear();
+                        self.detach();
                         // A number becomes the person's own key with the first message: follow it.
                         if asked.is_some() && self.open == asked {
                             self.draft_key = chat.clone();
@@ -160,13 +203,26 @@ impl App {
                     Err(e) => self.send_error = Some(e),
                 }
             }
+            Reply::Pasted(Ok(file)) => self.attach(file, true),
+            // Not a picture after all: the text goes where a paste would have put it, or near.
+            Reply::Pasted(Err(text)) if !text.is_empty() => self.draft.push_str(&text),
+            Reply::Pasted(Err(_)) => self.send_error = Some("Can't paste the picture: wl-paste gave none".into()),
+            Reply::Picked(picked) => {
+                self.browsing = false;
+                self.focus_input = true;
+                match picked {
+                    Ok(Some(file)) => self.attach(file, false),
+                    Ok(None) => {}
+                    Err(e) => self.send_error = Some(e),
+                }
+            }
         }
     }
 
     /// Closes after focus is lost, but only when sway focuses on click (see `rustop_common::Focus`)
     /// and nothing typed or being sent would be lost.
     fn tick(&mut self, ctx: &egui::Context) {
-        let keep = self.detached.get() || self.sending.is_some() || !self.draft.is_empty() || self.picking.as_ref().is_some_and(|t| !t.is_empty());
+        let keep = self.detached.get() || self.sending.is_some() || !self.draft.is_empty() || self.attached.is_some() || self.browsing || self.picking.as_ref().is_some_and(|t| !t.is_empty());
         self.focus.tick(ctx, keep);
     }
 
@@ -185,8 +241,8 @@ impl App {
         }
     }
 
-    /// Escape goes back one level: typed text, then the conversation or the new-message
-    /// view, then the window.
+    /// Escape goes back one level: typed text and a pasted picture, then the conversation or
+    /// the new-message view, then the window.
     fn escape(&mut self, ctx: &egui::Context) {
         if self.sending.is_some() {
             // Stay to show whether the message went out.
@@ -196,8 +252,9 @@ impl App {
             } else {
                 text.clear();
             }
-        } else if self.open.is_some() && !self.draft.is_empty() {
+        } else if self.open.is_some() && (!self.draft.is_empty() || self.attached.is_some()) {
             self.draft.clear();
+            self.detach();
         } else if self.open.take().is_none() && !self.detached.get() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -306,6 +363,7 @@ impl App {
         // Bottom up: the reply field keeps its place and the messages take the rest.
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             self.composer(ui, v);
+            self.attachment(ui);
             if let Some(e) = self.send_error.as_deref().or(self.trouble()) {
                 ui.add(Label::new(RichText::new(e).size(12.5).color(rustop_common::cur().error)).wrap());
             }
@@ -321,33 +379,74 @@ impl App {
         });
     }
 
+    /// The picture that goes out with the next message, small, and a button to drop it.
+    fn attachment(&mut self, ui: &mut egui::Ui) {
+        let Some((file, _)) = &self.attached else { return };
+        // A full path is taken as it is: joined to the attachments directory, it stays itself.
+        let pic = self.pics.get(&file.to_string_lossy());
+        let size = match pic {
+            Pic::Ready(texture) => texture.resolution_vec2() * (ATTACHED_H / texture.resolution_vec2().y).min(1.0),
+            _ => Vec2::splat(ATTACHED_H),
+        };
+        // The row's height is given: one that grows wouldn't grow upwards, off the reply field.
+        let remove = ui
+            .allocate_ui_with_layout(vec2(ui.available_width(), size.y), Layout::left_to_right(Align::Max), |ui| {
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                match pic {
+                    Pic::Ready(texture) => egui::Image::from_texture((texture.id(), size)).corner_radius(6.0).paint_at(ui, rect),
+                    _ => drop(ui.painter().rect_filled(rect, 6.0, rustop_common::cur().surface)),
+                }
+                ui.button("×").on_hover_text("Don't send the picture (Esc)").clicked()
+            })
+            .inner;
+        // The file browser lists by name; what is in the file shows only now.
+        if matches!(pic, Pic::Failed) {
+            let name = file.file_name().unwrap_or(file.as_os_str()).to_string_lossy();
+            self.send_error = Some(format!("{name} isn't a picture that can be sent"));
+        }
+        if remove || matches!(pic, Pic::Failed) {
+            self.detach();
+            self.focus_input = true;
+        }
+    }
+
     fn composer(&mut self, ui: &mut egui::Ui, v: &View) {
         let ready = self.connected() && self.sending.is_none();
         let hint = match (self.sending.is_some(), self.connected(), self.trouble()) {
             (true, _, _) => "Sending…",
+            (_, true, _) if self.attached.is_some() => "Caption",
             (_, true, _) => "Message",
             (_, _, Some(_)) => "Not connected",
             _ => "Connecting…",
         };
         let field = egui::TextEdit::singleline(&mut self.draft).hint_text(hint).desired_width(f32::INFINITY);
         let outline = Stroke::new(1.0, rustop_common::cur().raised);
-        let resp = ui
-            .scope(|ui| {
+        let browsing = self.browsing;
+        // A row of a given height, for the same reason as the picture's above it.
+        let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let (browse, resp) = ui
+            .allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+                let browse = ui.add_enabled(!browsing, egui::Button::new("+")).on_hover_text("Attach a picture (or paste one: Ctrl+V)").clicked();
                 // At rest a field has a button's fill; the outline tells them apart.
                 ui.visuals_mut().widgets.inactive.bg_stroke = outline;
-                ui.add_enabled(ready, field)
+                (browse, ui.add_enabled(ready, field))
             })
             .inner;
+        if browse {
+            self.browsing = true;
+            let _ = self.tx.send(Req::Browse);
+        }
         if resp.changed() {
             self.send_error = None;
         }
         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             self.focus_input = true;
-            if !self.draft.trim().is_empty() {
-                // The draft stays in the field until signald says it went out.
+            if !self.draft.trim().is_empty() || self.attached.is_some() {
+                // The draft and the picture stay until signald says they went out.
                 self.send_error = None;
                 self.sending = Some(v.key.clone());
-                let _ = self.tx.send(Req::Send { key: v.key.clone(), body: self.draft.clone() });
+                let pictures = self.attached.iter().map(|(file, _)| file.to_string_lossy().into_owned()).collect();
+                let _ = self.tx.send(Req::Send { key: v.key.clone(), body: self.draft.clone(), pictures });
             }
         }
         if self.focus_input && ready {
@@ -360,6 +459,23 @@ impl App {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _: &egui::Context, i: &mut egui::RawInput) {
         i.max_texture_side = Some(2048);
+        // A picture pasted into a conversation is attached, not typed. The clipboard is read
+        // again off this thread (`worker::paste_picture` says why).
+        if self.open.is_some() && self.picking.is_none() {
+            i.events.retain(|e| {
+                let text = match e {
+                    egui::Event::PasteImage(_) => "",
+                    egui::Event::Paste(text) if text.contains("<img") => text,
+                    _ => return true,
+                };
+                self.paste(text.to_owned());
+                false
+            });
+        }
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.detach();
     }
 
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {

@@ -104,7 +104,7 @@ program behind it is installed.
 | bluetooth-panel | `bluetoothctl`, `systemctl`, `rfkill` | `bluetooth.service`, `/sys/class/rfkill`; permission to write `/dev/rfkill`, for `rfkill` |
 | airdrop-panel | `bluetoothctl`, `systemctl` | `bluetooth.service`; `owly` does the sending |
 | blueferry-panel | `blueferry`, `busctl`, `gdbus` | The [BlueFerry](https://github.com/erikwb/blueferry) backend and a paired iPhone |
-| signal-panel | `signal-cli` and `notify-send` (run by `signald`), `xdg-open` | `signald`'s socket; a [signal-cli](https://github.com/AsamK/signal-cli) account, registered or linked |
+| signal-panel | `signal-cli` and `notify-send` (run by `signald`), `xdg-open`, `wl-paste`, `zenity` | `signald`'s socket; a [signal-cli](https://github.com/AsamK/signal-cli) account, registered or linked |
 | maccel-panel | `maccel` | The [maccel](https://github.com/Gnarus-G/maccel) kernel module; your user in the `maccel` group |
 | about-computer | `fastfetch` | |
 | system-settings | `swaymsg` | `themed`'s socket; the bar's `layout.json` and its socket; sway IPC; `windows` and `sway-settings` in `~/.config/rustop/` |
@@ -113,7 +113,7 @@ program behind it is installed.
 
 Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
 `wireplumber` (`wpctl`), `playerctl`, `pavucontrol`, `ddcutil`, `bluez-utils`, `vdirsyncer`,
-`libnotify`, `wl-clipboard`, `fd`, `plocate`, `swaylock`, `xdg-utils`, `ghostty`, `firefox`, `socat`, `fastfetch`,
+`libnotify`, `wl-clipboard`, `zenity`, `fd`, `plocate`, `swaylock`, `xdg-utils`, `ghostty`, `firefox`, `socat`, `fastfetch`,
 `glib2` and `gsettings-desktop-schemas` (`gsettings`), `xdg-desktop-portal`, `xdg-desktop-portal-gtk`.
 `sunsetr`, `maccel`, `owly` and BlueFerry are installed from their own projects. The optional packages
 for making Qt and GTK apps follow the theme are listed under [Other apps follow](#other-apps-follow).
@@ -890,6 +890,9 @@ that shows what it has.
 - Type a reply and press Enter, to a person or a group. The text stays in the field until
   `signald` confirms it went out; if sending is refused, the reason is shown and the text is
   kept.
+- `+` beside the reply field opens the file browser for a picture to send, and Ctrl+V
+  attaches the one on the clipboard. It is shown small above the field; Enter sends it, with
+  what is typed as its caption or alone.
 - `+` starts a new conversation with a person or group signal-cli knows, found by name or
   number, or with any number typed in full.
 - Text, pictures, edits, deletions and reactions are shown; a click on a picture opens it

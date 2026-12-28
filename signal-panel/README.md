@@ -8,7 +8,7 @@ Signal on the sway desktop, in two programs:
   running (`signal-cli jsonRpc`), logs what it receives, and sends. It holds everything: the
   connection to Signal, the history, the names.
 - **signal-panel**, a small popup (Rust + eframe, colours from the shared [theme](../README.md#themes)) that shows what signald
-  has: it lists conversations, opens one to read it, and sends text to people and groups. It
+  has: it lists conversations, opens one to read it, and sends text and pictures to people and groups. It
   connects to signald's socket, so it opens at once, with nothing to wait for.
 
 signald needs `signal-cli` on PATH with one account, registered or linked (`signal-cli link -n
@@ -36,7 +36,8 @@ starts. The log is plain text, readable by you only, like signal-cli's own keys 
 - Pictures are files in signal-cli's `~/.local/share/signal-cli/attachments`, where it
   downloads every attachment. signald deletes what the panel doesn't draw as soon as it
   arrives, and a picture when its message disappears or its author deletes it. The rest
-  stay, as the log does.
+  stay, as the log does. A picture sent from the panel is copied there once it has gone
+  out, as `sent-<ts>-<n>.<ext>`, and treated like the others.
 - A conversation shows its newest 200 messages.
 - Disappearing messages go from the log when their time is up, counted from when they were
   sent (Signal counts from when they were read). signald rewrites the log without them when it
@@ -58,13 +59,22 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
   conversation begins with the first message sent.
 - Enter sends the reply. The text stays in the field until signald says it went out; a
   refused send shows signal-cli's reason and keeps the text.
-- Escape goes back one step: typed text, then the conversation or the new-message view, then
-  the window.
+- A picture goes with a message in two ways. `+` beside the reply field opens the desktop's
+  file browser (`zenity --file-selection`, which shows the portal's), starting in
+  `~/Pictures`; the file chosen is sent as it is and left alone. Ctrl+V with a picture on the
+  clipboard (a screenshot, a browser's "Copy image") attaches that: the panel reads it with
+  `wl-paste` (wl-clipboard), as PNG, into a file under `$XDG_RUNTIME_DIR` that it deletes
+  once the picture is sent or dropped.
+- The picture is shown small above the reply field, and Enter sends it, with the text as its
+  caption or alone. × beside it, or Escape, drops it. One picture a message; JPEG, PNG, WebP
+  or GIF, and a file that isn't one is refused by name.
+- Escape goes back one step: typed text and a pasted picture, then the conversation or the
+  new-message view, then the window.
 - The buttons at the top right: × closes; Detach turns the popup into a tiled column at the
   edge of the workspace (`scripts/signal-panel-detach`). It is one-way, and a detached window closes
   from × only: Escape stops at the list and a click elsewhere leaves it open.
-- Clicking elsewhere closes it when sway focuses on click, except while a reply or a new-message search is typed, or a
-message is being sent.
+- Clicking elsewhere closes it when sway focuses on click, except while a reply or a new-message search is typed, a
+picture is attached, the file browser is open, or a message is being sent.
 - Without signald it says so, and connects by itself once signald is there.
 
 ## signald
@@ -100,7 +110,7 @@ new ones alike.
 | signald sends | Meaning |
 |---|---|
 | `{"envelope": {…}, "account": "…"}` | A record: the `params` of a signal-cli `receive` notification, as signal-cli wrote it |
-| `{"sent": {"chat", "group", "ts", "body", "expiresInSeconds"}}` | A record: a message a client sent through signald |
+| `{"sent": {"chat", "group", "ts", "body", "expiresInSeconds", "attachments"}}` | A record: a message a client sent through signald. `attachments` is there when pictures went with it: `[{"contentType", "id", "width", "height"}]`, as signal-cli describes those of a message received, `id` being the copy's file name |
 | `{"read": {"chat", "ts"}}` | A record: the conversation was read up to `ts` through signald |
 | `{"names": {"<id>": "<name>", …}}` | A record: names of people (by ACI and by number) and groups (by id) |
 | `{"status": "connecting"}` | signal-cli is starting |
@@ -112,7 +122,7 @@ new ones alike.
 
 | A client sends | Does |
 |---|---|
-| `{"id": 7, "send": {"chat": "<key>", "body": "<text>"}}` | Sends text to a conversation, an existing one or a first message to a key from the directory or to any number (`+` and digits). Answered once, with the `id` |
+| `{"id": 7, "send": {"chat": "<key>", "body": "<text>", "pictures": ["<path>", …]}}` | Sends text to a conversation, an existing one or a first message to a key from the directory or to any number (`+` and digits). `pictures` (optional) are files to send with it, by absolute path: JPEG, PNG, WebP or GIF by their content, anything else is refused; `body` may then be empty. The files must stay until the answer. Answered once, with the `id` |
 | `{"read": {"chat": "<key>"}}` | Marks the conversation read here and on your other devices, and sends read receipts. No answer: the `read` record follows. Ignored while signal-cli is away |
 
 A conversation's key is a group's id (base64), or the other person's ACI, or their number if
@@ -142,8 +152,8 @@ After installing a new signald: `systemctl --user restart signald`.
 - `src/wire.rs` replays `src/testdata/events.jsonl`: `receive` notifications in signal-cli's
   shape, from its man page and the fields of its `Json*` records. The contact, group, account
   and error shapes are what signal-cli 0.14.10 answered on this machine.
-- `src/daemon.rs` drives signald's state by hand: the log, expiry, and a send and a read from
-  request to answer.
+- `src/daemon.rs` drives signald's state by hand: the log, expiry, and a send (with a picture
+  too) and a read from request to answer.
 - `tests/signald.rs` starts the real `signald` with `scripts/fake-signal-cli` (python3) in
   scratch directories and talks to its socket: two clients, a message arriving, signal-cli
   killed and started again.

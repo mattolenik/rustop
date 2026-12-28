@@ -8,6 +8,8 @@ use signal_panel::daemon::socket_path;
 use signal_panel::wire::{self, Ask, Entry, Store, Told};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,7 +19,13 @@ const RETRY: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 pub enum Req {
-    Send { key: String, body: String },
+    /// `pictures` are files' paths.
+    Send { key: String, body: String, pictures: Vec<String> },
+    /// Save the clipboard's picture as the file `to`. `text` is what the paste gave as
+    /// text, to hand back if there is no picture after all.
+    Paste { to: PathBuf, text: String },
+    /// Open the file browser for a picture to send.
+    Browse,
     /// The conversation with this key has been read.
     Read(String),
 }
@@ -35,6 +43,38 @@ pub enum Reply {
     Directory(Vec<Entry>),
     /// The key of the conversation the message went to, or why it didn't go.
     Sent(Result<String, String>),
+    /// The file the clipboard's picture is in now, or (Err) the text that was pasted.
+    Pasted(Result<PathBuf, String>),
+    /// The file chosen in the file browser (None: it was closed without one), or why it
+    /// didn't open.
+    Picked(Result<Option<PathBuf>, String>),
+}
+
+/// Asks for a picture's file with the desktop's file chooser (zenity shows the portal's),
+/// and waits for the answer.
+fn browse() -> Result<Option<PathBuf>, String> {
+    // GTK matches the case as written.
+    let filter = "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.PNG *.JPG *.JPEG *.WEBP *.GIF";
+    let start = format!("--filename={}/Pictures/", std::env::var("HOME").unwrap_or_default());
+    let chooser = Command::new("zenity").args(["--file-selection", "--title=Send a picture", filter, &start]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let out = chooser.map_err(|e| format!("Can't open the file browser: zenity: {e}"))?;
+    let file = String::from_utf8_lossy(&out.stdout);
+    let file = file.trim_end_matches('\n');
+    // Closed without a file, it fails and prints nothing.
+    Ok((out.status.success() && !file.is_empty()).then(|| PathBuf::from(file)))
+}
+
+/// Writes the clipboard's picture to `to`, as the PNG its owner offers. egui hands over
+/// decoded pixels at best, and plain text when the clipboard also describes the picture in
+/// HTML, as a browser's does.
+fn paste_picture(to: &Path) -> bool {
+    let Ok(file) = std::fs::File::create(to) else { return false };
+    let pasted = Command::new("wl-paste").args(["--type", "image/png"]).stdin(Stdio::null()).stdout(file).stderr(Stdio::null()).status();
+    let ok = pasted.is_ok_and(|s| s.success());
+    if !ok {
+        let _ = std::fs::remove_file(to);
+    }
+    ok
 }
 
 pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
@@ -48,9 +88,23 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
         let mut id = 0;
         for req in req_rx {
             let (ask, is_send) = match req {
-                Req::Send { key, body } => {
+                Req::Send { key, body, pictures } => {
                     id += 1;
-                    (Ask::Send { id, chat: key, body }, true)
+                    (Ask::Send { id, chat: key, body, pictures }, true)
+                }
+                Req::Paste { to, text } => {
+                    let _ = replies.send(Reply::Pasted(if paste_picture(&to) { Ok(to) } else { Err(text) }));
+                    repaint.request_repaint();
+                    continue;
+                }
+                Req::Browse => {
+                    // On a thread of its own: the file browser is open for as long as it is looked at.
+                    let (replies, repaint) = (replies.clone(), repaint.clone());
+                    std::thread::spawn(move || {
+                        let _ = replies.send(Reply::Picked(browse()));
+                        repaint.request_repaint();
+                    });
+                    continue;
                 }
                 Req::Read(key) => (Ask::Read { chat: key }, false),
             };
