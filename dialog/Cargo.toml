@@ -7,5 +7,8 @@ edition = "2024"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts", "clipboard"] }
+# Only to turn the feature on, which eframe has no name for: egui 0.38 draws an emoji in a
+# dialog's text, and the colour picker's copy button, as an empty box without it.
+egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
 rustop-common = { path = "../rustop-common", features = ["dialogs"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

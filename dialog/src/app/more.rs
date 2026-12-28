@@ -1,5 +1,6 @@
 //! The calendar, colour, text, picture, progress and form dialogs.
 
+use super::lines::{Lines, MOST};
 use super::simple::{EntryView, TEXT, accept, field_width, prompt, spans};
 use super::{Event, View, measuring};
 use crate::request::{Field, How, Kind, Text, Update, Value};
@@ -15,7 +16,9 @@ use std::time::Instant;
 const PICKER: f32 = 256.0;
 const KNOB: i8 = 20;
 /// Between a text view's edge and its text.
-const PAD: i8 = 8;
+const PAD: f32 = 8.0;
+/// The most text that can be edited, in bytes: `TextEdit` lays all of it out at every change.
+const EDITABLE: usize = 256 << 10;
 const TEXT_VIEW: Vec2 = vec2(560.0, 420.0);
 /// The largest a picture is shown, and the most pixels a side that are loaded for it.
 const PICTURE: Vec2 = vec2(800.0, 600.0);
@@ -108,8 +111,10 @@ impl View for ColorView {
 }
 
 struct TextViewState {
-    text: String,
+    lines: Lines,
     editable: bool,
+    /// Was given too much text to edit. Not for what the user puts in: he could not undo it.
+    too_long: bool,
     /// A box that must be ticked before OK can be pressed.
     checkbox: Option<String>,
     ticked: bool,
@@ -117,50 +122,74 @@ struct TextViewState {
     auto_scroll: bool,
     wrap: bool,
     font_size: Option<f32>,
+    /// The field has yet to get the focus.
     focus: bool,
 }
 
 impl TextViewState {
     fn new(text: &str, editable: bool, checkbox: Option<String>) -> TextViewState {
-        TextViewState { text: text.into(), editable, checkbox, ticked: false, auto_scroll: false, wrap: true, font_size: None, focus: editable }
+        TextViewState {
+            lines: Lines::new(text),
+            editable,
+            too_long: editable && text.len() > EDITABLE,
+            checkbox,
+            ticked: false,
+            auto_scroll: false,
+            wrap: true,
+            font_size: None,
+            focus: true,
+        }
+    }
+
+    fn edit(&mut self, ui: &mut egui::Ui, font: egui::FontId) {
+        let room = ui.available_size();
+        let area = egui::ScrollArea::new([!self.wrap, true]).auto_shrink(false).min_scrolled_height(0.0);
+        area.stick_to_bottom(self.auto_scroll).show(ui, |ui| {
+            let text = &mut self.lines.text;
+            let mut width = room.x;
+            if !self.wrap {
+                let longest = ui.painter().layout_no_wrap(text.clone(), font.clone(), cur().text).size().x;
+                width = width.max(longest.ceil() + 2.0);
+            }
+            let edit = egui::TextEdit::multiline(text).font(font).frame(egui::Frame::NONE);
+            let mut out = edit.desired_width(width).min_size(vec2(width, room.y)).show(ui);
+            if std::mem::take(&mut self.focus) {
+                let response = out.response.response;
+                response.request_focus();
+                let start = egui::text::CCursorRange::one(egui::text::CCursor::new(0));
+                out.state.cursor.set_char_range(Some(start));
+                out.state.store(ui.ctx(), response.id);
+            }
+        });
     }
 }
 
 impl View for TextViewState {
     fn ui(&mut self, ui: &mut egui::Ui) -> Event {
-        let box_height = if self.checkbox.is_some() { frame::BUTTON_HEIGHT + ui.spacing().item_spacing.y } else { 0.0 };
+        const NOTE: f32 = 12.0;
+        let gap = ui.spacing().item_spacing.y;
+        let box_height = if self.checkbox.is_some() { frame::BUTTON_HEIGHT + gap } else { 0.0 };
+        let note_height = if self.too_long { ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(NOTE))).ceil() + gap } else { 0.0 };
         let mut font = egui::TextStyle::Monospace.resolve(ui.style());
         if let Some(size) = self.font_size.filter(|s| s.is_finite()) {
             font.size = size.clamp(4.0, 200.0);
         }
-        let room = vec2(ui.available_width(), (ui.available_height() - box_height).max(0.0));
-        let enter = ui
-            .allocate_ui(room, |ui| {
-                let line = egui::Stroke::new(1.0, if self.editable { cur().raised } else { cur().surface });
-                ui.painter().rect(ui.max_rect(), 4.0, cur().surface, line, egui::StrokeKind::Inside);
-                let area = egui::ScrollArea::new([!self.wrap, true]).auto_shrink(false).min_scrolled_height(0.0);
-                area.stick_to_bottom(self.auto_scroll).show(ui, |ui| {
-                    let mut width = room.x;
-                    if !self.wrap {
-                        let longest = ui.painter().layout_no_wrap(self.text.clone(), font.clone(), cur().text).size().x;
-                        width = width.max(longest.ceil() + 2.0 * f32::from(PAD) + 2.0);
-                    }
-                    let mut fixed = self.text.as_str();
-                    let text: &mut dyn egui::TextBuffer = if self.editable { &mut self.text } else { &mut fixed };
-                    let edit = egui::TextEdit::multiline(text).font(font).frame(egui::Frame::NONE.inner_margin(PAD));
-                    let mut out = edit.desired_width(width).min_size(vec2(width, room.y)).show(ui);
-                    let response = out.response.response;
-                    if std::mem::take(&mut self.focus) {
-                        response.request_focus();
-                        let start = egui::text::CCursorRange::one(egui::text::CCursor::new(0));
-                        out.state.cursor.set_char_range(Some(start));
-                        out.state.store(ui.ctx(), response.id);
-                    }
-                    response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-                })
-            })
-            .inner
-            .inner;
+        let room = vec2(ui.available_width(), (ui.available_height() - box_height - note_height).max(0.0));
+        let (all, _) = ui.allocate_exact_size(room, egui::Sense::hover());
+        let line = egui::Stroke::new(1.0, if self.editable && !self.too_long { cur().raised } else { cur().surface });
+        ui.painter().rect(all, 4.0, cur().surface, line, egui::StrokeKind::Inside);
+        let inside = egui::UiBuilder::new().max_rect(all.shrink(PAD));
+        let enter = ui.scope_builder(inside, |ui| {
+            ui.spacing_mut().scroll.fade.strength = 0.0; // it is drawn in the window's colour
+            if self.editable && !self.too_long {
+                self.edit(ui, font);
+                return false; // there it starts a line
+            }
+            self.lines.show(ui, &font, self.wrap, self.auto_scroll)
+        });
+        if self.too_long {
+            ui.label(RichText::new("Too long to edit here").size(NOTE).color(cur().dim));
+        }
         if let Some(label) = &self.checkbox {
             ui.horizontal(|ui| {
                 ui.set_min_height(frame::BUTTON_HEIGHT);
@@ -168,17 +197,18 @@ impl View for TextViewState {
                 ui.checkbox(&mut self.ticked, label);
             });
         }
-        // In an editable text it starts a line.
-        accept(enter && !self.editable)
+        accept(enter.inner)
     }
 
     fn value(&self) -> Value {
-        if self.editable { Value::Text(self.text.clone()) } else { Value::None }
+        if self.editable { Value::Text(self.lines.text.clone()) } else { Value::None }
     }
 
     fn update(&mut self, u: Update) -> Event {
         if let Update::Append(text) = u {
-            self.text.push_str(&text);
+            // An editable text is the answer: none of it may go.
+            self.lines.append(&text, (!self.editable).then_some(MOST));
+            self.too_long |= self.editable && self.lines.text.len() > EDITABLE;
         }
         Event::None
     }
@@ -580,6 +610,25 @@ mod tests {
         t.update(Update::Append("b\n".into()));
         assert_eq!(t.value(), Value::Text("ab\n".into()));
         assert!(t.enabled(&How::Ok));
+    }
+
+    #[test]
+    fn a_text_too_long_to_edit_is_answered_unchanged() {
+        let long = "word \n".repeat(EDITABLE / 6 + 1);
+        let mut t = TextViewState::new(&long, true, None);
+        assert!(t.too_long);
+        let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+            t.ui(ui);
+        });
+        output.textures_delta.clear();
+        assert_eq!(t.value(), Value::Text(long.clone()));
+        // The same when it grows too long while the window is open.
+        let mut t = TextViewState::new("", true, None);
+        assert!(!t.too_long);
+        t.update(Update::Append(long.clone()));
+        assert!(t.too_long);
+        assert_eq!(t.value(), Value::Text(long));
+        assert!(!TextViewState::new("short", false, None).too_long);
     }
 
     #[test]

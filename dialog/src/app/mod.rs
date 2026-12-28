@@ -1,6 +1,7 @@
 //! The window every dialog is drawn in: title, buttons, timeout, Escape, Enter and size. What is
 //! between the title and the buttons is a [`View`].
 
+mod lines;
 mod list;
 mod more;
 mod simple;

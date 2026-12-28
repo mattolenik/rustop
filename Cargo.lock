@@ -3956,6 +3956,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "eframe",
+ "egui",
  "rustop-common",
  "serde",
  "serde_json",
