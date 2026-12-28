@@ -43,7 +43,7 @@ pub fn action(name: &str, mode: Mode, options: &Options, env: &Env, stored: Opti
                     _ => Icon::Warning,
                 },
                 text: text(),
-                details: if let [details] = &args[..] { Some(unescape(details)) } else { None },
+                details: if let [details] = &args[..] { Some(unescape(details)).filter(|d| !d.is_empty()) } else { None },
                 wrap: true,
                 dont_again: dontagain::asked(options).is_some(),
             }
@@ -132,10 +132,7 @@ pub fn action(name: &str, mode: Mode, options: &Options, env: &Env, stored: Opti
             Kind::Color { rgba: [r, g, b, 255], palette: false, alpha: false }
         }
         Mode::Slider => {
-            let [given, ..] = &args[..] else { return Err(syntax("--slider <text> <min> <max> <step>")) };
-            if args.len() != 4 {
-                return Err(syntax("--slider <text> <min> <max> <step>"));
-            }
+            let [given, _, _, _] = &args[..] else { return Err(syntax("--slider <text> <min> <max> <step>")) };
             // Qt's slider starts at 0, or as near to it as it can go.
             let max = int(2);
             let min = int(1).min(max);
@@ -217,10 +214,10 @@ fn buttons(mode: Mode, options: &Options) -> Vec<Button> {
     };
     let (yes, no) = (|| button("yes-label", "Yes", How::Ok), || button("no-label", "No", How::No));
     match mode {
-        Mode::YesNo | Mode::WarningYesNo => vec![yes(), no()],
-        Mode::YesNoCancel | Mode::WarningYesNoCancel => vec![yes(), no(), button("cancel-label", "Cancel", How::Cancel)],
+        Mode::YesNo | Mode::WarningYesNo => vec![no(), yes()],
+        Mode::YesNoCancel | Mode::WarningYesNoCancel => vec![button("cancel-label", "Cancel", How::Cancel), no(), yes()],
         // To kdialog its Cancel is a No.
-        Mode::WarningContinueCancel => vec![button("continue-label", "Continue", How::Ok), button("cancel-label", "Cancel", How::No)],
+        Mode::WarningContinueCancel => vec![button("cancel-label", "Cancel", How::No), button("continue-label", "Continue", How::Ok)],
         mode if mode.is_message() => vec![button("ok-label", "OK", How::Ok)],
         // The other dialogs have no labels to choose.
         Mode::TextBox | Mode::ImgBox | Mode::ImgInputBox | Mode::TextInputBox => vec![Button { label: "OK".into(), how: How::Ok }],

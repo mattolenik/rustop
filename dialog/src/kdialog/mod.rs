@@ -302,8 +302,8 @@ mod tests {
         }
         assert_eq!([How::Ok, How::No, How::Closed].map(|how| code(&["--warningcontinuecancel", "q"], how)), [0, 1, 2]);
         let d = show(&["--warningcontinuecancel", "w", "--continue-label", "&Go"]);
-        assert_eq!(d.buttons, [Button { label: "Go".into(), how: How::Ok }, Button { label: "Cancel".into(), how: How::No }]);
-        assert_eq!((d.title.as_str(), d.default, d.closable), ("KDialog", Some(0), true));
+        assert_eq!(d.buttons, [Button { label: "Cancel".into(), how: How::No }, Button { label: "Go".into(), how: How::Ok }]);
+        assert_eq!((d.title.as_str(), d.closable), ("KDialog", true));
         assert_eq!(code(&["--inputbox", "t"], How::Closed), 1);
     }
 
@@ -312,11 +312,11 @@ mod tests {
         let all = ["--yes-label", "Y", "--no-label", "N", "--cancel-label", "C&&A", "--continue-label", "G", "--ok-label", "&K"];
         let labels = |mode: &str| labels(&[&[mode, "t"], &all[..]].concat()).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
         for (mode, want) in [
-            ("--yesno", &["Y", "N"][..]),
-            ("--warningyesno", &["Y", "N"]),
-            ("--yesnocancel", &["Y", "N", "C&A"]),
-            ("--warningyesnocancel", &["Y", "N", "C&A"]),
-            ("--warningcontinuecancel", &["G", "C&A"]),
+            ("--yesno", &["N", "Y"][..]),
+            ("--warningyesno", &["N", "Y"]),
+            ("--yesnocancel", &["C&A", "N", "Y"]),
+            ("--warningyesnocancel", &["C&A", "N", "Y"]),
+            ("--warningcontinuecancel", &["C&A", "G"]),
             ("--msgbox", &["K"]),
             ("--detailederror", &["K"]),
             ("--inputbox", &["Cancel", "OK"]),
@@ -324,6 +324,27 @@ mod tests {
             ("--textinputbox", &["OK"]),
         ] {
             assert_eq!(labels(mode), want, "{mode}");
+        }
+    }
+
+    #[test]
+    fn buttons_mean_what_they_say_and_enter_accepts() {
+        let (ok, no, cancel) = (How::Ok, How::No, How::Cancel);
+        for (mode, want) in [
+            ("--yesno", vec![("No", &no), ("Yes", &ok)]),
+            ("--warningyesno", vec![("No", &no), ("Yes", &ok)]),
+            ("--yesnocancel", vec![("Cancel", &cancel), ("No", &no), ("Yes", &ok)]),
+            ("--warningyesnocancel", vec![("Cancel", &cancel), ("No", &no), ("Yes", &ok)]),
+            ("--warningcontinuecancel", vec![("Cancel", &no), ("Continue", &ok)]),
+            ("--msgbox", vec![("OK", &ok)]),
+            ("--sorry", vec![("OK", &ok)]),
+            ("--detailedsorry", vec![("OK", &ok)]),
+            ("--error", vec![("OK", &ok)]),
+            ("--detailederror", vec![("OK", &ok)]),
+        ] {
+            let d = show(&[mode, "t"]);
+            assert_eq!(d.buttons.iter().map(|b| (b.label.as_str(), &b.how)).collect::<Vec<_>>(), want, "{mode}");
+            assert_eq!(d.default.map(|i| &d.buttons[i].how), Some(&ok), "{mode}");
         }
     }
 
@@ -451,7 +472,7 @@ mod tests {
     fn text_and_details() {
         let d = show(&["--error", r"a\nb\tc\\", r"mo\nre"]);
         assert!(matches!(&d.kind, Kind::Message { text, details: Some(x), icon: Icon::Error, .. } if text.s == "a\nb\\tc\\" && x == "mo\nre"));
-        for args in [&["--error", "a"][..], &["--error", "a", "b", "c"]] {
+        for args in [&["--error", "a"][..], &["--error", "a", "b", "c"], &["--error", "a", ""]] {
             assert!(matches!(show(args).kind, Kind::Message { details: None, .. }));
         }
         let text = |s: &str| match show(&["--msgbox", s]).kind {
