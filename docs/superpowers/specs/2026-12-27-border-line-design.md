@@ -41,6 +41,14 @@ default, shown while inset borders are on. On, it sends
 `border_line top gaussian 0.1 0 0.4 1 0.6 1 0.9 0`; off, `border_line none`. `themed` sends it at
 start with the rest.
 
+Added 2026-12-28, the window under the pointer: `border_line_hover`, with the same arguments, is a
+second line on the window the pointer is over when that is not the focused one, to show what a
+click would focus. sway tracks that window from pointer motion and from its rebase after a layout
+change; each window has a second scene buffer, and the two commands a cached buffer each. The
+switch sends `border_line_hover top gaussian 0.3 0 0.45 0.6 0.55 0.6 0.7 0` with the line (half as
+long, at most 60% opaque) and `border_line_hover none` with `border_line none`. A switch of its own
+was left out.
+
 ## Approaches
 
 1. **A stretched texture (chosen).** A 256×1 buffer holds the curve in the border's colour; a scene

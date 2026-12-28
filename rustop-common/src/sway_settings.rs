@@ -97,7 +97,7 @@ fn able(on: u32) -> &'static str {
     if on > 0 { "enable" } else { "disable" }
 }
 
-/// `divider_hint`, `border_inset` and `border_line` are Matt's swayfx fork's; another sway refuses them, unseen. The fork also makes
+/// `divider_hint`, `border_inset`, `border_line` and `border_line_hover` are Matt's swayfx fork's; another sway refuses them, unseen. The fork also makes
 /// `shadows` and `blur` reach every open window; stock swayfx sets only the focused one.
 pub static SETTINGS: [Setting; 17] = [
     // On, swayfx rounds no corner on a workspace without a gap at the top.
@@ -106,6 +106,8 @@ pub static SETTINGS: [Setting; 17] = [
     Setting { key: "border_inset", label: "Inset borders", group: "Borders", kind: Kind::Switch, default: 1, word: 1, read: switch, send: |v, _| vec![format!("border_inset {}", able(v))] },
     // The fork's `border_line`: in place of the ring, a line along the top that is opaque in the
     // middle fifth and has faded to nothing, along half a normal curve, a tenth from either side.
+    // With it `border_line_hover`: half as long and at most 60% opaque, on the window under the
+    // pointer that a click would focus.
     Setting {
         key: "border_line",
         label: "Accent line on top",
@@ -114,7 +116,10 @@ pub static SETTINGS: [Setting; 17] = [
         default: 1,
         word: 1,
         read: |word| Some((word != "none").into()),
-        send: |v, _| vec![if v > 0 { "border_line top gaussian 0.1 0 0.4 1 0.6 1 0.9 0" } else { "border_line none" }.to_owned()],
+        send: |v, _| {
+            let lines = if v > 0 { ["border_line top gaussian 0.1 0 0.4 1 0.6 1 0.9 0", "border_line_hover top gaussian 0.3 0 0.45 0.6 0.55 0.6 0.7 0"] } else { ["border_line none", "border_line_hover none"] };
+            lines.map(str::to_owned).into()
+        },
     },
     // Not a sway setting, so it sends nothing itself: see `with_theme`.
     Setting { key: "theme_borders", label: "Use theme colors for borders", group: "Borders", kind: Kind::Switch, default: 1, word: 1, read: switch, send: |_, _| Vec::new() },
@@ -421,9 +426,9 @@ mod tests {
         assert_eq!(with(&[("shadow_color", 0x10203040)]).commands(None, ""), ["shadow_color #10203040"]);
         assert_eq!(with(&[("hide_edge_borders", 0)]).commands(None, ""), ["hide_edge_borders both"]);
         assert_eq!(with(&[("hide_edge_borders", 1)]).commands(None, ""), ["hide_edge_borders none"]);
-        // No message holds two commands.
+        // No message holds two commands: dimming and the accent line send two messages each.
         let all = Values(std::array::from_fn(|i| Some(SETTINGS[i].fit(1))), Default::default()).commands(None, MATTS);
-        assert!(all.len() == SETTINGS.len() + 1 && all.iter().all(|c| !c.contains([',', ';'])));
+        assert!(all.len() == SETTINGS.len() + 2 && all.iter().all(|c| !c.contains([',', ';'])));
     }
 
     #[test]
@@ -442,21 +447,23 @@ mod tests {
     fn some_settings_have_the_pages_defaults() {
         // Not sway's config's, which may say otherwise: they are sent even if never touched.
         let config = "smart_corner_radius enable\nborder_inset disable\n";
-        assert_eq!(Values::defaults().commands(None, config), ["smart_corner_radius disable", "border_inset enable", LINE, "shadow_color #000000a6", "shadow_inactive_color #00000066"]);
+        assert_eq!(Values::defaults().commands(None, config), ["smart_corner_radius disable", "border_inset enable", LINE, HOVER, "shadow_color #000000a6", "shadow_inactive_color #00000066"]);
         let shown = Values::from_sway_config(config);
         assert_eq!((get(shown, "smart_corner_radius"), get(shown, "border_inset")), (Some(0), Some(1)));
         // What was set on the page goes before them.
         let set = with(&[("smart_corner_radius", 1), ("border_inset", 0)]).or(Values::defaults());
-        assert_eq!(set.commands(None, config), ["smart_corner_radius enable", "border_inset disable", LINE, "shadow_color #000000a6", "shadow_inactive_color #00000066"]);
+        assert_eq!(set.commands(None, config), ["smart_corner_radius enable", "border_inset disable", LINE, HOVER, "shadow_color #000000a6", "shadow_inactive_color #00000066"]);
     }
 
     /// The line the page's switch stands for: opaque in the middle fifth, gone a tenth from the sides.
     const LINE: &str = "border_line top gaussian 0.1 0 0.4 1 0.6 1 0.9 0";
+    /// And the one of the window under the pointer: half as long, and at most 60% opaque.
+    const HOVER: &str = "border_line_hover top gaussian 0.3 0 0.45 0.6 0.55 0.6 0.7 0";
 
     #[test]
     fn the_accent_line_is_a_shape_of_the_inset_border() {
-        assert_eq!(with(&[("border_line", 1)]).commands(None, ""), [LINE]);
-        assert_eq!(with(&[("border_line", 0)]).commands(None, ""), ["border_line none"]);
+        assert_eq!(with(&[("border_line", 1)]).commands(None, ""), [LINE, HOVER]);
+        assert_eq!(with(&[("border_line", 0)]).commands(None, ""), ["border_line none", "border_line_hover none"]);
         // The page's default, whatever sway's config says.
         assert_eq!(get(Values::from_sway_config("border_line none"), "border_line"), Some(1));
         // Without inset borders there is no line to switch.

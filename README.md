@@ -966,9 +966,10 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   the settings below it are grayed out); **Inset borders** (the
   fork's `border_inset`, on by default and sent in the same way), which draws the border inward over
   the edges of the focused window and none on the others, so it takes no space; with those,
-  **Accent line on top** (the fork's `border_line`, on by default and sent in the same way): in
-  place of a border all round, a line along the top of the focused window that is opaque in the
-  middle and fades to nothing toward the sides; a switch that takes
+  **Accent line on top** (the fork's `border_line` and `border_line_hover`, on by default and sent in
+  the same way): in place of a border all round, a line along the top of the focused window that is
+  opaque in the middle and fades to nothing toward the sides, and a shorter, fainter one on the
+  window under the pointer, the one a click would focus; a switch that takes
   the borders' colours from the theme (on unless switched off; off, it shows a colour picker, with
   how see-through it is, for the focused window's border and, if borders are not inset, one for the
   other windows'); and whether the borders at the screen's edges are shown. **Pointer** has how long a dragged window
