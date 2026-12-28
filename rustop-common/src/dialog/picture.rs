@@ -5,7 +5,9 @@ use egui::{Color32, ColorImage};
 use image::{DynamicImage, ImageDecoder, ImageReader, metadata::Orientation};
 use std::path::Path;
 
+/// Of the file, and of the picture in memory.
 const LARGEST: u64 = 64 << 20;
+const DECODED: u64 = 256 << 20;
 
 /// The picture, scaled down to `max_side`, never up; an svg is drawn into a square of that size.
 /// Slow: call it on a thread.
@@ -63,9 +65,16 @@ fn check(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses a picture that is too large before memory is reserved for it: that failing would end
+/// the program, and a file of a few bytes can claim any size.
 fn decoder(path: &Path) -> Result<impl ImageDecoder, String> {
     let reader = ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| unreadable(path, e))?;
-    reader.into_decoder().map_err(|e| unreadable(path, e))
+    let decoder = reader.into_decoder().map_err(|e| unreadable(path, e))?;
+    if decoder.total_bytes() > DECODED {
+        let (w, h) = decoder.dimensions();
+        return Err(unreadable(path, format!("too large: {w} × {h} pixels")));
+    }
+    Ok(decoder)
 }
 
 #[cfg(test)]
@@ -99,8 +108,30 @@ mod tests {
 
         std::fs::write(file("bad.png"), "no picture").unwrap();
         std::fs::File::create(file("big.png")).unwrap().set_len(LARGEST + 1).unwrap();
+        std::fs::write(file("huge.png"), claims_200000_a_side()).unwrap();
+        for f in [|p: &Path| load(p, 10).map(drop), |p: &Path| size(p, 10).map(drop)] {
+            let error = f(&file("huge.png")).unwrap_err();
+            assert!(error.ends_with("too large: 200000 × 200000 pixels"), "{error}");
+        }
         for bad in ["bad.png", "big.png", "missing.png", "."] {
             assert!(load(&file(bad), 10).is_err() && size(&file(bad), 10).is_err(), "{bad}");
         }
+    }
+
+    /// A PNG of 69 bytes: an IHDR, a short IDAT and an IEND.
+    fn claims_200000_a_side() -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |name: &[u8], data: &[u8]| {
+            let body = [name, data].concat();
+            let crc = body.iter().fold(!0u32, |crc, b| (0..8).fold(crc ^ u32::from(*b), |c, _| (c >> 1) ^ (0xedb8_8320 & (c & 1).wrapping_neg())));
+            png.extend((data.len() as u32).to_be_bytes());
+            png.extend(body);
+            png.extend((!crc).to_be_bytes());
+        };
+        let side = 200_000u32.to_be_bytes();
+        chunk(b"IHDR", &[&side[..], &side, &[8, 6, 0, 0, 0]].concat());
+        chunk(b"IDAT", &[0x78, 0x9c, 0x63, 0, 0, 0, 0, 0xff, 0xff, 0, 1, 0]);
+        chunk(b"IEND", &[]);
+        png
     }
 }
