@@ -50,6 +50,8 @@ pub struct Picker {
     /// The entry the arrow keys move from, and the one Shift selects from.
     cursor: Option<OsString>,
     anchor: Option<OsString>,
+    /// The selection is the filter's first match, and none of the user's.
+    first_match: bool,
     /// Bring the cursor into view.
     scroll: bool,
     /// The path, while it is a text field.
@@ -127,6 +129,7 @@ impl Picker {
             select: None,
             cursor: None,
             anchor: None,
+            first_match: false,
             scroll: false,
             path: None,
             new_folder: None,
@@ -234,8 +237,13 @@ impl Picker {
         if self.model.error().is_some() || self.listing.is_some() {
             return None;
         }
-        if !self.saving() && !self.model.typed().is_empty() && self.model.visible().is_empty() {
-            self.message = Some(format!("Nothing here matches {}", self.model.typed()));
+        // Whoever is looking for something in the folder shown does not mean the folder itself.
+        if !self.saving() && !self.model.typed().is_empty() && self.model.chosen().next().is_none() {
+            self.message = Some(if self.model.visible().is_empty() {
+                format!("Nothing here matches {}", self.model.typed())
+            } else {
+                "Nothing is selected: choose something here, or clear the filter".into()
+            });
             return None;
         }
         let paths = self.model.answer(&self.name);
@@ -320,7 +328,7 @@ impl Picker {
     fn arrived(&mut self) {
         (self.path, self.new_folder, self.checking, self.question, self.message) = (None, None, None, None, None);
         (self.select, self.cursor, self.anchor, self.clicked) = (None, None, None, None);
-        self.remembered = false;
+        (self.remembered, self.first_match) = (false, false);
         self.list();
     }
 
@@ -401,6 +409,7 @@ impl Picker {
     /// What a click on an entry does.
     fn pick(&mut self, name: &OsStr, ctrl: bool, shift: bool) {
         (self.message, self.checking, self.question) = (None, None, None);
+        self.first_match = false;
         let visible = self.model.visible();
         let place = |name: &OsStr| visible.iter().position(|e| e.name == name);
         let Some(to) = place(name) else { return };
@@ -472,7 +481,17 @@ impl Picker {
 
     fn type_filter(&mut self, text: &str) {
         self.model.set_typed(text);
-        (self.message, self.scroll) = (None, true);
+        self.scroll = true;
+        if text.is_empty() && std::mem::take(&mut self.first_match) {
+            self.model.select_none();
+            (self.cursor, self.anchor) = (None, None);
+        }
+        self.relisted();
+    }
+
+    /// Other entries of the folder are listed than before.
+    fn relisted(&mut self) {
+        self.message = None;
         self.select_first();
     }
 
@@ -483,6 +502,7 @@ impl Picker {
             let first = self.model.visible().first().filter(|e| e.dir || !self.saving()).map(|e| e.name.clone());
             if let Some(first) = first {
                 self.pick(&first, false, false);
+                self.first_match = true;
             }
         }
     }
@@ -517,6 +537,7 @@ impl Picker {
         }
         if pressed(Modifiers::COMMAND, Key::H) {
             self.model.toggle_hidden();
+            self.relisted();
         }
         if pressed(Modifiers::COMMAND, Key::D) {
             self.ask(Req::Bookmark { folder: self.model.folder().into(), add: true });

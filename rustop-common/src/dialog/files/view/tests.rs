@@ -194,9 +194,10 @@ fn typing_enter_and_backspace() {
     w.text("c");
     w.press(Key::Backspace);
     assert_eq!((w.folder(), w.picker.model.typed()), (w.at("").as_path(), ""));
+    // From the top: the match that was selected went with the filter.
     w.press(Key::ArrowDown);
     w.press(Key::ArrowDown);
-    assert_eq!(w.press(Key::Enter), Some(vec![w.at("c.txt")]));
+    assert_eq!(w.press(Key::Enter), Some(vec![w.at("a.txt")]));
 }
 
 #[test]
@@ -435,4 +436,75 @@ fn nothing_is_answered_before_the_folder_is_read() {
     w.text("zzz");
     assert_eq!(w.picker.accept(), None);
     assert!(w.picker.message.is_some());
+}
+
+/// Home with a hidden folder beside `sub`, and `text` typed into the filter.
+fn typed(tag: &str, mode: Mode, text: &str) -> Window {
+    let mut w = Window::new(tag, mode, None);
+    fs::create_dir(w.at(".conf")).unwrap();
+    w.picker.go(w.dir.0.clone());
+    w.settle();
+    w.text(text);
+    w
+}
+
+#[test]
+fn a_match_that_ctrl_h_shows_is_the_one_enter_takes() {
+    let mut w = typed("ctrl-h", Mode::Folder, "conf");
+    assert_eq!(w.press(Key::Enter), None);
+    assert!(w.picker.message.is_some());
+    w.press_with(Key::H, Modifiers::COMMAND);
+    assert_eq!((w.chosen(), w.picker.message.clone()), (vec![".conf".to_string()], None));
+    assert_eq!(w.press(Key::Enter), None);
+    assert_eq!(w.folder(), w.at(".conf"));
+    // Hidden again, it is no answer either, and nor is the folder shown.
+    let mut w = typed("ctrl-h-off", Mode::Folder, "conf");
+    w.press_with(Key::H, Modifiers::COMMAND);
+    w.press_with(Key::H, Modifiers::COMMAND);
+    assert_eq!((w.chosen().len(), w.picker.accept()), (0, None));
+}
+
+#[test]
+fn the_folder_shown_is_no_answer_while_a_filter_is_typed() {
+    let mut w = typed("ctrl-click", Mode::Folders, "su");
+    assert_eq!(w.chosen(), ["sub"]);
+    w.click(w.row(0), 1, Modifiers::COMMAND);
+    assert!(w.chosen().is_empty());
+    assert_eq!(w.picker.accept(), None);
+    assert_eq!(w.press(Key::Enter), None);
+    assert!(w.picker.message.is_some());
+    w.press(Key::Escape);
+    assert!(w.picker.message.is_none());
+    assert_eq!(w.picker.accept(), Some(vec![w.at("")]));
+}
+
+#[test]
+fn what_only_the_filter_selected_goes_with_it() {
+    let mut w = typed("auto", Mode::Folder, "su");
+    assert_eq!(w.chosen(), ["sub"]);
+    w.press(Key::Escape);
+    assert_eq!(w.picker.accept(), Some(vec![w.at("")]));
+    // What the user picked stays.
+    w.text("su");
+    w.press(Key::ArrowDown);
+    w.press(Key::Escape);
+    assert_eq!(w.picker.accept(), Some(vec![w.at("sub")]));
+}
+
+#[test]
+fn sorting_back_and_up_choose_nothing() {
+    let mut w = typed("paths", Mode::Folder, "zzz");
+    assert_eq!(w.picker.accept(), None);
+    w.picker.model.sort_by(super::super::SortKey::Size);
+    assert_eq!(w.picker.accept(), None);
+    w.press(Key::Escape);
+    w.picker.go(w.at("sub"));
+    w.settle();
+    for (key, folder) in [(Key::ArrowUp, ""), (Key::ArrowLeft, "sub")] {
+        w.text("zzz");
+        assert_eq!(w.picker.accept(), None);
+        w.press_with(key, Modifiers::ALT);
+        assert!(w.picker.message.is_none() && w.chosen().is_empty());
+        assert_eq!(w.picker.accept(), Some(vec![w.at(folder)]));
+    }
 }

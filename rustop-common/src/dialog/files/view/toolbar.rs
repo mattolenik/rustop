@@ -198,7 +198,7 @@ impl Picker {
         });
         if filter != self.model.filter() {
             self.model.set_filter(filter);
-            self.message = None;
+            self.relisted();
         }
     }
 }
