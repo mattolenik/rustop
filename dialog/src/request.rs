@@ -186,6 +186,13 @@ pub struct Answer {
     pub dont_again: bool,
 }
 
+/// Why a front-end shows no dialog.
+#[derive(Debug, PartialEq)]
+pub struct Fail {
+    pub stderr: String,
+    pub code: i32,
+}
+
 /// What a feeder thread sends to an open dialog.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Update {
