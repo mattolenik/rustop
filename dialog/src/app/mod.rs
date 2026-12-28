@@ -104,12 +104,18 @@ fn view(kind: &Kind) -> Box<dyn View> {
     Box::new(Placeholder(name.split([' ', '(']).next().unwrap_or_default().into()))
 }
 
+/// The Wayland bindings panic on a NUL, which JSON can carry.
+fn window_title(title: &str) -> String {
+    title.replace('\0', "")
+}
+
 /// Shows the dialog and returns what the user did. Err if no window could be opened.
 pub fn run(dialog: Dialog, hooks: Hooks) -> Result<Answer, String> {
     let view = view(&dialog.kind);
     let size = size(&dialog, view.as_ref());
+    let title = window_title(&dialog.title);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(&dialog.title)
+        .with_title(&title)
         .with_app_id("me.olenik.rustop-dialog")
         .with_inner_size(size)
         .with_resizable(view.resizable())
@@ -122,7 +128,6 @@ pub fn run(dialog: Dialog, hooks: Hooks) -> Result<Answer, String> {
     // None until there is a window.
     let answer = Rc::new(RefCell::new(None));
     let out = answer.clone();
-    let title = dialog.title.clone();
     let done = eframe::run_native(
         &title,
         options,
@@ -333,6 +338,11 @@ mod tests {
         assert_eq!(sized(&Dialog { title: "long ".repeat(300), ..small.clone() }).x, MAX.x);
         let wide = Dialog { buttons: vec![Button { label: "A rather long label".into(), how: How::Ok }; 3], ..small };
         assert!(sized(&wide).x > MIN.x);
+    }
+
+    #[test]
+    fn a_window_title_has_no_nul() {
+        assert_eq!(window_title("a\0b\0"), "ab");
     }
 
     #[test]
