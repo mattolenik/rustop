@@ -1,6 +1,8 @@
 //! The window every dialog is drawn in: title, buttons, timeout, Escape, Enter and size. What is
 //! between the title and the buttons is a [`View`].
 
+mod simple;
+
 use crate::request::{Answer, Dialog, How, Kind, Update, Value};
 use eframe::egui::{self, Rect, Vec2, ViewportCommand, vec2};
 use rustop_common::dialog::frame;
@@ -77,7 +79,6 @@ pub trait View {
     }
 }
 
-#[allow(dead_code, reason = "Task 3's views accept and change")]
 pub enum Event {
     None,
     /// Enter in a field, a double click on a row: presses the default button. While a widget has
@@ -86,7 +87,7 @@ pub enum Event {
     Changed,
 }
 
-/// The kind's name, until its own view is built (Tasks 3 to 5 and 10).
+/// The kind's name, until its own view is built (Tasks 4, 5 and 10).
 struct Placeholder(String);
 
 impl View for Placeholder {
@@ -100,8 +101,10 @@ impl View for Placeholder {
 }
 
 fn view(kind: &Kind) -> Box<dyn View> {
-    let name = format!("{kind:?}");
-    Box::new(Placeholder(name.split([' ', '(']).next().unwrap_or_default().into()))
+    simple::view(kind).unwrap_or_else(|| {
+        let name = format!("{kind:?}");
+        Box::new(Placeholder(name.split([' ', '(']).next().unwrap_or_default().into()))
+    })
 }
 
 /// The Wayland bindings panic on a NUL, which JSON can carry.
@@ -268,7 +271,10 @@ fn draw(ui: &mut egui::Ui, dialog: &Dialog, view: &mut dyn View) -> Drawn {
                     let event = view.ui(ui);
                     (event, ui.min_rect().height())
                 } else {
-                    let area = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| view.ui(ui));
+                    let area = egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .min_scrolled_height(0.0) // else a low window's text runs over the buttons
+                        .show(ui, |ui| view.ui(ui));
                     (area.inner, area.content_size.y)
                 }
             })
@@ -324,7 +330,7 @@ fn size(dialog: &Dialog, view: &dyn View) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::request::Button;
+    use crate::request::{Button, Icon, Text};
 
     #[test]
     fn a_window_is_as_large_as_asked_or_as_it_needs() {
@@ -338,6 +344,18 @@ mod tests {
         assert_eq!(sized(&Dialog { title: "long ".repeat(300), ..small.clone() }).x, MAX.x);
         let wide = Dialog { buttons: vec![Button { label: "A rather long label".into(), how: How::Ok }; 3], ..small };
         assert!(sized(&wide).x > MIN.x);
+    }
+
+    #[test]
+    fn a_long_message_stays_within_the_limits() {
+        let sized = |s: String, wrap| {
+            let kind = Kind::Message { icon: Icon::Question, text: Text { s, markup: false }, details: None, wrap, dont_again: false };
+            size(&Dialog { kind: kind.clone(), ..Default::default() }, view(&kind).as_ref())
+        };
+        let long = sized("word ".repeat(1000), true);
+        assert!(long.x < 600.0 && long.y == MAX.y, "{long}");
+        let line = sized("word ".repeat(1000), false);
+        assert!(line.x == MAX.x && line.y < 150.0, "{line}");
     }
 
     #[test]
