@@ -1,6 +1,7 @@
 //! The window every dialog is drawn in: title, buttons, timeout, Escape, Enter and size. What is
 //! between the title and the buttons is a [`View`].
 
+mod list;
 mod simple;
 
 use crate::request::{Answer, Dialog, How, Kind, Update, Value};
@@ -87,7 +88,7 @@ pub enum Event {
     Changed,
 }
 
-/// The kind's name, until its own view is built (Tasks 4, 5 and 10).
+/// The kind's name, until its own view is built (Tasks 5 and 10).
 struct Placeholder(String);
 
 impl View for Placeholder {
@@ -101,7 +102,7 @@ impl View for Placeholder {
 }
 
 fn view(kind: &Kind) -> Box<dyn View> {
-    simple::view(kind).unwrap_or_else(|| {
+    simple::view(kind).or_else(|| list::view(kind)).unwrap_or_else(|| {
         let name = format!("{kind:?}");
         Box::new(Placeholder(name.split([' ', '(']).next().unwrap_or_default().into()))
     })

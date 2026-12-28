@@ -26,7 +26,7 @@ pub fn view(kind: &Kind) -> Option<Box<dyn View>> {
     })
 }
 
-fn spans(text: &Text) -> Vec<markup::Span> {
+pub(super) fn spans(text: &Text) -> Vec<markup::Span> {
     markup::spans(&text.s, text.markup)
 }
 
@@ -51,7 +51,7 @@ fn text(ui: &mut egui::Ui, spans: &[markup::Span], wrap: bool) {
 }
 
 /// The text above a field, if any.
-fn prompt(ui: &mut egui::Ui, spans: &[markup::Span]) {
+pub(super) fn prompt(ui: &mut egui::Ui, spans: &[markup::Span]) {
     if spans.iter().any(|s| !s.text.is_empty()) {
         text(ui, spans, true);
         ui.add_space(4.0);
@@ -102,7 +102,7 @@ fn lock_arrows(ui: &egui::Ui, id: egui::Id, lock: bool) {
     ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
 }
 
-fn accept(yes: bool) -> Event {
+pub(super) fn accept(yes: bool) -> Event {
     if yes { Event::Accept } else { Event::None }
 }
 
