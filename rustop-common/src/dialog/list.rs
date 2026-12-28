@@ -1,5 +1,6 @@
 //! A list of rows in columns, with a filter field, sorting, and check, radio or plain selection.
 
+use super::frame;
 use crate::cur;
 use egui::{Align2, Color32, Id, Key, Modifiers, Rect, Sense, Shape, Stroke, StrokeKind, pos2, vec2};
 use std::cmp::Ordering;
@@ -151,6 +152,7 @@ impl List {
 
     pub fn set_filter(&mut self, text: &str) {
         self.filter = text.into();
+        self.typing = false;
         self.stale = true;
     }
 
@@ -352,8 +354,7 @@ impl List {
     fn filter_field(&mut self, ui: &mut egui::Ui, id: Id) {
         let response = ui
             .scope(|ui| {
-                // At rest a field has a button's fill; the outline tells them apart.
-                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, cur().raised);
+                frame::outline(ui);
                 ui.add(egui::TextEdit::singleline(&mut self.filter).id(id).hint_text("Type to filter").margin(vec2(8.0, 5.0)).desired_width(f32::INFINITY))
             })
             .inner;
@@ -811,6 +812,17 @@ mod tests {
         w.text("d");
         w.press(Key::Space);
         assert_eq!((w.list.filter.as_str(), w.list.chosen()), ("d ", vec![0, 3]));
+        // After Escape it is the rows' again.
+        w.press(Key::Escape);
+        w.press(Key::Space);
+        assert_eq!((w.list.filter.as_str(), w.list.chosen()), ("", vec![0]));
+        // A letter filters again, and after Escape the arrows and Enter still work.
+        w.text("b");
+        assert_eq!(w.list.visible(), [1]);
+        w.press(Key::Escape);
+        w.press(Key::ArrowDown);
+        assert_eq!((w.list.visible().len(), w.list.cursor), (4, Some(2)));
+        assert!(!w.press(Key::Enter) && w.entered);
     }
 
     #[test]

@@ -109,6 +109,11 @@ pub fn title_row(ui: &mut egui::Ui, title: &str, closable: bool) -> bool {
     closed
 }
 
+/// At rest a field or a box has a button's fill; the outline tells them apart.
+pub fn outline(ui: &mut egui::Ui) {
+    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, cur().raised);
+}
+
 /// Buttons right-aligned in the order given; `default` is outlined in the accent colour;
 /// `enabled[i] == false` greys one out. The index clicked.
 pub fn button_row(ui: &mut egui::Ui, labels: &[String], default: Option<usize>, enabled: &[bool]) -> Option<usize> {

@@ -2,7 +2,7 @@
 
 use super::{Event, View};
 use crate::request::{How, Icon, Kind, Number, Text, Value};
-use eframe::egui::{self, Key, Stroke, TextureHandle, vec2};
+use eframe::egui::{self, Key, TextureHandle, vec2};
 use rustop_common::dialog::{frame, markup};
 use rustop_common::{cur, icons};
 use std::path::Path;
@@ -58,11 +58,6 @@ pub(super) fn prompt(ui: &mut egui::Ui, spans: &[markup::Span]) {
     }
 }
 
-/// At rest a field or a box has a button's fill; the outline tells them apart.
-fn outline(ui: &mut egui::Ui) {
-    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, cur().raised);
-}
-
 /// The width a field fills: all there is, but `FIELD` while the window's own width is measured.
 fn field_width(ui: &egui::Ui) -> f32 {
     if ui.is_sizing_pass() { FIELD } else { ui.available_width() }
@@ -70,7 +65,7 @@ fn field_width(ui: &egui::Ui) -> f32 {
 
 /// A text field `width` wide; `focus` gives it the focus with its text selected. True on Enter.
 fn field(ui: &mut egui::Ui, value: &mut String, hide: bool, width: f32, focus: bool, label: Option<egui::Id>) -> bool {
-    outline(ui);
+    frame::outline(ui);
     let edit = egui::TextEdit::singleline(value).password(hide).margin(vec2(8.0, 5.0)).desired_width(width);
     let mut out = edit.show(ui);
     let mut response = out.response.response;
@@ -190,7 +185,7 @@ impl View for MessageView {
         });
         if let Some(on) = &mut self.dont_again {
             ui.add_space(4.0);
-            outline(ui);
+            frame::outline(ui);
             ui.checkbox(on, "Do not ask again");
         }
         Event::None
@@ -282,7 +277,7 @@ impl View for EntryView {
                 Number::Int(n) => egui::DragValue::new(n).speed(1.0), // else the arrow keys round back
                 Number::Float(x) => egui::DragValue::new(x).fixed_decimals(2).speed(0.01),
             };
-            outline(ui);
+            frame::outline(ui);
             if focus {
                 // Before it is drawn: only then does it select its text.
                 let id = ui.next_auto_id();
