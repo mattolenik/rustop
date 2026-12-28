@@ -48,9 +48,8 @@ pub struct Invocation {
     pub auto_kill: bool,
 }
 
-const USAGE: &str = "\
-Usage: zenity MODE [OPTION...]
-
+/// After the line with the program's name.
+const USAGE: &str = "
 Modes:
   --info, --warning, --error, --question   show a message
   --entry                                  ask for a line of text
@@ -68,7 +67,11 @@ pub fn parse(dialect: Dialect, args: &[String], env: &Env) -> Result<Invocation,
     let out = |options: &args::Options| print::Out::new(dialect, options, env);
     let invocation = |action, out, warnings| Invocation { dialect, action, out, warnings, stdin: feed::Stdin::None, auto_kill: false };
     let options = match args::read(args)? {
-        Read::Help => return Ok(invocation(Action::Print(USAGE.into()), out(&Default::default()), Vec::new())),
+        Read::Help => {
+            let name = if dialect == Dialect::Zenity { "zenity" } else { "qarma" };
+            let usage = format!("Usage: {name} MODE [OPTION...]\n{USAGE}");
+            return Ok(invocation(Action::Print(usage), out(&Default::default()), Vec::new()));
+        }
         Read::Options(options) => options,
     };
     let mut warnings = Vec::new();
@@ -267,6 +270,8 @@ mod tests {
                 assert_eq!(stderr(&args), format!("{name} is not supported for this dialog\n"), "{args:?}");
             }
         }
+        // Under its group's name too.
+        assert_eq!(stderr(&["--info", "--calendar-day=3"]), "--day is not supported for this dialog\n");
         // Before the missing mode is noticed.
         assert_eq!(stderr(&["--day=3"]), "--day is not supported for this dialog\n");
         // zenity checks group by group: the calendar's options come before the second mode.
@@ -341,6 +346,9 @@ mod tests {
         // Any option can carry its group's name, except those zenity marks.
         assert_eq!(show(&["--entry", "--entry-entry-text=x"]), show(&["--entry", "--entry-text=x"]));
         assert_eq!(show(&["--entry", "--general-title=x"]).title, "x");
+        for name in ["icon-name", "window-icon"] {
+            assert_eq!(show(&["--info", &format!("--general-{name}=x")]), show(&["--info", "--icon=x"]), "{name}");
+        }
     }
 
     #[test]
@@ -556,6 +564,12 @@ mod tests {
             assert!(matches!(p(args).unwrap().action, Action::Print(text) if text.contains("--question")), "{args:?}");
         }
         assert_eq!(stderr(&["--bogus", "--help"]), UNAVAILABLE);
+        let usage = |inv: Invocation| match inv.action {
+            Action::Print(text) => text.lines().next().unwrap().to_owned(),
+            action => panic!("{action:?}"),
+        };
+        assert_eq!(usage(p(&["--help"]).unwrap()), "Usage: zenity MODE [OPTION...]");
+        assert_eq!(usage(q(&["--help"])), "Usage: qarma MODE [OPTION...]");
     }
 
     #[test]

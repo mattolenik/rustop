@@ -46,6 +46,7 @@ use Refused::*;
 
 struct Opt {
     group: &'static str,
+    /// Unique in the table: options are told apart by it.
     name: &'static str,
     arg: Arg,
     /// `--<group>-<name>` works too.
@@ -77,8 +78,8 @@ const OPTIONS: &[Opt] = &[
     opt("general", "extra-button", Arg::Str, Never),
     plain("general", "modal", Arg::Flag, Never),
     opt("general", "app-id", Arg::Str, Never),
-    plain("general", "window-icon", Arg::Str, Never),
-    plain("general", "icon-name", Arg::Str, Never),
+    opt("general", "window-icon", Arg::Str, Never),
+    opt("general", "icon-name", Arg::Str, Never),
     plain("general", "attach", Arg::Int, Never),
     choice("calendar", Calendar),
     opt("calendar", "day", Arg::Int, Outside(&[Calendar])),
@@ -263,7 +264,7 @@ fn int(s: &str) -> Option<i32> {
 pub fn mode(dialect: Dialect, options: &Options, warnings: &mut Vec<String>) -> Result<Mode, Fail> {
     let mut mode = None;
     for opt in OPTIONS {
-        let Some((_, value)) = options.given.iter().rfind(|(given, _)| std::ptr::eq(*given, opt)) else { continue };
+        let Some(value) = options.last(opt.name) else { continue };
         // Values that are the same to zenity as no option.
         let given = match opt.name {
             "day" | "month" | "year" => int(value) > Some(-1),
@@ -301,4 +302,16 @@ pub fn mode(dialect: Dialect, options: &Options, warnings: &mut Vec<String>) -> 
         }
     }
     mode.ok_or_else(|| fail("You must specify a dialog type. See 'zenity --help' for details\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_unique() {
+        for (i, opt) in OPTIONS.iter().enumerate() {
+            assert!(OPTIONS[..i].iter().all(|o| o.name != opt.name), "{}", opt.name);
+        }
+    }
 }
