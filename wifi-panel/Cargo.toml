@@ -7,6 +7,3 @@ edition = "2024"
 # Default backend and features (winit + wgpu): native Wayland.
 eframe = "0.38"
 rustop-common = { path = "../rustop-common" }
-
-[profile.release]
-strip = true

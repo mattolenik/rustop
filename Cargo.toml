@@ -1,0 +1,35 @@
+# One workspace for every project: a single Cargo.lock and a single target/.
+[workspace]
+resolver = "3"
+# A new project joins by adding its folder here.
+members = [
+    "about-computer",
+    "activity-monitor",
+    "airdrop-panel",
+    "blueferry-panel",
+    "bluetooth-panel",
+    "brightness-panel",
+    "fantical",
+    "maccel-panel",
+    "notifications",
+    "rustop-common",
+    "signal-panel",
+    "statusbar",
+    "system-settings",
+    "themed",
+    "theme-panel",
+    "volume-panel",
+    "weather",
+    "wifi-panel",
+    "woodhouse",
+]
+# The skill's template is not a crate. A worktree of a commit from before the workspace has no
+# root manifest of its own, and its projects must not look like members of this one.
+exclude = ["rustop-skill", ".worktrees"]
+
+[profile.release]
+strip = true
+
+[profile.dev]
+# Full debug info made target/debug several times the size of target/release.
+debug = "line-tables-only"

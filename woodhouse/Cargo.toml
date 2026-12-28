@@ -26,6 +26,3 @@ emojis = "0.9"
 # examples/keys.rs: the us keymap and keycodes for the headless sway's virtual keyboard.
 xkbcommon = "0.8"
 
-[profile.release]
-strip = true
-

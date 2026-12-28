@@ -8,6 +8,3 @@ edition = "2024"
 eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts"] }
 # Theme, lock, focus, buttons, folders, command runner. Add features = ["icons"] only to draw app icons.
 rustop-common = { path = "../rustop-common" }
-
-[profile.release]
-strip = true

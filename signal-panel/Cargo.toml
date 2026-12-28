@@ -16,6 +16,3 @@ serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Decodes the pictures in messages (eframe already builds it, for PNG alone).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
-
-[profile.release]
-strip = true

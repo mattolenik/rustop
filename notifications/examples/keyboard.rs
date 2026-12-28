@@ -1,5 +1,5 @@
 //! A virtual keyboard for the statusbar's headless sway (its seat has no input devices), so
-//! tests can check keyboard focus and Escape: `key HOLD_MS [ESC_AT_MS]` keeps a keyboard for
+//! tests can check keyboard focus and Escape: `keyboard HOLD_MS [ESC_AT_MS]` keeps a keyboard for
 //! HOLD_MS and presses Escape at ESC_AT_MS. Run only with the headless WAYLAND_DISPLAY.
 use std::io::Write;
 use std::os::fd::AsFd;
@@ -24,7 +24,7 @@ delegate_noop!(S: Manager);
 delegate_noop!(S: Keyboard);
 
 fn main() {
-    let args: Vec<u64> = std::env::args().skip(1).map(|a| a.parse().expect("usage: key HOLD_MS [ESC_AT_MS]")).collect();
+    let args: Vec<u64> = std::env::args().skip(1).map(|a| a.parse().expect("usage: keyboard HOLD_MS [ESC_AT_MS]")).collect();
     let (hold, esc_at) = (Duration::from_millis(args[0]), args.get(1).map(|&ms| Duration::from_millis(ms)));
     let conn = Connection::connect_to_env().expect("wayland");
     let (globals, mut queue) = registry_queue_init::<S>(&conn).expect("registry");

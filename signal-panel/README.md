@@ -155,7 +155,7 @@ point the panel at it:
 ```sh
 export XDG_RUNTIME_DIR=/tmp/signald-test/run XDG_DATA_HOME=/tmp/signald-test/data
 mkdir -p $XDG_RUNTIME_DIR $XDG_DATA_HOME
-SIGNAL_CLI=$PWD/scripts/fake-signal-cli SIGNALD_NOTIFY=true target/release/signald &
+SIGNAL_CLI=$PWD/scripts/fake-signal-cli SIGNALD_NOTIFY=true ../target/release/signald &
 pkill -USR1 -f scripts/fake-signal-cli    # a message arrives
 ```
 

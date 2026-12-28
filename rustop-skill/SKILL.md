@@ -8,8 +8,9 @@ description: Build or change a small native desktop app ("widget") in rustop, Ma
 Matt's desktop is sway on Wayland (CachyOS). `~/widgets/rustop` is one git repo holding every
 program: the bar (`statusbar`), the launcher (`woodhouse`), the notification daemon, the theme
 daemon (`themed`), a dozen popups opened from the bar or a sway key, and the library they share,
-`rustop-common`. Each folder is its own Cargo project (own `Cargo.lock` and `Makefile`; there is
-no workspace).
+`rustop-common`. Each folder is its own Cargo project with its own `Makefile`, and all are members of one
+Cargo workspace: the root `Cargo.toml` lists them and holds the build profiles, and they share
+the root `Cargo.lock` and `target/`.
 
 Read the root `README.md` first: "How the popups behave", "Development" and the section of the
 program you are changing. Then read the current widget nearest to the task:
@@ -59,8 +60,8 @@ Used as `rustop_common::…`:
 | `layer::…` (feature `layer`) | pointer input and dma-buf capture for layer-shell programs |
 
 A change to `rustop-common` reaches every program: run `make test` at the root, not only in your
-widget (in a new worktree, first see "Disk" below). If its dependencies changed, commit the `Cargo.lock` of every project whose lock
-changed too, because `make install` builds with `--locked`.
+widget (in a new worktree, first see "Disk" below). If any project's dependencies changed, commit the root `Cargo.lock`
+too, because `make install` builds with `--locked`.
 
 ## What "this style" means
 
@@ -126,8 +127,7 @@ Every widget opens as a floating popup under the bar; there is no separate tiled
    cp $S/assets/Cargo.toml $n/ && cp $S/assets/main.rs $S/assets/ui.rs $n/src/
    sed -i "s/__NAME__/$n/g; s/__TITLE__/$t/g" $n/Cargo.toml $n/src/*.rs
    sed "s/about-computer/$n/g" about-computer/Makefile > $n/Makefile
-   cp about-computer/.gitignore about-computer/Cargo.lock $n/            # cargo renames the package in it
-   cp -a --reflink=always about-computer/target $n/target                # see "Disk" below
+   sed -i "s/^    \"about-computer\",/&\n    \"$n\",/" Cargo.toml          # a member of the workspace
    ln -s ../../rustop-common/scripts/rustop-toggle $n/scripts/$n-toggle
    # Only with a Detach button; then add scripts/$n-detach to the Makefile's install line too:
    # ln -s ../../rustop-common/scripts/rustop-detach $n/scripts/$n-detach
@@ -136,12 +136,13 @@ Every widget opens as a floating popup under the bar; there is no separate tiled
    The scripts read the popup's name from their own file name, so they stay links: don't copy or
    edit them. Only a toggle that takes arguments has a script of its own
    (`activity-monitor-toggle`). The `Makefile` is what makes the root `make build`, `make test`
-   and `make install` include the project. Commit `Cargo.lock`.
+   and `make install` include the project, and the line in `members` is what lets cargo build it.
+   Commit the root `Cargo.toml` and `Cargo.lock`.
 
-   **Disk.** It is nearly full, and fresh builds of every project don't fit. `--reflink` copies
-   a `target/` without using space (btrfs), and only the project's own crate is then rebuilt. In a
-   new git worktree do the same for each project you build, from the main checkout's
-   `<project>/target`. If there is no `target/` to copy, just build that one project.
+   **Disk.** It is small. A new git worktree has no `target/`; copy the main checkout's with
+   `cp -a --reflink=always <main>/target target`, which takes no space (btrfs), and only what
+   differs is then rebuilt. A worktree of a commit from before the workspace still has one
+   `target/` and `Cargo.lock` per project.
 3. **Pure modules first, with tests**: loading, parsing, formatting, state rules; no egui in
    them. Then `src/ui.rs` and the worker. Mark tests that touch the live system `#[ignore]`.
 4. **Verify**: `cargo test`, `cargo clippy --all-targets` without warnings,
@@ -172,7 +173,7 @@ and begin **every** shell call that tests with it, on a line of its own:
 
 ```sh
 . /path/to/offscreen.sh
-../my-panel/target/release/my-panel >/dev/null 2>&1 &
+../target/release/my-panel >/dev/null 2>&1 &
 sleep 1; grim /path/to/shot.png
 scripts/headless click 4900 200    # output coordinates
 scripts/headless key               # Escape

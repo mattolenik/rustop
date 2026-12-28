@@ -13,8 +13,8 @@ and are built to use no CPU while they sit idle.
 The screenshots show the default theme, Gruvbox medium in dark, and the default window frame: a
 1 px border and corners of 8 px.
 
-Each product is its own Cargo project in its own folder, with its own `Cargo.lock`, tests and
-`Makefile`. This file is the manual for all of them. Every screenshot below was taken on an
+Each product is its own Cargo project in its own folder, with its own tests and `Makefile`. The
+projects are members of one Cargo workspace, so they share the root `Cargo.lock` and `target/`. This file is the manual for all of them. Every screenshot below was taken on an
 off-screen sway with sample data.
 
 ## Contents
@@ -131,8 +131,8 @@ make test-weather
 make install-weather
 ```
 
-Or inside a project: `make build`, `make test`, or plain `cargo`. Each project builds into its
-own `target/`. Tests that touch the live system (the real NetworkManager, Bluetooth adapter,
+Or inside a project: `make build`, `make test`, or plain `cargo`. Every project builds into the
+`target/` at the root, so a program is `target/release/<name>` there. Tests that touch the live system (the real NetworkManager, Bluetooth adapter,
 mouse driver, or an off-screen desktop) are marked `#[ignore]`, so `make test` skips them; run
 those by hand with `cargo test -- --ignored` after reading the project's own README.
 
@@ -147,7 +147,7 @@ make install              # every project
 make install-weather      # one project
 ```
 
-Each program's `install` target builds its release binaries with the versions in its
+Each program's `install` target builds its release binaries with the versions in the root
 `Cargo.lock` and copies them, with the project's `*-toggle` and `*-detach` scripts, to
 `~/.local/bin`. `make install` inside a project folder does the same for that project. To
 install somewhere else, set `PREFIX`: `make install PREFIX=$HOME/opt` puts everything in
@@ -1143,4 +1143,5 @@ elsewhere, expect to change:
   holds the templates (`Cargo.toml`, `main.rs`, `ui.rs`). Colours and shared helpers come from
   `rustop-common`; a widget defines no colour and copies no helper. Copy another widget's
   `Makefile`, link its toggle script to the shared one, and name the scripts in its `install`
-  target, so the root `make build`, `make test` and `make install` pick it up.
+  target, so the root `make build`, `make test` and `make install` pick it up. Add its folder to
+  `members` in the root `Cargo.toml`.

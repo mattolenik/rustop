@@ -18,7 +18,7 @@ export XDG_STATE_HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)"  # scratch: 
 bus="$(dirname "$STATUSBAR_LAYOUT")/bus" && rm -f "$bus"  # in the headless directory
 dbus-daemon --session --fork --address="unix:path=$bus" --print-pid  # a private bus: kill this pid when done
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
-cargo build --release && (target/release/statusbar >/dev/null 2>&1 &)
+cargo build --release && (../target/release/statusbar >/dev/null 2>&1 &)
 grim -g "2560,0 2560x48" bar.png         # look at the right half of the bar
 scripts/headless click 4900              # left click at output x 4900, y 20 (the bar is y 0–47)
 scripts/headless click 4900 20 right     # right (or middle) click

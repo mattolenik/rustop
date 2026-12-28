@@ -10,6 +10,3 @@ eframe = { version = "0.38", default-features = false, features = ["glow", "acce
 rustop-common = { path = "../rustop-common", features = ["bar"] }
 # The Themes page is the popup's picker.
 theme-panel = { path = "../theme-panel" }
-
-[profile.release]
-strip = true

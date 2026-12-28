@@ -81,12 +81,12 @@ export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
 # Conversations: a reply "fail" is refused; kill -USR1 delivers a message.
 # FAKE_LOCKED=1 starts with the history locked; FAKE_LOCKED=refuse also fails the unlock.
 python3 scripts/fake-daemon &
-target/release/blueferry-panel
+../target/release/blueferry-panel
 
 # Setup instead: no daemon, and a stand-in `blueferry` first in PATH. Its "pairing" asks
 # for the code 012345 and then starts fake-daemon.
 mkdir -p /tmp/fake-bin && ln -sf "$PWD/scripts/fake-blueferry" /tmp/fake-bin/blueferry
-PATH=/tmp/fake-bin:$PATH FAKE_BLUEFERRY_STATE=/tmp/fake-paired target/release/blueferry-panel
+PATH=/tmp/fake-bin:$PATH FAKE_BLUEFERRY_STATE=/tmp/fake-paired ../target/release/blueferry-panel
 ```
 
 Windows and clicks are tested on the headless sway from `~/widgets/rustop/statusbar/scripts/headless`.
