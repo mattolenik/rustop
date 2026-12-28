@@ -6,7 +6,7 @@
 //! A setting that was never touched on the page is not saved and never sent: sway's config
 //! stands for it. The exceptions: the borders' colours come from the theme unless
 //! `theme_borders` was switched off (then one can still be picked as a place in the theme, and
-//! follows it), and smart corners, inset borders and
+//! follows it), and smart corners, inset borders, the accent line and
 //! the shadows' colours have defaults of the page's own. To offer another setting, add a row to
 //! `SETTINGS`.
 use crate::Palette;
@@ -97,13 +97,25 @@ fn able(on: u32) -> &'static str {
     if on > 0 { "enable" } else { "disable" }
 }
 
-/// `divider_hint` and `border_inset` are Matt's swayfx fork's; another sway refuses them, unseen. The fork also makes
+/// `divider_hint`, `border_inset` and `border_line` are Matt's swayfx fork's; another sway refuses them, unseen. The fork also makes
 /// `shadows` and `blur` reach every open window; stock swayfx sets only the focused one.
-pub static SETTINGS: [Setting; 16] = [
+pub static SETTINGS: [Setting; 17] = [
     // On, swayfx rounds no corner on a workspace without a gap at the top.
     Setting { key: "smart_corner_radius", label: "Smart corners", group: "Layout", kind: Kind::Switch, default: 0, word: 1, read: switch, send: |v, _| vec![format!("smart_corner_radius {}", able(v))] },
     // The fork's: the border is drawn over the focused window's edges, and only there.
     Setting { key: "border_inset", label: "Inset borders", group: "Borders", kind: Kind::Switch, default: 1, word: 1, read: switch, send: |v, _| vec![format!("border_inset {}", able(v))] },
+    // The fork's `border_line`: in place of the ring, a line along the top that is opaque in the
+    // middle fifth and has faded to nothing, along half a normal curve, a tenth from either side.
+    Setting {
+        key: "border_line",
+        label: "Accent line on top",
+        group: "Borders",
+        kind: Kind::Switch,
+        default: 1,
+        word: 1,
+        read: |word| Some((word != "none").into()),
+        send: |v, _| vec![if v > 0 { "border_line top gaussian 0.1 0 0.4 1 0.6 1 0.9 0" } else { "border_line none" }.to_owned()],
+    },
     // Not a sway setting, so it sends nothing itself: see `with_theme`.
     Setting { key: "theme_borders", label: "Use theme colors for borders", group: "Borders", kind: Kind::Switch, default: 1, word: 1, read: switch, send: |_, _| Vec::new() },
     Setting {
@@ -172,7 +184,7 @@ pub static SETTINGS: [Setting; 16] = [
 impl Setting {
     /// Whether its default is the page's own, sent to sway even if it was never touched.
     fn ours(&self) -> bool {
-        matches!(self.key, "smart_corner_radius" | "border_inset" | "shadow_color" | "shadow_inactive_color")
+        matches!(self.key, "smart_corner_radius" | "border_inset" | "border_line" | "shadow_color" | "shadow_inactive_color")
     }
 
     /// Holds a value to what the page can show.
@@ -279,11 +291,13 @@ impl Values {
     }
 
     /// Whether `s` has an effect with these values, so that the page shows it: not a border's
-    /// colour while the theme gives it, nor the other windows' while borders are inset.
+    /// colour while the theme gives it, nor the other windows' while borders are inset, nor the
+    /// line while they are not.
     pub fn offers(self, s: &Setting) -> bool {
         match s.key {
             "client.focused" => !self.theme_borders(),
             "client.unfocused" => !self.theme_borders() && !self.not_off("border_inset"),
+            "border_line" => self.not_off("border_inset"),
             _ => true,
         }
     }
@@ -428,12 +442,26 @@ mod tests {
     fn some_settings_have_the_pages_defaults() {
         // Not sway's config's, which may say otherwise: they are sent even if never touched.
         let config = "smart_corner_radius enable\nborder_inset disable\n";
-        assert_eq!(Values::defaults().commands(None, config), ["smart_corner_radius disable", "border_inset enable", "shadow_color #000000a6", "shadow_inactive_color #00000066"]);
+        assert_eq!(Values::defaults().commands(None, config), ["smart_corner_radius disable", "border_inset enable", LINE, "shadow_color #000000a6", "shadow_inactive_color #00000066"]);
         let shown = Values::from_sway_config(config);
         assert_eq!((get(shown, "smart_corner_radius"), get(shown, "border_inset")), (Some(0), Some(1)));
         // What was set on the page goes before them.
         let set = with(&[("smart_corner_radius", 1), ("border_inset", 0)]).or(Values::defaults());
-        assert_eq!(set.commands(None, config), ["smart_corner_radius enable", "border_inset disable", "shadow_color #000000a6", "shadow_inactive_color #00000066"]);
+        assert_eq!(set.commands(None, config), ["smart_corner_radius enable", "border_inset disable", LINE, "shadow_color #000000a6", "shadow_inactive_color #00000066"]);
+    }
+
+    /// The line the page's switch stands for: opaque in the middle fifth, gone a tenth from the sides.
+    const LINE: &str = "border_line top gaussian 0.1 0 0.4 1 0.6 1 0.9 0";
+
+    #[test]
+    fn the_accent_line_is_a_shape_of_the_inset_border() {
+        assert_eq!(with(&[("border_line", 1)]).commands(None, ""), [LINE]);
+        assert_eq!(with(&[("border_line", 0)]).commands(None, ""), ["border_line none"]);
+        // The page's default, whatever sway's config says.
+        assert_eq!(get(Values::from_sway_config("border_line none"), "border_line"), Some(1));
+        // Without inset borders there is no line to switch.
+        let line = &SETTINGS[at("border_line")];
+        assert!(Values::default().offers(line) && !with(&[("border_inset", 0)]).offers(line));
     }
 
     #[test]
