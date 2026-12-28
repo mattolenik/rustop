@@ -1,0 +1,344 @@
+//! The window every dialog is drawn in: title, buttons, timeout, Escape, Enter and size. What is
+//! between the title and the buttons is a [`View`].
+
+use crate::request::{Answer, Dialog, How, Kind, Update, Value};
+use eframe::egui::{self, Rect, Vec2, ViewportCommand, vec2};
+use rustop_common::dialog::frame;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+const MARGIN: f32 = 12.0;
+/// Between the title, the view and the buttons.
+const GAP: f32 = 8.0;
+const MIN: Vec2 = vec2(280.0, 90.0);
+/// The largest a window makes itself; what doesn't fit scrolls.
+const MAX: Vec2 = vec2(900.0, 800.0);
+/// The largest a caller can make one: a buffer much larger can't be allocated.
+const LARGEST: f32 = 8192.0;
+
+#[derive(Clone)]
+pub struct Feeder {
+    tx: Sender<Update>,
+    ctx: egui::Context,
+}
+
+impl Feeder {
+    #[allow(dead_code, reason = "Task 7's stdin readers send")]
+    pub fn send(&self, u: Update) {
+        if self.tx.send(u).is_ok() {
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// No window behind it.
+    #[cfg(test)]
+    pub fn for_test() -> (Feeder, Receiver<Update>) {
+        let (tx, rx) = channel();
+        (Feeder { tx, ctx: egui::Context::default() }, rx)
+    }
+}
+
+type Feed = Box<dyn FnOnce(Feeder) + Send>;
+type Changed = Box<dyn FnMut(&Value) + Send>;
+
+#[derive(Default)]
+pub struct Hooks {
+    /// Run on its own thread once the window exists.
+    pub feed: Option<Feed>,
+    /// Called when the value changes (zenity --print-partial).
+    pub changed: Option<Changed>,
+}
+
+/// What is special to one kind of dialog. A view that is not `resizable` is drawn in a scroll area
+/// and the window follows its height; it must not fill the height it is offered.
+pub trait View {
+    fn ui(&mut self, ui: &mut egui::Ui) -> Event;
+    fn value(&self) -> Value;
+    fn update(&mut self, _u: Update) {}
+    /// Whether the button can be pressed, e.g. OK while a checkbox is unticked.
+    fn enabled(&self, _how: &How) -> bool {
+        true
+    }
+    /// The "Do not ask again" box.
+    fn dont_again(&self) -> bool {
+        false
+    }
+    /// True: Escape goes to the view first (a typed filter).
+    fn wants_escape(&self) -> bool {
+        false
+    }
+    fn resizable(&self) -> bool {
+        false
+    }
+    fn default_size(&self) -> Option<Vec2> {
+        None
+    }
+}
+
+#[allow(dead_code, reason = "Task 3's views accept and change")]
+pub enum Event {
+    None,
+    /// Enter in a field, a double click on a row: presses the default button. While a widget has
+    /// the focus the window leaves Enter to the view.
+    Accept,
+    Changed,
+}
+
+/// The kind's name, until its own view is built (Tasks 3 to 5 and 10).
+struct Placeholder(String);
+
+impl View for Placeholder {
+    fn ui(&mut self, ui: &mut egui::Ui) -> Event {
+        ui.label(&self.0);
+        Event::None
+    }
+    fn value(&self) -> Value {
+        Value::None
+    }
+}
+
+fn view(kind: &Kind) -> Box<dyn View> {
+    let name = format!("{kind:?}");
+    Box::new(Placeholder(name.split([' ', '(']).next().unwrap_or_default().into()))
+}
+
+/// Shows the dialog and returns what the user did. Err if no window could be opened.
+pub fn run(dialog: Dialog, hooks: Hooks) -> Result<Answer, String> {
+    let view = view(&dialog.kind);
+    let size = size(&dialog, view.as_ref());
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(&dialog.title)
+        .with_app_id("me.olenik.rustop-dialog")
+        .with_inner_size(size)
+        .with_resizable(view.resizable())
+        .with_min_inner_size(size.min(MIN));
+    if !view.resizable() {
+        // Equal limits: sway floats such a window even without a rule.
+        viewport = viewport.with_min_inner_size(size).with_max_inner_size(size);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    // None until there is a window.
+    let answer = Rc::new(RefCell::new(None));
+    let out = answer.clone();
+    let title = dialog.title.clone();
+    let done = eframe::run_native(
+        &title,
+        options,
+        Box::new(move |cc| {
+            rustop_common::init(&cc.egui_ctx);
+            *out.borrow_mut() = Some(Answer::default());
+            let (tx, rx) = channel();
+            if let Some(feed) = hooks.feed {
+                let feeder = Feeder { tx, ctx: cc.egui_ctx.clone() };
+                std::thread::spawn(move || feed(feeder));
+            }
+            let deadline = dialog.timeout.map(|s| Instant::now() + Duration::from_secs(s.into()));
+            Ok(Box::new(App { dialog, view, changed: hooks.changed, rx, deadline, size, answered: false, out }))
+        }),
+    );
+    let answer = answer.take();
+    answer.ok_or_else(|| done.err().map_or_else(|| "no window".into(), |e| e.to_string()))
+}
+
+struct App {
+    dialog: Dialog,
+    view: Box<dyn View>,
+    changed: Option<Changed>,
+    rx: Receiver<Update>,
+    deadline: Option<Instant>,
+    /// The last one asked of the compositor.
+    size: Vec2,
+    answered: bool,
+    out: Rc<RefCell<Option<Answer>>>,
+}
+
+impl App {
+    /// Ends the dialog; only the first call counts.
+    fn answer(&mut self, ctx: &egui::Context, how: How) {
+        if !std::mem::replace(&mut self.answered, true) {
+            *self.out.borrow_mut() = Some(Answer { how, value: self.view.value(), dont_again: self.view.dont_again() });
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    fn press_default(&mut self, ctx: &egui::Context) {
+        let button = self.dialog.default.and_then(|i| self.dialog.buttons.get(i));
+        if let Some(how) = button.map(|b| b.how.clone()).filter(|how| self.view.enabled(how)) {
+            self.answer(ctx, how);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, _: &egui::Context, i: &mut egui::RawInput) {
+        i.max_texture_side = Some(2048);
+    }
+
+    // Not the keys: this also runs while the window is hidden, with the last shown frame's input.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.answer(ctx, How::Closed);
+        }
+        // Not until it is empty: a fast feeder must not keep the window from being drawn.
+        const BATCH: usize = 10_000;
+        for n in 1..=BATCH {
+            let Ok(u) = self.rx.try_recv() else { break };
+            match u {
+                Update::Buttons(buttons) => self.dialog.buttons = buttons,
+                Update::Close(how) => self.answer(ctx, how),
+                u => self.view.update(u),
+            }
+            if n == BATCH {
+                ctx.request_repaint();
+            }
+        }
+        if let Some(deadline) = self.deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.answer(ctx, How::Timeout);
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // As they are before the view is drawn: drawing it can close a popup or clear a filter.
+        let popup = egui::Popup::is_any_open(&ctx);
+        let focused = ctx.memory(|m| m.focused().is_some());
+        let key = |k| !popup && ctx.input(|i| i.key_pressed(k));
+        let enter = key(egui::Key::Enter) && !focused;
+        let escape = key(egui::Key::Escape) && self.dialog.closable && !self.view.wants_escape();
+
+        let drawn = draw(ui, &self.dialog, self.view.as_mut());
+        if matches!(drawn.event, Event::Changed)
+            && let Some(changed) = &mut self.changed
+        {
+            changed(&self.view.value());
+        }
+        if let Some(how) = drawn.pressed {
+            self.answer(&ctx, how);
+        } else if enter || matches!(drawn.event, Event::Accept) {
+            self.press_default(&ctx);
+        } else if escape {
+            self.answer(&ctx, How::Closed);
+        }
+
+        let follows = self.dialog.height.is_none() && !self.view.resizable() && self.view.default_size().is_none();
+        let height = drawn.height.clamp(MIN.y, MAX.y);
+        if follows && (height - self.size.y).abs() > 1.0 {
+            self.size.y = height;
+            for command in [ViewportCommand::MinInnerSize, ViewportCommand::MaxInnerSize, ViewportCommand::InnerSize] {
+                ctx.send_viewport_cmd(command(self.size));
+            }
+        }
+    }
+}
+
+struct Drawn {
+    pressed: Option<How>,
+    event: Event,
+    /// The window's height that would fit the content.
+    height: f32,
+}
+
+fn draw(ui: &mut egui::Ui, dialog: &Dialog, view: &mut dyn View) -> Drawn {
+    let panel = egui::Frame::new().fill(rustop_common::cur().bg).inner_margin(MARGIN);
+    let show = |ui: &mut egui::Ui| {
+        let all = ui.available_rect_before_wrap();
+        let mut body = all;
+        body.min.y += frame::TITLE_HEIGHT + GAP;
+        if !dialog.buttons.is_empty() {
+            body.max.y -= frame::BUTTON_HEIGHT + GAP;
+        }
+        body.max.y = body.max.y.max(body.min.y);
+
+        let mut pressed = frame::title_row(ui, &dialog.title, dialog.closable).then_some(How::Closed);
+        let (event, content) = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                if view.resizable() {
+                    let event = view.ui(ui);
+                    (event, ui.min_rect().height())
+                } else {
+                    let area = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| view.ui(ui));
+                    (area.inner, area.content_size.y)
+                }
+            })
+            .inner;
+        if !dialog.buttons.is_empty() {
+            let row = Rect::from_min_max(egui::pos2(all.left(), body.bottom() + GAP), all.max);
+            let labels: Vec<String> = dialog.buttons.iter().map(|b| b.label.clone()).collect();
+            let enabled: Vec<bool> = dialog.buttons.iter().map(|b| view.enabled(&b.how)).collect();
+            let clicked = ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| frame::button_row(ui, &labels, dialog.default, &enabled)).inner;
+            pressed = pressed.or(clicked.map(|i| dialog.buttons[i].how.clone()));
+        }
+        Drawn { pressed, event, height: (2.0 * MARGIN + all.height() - body.height() + content).ceil() }
+    };
+    egui::CentralPanel::default().frame(panel).show(ui, show).inner
+}
+
+/// The size to open at: the caller's, else the view's, else what the content needs. Known before
+/// the window opens, because sway centres a window once, as it appears.
+fn size(dialog: &Dialog, view: &dyn View) -> Vec2 {
+    let own = view.default_size();
+    let given = |given: Option<f32>, own: Option<f32>| given.map(|x| x.clamp(1.0, LARGEST)).or(own);
+    let (width, height) = (given(dialog.width, own.map(|s| s.x)), given(dialog.height, own.map(|s| s.y)));
+    if let (Some(w), Some(h)) = (width, height) {
+        return vec2(w, h);
+    }
+    // Drawn without a window, with a view of its own: textures and focus belong to one context.
+    let mut view = self::view(&dialog.kind);
+    let ctx = egui::Context::default();
+    rustop_common::fonts(&ctx);
+    rustop_common::apply(&ctx);
+    let mut pass = |size: Vec2, f: &mut dyn FnMut(&mut egui::Ui, &mut dyn View)| {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), max_texture_side: Some(2048), ..Default::default() };
+        ctx.run_ui(input, |ui| f(ui, view.as_mut())).textures_delta.clear(); // epaint insists they are handled
+    };
+    let width = width.unwrap_or_else(|| {
+        let mut width = 0.0;
+        pass(MAX, &mut |ui, view| {
+            let labels: Vec<String> = dialog.buttons.iter().map(|b| b.label.clone()).collect();
+            let room = Rect::from_min_size(egui::Pos2::ZERO, MAX - Vec2::splat(2.0 * MARGIN));
+            let content = ui.scope_builder(egui::UiBuilder::new().max_rect(room).sizing_pass(), |ui| view.ui(ui)).response.rect.width();
+            width = frame::width(ui, &dialog.title, &labels).max(content) + 2.0 * MARGIN;
+        });
+        width.ceil().clamp(MIN.x, MAX.x)
+    });
+    let height = height.unwrap_or_else(|| {
+        let mut height = 0.0;
+        pass(vec2(width, MAX.y), &mut |ui, view| height = draw(ui, dialog, view).height);
+        height.clamp(MIN.y, MAX.y)
+    });
+    vec2(width, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::request::Button;
+
+    #[test]
+    fn a_window_is_as_large_as_asked_or_as_it_needs() {
+        let sized = |d: &Dialog| size(d, view(&d.kind).as_ref());
+        let small = Dialog { buttons: vec![Button { label: "OK".into(), how: How::Ok }], ..Default::default() };
+        let fit = sized(&small);
+        assert!(fit.x == MIN.x && fit.y >= MIN.y && fit.y < 150.0, "{fit}");
+        assert_eq!(sized(&Dialog { width: Some(500.0), height: Some(400.0), ..small.clone() }), vec2(500.0, 400.0));
+        assert_eq!(sized(&Dialog { width: Some(500.0), ..small.clone() }), vec2(500.0, fit.y));
+        assert_eq!(sized(&Dialog { height: Some(1e30), ..small.clone() }), vec2(fit.x, LARGEST));
+        assert_eq!(sized(&Dialog { title: "long ".repeat(300), ..small.clone() }).x, MAX.x);
+        let wide = Dialog { buttons: vec![Button { label: "A rather long label".into(), how: How::Ok }; 3], ..small };
+        assert!(sized(&wide).x > MIN.x);
+    }
+
+    #[test]
+    fn a_feeder_without_a_window_delivers() {
+        let (feeder, rx) = Feeder::for_test();
+        feeder.send(Update::Done);
+        assert_eq!(rx.try_recv(), Ok(Update::Done));
+    }
+}

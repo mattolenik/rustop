@@ -9,6 +9,7 @@ members = [
     "blueferry-panel",
     "bluetooth-panel",
     "brightness-panel",
+    "dialog",
     "fantical",
     "maccel-panel",
     "notifications",

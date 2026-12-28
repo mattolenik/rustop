@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "${RUSTOP_DIALOG_BIN:-${0%/*}/../rustop-dialog}" "${0##*/}" "$@"

@@ -79,16 +79,31 @@ fn paint(p: &Painter, r: Rect, icon: Icon, ink: Color32) {
     }
 }
 
+/// The close button's height, kept without it so the title does not move.
+pub const TITLE_HEIGHT: f32 = 32.0;
+const TITLE_SIZE: f32 = 17.0;
+const BUTTON: egui::Vec2 = vec2(72.0, 28.0);
+pub const BUTTON_HEIGHT: f32 = BUTTON.y;
+
+/// The width the title row and the button row need to show all their text.
+pub fn width(ui: &egui::Ui, title: &str, labels: &[String]) -> f32 {
+    let text = |s: &str, font| ui.painter().layout_no_wrap(s.to_owned(), font, Color32::WHITE).size().x;
+    let gap = ui.spacing().item_spacing.x;
+    let title = text(title, egui::FontId::proportional(TITLE_SIZE)) + gap + TITLE_HEIGHT;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let button = |l: &String| (text(l, font.clone()) + 2.0 * ui.spacing().button_padding.x).max(BUTTON.x) + gap;
+    title.max(labels.iter().map(button).sum::<f32>() - gap)
+}
+
 /// The title at the left (17 px) and, if `closable`, the close button at the right. True when
 /// it was clicked.
 pub fn title_row(ui: &mut egui::Ui, title: &str, closable: bool) -> bool {
     let mut closed = false;
-    // 32: the close button's height, kept without it so the title does not move.
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Center), |ui| {
-        ui.set_min_height(32.0);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), TITLE_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
+        ui.set_min_height(TITLE_HEIGHT);
         closed = closable && crate::close_button(ui).clicked();
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(title).size(17.0)).truncate());
+            ui.add(egui::Label::new(egui::RichText::new(title).size(TITLE_SIZE)).truncate());
         });
     });
     closed
@@ -98,12 +113,13 @@ pub fn title_row(ui: &mut egui::Ui, title: &str, closable: bool) -> bool {
 /// `enabled[i] == false` greys one out. The index clicked.
 pub fn button_row(ui: &mut egui::Ui, labels: &[String], default: Option<usize>, enabled: &[bool]) -> Option<usize> {
     let mut clicked = None;
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), BUTTON.y), Layout::right_to_left(Align::Center), |ui| {
+        let rest = ui.visuals().widgets.inactive.bg_stroke;
         for (i, label) in labels.iter().enumerate().rev() {
-            let mut button = egui::Button::new(label.as_str()).min_size(vec2(72.0, 28.0));
-            if default == Some(i) {
-                button = button.stroke(Stroke::new(1.0, cur().accent));
-            }
+            // Only at rest: hovered and focused, it looks like the others.
+            let line = if default == Some(i) { Stroke::new(1.0, cur().accent) } else { rest };
+            ui.visuals_mut().widgets.inactive.bg_stroke = line;
+            let button = egui::Button::new(label.as_str()).min_size(BUTTON);
             if ui.add_enabled(enabled.get(i).copied().unwrap_or(true), button).clicked() {
                 clicked = Some(i);
             }
