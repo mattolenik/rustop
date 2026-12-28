@@ -36,7 +36,7 @@ scripts/headless start && eval "$(scripts/headless env)"
 case "$SWAYSOCK" in "$STATUSBAR_HEADLESS_DIR"/*) ;; *) echo 'not the off-screen sway' >&2; exit 1 ;; esac
 export XDG_STATE_HOME="$STATUSBAR_HEADLESS_DIR/state" XDG_CONFIG_HOME="$STATUSBAR_HEADLESS_DIR/config"
 mkdir -p "$XDG_STATE_HOME" "$XDG_CONFIG_HOME"
-grep -q rustop-dialog "$STATUSBAR_HEADLESS_DIR/sway.config" || { echo 'for_window [app_id="me.olenik.rustop-dialog"] floating enable, move position center' >> "$STATUSBAR_HEADLESS_DIR/sway.config"; swaymsg reload; }
+grep -q me.olenik.rustop-dialog "$STATUSBAR_HEADLESS_DIR/sway.config" || { echo 'for_window [app_id="me.olenik.rustop-dialog"] floating enable, move position center' >> "$STATUSBAR_HEADLESS_DIR/sway.config"; swaymsg reload; }
 ```
 
 Every shell call that opens a window starts with `. $SCRATCH/offscreen.sh` on a line of its own. Look at a window with `grim $SCRATCH/shot.png` and the Read tool; click with `scripts/headless click X Y`, press Escape with `scripts/headless key` (another key: its evdev code as the argument). When a task is done: source the script once more and run `scripts/headless stop`. Only one task uses this sway at a time.
@@ -435,7 +435,7 @@ fn twenty_thousand_rows_filter_quickly() {
     let big: Vec<Vec<String>> = (0..20_000).map(|i| vec![format!("row {i}")]).collect();
     let mut l = List::new(vec!["x".into()], big, Select::One, vec![]);
     let t = std::time::Instant::now();
-    l.set_filter("1999"); assert_eq!(l.visible().len(), 11);
+    l.set_filter("1999"); assert_eq!(l.visible().len(), 12);   // 1999, 11999, 19990-19999
     assert!(t.elapsed() < std::time::Duration::from_millis(200));
 }
 ```
@@ -964,7 +964,7 @@ fn a_late_answer_for_another_folder_is_dropped() {
 fn twenty_thousand_files() {
     let entries: Vec<Entry> = (0..20_000).map(|i| Entry { name: format!("f{i}.txt").into(), dir: false, hidden: false, size: i, modified: None }).collect();
     let mut m = Model::new(Mode::Open, "/x".into(), vec![], 0); m.loaded("/x".as_ref(), Ok(entries));
-    let t = std::time::Instant::now(); m.set_typed("1999"); assert_eq!(m.visible().len(), 11);
+    let t = std::time::Instant::now(); m.set_typed("1999"); assert_eq!(m.visible().len(), 12);   // f1999, f11999, f19990-f19999
     assert!(t.elapsed() < std::time::Duration::from_millis(200));
 }
 ```
