@@ -62,9 +62,35 @@ pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
 
 /// Case-insensitive glob: `*`, `?`, `[abc]`, `[a-z]`. An empty pattern list matches everything.
 pub fn matches(patterns: &[String], name: &OsStr) -> bool {
-    let chars = |s: &str| s.to_lowercase().chars().collect::<Vec<_>>();
-    let name = chars(&name.to_string_lossy());
-    patterns.is_empty() || patterns.iter().any(|p| glob(&chars(p), &name))
+    let globs: Vec<Glob> = patterns.iter().map(|p| Glob::new(p)).collect();
+    any(&globs, &name.to_string_lossy().to_lowercase())
+}
+
+/// A pattern in lower case, ready to be compared with many names.
+enum Glob {
+    /// `*.png`: by far the most common, and much faster than the rest.
+    End(String),
+    Any(Vec<char>),
+}
+
+impl Glob {
+    fn new(pattern: &str) -> Glob {
+        let pattern = pattern.to_lowercase();
+        match pattern.strip_prefix('*').filter(|end| !end.contains(['*', '?', '['])) {
+            Some(end) => Glob::End(end.into()),
+            None => Glob::Any(pattern.chars().collect()),
+        }
+    }
+}
+
+/// `name` is in lower case.
+fn any(globs: &[Glob], name: &str) -> bool {
+    let mut chars = None;
+    globs.is_empty()
+        || globs.iter().any(|g| match g {
+            Glob::End(end) => name.ends_with(end.as_str()),
+            Glob::Any(pattern) => glob(pattern, chars.get_or_insert_with(|| name.chars().collect::<Vec<_>>())),
+        })
 }
 
 fn glob(pattern: &[char], name: &[char]) -> bool {
@@ -160,6 +186,8 @@ pub struct Model {
     lower: Vec<String>,
     error: Option<String>,
     filters: Vec<Filter>,
+    /// Per filter, its patterns.
+    globs: Vec<Vec<Glob>>,
     filter: usize,
     typed: String,
     show_hidden: bool,
@@ -180,6 +208,7 @@ impl Model {
             entries: Vec::new(),
             lower: Vec::new(),
             error: None,
+            globs: filters.iter().map(|f| f.patterns.iter().map(|p| Glob::new(p)).collect()).collect(),
             filters,
             filter: 0,
             typed: String::new(),
@@ -192,6 +221,17 @@ impl Model {
         };
         model.set_filter(filter);
         model
+    }
+
+    /// In another folder, as if it had been made there.
+    pub fn restart(&mut self, folder: PathBuf) {
+        self.history.clear();
+        self.folder = folder;
+        self.clear();
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
     }
 
     pub fn folder(&self) -> &Path {
@@ -283,6 +323,11 @@ impl Model {
         self.refilter();
     }
 
+    /// Whether hidden files are shown.
+    pub fn hidden(&self) -> bool {
+        self.show_hidden
+    }
+
     /// Again on the same key: the other direction.
     pub fn sort_by(&mut self, key: SortKey) {
         self.sort = (key, self.sort == (key, false));
@@ -315,11 +360,11 @@ impl Model {
 
     fn refilter(&mut self) {
         let typed = self.typed.to_lowercase();
-        let patterns = self.filters.get(self.filter).map_or(&[][..], |f| &f.patterns);
+        let globs = self.globs.get(self.filter).map_or(&[][..], Vec::as_slice);
         let folders_only = matches!(self.mode, Mode::Folder | Mode::Folders);
         let listed = |&i: &usize| {
             let e = &self.entries[i];
-            (self.show_hidden || !e.hidden) && self.lower[i].contains(&typed) && (e.dir || (!folders_only && matches(patterns, &e.name)))
+            (self.show_hidden || !e.hidden) && self.lower[i].contains(&typed) && (e.dir || (!folders_only && any(globs, &self.lower[i])))
         };
         self.shown = self.order.iter().copied().filter(listed).collect();
     }
@@ -345,11 +390,16 @@ impl Model {
         self.selection.contains(name)
     }
 
-    fn chosen(&self) -> impl Iterator<Item = &Entry> {
-        self.shown.iter().map(|&i| &self.entries[i]).filter(|e| self.selection.contains(&e.name))
+    pub fn select_none(&mut self) {
+        self.selection.clear();
     }
 
     /// The selected entries that are listed, in the order listed.
+    pub fn chosen(&self) -> impl Iterator<Item = &Entry> {
+        self.shown.iter().map(|&i| &self.entries[i]).filter(|e| self.selection.contains(&e.name))
+    }
+
+    /// Where the chosen entries are.
     pub fn selected(&self) -> Vec<PathBuf> {
         self.chosen().map(|e| self.folder.join(&e.name)).collect()
     }
@@ -476,7 +526,9 @@ mod tests {
         assert_eq!(names(&m), ["sub", "b.png"]);
         m.set_filter(1);
         assert_eq!(names(&m), ["sub", "A.txt", "b.png"]);
+        assert!(!m.hidden());
         m.toggle_hidden();
+        assert!(m.hidden());
         assert_eq!(names(&m), ["sub", ".hid", "A.txt", "b.png"]);
         m.sort_by(SortKey::Size);
         assert_eq!(names(&m), ["sub", "b.png", ".hid", "A.txt"]);
@@ -616,5 +668,20 @@ mod tests {
         m.set_typed("1999");
         assert_eq!(m.visible().len(), 12); // f1999, f11999, f19990-f19999
         assert!(t.elapsed() < std::time::Duration::from_millis(200));
+    }
+
+    #[test]
+    fn many_patterns_refilter_quickly() {
+        let entries: Vec<Entry> = (0..20_000).map(|i| entry(&format!("Picture {i}.EXT{}", i % 40), false, i)).collect();
+        let patterns = |range: std::ops::Range<u32>| range.map(|i| format!("*.Ext{i}")).collect();
+        let filters = vec![Filter { name: "a".into(), patterns: patterns(50..80) }, Filter { name: "b".into(), patterns: patterns(10..40) }];
+        let mut m = Model::new(Mode::Open, "/x".into(), filters, 0);
+        m.loaded("/x".as_ref(), Ok(entries));
+        assert!(m.visible().is_empty());
+        let t = std::time::Instant::now();
+        m.set_filter(1);
+        let took = t.elapsed();
+        assert_eq!(m.visible().len(), 15_000);
+        assert!(took < std::time::Duration::from_millis(200), "{took:?}");
     }
 }

@@ -12,6 +12,7 @@ use crate::request::{Dialog, Fail, How, Value};
 use args::{Mode, Read};
 use feed::Stdin;
 use chrono::Datelike;
+use std::ffi::OsString;
 use std::io::{BufReader, Write};
 use std::time::Duration;
 
@@ -67,6 +68,7 @@ Modes:
   --calendar                               ask for a date
   --color-selection                        ask for a colour
   --list                                   choose from a list
+  --file-selection                         choose files or folders
   --forms                                  fill in several fields
   --text-info                              show or edit a text
   --progress                               show how far something is
@@ -77,7 +79,7 @@ Every mode takes --title, --width, --height, --timeout, --ok-label, --cancel-lab
 --extra-button. The dialogs are drawn by rustop-dialog; the options are zenity's.
 ";
 
-pub fn parse(dialect: Dialect, args: &[String], env: &Env) -> Result<Invocation, Fail> {
+pub fn parse(dialect: Dialect, args: &[OsString], env: &Env) -> Result<Invocation, Fail> {
     let out = |options: &args::Options| print::Out::new(dialect, options, env);
     let invocation = |action, out, warnings| Invocation { dialect, action, out, warnings, stdin: Stdin::None, auto_kill: false };
     // Before the options are read: what comes with these is not in the table.
@@ -184,13 +186,8 @@ fn notify(dialect: Dialect, (title, body, icon): (String, String, String), liste
     print::code(&env.vars, "TIMEOUT", 5)
 }
 
-/// What the caller gave after the front-end's name, byte for byte.
-fn original() -> Vec<std::ffi::OsString> {
-    std::env::args_os().skip(2).collect()
-}
-
 /// The process: parse, warnings to stderr, show, print, exit code.
-pub fn main(dialect: Dialect, args: Vec<String>) -> i32 {
+pub fn main(dialect: Dialect, args: &[OsString]) -> i32 {
     let caller = parent();
     // Whoever reads the output may be gone.
     let print = |bytes: &[u8]| {
@@ -200,7 +197,7 @@ pub fn main(dialect: Dialect, args: Vec<String>) -> i32 {
     let now = chrono::Local::now();
     let vars = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.to_string_lossy().into_owned())));
     let env = Env { vars: vars.collect(), today: (now.year(), now.month(), now.day()) };
-    let invocation = match parse(dialect, &args, &env) {
+    let invocation = match parse(dialect, args, &env) {
         Ok(invocation) => invocation,
         Err(fail) => {
             complain(&fail.stderr);
@@ -216,8 +213,8 @@ pub fn main(dialect: Dialect, args: Vec<String>) -> i32 {
         }
         Action::Notify { title, body, icon, listen, timeout } => return notify(dialect, (title, body, icon), listen, timeout, &env),
         Action::HandOver => {
-            let e = handover::exec(dialect.name(), &original());
-            let flag = args::rarity(&args).unwrap_or_default();
+            let e = handover::exec(dialect.name(), args);
+            let flag = args::rarity(args).unwrap_or_default();
             complain(&if e.kind() == std::io::ErrorKind::NotFound {
                 format!("rustop-dialog: qarma is not installed, and {flag} is not built in\n")
             } else {
@@ -247,7 +244,7 @@ pub fn main(dialect: Dialect, args: Vec<String>) -> i32 {
         // No window: the real program, if there is one. Nothing has been read from stdin, as the
         // feeder starts with the window.
         Err(e) => {
-            handover::exec(dialect.name(), &original());
+            handover::exec(dialect.name(), args);
             complain(&format!("rustop-dialog: {e}\n"));
             1
         }
@@ -258,7 +255,9 @@ pub fn main(dialect: Dialect, args: Vec<String>) -> i32 {
 mod tests {
     use super::print::output;
     use super::*;
-    use crate::request::{Answer, Field, How, Icon, Kind, List, Number, Select, Text, Value};
+    use crate::request::{Answer, Button, Field, FilesMode, Filter, How, Icon, Kind, List, Number, Select, Text, Value};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
 
     const UNAVAILABLE: &str = "This option is not available. Please see --help for all possible usages.\n";
     const TWO: &str = "Two or more dialog options specified\n";
@@ -269,11 +268,14 @@ mod tests {
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
     }
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
     fn p(args: &[&str]) -> Result<Invocation, Fail> {
-        parse(Dialect::Zenity, &strings(args), &env())
+        parse(Dialect::Zenity, &os(args), &env())
     }
     fn q(args: &[&str]) -> Invocation {
-        parse(Dialect::Qarma, &strings(args), &env()).unwrap()
+        parse(Dialect::Qarma, &os(args), &env()).unwrap()
     }
     fn dialog(inv: &Invocation) -> &Dialog {
         let Action::Show(d) = &inv.action else { panic!("{:?}", inv.action) };
@@ -451,10 +453,77 @@ mod tests {
     }
 
     #[test]
-    fn later_modes_are_known_but_not_available() {
-        for args in [&["--file-selection", "--save", "--filename=x", "--separator=,", "--file-filter=*.a", "--multiple"][..], &["--about"]] {
-            assert_eq!(stderr(args), UNAVAILABLE, "{args:?}");
+    fn about_is_known_but_not_available() {
+        assert_eq!(stderr(&["--about"]), UNAVAILABLE);
+    }
+
+    #[test]
+    fn file_selection_modes_and_filters() {
+        let f = |a: &[&str]| { let Action::Show(d) = p(a).unwrap().action else { panic!() }; let Kind::Files(f) = d.kind else { panic!() }; f };
+        assert_eq!(f(&["--file-selection"]).mode, FilesMode::Open);
+        assert_eq!(f(&["--file-selection", "--multiple", "--directory"]).mode, FilesMode::Folders);
+        assert_eq!(f(&["--file-selection", "--multiple", "--save"]).mode, FilesMode::OpenMany);
+        assert_eq!(f(&["--file-selection", "--save", "--directory"]).mode, FilesMode::Save);
+        let x = f(&["--file-selection", "--file-filter=Pictures | *.png *.jpg", "--file-filter=*.txt", "--filename=/tmp/dir/name.txt"]);
+        assert_eq!(x.filters, [Filter { name: "Pictures".into(), patterns: vec!["*.png".into(), "*.jpg".into()] }, Filter { name: "*.txt".into(), patterns: vec!["*.txt".into()] }]);
+        assert_eq!((x.folder, x.name), (Some("/tmp/dir".into()), Some("name.txt".into())));
+        let y = f(&["--file-selection", "--filename=/tmp/dir/"]);
+        assert_eq!((y.folder, y.name), (Some("/tmp/dir".into()), None));
+        assert_eq!(p(&["--file-selection", "--cancel-label=x"]).unwrap_err().code, 255);
+    }
+
+    #[test]
+    fn file_selection_output() {
+        let a = Answer { how: How::Ok, dont_again: false, value: Value::Files { paths: vec!["/a b".into(), "/c".into()], filter: 0 } };
+        assert_eq!(out(&["--file-selection", "--multiple"], a.clone()).0, b"/a b|/c\n");
+        assert_eq!(out(&["--file-selection", "--multiple", "--separator=\\n"], a.clone()).0, b"/a b\\n/c\n");
+        assert_eq!(out(&["--file-selection"], Answer { how: How::Timeout, ..a.clone() }), (vec![], 5));
+        // Closing it counts as Cancel.
+        let env = Env { vars: vec![("ZENITY_CANCEL".into(), "7".into()), ("ZENITY_ESC".into(), "9".into())], ..env() };
+        let inv = parse(Dialect::Zenity, &os(&["--file-selection"]), &env).unwrap();
+        for how in [How::Cancel, How::Closed] {
+            assert_eq!(output(&inv.out, &Answer { how, ..a.clone() }, dialog(&inv)), (vec![], 7));
         }
+        let odd = |bytes: &[u8]| std::path::PathBuf::from(OsStr::from_bytes(bytes));
+        let a = ok(Value::Files { paths: vec![odd(b"/\xff\xfe.png"), odd(b"/b\n")], filter: 0 });
+        assert_eq!(out(&["--file-selection", "--multiple"], a).0, b"/\xff\xfe.png|/b\n\n");
+    }
+
+    #[test]
+    fn file_selection_names_and_buttons() {
+        let files = |d: &Dialog| { let Kind::Files(f) = &d.kind else { panic!() }; f.clone() };
+        let f = |name: &str| { let f = files(&show(&["--file-selection", "--filename", name])); (f.folder, f.name) };
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(f("name.txt"), (None, Some("name.txt".into())));
+        assert_eq!(f("sub/name.txt"), (Some(here.join("sub")), Some("name.txt".into())));
+        assert_eq!(f("./"), (Some(here.clone()), None));
+        assert_eq!(f("/tmp/."), (Some("/tmp".into()), None));
+        assert_eq!(f("/name"), (Some("/".into()), Some("name".into())));
+        assert_eq!(f("file:///a%20b/c%23"), (Some("/a b".into()), Some("c#".into())));
+        assert_eq!(f(""), (None, None));
+        // The folder's bytes stay as they are.
+        for args in [vec![OsStr::from_bytes(b"--filename=/\xff/=/")], vec![OsStr::new("--filename"), OsStr::from_bytes(b"/\xff/=/")]] {
+            let args: Vec<OsString> = std::iter::once("--file-selection".into()).chain(args.into_iter().map(OsString::from)).collect();
+            let inv = parse(Dialect::Zenity, &args, &env()).unwrap();
+            assert_eq!(files(dialog(&inv)).folder.unwrap().as_os_str().as_bytes(), b"/\xff/=");
+        }
+
+        let d = show(&["--file-selection", "--save", "--title=T", "--ok-label=_Keep", "--width=300"]);
+        let button = |label: &str, how| Button { label: label.into(), how };
+        assert_eq!((d.title.as_str(), d.default, d.width), ("T", Some(1), None));
+        assert_eq!(d.buttons, [button("Cancel", How::Cancel), button("Keep", How::Ok)]);
+        assert_eq!(show(&["--file-selection", "--save"]).buttons[1].label, "Save");
+        assert_eq!(show(&["--file-selection", "--directory"]).buttons[1].label, "Open");
+        let inv = p(&["--file-selection", "--extra-button=x", "--confirm-overwrite"]).unwrap();
+        assert_eq!(dialog(&inv).buttons.len(), 2);
+        assert_eq!(inv.warnings, [
+            "Warning: --confirm-overwrite is deprecated and will be removed in a future version of zenity. Ignoring.\n",
+            "Warning: the --extra-button option for --file-selection is deprecated and will be removed in a future version of zenity. Ignoring.\n",
+        ]);
+
+        let mode = |args: &[&str]| files(dialog(&q(&[&["--file-selection"], args].concat()))).mode;
+        assert_eq!(mode(&["--multiple", "--directory"]), FilesMode::Folder);
+        assert_eq!(mode(&["--directory", "--multiple", "--confirm-overwrite", "--preview-images=9"]), FilesMode::OpenMany);
     }
 
     #[test]
@@ -675,19 +744,19 @@ mod tests {
     #[test]
     fn exit_codes_from_the_environment() {
         let env = Env { vars: vec![("ZENITY_CANCEL".into(), "7".into()), ("DIALOG_ESC".into(), "9x".into()), ("ZENITY_TIMEOUT".into(), "junk".into())], today: (2026, 12, 28) };
-        let inv = parse(Dialect::Zenity, &["--entry".to_string()], &env).unwrap();
+        let inv = parse(Dialect::Zenity, &os(&["--entry"]), &env).unwrap();
         let Action::Show(d) = &inv.action else { panic!() };
         let code = |h| output(&inv.out, &Answer { how: h, value: Value::None, dont_again: false }, d).1;
         assert_eq!((code(How::Cancel), code(How::Closed), code(How::Timeout)), (7, 9, 0));
 
         let vars = [("DIALOG_OK", "3"), ("ZENITY_OK", " -4"), ("DIALOG_EXTRA", "+8"), ("ZENITY_ERROR", "6")];
         let env = Env { vars: vars.map(|(k, v)| (k.into(), v.into())).into(), ..env };
-        let inv = parse(Dialect::Qarma, &strings(&["--entry"]), &env).unwrap();
+        let inv = parse(Dialect::Qarma, &os(&["--entry"]), &env).unwrap();
         let code = |how| output(&inv.out, &Answer { how, ..Default::default() }, dialog(&inv)).1;
         assert_eq!((code(How::Ok), code(How::Extra(0)), code(How::Cancel)), (-4, 8, 1));
         // Only an error in what the dialog is to show has a variable, not one in the options.
-        assert_eq!(parse(Dialect::Zenity, &strings(&["--scale", "--value=-1"]), &env).unwrap_err().code, 6);
-        assert_eq!(parse(Dialect::Zenity, &strings(&["--bogus"]), &env).unwrap_err().code, 255);
+        assert_eq!(parse(Dialect::Zenity, &os(&["--scale", "--value=-1"]), &env).unwrap_err().code, 6);
+        assert_eq!(parse(Dialect::Zenity, &os(&["--bogus"]), &env).unwrap_err().code, 255);
     }
 
     #[test]
@@ -726,7 +795,7 @@ mod tests {
         let inv = q(&["--entry", "--cancel-label="]);
         assert_eq!((dialog(&inv).buttons.len(), dialog(&inv).default), (1, Some(0)));
         assert!(matches!(dialog(&q(&["--info", "--window-icon=x"])).kind, Kind::Message { icon: Icon::Info, .. }));
-        assert_eq!(parse(Dialect::Qarma, &strings(&["--bogus"]), &env()).unwrap_err().code, 255);
+        assert_eq!(parse(Dialect::Qarma, &os(&["--bogus"]), &env()).unwrap_err().code, 255);
     }
 
     #[test]
@@ -934,7 +1003,7 @@ mod tests {
         assert_eq!(out(&["--text-info"], ok(Value::None)), (vec![], 0));
         // Closing it counts as Cancel.
         let env = Env { vars: vec![("ZENITY_CANCEL".into(), "7".into()), ("ZENITY_ESC".into(), "9".into())], ..env() };
-        let inv = parse(Dialect::Zenity, &strings(&["--text-info"]), &env).unwrap();
+        let inv = parse(Dialect::Zenity, &os(&["--text-info"]), &env).unwrap();
         assert_eq!(output(&inv.out, &Answer::default(), dialog(&inv)).1, 7);
     }
 
@@ -988,7 +1057,7 @@ mod tests {
 
     #[test]
     fn qarma_hands_its_rarities_over() {
-        let q = |a: &[&str]| parse(Dialect::Qarma, &strings(a), &env());
+        let q = |a: &[&str]| parse(Dialect::Qarma, &os(a), &env());
         assert!(matches!(q(&["--font-selection"]).unwrap().action, Action::HandOver));
         assert!(matches!(q(&["--dzen", "-p"]).unwrap().action, Action::HandOver));
         assert!(matches!(q(&["--title=t", "--dzen", "-fg", "red"]).unwrap().action, Action::HandOver));
@@ -1008,7 +1077,7 @@ mod tests {
         assert!(matches!(entry(&["--entry", "--int=0x10"]), Kind::Entry { number: Some(Number::Int(16)), .. }));
         assert!(matches!(entry(&["--entry", "--int=1", "--float=-2.5"]), Kind::Entry { number: Some(Number::Float(x)), .. } if x == -2.5));
         for bad in ["--int=x", "--float=x", "--float=inf"] {
-            assert_eq!(parse(Dialect::Qarma, &strings(&["--entry", bad]), &env()).unwrap_err().stderr, UNAVAILABLE, "{bad}");
+            assert_eq!(parse(Dialect::Qarma, &os(&["--entry", bad]), &env()).unwrap_err().stderr, UNAVAILABLE, "{bad}");
         }
         assert!(matches!(entry(&["--password", "--username", "--prompt=Who?"]), Kind::Password { text, username: true, .. } if text.s == "Who?"));
         let accepted = ["--selectable-labels", "--pos=+1-2", "--popup", "--class=c", "--name=n", "--custom-palette=a.gpl", "--preview-images=64"];

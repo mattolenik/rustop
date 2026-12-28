@@ -2,9 +2,13 @@
 
 use super::args::{Mode, Options, unavailable};
 use super::{Action, Dialect, Env, colour, feed, print};
-use crate::request::{Button, Dialog, Fail, Field, How, Icon, Kind, List, Number, Select, Text};
+use crate::request::{Button, Dialog, Fail, Field, Files, FilesMode, Filter, How, Icon, Kind, List, Number, Select, Text};
 use crate::text::compress;
+use rustop_common::dialog::files::{absolute, places};
 use rustop_common::dialog::{calendar, markup};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnings: &mut Vec<String>) -> Result<Dialog, Fail> {
     let zenity = dialect == Dialect::Zenity;
@@ -114,10 +118,10 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
             ("Progress", kind)
         }
         Mode::TextInfo => {
-            let file = options.last("filename").map(|name| match std::fs::read(name) {
+            let file = options.filename.as_ref().map(|name| match std::fs::read(name) {
                 Ok(bytes) => feed::decode_all(&bytes),
                 Err(e) => {
-                    warnings.push(format!("Cannot open file '{name}': {e}\n"));
+                    warnings.push(format!("Cannot open file '{}': {e}\n", name.display()));
                     String::new()
                 }
             });
@@ -142,13 +146,27 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
             }
             ("", Kind::Form { text, fields: if zenity { fields(options) } else { qarma_fields(options) } })
         }
-        Mode::FileSelection | Mode::Notification | Mode::About | Mode::Version => return Err(unavailable()),
+        Mode::FileSelection => {
+            if zenity && options.has("extra-button") {
+                warnings.push("Warning: the --extra-button option for --file-selection is deprecated and will be removed in a future version of zenity. Ignoring.\n".into());
+            }
+            let files = files(dialect, options);
+            let title = match files.mode {
+                FilesMode::Open => "Open File",
+                FilesMode::OpenMany => "Open Files",
+                FilesMode::Save => "Save File",
+                FilesMode::Folder => "Select Folder",
+                FilesMode::Folders => "Select Folders",
+            };
+            (title, Kind::Files(files))
+        }
+        Mode::Notification | Mode::About | Mode::Version => return Err(unavailable()),
     };
 
-    let buttons = buttons(dialect, mode, options);
+    let buttons = if let Kind::Files(files) = &kind { files.buttons() } else { buttons(dialect, mode, options) };
     let default = if mode == Mode::Question && options.has("default-cancel") { How::Cancel } else { How::Ok };
-    // zenity opens these two at their own size, whatever was asked.
-    let sized = !matches!(mode, Mode::Password | Mode::ColorSelection);
+    // zenity opens these at their own size, whatever was asked.
+    let sized = !matches!(mode, Mode::Password | Mode::ColorSelection | Mode::FileSelection);
     let positive = |name: &str| options.int(name).filter(|n| *n > 0);
     let size = |name: &str| positive(name).filter(|_| sized).map(|n| n as f32);
     Ok(Dialog {
@@ -208,6 +226,50 @@ fn list(dialect: Dialect, text: Text, options: &Options, env: &Env) -> Result<Li
         editable: options.has("editable"),
         columns,
     })
+}
+
+fn files(dialect: Dialect, options: &Options) -> Files {
+    let mode = if dialect == Dialect::Qarma {
+        // The last one counts.
+        let mode = |(option, _)| match option {
+            "multiple" => Some(FilesMode::OpenMany),
+            "directory" => Some(FilesMode::Folder),
+            "save" => Some(FilesMode::Save),
+            _ => None,
+        };
+        options.given().filter_map(mode).last().unwrap_or_default()
+    } else {
+        match (options.has("multiple"), options.has("save"), options.has("directory")) {
+            (true, _, true) => FilesMode::Folders,
+            (true, ..) => FilesMode::OpenMany,
+            (_, true, _) => FilesMode::Save,
+            (.., true) => FilesMode::Folder,
+            _ => FilesMode::Open,
+        }
+    };
+    let filter = |given: &str| {
+        let (name, patterns) = given.split_once('|').unwrap_or((given, given));
+        Filter { name: name.trim().into(), patterns: patterns.split_whitespace().map(str::to_owned).collect() }
+    };
+    let (folder, name) = options.filename.as_deref().map(place).unwrap_or_default();
+    Files {
+        mode,
+        folder,
+        name,
+        filters: options.all("file-filter").map(filter).collect(),
+        filter: 0,
+        accept: options.last("ok-label").map(without_mnemonic),
+    }
+}
+
+/// `--filename`'s folder and name: a path or a URI, of which either can be missing.
+fn place(given: &OsStr) -> (Option<PathBuf>, Option<String>) {
+    let uri = given.to_str().and_then(places::from_uri);
+    let bytes = uri.as_deref().map_or(given, Path::as_os_str).as_bytes();
+    let (folder, name) = bytes.split_at(bytes.iter().rposition(|b| *b == b'/').map_or(0, |slash| slash + 1));
+    let (folder, name) = if matches!(name, b"." | b"..") { (bytes, &b""[..]) } else { (folder, name) };
+    let folder = (!folder.is_empty()).then(|| absolute(Path::new(OsStr::from_bytes(folder))));
+    (folder, (!name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned()))
 }
 
 /// The parts between the bars; an empty text has none.

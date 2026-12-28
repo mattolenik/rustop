@@ -401,29 +401,10 @@ impl List {
 
     fn header_row(&mut self, ui: &mut egui::Ui, columns: &[(usize, f32, f32)]) {
         let (_, row) = ui.allocate_space(vec2(ui.available_width(), row_height(ui) - 4.0));
-        let t = cur();
         for (n, &(column, left, right)) in columns.iter().enumerate() {
             let rect = Rect::from_x_y_ranges(row.left() + left..=row.left() + right, row.y_range());
-            let response = ui.interact(rect, ui.scope_id().with(("header", column)), Sense::click());
-            let name = &self.columns[column];
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-            let color = if response.hovered() || response.has_focus() { t.text } else { t.dim };
-            let sorted = self.sort.filter(|(c, _)| *c == column);
-            let mut text = rect;
-            if let Some((_, descending)) = sorted {
-                text.max.x -= ARROW;
-                let (drawn, _) = cell(ui, text, name, color, n > 0);
-                let at = pos2(drawn.right() + ARROW / 2.0 + 1.0, rect.center().y);
-                let up = if descending { -1.0 } else { 1.0 };
-                let corners = vec![at + vec2(-3.5, 2.0 * up), at + vec2(3.5, 2.0 * up), at + vec2(0.0, -2.5 * up)];
-                ui.painter().add(Shape::convex_polygon(corners, color, Stroke::NONE));
-            } else {
-                cell(ui, text, name, color, n > 0);
-            }
-            if response.has_focus() {
-                ui.painter().rect_stroke(rect.expand2(vec2(4.0, 0.0)), 4.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
-            }
-            if response.clicked() {
+            let sorted = self.sort.filter(|(c, _)| *c == column).map(|(_, descending)| descending);
+            if header(ui, ui.scope_id().with(("header", column)), rect, &self.columns[column], sorted, n > 0) {
                 self.sort_by(column);
                 ui.ctx().request_repaint();
             }
@@ -554,7 +535,7 @@ fn font(ui: &egui::Ui) -> egui::FontId {
     egui::TextStyle::Body.resolve(ui.style())
 }
 
-fn row_height(ui: &egui::Ui) -> f32 {
+pub(super) fn row_height(ui: &egui::Ui) -> f32 {
     ui.text_style_height(&egui::TextStyle::Body).ceil() + 9.0
 }
 
@@ -587,8 +568,32 @@ fn fit(natural: &[f32], room: f32) -> Vec<f32> {
     natural.iter().map(|w| w.min(most)).collect()
 }
 
+/// A column's title, with an arrow if the rows are sorted by it: `Some(true)` is descending. True
+/// when it was clicked.
+pub(super) fn header(ui: &egui::Ui, id: Id, rect: Rect, name: &str, sorted: Option<bool>, at_right: bool) -> bool {
+    let t = cur();
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let color = if response.hovered() || response.has_focus() { t.text } else { t.dim };
+    let mut text = rect;
+    if let Some(descending) = sorted {
+        text.max.x -= ARROW;
+        let (drawn, _) = cell(ui, text, name, color, at_right);
+        let at = pos2(drawn.right() + ARROW / 2.0 + 1.0, rect.center().y);
+        let up = if descending { -1.0 } else { 1.0 };
+        let corners = vec![at + vec2(-3.5, 2.0 * up), at + vec2(3.5, 2.0 * up), at + vec2(0.0, -2.5 * up)];
+        ui.painter().add(Shape::convex_polygon(corners, color, Stroke::NONE));
+    } else {
+        cell(ui, text, name, color, at_right);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect.expand2(vec2(4.0, 0.0)), 4.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
+    }
+    response.clicked()
+}
+
 /// One line of text in `rect`, at its left or right. Where it is, and whether it was cut off.
-fn cell(ui: &egui::Ui, rect: Rect, text: &str, color: Color32, right: bool) -> (Rect, bool) {
+pub(super) fn cell(ui: &egui::Ui, rect: Rect, text: &str, color: Color32, right: bool) -> (Rect, bool) {
     let mut job = egui::text::LayoutJob::simple_singleline(start(text), font(ui), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
     let galley = ui.fonts_mut(|f| f.layout_job(job));

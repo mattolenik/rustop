@@ -1,6 +1,7 @@
 //! The window every dialog is drawn in: title, buttons, timeout, Escape, Enter and size. What is
 //! between the title and the buttons is a [`View`].
 
+mod files;
 mod lines;
 mod list;
 mod more;
@@ -65,6 +66,13 @@ pub struct Hooks {
 pub trait View {
     fn ui(&mut self, ui: &mut egui::Ui) -> Event;
     fn value(&self) -> Value;
+    /// Called before the default button or a click on one ends the dialog with `How::Ok`. False: it
+    /// goes on, because there is nothing to accept yet or a question to answer first.
+    fn accept(&mut self) -> bool {
+        true
+    }
+    /// Drawn in the room to the left of the buttons.
+    fn footer(&mut self, _ui: &mut egui::Ui) {}
     /// Also called while the window is hidden, when `ui` is not.
     fn update(&mut self, _u: Update) -> Event {
         Event::None
@@ -99,24 +107,9 @@ pub enum Event {
     Answer(How),
 }
 
-/// The kind's name, until its own view is built (Task 10).
-struct Placeholder(String);
-
-impl View for Placeholder {
-    fn ui(&mut self, ui: &mut egui::Ui) -> Event {
-        ui.label(&self.0);
-        Event::None
-    }
-    fn value(&self) -> Value {
-        Value::None
-    }
-}
-
 fn view(kind: &Kind) -> Box<dyn View> {
-    simple::view(kind).or_else(|| list::view(kind)).or_else(|| more::view(kind)).unwrap_or_else(|| {
-        let name = format!("{kind:?}");
-        Box::new(Placeholder(name.split([' ', '(']).next().unwrap_or_default().into()))
-    })
+    let view = simple::view(kind).or_else(|| list::view(kind)).or_else(|| more::view(kind)).or_else(|| files::view(kind));
+    view.expect("each kind has its view")
 }
 
 /// The Wayland bindings panic on a NUL, which JSON can carry.
@@ -183,10 +176,16 @@ impl App {
         }
     }
 
+    fn press(&mut self, ctx: &egui::Context, how: How) {
+        if how != How::Ok || self.view.accept() {
+            self.answer(ctx, how);
+        }
+    }
+
     fn press_default(&mut self, ctx: &egui::Context) {
         let button = self.dialog.default.and_then(|i| self.dialog.buttons.get(i));
         if let Some(how) = button.map(|b| b.how.clone()).filter(|how| self.view.enabled(how)) {
-            self.answer(ctx, how);
+            self.press(ctx, how);
         }
     }
 }
@@ -244,7 +243,7 @@ impl eframe::App for App {
             changed(&self.view.value());
         }
         if let Some(how) = drawn.pressed {
-            self.answer(&ctx, how);
+            self.press(&ctx, how);
         } else if let Event::Answer(how) = drawn.event {
             self.answer(&ctx, how);
         } else if enter || matches!(drawn.event, Event::Accept) {
@@ -300,6 +299,12 @@ fn draw(ui: &mut egui::Ui, dialog: &Dialog, view: &mut dyn View) -> Drawn {
         if !dialog.buttons.is_empty() {
             let row = Rect::from_min_max(egui::pos2(all.left(), body.bottom() + GAP), all.max);
             let labels: Vec<String> = dialog.buttons.iter().map(|b| b.label.clone()).collect();
+            let mut footer = row;
+            footer.max.x -= frame::width(ui, "", &labels) + 2.0 * GAP;
+            if footer.width() > 0.0 {
+                let left = egui::Layout::left_to_right(egui::Align::Center);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(footer).layout(left), |ui| view.footer(ui));
+            }
             let enabled: Vec<bool> = dialog.buttons.iter().map(|b| view.enabled(&b.how)).collect();
             let clicked = ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| frame::button_row(ui, &labels, dialog.default, &enabled)).inner;
             pressed = pressed.or(clicked.map(|i| dialog.buttons[i].how.clone()));

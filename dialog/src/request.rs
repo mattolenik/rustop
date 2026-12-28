@@ -156,7 +156,17 @@ pub struct Files {
     pub name: Option<String>,
     pub filters: Vec<Filter>,
     pub filter: usize,
+    /// The label of the button that accepts, if it is not Open or Save.
     pub accept: Option<String>,
+}
+
+impl Files {
+    /// Cancel, and the one that accepts.
+    pub fn buttons(&self) -> Vec<Button> {
+        let accept = self.accept.as_deref().filter(|label| !label.is_empty());
+        let accept = accept.unwrap_or(if self.mode == FilesMode::Save { "Save" } else { "Open" });
+        vec![Button { label: "Cancel".into(), how: How::Cancel }, Button { label: accept.into(), how: How::Ok }]
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

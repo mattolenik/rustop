@@ -4,6 +4,7 @@ use super::args::Options;
 use super::{Dialect, Env, How, Value, colour};
 use crate::request::{Answer, Dialog, Field, Kind, List, Number};
 use crate::text;
+use std::os::unix::ffi::OsStrExt;
 
 /// What the options say about the output.
 #[derive(Debug)]
@@ -56,19 +57,25 @@ pub fn output(out: &Out, answer: &Answer, dialog: &Dialog) -> (Vec<u8>, i32) {
     let (what, default) = match answer.how {
         How::Ok => ("OK", 0),
         How::No | How::Cancel => ("CANCEL", 1),
-        // zenity's text view knows no Escape of its own.
-        How::Closed if matches!(dialog.kind, Kind::TextView { .. }) => ("CANCEL", 1),
+        // zenity's text view and file chooser know no Escape of their own.
+        How::Closed if matches!(dialog.kind, Kind::TextView { .. } | Kind::Files(_)) => ("CANCEL", 1),
         How::Closed => ("ESC", 1),
         How::Timeout => ("TIMEOUT", 5),
         How::Extra(_) => ("EXTRA", 1),
     };
+    let code = code(&out.vars, what, default);
+    if let (How::Ok, Value::Files { paths, .. }) = (&answer.how, &answer.value) {
+        // Names are bytes, and here the separator is not unescaped.
+        let paths: Vec<&[u8]> = paths.iter().map(|p| p.as_os_str().as_bytes()).collect();
+        return ([&paths.join(out.separator.as_bytes())[..], b"\n"].concat(), code);
+    }
     let text = match answer.how {
         How::Extra(i) => out.extra.get(i).map(|label| format!("{label}\n")).unwrap_or_default(),
-        How::Timeout if matches!(dialog.kind, Kind::Password { .. } | Kind::Color { .. }) => String::new(),
+        How::Timeout if matches!(dialog.kind, Kind::Password { .. } | Kind::Color { .. } | Kind::Files(_)) => String::new(),
         How::Ok | How::Timeout => value(out, &answer.value, &dialog.kind),
         How::No | How::Cancel | How::Closed => String::new(),
     };
-    (text.into_bytes(), code(&out.vars, what, default))
+    (text.into_bytes(), code)
 }
 
 fn value(out: &Out, value: &Value, kind: &Kind) -> String {

@@ -2,6 +2,8 @@
 
 use super::Dialect;
 use crate::request::Fail;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -184,12 +186,12 @@ const QARMA: &[Opt] = &[
 ];
 
 /// qarma's own modes, which only the real one has: the flag, if it is the first mode on the line.
-pub fn rarity(args: &[String]) -> Option<&'static str> {
-    let mut names = args.iter().filter_map(|arg| arg.strip_prefix("--")).map(|long| long.split_once('=').map_or(long, |(name, _)| name));
-    names.find_map(|name| match name {
+pub fn rarity(args: &[OsString]) -> Option<&'static str> {
+    let names = args.iter().map(|arg| arg.to_string_lossy());
+    names.filter_map(|arg| arg.strip_prefix("--").map(|long| long.split_once('=').map_or(long, |(name, _)| name).to_owned())).find_map(|name| match name.as_str() {
         "font-selection" => Some(Some("--font-selection")),
         "dzen" => Some(Some("--dzen")),
-        _ => find(Dialect::Qarma, name).filter(|o| matches!(o.arg, Arg::Mode(_))).map(|_| None),
+        name => find(Dialect::Qarma, name).filter(|o| matches!(o.arg, Arg::Mode(_))).map(|_| None),
     })?
 }
 
@@ -210,6 +212,8 @@ pub fn unavailable() -> Fail {
 pub struct Options {
     given: Vec<(&'static Opt, String)>,
     pub positionals: Vec<String>,
+    /// `--filename`'s value, byte for byte.
+    pub filename: Option<OsString>,
 }
 
 impl Options {
@@ -236,24 +240,30 @@ pub enum Read {
     Options(Options),
 }
 
-pub fn read(dialect: Dialect, args: &[String]) -> Result<Read, Fail> {
+pub fn read(dialect: Dialect, args: &[OsString]) -> Result<Read, Fail> {
     let mut options = Options::default();
     let mut args = args.iter();
-    while let Some(arg) = args.next() {
+    while let Some(given) = args.next() {
+        let arg = given.to_string_lossy();
         if arg == "--" {
-            options.positionals.extend(args.by_ref().cloned());
+            options.positionals.extend(args.by_ref().map(|a| a.to_string_lossy().into_owned()));
         } else if let Some(long) = arg.strip_prefix("--") {
             if help(long) {
                 return Ok(Read::Help);
             }
-            let (name, value) = long.split_once('=').map_or((long, None), |(name, value)| (name, Some(value)));
+            let name = long.split_once('=').map_or(long, |(name, _)| name);
+            let value = given.as_bytes().iter().position(|b| *b == b'=').map(|at| OsStr::from_bytes(&given.as_bytes()[at + 1..]));
             let opt = find(dialect, name).ok_or_else(unavailable)?;
             let value = match (opt.arg, value) {
                 // `--info=x` is accepted.
-                (Arg::Mode(_) | Arg::Flag, _) => String::new(),
-                (_, Some(value)) => value.into(),
-                (_, None) => args.next().ok_or_else(unavailable)?.clone(),
+                (Arg::Mode(_) | Arg::Flag, _) => OsStr::new(""),
+                (_, Some(value)) => value,
+                (_, None) => args.next().ok_or_else(unavailable)?,
             };
+            if opt.name == "filename" {
+                options.filename = Some(value.into());
+            }
+            let value = value.to_string_lossy().into_owned();
             if matches!(opt.arg, Arg::Int) && int(&value).is_none() {
                 return Err(unavailable());
             }
@@ -263,7 +273,7 @@ pub fn read(dialect: Dialect, args: &[String]) -> Result<Read, Fail> {
         } else if arg.len() > 1 && arg.starts_with('-') {
             return Err(unavailable());
         } else {
-            options.positionals.push(arg.clone());
+            options.positionals.push(arg.into_owned());
         }
     }
     Ok(Read::Options(options))

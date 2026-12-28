@@ -17,8 +17,8 @@ fn main() {
                 1
             }
         },
-        Some("zenity") => zenity::main(zenity::Dialect::Zenity, arguments()),
-        Some("qarma") => zenity::main(zenity::Dialect::Qarma, arguments()),
+        Some("zenity") => zenity::main(zenity::Dialect::Zenity, &arguments()),
+        Some("qarma") => zenity::main(zenity::Dialect::Qarma, &arguments()),
         Some(name @ ("kdialog" | "portal")) => {
             let _ = writeln!(std::io::stderr(), "rustop-dialog: {name}: not built yet");
             2
@@ -31,9 +31,8 @@ fn main() {
 }
 
 /// What follows the front-end's name.
-fn arguments() -> Vec<String> {
-    // shortcut: a file name that is not UTF-8 loses its bytes here, keep `OsString`s once an option takes a file.
-    std::env::args_os().skip(2).map(|a| a.to_string_lossy().into_owned()).collect()
+fn arguments() -> Vec<std::ffi::OsString> {
+    std::env::args_os().skip(2).collect()
 }
 
 /// One `Dialog` as JSON on stdin, its `Answer` as JSON on stdout.
