@@ -11,11 +11,14 @@ smithay-client-toolkit = { version = "0.21.1", features = ["calloop"], optional 
 egui_glow = { version = "0.38", optional = true }
 khronos-egl = { version = "6", features = ["dynamic"], optional = true }
 serde_json = { version = "1", optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"], optional = true }
 
 [features]
 # statusbar's layout file (`bar`), for the bar and the settings app.
 bar = ["dep:serde_json"]
 # App-icon lookup and SVG/PNG loading (`icons`), for the programs that draw app icons.
 icons = ["dep:resvg"]
+# What the dialogs are drawn with (`dialog`).
+dialogs = ["dep:image", "icons"]
 # What the layer-shell programs share (`layer`); needs the Wayland and GL libraries.
 layer = ["dep:smithay-client-toolkit", "dep:egui_glow", "dep:khronos-egl"]

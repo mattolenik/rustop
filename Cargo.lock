@@ -3942,6 +3942,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "egui_glow",
+ "image",
  "khronos-egl",
  "libc",
  "resvg",

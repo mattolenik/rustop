@@ -5,6 +5,9 @@ pub mod bar;
 /// module's name in front.
 pub mod bt;
 pub mod chrome;
+/// Not re-exported from the root, like `bt`.
+#[cfg(feature = "dialogs")]
+pub mod dialog;
 pub mod dirs;
 pub mod focus;
 /// Not re-exported from the root, like `bt`.

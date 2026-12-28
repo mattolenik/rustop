@@ -8,12 +8,17 @@ use std::cell::Cell;
 /// names, as in `FANTICAL_DETACH`), which has sway turn the popup into a tiled column; it is
 /// one-way, so `detached` turns true and the button goes away.
 pub fn window_buttons(ui: &mut egui::Ui, name: &str, detached: &Cell<bool>) {
-    if icon_button(ui, "Close", close_icon).clicked() {
+    if close_button(ui).clicked() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
     }
     if !detached.get() && icon_button(ui, "Detach: move into the workspace as a column", detach_icon).clicked() {
         detached.set(detach(name));
     }
+}
+
+/// The Close button alone; the caller decides what closing means.
+pub fn close_button(ui: &mut egui::Ui) -> egui::Response {
+    icon_button(ui, "Close", close_icon)
 }
 
 /// A square button that paints its own icon, given its ink and the fill under it.
