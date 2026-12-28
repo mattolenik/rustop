@@ -1,4 +1,5 @@
 mod app;
+mod notify;
 mod request;
 mod text;
 mod zenity;

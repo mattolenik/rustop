@@ -2,7 +2,7 @@
 
 use super::args::Options;
 use super::{Dialect, Env, How, Value, colour};
-use crate::request::{Answer, Dialog, Kind};
+use crate::request::{Answer, Dialog, Field, Kind, List};
 use crate::text;
 
 /// What the options say about the output.
@@ -15,6 +15,9 @@ pub struct Out {
     /// The colour's alpha at the start: a `Dialog` holds it only as a byte.
     alpha: f64,
     vars: Vec<(String, String)>,
+    /// As they were given.
+    separator: String,
+    print_column: Option<String>,
     /// Every change of the value is printed too.
     pub partial: bool,
 }
@@ -23,10 +26,12 @@ impl Out {
     pub fn new(dialect: Dialect, options: &Options, env: &Env) -> Out {
         Out {
             dialect,
-            date_format: options.last("date-format").map(str::to_owned),
+            date_format: options.last("forms-date-format").or_else(|| options.last("date-format")).map(str::to_owned),
             extra: options.all("extra-button").map(str::to_owned).collect(),
             alpha: options.last("color").and_then(colour::parse).map_or(1.0, |[.., a]| a),
             vars: env.vars.clone(),
+            separator: options.last("separator").unwrap_or("|").into(),
+            print_column: options.last("print-column").map(str::to_owned),
             partial: options.has("print-partial"),
         }
     }
@@ -39,7 +44,7 @@ pub fn code(vars: &[(String, String)], what: &str, default: i32) -> i32 {
 }
 
 /// C's: the number at the start, else 0.
-fn atoi(s: &str) -> i32 {
+pub fn atoi(s: &str) -> i32 {
     let s = s.trim_start_matches(super::args::SPACE);
     let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
     let digits = &digits[..digits.bytes().take_while(u8::is_ascii_digit).count()];
@@ -51,6 +56,8 @@ pub fn output(out: &Out, answer: &Answer, dialog: &Dialog) -> (Vec<u8>, i32) {
     let (what, default) = match answer.how {
         How::Ok => ("OK", 0),
         How::No | How::Cancel => ("CANCEL", 1),
+        // zenity's text view knows no Escape of its own.
+        How::Closed if matches!(dialog.kind, Kind::TextView { .. }) => ("CANCEL", 1),
         How::Closed => ("ESC", 1),
         How::Timeout => ("TIMEOUT", 5),
         How::Extra(_) => ("EXTRA", 1),
@@ -58,20 +65,75 @@ pub fn output(out: &Out, answer: &Answer, dialog: &Dialog) -> (Vec<u8>, i32) {
     let text = match answer.how {
         How::Extra(i) => out.extra.get(i).map(|label| format!("{label}\n")).unwrap_or_default(),
         How::Timeout if matches!(dialog.kind, Kind::Password { .. } | Kind::Color { .. }) => String::new(),
-        How::Ok | How::Timeout => value(out, &answer.value),
+        How::Ok | How::Timeout => value(out, &answer.value, &dialog.kind),
         How::No | How::Cancel | How::Closed => String::new(),
     };
     (text.into_bytes(), code(&out.vars, what, default))
 }
 
-fn value(out: &Out, value: &Value) -> String {
+fn value(out: &Out, value: &Value, kind: &Kind) -> String {
     match value {
+        Value::Text(text) if out.dialect == Dialect::Zenity && matches!(kind, Kind::TextView { .. }) => text.clone(),
         Value::Text(text) => format!("{text}\n"),
         Value::UserPass { user, pass } => format!("{user}|{pass}\n"),
         Value::Number(_) => number(value),
         Value::Date { year, month, day } => date(out, *year, *month, *day) + "\n",
         Value::Color(rgba) => color(out, *rgba) + "\n",
-        Value::None | Value::Rows(_) | Value::Fields(_) | Value::Files { .. } => String::new(),
+        Value::Rows(chosen) => match kind {
+            Kind::List(list) => rows(out, chosen, list),
+            _ => String::new(),
+        },
+        Value::Fields(values) => match kind {
+            Kind::Form { fields, .. } => values.iter().zip(fields).map(|(v, f)| field(out, v, f)).collect::<Vec<_>>().join(&out.separator) + "\n",
+            _ => String::new(),
+        },
+        Value::None | Value::Files { .. } => String::new(),
+    }
+}
+
+/// The columns to print of a list that has `count`, from 0. `first` is the first after the state.
+fn columns(out: &Out, first: usize, count: usize) -> Vec<usize> {
+    let all = || (first..count).collect();
+    let Some(asked) = out.print_column.as_deref() else { return vec![first] };
+    let column = |n: i32| usize::try_from(n).ok().filter(|n| (1..=count).contains(n)).map(|n| n - 1);
+    if out.dialect == Dialect::Qarma {
+        // One column: what is no number is the first, and what is no column is all of them.
+        return match asked.trim().parse().unwrap_or(0) {
+            0 if asked != "ALL" => vec![0],
+            n => column(n).map_or_else(all, |c| vec![c]),
+        };
+    }
+    if asked.eq_ignore_ascii_case("all") { all() } else { asked.split(',').filter_map(|n| column(atoi(n))).collect() }
+}
+
+fn rows(out: &Out, chosen: &[Vec<String>], list: &List) -> String {
+    let columns = columns(out, list.state_column.into(), list.columns.len());
+    let cells = |row: &Vec<String>| columns.iter().filter_map(|c| row.get(*c)).cloned().collect::<Vec<_>>();
+    if out.dialect == Dialect::Qarma {
+        return chosen.iter().map(|row| cells(row).join("\t")).collect::<Vec<_>>().join(&out.separator) + "\n";
+    }
+    let cells: Vec<String> = chosen.iter().flat_map(cells).collect();
+    if cells.is_empty() { String::new() } else { cells.join(&text::compress(&out.separator)) + "\n" }
+}
+
+fn field(out: &Out, value: &Value, field: &Field) -> String {
+    match (value, field) {
+        // The view's answer when nothing is chosen, or a choice without a text. zenity prints a
+        // space only if there was nothing to choose from, qarma never.
+        (Value::Text(text), Field::Combo { values, free: false, .. }) if text == " " && !values.contains(text) => {
+            if out.dialect == Dialect::Zenity && values.is_empty() { text.clone() } else { String::new() }
+        }
+        (Value::Text(text), _) => text.clone(),
+        (Value::Date { year, month, day }, _) => date(out, *year, *month, *day),
+        (Value::Rows(chosen), Field::List { rows, .. }) => {
+            let cells = |row: &Vec<String>| {
+                // The view fills up a last row that is not full; zenity prints the cells it has.
+                let filled = |last: &&Vec<String>| row.strip_prefix(last.as_slice()).is_some_and(|more| more.iter().all(String::is_empty));
+                rows.last().filter(filled).unwrap_or(row).join(if out.dialect == Dialect::Zenity { "," } else { "" })
+            };
+            chosen.iter().map(cells).collect()
+        }
+        _ => String::new(),
     }
 }
 

@@ -1,10 +1,10 @@
 //! The options as a dialog.
 
 use super::args::{Mode, Options, unavailable};
-use super::{Dialect, Env, colour, print};
-use crate::request::{Button, Dialog, Fail, How, Icon, Kind, Text};
+use super::{Action, Dialect, Env, colour, feed, print};
+use crate::request::{Button, Dialog, Fail, Field, How, Icon, Kind, List, Select, Text};
 use crate::text::compress;
-use rustop_common::dialog::calendar;
+use rustop_common::dialog::{calendar, markup};
 
 pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnings: &mut Vec<String>) -> Result<Dialog, Fail> {
     let zenity = dialect == Dialect::Zenity;
@@ -15,10 +15,8 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
 
     let message = |icon: Icon, default: &str| {
         let markup = !options.has("no-markup");
-        // To qarma `--window-icon` is really the window's, which sway does not show.
-        let named = options.last("icon-name").or_else(|| options.last("window-icon").filter(|_| zenity)).or_else(|| options.last("icon"));
         Kind::Message {
-            icon: named.map_or(icon, |name| Icon::Named(name.into())),
+            icon: named_icon(dialect, options).map_or(icon, |name| Icon::Named(name.into())),
             text: if markup { marked_up(default) } else { Text { s: given(default), markup } },
             details: None,
             wrap: !options.has("no-wrap"),
@@ -54,12 +52,11 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
         }
         Mode::Scale => {
             let (value, min, max) = (int("value", 0), int("min-value", 0), int("max-value", 100));
-            let fail = |stderr: &str| Err(Fail { stderr: stderr.into(), code: print::code(&env.vars, "ERROR", 255) });
             if min >= max {
-                return fail("Maximum value must be greater than minimum value.\n");
+                return Err(error(env, "Maximum value must be greater than minimum value.\n"));
             }
             if !(min..=max).contains(&value) {
-                return fail("Value out of range.\n");
+                return Err(error(env, "Value out of range.\n"));
             }
             let heading = "Adjust the scale value";
             let kind = Kind::Scale {
@@ -88,9 +85,51 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
             let kind = Kind::Color { rgba: rgba.map(colour::byte), palette: options.has("show-palette"), alpha: rgba[3] <= 0.999 };
             ("Select a Color", kind)
         }
-        Mode::FileSelection | Mode::List | Mode::Notification | Mode::Progress | Mode::TextInfo | Mode::Forms | Mode::About | Mode::Version => {
-            return Err(unavailable());
+        Mode::List => ("Select items from the list", Kind::List(list(dialect, marked_up("Select items from the list below."), options, env)?)),
+        Mode::Progress => {
+            let (percent, auto_close) = (int("percentage", 0), options.has("auto-close"));
+            if auto_close && percent == 100 {
+                return Err(error(env, "Combining the options --auto-close and --percentage=100 is not supported.\n"));
+            }
+            let kind = Kind::Progress {
+                text: marked_up("Running..."),
+                percent: percent as f32,
+                pulsate: options.has("pulsate"),
+                auto_close,
+                time_remaining: options.has("time-remaining"),
+            };
+            ("Progress", kind)
         }
+        Mode::TextInfo => {
+            let file = options.last("filename").map(|name| match std::fs::read(name) {
+                Ok(bytes) => feed::decode_all(&bytes),
+                Err(e) => {
+                    warnings.push(format!("Cannot open file '{name}': {e}\n"));
+                    String::new()
+                }
+            });
+            // Of a font only the size: the text is always in the desktop's monospace one.
+            let size = options.last("font").and_then(|font| font.split_whitespace().last()?.parse::<f32>().ok());
+            let kind = Kind::TextView {
+                text: file.unwrap_or_default(),
+                editable: options.has("editable"),
+                checkbox: options.last("checkbox").map(str::to_owned),
+                auto_scroll: options.has("auto-scroll"),
+                wrap: !options.has("no-wrap"),
+                font_size: size.filter(|size| size.is_finite() && *size > 0.0),
+                entry: false,
+            };
+            ("Text View", kind)
+        }
+        Mode::Forms => {
+            let mut text = marked_up("Forms dialog");
+            // Bold, unless it is shown as it stands because it is no markup.
+            if markup::parse(&text.s).is_some() {
+                text.s = format!("<b>{}</b>", text.s);
+            }
+            ("", Kind::Form { text, fields: if zenity { fields(options) } else { qarma_fields(options) } })
+        }
+        Mode::FileSelection | Mode::Notification | Mode::About | Mode::Version => return Err(unavailable()),
     };
 
     let buttons = buttons(dialect, mode, options);
@@ -106,9 +145,194 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
         timeout: positive("timeout").map(i32::unsigned_abs),
         default: buttons.iter().position(|b| b.how == default),
         buttons,
-        closable: true,
+        closable: mode != Mode::Progress || !options.has("no-cancel"),
         kind,
     })
+}
+
+fn error(env: &Env, stderr: &str) -> Fail {
+    Fail { stderr: stderr.into(), code: print::code(&env.vars, "ERROR", 255) }
+}
+
+fn named_icon(dialect: Dialect, options: &Options) -> Option<&str> {
+    // To qarma `--window-icon` is really the window's, which sway does not show.
+    let window = || options.last("window-icon").filter(|_| dialect == Dialect::Zenity);
+    options.last("icon-name").or_else(window).or_else(|| options.last("icon"))
+}
+
+fn list(dialect: Dialect, text: Text, options: &Options, env: &Env) -> Result<List, Fail> {
+    let columns: Vec<String> = options.all("column").map(str::to_owned).collect();
+    let (check, radio, image) = (options.has("checklist"), options.has("radiolist"), options.has("imagelist"));
+    let count = columns.len();
+    if count == 0 {
+        return Err(error(env, "No column titles specified for List dialog.\n"));
+    }
+    if (check || radio) && count < 2 {
+        return Err(error(env, "Insufficient columns specified for List dialog (at least 2 are required for --checklist or --radiolist).\n"));
+    }
+    if [check, radio, image].into_iter().filter(|on| *on).count() > 1 {
+        return Err(error(env, "You should use only one List dialog type.\n"));
+    }
+    let select = match (check, radio, options.has("multiple")) {
+        (true, ..) => Select::Check,
+        (_, true, _) => Select::Radio,
+        (.., true) => Select::Many,
+        _ => Select::One,
+    };
+    let hidden = |given: &str| given.split(',').filter_map(|n| usize::try_from(print::atoi(n)).ok()?.checked_sub(1)).filter(|c| *c < count).collect();
+    Ok(List {
+        text,
+        rows: options.positionals.chunks_exact(count).map(<[String]>::to_vec).collect(),
+        preselect: (select == Select::One).then_some(0),
+        select,
+        state_column: check || radio,
+        image_column: image,
+        hidden: match dialect {
+            Dialect::Zenity => options.last("hide-column").map(hidden).unwrap_or_default(),
+            Dialect::Qarma => options.all("hide-column").flat_map(hidden).collect(),
+        },
+        show_header: !options.has("hide-header"),
+        editable: options.has("editable"),
+        columns,
+    })
+}
+
+/// The parts between the bars; an empty text has none.
+fn split(values: &str) -> Vec<String> {
+    if values.is_empty() { Vec::new() } else { values.split('|').map(str::to_owned).collect() }
+}
+
+fn field(option: &str, label: &str) -> Option<Field> {
+    let label = label.to_owned();
+    Some(match option {
+        "add-entry" => Field::Entry { label, value: String::new() },
+        "add-password" => Field::Password { label },
+        "add-multiline-entry" => Field::Multiline { label },
+        "add-calendar" => Field::Calendar { label },
+        "add-combo" => Field::Combo { label, values: Vec::new(), value: None, free: false },
+        "add-list" => Field::List { label, columns: vec!["column".into()], rows: Vec::new(), show_header: false },
+        "add-checkbox" => Field::Checkbox { label },
+        _ => return None,
+    })
+}
+
+fn fill_combo(combo: &mut Field, given: &str) {
+    if let Field::Combo { values, value, .. } = combo {
+        *values = split(given);
+        *value = values.first().cloned();
+    }
+}
+
+fn fill_list(list: &mut Field, names: &str, cells: &str, header: bool) {
+    if let Field::List { columns, rows, show_header, .. } = list {
+        if !names.is_empty() {
+            *columns = split(names);
+        }
+        *rows = split(cells).chunks(columns.len()).map(<[String]>::to_vec).collect();
+        *show_header = header;
+    }
+}
+
+/// zenity's: the Nth values are the Nth combo's or list's.
+fn fields(options: &Options) -> Vec<Field> {
+    let mut fields: Vec<Field> = options.given().filter_map(|(option, label)| field(option, label)).collect();
+    let combos = fields.iter_mut().filter(|f| matches!(f, Field::Combo { .. }));
+    combos.zip(options.all("combo-values")).for_each(|(combo, values)| fill_combo(combo, values));
+    let header = options.has("show-header");
+    for (n, list) in fields.iter_mut().filter(|f| matches!(f, Field::List { .. })).enumerate() {
+        let names = options.all("column-values").nth(n).or_else(|| options.all("column-values").next());
+        fill_list(list, names.unwrap_or_default(), options.all("list-values").nth(n).unwrap_or_default(), header);
+    }
+    fields
+}
+
+/// qarma's: values are the field's before them if it has none yet, else the next one's. A list has
+/// what is given up to the next list.
+fn qarma_fields(options: &Options) -> Vec<Field> {
+    let mut fields: Vec<Field> = Vec::new();
+    // The entry and the combo without values, and values without one.
+    let (mut entry, mut combo): (Option<usize>, Option<usize>) = (None, None);
+    let (mut entry_value, mut combo_values) = (None, None);
+    let mut list = None;
+    let (mut names, mut cells, mut header) = ("", "", false);
+    for (option, value) in options.given() {
+        if option == "add-list"
+            && let Some(list) = list.replace(fields.len())
+        {
+            fill_list(&mut fields[list], std::mem::take(&mut names), std::mem::take(&mut cells), std::mem::take(&mut header));
+        }
+        if let Some(field) = field(option, value) {
+            match option {
+                "add-entry" | "add-multiline-entry" => entry = Some(fields.len()),
+                "add-combo" => combo = Some(fields.len()),
+                _ => {}
+            }
+            fields.push(field);
+        }
+        match option {
+            "entry-value" => entry_value = Some(value),
+            "combo-values" => combo_values = Some(value),
+            "list-values" => cells = value,
+            "column-values" => names = value,
+            "show-header" => header = true,
+            _ => {}
+        }
+        if let (Some(n), Some(given)) = (entry, entry_value) {
+            // shortcut: a multiline entry starts empty, give `Field::Multiline` a value once a script needs it.
+            if let Field::Entry { value, .. } = &mut fields[n] {
+                *value = given.into();
+            }
+            (entry, entry_value) = (None, None);
+        }
+        if let (Some(n), Some(given)) = (combo, combo_values) {
+            fill_combo(&mut fields[n], given);
+            (combo, combo_values) = (None, None);
+        }
+        if let Some(Field::Combo { values, value: chosen, free, .. }) = fields.iter_mut().rfind(|f| matches!(f, Field::Combo { .. })) {
+            match option {
+                "combo-free-entry" => *free = true,
+                "combo-default" if *free || values.iter().any(|v| v == value) => *chosen = Some(value.into()),
+                _ => {}
+            }
+        }
+    }
+    if let Some(list) = list {
+        fill_list(&mut fields[list], names, cells, header);
+    }
+    fields
+}
+
+pub fn notification(dialect: Dialect, options: &Options) -> Result<Action, Fail> {
+    let (zenity, listen) = (dialect == Dialect::Zenity, options.has("listen"));
+    // zenity takes them only without `--listen`.
+    let text = options.last("text").filter(|text| !listen || !zenity && !text.is_empty());
+    let icon = named_icon(dialect, options).filter(|_| !listen).unwrap_or_default();
+    let fail = |stderr: &str| Fail { stderr: stderr.into(), code: 1 };
+    let (title, body) = match text {
+        Some(text) => message(dialect, text).ok_or_else(|| fail("Could not parse message\n"))?,
+        None if listen => Default::default(),
+        None => return Err(fail("")),
+    };
+    Ok(Action::Notify {
+        title,
+        body,
+        icon: if zenity { icon } else { "dialog-information" }.into(),
+        listen,
+        // qarma waits for nothing.
+        timeout: options.int("timeout").and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0 && (zenity || listen)),
+    })
+}
+
+/// A notification's title and body; None without a text.
+pub fn message(dialect: Dialect, text: &str) -> Option<(String, String)> {
+    if dialect == Dialect::Qarma {
+        let short = text.chars().count() < 32;
+        let title = if short { text.into() } else { text.chars().take(25).collect::<String>() + "..." };
+        return (!text.is_empty()).then(|| (title, text.into()));
+    }
+    let text = compress(text);
+    let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
+    (!text.is_empty()).then(|| (title.into(), body.into()))
 }
 
 fn buttons(dialect: Dialect, mode: Mode, options: &Options) -> Vec<Button> {
@@ -118,6 +342,10 @@ fn buttons(dialect: Dialect, mode: Mode, options: &Options) -> Vec<Button> {
         Mode::Question if options.has("switch") => vec![],
         Mode::Question => vec![cancel("No"), ok("Yes")],
         Mode::Info | Mode::Warning | Mode::Error => vec![ok("OK")],
+        Mode::Progress => {
+            let cancel = (!options.has("no-cancel")).then(|| cancel("Cancel"));
+            cancel.into_iter().chain((!options.has("auto-close")).then(|| ok("OK"))).collect()
+        }
         _ => vec![cancel("Cancel"), ok("OK")],
     };
     let standard = standard.into_iter().filter_map(|(option, default, how)| {

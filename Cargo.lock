@@ -3957,9 +3957,11 @@ dependencies = [
  "chrono",
  "eframe",
  "egui",
+ "libc",
  "rustop-common",
  "serde",
  "serde_json",
+ "zbus",
 ]
 
 [[package]]

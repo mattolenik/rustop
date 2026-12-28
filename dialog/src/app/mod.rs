@@ -11,7 +11,7 @@ use eframe::egui::{self, Rect, Vec2, ViewportCommand, vec2};
 use rustop_common::dialog::frame;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 const MARGIN: f32 = 12.0;
@@ -22,15 +22,19 @@ const MIN: Vec2 = vec2(280.0, 90.0);
 const MAX: Vec2 = vec2(900.0, 800.0);
 /// The largest a caller can make one: a buffer much larger can't be allocated.
 const LARGEST: f32 = 8192.0;
+/// The updates that can wait for the window; a feeder that is faster waits for it.
+const WAITING: usize = 1024;
+/// How long one frame takes updates.
+const UPDATING: Duration = Duration::from_millis(8);
 
 #[derive(Clone)]
 pub struct Feeder {
-    tx: Sender<Update>,
+    tx: SyncSender<Update>,
     ctx: egui::Context,
 }
 
 impl Feeder {
-    #[allow(dead_code, reason = "Task 7's stdin readers send")]
+    /// Waits while the window has too much to do.
     pub fn send(&self, u: Update) {
         if self.tx.send(u).is_ok() {
             self.ctx.request_repaint();
@@ -40,7 +44,7 @@ impl Feeder {
     /// No window behind it.
     #[cfg(test)]
     pub fn for_test() -> (Feeder, Receiver<Update>) {
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(WAITING);
         (Feeder { tx, ctx: egui::Context::default() }, rx)
     }
 }
@@ -145,7 +149,7 @@ pub fn run(dialog: Dialog, hooks: Hooks) -> Result<Answer, String> {
         Box::new(move |cc| {
             rustop_common::init(&cc.egui_ctx);
             *out.borrow_mut() = Some(Answer::default());
-            let (tx, rx) = channel();
+            let (tx, rx) = sync_channel(WAITING);
             if let Some(feed) = hooks.feed {
                 let feeder = Feeder { tx, ctx: cc.egui_ctx.clone() };
                 std::thread::spawn(move || feed(feeder));
@@ -198,9 +202,8 @@ impl eframe::App for App {
             self.answer(ctx, How::Closed);
         }
         // Not until it is empty: a fast feeder must not keep the window from being drawn.
-        const BATCH: usize = 10_000;
-        for n in 1..=BATCH {
-            let Ok(u) = self.rx.try_recv() else { break };
+        let start = Instant::now();
+        while let Ok(u) = self.rx.try_recv() {
             match u {
                 Update::Buttons(buttons) => self.dialog.buttons = buttons,
                 Update::Close(how) => self.answer(ctx, how),
@@ -210,8 +213,9 @@ impl eframe::App for App {
                     }
                 }
             }
-            if n == BATCH {
+            if start.elapsed() > UPDATING {
                 ctx.request_repaint();
+                break;
             }
         }
         if let Some(deadline) = self.deadline {

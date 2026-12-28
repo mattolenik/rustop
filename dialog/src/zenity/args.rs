@@ -163,6 +163,15 @@ const OPTIONS: &[Opt] = &[
     plain("info", "no-markup", Arg::Flag, Never),
 ];
 
+/// What only qarma has.
+const QARMA: &[Opt] = &[
+    plain("forms", "add-checkbox", Arg::Str, Never),
+    plain("forms", "entry-value", Arg::Str, Never),
+    plain("forms", "combo-default", Arg::Str, Never),
+    plain("forms", "combo-free-entry", Arg::Flag, Never),
+    plain("forms", "tooltip", Arg::Str, Never),
+];
+
 /// What strtol and atoi skip.
 pub const SPACE: [char; 6] = [' ', '\t', '\n', '\x0b', '\x0c', '\r'];
 
@@ -186,6 +195,10 @@ impl Options {
     pub fn all(&self, name: &str) -> impl DoubleEndedIterator<Item = &str> {
         self.given.iter().filter(move |(opt, _)| opt.name == name).map(|(_, value)| value.as_str())
     }
+    /// Every option's name and value.
+    pub fn given(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.given.iter().map(|(opt, value)| (opt.name, value.as_str()))
+    }
     pub fn last(&self, name: &str) -> Option<&str> {
         self.all(name).next_back()
     }
@@ -202,7 +215,7 @@ pub enum Read {
     Options(Options),
 }
 
-pub fn read(args: &[String]) -> Result<Read, Fail> {
+pub fn read(dialect: Dialect, args: &[String]) -> Result<Read, Fail> {
     let mut options = Options::default();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -213,7 +226,7 @@ pub fn read(args: &[String]) -> Result<Read, Fail> {
                 return Ok(Read::Help);
             }
             let (name, value) = long.split_once('=').map_or((long, None), |(name, value)| (name, Some(value)));
-            let opt = find(name).ok_or_else(unavailable)?;
+            let opt = find(dialect, name).ok_or_else(unavailable)?;
             let value = match (opt.arg, value) {
                 // `--info=x` is accepted.
                 (Arg::Mode(_) | Arg::Flag, _) => String::new(),
@@ -239,9 +252,10 @@ fn help(long: &str) -> bool {
     long == "help" || long.strip_prefix("help-").is_some_and(|group| group == "all" || OPTIONS.iter().any(|o| o.group == group))
 }
 
-fn find(name: &str) -> Option<&'static Opt> {
+fn find(dialect: Dialect, name: &str) -> Option<&'static Opt> {
     let alias = |o: &&Opt| o.alias && name.strip_prefix(o.group).and_then(|rest| rest.strip_prefix('-')) == Some(o.name);
-    OPTIONS.iter().find(|o| o.name == name).or_else(|| OPTIONS.iter().find(alias))
+    let extra = if dialect == Dialect::Qarma { QARMA } else { &[] };
+    OPTIONS.iter().chain(extra).find(|o| o.name == name).or_else(|| OPTIONS.iter().find(alias))
 }
 
 /// strtol with base 0, and nothing may follow the number.
@@ -265,11 +279,13 @@ pub fn mode(dialect: Dialect, options: &Options, warnings: &mut Vec<String>) -> 
     let mut mode = None;
     for opt in OPTIONS {
         let Some(value) = options.last(opt.name) else { continue };
-        // Values that are the same to zenity as no option.
+        // Mostly values that are the same to zenity as no option.
         let given = match opt.name {
             "day" | "month" | "year" => int(value) > Some(-1),
             "percentage" | "attach" => int(value) != Some(0),
             "separator" => value != "|",
+            // zenity refuses it there too, but it can only mean `--forms-date-format`.
+            "date-format" => !options.has("forms"),
             _ => true,
         };
         if !given {
@@ -310,8 +326,9 @@ mod tests {
 
     #[test]
     fn names_are_unique() {
-        for (i, opt) in OPTIONS.iter().enumerate() {
-            assert!(OPTIONS[..i].iter().all(|o| o.name != opt.name), "{}", opt.name);
+        let all: Vec<&Opt> = OPTIONS.iter().chain(QARMA).collect();
+        for (i, opt) in all.iter().enumerate() {
+            assert!(all[..i].iter().all(|o| o.name != opt.name), "{}", opt.name);
         }
     }
 }

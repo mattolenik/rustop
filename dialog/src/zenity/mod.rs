@@ -7,11 +7,13 @@ mod colour;
 mod feed;
 mod print;
 
-use crate::app;
+use crate::{app, notify};
 use crate::request::{Dialog, Fail, How, Value};
 use args::{Mode, Read};
+use feed::Stdin;
 use chrono::Datelike;
-use std::io::Write;
+use std::io::{BufReader, Write};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
@@ -26,18 +28,19 @@ pub struct Env {
 }
 
 #[derive(Debug, PartialEq)]
-#[allow(dead_code, reason = "Tasks 7 and 8 make the last two")]
 pub enum Action {
     Show(Box<Dialog>),
     /// To stdout.
     Print(String),
-    Notify { title: String, body: String, icon: String, listen: bool },
+    /// With `listen`, more of them from stdin; then `title` and `body` can be empty. `timeout` is
+    /// how many seconds to stay.
+    Notify { title: String, body: String, icon: String, listen: bool, timeout: Option<u32> },
     /// To the real program.
+    #[allow(dead_code, reason = "Task 8 makes it")]
     HandOver,
 }
 
 #[derive(Debug)]
-#[allow(dead_code, reason = "Task 7 reads the last two and the dialect")]
 pub struct Invocation {
     pub dialect: Dialect,
     pub action: Action,
@@ -57,6 +60,11 @@ Modes:
   --scale                                  ask for a number
   --calendar                               ask for a date
   --color-selection                        ask for a colour
+  --list                                   choose from a list
+  --forms                                  fill in several fields
+  --text-info                              show or edit a text
+  --progress                               show how far something is
+  --notification                           send a notification
   --version                                print the version
 
 Every mode takes --title, --width, --height, --timeout, --ok-label, --cancel-label and
@@ -65,8 +73,8 @@ Every mode takes --title, --width, --height, --timeout, --ok-label, --cancel-lab
 
 pub fn parse(dialect: Dialect, args: &[String], env: &Env) -> Result<Invocation, Fail> {
     let out = |options: &args::Options| print::Out::new(dialect, options, env);
-    let invocation = |action, out, warnings| Invocation { dialect, action, out, warnings, stdin: feed::Stdin::None, auto_kill: false };
-    let options = match args::read(args)? {
+    let invocation = |action, out, warnings| Invocation { dialect, action, out, warnings, stdin: Stdin::None, auto_kill: false };
+    let options = match args::read(dialect, args)? {
         Read::Help => {
             let name = if dialect == Dialect::Zenity { "zenity" } else { "qarma" };
             let usage = format!("Usage: {name} MODE [OPTION...]\n{USAGE}");
@@ -75,27 +83,96 @@ pub fn parse(dialect: Dialect, args: &[String], env: &Env) -> Result<Invocation,
         Read::Options(options) => options,
     };
     let mut warnings = Vec::new();
+    let mut stdin = Stdin::None;
     let action = args::mode(dialect, &options, &mut warnings).and_then(|mode| {
         Ok(match mode {
             Mode::Version => Action::Print(if dialect == Dialect::Zenity { "4.2.2\n" } else { "1.1.0\n" }.into()),
-            mode => Action::Show(Box::new(build::dialog(dialect, mode, &options, env, &mut warnings)?)),
+            Mode::Notification => build::notification(dialect, &options)?,
+            mode => {
+                stdin = match mode {
+                    Mode::Progress => Stdin::Progress,
+                    Mode::List if options.positionals.is_empty() => Stdin::ListCells { columns: options.all("column").count() },
+                    Mode::TextInfo if !options.has("filename") => Stdin::Text { editable: options.has("editable") },
+                    _ => Stdin::None,
+                };
+                Action::Show(Box::new(build::dialog(dialect, mode, &options, env, &mut warnings)?))
+            }
         })
     });
     match action {
-        Ok(action) => Ok(invocation(action, out(&options), warnings)),
+        Ok(action) => {
+            let auto_kill = stdin == Stdin::Progress && options.has("auto-kill");
+            Ok(Invocation { stdin, auto_kill, ..invocation(action, out(&options), warnings) })
+        }
         Err(fail) => Err(Fail { stderr: warnings.concat() + &fail.stderr, ..fail }),
     }
 }
 
+fn complain(text: &str) {
+    let _ = std::io::stderr().write_all(text.as_bytes());
+}
+
+fn stdin() -> impl std::io::BufRead {
+    BufReader::with_capacity(1 << 16, std::io::stdin().lock())
+}
+
+/// What `--auto-kill` sends to the caller.
+fn signal(dialect: Dialect, how: &How) -> Option<libc::c_int> {
+    match dialect {
+        Dialect::Zenity => (*how == How::Cancel).then_some(libc::SIGHUP),
+        Dialect::Qarma => (*how != How::Ok).then_some(libc::SIGTERM),
+    }
+}
+
+fn parent() -> libc::pid_t {
+    // SAFETY: it only answers a number.
+    unsafe { libc::getppid() }
+}
+
+/// Sends the notifications; the exit code.
+fn notify(dialect: Dialect, (title, body, icon): (String, String, String), listen: bool, timeout: Option<u32>, env: &Env) -> i32 {
+    let (app, expire) = if dialect == Dialect::Zenity { ("zenity", -1) } else { ("Qarma", 0) };
+    let mut last = 0;
+    let mut send = move |icon: &str, title: &str, body: &str| match notify::send(app, last, icon, title, body, expire) {
+        Ok(id) => {
+            last = id;
+            true
+        }
+        Err(e) => {
+            complain(&format!("rustop-dialog: {e}\n"));
+            false
+        }
+    };
+    let given = !title.is_empty() || !body.is_empty() || !listen;
+    if given && !send(&icon, &title, &body) && !listen {
+        return 1;
+    }
+    if listen {
+        std::thread::spawn(move || {
+            feed::listen(dialect, stdin(), &icon, |icon, title, body| {
+                send(icon, title, body);
+            });
+        });
+    } else if timeout.is_none() {
+        return 0;
+    }
+    match timeout {
+        Some(seconds) => std::thread::sleep(Duration::from_secs(seconds.into())),
+        // The end of stdin is not the end: until it is killed.
+        None => loop {
+            std::thread::park();
+        },
+    }
+    print::code(&env.vars, "TIMEOUT", 5)
+}
+
 /// The process: parse, warnings to stderr, show, print, exit code.
 pub fn main(dialect: Dialect, args: Vec<String>) -> i32 {
+    let caller = parent();
     // Whoever reads the output may be gone.
     let print = |bytes: &[u8]| {
         let mut stdout = std::io::stdout().lock();
         let _ = stdout.write_all(bytes).and_then(|()| stdout.flush());
-    };
-    let complain = |text: &str| {
-        let _ = std::io::stderr().write_all(text.as_bytes());
     };
     let now = chrono::Local::now();
     let vars = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.to_string_lossy().into_owned())));
@@ -114,17 +191,26 @@ pub fn main(dialect: Dialect, args: Vec<String>) -> i32 {
             print(text.as_bytes());
             return 0;
         }
-        // `parse` makes neither yet.
-        Action::Notify { .. } | Action::HandOver => return 1,
+        Action::Notify { title, body, icon, listen, timeout } => return notify(dialect, (title, body, icon), listen, timeout, &env),
+        // `parse` does not make it yet.
+        Action::HandOver => return 1,
     };
     let mut hooks = app::Hooks::default();
     if invocation.out.partial {
         hooks.changed = Some(Box::new(move |value: &Value| print(print::number(value).as_bytes())));
     }
+    if invocation.stdin != Stdin::None {
+        hooks.feed = Some(Box::new(move |feeder| feed::run(invocation.stdin, invocation.dialect, stdin(), feeder)));
+    }
     match app::run((*dialog).clone(), hooks) {
         Ok(answer) => {
             let (bytes, code) = print::output(&invocation.out, &answer, &dialog);
             print(&bytes);
+            // Another parent than at the start: the caller is gone, and this one is no part of it.
+            if let Some(signal) = signal(invocation.dialect, &answer.how).filter(|_| invocation.auto_kill && caller > 1 && caller == parent()) {
+                // SAFETY: it only sends a signal.
+                unsafe { libc::kill(caller, signal) };
+            }
             code
         }
         Err(e) => {
@@ -138,7 +224,7 @@ pub fn main(dialect: Dialect, args: Vec<String>) -> i32 {
 mod tests {
     use super::print::output;
     use super::*;
-    use crate::request::{Answer, How, Icon, Kind, Value};
+    use crate::request::{Answer, Field, How, Icon, Kind, List, Select, Text, Value};
 
     const UNAVAILABLE: &str = "This option is not available. Please see --help for all possible usages.\n";
     const TWO: &str = "Two or more dialog options specified\n";
@@ -168,6 +254,21 @@ mod tests {
     }
     fn ok(value: Value) -> Answer {
         Answer { how: How::Ok, value, dont_again: false }
+    }
+    fn qout(args: &[&str], answer: Answer) -> (Vec<u8>, i32) {
+        let inv = q(args);
+        output(&inv.out, &answer, dialog(&inv))
+    }
+    fn rows(rows: &[&[&str]]) -> Answer {
+        ok(Value::Rows(rows.iter().map(|row| strings(row)).collect()))
+    }
+    fn list(args: &[&str]) -> List {
+        let Kind::List(list) = show(args).kind else { panic!() };
+        list
+    }
+    fn fields(dialog: &Dialog) -> Vec<Field> {
+        let Kind::Form { fields, .. } = &dialog.kind else { panic!() };
+        fields.clone()
     }
     fn stderr(args: &[&str]) -> String {
         let fail = p(args).unwrap_err();
@@ -202,6 +303,13 @@ mod tests {
             &["--info", "--class=x"],
             &["--info", "--gtk-version"],
             &["--text-info", "--html"],
+            &["--text-info", "--url=x"],
+            &["--text-info", "--no-interaction"],
+            &["--forms", "--add-checkbox=x"],
+            &["--forms", "--entry-value=x"],
+            &["--forms", "--combo-default=x"],
+            &["--forms", "--combo-free-entry"],
+            &["--forms", "--tooltip=x"],
         ] {
             assert_eq!(p(bad).unwrap_err(), Fail { stderr: UNAVAILABLE.into(), code: 255 }, "{bad:?}");
         }
@@ -222,7 +330,6 @@ mod tests {
             ("--info", "--month=1"),
             ("--info", "--year=2000"),
             ("--info", "--date-format=%F"),
-            ("--forms", "--date-format=%F"),
             ("--info", "--entry-text="),
             ("--password", "--hide-text"),
             ("--info", "--directory"),
@@ -311,15 +418,7 @@ mod tests {
 
     #[test]
     fn later_modes_are_known_but_not_available() {
-        for args in [
-            &["--file-selection", "--save", "--filename=x", "--separator=,", "--file-filter=*.a", "--multiple"][..],
-            &["--list", "--column=A", "--separator=,", "--multiple", "--editable", "a", "b"],
-            &["--progress", "--percentage=5", "--auto-close"],
-            &["--text-info", "--filename=x", "--font=Mono", "--no-wrap", "--editable"],
-            &["--notification", "--listen", "--text=x"],
-            &["--forms", "--add-entry=x", "--forms-date-format=%F", "--separator=,"],
-            &["--about"],
-        ] {
+        for args in [&["--file-selection", "--save", "--filename=x", "--separator=,", "--file-filter=*.a", "--multiple"][..], &["--about"]] {
             assert_eq!(stderr(args), UNAVAILABLE, "{args:?}");
         }
     }
@@ -594,5 +693,244 @@ mod tests {
         assert_eq!((dialog(&inv).buttons.len(), dialog(&inv).default), (1, Some(0)));
         assert!(matches!(dialog(&q(&["--info", "--window-icon=x"])).kind, Kind::Message { icon: Icon::Info, .. }));
         assert_eq!(parse(Dialect::Qarma, &strings(&["--bogus"]), &env()).unwrap_err().code, 255);
+    }
+
+    #[test]
+    fn list_printing() {
+        assert_eq!(out(&["--list", "--column=A", "--column=B", "a", "b"], rows(&[&["a", "b"]])).0, b"a\n");
+        assert_eq!(out(&["--list", "--column=A", "--column=B", "--print-column=2,1", "a", "b"], rows(&[&["a", "b"]])).0, b"b|a\n");
+        assert_eq!(out(&["--list", "--column=A", "--column=B", "--print-column=all", "--separator=\\n", "--multiple", "a", "b", "c", "d"], rows(&[&["a", "b"], &["c", "d"]])).0, b"a\nb\nc\nd\n");
+        assert_eq!(out(&["--list", "--checklist", "--column=x", "--column=N", "TRUE", "one", "FALSE", "two"], rows(&[&["TRUE", "one"]])).0, b"one\n");
+        assert_eq!(out(&["--list", "--checklist", "--column=x", "--column=N", "--print-column=ALL", "TRUE", "one"], rows(&[&["TRUE", "one"]])).0, b"one\n");
+        assert_eq!(out(&["--list", "--column=A", "a"], rows(&[])), (vec![], 0));
+
+        let two = |option| out(&["--list", "--column=A", "--column=B", option, "a", "b"], rows(&[&["a", "b"]])).0;
+        // Repeats count, what is no column is dropped, and with none left nothing is printed.
+        assert_eq!(two("--print-column=2,2, 1x"), b"b|b|a\n");
+        assert_eq!(two("--print-column=0,3,2,x"), b"b\n");
+        assert_eq!(two("--print-column=3"), b"");
+        // A hidden column can be printed.
+        assert_eq!(out(&["--list", "--column=A", "--column=B", "--hide-column=2", "--print-column=2", "a", "b"], rows(&[&["a", "b"]])).0, b"b\n");
+        // The state as it was given; the picture is a cell like the others.
+        assert_eq!(out(&["--list", "--checklist", "--column=x", "--column=N", "--print-column=1", "TRUE", "one"], rows(&[&["TRUE", "one"]])).0, b"TRUE\n");
+        assert_eq!(out(&["--list", "--imagelist", "--column=x", "--column=N", "--print-column=ALL", "p.png", "one"], rows(&[&["p.png", "one"]])).0, b"p.png|one\n");
+        assert_eq!(out(&["--list", "--column=A", "a"], Answer { how: How::Timeout, ..rows(&[&["a"]]) }), (b"a\n".to_vec(), 5));
+        assert_eq!(out(&["--list", "--column=A", "a"], Answer { how: How::Cancel, ..rows(&[&["a"]]) }), (vec![], 1));
+    }
+
+    #[test]
+    fn qarma_list_printing() {
+        let two = |option| qout(&["--list", "--multiple", "--column=A", "--column=B", option, "a", "b"], rows(&[&["a", "b"], &["c", "d"]])).0;
+        assert_eq!(two("--print-column=ALL"), b"a\tb|c\td\n");
+        assert_eq!(two("--print-column=2"), b"b|d\n");
+        assert_eq!(two("--separator=\\n"), b"a\\nc\n");
+        // Not a number is column 1, a column there is not is all of them.
+        assert_eq!(two("--print-column=all"), b"a|c\n");
+        assert_eq!(two("--print-column=3"), b"a\tb|c\td\n");
+        assert_eq!(qout(&["--list", "--checklist", "--column=x", "--column=N", "--print-column=ALL", "TRUE", "one"], rows(&[&["TRUE", "one"]])).0, b"one\n");
+        assert_eq!(qout(&["--list", "--column=A", "a"], rows(&[])), (b"\n".to_vec(), 0));
+        assert!(q(&["--list", "--column=A", "--mid-search", "a"]).warnings.is_empty());
+        assert_eq!(p(&["--list", "--column=A", "--mid-search", "a"]).unwrap().warnings.len(), 1);
+        let Kind::List(l) = &dialog(&q(&["--list", "--column=A", "--column=B", "--column=C", "--hide-column=1", "--hide-column=3"])).kind.clone() else { panic!() };
+        assert_eq!(l.hidden, [0, 2]);
+    }
+
+    #[test]
+    fn list_cells_and_state() {
+        let Action::Show(d) = p(&["--list", "--radiolist", "--column=x", "--column=N", "TRUE", "one", "true", "two", "dangling"]).unwrap().action else { panic!() };
+        let Kind::List(l) = &d.kind else { panic!() };
+        assert_eq!((l.rows.len(), l.state_column, l.select.clone()), (2, true, Select::Radio));
+        assert_eq!(p(&["--list", "a"]).unwrap_err(), Fail { stderr: "No column titles specified for List dialog.\n".into(), code: 255 });
+        assert_eq!(p(&["--list", "--column=A"]).unwrap().stdin, Stdin::ListCells { columns: 1 });
+
+        for kind in ["--checklist", "--radiolist"] {
+            assert_eq!(stderr(&["--list", kind, "--column=A"]), "Insufficient columns specified for List dialog (at least 2 are required for --checklist or --radiolist).\n");
+        }
+        for (a, b) in [("--checklist", "--radiolist"), ("--checklist", "--imagelist"), ("--radiolist", "--imagelist")] {
+            assert_eq!(stderr(&["--list", a, b, "--column=A", "--column=B"]), "You should use only one List dialog type.\n");
+        }
+        // Cells that fill no row are cells all the same: stdin is not read.
+        let inv = p(&["--list", "--column=A", "--column=B", "a"]).unwrap();
+        assert_eq!(inv.stdin, Stdin::None);
+        assert!(matches!(&dialog(&inv).kind, Kind::List(l) if l.rows.is_empty()));
+    }
+
+    #[test]
+    fn list_options() {
+        let plain = list(&["--list", "--column=A", "--column=B", r"a\n", "<b>"]);
+        assert_eq!((plain.columns, plain.rows), (strings(&["A", "B"]), vec![strings(&[r"a\n", "<b>"])]));
+        assert_eq!((plain.select, plain.preselect, plain.show_header, plain.editable, plain.image_column), (Select::One, Some(0), true, false, false));
+        assert_eq!(plain.text, Text { s: "Select items from the list below.".into(), markup: true });
+        let many = list(&["--list", "--multiple", "--column=A", "--hide-header", "--editable", "--hide-column=1,2,x"]);
+        assert_eq!((many.select, many.preselect, many.show_header, many.editable, many.hidden), (Select::Many, None, false, true, vec![0]));
+        let check = list(&["--list", "--checklist", "--multiple", "--column=A", "--column=B"]);
+        assert_eq!((check.select, check.preselect, check.state_column), (Select::Check, None, true));
+        let image = list(&["--list", "--imagelist", "--column=A"]);
+        assert_eq!((image.select, image.preselect, image.state_column, image.image_column), (Select::One, Some(0), false, true));
+        assert_eq!(show(&["--list", "--column=A"]).title, "Select items from the list");
+    }
+
+    #[test]
+    fn forms_output() {
+        let a = Answer { how: How::Ok, dont_again: false, value: Value::Fields(vec![Value::Text("x".into()), Value::Text(" ".into()),
+            Value::Rows(vec![vec!["1".into(), "2".into()]]), Value::Date { year: 2026, month: 12, day: 28 }]) };
+        let args = ["--forms", "--add-entry=E", "--add-combo=C", "--add-list=L", "--list-values=1|2", "--column-values=A|B", "--add-calendar=D", "--forms-date-format=%Y-%m-%d"];
+        assert_eq!(out(&args, a.clone()).0, b"x| |1,2|2026-12-28\n");
+        assert_eq!(out(&args, Answer { how: How::Timeout, ..a.clone() }), (b"x| |1,2|2026-12-28\n".to_vec(), 5));
+        assert_eq!(out(&args, Answer { how: How::Closed, ..a.clone() }), (vec![], 1));
+        // qarma: no separator in a list's row, and nothing for an empty combo.
+        assert_eq!(qout(&args, a.clone()).0, b"x||12|2026-12-28\n");
+        // The separator is not unescaped.
+        assert_eq!(out(&[&args[..], &[r"--separator=\n"]].concat(), a).0, br"x\n \n1,2\n2026-12-28".iter().copied().chain(*b"\n").collect::<Vec<_>>());
+
+        let date = || ok(Value::Fields(vec![Value::Date { year: 2026, month: 12, day: 8 }]));
+        assert_eq!(out(&["--forms", "--add-calendar=D"], date()).0, b"12/08/2026\n");
+        for args in [["--forms", "--add-calendar=D", "--date-format=%F"], ["--date-format=%F", "--forms", "--add-calendar=D"]] {
+            assert_eq!(out(&args, date()).0, b"2026-12-08\n");
+        }
+        assert_eq!(qout(&["--forms", "--add-calendar=D"], date()).0, b"2026-12-08\n");
+        assert_eq!(qout(&["--forms", "--add-calendar=D", "--forms-date-format=d.M.yy"], date()).0, b"8.12.26\n");
+
+        let text = |s: &str| ok(Value::Fields(vec![Value::Text(s.into())]));
+        assert_eq!(out(&["--forms", "--add-multiline-entry=M"], text("a\nb")).0, b"a\nb\n");
+        assert_eq!(qout(&["--forms", "--add-checkbox=B"], text("true")).0, b"true\n");
+        // The view's answer for an empty choice is a space too.
+        assert_eq!(out(&["--forms", "--add-combo=C", "--combo-values=|a"], text(" ")).0, b"\n");
+        assert_eq!(out(&["--forms", "--add-combo=C", "--combo-values= |a"], text(" ")).0, b" \n");
+        // Nothing chosen, and a last row that is not full: the view fills it up.
+        let list = ["--forms", "--add-list=L", "--column-values=A|B", "--list-values=1|2|3"];
+        let row = |rows| ok(Value::Fields(vec![Value::Rows(rows)]));
+        assert_eq!(out(&list, row(vec![])).0, b"\n");
+        assert_eq!(out(&list, row(vec![strings(&["3", ""])])).0, b"3\n");
+        assert_eq!(out(&list, row(vec![strings(&["1", "2"])])).0, b"1,2\n");
+    }
+
+    #[test]
+    fn form_fields() {
+        let label = String::from;
+        let combo = |l: &str, values: &[&str], value: Option<&str>, free| Field::Combo { label: l.into(), values: strings(values), value: value.map(String::from), free };
+        let list = |l: &str, columns: &[&str], rows: &[&[&str]], show_header| Field::List {
+            label: l.into(),
+            columns: strings(columns),
+            rows: rows.iter().map(|r| strings(r)).collect(),
+            show_header,
+        };
+        let entry = |l: &str, value: &str| Field::Entry { label: l.into(), value: value.into() };
+
+        let d = show(&["--forms", "--add-password=_P", "--add-multiline-entry=M", "--add-calendar=D", "--add-entry=E"]);
+        let expected = [Field::Password { label: label("_P") }, Field::Multiline { label: label("M") }, Field::Calendar { label: label("D") }, entry("E", "")];
+        assert_eq!(fields(&d), expected);
+        assert_eq!(d.title, "");
+        assert!(matches!(&d.kind, Kind::Form { text, .. } if text.s == "<b>Forms dialog</b>" && text.markup));
+        assert!(matches!(show(&["--forms", r"--text=a\nb"]).kind, Kind::Form { text, .. } if text.s == "<b>a\nb</b>"));
+
+        // The Nth values are the Nth field's, wherever they are; columns fall back to the first set.
+        let args = ["--forms", "--combo-values=a|b", "--list-values=1|2|3|4|5", "--column-values=A|B", "--add-combo=C1", "--add-list=L1", "--add-combo=C2", "--list-values=6", "--add-list=L2", "--add-list=L3", "--show-header"];
+        assert_eq!(fields(&show(&args)), [
+            combo("C1", &["a", "b"], Some("a"), false),
+            list("L1", &["A", "B"], &[&["1", "2"], &["3", "4"], &["5"]], true),
+            combo("C2", &[], None, false),
+            list("L2", &["A", "B"], &[&["6"]], true),
+            list("L3", &["A", "B"], &[], true),
+        ]);
+        assert_eq!(fields(&show(&["--forms", "--add-list=L", "--list-values=1|2"])), [list("L", &["column"], &[&["1"], &["2"]], false)]);
+        assert_eq!(fields(&show(&["--forms", "--add-list=L", "--list-values=", "--column-values="])), [list("L", &["column"], &[], false)]);
+
+        // qarma: to the field before if it has none yet, else to the next.
+        let args = ["--forms", "--entry-value=x", "--combo-values=1", "--add-entry=E1", "--add-combo=C1", "--add-entry=E2", "--entry-value=y", "--add-combo=C2", "--combo-values=a|b", "--combo-default=b", "--entry-value=z", "--add-entry=E3", "--tooltip=t"];
+        assert_eq!(fields(dialog(&q(&args))), [
+            entry("E1", "x"),
+            combo("C1", &["1"], Some("1"), false),
+            entry("E2", "y"),
+            combo("C2", &["a", "b"], Some("b"), false),
+            entry("E3", "z"),
+        ]);
+        // A default that is no choice counts only where anything can be typed.
+        let args = ["--forms", "--add-combo=C1", "--combo-values=a", "--combo-default=x", "--add-combo=C2", "--combo-values=a", "--combo-free-entry", "--combo-default=x"];
+        assert_eq!(fields(dialog(&q(&args))), [combo("C1", &["a"], Some("a"), false), combo("C2", &["a"], Some("x"), true)]);
+        let args = ["--forms", "--column-values=A|B", "--add-list=L1", "--show-header", "--list-values=1|2", "--add-list=L2", "--list-values=3", "--add-checkbox=B"];
+        let expected = [list("L1", &["A", "B"], &[&["1", "2"]], true), list("L2", &["column"], &[&["3"]], false), Field::Checkbox { label: label("B") }];
+        assert_eq!(fields(dialog(&q(&args))), expected);
+    }
+
+    #[test]
+    fn text_info() {
+        let view = |args: &[&str]| show(&[&["--text-info"], args].concat()).kind;
+        let inv = p(&["--text-info"]).unwrap();
+        assert_eq!((inv.stdin, dialog(&p(&["--text-info"]).unwrap()).title.as_str()), (Stdin::Text { editable: false }, "Text View"));
+        assert_eq!(p(&["--text-info", "--editable"]).unwrap().stdin, Stdin::Text { editable: true });
+        assert!(matches!(view(&[]), Kind::TextView { text, editable: false, checkbox: None, auto_scroll: false, wrap: true, font_size: None, entry: false } if text.is_empty()));
+        let kind = view(&["--editable", "--checkbox=_I agree", "--auto-scroll", "--no-wrap"]);
+        assert!(matches!(kind, Kind::TextView { editable: true, checkbox: Some(label), auto_scroll: true, wrap: false, .. } if label == "_I agree"));
+        for (font, size) in [("Monospace Bold 12", Some(12.0)), ("12.5", Some(12.5)), ("Sans", None), ("", None), ("Sans inf", None), ("Sans -3", None)] {
+            assert!(matches!(view(&[&format!("--font={font}")]), Kind::TextView { font_size, .. } if font_size == size), "{font}");
+        }
+
+        let path = std::env::temp_dir().join(format!("rustop-dialog-text-{}", std::process::id()));
+        std::fs::write(&path, b"a\nb\xe9 \xc3").unwrap();
+        let inv = p(&["--text-info", &format!("--filename={}", path.display())]).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(inv.stdin, Stdin::None);
+        assert!(matches!(&dialog(&inv).kind, Kind::TextView { text, .. } if text == "a\nb\u{e9} \u{c3}"));
+        let inv = p(&["--text-info", "--filename=/nonexistent/x"]).unwrap();
+        assert!(inv.stdin == Stdin::None && inv.warnings.concat().starts_with("Cannot open file '/nonexistent/x': "), "{:?}", inv.warnings);
+
+        let text = || ok(Value::Text("a\nb".into()));
+        assert_eq!(out(&["--text-info", "--editable"], text()), (b"a\nb".to_vec(), 0));
+        assert_eq!(out(&["--text-info", "--editable"], Answer { how: How::Timeout, ..text() }), (b"a\nb".to_vec(), 5));
+        assert_eq!(qout(&["--text-info", "--editable"], text()), (b"a\nb\n".to_vec(), 0));
+        assert_eq!(out(&["--text-info"], ok(Value::None)), (vec![], 0));
+        // Closing it counts as Cancel.
+        let env = Env { vars: vec![("ZENITY_CANCEL".into(), "7".into()), ("ZENITY_ESC".into(), "9".into())], ..env() };
+        let inv = parse(Dialect::Zenity, &strings(&["--text-info"]), &env).unwrap();
+        assert_eq!(output(&inv.out, &Answer::default(), dialog(&inv)).1, 7);
+    }
+
+    #[test]
+    fn progress_buttons() {
+        let b = |a: &[&str]| { let Action::Show(d) = p(a).unwrap().action else { panic!() }; (d.buttons.iter().map(|b| b.label.clone()).collect::<Vec<_>>(), d.closable) };
+        assert_eq!(b(&["--progress"]), (vec!["Cancel".to_string(), "OK".to_string()], true));
+        assert_eq!(b(&["--progress", "--auto-close", "--no-cancel"]), (vec![], false));
+        assert_eq!(p(&["--progress", "--auto-close", "--percentage=100"]).unwrap_err().stderr, "Combining the options --auto-close and --percentage=100 is not supported.\n");
+        assert_eq!(b(&["--progress", "--auto-close"]), (vec!["Cancel".into()], true));
+        assert_eq!(b(&["--progress", "--no-cancel"]), (vec!["OK".into()], false));
+        assert_eq!(stderr(&["--progress", "--auto-close", "--percentage=100"]).lines().count(), 1);
+    }
+
+    #[test]
+    fn progress_options() {
+        let inv = p(&["--progress"]).unwrap();
+        assert!(inv.stdin == Stdin::Progress && !inv.auto_kill && dialog(&inv).title == "Progress");
+        assert!(matches!(&dialog(&inv).kind, Kind::Progress { text, percent: 0.0, pulsate: false, auto_close: false, time_remaining: false } if text.s == "Running..." && text.markup));
+        let kind = show(&["--progress", "--percentage=30", "--pulsate", "--auto-close", "--time-remaining", r"--text=a\nb"]).kind;
+        assert!(matches!(kind, Kind::Progress { text, percent: 30.0, pulsate: true, auto_close: true, time_remaining: true } if text.s == "a\nb"));
+        assert!(p(&["--progress", "--auto-kill"]).unwrap().auto_kill);
+        assert_eq!(out(&["--progress"], ok(Value::None)), (vec![], 0));
+        assert_eq!(out(&["--progress"], Answer { how: How::Timeout, ..ok(Value::None) }), (vec![], 5));
+
+        let kills = |dialect| [How::Ok, How::Cancel, How::Closed, How::Timeout, How::Extra(0)].map(|how| signal(dialect, &how));
+        assert_eq!(kills(Dialect::Zenity), [None, Some(libc::SIGHUP), None, None, None]);
+        let term = Some(libc::SIGTERM);
+        assert_eq!(kills(Dialect::Qarma), [None, term, term, term, term]);
+    }
+
+    #[test]
+    fn notifications() {
+        let action = |args: &[&str]| p(&[&["--notification"], args].concat()).unwrap().action;
+        let notify = |title: &str, body: &str, icon: &str, listen, timeout| Action::Notify { title: title.into(), body: body.into(), icon: icon.into(), listen, timeout };
+        assert_eq!(action(&[r"--text=T\nB\nC"]), notify("T", "B\nC", "", false, None));
+        assert_eq!(action(&["--text=<b>T</b>", "--icon=mail", "--timeout=3"]), notify("<b>T</b>", "", "mail", false, Some(3)));
+        assert_eq!(action(&["--text=T", "--window-icon=mail"]), notify("T", "", "mail", false, None));
+        // They are for the one notification of its own.
+        assert_eq!(action(&["--listen", "--text=T", "--icon=mail"]), notify("", "", "", true, None));
+        assert_eq!(p(&["--notification"]).unwrap_err(), Fail { stderr: String::new(), code: 1 });
+        assert_eq!(p(&["--notification", "--text="]).unwrap_err(), Fail { stderr: "Could not parse message\n".into(), code: 1 });
+
+        let qarma = |args: &[&str]| q(&[&["--notification"], args].concat()).action;
+        assert_eq!(qarma(&[r"--text=a\nb", "--timeout=3"]), notify(r"a\nb", r"a\nb", "dialog-information", false, None));
+        let long = "é23456789 123456789 123456789 12";
+        assert_eq!(qarma(&["--text", long]), notify("é23456789 123456789 12345...", long, "dialog-information", false, None));
+        assert_eq!(qarma(&["--listen", "--text=a"]), notify("a", "a", "dialog-information", true, None));
+        assert_eq!(qarma(&["--listen"]), notify("", "", "dialog-information", true, None));
     }
 }

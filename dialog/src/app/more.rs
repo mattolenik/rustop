@@ -316,12 +316,14 @@ struct ProgressView {
     started: Instant,
     /// Seconds, as of the last percentage; None at 0 and at 100.
     left: Option<u64>,
+    /// There is nothing left to cancel.
+    done: bool,
 }
 
 impl ProgressView {
     fn new(text: &Text, percent: f32, pulsate: bool, auto_close: bool, time_remaining: bool) -> ProgressView {
         let percent = if percent.is_nan() { 0.0 } else { percent.clamp(0.0, 100.0) };
-        ProgressView { text: spans(text), percent, pulsate, auto_close, time_remaining, started: Instant::now(), left: None }
+        ProgressView { text: spans(text), percent, pulsate, auto_close, time_remaining, started: Instant::now(), left: None, done: false }
     }
 
     fn end(&self) -> Event {
@@ -376,6 +378,7 @@ impl View for ProgressView {
                 self.percent = 100.0;
                 self.pulsate = false;
                 self.left = None;
+                self.done = true;
             }
             _ => {}
         }
@@ -383,7 +386,11 @@ impl View for ProgressView {
     }
 
     fn enabled(&self, how: &How) -> bool {
-        *how != How::Ok || self.percent >= 100.0
+        match how {
+            How::Ok => self.percent >= 100.0,
+            How::Cancel => !self.done,
+            _ => true,
+        }
     }
 }
 
@@ -561,7 +568,9 @@ mod tests {
         assert!(!p.enabled(&How::Ok));
         p.update(Update::Percent(100.0)); assert!(p.enabled(&How::Ok));
         let mut q = ProgressView::new(&Text::default(), 10.0, true, false, false);
+        assert!(q.enabled(&How::Cancel));
         q.update(Update::Done); assert!(q.enabled(&How::Ok));
+        assert!(!q.enabled(&How::Cancel) && q.enabled(&How::Extra(0)));
     }
     #[test]
     fn text_view_checkbox_gates_ok() {
