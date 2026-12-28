@@ -7,7 +7,7 @@ mod colour;
 mod feed;
 mod print;
 
-use crate::{app, notify};
+use crate::{app, handover, notify};
 use crate::request::{Dialog, Fail, How, Value};
 use args::{Mode, Read};
 use feed::Stdin;
@@ -19,6 +19,13 @@ use std::time::Duration;
 pub enum Dialect {
     Zenity,
     Qarma,
+}
+
+impl Dialect {
+    /// The program's.
+    fn name(self) -> &'static str {
+        if self == Dialect::Zenity { "zenity" } else { "qarma" }
+    }
 }
 
 pub struct Env {
@@ -36,7 +43,6 @@ pub enum Action {
     /// how many seconds to stay.
     Notify { title: String, body: String, icon: String, listen: bool, timeout: Option<u32> },
     /// To the real program.
-    #[allow(dead_code, reason = "Task 8 makes it")]
     HandOver,
 }
 
@@ -74,10 +80,13 @@ Every mode takes --title, --width, --height, --timeout, --ok-label, --cancel-lab
 pub fn parse(dialect: Dialect, args: &[String], env: &Env) -> Result<Invocation, Fail> {
     let out = |options: &args::Options| print::Out::new(dialect, options, env);
     let invocation = |action, out, warnings| Invocation { dialect, action, out, warnings, stdin: Stdin::None, auto_kill: false };
+    // Before the options are read: what comes with these is not in the table.
+    if dialect == Dialect::Qarma && args::rarity(args).is_some() {
+        return Ok(invocation(Action::HandOver, out(&Default::default()), Vec::new()));
+    }
     let options = match args::read(dialect, args)? {
         Read::Help => {
-            let name = if dialect == Dialect::Zenity { "zenity" } else { "qarma" };
-            let usage = format!("Usage: {name} MODE [OPTION...]\n{USAGE}");
+            let usage = format!("Usage: {} MODE [OPTION...]\n{USAGE}", dialect.name());
             return Ok(invocation(Action::Print(usage), out(&Default::default()), Vec::new()));
         }
         Read::Options(options) => options,
@@ -175,6 +184,11 @@ fn notify(dialect: Dialect, (title, body, icon): (String, String, String), liste
     print::code(&env.vars, "TIMEOUT", 5)
 }
 
+/// What the caller gave after the front-end's name, byte for byte.
+fn original() -> Vec<std::ffi::OsString> {
+    std::env::args_os().skip(2).collect()
+}
+
 /// The process: parse, warnings to stderr, show, print, exit code.
 pub fn main(dialect: Dialect, args: Vec<String>) -> i32 {
     let caller = parent();
@@ -201,8 +215,16 @@ pub fn main(dialect: Dialect, args: Vec<String>) -> i32 {
             return 0;
         }
         Action::Notify { title, body, icon, listen, timeout } => return notify(dialect, (title, body, icon), listen, timeout, &env),
-        // `parse` does not make it yet.
-        Action::HandOver => return 1,
+        Action::HandOver => {
+            let e = handover::exec(dialect.name(), &original());
+            let flag = args::rarity(&args).unwrap_or_default();
+            complain(&if e.kind() == std::io::ErrorKind::NotFound {
+                format!("rustop-dialog: qarma is not installed, and {flag} is not built in\n")
+            } else {
+                format!("rustop-dialog: qarma: {e}\n")
+            });
+            return 1;
+        }
     };
     let mut hooks = app::Hooks::default();
     if invocation.out.partial {
@@ -222,7 +244,10 @@ pub fn main(dialect: Dialect, args: Vec<String>) -> i32 {
             }
             code
         }
+        // No window: the real program, if there is one. Nothing has been read from stdin, as the
+        // feeder starts with the window.
         Err(e) => {
+            handover::exec(dialect.name(), &original());
             complain(&format!("rustop-dialog: {e}\n"));
             1
         }
@@ -233,7 +258,7 @@ pub fn main(dialect: Dialect, args: Vec<String>) -> i32 {
 mod tests {
     use super::print::output;
     use super::*;
-    use crate::request::{Answer, Field, How, Icon, Kind, List, Select, Text, Value};
+    use crate::request::{Answer, Field, How, Icon, Kind, List, Number, Select, Text, Value};
 
     const UNAVAILABLE: &str = "This option is not available. Please see --help for all possible usages.\n";
     const TWO: &str = "Two or more dialog options specified\n";
@@ -959,5 +984,39 @@ mod tests {
         assert_eq!(qarma(&["--text", long]), notify("é23456789 123456789 12345...", long, "dialog-information", false, None));
         assert_eq!(qarma(&["--listen", "--text=a"]), notify("a", "a", "dialog-information", true, None));
         assert_eq!(qarma(&["--listen"]), notify("", "", "dialog-information", true, None));
+    }
+
+    #[test]
+    fn qarma_hands_its_rarities_over() {
+        let q = |a: &[&str]| parse(Dialect::Qarma, &strings(a), &env());
+        assert!(matches!(q(&["--font-selection"]).unwrap().action, Action::HandOver));
+        assert!(matches!(q(&["--dzen", "-p"]).unwrap().action, Action::HandOver));
+        assert!(matches!(q(&["--title=t", "--dzen", "-fg", "red"]).unwrap().action, Action::HandOver));
+        // The first mode flag wins.
+        assert_eq!(q(&["--info", "--dzen"]).unwrap_err().stderr, UNAVAILABLE);
+        assert_eq!(p(&["--font-selection"]).unwrap_err().code, 255);
+    }
+
+    #[test]
+    fn qarmas_additions() {
+        let number = |args: &[&str], n| qout(args, ok(Value::Number(n))).0;
+        assert_eq!(number(&["--entry", "--float=1.5"], 2.0), b"2.00\n");
+        assert_eq!(number(&["--entry", "--int=3"], 2.0), b"2\n");
+        let entry = |args: &[&str]| dialog(&q(args)).kind.clone();
+        assert!(matches!(entry(&["--entry", "--values=a|b"]), Kind::Entry { choices, value, free: true, number: None, .. } if choices == ["a", "b"] && value == "a"));
+        assert!(matches!(entry(&["--entry", "--values", "a|b", "--entry-text=c"]), Kind::Entry { value, .. } if value == "c"));
+        assert!(matches!(entry(&["--entry", "--int=0x10"]), Kind::Entry { number: Some(Number::Int(16)), .. }));
+        assert!(matches!(entry(&["--entry", "--int=1", "--float=-2.5"]), Kind::Entry { number: Some(Number::Float(x)), .. } if x == -2.5));
+        for bad in ["--int=x", "--float=x", "--float=inf"] {
+            assert_eq!(parse(Dialect::Qarma, &strings(&["--entry", bad]), &env()).unwrap_err().stderr, UNAVAILABLE, "{bad}");
+        }
+        assert!(matches!(entry(&["--password", "--username", "--prompt=Who?"]), Kind::Password { text, username: true, .. } if text.s == "Who?"));
+        let accepted = ["--selectable-labels", "--pos=+1-2", "--popup", "--class=c", "--name=n", "--custom-palette=a.gpl", "--preview-images=64"];
+        for option in accepted {
+            assert_eq!(entry(&["--color-selection", option]), entry(&["--color-selection"]), "{option}");
+        }
+        for option in accepted.into_iter().chain(["--values=a", "--int=1", "--float=1", "--prompt=p"]) {
+            assert_eq!(stderr(&["--entry", option]), UNAVAILABLE, "{option}");
+        }
     }
 }

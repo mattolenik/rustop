@@ -2,7 +2,7 @@
 
 use super::args::Options;
 use super::{Dialect, Env, How, Value, colour};
-use crate::request::{Answer, Dialog, Field, Kind, List};
+use crate::request::{Answer, Dialog, Field, Kind, List, Number};
 use crate::text;
 
 /// What the options say about the output.
@@ -76,6 +76,7 @@ fn value(out: &Out, value: &Value, kind: &Kind) -> String {
         Value::Text(text) if out.dialect == Dialect::Zenity && matches!(kind, Kind::TextView { .. }) => text.clone(),
         Value::Text(text) => format!("{text}\n"),
         Value::UserPass { user, pass } => format!("{user}|{pass}\n"),
+        Value::Number(n) if matches!(kind, Kind::Entry { number: Some(Number::Float(_)), .. }) => format!("{n:.2}\n"),
         Value::Number(_) => number(value),
         Value::Date { year, month, day } => date(out, *year, *month, *day) + "\n",
         Value::Color(rgba) => color(out, *rgba) + "\n",

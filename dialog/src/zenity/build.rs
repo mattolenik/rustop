@@ -2,7 +2,7 @@
 
 use super::args::{Mode, Options, unavailable};
 use super::{Action, Dialect, Env, colour, feed, print};
-use crate::request::{Button, Dialog, Fail, Field, How, Icon, Kind, List, Select, Text};
+use crate::request::{Button, Dialog, Fail, Field, How, Icon, Kind, List, Number, Select, Text};
 use crate::text::compress;
 use rustop_common::dialog::{calendar, markup};
 
@@ -34,20 +34,33 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
             if choices.len() < 2 {
                 choices.clear();
             }
+            // qarma's `--values`, `--int` and `--float`; zenity has none of them.
+            if let Some(values) = options.last("values") {
+                choices = split(values);
+            }
+            let mut number = None;
+            for (option, given) in options.given() {
+                match option {
+                    "int" => number = options.int(option).map(|n| Number::Int(n.into())),
+                    "float" => number = Some(Number::Float(given.trim().parse().ok().filter(|x: &f64| x.is_finite()).ok_or_else(unavailable)?)),
+                    _ => {}
+                }
+            }
             let s = escaped(&given("Enter new text:"));
             let kind = Kind::Entry {
                 text: Text { s: if zenity { without_mnemonic(&s) } else { s }, markup: false },
-                value: value.unwrap_or_default().into(),
+                value: value.or(options.last("values").and(choices.first().map(String::as_str))).unwrap_or_default().into(),
                 hide: choices.is_empty() && options.has("hide-text"),
                 choices,
                 free: true,
-                number: None,
+                number,
             };
             ("Add a new entry", kind)
         }
         Mode::Password => {
             let username = options.has("username");
-            let s = given(if username { "Type your username and password" } else { "Type your password" });
+            let default = if username { "Type your username and password" } else { "Type your password" };
+            let s = options.last("prompt").map_or_else(|| given(default), str::to_owned);
             ("", Kind::Password { text: Text { s, markup: false }, username, verify: false })
         }
         Mode::Scale => {

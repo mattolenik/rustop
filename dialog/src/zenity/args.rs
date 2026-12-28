@@ -165,12 +165,33 @@ const OPTIONS: &[Opt] = &[
 
 /// What only qarma has.
 const QARMA: &[Opt] = &[
+    plain("general", "pos", Arg::Str, Never),
+    plain("general", "popup", Arg::Flag, Never),
+    plain("general", "class", Arg::Str, Never),
+    plain("general", "name", Arg::Str, Never),
+    plain("general", "selectable-labels", Arg::Flag, Never),
+    plain("entry", "values", Arg::Str, Never),
+    plain("entry", "int", Arg::Int, Never),
+    plain("entry", "float", Arg::Str, Never),
+    plain("password", "prompt", Arg::Str, Never),
+    plain("color-selection", "custom-palette", Arg::Str, Never),
+    plain("file-selection", "preview-images", Arg::Int, Never),
     plain("forms", "add-checkbox", Arg::Str, Never),
     plain("forms", "entry-value", Arg::Str, Never),
     plain("forms", "combo-default", Arg::Str, Never),
     plain("forms", "combo-free-entry", Arg::Flag, Never),
     plain("forms", "tooltip", Arg::Str, Never),
 ];
+
+/// qarma's own modes, which only the real one has: the flag, if it is the first mode on the line.
+pub fn rarity(args: &[String]) -> Option<&'static str> {
+    let mut names = args.iter().filter_map(|arg| arg.strip_prefix("--")).map(|long| long.split_once('=').map_or(long, |(name, _)| name));
+    names.find_map(|name| match name {
+        "font-selection" => Some(Some("--font-selection")),
+        "dzen" => Some(Some("--dzen")),
+        _ => find(Dialect::Qarma, name).filter(|o| matches!(o.arg, Arg::Mode(_))).map(|_| None),
+    })?
+}
 
 /// What strtol and atoi skip.
 pub const SPACE: [char; 6] = [' ', '\t', '\n', '\x0b', '\x0c', '\r'];
