@@ -1,15 +1,20 @@
 //! A list of rows in columns, with a filter field, sorting, and check, radio or plain selection.
 
-use super::frame;
+use super::{frame, picture};
 use crate::cur;
-use egui::{Align2, Color32, Id, Key, Modifiers, Rect, Sense, Shape, Stroke, StrokeKind, pos2, vec2};
+use egui::{Align2, Color32, ColorImage, Id, Key, Modifiers, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, pos2, vec2};
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// Left and right of a row's cells.
 const PAD: f32 = 8.0;
 /// A check box or radio mark, and between it and the first cell.
 const MARK: f32 = 14.0;
 const GAP: f32 = 9.0;
+/// A picture's sides; `GAP` is after it too.
+const PICTURE: f32 = 22.0;
 /// Between two columns.
 const COLUMN_GAP: f32 = 16.0;
 /// The sort arrow beside a header.
@@ -32,6 +37,54 @@ struct Edit {
     new: bool,
 }
 
+/// A picture's path and pixels a side.
+type Asked = (String, u32);
+type Loaded = (Asked, ColorImage);
+
+/// The rows' pictures, loaded one after the other on a thread.
+#[derive(Default)]
+struct Pictures {
+    /// None: not loaded yet, or it can't be.
+    known: HashMap<Asked, Option<TextureHandle>>,
+    worker: Option<(Sender<Asked>, Receiver<Loaded>)>,
+}
+
+impl Pictures {
+    /// Asks for the picture the first time.
+    fn get(&mut self, ctx: &egui::Context, path: &str) -> Option<&TextureHandle> {
+        let key = (path.to_string(), (PICTURE * ctx.pixels_per_point()).ceil() as u32);
+        if !self.known.contains_key(&key) {
+            let (jobs, _) = self.worker.get_or_insert_with(|| load(ctx.clone()));
+            let _ = jobs.send(key.clone());
+            self.known.insert(key.clone(), None);
+        }
+        self.known[&key].as_ref()
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        let Some((_, loaded)) = &self.worker else { return };
+        for (key, image) in loaded.try_iter() {
+            self.known.insert(key, Some(ctx.load_texture("row", image, egui::TextureOptions::LINEAR)));
+        }
+    }
+}
+
+/// The thread for `Pictures`. It ends with the list.
+fn load(ctx: egui::Context) -> (Sender<Asked>, Receiver<Loaded>) {
+    let (jobs, asked) = channel::<Asked>();
+    let (tx, loaded) = channel();
+    std::thread::spawn(move || {
+        for key in asked {
+            // A file that makes a decoder panic must not cost the others their pictures.
+            if let Ok(Ok(image)) = std::panic::catch_unwind(|| picture::load(Path::new(&key.0), key.1)) {
+                let _ = tx.send((key, image));
+                ctx.request_repaint();
+            }
+        }
+    });
+    (jobs, loaded)
+}
+
 pub struct List {
     columns: Vec<String>,
     rows: Vec<Vec<String>>,
@@ -43,7 +96,8 @@ pub struct List {
     header: bool,
     hidden: Vec<usize>,
     editable: bool,
-    pictures: bool,
+    /// Column 0 holds their paths.
+    pictures: Option<Box<Pictures>>,
     filter: String,
     /// The column, and whether it is descending.
     sort: Option<(usize, bool)>,
@@ -86,7 +140,7 @@ impl List {
             header: true,
             hidden: Vec::new(),
             editable: false,
-            pictures: false,
+            pictures: None,
             filter: String::new(),
             sort: None,
             cursor: last,
@@ -121,10 +175,11 @@ impl List {
         self
     }
 
-    /// Column 0 holds a picture file's path.
-    // shortcut: the path is shown as text; the pictures are drawn once `dialog::picture` exists.
+    /// Column 0 holds a picture file's path. Unless it is hidden, the picture is drawn in front of
+    /// the other columns.
     pub fn pictures(mut self, yes: bool) -> List {
-        self.pictures = yes;
+        self.pictures = yes.then(Default::default);
+        self.stale = true;
         self
     }
 
@@ -212,6 +267,9 @@ impl List {
         self.keys(ui, field);
         self.filter_field(ui, field);
         self.refresh();
+        if let Some(pictures) = &mut self.pictures {
+            pictures.receive(ui.ctx());
+        }
 
         let columns = self.layout(ui);
         if self.header {
@@ -226,8 +284,14 @@ impl List {
         double_clicked || (self.entered && !boxes(self.select) && !self.chosen().is_empty())
     }
 
+    /// Whether each row has a picture, or room for one.
+    fn illustrated(&self) -> bool {
+        self.pictures.is_some() && !self.columns.is_empty() && !self.hidden.contains(&0)
+    }
+
+    /// Those with text.
     fn shown_columns(&self) -> Vec<usize> {
-        (0..self.columns.len()).filter(|c| !self.hidden.contains(c)).collect()
+        (usize::from(self.pictures.is_some())..self.columns.len()).filter(|c| !self.hidden.contains(c)).collect()
     }
 
     fn arrange(&self) -> Vec<usize> {
@@ -315,7 +379,7 @@ impl List {
     }
 
     fn start_edit(&mut self, row: usize, column: usize) {
-        if self.editable && column < self.given[row] && !(self.pictures && column == 0) {
+        if self.editable && column < self.given[row] {
             self.edit = Some(Edit { row, column, old: self.rows[row][column].clone(), new: true });
         }
     }
@@ -354,7 +418,7 @@ impl List {
             }
         }
         if presses(Key::F2) > 0
-            && let Some(column) = self.shown_columns().into_iter().find(|&c| c > 0 || !self.pictures)
+            && let Some(column) = self.shown_columns().first().copied()
         {
             self.start_edit(cursor, column);
             self.scroll = true;
@@ -377,6 +441,12 @@ impl List {
         ui.add_space(2.0);
     }
 
+    /// Where a row's text begins, counted from its left edge.
+    fn text_left(&self) -> f32 {
+        let mark = if boxes(self.select) { MARK + GAP } else { 0.0 };
+        PAD + mark + if self.illustrated() { PICTURE + GAP } else { 0.0 }
+    }
+
     /// The shown columns with their left and right edges, counted from a row's left edge.
     fn layout(&self, ui: &egui::Ui) -> Vec<(usize, f32, f32)> {
         let columns = self.shown_columns();
@@ -388,7 +458,7 @@ impl List {
                 if self.header { cells.max(width(&self.columns[c]) + ARROW) } else { cells }.ceil()
             })
             .collect();
-        let mut left = PAD + if boxes(self.select) { MARK + GAP } else { 0.0 };
+        let mut left = self.text_left();
         let gaps = COLUMN_GAP * columns.len().saturating_sub(1) as f32;
         let widths = fit(&natural, ui.available_width() - left - PAD - gaps);
         let place = |(&column, width)| {
@@ -482,13 +552,27 @@ impl List {
             let at = Rect::from_center_size(pos2(rect.left() + PAD + MARK / 2.0, rect.center().y), vec2(MARK, MARK));
             mark(ui.painter(), at, self.select, marked, t.on(fill, t.dim));
         }
+        let illustrated = self.illustrated();
+        let center = pos2(rect.left() + self.text_left() - GAP - PICTURE / 2.0, rect.center().y);
+        if illustrated
+            && let Some(pictures) = &mut self.pictures
+            && let Some(texture) = pictures.get(ui.ctx(), &self.rows[row][0])
+        {
+            let size = texture.resolution_vec2();
+            let at = Rect::from_center_size(center, size * (PICTURE / size.max_elem()));
+            let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            ui.painter().image(texture.id(), at, whole, Color32::WHITE);
+        }
         response.widget_info(|| {
             let role = match self.select {
                 Select::Check => egui::Role::CheckBox,
                 Select::Radio => egui::Role::RadioButton,
                 _ => egui::Role::Button,
             };
-            let cells: Vec<&str> = columns.iter().map(|&(c, ..)| self.rows[row][c].as_str()).collect();
+            let mut cells: Vec<&str> = columns.iter().map(|&(c, ..)| self.rows[row][c].as_str()).collect();
+            if cells.is_empty() && illustrated {
+                cells.push(&self.rows[row][0]); // nothing else tells the rows apart
+            }
             egui::WidgetInfo::selected(role, true, marked, cells.join(", "))
         });
 
@@ -917,6 +1001,37 @@ mod tests {
         assert_eq!(w.list.row(1), ["bx"]);
         w.text("a"); // the filter's again
         assert_eq!(w.list.visible(), [0]);
+    }
+
+    #[test]
+    fn pictures_are_loaded_for_the_rows_in_view() {
+        let dir = std::env::temp_dir().join(format!("rustop-common-list-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("wide.png").to_str().unwrap().to_string();
+        image::RgbImage::from_pixel(200, 50, image::Rgb([255, 0, 0])).save(&good).unwrap();
+        let row = |i: usize| vec![if i == 0 { good.clone() } else { format!("/nonexistent/{i}.png") }, format!("row {i}"), "b".into()];
+        let columns = ["Icon", "Name", "Note"].map(String::from).to_vec();
+        let mut w = Window::new(List::new(columns, (0..20_000).map(row).collect(), Select::One, vec![]).pictures(true));
+        let key = (good.clone(), PICTURE as u32);
+        let known = |w: &Window| w.list.pictures.as_ref().unwrap().known.clone();
+        let start = std::time::Instant::now();
+        while known(&w)[&key].is_none() {
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            w.frame(vec![], Modifiers::NONE);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Only these were asked for, each once, and the ones that can't be loaded stay known.
+        let count = known(&w).len();
+        assert_eq!(count, w.list.drawn.len());
+        assert!(count < 20);
+        assert_eq!(known(&w).values().flatten().count(), 1);
+
+        // The path is no text to find or edit, but it is answered.
+        assert_eq!(w.list.row(0), [&good, "row 0", "b"]);
+        assert_eq!(w.list.shown_columns(), [1, 2]);
+        w.list.set_filter("nonexistent");
+        assert!(w.list.visible().is_empty());
     }
 
     #[test]
