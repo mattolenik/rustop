@@ -431,9 +431,12 @@ impl FormView {
                 let combo = entry(value.as_deref().unwrap_or_default(), false, values, *free);
                 (label.clone(), if *free { Input::Entry(combo) } else { Input::Combo(combo) })
             }
-            Field::List { label, columns, rows, show_header } => {
-                let list = list::List::new(columns.clone(), rows.clone(), list::Select::One, Vec::new());
-                (label.clone(), Input::List(list.header(*show_header)))
+            Field::List { label, columns, rows, show_header, preselect } => {
+                let mut list = list::List::new(columns.clone(), rows.clone(), list::Select::One, Vec::new()).header(*show_header);
+                if let Some(row) = preselect {
+                    list.select_row(*row);
+                }
+                (label.clone(), Input::List(list))
             }
             Field::Checkbox { label } => (label.clone(), Input::Checkbox(false)),
         };
@@ -674,7 +677,7 @@ mod tests {
     #[test]
     fn form_lists_and_dates() {
         let mut f = FormView::new(&Text::default(), &[
-            Field::List { label: "l".into(), columns: vec!["a".into(), "b".into()], rows: vec![vec!["1".into(), "2".into()]], show_header: false },
+            Field::List { label: "l".into(), columns: vec!["a".into(), "b".into()], rows: vec![vec!["1".into(), "2".into()]], show_header: false, preselect: None },
             Field::Calendar { label: "d".into() },
             Field::Combo { label: "k".into(), values: vec!["x".into()], value: Some("x".into()), free: false },
         ]);
@@ -688,12 +691,23 @@ mod tests {
         assert!(matches!(f.value(), Value::Fields(v) if v[0] == Value::Rows(vec![vec!["3".into()]])));
     }
 
+    #[test]
+    fn a_forms_list_starts_with_the_preselected_row() {
+        let value = |rows: &[&str], preselect| {
+            let rows = rows.iter().map(|cell| vec![cell.to_string()]).collect();
+            FormView::new(&Text::default(), &[Field::List { label: "l".into(), columns: vec!["a".into()], rows, show_header: false, preselect }]).value()
+        };
+        assert_eq!(value(&["x", "y"], None), Value::Fields(vec![Value::Rows(vec![])]));
+        assert_eq!(value(&["x", "y"], Some(0)), Value::Fields(vec![Value::Rows(vec![vec!["x".into()]])]));
+        assert_eq!(value(&[], Some(0)), Value::Fields(vec![Value::Rows(vec![])]));
+    }
+
     /// Opened with the keyboard, the grid gets the keys, although a list wants the focus too.
     #[test]
     fn a_forms_calendar_takes_the_arrow_keys() {
         let mut f = FormView::new(&Text::default(), &[
             Field::Calendar { label: "d".into() },
-            Field::List { label: "l".into(), columns: vec!["a".into()], rows: vec![], show_header: false },
+            Field::List { label: "l".into(), columns: vec!["a".into()], rows: vec![], show_header: false, preselect: None },
         ]);
         f.fields[0].1 = Input::Calendar((2026, 12, 28));
         let ctx = egui::Context::default();

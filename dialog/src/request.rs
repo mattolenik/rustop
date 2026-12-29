@@ -138,7 +138,7 @@ pub enum Field {
     Multiline { label: String },
     Calendar { label: String },
     Combo { label: String, values: Vec<String>, value: Option<String>, free: bool },
-    List { label: String, columns: Vec<String>, rows: Vec<Vec<String>>, show_header: bool },
+    List { label: String, columns: Vec<String>, rows: Vec<Vec<String>>, show_header: bool, preselect: Option<usize> },
     Checkbox { label: String },
 }
 

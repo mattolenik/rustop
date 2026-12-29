@@ -114,6 +114,12 @@ fn view(kind: &Kind) -> Box<dyn View> {
     view.expect("each kind has its view")
 }
 
+/// What a dialog answers if the user only presses OK.
+#[cfg(test)]
+pub fn untouched(kind: &Kind) -> Value {
+    view(kind).value()
+}
+
 /// The Wayland bindings panic on a NUL, which JSON can carry.
 fn window_title(title: &str) -> String {
     title.replace('\0', "")

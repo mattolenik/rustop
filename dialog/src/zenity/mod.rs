@@ -926,6 +926,9 @@ mod tests {
         assert_eq!(out(&list, row(vec![strings(&["3"])])).0, b"3\n");
         assert_eq!(out(&list, row(vec![strings(&["3", ""])])).0, b"3,\n");
         assert_eq!(out(&list, row(vec![strings(&["1", "2"])])).0, b"1,2\n");
+        // One that nobody touched.
+        let list = ["--forms", "--add-list=L", "--list-values=x|y"];
+        assert_eq!(out(&list, ok(app::untouched(&show(&list).kind))).0, b"x\n");
     }
 
     #[test]
@@ -937,6 +940,7 @@ mod tests {
             columns: strings(columns),
             rows: rows.iter().map(|r| strings(r)).collect(),
             show_header,
+            preselect: Some(0),
         };
         let entry = |l: &str, value: &str| Field::Entry { label: l.into(), value: value.into() };
 
@@ -972,6 +976,11 @@ mod tests {
         let args = ["--forms", "--add-combo=C1", "--combo-values=a", "--combo-default=x", "--add-combo=C2", "--combo-values=a", "--combo-free-entry", "--combo-default=x"];
         assert_eq!(fields(dialog(&q(&args))), [combo("C1", &["a"], Some("a"), false), combo("C2", &["a"], Some("x"), true)]);
         let args = ["--forms", "--column-values=A|B", "--add-list=L1", "--show-header", "--list-values=1|2", "--add-list=L2", "--list-values=3", "--add-checkbox=B"];
+        // None of a list's rows is selected.
+        let list = |l: &str, columns: &[&str], rows: &[&[&str]], show_header| match list(l, columns, rows, show_header) {
+            Field::List { label, columns, rows, show_header, .. } => Field::List { label, columns, rows, show_header, preselect: None },
+            field => field,
+        };
         let expected = [list("L1", &["A", "B"], &[&["1", "2"]], true), list("L2", &["column"], &[&["3"]], false), Field::Checkbox { label: label("B") }];
         assert_eq!(fields(dialog(&q(&args))), expected);
     }

@@ -1,6 +1,6 @@
 //! `rustop-dialog` beside the installed zenity and kdialog: the same arguments and stdin, the same
 //! stdout and exit code. How to run it is in the README, "Testing"; the real programs must never
-//! see the live session, so every test here starts with `off_screen`.
+//! see the live session, so nothing is started without `off_screen`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -22,9 +22,13 @@ struct Session {
 fn refusal(s: &Session, uid: u32, real_home: &Path) -> Option<&'static str> {
     // By its parts: `<dir>/../wayland-1` is not under `<dir>`.
     let under = |path: &Path, dir: &Path| path.starts_with(dir) && !path.components().any(|c| c == std::path::Component::ParentDir);
-    let Some(dir) = s.headless_dir.as_deref().map(Path::new).filter(|d| d.is_absolute() && d.components().count() > 1) else {
+    let Some(dir) = s.headless_dir.as_deref().map(Path::new).filter(|d| d.is_absolute()) else {
         return Some("STATUSBAR_HEADLESS_DIR names no folder");
     };
+    // The live sockets are in it.
+    if Path::new(&format!("/run/user/{uid}")).starts_with(dir) {
+        return Some("STATUSBAR_HEADLESS_DIR holds the live session");
+    }
     if !s.swaysock.as_deref().is_some_and(|sock| under(Path::new(sock), dir)) {
         return Some("SWAYSOCK is not the off-screen sway's");
     }
@@ -61,7 +65,11 @@ fn only_the_off_screen_session_will_do() {
     assert!(!refused(|_| ()));
     assert!(!refused(|s| s.wayland_display = Some("wayland-1".into())));
     assert!(refused(|s| s.headless_dir = None));
-    assert!(refused(|s| s.headless_dir = Some("/".into())));
+    assert!(refused(|s| s.headless_dir = Some("test".into())));
+    for dir in ["/", "/run", "/run/user", "/run/user/7", "/run/user/7/"] {
+        let session = Session { headless_dir: Some(dir.into()), ..good() };
+        assert_eq!(refusal(&session, 7, Path::new("/home/me")), Some("STATUSBAR_HEADLESS_DIR holds the live session"), "{dir}");
+    }
     assert!(refused(|s| s.swaysock = None));
     assert!(refused(|s| s.swaysock = Some("/run/user/7/sway.sock".into())));
     assert!(refused(|s| s.swaysock = Some("/run/user/7/test-2/sway.sock".into())));
@@ -78,7 +86,8 @@ fn only_the_off_screen_session_will_do() {
     assert!(refused(|s| s.home = Some("/home/me/".into())));
 }
 
-/// Fails the test, before anything is started, unless the session is off screen.
+/// Fails the test unless the session is off screen. `real` and `ours` call it, so nothing can be
+/// started without it.
 fn off_screen() {
     let var = |name| std::env::var(name).ok();
     let session = Session {
@@ -135,12 +144,14 @@ fn run(mut command: Command, stdin: &str, meanwhile: impl FnOnce(u32)) -> Ran {
 }
 
 fn real(name: &str, args: &[&str]) -> Command {
+    off_screen();
     let mut command = Command::new(Path::new("/usr/bin").join(name));
     command.args(args);
     command
 }
 
 fn ours(name: &str, args: &[&str]) -> Command {
+    off_screen();
     let mut command = Command::new(env!("CARGO_BIN_EXE_rustop-dialog"));
     // Without a window it would hand over to the real program, and compare that with itself.
     command.arg(name).args(args).env("RUSTOP_DIALOG_HANDED_OVER", "1");
@@ -153,7 +164,6 @@ fn both(name: &str, args: &[&str], stdin: &str) -> [Ran; 2] {
 
 /// Compares every row before failing, so that one run shows all the differences.
 fn same(name: &str, rows: &[(&[&str], &str)], stderr: bool) {
-    off_screen();
     let mut different = String::new();
     for (args, stdin) in rows {
         let [real, ours] = both(name, args, stdin);
@@ -181,6 +191,7 @@ fn zenity_without_a_window() {
         &["--info", "--editable"],
         &["--info", "--filename=x"],
         &["--info", "--separator=x"],
+        &["--progress", "--auto-close", "--percentage=100"],
     ];
     same("zenity", &rows.iter().map(|args| (*args, "")).collect::<Vec<_>>(), true);
 }
@@ -191,7 +202,6 @@ fn zenity_progress_closes_itself() {
     same(
         "zenity",
         &[
-            (&["--progress", "--auto-close", "--percentage=100"], ""),
             (&["--progress", "--auto-close"], "10\n# half way\n50\n100\n"),
             (&["--progress", "--auto-close", "--no-cancel"], "100\n"),
             (&["--progress", "--auto-close", "--pulsate"], "10\n"),
@@ -275,26 +285,40 @@ fn zenity_forms_timeouts() {
         (&["--forms", "--add-entry=E", "--add-password=P", "--add-multiline-entry=M", "--separator=,"], ""),
         (&["--forms", "--add-combo=C", "--combo-values=x|y", "--add-entry=E"], ""),
         (&["--forms", "--add-entry=E", "--add-combo=C"], ""),
-        (&["--forms", "--add-entry=E", "--add-list=L", "--list-values=x|y"], ""),
     ]);
 }
 
-/// Open, and failing: zenity 4.2.2 starts with the first row selected when the list is the form's
-/// first field (4.4 by its source always does), `rustop-dialog` with none, so it prints no cells.
 #[test]
 #[ignore = "runs the real zenity: off-screen sway and private bus only"]
 fn zenity_forms_list_as_the_first_field() {
     timed(&[
         (&["--forms", "--add-list=L", "--list-values=x|y"], ""),
-        (&["--forms", "--add-list=L", "--column-values=A|B", "--show-header", "--list-values=a|b|c|d", "--add-entry=E"], ""),
+        (&["--forms", "--add-list=L", "--column-values=A", "--show-header", "--list-values=x|y"], ""),
     ]);
+}
+
+/// A list's first row is selected wherever the list is, and its cells have commas between them, as
+/// in zenity 4.4's source. The installed 4.2.2 does otherwise: (its stdout, ours).
+#[test]
+#[ignore = "runs the real zenity: off-screen sway and private bus only"]
+fn zenity_forms_lists_as_4_4_has_them() {
+    let rows: &[(&[&str], &str, &str)] = &[
+        // Selected only as the first field.
+        (&["--add-entry=E", "--add-list=L", "--list-values=x|y"], "|\n", "|x\n"),
+        // No commas in the last field, and one too many in the others.
+        (&["--add-list=L", "--column-values=A|B", "--list-values=a|b|c|d"], "ab\n", "a,b\n"),
+        (&["--add-list=L", "--column-values=A|B", "--list-values=a|b|c|d", "--add-entry=E"], "a,b,|\n", "a,b|\n"),
+    ];
+    for (args, zenity, chosen) in rows {
+        let said = both("zenity", &[&["--timeout=1", "--forms"], *args].concat(), "").map(|ran| (String::from_utf8(ran.stdout).unwrap(), ran.code));
+        assert_eq!(said, [zenity, chosen].map(|stdout| (stdout.to_string(), Some(5))), "{args:?}");
+    }
 }
 
 /// Where `rustop-dialog` answers otherwise on purpose: (exit code, stderr) of each.
 #[test]
 #[ignore = "runs the real zenity: off-screen sway and private bus only"]
 fn zenity_chosen_differences() {
-    off_screen();
     type Said = (i32, &'static str);
     let rows: &[(&[&str], Said, Said)] = &[
         // A script can't tell zenity's 0 here from an answer, so a dialog that can't be shown is
@@ -334,7 +358,6 @@ fn kdialog_without_a_window() {
 #[test]
 #[ignore = "runs the real kdialog: off-screen sway and private bus only"]
 fn kdialog_version() {
-    off_screen();
     // The numbers differ.
     for ran in both("kdialog", &["--version"], "") {
         let line = String::from_utf8(ran.stdout).unwrap();
@@ -370,7 +393,6 @@ fn escape(pid: u32) {
 #[test]
 #[ignore = "runs the real kdialog: off-screen sway and private bus only"]
 fn kdialog_ended_by_escape() {
-    off_screen();
     let rows: &[&[&str]] = &[
         &["--yesno", "a"],
         &["--yesnocancel", "a"],

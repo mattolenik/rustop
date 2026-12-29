@@ -286,7 +286,7 @@ fn field(option: &str, label: &str) -> Option<Field> {
         "add-multiline-entry" => Field::Multiline { label },
         "add-calendar" => Field::Calendar { label },
         "add-combo" => Field::Combo { label, values: Vec::new(), value: None, free: false },
-        "add-list" => Field::List { label, columns: vec!["column".into()], rows: Vec::new(), show_header: false },
+        "add-list" => Field::List { label, columns: vec!["column".into()], rows: Vec::new(), show_header: false, preselect: None },
         "add-checkbox" => Field::Checkbox { label },
         _ => return None,
     })
@@ -318,6 +318,9 @@ fn fields(options: &Options) -> Vec<Field> {
     for (n, list) in fields.iter_mut().filter(|f| matches!(f, Field::List { .. })).enumerate() {
         let names = options.all("column-values").nth(n).or_else(|| options.all("column-values").next());
         fill_list(list, names.unwrap_or_default(), options.all("list-values").nth(n).unwrap_or_default(), header);
+        if let Field::List { preselect, .. } = list {
+            *preselect = Some(0);
+        }
     }
     fields
 }
