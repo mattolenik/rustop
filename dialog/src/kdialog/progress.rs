@@ -178,8 +178,7 @@ fn serve(mut service: Service) -> zbus::Result<()> {
         }
         match answer.map(|answer| answer.then) {
             Ok(Then::Changed(name, value)) => {
-                let body = (INTERFACE, HashMap::from([(name, value)]), [""; 0]);
-                let _ = connection.emit_signal(None::<&str>, PATH, PROPERTIES, "PropertiesChanged", &body);
+                let _ = changed(name, value).and_then(|signal| connection.send(&signal));
             }
             // The caller has its answer before the process is gone.
             Ok(Then::Close) => {
@@ -190,6 +189,13 @@ fn serve(mut service: Service) -> zbus::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The signal that a property was set.
+fn changed(name: &str, value: Value) -> zbus::Result<Message> {
+    // Not an array: one without elements has the type of no element.
+    let body = (INTERFACE, HashMap::from([(name, value)]), Vec::<&str>::new());
+    Message::signal(PATH, PROPERTIES, "PropertiesChanged")?.build(&body)
 }
 
 struct State {
@@ -459,16 +465,68 @@ mod tests {
         assert!(matches!(super::ended(ExitStatus::from_raw(9)), Failed::Other(_)));
     }
 
+    fn call<B: serde::Serialize + zvariant::DynamicType>(interface: Option<&'static str>, member: &'static str, body: &B) -> Message {
+        let call = Message::method_call(PATH, member).unwrap();
+        interface.map_or(call.clone(), |i| call.interface(i).unwrap()).build(body).unwrap()
+    }
+
+    fn service() -> (Service, std::sync::mpsc::Receiver<Update>) {
+        let (feeder, updates) = Feeder::for_test();
+        let (closed, _) = channel();
+        (Service { state: State::new(6), auto_close: false, cancelled: Arc::default(), closed, feeder }, updates)
+    }
+
+    /// The types the introspection gives what `<kind name="…">` sends.
+    fn promised(kind: &str, name: &str) -> String {
+        let (_, rest) = OBJECT.split_once(&format!("<{kind} name=\"{name}\"")).unwrap();
+        let (own, _) = rest.split_once('>').unwrap();
+        let body = if own.ends_with('/') { own } else { rest.split_once(&format!("</{kind}>")).unwrap().0 };
+        let sent = body.lines().filter(|line| !line.contains("direction=\"in\""));
+        sent.filter_map(|line| Some(line.split_once("type=\"")?.1.split_once('"')?.0)).collect()
+    }
+
+    fn signature(message: &Message) -> String {
+        message.body().signature().to_string_no_parens()
+    }
+
+    #[test]
+    fn what_is_sent_has_the_types_promised() {
+        let (mut service, _updates) = service();
+        for (member, types, request) in [
+            ("Introspect", "s", call(None, "Introspect", &())),
+            ("Ping", "", call(None, "Ping", &())),
+            ("GetMachineId", "s", call(None, "GetMachineId", &())),
+            ("Get", "v", call(None, "Get", &("", "value"))),
+            ("Set", "", call(None, "Set", &("", "value", Value::from(1)))),
+            ("GetAll", "a{sv}", call(None, "GetAll", &""))  ,
+            ("setLabelText", "", call(None, "setLabelText", &"x")),
+            ("showCancelButton", "", call(None, "showCancelButton", &true)),
+            ("wasCancelled", "b", call(None, "wasCancelled", &())),
+            ("close", "", call(None, "close", &())),
+        ] {
+            assert_eq!(promised("method", member), types, "{member}");
+            assert_eq!(signature(&service.answer(&request).unwrap().reply), types, "{member}");
+        }
+        for (name, value) in service.properties() {
+            let types = promised("property", name);
+            assert_eq!(value.value_signature().to_string(), types, "{name}");
+            let got = service.answer(&call(None, "Get", &("", name))).unwrap().reply;
+            assert_eq!(got.body().deserialize::<Value>().unwrap().value_signature().to_string(), types, "{name}");
+        }
+        for request in [call(None, "Open", &()), call(None, "Get", &("", "x")), call(None, "Get", &("x", "value")), call(None, "Set", &1)] {
+            let error = service.answer(&request).err().unwrap();
+            let reply = zbus::DBusError::create_reply(&error, &request.header()).unwrap();
+            assert_eq!((reply.message_type(), signature(&reply).as_str()), (Type::Error, "s"));
+        }
+        let signal = changed("value", 3.into()).unwrap();
+        assert_eq!((signature(&signal), promised("signal", "PropertiesChanged").as_str()), ("sa{sv}as".into(), "sa{sv}as"));
+        let header = signal.header();
+        assert_eq!((header.path().unwrap().as_str(), header.interface().unwrap().as_str(), header.member().unwrap().as_str()), (PATH, PROPERTIES, "PropertiesChanged"));
+    }
+
     #[test]
     fn calls_are_answered_as_qts_kdialog_answers_them() {
-        use zbus::zvariant::DynamicType;
-        fn call<B: serde::Serialize + DynamicType>(interface: Option<&'static str>, member: &'static str, body: &B) -> Message {
-            let call = Message::method_call(PATH, member).unwrap();
-            interface.map_or(call.clone(), |i| call.interface(i).unwrap()).build(body).unwrap()
-        }
-        let (feeder, updates) = Feeder::for_test();
-        let (closed, _close) = channel();
-        let mut service = Service { state: State::new(6), auto_close: false, cancelled: Arc::default(), closed, feeder };
+        let (mut service, updates) = service();
         let mut value = -1;
         // With the interface's name, without it, and as a call to no interface at all.
         for (n, name) in [("3", INTERFACE), ("4", "")] {
