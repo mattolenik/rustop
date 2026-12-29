@@ -44,7 +44,7 @@ not, so the mark needs no gap above the window.
 - **What themed sends, always**, in place of the list of the earlier design: `border_sides top`,
   `border_inset disable`, `hide_edge_borders none`, `border_line none`, `border_line_hover none`,
   a border of 3 px for windows to come and for the ones open (`default_border pixel 3`,
-  `[tiling] border pixel 3`, and rustop's own floating ones), and four colour lines, each with the
+  `default_floating_border pixel 3`, `[tiling] border pixel 3`, and rustop's own floating ones), and four colour lines, each with the
   four other colours of that line in sway's config: `client.focused` with the accent,
   `client.unfocused` and `client.focused_inactive` with a border that is fully see-through, and
   `client.hovered` with the accent at half strength and the other four colours of

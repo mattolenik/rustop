@@ -17,10 +17,10 @@ It only reads. Switching Bluetooth on and off is bluetooth-panel's job.
 Clicking the AirDrop icon in the statusbar (left of the Bluetooth icon) runs
 `~/.local/bin/airdrop-panel-toggle`, which closes the popup if it is open and launches
 it otherwise; the statusbar moves it under the icon. The sway rule that makes it a
-floating, sticky 380x98 window:
+floating, sticky window, 380x98 under the 3 px of its border on top:
 
 ```
-for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 98, move position 3852 0
+for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 101, move position 3852 0
 ```
 
 Esc closes it, and so does clicking elsewhere when sway focuses on click. Only one
