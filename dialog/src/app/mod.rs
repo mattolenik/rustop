@@ -97,6 +97,10 @@ pub trait View {
     fn default_size(&self) -> Option<Vec2> {
         None
     }
+    /// The least room a `resizable` view opens with, whatever size was asked for.
+    fn least(&self) -> Vec2 {
+        vec2(200.0, 100.0)
+    }
 }
 
 pub enum Event {
@@ -355,15 +359,17 @@ fn measuring(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(egui::Id::unique(MEASURING))).unwrap_or(false)
 }
 
-/// The size to open at: the caller's, else the view's, else what the content needs. Known before
-/// the window opens, because sway centres a window once, as it appears.
+/// The size to open at: the caller's, else the view's, else what the content needs. A caller's is
+/// the least it wants, as to GTK: never less than shows every button, or a window that can't be
+/// resized would have some out of reach. Known before the window opens, because sway centres a
+/// window once, as it appears.
 fn size(dialog: &Dialog, view: &dyn View) -> Vec2 {
     let own = view.default_size();
-    let given = |given: Option<f32>, own: Option<f32>| given.map(|x| x.clamp(1.0, LARGEST)).or(own);
-    let (width, height) = (given(dialog.width, own.map(|s| s.x)), given(dialog.height, own.map(|s| s.y)));
-    if let (Some(w), Some(h)) = (width, height) {
-        return vec2(w, h);
+    if let (Some(own), None, None) = (own, dialog.width, dialog.height) {
+        return own;
     }
+    // What scrolls by itself says how much it needs; the rest is measured.
+    let scrolls = view.resizable().then(|| view.least());
     // Drawn without a window, with a view of its own: textures and focus belong to one context.
     let mut view = self::view(&dialog.kind);
     let ctx = egui::Context::default();
@@ -374,22 +380,42 @@ fn size(dialog: &Dialog, view: &dyn View) -> Vec2 {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), max_texture_side: Some(2048), ..Default::default() };
         ctx.run_ui(input, |ui| f(ui, view.as_mut())).textures_delta.clear(); // epaint insists they are handled
     };
-    let width = width.unwrap_or_else(|| {
+    let labels: Vec<String> = dialog.buttons.iter().map(|b| b.label.clone()).collect();
+    let room = |width: f32| Rect::from_min_size(egui::Pos2::ZERO, vec2(width, MAX.y) - Vec2::splat(2.0 * MARGIN));
+    let width = if let Some(given) = dialog.width.or(own.map(|s| s.x)) {
+        let mut least = 0.0;
+        pass(MAX, &mut |ui, view| {
+            // A title that is longer still is cut off.
+            let title = (frame::width(ui, &dialog.title, &[]) + 2.0 * MARGIN).min(MAX.x);
+            least = title.max(frame::width(ui, "", &labels) + 2.0 * MARGIN);
+            if let Some(room) = scrolls {
+                least = least.max(room.x + 2.0 * MARGIN);
+            } else {
+                // Wider than its room only where it can't be narrower.
+                let content = ui.scope_builder(egui::UiBuilder::new().max_rect(room(given.max(least).min(LARGEST))), |ui| view.ui(ui));
+                least = least.max(content.response.rect.width() + 2.0 * MARGIN);
+            }
+        });
+        // `max` passes over a NaN.
+        given.max(least.ceil()).min(LARGEST)
+    } else {
         let mut width = 0.0;
         pass(MAX, &mut |ui, view| {
-            let labels: Vec<String> = dialog.buttons.iter().map(|b| b.label.clone()).collect();
-            let room = Rect::from_min_size(egui::Pos2::ZERO, MAX - Vec2::splat(2.0 * MARGIN));
-            let content = ui.scope_builder(egui::UiBuilder::new().max_rect(room).sizing_pass(), |ui| view.ui(ui)).response.rect.width();
+            let content = ui.scope_builder(egui::UiBuilder::new().max_rect(room(MAX.x)).sizing_pass(), |ui| view.ui(ui)).response.rect.width();
             width = frame::width(ui, &dialog.title, &labels).max(content) + 2.0 * MARGIN;
         });
         width.ceil().clamp(MIN.x, MAX.x)
-    });
-    let height = height.unwrap_or_else(|| {
+    };
+    let least = if let Some(room) = scrolls {
+        let buttons = if labels.is_empty() { 0.0 } else { frame::BUTTON_HEIGHT + GAP };
+        2.0 * MARGIN + frame::TITLE_HEIGHT + GAP + room.y + buttons
+    } else {
         let mut height = 0.0;
         pass(vec2(width, MAX.y), &mut |ui, view| height = draw(ui, dialog, view).height);
         height.clamp(MIN.y, MAX.y)
-    });
-    vec2(width, height)
+    };
+    let given = dialog.height.or(own.map(|s| s.y));
+    vec2(width, given.map_or(least, |given| given.max(least).min(LARGEST)))
 }
 
 #[cfg(test)]
@@ -409,6 +435,44 @@ mod tests {
         assert_eq!(sized(&Dialog { title: "long ".repeat(300), ..small.clone() }).x, MAX.x);
         let wide = Dialog { buttons: vec![Button { label: "A rather long label".into(), how: How::Ok }; 3], ..small };
         assert!(sized(&wide).x > MIN.x);
+    }
+
+    #[test]
+    fn a_given_size_is_the_least_and_never_too_small() {
+        let button = |label: &str| Button { label: label.into(), how: How::Ok };
+        let message = |s: &str| Kind::Message { icon: Icon::Question, text: Text { s: s.into(), ..Default::default() }, details: None, wrap: true, dont_again: false };
+        let text = "A question that takes some room when it has to be broken into several lines. ".repeat(3);
+        let question = Dialog { buttons: ["A long third button", "No", "Yes"].map(button).into(), kind: message(&text), ..Default::default() };
+        let calendar = Dialog { kind: Kind::Calendar { text: Text::default(), year: 2026, month: 12, day: 28 }, ..question.clone() };
+        let list = Dialog { kind: Kind::List(Default::default()), ..question.clone() };
+        let files = Dialog { kind: Kind::Files(Default::default()), ..question.clone() };
+        let sized = |d: &Dialog, width: Option<f32>, height: Option<f32>| {
+            let d = Dialog { width, height, ..d.clone() };
+            size(&d, view(&d.kind).as_ref())
+        };
+        for (d, least) in [(&question, vec2(280.0, 150.0)), (&calendar, vec2(280.0, 300.0)), (&list, vec2(280.0, 280.0)), (&files, vec2(464.0, 320.0))] {
+            let floor = sized(d, Some(1.0), Some(1.0));
+            assert!(floor.x >= least.x && floor.x < 480.0 && floor.y >= least.y && floor.y < 420.0, "{floor}");
+            for small in [0.0, -5.0, f32::NAN, f32::NEG_INFINITY, 2.0] {
+                assert_eq!(sized(d, Some(small), Some(small)), floor, "{small}");
+            }
+            assert_eq!(sized(d, Some(1.0), None).x, floor.x);
+            assert_eq!(sized(d, Some(700.0), Some(650.0)), vec2(700.0, 650.0));
+            for huge in [1e30, f32::INFINITY, f32::MAX] {
+                assert_eq!(sized(d, Some(huge), Some(huge)), Vec2::splat(LARGEST));
+            }
+        }
+        // Narrower than the text would be by itself: it is wrapped.
+        assert_eq!(sized(&question, Some(400.0), None).x, 400.0);
+        assert!(sized(&question, Some(400.0), None).y > sized(&question, Some(800.0), None).y);
+        // A bare window is still one.
+        let bare = Dialog { kind: message(""), ..Default::default() };
+        assert!(sized(&bare, Some(0.0), Some(0.0)).min_elem() >= 2.0);
+        // A title is cut off rather than making the window wider than any opens by itself.
+        assert_eq!(sized(&Dialog { title: "long ".repeat(300), ..question.clone() }, Some(1.0), None).x, MAX.x);
+        // Buttons are not.
+        let wide = Dialog { buttons: vec![button(&"wide ".repeat(20)); 3], ..question };
+        assert!(sized(&wide, Some(300.0), None).x > MAX.x);
     }
 
     #[test]

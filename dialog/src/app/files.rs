@@ -7,6 +7,8 @@ use rustop_common::dialog::files::{Filter, Mode, Picked, Picker};
 use std::path::PathBuf;
 
 const SIZE: Vec2 = vec2(900.0, 560.0);
+/// A filter, a header and some files beside the sidebar.
+const LEAST: Vec2 = vec2(440.0, 220.0);
 
 pub fn view(kind: &Kind) -> Option<Box<dyn View>> {
     match kind {
@@ -88,5 +90,9 @@ impl View for FilesView {
 
     fn default_size(&self) -> Option<Vec2> {
         Some(SIZE)
+    }
+
+    fn least(&self) -> Vec2 {
+        LEAST
     }
 }

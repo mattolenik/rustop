@@ -7,6 +7,8 @@ use eframe::egui::{self, Vec2, vec2};
 use rustop_common::dialog::{list, markup};
 
 const SIZE: Vec2 = vec2(480.0, 360.0);
+/// A filter, a header and some rows.
+const LEAST: Vec2 = vec2(200.0, 180.0);
 
 pub fn view(kind: &Kind) -> Option<Box<dyn View>> {
     match kind {
@@ -105,6 +107,10 @@ impl View for ListView {
 
     fn default_size(&self) -> Option<Vec2> {
         Some(SIZE)
+    }
+
+    fn least(&self) -> Vec2 {
+        LEAST
     }
 }
 
