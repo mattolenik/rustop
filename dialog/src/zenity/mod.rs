@@ -102,7 +102,7 @@ pub fn parse(dialect: Dialect, args: &[OsString], env: &Env) -> Result<Invocatio
                 stdin = match mode {
                     Mode::Progress => Stdin::Progress,
                     Mode::List if options.positionals.is_empty() => Stdin::ListCells { columns: options.all("column").count() },
-                    Mode::TextInfo if !options.has("filename") => Stdin::Text { editable: options.has("editable") },
+                    Mode::TextInfo if options.text_file().is_none() => Stdin::Text { editable: options.has("editable") },
                     _ => Stdin::None,
                 };
                 Action::Show(Box::new(build::dialog(dialect, mode, &options, env, &mut warnings)?))
@@ -995,6 +995,12 @@ mod tests {
         assert!(matches!(&dialog(&inv).kind, Kind::TextView { text, .. } if text == "a\nb\u{e9} \u{c3}"));
         let inv = p(&["--text-info", "--filename=/nonexistent/x"]).unwrap();
         assert!(inv.stdin == Stdin::None && inv.warnings.concat().starts_with("Cannot open file '/nonexistent/x': "), "{:?}", inv.warnings);
+
+        // Not a file to read, but what stdin has to say.
+        let inv = p(&["--text-info", "--editable", "--filename=/dev/stdin"]).unwrap();
+        assert!(inv.stdin == Stdin::Text { editable: true } && inv.warnings.is_empty());
+        let inv = p(&["--text-info", "--filename=/dev/null"]).unwrap();
+        assert_eq!((inv.stdin, inv.warnings), (Stdin::None, vec!["Cannot open file '/dev/null': not a regular file\n".into()]));
 
         let text = || ok(Value::Text("a\nb".into()));
         assert_eq!(out(&["--text-info", "--editable"], text()), (b"a\nb".to_vec(), 0));

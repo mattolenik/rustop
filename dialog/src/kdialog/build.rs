@@ -7,7 +7,6 @@ use crate::text::qt_parse;
 use rustop_common::dialog::files::{absolute, places};
 use rustop_common::dialog::{colour, markup};
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -23,7 +22,7 @@ pub fn action(name: &str, mode: Mode, options: &Options, env: &Env, stored: Opti
     // kdialog only opens it: reading would take a pipe's first bytes.
     let picture = |name: &str| {
         let path = env.cwd.join(options.bytes(name).unwrap_or_default());
-        ((env.open)(&path).is_ok() && !(env.is_dir)(&path)).then_some(path)
+        ((env.opens)(&path) && !(env.is_dir)(&path)).then_some(path)
     };
     let mut size = None;
     let kind = match mode {
@@ -60,7 +59,7 @@ pub fn action(name: &str, mode: Mode, options: &Options, env: &Env, stored: Opti
         Mode::TextBox => {
             let file = options.bytes(name).unwrap_or_default();
             // Not joined it is stdin.
-            let path = if file == "-" { PathBuf::from("-") } else { env.cwd.join(file) };
+            let path = if file == "-" || file == "/dev/stdin" { PathBuf::from("-") } else { env.cwd.join(file) };
             let Some(text) = contents(env, &path) else { return Ok(Action::Nothing(0)) };
             if args.len() == 2 {
                 size = Some((int(0), int(1)));
@@ -200,9 +199,7 @@ fn text_view(prompt: Text, text: String, editable: bool) -> Kind {
 
 /// None if it can't be read.
 pub fn contents(env: &Env, path: &Path) -> Option<String> {
-    let mut bytes = Vec::new();
-    (env.open)(path).and_then(|mut file| file.read_to_end(&mut bytes)).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(String::from_utf8_lossy(&(env.read)(path).ok()?).into_owned())
 }
 
 fn buttons(mode: Mode, options: &Options) -> Vec<Button> {

@@ -2,6 +2,22 @@
 
 use chrono::{Datelike, FixedOffset, Local, NaiveDate, Offset, TimeZone};
 use std::fmt::Write;
+use std::io::{self, Read};
+use std::path::Path;
+
+/// The most text a dialog takes, in bytes.
+pub const MOST: usize = 64 << 20;
+
+/// A text file, whole or not at all: a part could be taken for all of it and saved over it.
+pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    // Before it is opened: opening a pipe waits for whoever writes to it.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(MOST as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MOST { Err(io::Error::other("larger than 64 MiB")) } else { Ok(bytes) }
+}
 
 /// GLib's g_strcompress: \n \t \r \b \f \v, octal \NNN, any other \x → x.
 pub fn compress(s: &str) -> String {
@@ -179,6 +195,29 @@ pub fn qt_parse(pattern: &str, text: &str) -> Option<(i32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_file_of_a_size_to_show_is_read() {
+        let dir = std::env::temp_dir().join(format!("rustop-dialog-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let large = |name: &str, size| {
+            std::fs::File::create(dir.join(name)).unwrap().set_len(size).unwrap();
+            read_file(&dir.join(name)).map(|bytes| bytes.len())
+        };
+        assert_eq!(large("most", MOST as u64).unwrap(), MOST);
+        assert!(large("more", MOST as u64 + 1).unwrap_err().to_string().contains("64 MiB"));
+        // A pipe that nobody writes to is not waited for, and what never ends is not read.
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("pipe")).status().unwrap().success());
+        for path in [&dir.join("pipe"), &dir, Path::new("/dev/zero")] {
+            assert_eq!(read_file(path).unwrap_err().to_string(), "not a regular file", "{path:?}");
+        }
+        assert_eq!(read_file(&dir.join("missing")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        std::fs::write(dir.join("a"), b"\xff\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("a"), dir.join("link")).unwrap();
+        assert_eq!(read_file(&dir.join("link")).unwrap(), b"\xff\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn escapes() {

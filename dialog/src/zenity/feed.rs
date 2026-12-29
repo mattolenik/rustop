@@ -5,7 +5,7 @@ use super::{Dialect, build};
 use crate::app::Feeder;
 use crate::process::complain;
 use crate::request::{Text, Update};
-use crate::text::compress;
+use crate::text::{MOST, compress};
 use std::io::{BufRead, ErrorKind};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -20,8 +20,6 @@ pub enum Stdin {
 const LONGEST: usize = 1 << 20;
 /// U+2029, the paragraph separator.
 const SEPARATOR: [u8; 3] = [0xe2, 0x80, 0xa9];
-/// The most text given to an editable view, which keeps all it gets.
-const MOST: usize = 64 << 20;
 
 /// Reads `input` until its end and feeds the dialog. A line is lossy UTF-8.
 pub fn run(stdin: Stdin, dialect: Dialect, input: impl BufRead, feeder: Feeder) {
@@ -143,6 +141,7 @@ fn chunk(input: &mut impl BufRead) -> Option<&[u8]> {
 
 fn text(mut input: impl BufRead, editable: bool, feeder: &Feeder) {
     let mut held = Vec::new();
+    // An editable view keeps all it gets.
     let mut room = if editable { MOST } else { usize::MAX };
     let mut full = false;
     while let Some(chunk) = chunk(&mut input) {

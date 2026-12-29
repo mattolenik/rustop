@@ -4,6 +4,7 @@ use super::Dialect;
 use crate::request::Fail;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -216,6 +217,10 @@ pub struct Options {
 }
 
 impl Options {
+    /// The file with the text to show, unless that is stdin.
+    pub fn text_file(&self) -> Option<&Path> {
+        self.filename.as_deref().map(Path::new).filter(|file| *file != "/dev/stdin")
+    }
     pub fn all(&self, name: &str) -> impl DoubleEndedIterator<Item = &str> {
         self.given.iter().filter(move |(opt, _)| opt.name == name).map(|(_, value)| value.as_str())
     }

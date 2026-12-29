@@ -11,6 +11,7 @@ pub use progress::helper as progress_helper;
 
 use crate::process::{complain, print, today};
 use crate::request::{Dialog, Fail, Kind};
+use crate::text::read_file;
 use crate::{app, handover, notify};
 use std::ffi::OsString;
 use std::fs::File;
@@ -25,8 +26,9 @@ pub struct Env<'a> {
     /// `~/.config`.
     pub config: &'a Path,
     pub today: (i32, u32, u32),
-    /// Opens a file; the path `-` is stdin.
-    pub open: &'a dyn Fn(&Path) -> io::Result<Box<dyn Read>>,
+    /// Reads a text file; the path `-` is stdin.
+    pub read: &'a dyn Fn(&Path) -> io::Result<Vec<u8>>,
+    pub opens: &'a dyn Fn(&Path) -> bool,
     pub is_dir: &'a dyn Fn(&Path) -> bool,
 }
 
@@ -106,6 +108,12 @@ pub fn parse(args: &[OsString], env: &Env) -> Result<Invocation, Fail> {
     })
 }
 
+fn read_stdin() -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    io::stdin().read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Makes `text` what stdin has to say, for the program that takes over after it was read.
 fn give_back(text: &str) {
     // SAFETY: it only makes a new file, whose descriptor is ours.
@@ -126,7 +134,8 @@ pub fn main(args: &[OsString]) -> i32 {
         home: &std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
         config: &rustop_common::config_dir(),
         today: today(),
-        open: &|path| Ok(if path == Path::new("-") { Box::new(io::stdin()) as Box<dyn Read> } else { Box::new(File::open(path)?) }),
+        read: &|path| if path == Path::new("-") { read_stdin() } else { read_file(path) },
+        opens: &|path| File::open(path).is_ok(),
         is_dir: &Path::is_dir,
     };
     let invocation = match parse(args, &env) {
@@ -205,16 +214,14 @@ mod tests {
     /// The only folders are `/`, `/work` and `/home/u/Documents`. `files` are all there is to open.
     fn parse_with(args: &[OsString], files: &[(&str, &[u8])]) -> Result<Invocation, Fail> {
         let folders = ["/", "/work", "/home/u", "/home/u/Documents"].map(Path::new);
-        let open = |path: &Path| -> io::Result<Box<dyn Read>> {
-            let (_, bytes) = files.iter().find(|(name, _)| Path::new(name) == path).ok_or(io::ErrorKind::NotFound)?;
-            Ok(Box::new(io::Cursor::new(bytes.to_vec())))
-        };
+        let file = |path: &Path| files.iter().find(|(name, _)| Path::new(name) == path).map(|(_, bytes)| bytes.to_vec());
         let env = Env {
             cwd: Path::new("/work"),
             home: Path::new("/home/u"),
             config: Path::new("/home/u/.config"),
             today: (2026, 12, 28),
-            open: &open,
+            read: &|path| file(path).ok_or(io::ErrorKind::NotFound.into()),
+            opens: &|path| file(path).is_some(),
             is_dir: &|path| folders.contains(&path),
         };
         parse(args, &env)
@@ -499,6 +506,7 @@ mod tests {
         };
         assert_eq!(view(&["--textbox", "a.txt"]), (String::new(), "one\ntwo\u{fffd}\n".into(), false, None));
         assert_eq!(view(&["--textbox", "-", "300", "200"]), (String::new(), "from\nstdin".into(), false, Some((300.0, 200.0))));
+        assert_eq!(view(&["--textbox", "/dev/stdin"]).1, "from\nstdin");
         assert_eq!(view(&["--textbox", "/work/a.txt", "300"]).3, None);
         assert_eq!(view(&["--textinputbox", r"a\nb", r"c\nd"]), ("a\nb".into(), "c\nd".into(), true, Some((400.0, 200.0))));
         assert_eq!(view(&["--textinputbox", "t", "i", "500", "300"]).3, Some((500.0, 300.0)));
