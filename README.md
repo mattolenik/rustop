@@ -1066,8 +1066,10 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   way): the window's own shape in the accent, showing above the focused window, in place of the
   border and the line. It sends `border_offset 0 -N`, and `border_offset none` at 0; a sway without
   the command refuses it, unseen, and keeps the line. The edge is drawn in the gap above the
-  window, so while it is on, a window with nothing above it (no space between windows, or no space
-  under the status bar) shows no mark of the focus at all. The line of the window under the pointer
+  window, so where there is no gap above a window (no space between windows, or no space under the
+  status bar), the edge is drawn over the window above, or is not seen at all: under the bar, at the
+  screen's edge, or behind a neighbour that sway draws later. Where it is not seen, the window has no mark
+  of the focus while the edge is on. The line of the window under the pointer
   (`border_line_hover`) stays while the edge is on. Only with the edge at 0 is there a switch for
   **Accent line on top** (the fork's `border_line` and `border_line_hover`, on by default and sent in
   the same way): in place of a border all round, a line along the top of the focused window that is

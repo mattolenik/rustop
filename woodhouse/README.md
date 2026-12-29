@@ -35,9 +35,9 @@ edge shows where you are in it.
 
 The launcher and the switcher have the focused window's frame, as saved on the Windows page of
 [system-settings](../README.md#system-settings). They have its corners (8 px until something is
-saved) and its shadow, unless **Shadows** is switched off there. With inset borders they have, in
-the theme's accent, the **Accent edge on top** above the card (3 px by default), or, with the edge
-at 0, the **Accent line on top** if that is on; otherwise a border round the card (1 px).
+saved) and its shadow, unless **Shadows** is switched off there. With inset borders they have the
+**Accent edge on top** above the card (3 px by default), or, with the edge at 0, the **Accent line
+on top** if that is on; otherwise a border round the card (1 px). Each is in the theme's accent.
 
 | Typed first | Lists |
 |---|---|
