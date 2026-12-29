@@ -131,6 +131,8 @@ impl Windows {
         if changed(|w| w.between) {
             // In this order: sway holds an outer gap to the inner one, and `outer` sets the top too.
             gap("inner", self.between.into());
+            // Down is less by the border's height: a window's top edge is empty unless it is focused, and looks like space.
+            gap("inner_vertical", self.between.saturating_sub(crate::ACCENT_EDGE).into());
             gap("outer", -i64::from(self.between));
             gap("top", self.top_gap());
         } else if before.is_none_or(|b| b.top_gap() != self.top_gap()) {
@@ -212,18 +214,24 @@ mod tests {
         // sway holds an outer gap to it. No commas: sway would run what follows one on the
         // focused window.
         let cmds = Windows { between: 12, ..was }.commands(Some(was));
-        assert_eq!(cmds, ["gaps inner 12", "gaps inner all set 12", "gaps outer -12", "gaps outer all set -12", "gaps top -12", "gaps top all set -12"]);
+        assert_eq!(cmds, ["gaps inner 12", "gaps inner all set 12", "gaps inner_vertical 9", "gaps inner_vertical all set 9", "gaps outer -12", "gaps outer all set -12", "gaps top -12", "gaps top all set -12"]);
         assert!(cmds.iter().all(|c| !c.contains([',', ';'])));
-        assert_eq!(Windows { between: 0, ..was }.commands(Some(was))[2..], ["gaps outer 0", "gaps outer all set 0", "gaps top 0", "gaps top all set 0"]);
+        assert_eq!(Windows { between: 0, ..was }.commands(Some(was))[2..], ["gaps inner_vertical 0", "gaps inner_vertical all set 0", "gaps outer 0", "gaps outer all set 0", "gaps top 0", "gaps top all set 0"]);
         // The space under the bar is the inner gap left in place at the top.
         let on = Windows { bar_gap: true, ..was };
         assert_eq!(on.commands(Some(was)), ["gaps top 0", "gaps top all set 0"]);
-        assert_eq!(Windows { between: 12, ..on }.commands(Some(on))[2..], ["gaps outer -12", "gaps outer all set -12", "gaps top 0", "gaps top all set 0"]);
+        assert_eq!(Windows { between: 12, ..on }.commands(Some(on))[2..], ["gaps inner_vertical 9", "gaps inner_vertical all set 9", "gaps outer -12", "gaps outer all set -12", "gaps top 0", "gaps top all set 0"]);
         assert_eq!(was.commands(Some(on)), ["gaps top -8", "gaps top all set -8"]);
         // The rest before a dragged window moves in: one command, which only the swayfx fork knows.
         assert_eq!(Windows { drag_delay: 600, ..was }.commands(Some(was)), ["tiling_drag_delay 600"]);
         // The radius: one message, set from an empty workspace so that open windows take it.
         assert_eq!(Windows { radius: 6, ..was }.commands(Some(was)), ["workspace __system-settings; corner_radius 6; workspace back_and_forth"]);
+    }
+
+    #[test]
+    fn the_space_down_is_never_below_nothing() {
+        // Less between windows than the border is tall.
+        assert_eq!(w(2, 8, true).commands(None)[2..4], ["gaps inner_vertical 0", "gaps inner_vertical all set 0"]);
     }
 
     #[test]
@@ -239,7 +247,7 @@ mod tests {
         let cmds = w(8, 8, true).commands(None);
         assert_eq!(
             cmds,
-            ["gaps inner 8", "gaps inner all set 8", "gaps outer -8", "gaps outer all set -8", "gaps top 0", "gaps top all set 0", "tiling_drag_delay 400", "workspace __system-settings; corner_radius 8; workspace back_and_forth"]
+            ["gaps inner 8", "gaps inner all set 8", "gaps inner_vertical 5", "gaps inner_vertical all set 5", "gaps outer -8", "gaps outer all set -8", "gaps top 0", "gaps top all set 0", "tiling_drag_delay 400", "workspace __system-settings; corner_radius 8; workspace back_and_forth"]
         );
     }
 }
