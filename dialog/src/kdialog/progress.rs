@@ -67,9 +67,7 @@ fn started(child: &mut Child, limit: Duration, mut served: impl FnMut() -> Resul
             Err(e) => break e,
         }
         match child.try_wait() {
-            // It was closed before it was seen here.
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(format!("the progress dialog could not open its window ({status})")),
+            Ok(Some(status)) => return Err(format!("the progress dialog ended before it could be reached ({status})")),
             Ok(None) => {}
             Err(e) => break e.to_string(),
         }
@@ -87,12 +85,7 @@ fn started(child: &mut Child, limit: Duration, mut served: impl FnMut() -> Resul
 pub fn helper(args: &[OsString]) -> i32 {
     let [title, total, text] = args else { return 2 };
     let Some(total) = total.to_str().and_then(|total| total.parse().ok()) else { return 2 };
-    let text = Text { s: text.to_string_lossy().into_owned(), markup: false };
-    let dialog = Dialog {
-        title: title.to_string_lossy().into_owned(),
-        kind: Kind::Progress { text, percent: 0.0, pulsate: false, auto_close: false, time_remaining: false },
-        ..Default::default()
-    };
+    let dialog = dialog(&title.to_string_lossy(), total, &text.to_string_lossy());
     let cancelled = Arc::new(AtomicBool::new(false));
     let (closed, close) = channel();
     let was_cancelled = cancelled.clone();
@@ -119,6 +112,25 @@ pub fn helper(args: &[OsString]) -> i32 {
     }
 }
 
+fn dialog(title: &str, total: i32, text: &str) -> Dialog {
+    let text = Text { s: text.into(), markup: false };
+    Dialog {
+        title: title.into(),
+        buttons: cancel_button(),
+        kind: Kind::Progress { text, percent: 0.0, pulsate: pulses(total), auto_close: false, time_remaining: false },
+        ..Default::default()
+    }
+}
+
+/// Whether the bar only shows that something goes on, as Qt's does without a maximum.
+fn pulses(maximum: i32) -> bool {
+    maximum <= 0
+}
+
+fn cancel_button() -> Vec<Button> {
+    vec![Button { label: "Cancel".into(), how: How::Cancel }]
+}
+
 fn serve(service: Service) -> zbus::Result<Connection> {
     // The builder serves the object before it asks for the name.
     Builder::session()?.serve_at(PATH, service)?.name(bus_name(std::process::id()))?.build()
@@ -141,13 +153,13 @@ impl State {
         })
     }
 
-    fn set_maximum(&mut self, maximum: i32) -> Option<Update> {
+    fn set_maximum(&mut self, maximum: i32) -> [Update; 2] {
         self.maximum = maximum;
         // As Qt does: a value outside the new range is none.
         if self.value > maximum {
             self.value = -1;
         }
-        Some(self.percent())
+        [Update::Pulsate(pulses(maximum)), self.percent()]
     }
 
     fn percent(&self) -> Update {
@@ -165,14 +177,6 @@ struct Service {
     feeder: Feeder,
 }
 
-impl Service {
-    fn update(&self, update: Option<Update>) {
-        if let Some(update) = update {
-            self.feeder.send(update);
-        }
-    }
-}
-
 #[zbus::interface(name = "org.kde.kdialog.ProgressDialog")]
 impl Service {
     #[zbus(property, name = "value")]
@@ -182,8 +186,9 @@ impl Service {
 
     #[zbus(property, name = "value")]
     fn set_value(&mut self, value: i32) {
-        let update = self.state.set_value(value);
-        self.update(update);
+        if let Some(update) = self.state.set_value(value) {
+            self.feeder.send(update);
+        }
     }
 
     #[zbus(property, name = "maximum")]
@@ -193,8 +198,7 @@ impl Service {
 
     #[zbus(property, name = "maximum")]
     fn set_maximum(&mut self, maximum: i32) {
-        let update = self.state.set_maximum(maximum);
-        self.update(update);
+        self.state.set_maximum(maximum).into_iter().for_each(|update| self.feeder.send(update));
     }
 
     /// Kept and nothing more, as in kdialog.
@@ -215,8 +219,7 @@ impl Service {
 
     #[zbus(name = "showCancelButton")]
     fn show_cancel_button(&self, value: bool) {
-        let cancel = Button { label: "Cancel".into(), how: How::Cancel };
-        self.feeder.send(Update::Buttons(if value { vec![cancel] } else { Vec::new() }));
+        self.feeder.send(Update::Buttons(if value { cancel_button() } else { Vec::new() }));
     }
 
     #[zbus(name = "wasCancelled")]
@@ -249,13 +252,29 @@ mod tests {
         assert_eq!(s.set_value(3), Some(Update::Percent(50.0)));
         assert_eq!(s.set_value(9), None);
         assert_eq!(s.value, 3);
-        assert_eq!(s.set_maximum(12), Some(Update::Percent(25.0)));
+        assert_eq!(s.set_maximum(12), [Update::Pulsate(false), Update::Percent(25.0)]);
         assert_eq!(s.set_value(-4), Some(Update::Percent(0.0)));
         assert_eq!(State::new(0).set_value(0), Some(Update::Percent(0.0))); // no division by zero
         // The maximum falls below the value.
         s.set_value(12);
-        assert_eq!(s.set_maximum(0), Some(Update::Percent(0.0)));
+        assert_eq!(s.set_maximum(4), [Update::Pulsate(false), Update::Percent(0.0)]);
         assert_eq!(s.value, -1);
+    }
+
+    #[test]
+    fn without_a_maximum_the_bar_pulses() {
+        let pulses = |total| matches!(dialog("t", total, "x").kind, Kind::Progress { pulsate: true, .. });
+        assert!(pulses(0) && !pulses(6));
+        let mut s = State::new(6);
+        s.set_value(3);
+        assert_eq!(s.set_maximum(0), [Update::Pulsate(true), Update::Percent(0.0)]);
+        assert_eq!(s.set_maximum(4), [Update::Pulsate(false), Update::Percent(0.0)]);
+        assert_eq!(s.set_value(2), Some(Update::Percent(50.0)));
+    }
+
+    #[test]
+    fn it_opens_with_a_cancel_button() {
+        assert_eq!(dialog("t", 6, "x").buttons, [Button { label: "Cancel".into(), how: How::Cancel }]);
     }
 
     #[test]
@@ -264,7 +283,7 @@ mod tests {
         let long = Duration::from_secs(20);
         let start = Instant::now();
         assert!(started(&mut run("exit 1"), long, || Ok(false)).unwrap_err().contains("exit status: 1"));
-        assert_eq!(started(&mut run("exit 0"), long, || Ok(false)), Ok(()));
+        assert!(started(&mut run("exit 0"), long, || Ok(false)).is_err());
         let mut child = run("exec sleep 30");
         assert_eq!(started(&mut child, long, || Ok(true)), Ok(()));
         assert!(child.try_wait().unwrap().is_none());
