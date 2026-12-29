@@ -1077,11 +1077,16 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   too, so the page takes it away again there with an outer gap as wide the other way, on every
   side but, with the space under the bar switched on, the top. Each gap is set for the
   workspaces that are open and for the ones opened later.
+  Windows one above the other are sent 3 px less space than windows side by side (none at all for
+  a setting of 3 px or less), because each window's top 3 px are its border's and empty unless it
+  is focused or under the pointer. This takes `gaps inner_vertical`, a command of Matt's swayfx
+  fork; a sway without it refuses it and keeps one space for both directions.
 
   **The windows have one look**, and nothing on the page changes it. Every tiled window, and every
   floating one that sway decorates, has a real border of 3 px on top and none at the sides or the
   bottom, and gives up those 3 px whether they are painted or not, so its size does not change with
-  the focus and the mark needs no gap above the window. Without it are fullscreen windows, the
+  the focus and the mark needs no gap above the window (the empty 3 px are why less space is sent
+  down than across). Without it are fullscreen windows, the
   windows inside a tabbed or stacked container, which have their title bar, and floating windows
   that draw their own decorations. The border is painted in the theme's accent on the focused window
   and, at half strength, on the window under the pointer when that is not the focused one; on the
