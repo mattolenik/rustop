@@ -19,48 +19,162 @@ pub struct Span {
 
 /// Pango's and Qt's tags. None if the text is not well-formed markup.
 pub fn parse(text: &str) -> Option<Vec<Span>> {
-    let mut out = Vec::new();
-    let mut style = Span { scale: 1.0, ..Default::default() };
-    // The open tags, each with the style to go back to.
-    let mut open: Vec<(String, Span)> = Vec::new();
-    // A paragraph has started or ended: a blank line goes before the next text.
-    let mut gap = false;
-    let mut rest = text;
-    while !rest.is_empty() {
-        let lt = rest.find('<').unwrap_or(rest.len());
-        let chunk = decode(&rest[..lt])?;
-        rest = &rest[lt..];
-        if !(chunk.is_empty() || gap && chunk.trim().is_empty()) {
-            if std::mem::take(&mut gap) {
-                paragraph(&mut out, &style);
+    Some(Reader::read(text, false)?.out)
+}
+
+/// Qt's rich text as people write it: also with HTML's lists, headings and blocks, `<p>` and `<li>`
+/// that have no end, attributes without quotes, and `&` and `<` that begin nothing. None if other
+/// tags don't fit together.
+pub fn parse_lenient(text: &str) -> Option<Vec<Span>> {
+    Some(Reader::read(text, true)?.out)
+}
+
+/// Whether `parse_lenient` finds a tag: only then does Qt take a text for rich text.
+pub fn has_tag(text: &str) -> bool {
+    Reader::read(text, true).is_some_and(|r| r.tagged)
+}
+
+#[derive(Default)]
+struct Reader {
+    lenient: bool,
+    out: Vec<Span>,
+    style: Span,
+    /// The open tags, each with the style to go back to.
+    open: Vec<(String, Span)>,
+    /// A block has started or ended: this many line ends go before the next text.
+    gap: usize,
+    /// A list's entry has started: so does a bullet.
+    bullet: bool,
+    /// There was a tag.
+    tagged: bool,
+}
+
+/// Tags whose end can be left out.
+fn loose(name: &str) -> bool {
+    matches!(name, "p" | "li")
+}
+
+impl Reader {
+    fn read(text: &str, lenient: bool) -> Option<Reader> {
+        let mut r = Reader { lenient, style: Span { scale: 1.0, ..Default::default() }, ..Default::default() };
+        let mut rest = text;
+        while !rest.is_empty() {
+            let mut end = 0;
+            let mut after = "";
+            let tag = loop {
+                let Some(at) = rest[end..].find('<') else {
+                    end = rest.len();
+                    break None;
+                };
+                end += at;
+                after = &rest[end..];
+                match Tag::read(&mut after, lenient) {
+                    None if lenient => end += 1, // a letter like any other
+                    tag => break Some(tag?),
+                }
+            };
+            r.text(decode(&rest[..end], lenient)?);
+            rest = after;
+            match tag {
+                Some(tag) => r.tag(tag)?,
+                None => break,
             }
-            out.push(Span { text: chunk, ..style.clone() });
         }
-        if rest.is_empty() {
-            break;
+        while lenient && r.open.last().is_some_and(|(name, _)| loose(name)) {
+            r.close();
         }
-        let tag = Tag::read(&mut rest)?;
-        if tag.closing {
-            let (name, before) = open.pop()?;
-            if name != tag.name {
-                return None;
+        r.open.is_empty().then_some(r)
+    }
+
+    fn text(&mut self, mut chunk: String) {
+        if self.gap > 0 || self.bullet {
+            if self.lenient {
+                // Not `trim`: a no-break space is there to be seen.
+                chunk = chunk.trim_ascii_start().into();
+            } else if chunk.trim().is_empty() {
+                return;
             }
-            style = before;
-            gap |= name == "p";
-        } else if tag.name == "br" {
-            out.push(Span { text: "\n".into(), ..style.clone() });
-        } else {
-            gap |= tag.name == "p";
-            let before = style.clone();
-            apply(&mut style, &tag);
-            if tag.empty {
-                style = before;
-            } else {
-                open.push((tag.name, before));
-            }
+        }
+        if !chunk.is_empty() {
+            self.begin();
+            self.out.push(Span { text: chunk, ..self.style.clone() });
         }
     }
-    open.is_empty().then_some(out)
+
+    /// What goes before a text: line ends if there is text before them, and a bullet.
+    fn begin(&mut self) {
+        let want = std::mem::take(&mut self.gap);
+        let have = self.out.iter().rev().flat_map(|s| s.text.chars().rev()).take(want).take_while(|&c| c == '\n').count();
+        if have < want && !self.out.is_empty() {
+            self.out.push(Span { text: "\n".repeat(want - have), ..self.style.clone() });
+        }
+        if std::mem::take(&mut self.bullet) {
+            self.out.push(Span { text: "• ".into(), ..self.style.clone() });
+        }
+    }
+
+    /// How many line ends a tag has around it.
+    fn block(&self, name: &str) -> usize {
+        match name {
+            "p" => 2,
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if self.lenient => 2,
+            "ul" | "ol" | "li" | "div" | "center" if self.lenient => 1,
+            _ => 0,
+        }
+    }
+
+    fn tag(&mut self, tag: Tag) -> Option<()> {
+        self.tagged = true;
+        let name = tag.name.as_str();
+        match name {
+            "br" if self.lenient || !tag.closing => self.out.push(Span { text: "\n".into(), ..self.style.clone() }),
+            "hr" if self.lenient => self.out.push(Span { text: "\n".into(), ..self.style.clone() }),
+            "img" if self.lenient => {}
+            _ if tag.closing => {
+                let ends = |(open, _): &(String, Span)| open == name || !(self.lenient && loose(open));
+                match self.open.iter().rposition(ends) {
+                    Some(at) if self.open[at].0 == name => (at..self.open.len()).for_each(|_| self.close()),
+                    _ if self.lenient && loose(name) => {} // it has ended already
+                    _ => return None,
+                }
+            }
+            _ => {
+                while self.lenient && loose(name) && self.open.last().is_some_and(|(open, _)| open == "p" || open == name) {
+                    self.close();
+                }
+                if name == "li" && self.lenient {
+                    if self.bullet {
+                        self.begin(); // of an empty entry
+                    }
+                    self.gap = self.gap.max(1);
+                    self.bullet = true;
+                } else if !self.bullet {
+                    self.gap = self.gap.max(self.block(name));
+                }
+                let before = self.style.clone();
+                apply(&mut self.style, &tag);
+                if self.lenient && matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+                    self.style.bold = true;
+                }
+                if tag.empty {
+                    self.style = before;
+                } else {
+                    self.open.push((tag.name, before));
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// Ends the innermost open tag.
+    fn close(&mut self) {
+        let Some((name, before)) = self.open.pop() else { return };
+        if name == "li" && self.bullet {
+            self.begin();
+        }
+        self.gap = self.gap.max(self.block(&name));
+        self.style = before;
+    }
 }
 
 /// `parse`, or the text as one plain span when `markup` is false or parsing fails.
@@ -71,43 +185,57 @@ pub fn spans(text: &str, markup: bool) -> Vec<Span> {
         .unwrap_or_else(|| vec![Span { text: text.into(), scale: 1.0, ..Default::default() }])
 }
 
-/// Ends the text so far with exactly one blank line, if there is any text.
-fn paragraph(out: &mut Vec<Span>, style: &Span) {
-    if out.is_empty() {
-        return;
-    }
-    let have = out.iter().rev().flat_map(|s| s.text.chars().rev()).take_while(|&c| c == '\n').count();
-    if have < 2 {
-        out.push(Span { text: "\n".repeat(2 - have), ..style.clone() });
-    }
-}
-
-/// The text with its entities replaced; None at a `&` that starts none.
-fn decode(mut s: &str) -> Option<String> {
+/// The text with its entities replaced; None at a `&` that starts none, which a lenient reading
+/// leaves as it is.
+fn decode(mut s: &str, lenient: bool) -> Option<String> {
     let mut out = String::with_capacity(s.len());
     while let Some(amp) = s.find('&') {
         out.push_str(&s[..amp]);
-        let (name, after) = s[amp + 1..].split_once(';')?;
-        out.push(match name {
-            "amp" => '&',
-            "lt" => '<',
-            "gt" => '>',
-            "quot" => '"',
-            "apos" => '\'',
-            _ => {
-                let number = name.strip_prefix('#')?;
-                let (digits, radix) = number.strip_prefix('x').map_or((number, 10), |hex| (hex, 16));
-                // `from_str_radix` would take a sign.
-                if !digits.chars().all(|c| c.is_digit(radix)) {
-                    return None;
-                }
-                char::from_u32(u32::from_str_radix(digits, radix).ok()?).filter(|&c| c != '\0')?
+        s = &s[amp + 1..];
+        match entity(s, lenient) {
+            Some((c, after)) => {
+                out.push(c);
+                s = after;
             }
-        });
-        s = after;
+            None if lenient => out.push('&'),
+            None => return None,
+        }
     }
     out.push_str(s);
     Some(out)
+}
+
+/// The entity at the start of `s`, which is after its `&`, and what follows it.
+fn entity(s: &str, lenient: bool) -> Option<(char, &str)> {
+    // Any of them is short, and a text full of `&` is not to be searched to its end for each.
+    let end = if lenient { s.bytes().take(12).position(|b| b == b';') } else { s.find(';') }?;
+    let name = &s[..end];
+    let c = match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" if lenient => '\u{a0}',
+        "copy" if lenient => '©',
+        "reg" if lenient => '®',
+        "mdash" if lenient => '—',
+        "ndash" if lenient => '–',
+        "hellip" if lenient => '…',
+        "laquo" if lenient => '«',
+        "raquo" if lenient => '»',
+        "bull" if lenient => '•',
+        _ => {
+            let number = name.strip_prefix('#')?;
+            let (digits, radix) = number.strip_prefix('x').map_or((number, 10), |hex| (hex, 16));
+            // `from_str_radix` would take a sign.
+            if !digits.chars().all(|c| c.is_digit(radix)) {
+                return None;
+            }
+            char::from_u32(u32::from_str_radix(digits, radix).ok()?).filter(|&c| c != '\0')?
+        }
+    };
+    Some((c, &s[end + 1..]))
 }
 
 struct Tag {
@@ -120,7 +248,7 @@ struct Tag {
 
 impl Tag {
     /// Reads the tag `rest` starts with and moves past it.
-    fn read(rest: &mut &str) -> Option<Tag> {
+    fn read(rest: &mut &str, lenient: bool) -> Option<Tag> {
         let mut s = rest.strip_prefix('<')?;
         let closing = s.starts_with('/');
         s = &s[usize::from(closing)..];
@@ -141,9 +269,12 @@ impl Tag {
             }
             let key = word(&mut s)?;
             s = s.trim_start().strip_prefix('=')?.trim_start();
-            let quote = s.chars().next().filter(|&c| c == '"' || c == '\'')?;
-            let (value, after) = s[1..].split_once(quote)?;
-            attrs.push((key, decode(value)?));
+            let (value, after) = match s.chars().next()? {
+                quote @ ('"' | '\'') => s[1..].split_once(quote)?,
+                _ if lenient => s.split_at(s.find(|c: char| c.is_ascii_whitespace() || c == '>')?),
+                _ => return None,
+            };
+            attrs.push((key, decode(value, lenient)?));
             s = after;
         }
     }
@@ -347,6 +478,77 @@ mod tests {
         ] {
             assert_eq!(colour(given), want, "{given}");
         }
+    }
+    #[test]
+    fn qts_markup_is_read_as_it_comes() {
+        for (given, want) in [
+            // Entities, and what is none.
+            ("a&nbsp;b&copy;&reg;&mdash;&ndash;&hellip;&laquo;&raquo;&bull;", "a\u{a0}b©®—–…«»•"),
+            ("AT&T &amp; &lt;b&gt; &#65;", "AT&T & <b> A"),
+            ("&&bogus; & &#xz; &", "&&bogus; & &#xz; &"),
+            ("Tom &thisnameisfartoolong; &amp", "Tom &thisnameisfartoolong; &amp"),
+            // A `<` that opens no tag.
+            ("1 < 2 <3 a<<b>b</b> </ <", "1 < 2 <3 a<b </ <"),
+            ("a <= b && c <", "a <= b && c <"),
+            ("me <me@e.org>", "me <me@e.org>"),
+            // Tags without an end.
+            ("a<br>b<BR/>c<br clear=all>d", "a\nb\nc\nd"),
+            ("a<hr>b<hr />c", "a\nb\nc"),
+            ("a<img src=x.png>b<img src='y'/>c", "abc"),
+            // Paragraphs and lists.
+            ("<p>a<p>b", "a\n\nb"),
+            ("<p>a</p></p>b", "a\n\nb"),
+            ("<P align=center>a</P>  b", "a\n\nb"),
+            ("<p>a</p><p>&nbsp;</p><p>b", "a\n\n\u{a0}\n\nb"),
+            ("x<ul><li>a<li> b</ul>y", "x\n• a\n• b\ny"),
+            ("x<ul> <li>a</li> <li>b</li> </ul> y", "x\n• a\n• b\ny"),
+            ("<ol><li>a<ul><li>b</ul><li>c</ol>", "• a\n• b\n• c"),
+            ("<li><p>a<li><p>b", "• a\n\n• b"),
+            ("<li>a<li><li>b", "• a\n• \n• b"),
+            ("<b><p>a</b>c", "a\n\nc"),
+            // Blocks.
+            ("a<h1>b</h1>c<h6>d</h6>", "a\n\nb\n\nc\n\nd"),
+            ("a<div>b</div>c<center>d</center>e", "a\nb\nc\nd\ne"),
+            ("<html><body>a</body></html>", "a"),
+        ] {
+            assert_eq!(parse_lenient(given).as_deref().map(text).as_deref(), Some(want), "{given}");
+        }
+        // As before: other tags must fit together.
+        for bad in ["<b>open", "<b>x</i>", "x</b>", "<b><i>x</b></i>", "a <word> b"] {
+            assert_eq!(parse_lenient(bad), None, "{bad}");
+        }
+    }
+    #[test]
+    fn qts_markup_has_its_styles() {
+        let one = |m: &str| parse_lenient(m).unwrap().remove(0);
+        assert_eq!(one("<font color=red>x</font>").color, Some([255, 0, 0]));
+        assert_eq!(one("<a href=https://e.org/?a=1&b=2>x</a>").link.as_deref(), Some("https://e.org/?a=1&b=2"));
+        assert_eq!(one("<a href='https://e.org/?a=1&amp;b=2'>x</a>").link.as_deref(), Some("https://e.org/?a=1&b=2"));
+        for h in 1..=6 {
+            let spans = parse_lenient(&format!("<h{h}>x</h{h}>y")).unwrap();
+            assert!(spans[0].bold && !spans.last().unwrap().bold);
+        }
+        assert!(!one("<h7>x</h7>").bold && !parse("<h1>x</h1>").unwrap()[0].bold);
+        // Styles end with their tag, also around a paragraph that has no end.
+        let spans = parse_lenient("<b><p>a</b>c").unwrap();
+        assert!(spans[0].bold && !spans.last().unwrap().bold);
+    }
+    #[test]
+    fn rich_text_has_a_tag() {
+        for rich in ["<b>x</b>", "a<br>b", "1 < 2<br>", "<p>x", "<sub>x</sub>", "AT&T<hr>"] {
+            assert!(has_tag(rich), "{rich}");
+        }
+        for plain in ["", "a &amp; b", "1 < 2", "a <b", "<b>open", "me <me@e.org>", "<3"] {
+            assert!(!has_tag(plain), "{plain}");
+        }
+    }
+    #[test]
+    fn a_long_text_of_no_markup_is_read_at_once() {
+        let start = std::time::Instant::now();
+        for piece in ["&", "<", "<a b=\"", "<a b='x' ", "&#", "<p>", "<li>"] {
+            let _ = parse_lenient(&piece.repeat((1 << 20) / piece.len()));
+        }
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
     #[test]
     fn paragraphs_are_a_blank_line_apart() {
