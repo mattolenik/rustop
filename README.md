@@ -1069,7 +1069,7 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   **Accent line on top** (the fork's `border_line` and `border_line_hover`, on by default and sent in
   the same way): in place of a border all round, a line along the top of the focused window that is
   opaque in the middle and fades to nothing toward the sides, and a shorter, fainter one on the
-  window under the pointer, the one a click would focus; a switch that takes
+  window under the pointer, the one a click would focus. It also has a switch that takes
   the borders' colours from the theme (on unless switched off; off, it shows a colour picker, with
   how see-through it is, for the focused window's border and, if borders are not inset, one for the
   other windows'); and whether the borders at the screen's edges are shown. **Pointer** has how long a dragged window
@@ -1115,7 +1115,7 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   opened later: it is set from a workspace that is empty for the length of one message, where
   swayfx resets every window. Nothing shows of that, but a program listening to sway hears a
   workspace come and go and the focus leave and return, at each step of the slider and when
-  themed starts. woodhouse's launcher and switcher have the saved radius, the border or the accent line, and the shadow; the bar's
+  themed starts. woodhouse's launcher and switcher have the saved radius, the accent edge, the border or the accent line, and the shadow; the bar's
   menus are drawn with the saved radius and the focused window's border: an open menu has the
   keyboard, and the fork takes the border off the window that had it.
 
