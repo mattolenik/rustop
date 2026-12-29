@@ -220,12 +220,46 @@ impl App {
         }
     }
 
-    fn press_default(&mut self, ctx: &egui::Context) {
+    /// What the default button means, if it can be pressed.
+    fn default(&self) -> Option<How> {
         let button = self.dialog.default.and_then(|i| self.dialog.buttons.get(i));
-        if let Some(how) = button.map(|b| b.how.clone()).filter(|how| self.view.enabled(how)) {
-            self.press(ctx, how);
-        }
+        button.map(|b| b.how.clone()).filter(|how| self.view.enabled(how))
     }
+}
+
+/// The keys pressed in a frame, and who else they could be for.
+#[derive(Clone, Copy, Default)]
+struct Keys {
+    enter: bool,
+    escape: bool,
+    /// A popup is open: the keys are its own.
+    popup: bool,
+    /// A widget has the focus: Enter is the view's.
+    focused: bool,
+    /// The view has something to clear or close first.
+    view_escapes: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Ending {
+    /// A button was pressed: for `How::Ok` the view is asked first.
+    Press(How),
+    Answer(How),
+}
+
+/// How a frame ends the dialog, if it does. `pressed` is the button clicked, or the close button's
+/// `How::Closed`; `default` is None if the default button can't be pressed.
+fn ending(pressed: Option<How>, event: Event, keys: Keys, closable: bool, default: Option<How>) -> Option<Ending> {
+    if let Some(how) = pressed {
+        return Some(Ending::Press(how));
+    }
+    if let Event::Answer(how) = event {
+        return Some(Ending::Answer(how));
+    }
+    if matches!(event, Event::Accept) || keys.enter && !keys.popup && !keys.focused {
+        return default.map(Ending::Press);
+    }
+    (keys.escape && !keys.popup && closable && !keys.view_escapes).then_some(Ending::Answer(How::Closed))
 }
 
 impl eframe::App for App {
@@ -268,11 +302,14 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // As they are before the view is drawn: drawing it can close a popup or clear a filter.
-        let popup = egui::Popup::is_any_open(&ctx);
-        let focused = ctx.memory(|m| m.focused().is_some());
-        let key = |k| !popup && ctx.input(|i| i.key_pressed(k));
-        let enter = key(egui::Key::Enter) && !focused;
-        let escape = key(egui::Key::Escape) && self.dialog.closable && !self.view.wants_escape();
+        let key = |k| ctx.input(|i| i.key_pressed(k));
+        let keys = Keys {
+            enter: key(egui::Key::Enter),
+            escape: key(egui::Key::Escape),
+            popup: egui::Popup::is_any_open(&ctx),
+            focused: ctx.memory(|m| m.focused().is_some()),
+            view_escapes: self.view.wants_escape(),
+        };
 
         let drawn = draw(ui, &self.dialog, self.view.as_mut());
         if matches!(drawn.event, Event::Changed)
@@ -280,14 +317,10 @@ impl eframe::App for App {
         {
             changed(&self.view.value());
         }
-        if let Some(how) = drawn.pressed {
-            self.press(&ctx, how);
-        } else if let Event::Answer(how) = drawn.event {
-            self.answer(&ctx, how);
-        } else if enter || matches!(drawn.event, Event::Accept) {
-            self.press_default(&ctx);
-        } else if escape {
-            self.answer(&ctx, How::Closed);
+        match ending(drawn.pressed, drawn.event, keys, self.dialog.closable, self.default()) {
+            Some(Ending::Press(how)) => self.press(&ctx, how),
+            Some(Ending::Answer(how)) => self.answer(&ctx, how),
+            None => {}
         }
 
         let follows = self.dialog.height.is_none() && !self.view.resizable() && self.view.default_size().is_none();
@@ -485,6 +518,56 @@ mod tests {
         assert!(long.x < 600.0 && long.y == MAX.y, "{long}");
         let line = sized("word ".repeat(1000), false);
         assert!(line.x == MAX.x && line.y < 150.0, "{line}");
+    }
+
+    #[test]
+    fn what_ends_a_dialog() {
+        use Ending::{Answer, Press};
+        use How::{Cancel, Closed, Extra, No, Ok, Timeout};
+        let none = Keys::default();
+        let enter = Keys { enter: true, ..none };
+        let escape = Keys { escape: true, ..none };
+        for (what, pressed, event, keys, closable, default, want) in [
+            ("nothing", None, Event::None, none, true, Some(Ok), None),
+            ("a change", None, Event::Changed, none, true, Some(Ok), None),
+            ("OK", Some(Ok), Event::None, none, true, Some(Ok), Some(Press(Ok))),
+            ("Cancel", Some(Cancel), Event::None, none, true, Some(Ok), Some(Press(Cancel))),
+            ("an extra button", Some(Extra(1)), Event::None, none, true, None, Some(Press(Extra(1)))),
+            ("the close button", Some(Closed), Event::None, none, true, Some(Ok), Some(Press(Closed))),
+            ("a click counts before all else", Some(No), Event::Answer(Ok), Keys { escape: true, ..enter }, true, Some(Ok), Some(Press(No))),
+            ("the view's answer", None, Event::Answer(Ok), none, true, None, Some(Answer(Ok))),
+            ("the view's answer before the keys", None, Event::Answer(Timeout), Keys { escape: true, ..enter }, true, Some(Ok), Some(Answer(Timeout))),
+            ("Enter", None, Event::None, enter, true, Some(Ok), Some(Press(Ok))),
+            ("Enter where Cancel is the default", None, Event::None, enter, true, Some(Cancel), Some(Press(Cancel))),
+            ("Enter without a default, or a disabled one", None, Event::None, enter, true, None, None),
+            ("Enter in a widget", None, Event::None, Keys { focused: true, ..enter }, true, Some(Ok), None),
+            ("Enter in a popup", None, Event::None, Keys { popup: true, ..enter }, true, Some(Ok), None),
+            ("Accept", None, Event::Accept, none, true, Some(Ok), Some(Press(Ok))),
+            ("Accept from the widget that took Enter", None, Event::Accept, Keys { focused: true, ..enter }, true, Some(Ok), Some(Press(Ok))),
+            ("Accept with a disabled default", None, Event::Accept, none, true, None, None),
+            ("Escape", None, Event::None, escape, true, Some(Ok), Some(Answer(Closed))),
+            ("Escape in a widget", None, Event::None, Keys { focused: true, ..escape }, true, Some(Ok), Some(Answer(Closed))),
+            ("Escape in a popup", None, Event::None, Keys { popup: true, ..escape }, true, Some(Ok), None),
+            ("Escape for the view", None, Event::None, Keys { view_escapes: true, ..escape }, true, Some(Ok), None),
+            ("Escape where nothing closes", None, Event::None, escape, false, Some(Ok), None),
+            ("Enter and Escape with a disabled default", None, Event::None, Keys { escape: true, ..enter }, true, None, None),
+        ] {
+            assert_eq!(ending(pressed, event, keys, closable, default), want, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_disabled_default_is_none() {
+        let buttons = vec![Button { label: "Cancel".into(), how: How::Cancel }, Button { label: "OK".into(), how: How::Ok }];
+        let progress = |percent| Kind::Progress { text: Text::default(), percent, pulsate: false, auto_close: false, time_remaining: false };
+        let default = |default, percent| {
+            let dialog = Dialog { buttons: buttons.clone(), default, kind: progress(percent), ..Default::default() };
+            let (_, rx) = sync_channel(1);
+            let view = view(&dialog.kind);
+            App { dialog, view, changed: None, rx, deadline: None, size: Vec2::ZERO, answered: false, out: Default::default() }.default()
+        };
+        assert_eq!([default(Some(1), 50.0), default(Some(1), 100.0), default(None, 100.0), default(Some(7), 100.0)], [None, Some(How::Ok), None, None]);
+        assert_eq!(default(Some(0), 50.0), Some(How::Cancel));
     }
 
     #[test]
