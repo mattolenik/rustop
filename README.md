@@ -1120,9 +1120,8 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   opened later: it is set from a workspace that is empty for the length of one message, where
   swayfx resets every window. Nothing shows of that, but a program listening to sway hears a
   workspace come and go and the focus leave and return, at each step of the slider and when
-  themed starts. woodhouse's launcher and switcher have the saved radius, the accent edge, the border or the accent line, and the shadow; the bar's
-  menus are drawn with the saved radius and the focused window's border: an open menu has the
-  keyboard, and the fork takes the border off the window that had it.
+  themed starts. woodhouse's launcher and switcher always have the 3 px accent edge, with the saved radius and shadow; the bar's
+  menus have the saved radius and shadow and no border, their top meeting the bar.
 
 ## theme-panel
 

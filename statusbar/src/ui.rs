@@ -721,18 +721,11 @@ const MENU_SHADOW: f32 = wl::MENU_SHADOW as f32;
 const MENU_INDENT: f32 = 18.0;
 const MENU_CHECK: f32 = 24.0;
 
-/// The border, corners and shadow sway gives a window and not an xdg popup, so a menu draws its own: what
-/// system-settings' Windows page has saved for the focused window, since an open menu has the keyboard.
+/// The corners and shadow sway gives a window and not an xdg popup, so a menu draws its own, as
+/// system-settings' Windows page has saved them. No border or edge: its top meets the bar.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MenuFrame {
-    border: f32,
-    /// Of the window's contents; a border around them adds its thickness.
     radius: f32,
-    colour: Color32,
-    /// Drawn over the menu's edges instead of around it.
-    inset: bool,
-    /// In place of an inset border, the accent line along the top.
-    line: bool,
     /// None with shadows switched off. Two of egui's make one of sway's: see `new`.
     shadow: Option<[egui::Shadow; 2]>,
 }
@@ -745,26 +738,17 @@ impl MenuFrame {
 
     pub fn new(windows: Option<Windows>, settings: Values, t: &Palette) -> MenuFrame {
         let s = settings.or(Values::defaults()).with_theme(t);
-        let Windows { border, radius, .. } = windows.unwrap_or_default();
-        let colour = |key| {
-            let [r, g, b, a] = s.get(key).unwrap_or(0xff).to_be_bytes();
-            Color32::from_rgba_unmultiplied(r, g, b, a)
-        };
-        let inset = s.get("border_inset") == Some(1);
+        let radius = windows.unwrap_or_default().radius as f32;
+        let [r, g, b, a] = s.get("shadow_color").unwrap_or(0xff).to_be_bytes();
         // shortcut: `shadows` and `shadow_blur_radius` never set on the page count as on and 20 px
         // (Matt's sway config), not as the running sway's config has them; ask sway for its config
         // (as system-settings does) if a menu must match a config that differs.
         let size = s.get("shadow_blur_radius").unwrap_or(20).min(60) as f32;
         // sway's shadow fades along a bell curve and egui's in a straight line. Two of egui's, 0.7 and
         // 1.4 radii deep with 80 % and 20 % of the colour, stay within 3 % of sway's (measured off screen).
-        let layer = |depth: f32, share: f32| egui::Shadow { offset: [0, 0], blur: (2.0 * depth * size) as u8, spread: 0, color: colour("shadow_color").gamma_multiply(share) };
+        let layer = |depth: f32, share: f32| egui::Shadow { offset: [0, 0], blur: (2.0 * depth * size) as u8, spread: 0, color: Color32::from_rgba_unmultiplied(r, g, b, a).gamma_multiply(share) };
         let shadow = (s.get("shadows") != Some(0)).then(|| [layer(0.7, 0.8), layer(1.4, 0.2)]);
-        MenuFrame { border: border as f32, radius: radius as f32, colour: colour("client.focused"), inset, line: inset && s.get("border_line") == Some(1), shadow }
-    }
-
-    /// The room the border takes at each side.
-    fn space(&self) -> f32 {
-        if self.inset { 0.0 } else { self.border }
+        MenuFrame { radius, shadow }
     }
 }
 
@@ -774,22 +758,20 @@ pub fn menu(ui: &mut Ui, entries: &[TrayEntry], frame: &MenuFrame) -> (egui::Vec
     let t = rustop_common::cur();
     let surface = ui.max_rect();
     let outer = Rect::from_min_max(surface.min + vec2(MENU_SHADOW, 0.0), surface.max - vec2(MENU_SHADOW, MENU_SHADOW));
-    let (space, outer_radius) = (frame.space(), frame.radius + frame.space());
     for shadow in frame.shadow.iter().flatten() {
-        ui.painter().add(shadow.as_shape(outer, outer_radius));
+        ui.painter().add(shadow.as_shape(outer, frame.radius));
     }
-    let full = outer.shrink(space);
-    ui.painter().rect_filled(full, frame.radius, t.bg);
+    ui.painter().rect_filled(outer, frame.radius, t.bg);
     let check_w = if entries.iter().any(|e| e.checked.is_some()) { MENU_CHECK } else { 0.0 };
-    let (mut y, mut w, mut clicked) = (full.top() + MENU_PAD, 0.0f32, None);
+    let (mut y, mut w, mut clicked) = (outer.top() + MENU_PAD, 0.0f32, None);
     for e in entries {
         if e.separator {
-            ui.painter().hline(full.left() + MENU_PAD..=full.right() - MENU_PAD, y + MENU_SEP / 2.0, (1.0, t.raised));
+            ui.painter().hline(outer.left() + MENU_PAD..=outer.right() - MENU_PAD, y + MENU_SEP / 2.0, (1.0, t.raised));
             y += MENU_SEP;
             continue;
         }
         let live = e.enabled && !e.header;
-        let row = Rect::from_min_size(pos2(full.left() + MENU_PAD, y), vec2(full.width() - 2.0 * MENU_PAD, MENU_ROW));
+        let row = Rect::from_min_size(pos2(outer.left() + MENU_PAD, y), vec2(outer.width() - 2.0 * MENU_PAD, MENU_ROW));
         let r = ui.interact(row, ui.scope_id().with(("tray-row", e.id)), if live { Sense::click() } else { Sense::hover() });
         record(&format!("menu:{}", e.id), row);
         let fill = if live && r.hovered() { t.raised } else { t.bg };
@@ -801,20 +783,14 @@ pub fn menu(ui: &mut Ui, entries: &[TrayEntry], frame: &MenuFrame) -> (egui::Vec
         }
         let galley = ui.painter().layout_no_wrap(e.label.clone(), font, if live { t.text } else { t.dim });
         let text_x = x + check_w;
-        w = w.max(text_x + galley.size().x + 2.0 * MENU_PAD - full.left());
+        w = w.max(text_x + galley.size().x + 2.0 * MENU_PAD - outer.left());
         ui.painter().galley(pos2(text_x, row.center().y - galley.size().y / 2.0), galley, t.text);
         if live && r.clicked() {
             clicked = Some(e.id);
         }
         y += MENU_ROW;
     }
-    // Last, so that an inset one lies over the rows.
-    if frame.line {
-        rustop_common::accent_line(ui.painter(), outer, outer_radius, frame.border, frame.colour);
-    } else {
-        ui.painter().rect_stroke(outer, outer_radius, (frame.border, frame.colour), egui::StrokeKind::Inside);
-    }
-    (vec2(w.max(200.0 - 2.0 * space) + 2.0 * space, y + MENU_PAD - outer.top() + space).ceil(), clicked)
+    (vec2(w.max(200.0), y + MENU_PAD - outer.top()).ceil(), clicked)
 }
 
 /// Test hook: each item's rect from the last pass, by key ("cpu", "ws:2", "scratch:9", "scratch").
@@ -1158,9 +1134,9 @@ mod tests {
     }
 
     #[test]
-    fn menu_frame_follows_the_window_settings() {
+    fn menu_frame_has_the_windows_corners_and_shadow() {
         let t = rustop_common::cur();
-        let saved = Some(Windows { border: 2, radius: 14, ..Default::default() });
+        let saved = Some(Windows { radius: 14, ..Default::default() });
         // A setting by its line in the saved file.
         let with = |lines: &[(&str, u32)]| {
             let mut v = Values::default();
@@ -1175,18 +1151,37 @@ mod tests {
             Some([layer(0.7, 0.8), layer(1.4, 0.2)])
         };
         assert_eq!(shadow(20.0, 0xa6).unwrap().map(|s| s.blur), [28, 56]);
-        // By default inset with the accent line, in the theme's colour, and the page's own shadow.
-        let frame = MenuFrame { border: 2.0, radius: 14.0, colour: t.accent, inset: true, line: true, shadow: shadow(20.0, 0xa6) };
-        assert_eq!(MenuFrame::new(saved, with(&[("client.focused", 0xcc8a8aff)]), &t), frame);
-        // The picked colour, and around the menu, when those are switched off: no line without an inset border.
-        let picked = with(&[("theme_borders", 0), ("border_inset", 0), ("client.focused", 0xcc8a8aff)]);
-        assert_eq!(MenuFrame::new(saved, picked, &t), MenuFrame { colour: Color32::from_rgb(0xcc, 0x8a, 0x8a), inset: false, line: false, ..frame });
-        // An inset ring with the line switched off; the shadow as saved, or none.
-        assert_eq!(MenuFrame::new(saved, with(&[("border_line", 0), ("shadow_blur_radius", 40), ("shadow_color", 0xcb)]), &t), MenuFrame { line: false, shadow: shadow(40.0, 0xcb), ..frame });
+        let frame = MenuFrame { radius: 14.0, shadow: shadow(20.0, 0xa6) };
+        assert_eq!(MenuFrame::new(saved, with(&[]), &t), frame);
+        assert_eq!(MenuFrame::new(saved, with(&[("shadow_blur_radius", 40), ("shadow_color", 0xcb)]), &t), MenuFrame { shadow: shadow(40.0, 0xcb), ..frame });
         assert_eq!(MenuFrame::new(saved, with(&[("shadows", 0)]), &t).shadow, None);
-        // Nothing saved: the defaults, which themed sends to sway too.
-        let none = MenuFrame::new(None, with(&[("theme_borders", 0)]), &t);
-        assert_eq!((none.border, none.radius, none.colour), (1.0, 8.0, Color32::BLACK));
+        assert_eq!(MenuFrame::new(None, with(&[]), &t).radius, 8.0);
+    }
+
+    #[test]
+    fn menu_has_no_border_line_or_edge_whatever_is_saved() {
+        let t = rustop_common::cur();
+        let mut zeros = Values::default();
+        zeros.0.fill(Some(0));
+        let mut ones = Values::default();
+        ones.0.fill(Some(1));
+        let rows = [TrayEntry { id: 1, label: "Quit".into(), enabled: true, ..Default::default() }];
+        for settings in [Values::default(), Values::defaults(), zeros, ones] {
+            let frame = MenuFrame::new(None, settings, &t);
+            let ctx = egui::Context::default();
+            let screen = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 200.0)));
+            let out = ctx.run_pass(RawInput { screen_rect: screen, ..Default::default() }, |ctx| {
+                ctx.root_ui(|ui| menu(ui, &rows, &frame));
+            });
+            for s in &out.shapes {
+                assert!(!matches!(s.shape, Shape::Mesh(_)), "{settings:?}");
+                if let Shape::Rect(r) = &s.shape {
+                    assert!(r.stroke.width == 0.0 && r.fill != t.accent, "{settings:?}: {r:?}");
+                }
+            }
+            let mut out = out;
+            out.textures_delta.clear();
+        }
     }
 
     #[test]
@@ -1196,8 +1191,8 @@ mod tests {
             TrayEntry { id: 2, separator: true, ..Default::default() },
             TrayEntry { id: 3, label: "Quit".into(), enabled: true, ..Default::default() },
         ];
-        let click = |key: &str, inset| {
-            let frame = MenuFrame { border: 3.0, radius: 8.0, colour: Color32::BLACK, inset, line: inset, shadow: None };
+        let click = |key: &str| {
+            let frame = MenuFrame { radius: 8.0, shadow: None };
             let ctx = egui::Context::default();
             let screen = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 200.0)));
             test_rects::clear();
@@ -1210,12 +1205,10 @@ mod tests {
             ctx.run_pass(raw, |ctx| got = ctx.root_ui(|ui| menu(ui, &rows, &frame)).1).textures_delta.clear();
             (got, size)
         };
-        let (got, size) = click("menu:3", false);
+        let (got, size) = click("menu:3");
         assert_eq!(got, Some(3));
-        assert_eq!(size.y, 2.0 * (3.0 + MENU_PAD) + 2.0 * MENU_ROW + MENU_SEP);
-        // An inset border takes no room.
-        assert_eq!(click("menu:3", true), (Some(3), size - vec2(0.0, 6.0)));
-        assert_eq!(click("menu:1", false).0, None);
+        assert_eq!(size.y, 2.0 * MENU_PAD + 2.0 * MENU_ROW + MENU_SEP);
+        assert_eq!(click("menu:1").0, None);
     }
 
     #[test]
