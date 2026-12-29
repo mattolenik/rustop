@@ -5,11 +5,15 @@ pub mod bar;
 /// module's name in front.
 pub mod bt;
 pub mod chrome;
+/// Not re-exported from the root, like `bt`.
+#[cfg(feature = "dialogs")]
+pub mod dialog;
 pub mod dirs;
 pub mod focus;
 /// Not re-exported from the root, like `bt`.
 #[cfg(feature = "icons")]
 pub mod icons;
+pub mod launch;
 /// Not re-exported from the root, like `bt`.
 #[cfg(feature = "layer")]
 pub mod layer;
@@ -31,6 +35,7 @@ pub mod windows;
 pub use chrome::*;
 pub use dirs::*;
 pub use focus::*;
+pub use launch::launch_env;
 pub use lock::*;
 pub use palette::*;
 pub use run::run;

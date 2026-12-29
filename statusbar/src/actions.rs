@@ -46,7 +46,7 @@ pub fn ws_next() -> Action {
     Action::Sway("workspace next_on_output".into())
 }
 pub fn ws_new(take: bool) -> Action {
-    let script = "/home/matt/.config/sway/scripts/new-workspace.sh";
+    let script = "/home/matt/.local/bin/rustop-new-workspace";
     if take { exec(&[script, "move"]) } else { exec(&[script]) }
 }
 pub fn scratch_click(w: &ScratchWin) -> Action {
@@ -120,15 +120,12 @@ pub fn spawn_detached(argv: &[String]) {
     // setsid -f forks and exits, so the program reparents away from the bar and task
     // managers don't count its memory as the bar's.
     // shortcut: a missing `prog` is no longer logged (setsid's error goes to null); log setsid's stderr if that matters.
-    match Command::new("setsid")
-        .arg("-f")
-        .arg(prog)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+    let mut cmd = Command::new("setsid");
+    cmd.arg("-f").arg(prog).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let (Some(path), Some(home)) = (std::env::var_os("PATH"), std::env::var_os("HOME")) {
+        rustop_common::launch_env(&mut cmd, &path, home.as_ref());
+    }
+    match cmd.spawn() {
         // Reap on a throwaway thread so the child never lingers as a zombie.
         Ok(mut child) => {
             std::thread::spawn(move || {
@@ -164,7 +161,7 @@ mod tests {
         assert_eq!(ws_move_here("3"), sway("move container to workspace \"3\""));
         assert_eq!(ws_prev(), sway("workspace prev_on_output"));
         assert_eq!(ws_next(), sway("workspace next_on_output"));
-        let nw = "/home/matt/.config/sway/scripts/new-workspace.sh";
+        let nw = "/home/matt/.local/bin/rustop-new-workspace";
         assert_eq!(ws_new(false), exec(&[nw]));
         assert_eq!(ws_new(true), exec(&[nw, "move"]));
         assert_eq!(scratch_click(&win(false)), sway("[con_id=7] scratchpad show"));

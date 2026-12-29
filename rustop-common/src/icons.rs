@@ -21,6 +21,10 @@ pub fn icon_name(desktop: &str) -> Option<String> {
     entry_value(desktop, "Icon").filter(|s| !s.is_empty())
 }
 
+pub fn app_name(desktop: &str) -> Option<String> {
+    entry_value(desktop, "Name").filter(|s| !s.is_empty())
+}
+
 /// `<app_id>.desktop` (case-insensitive) in any dir, else a `StartupWMClass` match.
 pub fn find_desktop(app_id: &str, app_dirs: &[PathBuf]) -> Option<PathBuf> {
     let files: Vec<PathBuf> = app_dirs
@@ -239,6 +243,7 @@ mod tests {
     fn icon_name_from_entry() {
         assert_eq!(icon_name("[Desktop Action x]\nIcon=no\n[Desktop Entry]\nIcon=firefox\n"), Some("firefox".into()));
         assert_eq!(icon_name("[Desktop Entry]\nName=x\n"), None);
+        assert_eq!(app_name("[Desktop Action x]\nName=no\n[Desktop Entry]\nName[de]=nein\nName=Firefox\n"), Some("Firefox".into()));
     }
 
     #[test]

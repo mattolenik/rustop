@@ -1,0 +1,4 @@
+# Installed to ~/.local/share/dbus-1/services/: the first call of the portal starts the backend.
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.rustop_dialog
+Exec=/home/matt/.local/bin/rustop-dialog portal

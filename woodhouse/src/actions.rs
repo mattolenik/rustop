@@ -43,7 +43,7 @@ pub fn focus_cmd(con_id: i64, hidden: bool) -> String {
 }
 
 /// `setsid --fork [systemd-run --user --scope …] prog args…` with the daemon's (sway's)
-/// environment, null stdio and `~/.local/bin` on PATH. `--fork` makes setsid exit at once, so
+/// environment, null stdio, `~/.local/bin` on PATH and rustop's dialog shims before it. `--fork` makes setsid exit at once, so
 /// the app is orphaned to init instead of staying the daemon's child; the scope gives it its own
 /// cgroup instead of the daemon's. Errors are logged.
 fn spawn(args: Vec<String>, cwd: Option<&Path>) {
@@ -55,7 +55,8 @@ fn spawn(args: Vec<String>, cwd: Option<&Path>) {
         let mut cmd = Command::new("setsid");
         cmd.arg("--fork").args(scope).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         if let Ok(p) = std::env::join_paths(dirs) {
-            cmd.env("PATH", p);
+            cmd.env("PATH", &p);
+            rustop_common::launch_env(&mut cmd, &p, &home);
         }
         if let Some(c) = cwd {
             cmd.current_dir(c);

@@ -1,6 +1,6 @@
 ---
 name: rustop-skill
-description: Build or change a small native desktop app ("widget") in rustop, Matt's monorepo of Rust/egui programs for his sway (Wayland) Linux desktop at ~/widgets/rustop. Use this whenever Matt wants a new widget, popup, panel, mini app, tray-style tool or bar-launched utility on his Linux desktop (a clipboard viewer, network panel, timer, notes popup, system info…), says "like activity-monitor/fantical", or wants any existing rustop program extended, fixed, restyled or rewired - statusbar (the sway bar, not Claude Code's status line), woodhouse, notifications, activity-monitor, weather, fantical, volume-panel, brightness-panel, wifi-panel, bluetooth-panel, airdrop-panel, blueferry-panel, signal-panel, maccel-panel, about-computer, system-settings, theme-panel, themed - or the shared library rustop-common, even if he doesn't say "widget", "rustop", Rust or eframe.
+description: Build or change a small native desktop app ("widget") in rustop, Matt's monorepo of Rust/egui programs for his sway (Wayland) Linux desktop at ~/widgets/rustop. Use this whenever Matt wants a new widget, popup, panel, mini app, tray-style tool or bar-launched utility on his Linux desktop (a clipboard viewer, network panel, timer, notes popup, system info…), says "like activity-monitor/fantical", or wants any existing rustop program extended, fixed, restyled or rewired - statusbar (the sway bar, not Claude Code's status line), woodhouse, notifications, activity-monitor, weather, fantical, volume-panel, brightness-panel, wifi-panel, bluetooth-panel, airdrop-panel, blueferry-panel, signal-panel, maccel-panel, about-computer, system-settings, theme-panel, themed, rustop-dialog (folder dialog; zenity, kdialog and portal dialogs) - or the shared library rustop-common, even if he doesn't say "widget", "rustop", Rust or eframe.
 ---
 
 # rustop: tiny native apps for Matt's desktop
@@ -19,6 +19,7 @@ program you are changing. Then read the current widget nearest to the task:
 |---|---|
 | `about-computer` | the smallest complete popup: one command run on a thread, refreshed on refocus |
 | `system-settings` | a window of its own (not a popup) with pages; it embeds `theme-panel`'s picker and edits the bar's layout file |
+| `dialog` | `rustop-dialog`: windows of their own, one process per dialog, with a front-end per caller (zenity, qarma, kdialog, the portal) and one set of views |
 | `bluetooth-panel` | a worker thread, requests coalesced, refresh on refocus |
 | `volume-panel` | a window as tall as its content; app icons |
 | `signal-panel` | Detach, list → conversation → Escape back, text fields, its own daemon |
@@ -57,6 +58,13 @@ Used as `rustop_common::…`:
 | `bt::snapshot(parse)` | Bluetooth state: rfkill and BlueZ; `parse` reads `bluetoothctl show`. Blocks |
 | `sway::{Conn, Commander, socket_path}` | sway IPC from a program |
 | `icons::…` (feature `icons`) | find an app's icon and load SVG/PNG |
+| `launch_env(&mut cmd, &path, &home)` | the environment of a program started for the user: the dialog shims first in `PATH`, `GTK_USE_PORTAL=1` |
+| `dialog::markup::{spans, label}` (feature `dialogs`, as all of `dialog`) | text with Pango or simple HTML tags as a label |
+| `dialog::frame::{icon, title_row, button_row, outline}` | the painted alert icons, a title with Close, buttons with a default one, a field's outline |
+| `dialog::list::List` | a list that filters and sorts: plain, multiple, check or radio, with pictures, editable |
+| `dialog::calendar::show`, `dialog::progress::bar` | a month grid; a progress bar, `None` pulses |
+| `dialog::picture::{load, size}` | a picture file scaled down to a side, with a memory limit. Blocks |
+| `dialog::files::…` | the file picker: `Picker` is the view, `Model` its rules without egui |
 | `layer::…` (feature `layer`) | pointer input and dma-buf capture for layer-shell programs |
 
 A change to `rustop-common` reaches every program: run `make test` at the root, not only in your
@@ -181,10 +189,10 @@ scripts/headless key               # Escape
 
 When done, source it once more and run `scripts/headless stop`.
 
-- It copies the `me.olenik.*` rules from `~/.config/sway/config` when it starts, but not
-  `focus_follows_mouse no`, without which `Focus` never closes a popup. To test that, or a widget
-  whose rule isn't in the config yet, append the lines to `$STATUSBAR_HEADLESS_DIR/sway.config`,
-  run `swaymsg reload`, then start the widget.
+- It copies the `me.olenik.*` rules from `wm/sway/config` in the checkout when it starts, but not
+  `focus_follows_mouse no`, without which `Focus` never closes a popup. To test that, append the
+  line to `$STATUSBAR_HEADLESS_DIR/sway.config`, run `swaymsg reload`, then start the widget. A
+  new widget's rule goes into `wm/sway/config` first; restart the off-screen sway to pick it up.
 - To run it through its toggle script, set `<NAME>_BIN` (`MY_PANEL_BIN`) to your build; without
   it the script starts the installed program. `<NAME>_DETACH` does the same for the Detach button.
 - It keeps the live D-Bus session. To run the bar, notifications or anything that acts on
@@ -203,7 +211,7 @@ installed `~/.local/bin/<name>-toggle`, so install the popup before you test its
 centres the popup under the item. Matt's saved layout puts an item it doesn't know at the left of
 the right side; he can move it with Rearrange.
 
-**sway** (`~/.dotfiles/config/sway/config`, linked into `~/.config`), beside the other rules:
+**sway** (`wm/sway/config`, the Rustop session's own config), beside the other rules:
 
 ```
 for_window [app_id="me.olenik.<name>"] floating enable, sticky enable, resize set W H, move position X 0
@@ -223,8 +231,11 @@ bindsym $mod+<key> exec ~/.local/bin/<name>-toggle
   never stash, checkout or restore, and commit only if he asks.
 - `~/.dotfiles/AGENTS.md` asks that `docs/linux-desktop/README.md` (hotkeys, bar items, window
   rules) be updated with any desktop change.
-- Validate with `sway -C -c ~/.dotfiles/config/sway/config`. The rule and key work only after a
+- Validate with `make test-wm`, then `make install-wm`. The rule and key work only after a
   reload of the live sway: ask Matt to press Super+Shift+C, or for leave to run `swaymsg reload`.
+- If `~/.dotfiles/config/sway/config` still has `me.olenik` rules, Matt also logs into plain Sway
+  with rustop in it: add the lines there too (the Dotfiles rules above apply), and validate with
+  `sway -C -c ~/.dotfiles/config/sway/config`.
 - Two sways run: the real one and a VNC one. `SWAYSOCK` in your shell may be stale or name the
   wrong one; the real one's `swaymsg -t get_outputs` shows 5120×1440 on a physical output, not
   `HEADLESS-1`.

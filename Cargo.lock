@@ -3942,11 +3942,26 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "egui_glow",
+ "image",
  "khronos-egl",
  "libc",
  "resvg",
  "serde_json",
  "smithay-client-toolkit 0.21.1",
+]
+
+[[package]]
+name = "rustop-dialog"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "eframe",
+ "egui",
+ "libc",
+ "rustop-common",
+ "serde",
+ "serde_json",
+ "zbus",
 ]
 
 [[package]]
