@@ -113,7 +113,7 @@ pub fn helper(args: &[OsString]) -> i32 {
 }
 
 fn dialog(title: &str, total: i32, text: &str) -> Dialog {
-    let text = Text { s: text.into(), markup: false };
+    let text = Text { s: text.into(), ..Default::default() };
     Dialog {
         title: title.into(),
         buttons: cancel_button(),
@@ -214,7 +214,7 @@ impl Service {
 
     #[zbus(name = "setLabelText")]
     fn set_label_text(&self, label: String) {
-        self.feeder.send(Update::Label(Text { s: label, markup: false }));
+        self.feeder.send(Update::Label(Text { s: label, ..Default::default() }));
     }
 
     #[zbus(name = "showCancelButton")]

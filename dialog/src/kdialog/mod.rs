@@ -273,7 +273,7 @@ mod tests {
         files
     }
     fn plain(s: &str) -> Text {
-        Text { s: s.into(), markup: false }
+        Text { s: s.into(), ..Default::default() }
     }
     fn labels(args: &[&str]) -> Vec<(String, How)> {
         show(args).buttons.into_iter().map(|b| (b.label, b.how)).collect()
@@ -472,11 +472,17 @@ mod tests {
             assert!(matches!(show(args).kind, Kind::Message { details: None, .. }));
         }
         let text = |s: &str| match show(&["--msgbox", s]).kind {
-            Kind::Message { text, .. } => (text.s, text.markup),
+            Kind::Message { text, .. } => {
+                assert_eq!(text.lenient, text.markup);
+                (text.s, text.markup)
+            }
             _ => panic!(),
         };
         assert_eq!(text(r"<b>x</b>\ny"), ("<b>x</b> y".into(), true));
-        for s in ["1 < 2", "a &amp; b", "<b>open", "a\\"] {
+        for s in ["<b>AT&T</b><br>second line&nbsp;here", "<p>1 < 2<p><font color=red>b</font>", "<ul><li>a<li>b</ul>"] {
+            assert_eq!(text(s), (s.into(), true));
+        }
+        for s in ["1 < 2", "a &amp; b", "a&nbsp;b", "AT&T <3", "<b>open", "a\\"] {
             assert_eq!(text(s), (s.into(), false));
         }
     }

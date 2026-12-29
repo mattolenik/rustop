@@ -5,7 +5,7 @@ use super::{Action, Dialect, Env, feed, print};
 use crate::request::{Button, Dialog, Fail, Field, Files, FilesMode, Filter, How, Icon, Kind, List, Number, Select, Text};
 use crate::text::{compress, read_file, without_mnemonic};
 use rustop_common::dialog::files::{absolute, places};
-use rustop_common::dialog::{calendar, colour, markup};
+use rustop_common::dialog::{calendar, colour};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -14,14 +14,14 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
     let zenity = dialect == Dialect::Zenity;
     let escaped = |s: &str| if zenity { compress(s) } else { s.to_owned() };
     let given = |default: &str| options.last("text").unwrap_or(default).to_owned();
-    let marked_up = |default: &str| Text { s: escaped(&given(default)), markup: true };
+    let marked_up = |default: &str| Text { s: escaped(&given(default)), markup: true, lenient: !zenity };
     let int = |name: &str, default: i32| options.int(name).unwrap_or(default);
 
     let message = |icon: Icon, default: &str| {
         let markup = !options.has("no-markup");
         Kind::Message {
             icon: named_icon(dialect, options).map_or(icon, |name| Icon::Named(name.into())),
-            text: if markup { marked_up(default) } else { Text { s: given(default), markup } },
+            text: if markup { marked_up(default) } else { Text { s: given(default), markup, ..Default::default() } },
             details: None,
             wrap: !options.has("no-wrap"),
             dont_again: false,
@@ -52,7 +52,7 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
             }
             let s = escaped(&given("Enter new text:"));
             let kind = Kind::Entry {
-                text: Text { s: if zenity { without_mnemonic(&s) } else { s }, markup: false },
+                text: Text { s: if zenity { without_mnemonic(&s) } else { s }, ..Default::default() },
                 value: value.or(options.last("values").and(choices.first().map(String::as_str))).unwrap_or_default().into(),
                 hide: choices.is_empty() && options.has("hide-text"),
                 choices,
@@ -65,7 +65,7 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
             let username = options.has("username");
             let default = if username { "Type your username and password" } else { "Type your password" };
             let s = options.last("prompt").map_or_else(|| given(default), str::to_owned);
-            ("", Kind::Password { text: Text { s, markup: false }, username, verify: false })
+            ("", Kind::Password { text: Text { s, ..Default::default() }, username, verify: false })
         }
         Mode::Scale => {
             let (value, min, max) = (int("value", 0), int("min-value", 0), int("max-value", 100));
@@ -142,7 +142,7 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
         Mode::Forms => {
             let mut text = marked_up("Forms dialog");
             // Bold, unless it is shown as it stands because it is no markup.
-            if markup::parse(&text.s).is_some() {
+            if text.parsed().is_some() {
                 text.s = format!("<b>{}</b>", text.s);
             }
             ("", Kind::Form { text, fields: if zenity { fields(options) } else { qarma_fields(options) } })

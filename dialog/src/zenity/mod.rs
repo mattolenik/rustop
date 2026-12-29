@@ -775,6 +775,12 @@ mod tests {
         assert_eq!(output(&inv.out, &Answer { how: How::Ok, value: Value::Date { year: 2026, month: 1, day: 2 }, dont_again: false }, d).0, b"2026/01/02\n");
         let Action::Show(d) = q(&["--info", r"--text=a\nb"]).action else { panic!() };
         assert!(matches!(&d.kind, Kind::Message { text, .. } if text.s == r"a\nb"));
+        // Its markup is Qt's, zenity's is Pango's.
+        assert!(matches!(&d.kind, Kind::Message { text, .. } if text.markup && text.lenient));
+        assert!(matches!(show(&["--info"]).kind, Kind::Message { text, .. } if text.markup && !text.lenient));
+        let form = |dialog: &Dialog| if let Kind::Form { text, .. } = &dialog.kind { text.s.clone() } else { panic!() };
+        assert_eq!(form(dialog(&q(&["--forms", "--text=AT&T<br>x"]))), "<b>AT&T<br>x</b>");
+        assert_eq!(form(&show(&["--forms", "--text=AT&T<br>x"])), "AT&T<br>x");
         assert!(matches!(q(&["--version"]).action, Action::Print(v) if v == "1.1.0\n"));
 
         for (args, printed) in [(&["--calendar"][..], "2026-01-02\n"), (&["--calendar", "--date-format=%d.%m.%Y"], "02.01.2026\n")] {
@@ -871,7 +877,7 @@ mod tests {
         let plain = list(&["--list", "--column=A", "--column=B", r"a\n", "<b>"]);
         assert_eq!((plain.columns, plain.rows), (strings(&["A", "B"]), vec![strings(&[r"a\n", "<b>"])]));
         assert_eq!((plain.select, plain.preselect, plain.show_header, plain.editable, plain.image_column), (Select::One, Some(0), true, false, false));
-        assert_eq!(plain.text, Text { s: "Select items from the list below.".into(), markup: true });
+        assert_eq!(plain.text, Text { s: "Select items from the list below.".into(), markup: true, ..Default::default() });
         let many = list(&["--list", "--multiple", "--column=A", "--hide-header", "--editable", "--hide-column=1,2,x"]);
         assert_eq!((many.select, many.preselect, many.show_header, many.editable, many.hidden), (Select::Many, None, false, true, vec![0]));
         let check = list(&["--list", "--checklist", "--multiple", "--column=A", "--column=B"]);

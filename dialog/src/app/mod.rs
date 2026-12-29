@@ -414,7 +414,7 @@ mod tests {
     #[test]
     fn a_long_message_stays_within_the_limits() {
         let sized = |s: String, wrap| {
-            let kind = Kind::Message { icon: Icon::Question, text: Text { s, markup: false }, details: None, wrap, dont_again: false };
+            let kind = Kind::Message { icon: Icon::Question, text: Text { s, ..Default::default() }, details: None, wrap, dont_again: false };
             size(&Dialog { kind: kind.clone(), ..Default::default() }, view(&kind).as_ref())
         };
         let long = sized("word ".repeat(1000), true);

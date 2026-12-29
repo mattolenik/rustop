@@ -182,11 +182,11 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// A label's text, which is rich text if it has tags. There a line end is only a space.
+/// A label's text, which is Qt's rich text if it has tags. There a line end is only a space.
 fn text(given: &str) -> Text {
     let s = unescape(given);
-    let markup = s.contains('<') && markup::parse(&s).is_some();
-    Text { s: if markup { s.replace('\n', " ") } else { s }, markup }
+    let markup = markup::has_tag(&s);
+    Text { s: if markup { s.replace('\n', " ") } else { s }, markup, lenient: markup }
 }
 
 fn entry(text: Text, value: String, choices: Vec<String>) -> Kind {

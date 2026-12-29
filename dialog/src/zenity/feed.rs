@@ -48,7 +48,7 @@ pub fn progress_line(dialect: Dialect, line: &str) -> Vec<Update> {
     let zenity = dialect == Dialect::Zenity;
     if let Some(label) = line.strip_prefix('#') {
         let label = label.trim_matches(SPACE);
-        return vec![Update::Label(Text { s: if zenity { compress(label) } else { label.into() }, markup: true })];
+        return vec![Update::Label(Text { s: if zenity { compress(label) } else { label.into() }, markup: true, lenient: !zenity })];
     }
     if zenity && line.starts_with("pulsate") {
         let on = |(_, value): (&str, &str)| !value.trim_start_matches(SPACE).eq_ignore_ascii_case("false");
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(z("50%"), [Percent(50.0)]);
         assert_eq!(z("5/10"), [Percent(100.0)]);
         assert_eq!(z("12.5"), [Percent(12.5)]);
-        assert_eq!(z("# Unpacking <b>x</b>"), [Label(Text { s: "Unpacking <b>x</b>".into(), markup: true })]);
+        assert_eq!(z("# Unpacking <b>x</b>"), [Label(Text { s: "Unpacking <b>x</b>".into(), markup: true, ..Default::default() })]);
         assert_eq!(z("pulsate:false"), [Pulsate(false)]);
         assert_eq!(z("pulsate:FALSE"), [Pulsate(false)]);
         assert_eq!(z("pulsate:yes"), [Pulsate(true)]);
@@ -252,8 +252,8 @@ mod tests {
         assert_eq!(z("7."), [Percent(7.0)]);
         assert_eq!(z(&"9".repeat(500)), [Percent(100.0)]);
         assert_eq!(z(&format!("7.{}", "0".repeat(500))), [Percent(7.0)]);
-        assert_eq!(z(r"#  a\nb "), [Label(Text { s: "a\nb".into(), markup: true })]);
-        assert_eq!(z("#"), [Label(Text { s: String::new(), markup: true })]);
+        assert_eq!(z(r"#  a\nb "), [Label(Text { s: "a\nb".into(), markup: true, ..Default::default() })]);
+        assert_eq!(z("#"), [Label(Text { s: String::new(), markup: true, ..Default::default() })]);
     }
     #[test]
     fn qarma_progress_lines() {
@@ -264,7 +264,7 @@ mod tests {
         assert_eq!(q("5/10"), [Update::Percent(5.0)]);
         assert_eq!(q("101"), [Update::Percent(100.0)]);
         for ignored in ["", "-5", "abc", " 5", "99999999999"] { assert!(q(ignored).is_empty(), "{ignored:?}"); }
-        assert_eq!(q(r"#a\nb"), [Update::Label(Text { s: r"a\nb".into(), markup: true })]);
+        assert_eq!(q(r"#a\nb"), [Update::Label(Text { s: r"a\nb".into(), markup: true, lenient: true })]);
     }
     #[test]
     fn bad_stdin_does_not_stop_the_reader() {

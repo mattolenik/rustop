@@ -20,7 +20,7 @@ pub fn apps_request(choices: &[String], options: &Options, desktop: &dyn Fn(&str
     let last: Option<String> = option(options, "last_choice");
     let what = ["filename", "uri", "content_type"].into_iter().find_map(|key| option(options, key).filter(|text: &String| !text.is_empty()));
     let list = List {
-        text: Text { s: what.map_or_else(|| "Open with:".into(), |what| format!("Open {what} with:")), markup: false },
+        text: Text { s: what.map_or_else(|| "Open with:".into(), |what| format!("Open {what} with:")), ..Default::default() },
         columns: vec![String::new(), "Application".into(), "Id".into()],
         rows: choices.iter().map(row).collect(),
         image_column: true,

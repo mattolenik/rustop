@@ -16,7 +16,7 @@ pub fn access_request(title: &str, subtitle: &str, body: &str, options: &Options
             Button { label: label("grant_label", "Allow"), how: How::Ok },
         ],
         default: Some(0),
-        kind: Kind::Message { icon, text: Text { s: text, markup: false }, details: None, wrap: true, dont_again: false },
+        kind: Kind::Message { icon, text: Text { s: text, ..Default::default() }, details: None, wrap: true, dont_again: false },
         ..Default::default()
     }
 }
@@ -37,7 +37,7 @@ mod tests {
         assert_eq!(d.buttons, [Button { label: "Deny".into(), how: How::Cancel }, Button { label: "Allow".into(), how: How::Ok }]);
         assert_eq!(d.default, Some(0));
         let Kind::Message { icon, text, .. } = d.kind else { panic!() };
-        assert_eq!((icon, text), (Icon::Question, Text { s: "Recorder <b>wants</b> it\n\nYou can change this later.".into(), markup: false }));
+        assert_eq!((icon, text), (Icon::Question, Text { s: "Recorder <b>wants</b> it\n\nYou can change this later.".into(), ..Default::default() }));
 
         let d = access_request("", "Only this", "", &opts(&[("deny_label", "No".into()), ("grant_label", "Yes".into()), ("icon", "camera".into())]));
         assert_eq!((d.buttons[0].label.as_str(), d.buttons[1].label.as_str()), ("No", "Yes"));

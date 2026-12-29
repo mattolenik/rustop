@@ -27,7 +27,7 @@ pub fn view(kind: &Kind) -> Option<Box<dyn View>> {
 }
 
 pub(super) fn spans(text: &Text) -> Vec<markup::Span> {
-    markup::spans(&text.s, text.markup)
+    text.parsed().unwrap_or_else(|| markup::spans(&text.s, false))
 }
 
 fn text_size(ui: &egui::Ui) -> f32 {

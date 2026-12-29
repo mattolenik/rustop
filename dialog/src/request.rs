@@ -1,5 +1,6 @@
 //! What a dialog shows and what the user answered: every front-end speaks these types.
 
+use rustop_common::dialog::markup;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -9,6 +10,16 @@ use std::path::PathBuf;
 pub struct Text {
     pub s: String,
     pub markup: bool,
+    /// Qt's reading of markup, not Pango's, which is strict.
+    pub lenient: bool,
+}
+
+impl Text {
+    /// None if it is no markup, or not well-formed: then it is shown as it is.
+    pub fn parsed(&self) -> Option<Vec<markup::Span>> {
+        let parse = if self.lenient { markup::parse_lenient } else { markup::parse };
+        self.markup.then(|| parse(&self.s)).flatten()
+    }
 }
 
 /// How a dialog ended; for a button, what pressing it means.
@@ -283,14 +294,24 @@ mod tests {
     fn a_dialog_survives_json() {
         let d = Dialog { title: "T".into(), timeout: Some(3), default: Some(1),
             buttons: vec![Button { label: "No".into(), how: How::Cancel }, Button { label: "Yes".into(), how: How::Ok }],
-            kind: Kind::Message { icon: Icon::Question, text: Text { s: "Sure?".into(), markup: true }, details: None, wrap: true, dont_again: false },
+            kind: Kind::Message { icon: Icon::Question, text: Text { s: "Sure?".into(), markup: true, ..Default::default() }, details: None, wrap: true, dont_again: false },
             ..Default::default() };
         let json = serde_json::to_string(&d).unwrap();
         assert_eq!(serde_json::from_str::<Dialog>(&json).unwrap(), d);
     }
     #[test]
+    fn a_text_is_read_as_it_asks() {
+        let shown = |markup, lenient| {
+            let text = Text { s: "<b>AT&T</b>".into(), markup, lenient };
+            text.parsed().map(|spans| spans.into_iter().map(|s| (s.text, s.bold)).collect::<Vec<_>>())
+        };
+        assert_eq!(shown(true, true), Some(vec![("AT&T".into(), true)]));
+        assert_eq!((shown(true, false), shown(false, true)), (None, None));
+    }
+    #[test]
     fn missing_fields_take_defaults() {
         let d: Dialog = serde_json::from_str(r#"{"title":"x","kind":{"Scale":{"text":{"s":"v","markup":false},"value":3,"min":0,"max":10,"step":1,"hide_value":false}}}"#).unwrap();
+        assert!(matches!(&d.kind, Kind::Scale { text, .. } if !text.lenient));
         assert!(d.closable && d.buttons.is_empty() && d.timeout.is_none());
     }
     #[test]
