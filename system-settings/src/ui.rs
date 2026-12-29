@@ -270,7 +270,7 @@ fn table(ui: &mut egui::Ui, group: &str, next: &mut Values) {
             "smart_corner_radius" => "Square corners if there is no space under the bar",
             "border_inset" => "Over the edges of the focused window only",
             "border_line" => "In place of the border; fainter under the pointer",
-            "border_offset" => "The window's shape in the accent, showing above it; in place of the border and the line",
+            "border_offset" => "Above the window, in the gap; replaces the line",
             _ => "",
         };
         setting(ui, s.label, hint, |ui| match s.kind {
