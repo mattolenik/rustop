@@ -106,6 +106,8 @@ folder you ask for. The chosen files themselves are the caller's to write.
   patterns instead of KDE's descriptions, and some of its warnings on stderr are not printed.
 - **qarma:** titles, texts and exit codes that qarma would choose itself are zenity's, and
   notification hints are not passed on.
+- **Bytes that are not UTF-8** in a list's cells, in kdialog's tags and in an entry's text are answered
+  as U+FFFD, the replacement character, where the originals answer the bytes. File names keep theirs.
 - **The portal's `choices`** (extra options in a file chooser or a permission prompt) are not shown,
   and none is returned.
 - **Local files only.** `--getopenurl` and `--getsaveurl` pick local files and print `file://`
@@ -113,7 +115,8 @@ folder you ask for. The chosen files themselves are the caller's to write.
 - **A mount that hangs** holds up the sidebar and every later folder in that dialog. Cancel and
   Escape still work.
 - **Long texts.** A read-only text keeps a selection only while it is in view and has no select-all.
-  An editable one over 256 KiB is shown read-only and returned unchanged.
+  An editable one over 256 KiB is shown read-only and returned unchanged. A text file over 64 MiB, or
+  one that is no regular file (a pipe such as `<(command)`; stdin will do), is not read.
 - **A list fed by an endless stdin** grows without limit, as zenity's does.
 - **A library that stops the program from loading at all** (a broken one on `LD_LIBRARY_PATH`, exit
   code 127) also stops it from handing over to the real one.
