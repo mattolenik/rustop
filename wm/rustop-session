@@ -10,6 +10,10 @@ if [ -d "$prefix/bin/rustop" ]; then
     export PATH
     # GTK 3 programs then ask the portal for the file chooser, which is rustop-dialog's.
     export GTK_USE_PORTAL=1
+    # With that set, GTK 3 takes its settings from the portal and no longer asks themed
+    # (org.gtk.Settings) which modules to load. Without this one, running GTK 3 apps and Firefox
+    # keep the last scheme's colours.
+    export GTK_MODULES="${GTK_MODULES:+$GTK_MODULES:}colorreload-gtk-module"
 fi
 
 # The greeter sets these from rustop.desktop; started any other way, the session still has its name.

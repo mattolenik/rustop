@@ -37,7 +37,9 @@ they started.
 `make install-dialog` puts the program in `~/.local/bin` and three shims, `zenity`, `qarma` and
 `kdialog`, in `~/.local/bin/rustop/`. That folder is not on your `PATH`. The bar and the woodhouse
 daemon put it first in the `PATH` of what they start, and set `GTK_USE_PORTAL=1` there, so that
-GTK 3 applications ask the portal; both only while the folder exists. Everything else on the
+GTK 3 applications ask the portal; both only while the folder exists. With that variable GTK 3 no
+longer asks `themed` which modules to load, so they also add `colorreload-gtk-module` to
+`GTK_MODULES`: without it running GTK 3 apps and Firefox keep the last scheme's colours. Everything else on the
 machine keeps the real programs. To try a script with the shims:
 
 ```sh

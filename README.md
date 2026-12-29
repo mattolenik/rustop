@@ -257,6 +257,8 @@ default), these lines there do it, for sway sessions only; they take effect at t
 if [ "$XDG_SESSION_DESKTOP" = sway ] && [ -d "$HOME/.local/bin/rustop" ]; then
     export PATH="$HOME/.local/bin/rustop:$PATH"
     export GTK_USE_PORTAL=1    # GTK 3 programs then ask the portal for the file chooser
+    # and, since they then no longer ask themed for it, the module that recolours running GTK 3 apps and Firefox
+    export GTK_MODULES="${GTK_MODULES:+$GTK_MODULES:}colorreload-gtk-module"
 fi
 ```
 
@@ -279,7 +281,7 @@ only list a session file outside your home folder):
 
 | File | What it is |
 |---|---|
-| `~/.local/bin/rustop-session` | What the greeter runs. It puts the [dialog shims](#rustop-dialog) first in `PATH` for every program of the session, sets `GTK_USE_PORTAL=1`, names the desktop `rustop` and starts sway with the config below |
+| `~/.local/bin/rustop-session` | What the greeter runs. It puts the [dialog shims](#rustop-dialog) first in `PATH` for every program of the session, sets `GTK_USE_PORTAL=1` and adds `colorreload-gtk-module` to `GTK_MODULES` (with the first set, GTK 3 no longer asks `themed` for its modules, and [running GTK 3 apps and Firefox](#other-apps-follow) would keep the last scheme's colours), names the desktop `rustop` and starts sway with the config below |
 | `~/.local/share/rustop/sway/config` | The config. Replaced by every install: don't edit it |
 | `~/.config/rustop/sway.d/*.conf` | Yours: read last. To replace one of rustop's keys write `bindsym --no-warn …` (sway otherwise warns at every login), with `--locked` where rustop's line has it. The folder is made empty and never written again. System settings and the popups read only the main config, so a setting changed here does not show there |
 | `~/.config/xdg-desktop-portal/rustop-portals.conf` | Which portal backend answers what in this session: as `sway-portals.conf` in the [portal steps](#install), under the session's own name. Replaced by every install too |

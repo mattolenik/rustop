@@ -19,11 +19,31 @@ pub fn shim_path(path: &OsStr, home: &Path) -> OsString {
     std::env::join_paths(std::iter::once(dir.clone()).chain(rest)).unwrap_or_else(|_| path.to_owned())
 }
 
-/// For a program rustop starts on the user's behalf: PATH with the shims first, and GTK_USE_PORTAL=1.
+/// The GTK 3 module that makes running apps take a new scheme. themed offers the same name on
+/// org.gtk.Settings, but with GTK_USE_PORTAL=1 GTK 3 takes its settings from the portal and never asks there.
+const RELOAD: &str = "colorreload-gtk-module";
+
+/// `now`, a GTK_MODULES value, with the reload module in it once.
+fn gtk_modules(now: Option<OsString>) -> OsString {
+    match now {
+        Some(m) if m.to_string_lossy().split(':').any(|x| x == RELOAD) => m,
+        Some(mut m) if !m.is_empty() => {
+            m.push(":");
+            m.push(RELOAD);
+            m
+        }
+        _ => RELOAD.into(),
+    }
+}
+
+/// For a program rustop starts on the user's behalf: PATH with the shims first, GTK_USE_PORTAL=1,
+/// and the reload module in GTK_MODULES.
 /// `path` is the PATH the caller would have given it. Without the shims, `cmd` is left alone.
 pub fn launch_env(cmd: &mut Command, path: &OsStr, home: &Path) {
     if shims(home).is_some() {
-        cmd.env("PATH", shim_path(path, home)).env("GTK_USE_PORTAL", "1");
+        cmd.env("PATH", shim_path(path, home))
+            .env("GTK_USE_PORTAL", "1")
+            .env("GTK_MODULES", gtk_modules(std::env::var_os("GTK_MODULES")));
     }
 }
 
@@ -56,6 +76,14 @@ mod tests {
     }
 
     #[test]
+    fn reload_module_added_once() {
+        assert_eq!(gtk_modules(None), RELOAD);
+        assert_eq!(gtk_modules(Some("".into())), RELOAD);
+        assert_eq!(gtk_modules(Some("a".into())), "a:colorreload-gtk-module");
+        assert_eq!(gtk_modules(Some("a:colorreload-gtk-module".into())), "a:colorreload-gtk-module");
+    }
+
+    #[test]
     fn launch_env_sets_both() {
         let (with, without) = homes("env");
         let mut c = Command::new("true");
@@ -64,6 +92,7 @@ mod tests {
         launch_env(&mut c, "/usr/bin".as_ref(), &with);
         let env: Vec<_> = c.get_envs().map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned()))).collect();
         assert!(env.contains(&("GTK_USE_PORTAL".into(), Some("1".into()))));
+        assert!(env.iter().any(|(k, v)| k == "GTK_MODULES" && v.as_ref().is_some_and(|v| v.to_string_lossy().contains(RELOAD))));
         let path = format!("{}/.local/bin/rustop:/usr/bin", with.display());
         assert!(env.contains(&("PATH".into(), Some(path.into()))));
         std::fs::remove_dir_all(with.parent().unwrap()).unwrap();
