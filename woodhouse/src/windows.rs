@@ -23,6 +23,8 @@ pub struct Snapshot {
     pub seed_order: Vec<i64>,
     /// The windows' border and corners, which the launcher and the switcher have too.
     pub windows: rustop_common::windows::Windows,
+    /// The focused window has the accent line on top and no border round it.
+    pub line: bool,
 }
 
 pub fn snapshot(tree: &Value) -> Snapshot {

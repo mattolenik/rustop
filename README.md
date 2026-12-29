@@ -1061,7 +1061,11 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   **Borders** has the thickness of a window's border (1 px by default, up to 4 px; at 0 there is none, and
   the settings below it are grayed out); **Inset borders** (the
   fork's `border_inset`, on by default and sent in the same way), which draws the border inward over
-  the edges of the focused window and none on the others, so it takes no space; a switch that takes
+  the edges of the focused window and none on the others, so it takes no space; with those,
+  **Accent line on top** (the fork's `border_line` and `border_line_hover`, on by default and sent in
+  the same way): in place of a border all round, a line along the top of the focused window that is
+  opaque in the middle and fades to nothing toward the sides, and a shorter, fainter one on the
+  window under the pointer, the one a click would focus; a switch that takes
   the borders' colours from the theme (on unless switched off; off, it shows a colour picker, with
   how see-through it is, for the focused window's border and, if borders are not inset, one for the
   other windows'); and whether the borders at the screen's edges are shown. **Pointer** has how long a dragged window
@@ -1084,7 +1088,7 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   `rustop_common::sway_settings`: a setting sway takes over IPC is one more row there. Only the
   ones that were changed on the page are saved, in `~/.config/rustop/sway-settings`, and sent;
   for the rest sway's config stands, and the page shows what it has. The exceptions are Smart
-  corners, Inset borders and the two shadow colours, whose defaults are the page's own (above), and
+  corners, Inset borders, the accent line and the two shadow colours, whose defaults are the page's own (above), and
   the borders' colours: unless **Use theme colors for borders** is off, they are the theme's accent for the
   focused window and its raised fill for the others, and [themed](#themed) changes them with the
   theme. Colours picked before stay saved for when it is off. The picker of
@@ -1107,7 +1111,7 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   opened later: it is set from a workspace that is empty for the length of one message, where
   swayfx resets every window. Nothing shows of that, but a program listening to sway hears a
   workspace come and go and the focus leave and return, at each step of the slider and when
-  themed starts. woodhouse's switcher uses the saved radius; the bar's
+  themed starts. woodhouse's launcher and switcher have the saved radius and the border or the accent line; the bar's
   menus are drawn with the saved radius and the focused window's border: an open menu has the
   keyboard, and the fork takes the border off the window that had it.
 
@@ -1165,8 +1169,8 @@ and window rule.
 It also sets the windows up: started from a sway session, `themed` sends that sway the settings
 saved by the Windows page of [system-settings](#system-settings) (space between windows, border,
 corner radius, space under the bar, the drag delay, whichever of the page's other settings were changed there, and the ones with a default of the page's
-own even if they were not: a border of 1 px, corners of 8 px, Smart corners, Inset borders and the
-shadow colours) and, unless that is switched off, the theme's colours for the borders, before it does
+own even if they were not: a border of 1 px, corners of 8 px, Smart corners, Inset borders, the
+accent line and the shadow colours) and, unless that is switched off, the theme's colours for the borders, before it does
 anything else. That happens whether it becomes the daemon or finds one running, and does nothing
 when there is no sway. At every scheme change the daemon sends the borders' new colours to each
 sway whose socket is in `$XDG_RUNTIME_DIR`.

@@ -269,6 +269,7 @@ fn table(ui: &mut egui::Ui, group: &str, next: &mut Values) {
         let hint = match s.key {
             "smart_corner_radius" => "Square corners if there is no space under the bar",
             "border_inset" => "Over the edges of the focused window only",
+            "border_line" => "In place of the border; fainter under the pointer",
             _ => "",
         };
         setting(ui, s.label, hint, |ui| match s.kind {

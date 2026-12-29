@@ -33,8 +33,9 @@ edge shows where you are in it.
 
 ![The launcher on an empty search: five recent apps above a divider, then the rest, and the prefixes](docs/screenshots/launcher.png)
 
-The launcher and the switcher have the windows' border and corners, as saved on the Windows page of
-[system-settings](../README.md#system-settings) (1 px and 8 px until something is saved).
+The launcher and the switcher have the focused window's frame, as saved on the Windows page of
+[system-settings](../README.md#system-settings): its corners (8 px until something is saved) and,
+in the theme's accent, its border (1 px) or, with **Accent line on top**, that line and no border.
 
 | Typed first | Lists |
 |---|---|

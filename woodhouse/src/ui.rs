@@ -81,8 +81,7 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             fx.extend(d.hide());
         }
         let p = ui.painter().clone();
-        let windows = d.snapshot().windows;
-        card_frame(&p, card, windows, &t);
+        let ring = card_frame(&p, card, d.snapshot().windows, d.snapshot().line, &t);
 
         let input = Rect::from_min_size(card.min + vec2(PAD + 12.0, PAD), vec2(CARD_W - 2.0 * PAD - 24.0, INPUT_H));
         let edit = egui::TextEdit::singleline(&mut d.launcher_mut().query)
@@ -98,9 +97,9 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             d.on_query_edited();
         }
         let top = input.bottom() + PAD / 2.0;
-        p.hline(card.x_range().shrink(windows.border as f32), top, Stroke::new(1.0, t.raised));
+        p.hline(card.x_range().shrink(ring), top, Stroke::new(1.0, t.raised));
         let divider = card.left() + LIST_W;
-        p.vline(divider, top..=card.bottom() - windows.border as f32, Stroke::new(1.0, t.raised));
+        p.vline(divider, top..=card.bottom() - ring, Stroke::new(1.0, t.raised));
 
         let list = Rect::from_min_max(pos2(card.left() + PAD, top + PAD), pos2(divider - PAD, card.bottom() - PAD));
         let history = d.launcher().mode == Mode::History;
@@ -178,9 +177,32 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
     fx
 }
 
-/// The launcher's or the switcher's card, framed like the windows.
-fn card_frame(p: &Painter, card: Rect, w: rustop_common::windows::Windows, t: &Palette) {
-    p.rect(card, w.radius as f32, t.bg, Stroke::new(w.border as f32, t.accent), StrokeKind::Inside);
+/// The launcher's or the switcher's card, framed like the focused window: a border round it, or
+/// with `line` the accent line on top. Returns how wide the border round it is.
+fn card_frame(p: &Painter, card: Rect, w: rustop_common::windows::Windows, line: bool, t: &Palette) -> f32 {
+    let (border, radius) = (w.border as f32, w.radius as f32);
+    if !line {
+        p.rect(card, radius, t.bg, Stroke::new(border, t.accent), StrokeKind::Inside);
+        return border;
+    }
+    p.rect_filled(card, radius, t.bg);
+    // Along the straight part of the top edge, as sway draws it. sway stretches 256 texels; these
+    // columns, with the GPU's straight lines between them, look the same.
+    const STEPS: u32 = 64;
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=STEPS {
+        let f = i as f32 / STEPS as f32;
+        let x = egui::lerp(card.left() + radius..=card.right() - radius, f);
+        let colour = t.accent.gamma_multiply(rustop_common::sway_settings::line_alpha(f));
+        mesh.colored_vertex(pos2(x, card.top()), colour);
+        mesh.colored_vertex(pos2(x, card.top() + border), colour);
+        if i > 0 {
+            mesh.add_triangle(2 * i - 2, 2 * i - 1, 2 * i);
+            mesh.add_triangle(2 * i - 1, 2 * i, 2 * i + 1);
+        }
+    }
+    p.add(mesh);
+    0.0
 }
 
 pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>, output: Option<&str>) -> Vec<Effect> {
@@ -201,7 +223,7 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         let card = Rect::from_center_size(screen.center(), block + Vec2::splat(2.0 * GAP));
         // The selected window itself, when it is on this output: left undimmed and outlined.
         let snap = d.snapshot();
-        let windows = snap.windows;
+        let (windows, line) = (snap.windows, snap.line);
         let hole = snap.wins.iter().find(|w| order.get(sel) == Some(&w.con_id)).and_then(|w| w.on_screen.as_ref())
             .filter(|(o, _)| Some(o.as_str()) == output)
             .map(|(_, [x, y, w, h])| Rect::from_min_size(pos2(*x as f32, *y as f32), vec2(*w as f32, *h as f32)).intersect(screen))
@@ -213,7 +235,7 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
         if let Some(h) = hole {
             p.rect_stroke(h, windows.radius as f32, Stroke::new(4.0, t.accent), StrokeKind::Inside);
         }
-        card_frame(&p, card, windows, &t);
+        card_frame(&p, card, windows, line, &t);
         if order.is_empty() {
             p.text(card.center(), Align2::CENTER_CENTER, "No windows", FontId::proportional(FONT_SIZE), t.dim);
         }
@@ -659,15 +681,31 @@ mod tests {
             }
             let mut out = ctx.end_pass();
             out.textures_delta.clear();
-            out.shapes.iter().find_map(|s| match &s.shape {
+            let ring = out.shapes.iter().find_map(|s| match &s.shape {
                 egui::Shape::Rect(r) if r.fill == rustop_common::cur().bg => Some((r.stroke.width, r.corner_radius.nw)),
                 _ => None,
-            })
+            });
+            // The accent line: its ends, its thickness, and its colour at the ends and in the middle.
+            let line = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) => {
+                    let (a, z) = (m.vertices[0], m.vertices[m.vertices.len() - 1]);
+                    Some((a.pos.x, z.pos.x, z.pos.y - a.pos.y, [a.color, m.vertices[m.vertices.len() / 2].color, z.color]))
+                }
+                _ => None,
+            });
+            (ring, line)
         };
         for switcher in [false, true] {
-            assert_eq!(frame(Snapshot::default(), switcher), Some((1.0, 8)), "default, switcher: {switcher}");
+            assert_eq!(frame(Snapshot::default(), switcher), (Some((1.0, 8)), None), "default, switcher: {switcher}");
             let windows = rustop_common::windows::Windows { border: 3, radius: 12, ..Default::default() };
-            assert_eq!(frame(Snapshot { windows, ..Default::default() }, switcher), Some((3.0, 12)), "saved, switcher: {switcher}");
+            assert_eq!(frame(Snapshot { windows, ..Default::default() }, switcher), (Some((3.0, 12)), None), "saved, switcher: {switcher}");
+            // With the accent line there is no border round the card: the line, as thick, between the corners.
+            let (ring, line) = frame(Snapshot { windows, line: true, ..Default::default() }, switcher);
+            let (from, to, thick, colours) = line.unwrap();
+            let accent = rustop_common::cur().accent;
+            assert_eq!((ring, thick, colours), (Some((0.0, 12)), 3.0, [Color32::TRANSPARENT, accent, Color32::TRANSPARENT]), "line, switcher: {switcher}");
+            // The launcher's card is 1040 wide in the middle of 1600.
+            assert!(switcher || (from, to) == (292.0, 1308.0), "{from} to {to}");
         }
     }
 

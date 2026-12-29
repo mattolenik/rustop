@@ -2,6 +2,7 @@
 use super::ipc::{Conn, GET_TREE, SUBSCRIBE, socket_path};
 use crate::daemon::Msg;
 use crate::windows::snapshot;
+use rustop_common::sway_settings;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,9 @@ fn tree(q: &mut Conn) -> io::Result<crate::windows::Snapshot> {
     let mut s = snapshot(&v);
     // What the settings app's Windows page saved, or the default; read with every snapshot, so a change is picked up.
     s.windows = rustop_common::windows::load(&rustop_common::windows::file()).unwrap_or_default();
+    let settings = sway_settings::load(&sway_settings::file()).or(sway_settings::Values::defaults());
+    // The line is a shape of the inset border: without that one sway draws the border round.
+    s.line = settings.get("border_line") == Some(1) && settings.get("border_inset") == Some(1);
     Ok(s)
 }
 
