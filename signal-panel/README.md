@@ -59,8 +59,9 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
   conversation begins with the first message sent.
 - Enter sends the reply. The text stays in the field until signald says it went out; a
   refused send shows signal-cli's reason and keeps the text.
-- A picture goes with a message in two ways. `+` beside the reply field opens the desktop's
-  file browser (`zenity --file-selection`, which shows the portal's), starting in
+- A picture goes with a message in two ways. `+` beside the reply field opens a file
+  picker (`zenity --file-selection`: [rustop-dialog](../dialog/README.md)'s when the bar opened the
+  panel and the shims are installed, else the real zenity's, which is the portal's), starting in
   `~/Pictures`; the file chosen is sent as it is and left alone. Ctrl+V with a picture on the
   clipboard (a screenshot, a browser's "Copy image") attaches that: the panel reads it with
   `wl-paste` (wl-clipboard), as PNG, into a file under `$XDG_RUNTIME_DIR` that it deletes

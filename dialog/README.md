@@ -15,6 +15,14 @@ the small portal service once it has been asked for something.
 ![The file picker saving a file](docs/screenshots/save.png)
 
 The install steps, the portal steps and the sway rule are in the [root README](../README.md#install).
+After the portal's service file is installed, the session bus has to read it:
+
+```sh
+busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
+```
+
+dbus-broker and dbus-daemon notice a new file by themselves only if the folder it is in was there when
+they started.
 
 ## How it is called
 
@@ -90,9 +98,10 @@ folder you ask for. The chosen files themselves are the caller's to write.
 - **zenity:** `--about`, `--html`, `--url` and `--no-interaction` fail as unknown options, and
   `--help` is a short usage. A list or scale that cannot be shown (no columns, a minimum above the
   maximum) exits 255 where zenity exits 0.
-- **A list in `--forms`** starts with nothing selected. zenity 4.2.2 starts with the first row
-  selected when the list is the first field, so a script whose user just presses OK gets an empty
-  field here.
+- **A list in zenity's `--forms`** follows zenity 4.4: its first row is selected at the start, and the
+  cells of a row are printed with commas between them. The installed 4.2.2 selects it only when the
+  list is the first field, prints a last field's cells with nothing between them, and otherwise a
+  comma too many.
 - **kdialog:** `--getcolor` does not start with a colour from the clipboard, MIME filters show their
   patterns instead of KDE's descriptions, and some of its warnings on stderr are not printed.
 - **qarma:** titles, texts and exit codes that qarma would choose itself are zenity's, and
@@ -123,6 +132,8 @@ folder you ask for. The chosen files themselves are the caller's to write.
   and the devices in the file picker (their code has tests, the wheel has none); kdialog's
   `--newpassword` and `--imginputbox`; a click on a notification shown by the real daemon; `qdbus`
   with kdialog's progress bar (`busctl` was used).
+- What [the catalogue](docs/superpowers/research/2026-12-28-cli-contracts.md) of the three command
+  lines lists as not checked, at the end of each of its parts.
 
 ## Testing
 
@@ -147,5 +158,5 @@ repository root, in `sh` or `bash`:
 ```
 
 It takes about two minutes. File choosers and notifications are left out: the real ones go through
-the portal and the notification daemon. `zenity_forms_list_as_the_first_field` fails: it is the
-difference in `--forms` listed under Limits.
+the portal and the notification daemon. Where the two differ on purpose, the test says so and checks
+both answers.

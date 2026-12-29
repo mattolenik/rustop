@@ -221,10 +221,13 @@ portal for a file chooser, a permission prompt or an "Open with…" list get
 make install-dialog
 install -Dm644 dialog/assets/rustop-dialog.portal ~/.local/share/xdg-desktop-portal/portals/rustop-dialog.portal
 install -Dm644 dialog/assets/org.freedesktop.impl.portal.desktop.rustop_dialog.service ~/.local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.rustop_dialog.service
+busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
 # add the three lines below to ~/.config/xdg-desktop-portal/sway-portals.conf, then:
 systemctl --user restart xdg-desktop-portal
 ```
 
+- The `busctl` line has the session bus read its service files again. It notices a new one by itself
+  only if the folder was there when the bus started.
 - The three lines go under `[preferred]`. They are in
   [sway-portals.conf](themed/portal/sway-portals.conf), so if you install that file with themed's
   steps above you have them; if you installed it before they were there, add them to your own copy:
@@ -927,7 +930,8 @@ that shows what it has.
 - Type a reply and press Enter, to a person or a group. The text stays in the field until
   `signald` confirms it went out; if sending is refused, the reason is shown and the text is
   kept.
-- `+` beside the reply field opens the file browser for a picture to send, and Ctrl+V
+- `+` beside the reply field opens the file picker ([rustop-dialog](#rustop-dialog)'s, once its shims
+  are installed) for a picture to send, and Ctrl+V
   attaches the one on the clipboard. It is shown small above the field; Enter sends it, with
   what is typed as its caption or alone.
 - `+` starts a new conversation with a person or group signal-cli knows, found by name or
