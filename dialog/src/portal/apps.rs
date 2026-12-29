@@ -14,7 +14,7 @@ const ICON: u32 = 48;
 #[allow(clippy::type_complexity, reason = "a name and an icon")]
 pub fn apps_request(choices: &[String], options: &Options, desktop: &dyn Fn(&str) -> Option<(String, Option<PathBuf>)>) -> Dialog {
     let row = |id: &String| {
-        let (name, icon) = desktop(bare(id)).unwrap_or_else(|| (id.clone(), None));
+        let (name, icon) = desktop(id).or_else(|| desktop(bare(id))).unwrap_or_else(|| (id.clone(), None));
         vec![icon.and_then(|path| path.into_os_string().into_string().ok()).unwrap_or_default(), name, id.clone()]
     };
     let last: Option<String> = option(options, "last_choice");
@@ -25,7 +25,7 @@ pub fn apps_request(choices: &[String], options: &Options, desktop: &dyn Fn(&str
         rows: choices.iter().map(row).collect(),
         image_column: true,
         hidden: vec![ID],
-        preselect: last.and_then(|last| choices.iter().position(|id| bare(id) == bare(&last))),
+        preselect: Some(last.and_then(|last| choices.iter().position(|id| bare(id) == bare(&last))).unwrap_or(0)),
         ..Default::default()
     };
     Dialog {
@@ -42,7 +42,9 @@ pub fn apps_reply(answer: &Answer) -> Reply {
         return cancelled();
     }
     let Value::Rows(rows) = &answer.value else { return failed() };
-    let Some(id) = rows.first().and_then(|row| row.get(ID)) else { return failed() };
+    // The filter can leave nothing to choose.
+    let Some(row) = rows.first() else { return cancelled() };
+    let Some(id) = row.get(ID) else { return failed() };
     accepted(vec![("choice", id.clone().into())])
 }
 
@@ -54,7 +56,7 @@ pub fn look_up(id: &str) -> Option<(String, Option<PathBuf>)> {
     Some((app_name(&desktop)?, icon))
 }
 
-/// Callers give ids with and without the ending.
+/// Callers give ids with and without the ending, and some ids end that way by themselves.
 fn bare(id: &str) -> &str {
     id.strip_suffix(".desktop").unwrap_or(id)
 }
@@ -83,8 +85,21 @@ mod tests {
             Kind::List(l) => (l.text.s, l.preselect),
             _ => panic!(),
         };
-        assert_eq!(text(&[]), ("Open with:".into(), None));
-        assert_eq!(text(&[("content_type", "image/png".into()), ("last_choice", "other".into())]), ("Open image/png with:".into(), None));
+        // Enter must have something to answer: the first row, unless one is remembered.
+        assert_eq!(text(&[]), ("Open with:".into(), Some(0)));
+        assert_eq!(text(&[("content_type", "image/png".into()), ("last_choice", "other".into())]), ("Open image/png with:".into(), Some(0)));
+    }
+
+    #[test]
+    fn an_id_can_end_like_a_file() {
+        let desktop = |id: &str| ["org.telegram.desktop", "gimp"].contains(&id).then(|| (format!("<{id}>"), None));
+        let names = |choices: &[&str]| {
+            let choices: Vec<String> = choices.iter().map(|id| id.to_string()).collect();
+            let Kind::List(l) = apps_request(&choices, &opts(&[]), &desktop).kind else { panic!() };
+            l.rows.into_iter().map(|row| row[1].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&["org.telegram.desktop", "org.telegram.desktop.desktop"]), ["<org.telegram.desktop>"; 2]);
+        assert_eq!(names(&["gimp.desktop", "gimp"]), ["<gimp>"; 2]);
     }
 
     #[test]
@@ -94,6 +109,7 @@ mod tests {
         let (code, results) = apps_reply(&answer);
         assert_eq!((code, String::try_from(results["choice"].clone()).unwrap().as_str()), (0, "gimp.desktop"));
         assert_eq!(apps_reply(&Answer { how: How::Closed, ..answer.clone() }).0, 1);
-        assert_eq!(apps_reply(&Answer { value: Value::Rows(Vec::new()), ..answer }).0, 2);
+        assert_eq!(apps_reply(&Answer { value: Value::Rows(Vec::new()), ..answer.clone() }).0, 1);
+        assert_eq!(apps_reply(&Answer { value: Value::None, ..answer }).0, 2);
     }
 }
