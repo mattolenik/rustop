@@ -120,15 +120,12 @@ pub fn spawn_detached(argv: &[String]) {
     // setsid -f forks and exits, so the program reparents away from the bar and task
     // managers don't count its memory as the bar's.
     // shortcut: a missing `prog` is no longer logged (setsid's error goes to null); log setsid's stderr if that matters.
-    match Command::new("setsid")
-        .arg("-f")
-        .arg(prog)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+    let mut cmd = Command::new("setsid");
+    cmd.arg("-f").arg(prog).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let (Some(path), Some(home)) = (std::env::var_os("PATH"), std::env::var_os("HOME")) {
+        rustop_common::launch_env(&mut cmd, &path, home.as_ref());
+    }
+    match cmd.spawn() {
         // Reap on a throwaway thread so the child never lingers as a zombie.
         Ok(mut child) => {
             std::thread::spawn(move || {
