@@ -93,6 +93,25 @@ fn client(class: &str, stock: [&str; 4], border: u32, config: &str) -> String {
     format!("{class} {} #{border:08x}", four.join(" "))
 }
 
+/// The accent line's control points along the edge, (position, opacity): what `border_line` is
+/// sent with, and what `line_alpha` draws.
+const LINE_POINTS: [(f32, f32); 4] = [(0.1, 0.0), (0.4, 1.0), (0.6, 1.0), (0.9, 0.0)];
+
+/// How opaque the accent line is at `x` along the straight part of the edge, both 0 to 1: the
+/// fork's `gaussian` curve (`border_line_alpha` in its `sway/border_line.c`) through
+/// `LINE_POINTS`, for a program that draws the frame of a window itself.
+pub fn line_alpha(x: f32) -> f32 {
+    // Half a normal curve from 0 at t = 0, which is 3σ from its peak, to 1 at t = 1.
+    let bell = |t: f32| ((-4.5 * (1.0 - t) * (1.0 - t)).exp() - (-4.5f32).exp()) / (1.0 - (-4.5f32).exp());
+    let Some(i) = LINE_POINTS.iter().position(|p| x <= p.0) else { return LINE_POINTS[LINE_POINTS.len() - 1].1 };
+    if i == 0 {
+        return LINE_POINTS[0].1;
+    }
+    let ((x0, a0), (x1, a1)) = (LINE_POINTS[i - 1], LINE_POINTS[i]);
+    let t = (x - x0) / (x1 - x0);
+    a0 + (a1 - a0) * if a1 >= a0 { bell(t) } else { 1.0 - bell(1.0 - t) }
+}
+
 fn able(on: u32) -> &'static str {
     if on > 0 { "enable" } else { "disable" }
 }
@@ -116,9 +135,9 @@ pub static SETTINGS: [Setting; 17] = [
         default: 1,
         word: 1,
         read: |word| Some((word != "none").into()),
-        send: |v, _| {
-            let lines = if v > 0 { ["border_line top gaussian 0.1 0 0.4 1 0.6 1 0.9 0", "border_line_hover top gaussian 0.3 0 0.45 0.6 0.55 0.6 0.7 0"] } else { ["border_line none", "border_line_hover none"] };
-            lines.map(str::to_owned).into()
+        send: |v, _| match v {
+            0 => vec!["border_line none".into(), "border_line_hover none".into()],
+            _ => vec![format!("border_line top gaussian{}", LINE_POINTS.map(|(x, a)| format!(" {x} {a}")).concat()), "border_line_hover top gaussian 0.3 0 0.45 0.6 0.55 0.6 0.7 0".into()],
         },
     },
     // Not a sway setting, so it sends nothing itself: see `with_theme`.
@@ -459,6 +478,16 @@ mod tests {
     const LINE: &str = "border_line top gaussian 0.1 0 0.4 1 0.6 1 0.9 0";
     /// And the one of the window under the pointer: half as long, and at most 60% opaque.
     const HOVER: &str = "border_line_hover top gaussian 0.3 0 0.45 0.6 0.55 0.6 0.7 0";
+
+    #[test]
+    fn the_line_is_drawn_as_sway_draws_it() {
+        // Nothing a tenth from the sides, opaque in the middle fifth, and the same on both sides.
+        for (x, a) in [(0.0, 0.0), (0.1, 0.0), (0.4, 1.0), (0.5, 1.0), (0.6, 1.0), (0.9, 0.0), (1.0, 0.0)] {
+            assert_eq!(line_alpha(x), a, "{x}");
+        }
+        // Measured on a window: 31% a quarter of the way along.
+        assert!((line_alpha(0.25) - 0.317).abs() < 0.001 && (line_alpha(0.75) - 0.317).abs() < 0.001);
+    }
 
     #[test]
     fn the_accent_line_is_a_shape_of_the_inset_border() {
