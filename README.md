@@ -1062,6 +1062,10 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   the settings below it are grayed out); **Inset borders** (the
   fork's `border_inset`, on by default and sent in the same way), which draws the border inward over
   the edges of the focused window and none on the others, so it takes no space; with those,
+  **Accent edge on top** (the fork's `border_offset`, 0 to 6 px, 3 px by default and sent in the same
+  way): the window's own shape in the accent, showing above the focused window, in place of the
+  border and the line. It sends `border_offset 0 -N`, and `border_offset none` at 0; a sway without
+  the command refuses it, unseen, and keeps the line. Only with the edge at 0 is there a switch for
   **Accent line on top** (the fork's `border_line` and `border_line_hover`, on by default and sent in
   the same way): in place of a border all round, a line along the top of the focused window that is
   opaque in the middle and fades to nothing toward the sides, and a shorter, fainter one on the
