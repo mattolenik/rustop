@@ -314,8 +314,8 @@ The texts of `apps_notes`, in this order. Each is checked when a reply is made.
 |---|---|
 | Startup | With `SWAYSOCK` set, sends that sway the window settings. Then replaces a stale socket file, binds, reads or works out the choice (in auto asking `weatherd`), writes both state files, sends `READY=1` to `NOTIFY_SOCKET`, then tells the portal and GNOME. Nothing on D-Bus or `gsettings` delays `READY=1` |
 | Idle | Its threads sleep: no polling, and a timer only in auto. The only other waits are the short ones inside an [update](#order-of-an-update) |
-| Window settings | Those saved by system-settings, or a 1 px border and 8 px corners when none are, and the settings with a default of rustop's own |
-| Border colours | At every write of `theme`, sends the colours that come from the scheme to each sway whose `sway-ipc.*` socket in `$XDG_RUNTIME_DIR` accepts a connection |
+| Window settings | Those saved by system-settings, or 8 px corners when none are, the settings with a default of rustop's own, and the windows' one border: none, with the accent edge |
+| Window colours | At every write of `theme`, sends the accent, and a shadow colour that comes from the scheme, to each sway whose `sway-ipc.*` socket in `$XDG_RUNTIME_DIR` accepts a connection |
 | Single instance | A lock on `themed.lock` beside the socket. A second `themed` also sends the window settings when `SWAYSOCK` is set, then sends the running one `{"choose":{}}`, so that it publishes again, and exits with status 0; if it gets no answer, or an error, it logs one line and exits with status 1 |
 
 The user unit [systemd/themed.service](systemd/themed.service) is `Type=notify`, so

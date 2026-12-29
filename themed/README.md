@@ -7,8 +7,8 @@ requests on a Unix socket. In auto it switches at sunrise and sunset. It tells t
 desktop through the XDG portal's `color-scheme` and `accent-color` and GNOME's `color-scheme`
 setting. When its other-apps switch is on, it also makes Qt 6/KDE, GTK 3, GTK 4 and libadwaita
 apps [follow the scheme](../README.md#other-apps-follow), under sway only. Started from a sway session it first sends
-that sway the window settings saved by [system-settings](../README.md#system-settings), and at each
-change of scheme it gives the borders their new colours. The rustop programs watch the `theme` file, so they keep their colours when the daemon
+that sway the window settings saved by [system-settings](../README.md#system-settings) and the
+windows' one border, and at each change of scheme it sends the new accent. The rustop programs watch the `theme` file, so they keep their colours when the daemon
 is down. The protocol, the files and the behaviour are in [API.md](API.md).
 
 ## Build and install
@@ -61,7 +61,7 @@ Electron apps. The Herdr desktop app was watched at 0.1.18, on an off-screen swa
 
 | File | What it holds |
 |---|---|
-| `src/main.rs` | The single instance, the socket, startup, and the window settings and border colours sent to sway |
+| `src/main.rs` | The single instance, the socket, startup, and the window settings, border and accent sent to sway |
 | `src/proto.rs` | The requests and replies, and the client call (`themed::proto`) |
 | `src/choice.rs` | The two picks and the mode, their file, repair and migration |
 | `src/sun.rs` | Sun times from `weatherd` or the clock, and the timer |

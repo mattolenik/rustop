@@ -21,9 +21,9 @@ pub struct Snapshot {
     pub focused: Option<i64>,
     pub focused_output: Option<String>,
     pub seed_order: Vec<i64>,
-    /// The windows' border and corners, which the launcher and the switcher have too.
+    /// The windows' corners, which the launcher and the switcher have too.
     pub windows: rustop_common::windows::Windows,
-    /// What the same page saved of the focused window's accent line and shadow, which they have too.
+    /// What the same page saved of the windows' shadow, which they have too.
     pub settings: rustop_common::sway_settings::Values,
 }
 
