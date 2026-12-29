@@ -1,7 +1,7 @@
 mod bus;
 
 use bus::Bus;
-use rustop_common::sway_settings::{Values, accent_command, border_commands};
+use rustop_common::sway_settings::{Values, accent_commands, border_commands};
 use rustop_common::{BUILTIN, DEFAULT_ID, parse, windows};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -935,8 +935,8 @@ fn a_note_is_logged_once() {
     assert_eq!(log.matches(line).count(), 1, "{log}");
 }
 
-/// A stand-in for sway at `path`: passes the commands on, and refuses the one that a sway without
-/// `border_offset_hover` does.
+/// A stand-in for sway at `path`: passes the commands on, and refuses the ones that a sway without
+/// `border_sides` and `client.hovered` does.
 fn fake_sway(path: &Path) -> std::sync::mpsc::Receiver<String> {
     use std::io::{Read, Write};
     let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
@@ -948,7 +948,7 @@ fn fake_sway(path: &Path) -> std::sync::mpsc::Receiver<String> {
                 let mut body = vec![0; u32::from_le_bytes(head[6..10].try_into().unwrap()) as usize];
                 c.read_exact(&mut body).unwrap();
                 let cmd = String::from_utf8(body).unwrap();
-                let answer: &[u8] = if cmd == "border_offset_hover 0.5" { br#"[{"success":false,"parse_error":true,"error":"Unknown/invalid command 'border_offset_hover'"}]"# } else { br#"[{"success":true}]"# };
+                let answer: &[u8] = if cmd == "border_sides top" || cmd.starts_with("client.hovered ") { br#"[{"success":false,"parse_error":true,"error":"Unknown/invalid command"}]"# } else { br#"[{"success":true}]"# };
                 let _ = tx.send(cmd);
                 c.write_all(&rustop_common::sway::encode(0, answer)).unwrap();
             }
@@ -978,7 +978,7 @@ fn a_start_sends_sway_the_windows_settings_then_the_border() {
     let mut want = windows::start_commands(None);
     want.extend(border_commands(&palette(DEFAULT_ID), SWAY_CONFIG));
     want.extend(Values::defaults().commands(None));
-    // All of it, the commands after the refused one too.
+    // All of it, the commands after the refused ones too.
     assert_eq!(commands.try_iter().collect::<Vec<_>>(), want);
 }
 
@@ -999,7 +999,7 @@ fn a_change_of_scheme_gives_every_running_sway_the_new_accent() {
     };
     settle();
     rig.current(Request::Set("twilight".into()));
-    gets(&[accent_command(&palette("twilight"), SWAY_CONFIG)]);
+    gets(&accent_commands(&palette("twilight"), SWAY_CONFIG));
 
     // Whatever an old file says of the border; a shadow's colour that is a place in the theme follows it too.
     let folder = rig.dir.join("config/rustop");
@@ -1008,5 +1008,7 @@ fn a_change_of_scheme_gives_every_running_sway_the_new_accent() {
     rig.current(Request::Set("gruvbox-dark-medium".into()));
     let p = palette("gruvbox-dark-medium");
     let c = p.base[8];
-    gets(&[accent_command(&p, SWAY_CONFIG), format!("shadow_color #{:02x}{:02x}{:02x}cb", c.r(), c.g(), c.b())]);
+    let mut want = accent_commands(&p, SWAY_CONFIG);
+    want.push(format!("shadow_color #{:02x}{:02x}{:02x}cb", c.r(), c.g(), c.b()));
+    gets(&want);
 }

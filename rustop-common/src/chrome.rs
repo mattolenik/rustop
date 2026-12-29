@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 
-/// How far the accent edge shows above a card, in px: the offset sway draws the focused window's at.
+/// How far the accent edge shows above a card, in px: the width of the border sway draws on top of the focused window.
 pub const ACCENT_EDGE: u32 = 3;
 
 /// The accent edge of a card a program frames itself: `rect` moved up, in the accent, for the card to be painted over.

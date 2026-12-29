@@ -1,6 +1,6 @@
 mod tools;
 
-use rustop_common::sway_settings::{self, Values, accent_command, border_commands};
+use rustop_common::sway_settings::{self, Values, accent_commands, border_commands};
 use rustop_common::windows;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
@@ -72,14 +72,14 @@ fn recolour() {
         let socket = entry.path();
         // One left behind by a sway that crashed refuses.
         if entry.file_name().to_string_lossy().starts_with("sway-ipc.") && UnixStream::connect(&socket).is_ok() {
-            let mut cmds = vec![accent_command(&t, &config_of(&socket))];
+            let mut cmds = accent_commands(&t, &config_of(&socket));
             cmds.extend_from_slice(&colours);
             send(&socket, &cmds);
         }
     }
 }
 
-/// The text of the config of the sway at `socket`: the accent is set with four colours of it.
+/// The text of the config of the sway at `socket`: the borders' colours are set with four colours of it.
 fn config_of(socket: &Path) -> String {
     rustop_common::run(&["swaymsg", "-s", &socket.to_string_lossy(), "-p", "-t", "get_config"], Duration::from_secs(2)).unwrap_or_default()
 }

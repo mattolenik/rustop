@@ -16,8 +16,9 @@ set $menu /home/matt/.local/bin/woodhouse apps
 font pango:sans 10
 output * bg #000000 solid_color
 
-# Borders only *between* tiled windows, coloured like the background so they
-# look like gaps. Drag them with the mouse to resize. Hidden at screen edges.
+# These borders and their colours stand only until themed has run (the exec_always line below):
+# it replaces them with rustop's one look, a 3 px border on top of every window, painted in the
+# accent on the focused one, at half strength under the pointer and see-through on the others.
 default_border pixel 4
 default_floating_border none
 hide_edge_borders both
@@ -204,8 +205,9 @@ for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resi
 ### Bar: statusbar
 # The loop restarts the bar 2 s after a crash; it ends when the bar exits 0 (sway gone, or already running).
 exec sh -c 'until /home/matt/.local/bin/statusbar; do sleep 2; done'
-# Window settings saved by System settings (gaps, borders, colours, effects): themed sends them to
-# this sway, at login and after a reload, once systemd knows its socket; it also applies the theme again.
+# Window settings saved by System settings (gaps, corners, effects) and the windows' one border:
+# themed sends them to this sway, at login and after a reload, once systemd knows its socket; it
+# also applies the theme again.
 exec_always sh -c 'n=0; until systemctl --user show-environment | grep -qxF "SWAYSOCK=$SWAYSOCK" || [ $n -ge 25 ]; do n=$((n+1)); sleep 0.2; done; systemctl --user start themed.service; exec /home/matt/.local/bin/themed'
 # Notification daemon. Bubbles top right; its panel
 # opens from the bell at the bar's far right. Restarts 2 s after a crash, like the bar;

@@ -272,16 +272,30 @@ fn table(ui: &mut egui::Ui, group: &str, next: &mut Values) {
     }
 }
 
-/// A button that shows the colour and opens a picker for it. One that the saved file has by its
-/// `place` in the theme stays that when only made see-through; any other change makes it a colour
-/// of its own.
+/// A button that shows the colour and opens a picker for it, with the theme's colours above. One
+/// of those is kept by its `place` in the theme, so it changes with the theme; it stays that when
+/// only made see-through, and any other change makes it a colour of its own.
 fn colour(ui: &mut egui::Ui, label: &str, v: &mut u32, place: &mut Option<u8>) {
+    let t = rustop_common::cur();
     if let Some(place) = *place {
-        *v = sway_settings::theme_value(&rustop_common::cur(), place, *v);
+        *v = sway_settings::theme_value(&t, place, *v);
     }
-    let button = swatch(ui, *v, label);
+    let button = swatch(ui, *v, ui.spacing().interact_size, label, false);
     egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.spacing_mut().slider_width = 275.0;
+        ui.label(RichText::new("From the theme; changes with it").color(t.dim));
+        egui::Grid::new("theme").min_col_width(0.0).spacing(vec2(5.0, 5.0)).show(ui, |ui| {
+            for i in 0..16 {
+                let name = format!("base{i:02X}");
+                if swatch(ui, sway_settings::theme_value(&t, i, 0xff), vec2(30.0, 24.0), &name, *place == Some(i)).on_hover_text(&name).clicked() {
+                    (*v, *place) = (sway_settings::theme_value(&t, i, *v), Some(i));
+                }
+                if i == 7 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.add_space(4.0);
         // The picker's own numbers are kept while the colour is the one they gave: a grey has no
         // hue, so its slider would jump back at each step.
         let id = ui.scope_id().with("hsva");
@@ -301,13 +315,13 @@ fn colour(ui: &mut egui::Ui, label: &str, v: &mut u32, place: &mut Option<u8>) {
 }
 
 /// A colour to click, `0xRRGGBBAA`.
-fn swatch(ui: &mut egui::Ui, v: u32, label: &str) -> egui::Response {
+fn swatch(ui: &mut egui::Ui, v: u32, size: egui::Vec2, label: &str, selected: bool) -> egui::Response {
     let t = rustop_common::cur();
-    let (rect, response) = ui.allocate_exact_size(ui.spacing().interact_size, egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColorWell, ui.is_enabled(), label));
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ColorWell, ui.is_enabled(), selected, label));
     let [r, g, b, a] = v.to_be_bytes();
     show_color_at(ui.painter(), egui::Color32::from_rgba_unmultiplied(r, g, b, a), rect.shrink(1.0));
-    let edge = if response.hovered() || response.has_focus() { (2.0, t.text) } else { (1.0, t.raised) };
+    let edge = if selected || response.hovered() || response.has_focus() { (2.0, t.text) } else { (1.0, t.raised) };
     ui.painter().rect_stroke(rect, 2.0, edge, egui::StrokeKind::Inside);
     response
 }

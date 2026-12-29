@@ -7,6 +7,8 @@
 //! stands for it. The exceptions: smart corners and the shadows' colours have defaults of the
 //! page's own. To offer another setting, add a row to `SETTINGS`.
 //!
+//! A colour can be picked as a place in the theme (`base0D`), and then follows it.
+//!
 //! The windows' border is no setting: `border_commands` is the one look they have.
 use crate::Palette;
 use std::path::{Path, PathBuf};
@@ -76,33 +78,54 @@ pub fn theme_value(t: &Palette, place: u8, v: u32) -> u32 {
     u32::from_be_bytes([c.r(), c.g(), c.b(), v as u8])
 }
 
-/// The focused window's edge in the theme's accent. `client.focused` takes five colours and has
-/// none to set one alone: the other four are the ones in sway's config (`config` is its text), or
-/// sway's own where its config has no such line.
+/// sway's own four colours (border, background, text, indicator) of each class.
+const FOCUSED: [&str; 4] = ["#4c7899", "#285577", "#ffffff", "#2e9ef4"];
+const FOCUSED_INACTIVE: [&str; 4] = ["#333333", "#5f676a", "#ffffff", "#484e50"];
+const UNFOCUSED: [&str; 4] = ["#333333", "#222222", "#888888", "#292d2e"];
+
+/// `client.<class>` with the window's border in `border`. The command takes five colours and has
+/// none to set one alone: the other four are the ones of the `from` line in sway's config
+/// (`config` is its text), or sway's own (`stock`) where its config has no such line.
 /// shortcut: a config line with fewer than four colours gets sway's own for all four; read
 /// what sway derives for the missing ones when a config is written that way.
-pub fn accent_command(t: &Palette, config: &str) -> String {
-    let line = config.lines().rfind(|l| l.split_whitespace().next() == Some("client.focused"));
+fn client(class: &str, from: &str, stock: [&str; 4], border: u32, config: &str) -> String {
+    let line = config.lines().rfind(|l| l.split_whitespace().next() == Some(from));
     let theirs: Vec<&str> = line.map(|l| l.split_whitespace().skip(1).take(4).collect()).unwrap_or_default();
-    let four = if theirs.len() == 4 && theirs.iter().all(|c| colour(c).is_some()) { theirs } else { vec!["#4c7899", "#285577", "#ffffff", "#2e9ef4"] };
-    format!("client.focused {} #{:08x}", four.join(" "), u32::from_be_bytes(t.accent.to_array()))
+    let four = if theirs.len() == 4 && theirs.iter().all(|c| colour(c).is_some()) { theirs } else { stock.to_vec() };
+    format!("{class} {} #{border:08x}", four.join(" "))
 }
 
-/// The one look of the windows' borders, for a sway that has just started: none, but for the
-/// accent edge above the focused window and, half as strong, above the one under the pointer.
-/// `border_*` are Matt's swayfx fork's; another sway refuses them, unseen, and shows no border.
-pub fn border_commands(t: &Palette, config: &str) -> Vec<String> {
+/// The border in the theme's accent: on the focused window, and at half strength on the one under
+/// the pointer, which otherwise has the colours of an unfocused one.
+pub fn accent_commands(t: &Palette, config: &str) -> Vec<String> {
+    let accent = u32::from_be_bytes(t.accent.to_array()) & !0xff;
     vec![
-        "default_border pixel 0".into(), // windows opened from now on
-        "[tiling] border pixel 0".into(), // the tiled ones already open
-        // Our own that float: they opened with the config's. Another's may be meant to have one.
-        "[floating app_id=\"^me.olenik\"] border pixel 0".into(),
+        client("client.focused", "client.focused", FOCUSED, accent | 0xff, config),
+        client("client.hovered", "client.unfocused", UNFOCUSED, accent | 0x80, config),
+    ]
+}
+
+/// The one look of the windows' borders, for a sway that has just started: the accent edge, a real
+/// border on top of the focused window and, half as strong, of the one under the pointer. Every
+/// other window has the border too, fully see-through, so none changes size with the focus.
+/// `border_*` and `client.hovered` are Matt's swayfx fork's; another sway refuses them, unseen.
+pub fn border_commands(t: &Palette, config: &str) -> Vec<String> {
+    let px = crate::ACCENT_EDGE;
+    let mut cmds = vec![
+        "border_sides top".into(),
+        "border_inset disable".into(),
+        "hide_edge_borders none".into(), // or the windows at the top would lose it
         "border_line none".into(),
         "border_line_hover none".into(),
-        format!("border_offset 0 -{}", crate::ACCENT_EDGE),
-        "border_offset_hover 0.5".into(),
-        accent_command(t, config),
-    ]
+        format!("default_border pixel {px}"), // windows opened from now on
+        format!("[tiling] border pixel {px}"), // the tiled ones already open
+        // Our own that float: they opened with the config's. Another's may be meant to have none.
+        format!("[floating app_id=\"^me.olenik\"] border pixel {px}"),
+        client("client.unfocused", "client.unfocused", UNFOCUSED, 0, config),
+        client("client.focused_inactive", "client.focused_inactive", FOCUSED_INACTIVE, 0, config),
+    ];
+    cmds.extend(accent_commands(t, config));
+    cmds
 }
 
 fn able(on: u32) -> &'static str {
@@ -350,21 +373,24 @@ mod tests {
     fn the_windows_have_one_border_and_no_setting_for_it() {
         let t = crate::cur();
         let cmds = border_commands(&t, MATTS);
-        assert_eq!(
-            cmds,
-            [
-                "default_border pixel 0",
-                "[tiling] border pixel 0",
-                "[floating app_id=\"^me.olenik\"] border pixel 0",
-                "border_line none",
-                "border_line_hover none",
-                "border_offset 0 -3",
-                "border_offset_hover 0.5",
-                &accent_command(&t, MATTS),
-            ]
-        );
+        let mut want: Vec<String> = [
+            "border_sides top",
+            "border_inset disable",
+            "hide_edge_borders none",
+            "border_line none",
+            "border_line_hover none",
+            "default_border pixel 3",
+            "[tiling] border pixel 3",
+            "[floating app_id=\"^me.olenik\"] border pixel 3",
+            "client.unfocused #313244 #1e1e2e #6c7086 #000000 #00000000",
+            "client.focused_inactive #45475a #45475a #cdd6f4 #000000 #00000000",
+        ]
+        .map(String::from)
+        .to_vec();
+        want.extend(accent_commands(&t, MATTS));
+        assert_eq!(cmds, want);
         assert!(cmds.iter().all(|c| !c.contains([',', ';'])));
-        for key in ["border_inset", "border_line", "border_offset", "theme_borders", "client.focused", "client.unfocused", "hide_edge_borders"] {
+        for key in ["border_sides", "border_inset", "border_line", "theme_borders", "client.focused", "client.unfocused", "client.hovered", "hide_edge_borders"] {
             assert!(SETTINGS.iter().all(|s| s.key != key), "{key}");
         }
         assert_eq!(SETTINGS.len(), 11);
@@ -374,18 +400,29 @@ mod tests {
     fn the_accent_keeps_the_other_four_colours_of_its_line() {
         // sway sets five colours at once: the title bar's stay as the config has them.
         let t = crate::cur();
-        let accent = format!("#{:02x}{:02x}{:02x}ff", t.accent.r(), t.accent.g(), t.accent.b());
-        assert_eq!(accent_command(&t, MATTS), format!("client.focused #45475a #45475a #ffffff #000000 {accent}"));
+        let accent = format!("#{:02x}{:02x}{:02x}", t.accent.r(), t.accent.g(), t.accent.b());
+        assert_eq!(
+            accent_commands(&t, MATTS),
+            [format!("client.focused #45475a #45475a #ffffff #000000 {accent}ff"), format!("client.hovered #313244 #1e1e2e #6c7086 #000000 {accent}80")]
+        );
         // A config without the line, or with one sway could not have taken whole: sway's own.
-        for config in ["", "client.focused #111111 #222222 #333333", "client.focused a b c d e"] {
-            assert_eq!(accent_command(&t, config), format!("client.focused #4c7899 #285577 #ffffff #2e9ef4 {accent}"), "{config:?}");
+        for config in ["", "client.focused #111111 #222222 #333333\nclient.unfocused #111111", "client.focused a b c d e\nclient.unfocused a b c d e"] {
+            assert_eq!(
+                accent_commands(&t, config),
+                [format!("client.focused #4c7899 #285577 #ffffff #2e9ef4 {accent}ff"), format!("client.hovered #333333 #222222 #888888 #292d2e {accent}80")],
+                "{config:?}"
+            );
         }
+        assert_eq!(
+            border_commands(&t, "")[8..10],
+            ["client.unfocused #333333 #222222 #888888 #292d2e #00000000", "client.focused_inactive #333333 #5f676a #ffffff #484e50 #00000000"]
+        );
     }
 
     #[test]
     fn a_file_with_the_old_border_lines_keeps_the_rest() {
         let kept = "smart_corner_radius 0\ndivider_hint 0\nfocus_follows_mouse 0\nshadow_blur_radius 40\nshadow_color #000000cb\nshadow_inactive_color #00000074\nblur 1\nblur_radius 5\ndefault_dim_inactive 0\n";
-        let old = format!("border_inset 1\nborder_line 1\nborder_offset 3\ntheme_borders 0\nclient.focused base09ff\nclient.unfocused #000000ff\nhide_edge_borders 1\n{kept}");
+        let old = format!("border_inset 1\nborder_line 1\ntheme_borders 0\nclient.focused base09ff\nclient.unfocused #000000ff\nhide_edge_borders 1\n{kept}");
         let v = Values::from_saved(&old);
         let nine = [("smart_corner_radius", 0), ("divider_hint", 0), ("focus_follows_mouse", 0), ("shadow_blur_radius", 40), ("shadow_color", 0xcb), ("shadow_inactive_color", 0x74), ("blur", 1), ("blur_radius", 5), ("default_dim_inactive", 0)];
         assert_eq!(v, with(&nine));
