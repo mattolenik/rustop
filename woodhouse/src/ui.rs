@@ -696,6 +696,10 @@ mod tests {
             assert_eq!(with(saved), (12, Some((60.0, Color32::from_rgba_unmultiplied(0x11, 0x22, 0x33, 0x80)))), "saved shadow, switcher: {switcher}");
             // No setting changes the frame but the shadow's: all at 0, shadows are off.
             assert_eq!(with(zeros), (12, None), "all 0, switcher: {switcher}");
+            // Shadows off over a saved 30 px blur: all at 0 would hide a shadow that was still painted.
+            let mut off = saved;
+            off.0[at("shadows")] = Some(0);
+            assert_eq!(with(off), (12, None), "no shadow, switcher: {switcher}");
         }
     }
 

@@ -1174,7 +1174,7 @@ mod tests {
                 ctx.root_ui(|ui| menu(ui, &rows, &frame));
             });
             for s in &out.shapes {
-                assert!(!matches!(s.shape, Shape::Mesh(_)), "{settings:?}");
+                assert!(!matches!(s.shape, Shape::Mesh(_) | Shape::LineSegment { .. }), "{settings:?}");
                 if let Shape::Rect(r) = &s.shape {
                     assert!(r.stroke.width == 0.0 && r.fill != t.accent, "{settings:?}: {r:?}");
                 }
