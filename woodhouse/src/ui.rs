@@ -186,22 +186,7 @@ fn card_frame(p: &Painter, card: Rect, w: rustop_common::windows::Windows, line:
         return border;
     }
     p.rect_filled(card, radius, t.bg);
-    // Along the straight part of the top edge, as sway draws it. sway stretches 256 texels; these
-    // columns, with the GPU's straight lines between them, look the same.
-    const STEPS: u32 = 64;
-    let mut mesh = egui::Mesh::default();
-    for i in 0..=STEPS {
-        let f = i as f32 / STEPS as f32;
-        let x = egui::lerp(card.left() + radius..=card.right() - radius, f);
-        let colour = t.accent.gamma_multiply(rustop_common::sway_settings::line_alpha(f));
-        mesh.colored_vertex(pos2(x, card.top()), colour);
-        mesh.colored_vertex(pos2(x, card.top() + border), colour);
-        if i > 0 {
-            mesh.add_triangle(2 * i - 2, 2 * i - 1, 2 * i);
-            mesh.add_triangle(2 * i - 1, 2 * i, 2 * i + 1);
-        }
-    }
-    p.add(mesh);
+    rustop_common::accent_line(p, card, radius, border, t.accent);
     0.0
 }
 

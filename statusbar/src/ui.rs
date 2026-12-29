@@ -712,8 +712,6 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
 }
 
 // Sizes as the power-button widget had them, so the menus look like the popups.
-// shortcut: the shadow is copied from Matt's sway config (`shadow_color #0000007f`), not read from
-// it; change both together.
 const MENU_FONT: f32 = 15.0;
 /// A 34 px row plus a 2 px gap; the hover fill covers the 34.
 const MENU_ROW: f32 = 36.0;
@@ -723,7 +721,7 @@ const MENU_SHADOW: f32 = wl::MENU_SHADOW as f32;
 const MENU_INDENT: f32 = 18.0;
 const MENU_CHECK: f32 = 24.0;
 
-/// The border and corners sway gives a window and not an xdg popup, so a menu draws its own: what
+/// The border, corners and shadow sway gives a window and not an xdg popup, so a menu draws its own: what
 /// system-settings' Windows page has saved for the focused window, since an open menu has the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MenuFrame {
@@ -733,6 +731,10 @@ pub struct MenuFrame {
     colour: Color32,
     /// Drawn over the menu's edges instead of around it.
     inset: bool,
+    /// In place of an inset border, the accent line along the top.
+    line: bool,
+    /// None with shadows switched off. Two of egui's make one of sway's: see `new`.
+    shadow: Option<[egui::Shadow; 2]>,
 }
 
 impl MenuFrame {
@@ -744,8 +746,20 @@ impl MenuFrame {
     pub fn new(windows: Option<Windows>, settings: Values, t: &Palette) -> MenuFrame {
         let s = settings.or(Values::defaults()).with_theme(t);
         let Windows { border, radius, .. } = windows.unwrap_or_default();
-        let [r, g, b, a] = s.get("client.focused").unwrap_or(0xff).to_be_bytes();
-        MenuFrame { border: border as f32, radius: radius as f32, colour: Color32::from_rgba_unmultiplied(r, g, b, a), inset: s.get("border_inset") == Some(1) }
+        let colour = |key| {
+            let [r, g, b, a] = s.get(key).unwrap_or(0xff).to_be_bytes();
+            Color32::from_rgba_unmultiplied(r, g, b, a)
+        };
+        let inset = s.get("border_inset") == Some(1);
+        // shortcut: `shadows` and `shadow_blur_radius` never set on the page count as on and 20 px
+        // (Matt's sway config), not as the running sway's config has them; ask sway for its config
+        // (as system-settings does) if a menu must match a config that differs.
+        let size = s.get("shadow_blur_radius").unwrap_or(20).min(60) as f32;
+        // sway's shadow fades along a bell curve and egui's in a straight line. Two of egui's, 0.7 and
+        // 1.4 radii deep with 80 % and 20 % of the colour, stay within 3 % of sway's (measured off screen).
+        let layer = |depth: f32, share: f32| egui::Shadow { offset: [0, 0], blur: (2.0 * depth * size) as u8, spread: 0, color: colour("shadow_color").gamma_multiply(share) };
+        let shadow = (s.get("shadows") != Some(0)).then(|| [layer(0.7, 0.8), layer(1.4, 0.2)]);
+        MenuFrame { border: border as f32, radius: radius as f32, colour: colour("client.focused"), inset, line: inset && s.get("border_line") == Some(1), shadow }
     }
 
     /// The room the border takes at each side.
@@ -761,8 +775,9 @@ pub fn menu(ui: &mut Ui, entries: &[TrayEntry], frame: &MenuFrame) -> (egui::Vec
     let surface = ui.max_rect();
     let outer = Rect::from_min_max(surface.min + vec2(MENU_SHADOW, 0.0), surface.max - vec2(MENU_SHADOW, MENU_SHADOW));
     let (space, outer_radius) = (frame.space(), frame.radius + frame.space());
-    let shadow = egui::Shadow { offset: [0, 0], blur: 2 * MENU_SHADOW as u8, spread: 0, color: Color32::from_black_alpha(0x7f) };
-    ui.painter().add(shadow.as_shape(outer, outer_radius));
+    for shadow in frame.shadow.iter().flatten() {
+        ui.painter().add(shadow.as_shape(outer, outer_radius));
+    }
     let full = outer.shrink(space);
     ui.painter().rect_filled(full, frame.radius, t.bg);
     let check_w = if entries.iter().any(|e| e.checked.is_some()) { MENU_CHECK } else { 0.0 };
@@ -794,7 +809,11 @@ pub fn menu(ui: &mut Ui, entries: &[TrayEntry], frame: &MenuFrame) -> (egui::Vec
         y += MENU_ROW;
     }
     // Last, so that an inset one lies over the rows.
-    ui.painter().rect_stroke(outer, outer_radius, (frame.border, frame.colour), egui::StrokeKind::Inside);
+    if frame.line {
+        rustop_common::accent_line(ui.painter(), outer, outer_radius, frame.border, frame.colour);
+    } else {
+        ui.painter().rect_stroke(outer, outer_radius, (frame.border, frame.colour), egui::StrokeKind::Inside);
+    }
     (vec2(w.max(200.0 - 2.0 * space) + 2.0 * space, y + MENU_PAD - outer.top() + space).ceil(), clicked)
 }
 
@@ -1150,11 +1169,21 @@ mod tests {
             }
             v
         };
-        // By default inset, in the theme's colour.
-        assert_eq!(MenuFrame::new(saved, with(&[("client.focused", 0xcc8a8aff)]), &t), MenuFrame { border: 2.0, radius: 14.0, colour: t.accent, inset: true });
-        // The picked colour, and around the menu, when those are switched off.
+        // A shadow of this radius and opacity: 80 % of it 0.7 radii deep, 20 % of it 1.4.
+        let shadow = |radius: f32, alpha| {
+            let layer = |depth: f32, share| egui::Shadow { offset: [0, 0], blur: (2.0 * depth * radius) as u8, spread: 0, color: Color32::from_black_alpha(alpha).gamma_multiply(share) };
+            Some([layer(0.7, 0.8), layer(1.4, 0.2)])
+        };
+        assert_eq!(shadow(20.0, 0xa6).unwrap().map(|s| s.blur), [28, 56]);
+        // By default inset with the accent line, in the theme's colour, and the page's own shadow.
+        let frame = MenuFrame { border: 2.0, radius: 14.0, colour: t.accent, inset: true, line: true, shadow: shadow(20.0, 0xa6) };
+        assert_eq!(MenuFrame::new(saved, with(&[("client.focused", 0xcc8a8aff)]), &t), frame);
+        // The picked colour, and around the menu, when those are switched off: no line without an inset border.
         let picked = with(&[("theme_borders", 0), ("border_inset", 0), ("client.focused", 0xcc8a8aff)]);
-        assert_eq!(MenuFrame::new(saved, picked, &t), MenuFrame { border: 2.0, radius: 14.0, colour: Color32::from_rgb(0xcc, 0x8a, 0x8a), inset: false });
+        assert_eq!(MenuFrame::new(saved, picked, &t), MenuFrame { colour: Color32::from_rgb(0xcc, 0x8a, 0x8a), inset: false, line: false, ..frame });
+        // An inset ring with the line switched off; the shadow as saved, or none.
+        assert_eq!(MenuFrame::new(saved, with(&[("border_line", 0), ("shadow_blur_radius", 40), ("shadow_color", 0xcb)]), &t), MenuFrame { line: false, shadow: shadow(40.0, 0xcb), ..frame });
+        assert_eq!(MenuFrame::new(saved, with(&[("shadows", 0)]), &t).shadow, None);
         // Nothing saved: the defaults, which themed sends to sway too.
         let none = MenuFrame::new(None, with(&[("theme_borders", 0)]), &t);
         assert_eq!((none.border, none.radius, none.colour), (1.0, 8.0, Color32::BLACK));
@@ -1168,7 +1197,7 @@ mod tests {
             TrayEntry { id: 3, label: "Quit".into(), enabled: true, ..Default::default() },
         ];
         let click = |key: &str, inset| {
-            let frame = MenuFrame { border: 3.0, radius: 8.0, colour: Color32::BLACK, inset };
+            let frame = MenuFrame { border: 3.0, radius: 8.0, colour: Color32::BLACK, inset, line: inset, shadow: None };
             let ctx = egui::Context::default();
             let screen = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 200.0)));
             test_rects::clear();

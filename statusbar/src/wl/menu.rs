@@ -16,8 +16,9 @@ use wayland_client::{
     protocol::wl_keyboard::{Event, KeyState, WlKeyboard},
 };
 
-/// Room for the menu's shadow, in logical pixels: sway's `shadow_blur_radius`.
-pub const MENU_SHADOW: u32 = 20;
+/// Room for the menu's shadow, in logical pixels: 1.4 times the largest `shadow_blur_radius` the
+/// Windows page sets (60), which is how far the menu draws it.
+pub const MENU_SHADOW: u32 = 84;
 
 /// The surface that holds a `w`x`h` menu and its shadow.
 pub(super) fn surface((w, h): (u32, u32)) -> (u32, u32) {

@@ -3,6 +3,27 @@
 
 use std::cell::Cell;
 
+/// The accent line sway draws in place of the focused window's inset border (`border_line` in
+/// `sway_settings`), for a program that draws a window's frame itself: along the straight part of
+/// `rect`'s top edge, between corners of `radius`.
+pub fn accent_line(p: &egui::Painter, rect: egui::Rect, radius: f32, thickness: f32, colour: egui::Color32) {
+    // sway stretches 256 texels; these columns, with the GPU's straight lines between them, look the same.
+    const STEPS: u32 = 64;
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=STEPS {
+        let f = i as f32 / STEPS as f32;
+        let x = egui::lerp(rect.left() + radius..=rect.right() - radius, f);
+        let colour = colour.gamma_multiply(crate::sway_settings::line_alpha(f));
+        mesh.colored_vertex(egui::pos2(x, rect.top()), colour);
+        mesh.colored_vertex(egui::pos2(x, rect.top() + thickness), colour);
+        if i > 0 {
+            mesh.add_triangle(2 * i - 2, 2 * i - 1, 2 * i);
+            mesh.add_triangle(2 * i - 1, 2 * i, 2 * i + 1);
+        }
+    }
+    p.add(mesh);
+}
+
 /// Close (rightmost: call this in a right-to-left layout) and, while the window is still a
 /// popup, Detach. Detach runs `~/.local/bin/<name>-detach` (or the program `$<NAME>_DETACH`
 /// names, as in `FANTICAL_DETACH`), which has sway turn the popup into a tiled column; it is
