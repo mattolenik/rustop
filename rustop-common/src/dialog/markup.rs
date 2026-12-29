@@ -58,16 +58,26 @@ impl Reader {
     fn read(text: &str, lenient: bool) -> Option<Reader> {
         let mut r = Reader { lenient, style: Span { scale: 1.0, ..Default::default() }, ..Default::default() };
         let mut rest = text;
+        // Whether a comment can still end: a text full of starts is searched for it once.
+        let mut comments = lenient;
         while !rest.is_empty() {
             let mut end = 0;
-            let mut after = "";
+            let mut after;
             let tag = loop {
                 let Some(at) = rest[end..].find('<') else {
                     end = rest.len();
+                    after = "";
                     break None;
                 };
                 end += at;
                 after = &rest[end..];
+                if comments && let Some(comment) = after.strip_prefix("<!--") {
+                    if let Some((_, rest)) = comment.split_once("-->") {
+                        after = rest;
+                        break None;
+                    }
+                    comments = false;
+                }
                 match Tag::read(&mut after, lenient) {
                     None if lenient => end += 1, // a letter like any other
                     tag => break Some(tag?),
@@ -75,9 +85,8 @@ impl Reader {
             };
             r.text(decode(&rest[..end], lenient)?);
             rest = after;
-            match tag {
-                Some(tag) => r.tag(tag)?,
-                None => break,
+            if let Some(tag) = tag {
+                r.tag(tag)?;
             }
         }
         while lenient && r.open.last().is_some_and(|(name, _)| loose(name)) {
@@ -246,49 +255,75 @@ struct Tag {
     empty: bool,
 }
 
+/// The bytes and the attributes a tag can have in a lenient reading. There a text can have any
+/// number of `<` that begin none, and each is read on from.
+const LONGEST: usize = 4096;
+const ATTRIBUTES: usize = 32;
+
 impl Tag {
     /// Reads the tag `rest` starts with and moves past it.
     fn read(rest: &mut &str, lenient: bool) -> Option<Tag> {
-        let mut s = rest.strip_prefix('<')?;
+        let mut s = *rest;
+        if lenient {
+            s = &s[..s.floor_char_boundary(LONGEST)];
+            s.find('>')?; // most that are no tags have none
+        }
+        let length = s.len();
+        s = s.strip_prefix('<')?;
         let closing = s.starts_with('/');
         s = &s[usize::from(closing)..];
         let name = word(&mut s)?;
+        // As they stand until it is known to be a tag.
         let mut attrs = Vec::new();
-        loop {
+        let empty = loop {
             s = s.trim_start();
             if let Some(after) = s.strip_prefix('>') {
-                *rest = after;
-                return Some(Tag { name, attrs, closing, empty: false });
+                s = after;
+                break false;
             }
             if closing {
                 return None;
             }
             if let Some(after) = s.strip_prefix("/>") {
-                *rest = after;
-                return Some(Tag { name, attrs, closing, empty: true });
+                s = after;
+                break true;
+            }
+            if lenient && attrs.len() == ATTRIBUTES {
+                return None;
             }
             let key = word(&mut s)?;
-            s = s.trim_start().strip_prefix('=')?.trim_start();
-            let (value, after) = match s.chars().next()? {
-                quote @ ('"' | '\'') => s[1..].split_once(quote)?,
-                _ if lenient => s.split_at(s.find(|c: char| c.is_ascii_whitespace() || c == '>')?),
+            let Some(value) = s.trim_start().strip_prefix('=') else {
+                if !lenient {
+                    return None;
+                }
+                attrs.push((key, ""));
+                continue;
+            };
+            let value = value.trim_start();
+            let (value, after) = match value.chars().next()? {
+                quote @ ('"' | '\'') => value[1..].split_once(quote)?,
+                _ if lenient => value.split_at(value.find(|c: char| c.is_ascii_whitespace() || c == '>')?),
                 _ => return None,
             };
-            attrs.push((key, decode(value, lenient)?));
+            attrs.push((key, value));
             s = after;
-        }
+        };
+        let own = |(key, value): (&str, &str)| Some((key.to_ascii_lowercase(), decode(value, lenient)?));
+        let attrs = attrs.into_iter().map(own).collect::<Option<_>>()?;
+        *rest = &rest[length - s.len()..];
+        Some(Tag { name: name.to_ascii_lowercase(), attrs, closing, empty })
     }
 }
 
-/// A tag's or attribute's name, in lower case.
-fn word(s: &mut &str) -> Option<String> {
+/// A tag's or attribute's name.
+fn word<'a>(s: &mut &'a str) -> Option<&'a str> {
     if !s.starts_with(|c: char| c.is_ascii_alphabetic()) {
         return None;
     }
     let end = s.find(|c: char| !(c.is_ascii_alphanumeric() || "-_:".contains(c))).unwrap_or(s.len());
     let (name, after) = s.split_at(end);
     *s = after;
-    Some(name.to_ascii_lowercase())
+    Some(name)
 }
 
 fn apply(style: &mut Span, tag: &Tag) {
@@ -495,6 +530,14 @@ mod tests {
             ("a<br>b<BR/>c<br clear=all>d", "a\nb\nc\nd"),
             ("a<hr>b<hr />c", "a\nb\nc"),
             ("a<img src=x.png>b<img src='y'/>c", "abc"),
+            // Attributes without a value.
+            ("a<hr noshade>b<hr noshade/>c<img src='a' alt>d", "a\nb\ncd"),
+            ("<td nowrap>a</td><p align=center hidden >b", "a\n\nb"),
+            // Comments.
+            ("a<!-- <b> & -- > x -->b<br>c<!---->", "ab\nc"),
+            ("<p>a</p> <!-- x --> <p>b", "a\n\nb"),
+            ("a <!-- b", "a <!-- b"),
+            ("a <!-- b<br>c", "a <!-- b\nc"),
             // Paragraphs and lists.
             ("<p>a<p>b", "a\n\nb"),
             ("<p>a</p></p>b", "a\n\nb"),
@@ -538,7 +581,7 @@ mod tests {
         for rich in ["<b>x</b>", "a<br>b", "1 < 2<br>", "<p>x", "<sub>x</sub>", "AT&T<hr>"] {
             assert!(has_tag(rich), "{rich}");
         }
-        for plain in ["", "a &amp; b", "1 < 2", "a <b", "<b>open", "me <me@e.org>", "<3"] {
+        for plain in ["", "a &amp; b", "1 < 2", "a <b", "a <!-- x --> b", "<b>open", "me <me@e.org>", "<3"] {
             assert!(!has_tag(plain), "{plain}");
         }
     }
@@ -549,6 +592,31 @@ mod tests {
             let _ = parse_lenient(&piece.repeat((1 << 20) / piece.len()));
         }
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+    #[test]
+    fn a_crafted_text_does_not_hold_up_the_window() {
+        // Each `<` here begins what could be a tag up to the end of the text. Read that far, a
+        // sixteenth of the first took 12 s, and of the second 8.
+        for (start, piece) in [("<a ", "x='<a y=\"' p=\"k=z\" "), ("", "<a\u{a0}b="), ("", "<!--"), ("<a ", "x='<a y=\">' p=\"k=z\" ")] {
+            let text = start.to_owned() + &piece.repeat((1 << 20) / piece.len());
+            let begun = std::time::Instant::now();
+            assert!(!has_tag(&text));
+            let took = begun.elapsed();
+            assert!(took.as_secs() < 10, "{piece}: {took:?}");
+        }
+    }
+    #[test]
+    fn a_tag_has_a_limit() {
+        let tag = |length: usize| format!("<b {}>x</b>", "y".repeat(length - 4));
+        assert_eq!(parse_lenient(&tag(4096)).map(|s| text(&s)).as_deref(), Some("x"));
+        assert_eq!(parse_lenient(&format!("{}<br>", &tag(4097)[..4097])).map(|s| text(&s)), Some(tag(4097)[..4097].to_owned() + "\n"));
+        // The limit falls inside a letter.
+        assert_eq!(parse_lenient(&format!("<b y='{}", "é".repeat(4096))).map(|s| s.len()), Some(1));
+        let many = |count: usize| format!("<b{}>x</b>", " y=1".repeat(count));
+        assert!(has_tag(&many(32)) && !has_tag(&many(33)));
+        // Pango's reader has none.
+        assert!(parse(&"<b y='1'>x</b>".replace(" y='1'", &" y='1'".repeat(33))).is_some());
+        assert!(parse(&format!("<span foreground='{}'>x</span>", "y".repeat(5000))).is_some());
     }
     #[test]
     fn paragraphs_are_a_blank_line_apart() {
