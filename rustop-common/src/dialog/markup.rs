@@ -1,5 +1,6 @@
 //! The markup dialog texts come in: Pango's tags (zenity) and Qt's (kdialog, qarma).
 
+use super::colour;
 use crate::cur;
 use egui::text::{LayoutJob, TextFormat};
 
@@ -186,32 +187,9 @@ fn apply(style: &mut Span, tag: &Tag) {
     }
 }
 
-/// `#rgb`, `#rrggbb` or a CSS colour name.
 fn colour(s: &str) -> Option<[u8; 3]> {
-    if let Some(hex) = s.strip_prefix('#') {
-        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let n = u32::from_str_radix(hex, 16).ok()?;
-        let byte = |shift: u32| (n >> shift) as u8;
-        return match hex.len() {
-            3 => Some([8, 4, 0].map(|shift| (byte(shift) & 0xf) * 17)),
-            6 => Some([16, 8, 0].map(byte)),
-            _ => None,
-        };
-    }
-    Some(match s.to_ascii_lowercase().as_str() {
-        "red" => [255, 0, 0],
-        "green" => [0, 128, 0],
-        "blue" => [0, 0, 255],
-        "yellow" => [255, 255, 0],
-        "orange" => [255, 165, 0],
-        "purple" => [128, 0, 128],
-        "black" => [0, 0, 0],
-        "white" => [255, 255, 255],
-        "gray" | "grey" => [128, 128, 128],
-        _ => return None,
-    })
+    let [r, g, b, _] = colour::parse(s)?;
+    Some([r, g, b].map(colour::byte))
 }
 
 /// Bold is drawn in the strong colour: the font has no bold face.
@@ -287,12 +265,14 @@ pub fn label(ui: &mut egui::Ui, spans: &[Span], size: f32, wrap: bool) -> egui::
 }
 
 fn open(url: &str) {
+    use std::io::Write;
     use std::process::{Command, Stdio};
     match Command::new("xdg-open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
         }
-        Err(e) => eprintln!("xdg-open: {e}"),
+        // Not `eprintln!`, which panics if nobody reads stderr.
+        Err(e) => drop(writeln!(std::io::stderr(), "xdg-open: {e}")),
     }
 }
 
@@ -343,6 +323,19 @@ mod tests {
         assert_eq!(text(&parse("&lt;&gt;&quot;&apos;&#65;&#x42;<br/>").unwrap()), "<>\"'AB\n");
         for bad in ["&#0;", "&#x110000;", "&nbsp;", "&#+65;", "<a href=x>y</a>", "</b>", "<b", "<>"] {
             assert_eq!(parse(bad), None, "{bad}");
+        }
+    }
+    #[test]
+    fn colours_have_all_of_csss_names() {
+        let colour = |c: &str| parse(&format!("<span foreground=\"{c}\">x</span>")).unwrap().remove(0).color;
+        for (given, want) in [
+            ("darkorange", Some([255, 140, 0])),
+            ("Dark Orange", Some([255, 140, 0])),
+            ("purple", Some([128, 0, 128])),
+            ("#ffff88880000", Some([255, 136, 0])),
+            ("nonsense", None),
+        ] {
+            assert_eq!(colour(given), want, "{given}");
         }
     }
     #[test]

@@ -3,7 +3,6 @@
 
 mod args;
 mod build;
-pub mod colour;
 mod feed;
 mod print;
 

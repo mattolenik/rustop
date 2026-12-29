@@ -1,4 +1,4 @@
-//! Colours as GTK reads them.
+//! Colours as GTK reads them: for markup, and for the options that take one.
 
 /// A colour name, `#rgb` and longer, `rgb()` or `rgba()`: red, green, blue and alpha from 0 to 1.
 // shortcut: X11's numbered names (grey50) and `hsl()` are not read, add them if a script uses one.
@@ -97,3 +97,30 @@ const NAMES: &[(&str, u32)] = &[
     ("violet", 0xee82ee), ("wheat", 0xf5deb3), ("white", 0xffffff), ("whitesmoke", 0xf5f5f5), ("yellow", 0xffff00),
     ("yellowgreen", 0x9acd32),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_digits_and_functions() {
+        let bytes = |s: &str| parse(s).map(|rgba| rgba.map(byte));
+        for (given, want) in [
+            ("Dark Sea Green", Some([143, 188, 143, 255])),
+            ("#f80", Some([255, 136, 0, 255])),
+            ("#ff800080", Some([255, 128, 0, 128])),
+            ("#fff888000", Some([255, 136, 0, 255])),
+            ("rgb( 100% , 50%, 0 ) ", Some([255, 128, 0, 255])),
+            ("rgba(300,-4,3,.5)", Some([255, 0, 3, 128])),
+            ("rgb(1,2,3,4)", None),
+            ("rgb(nan,inf,3)", None),
+            ("#ff800", None),
+            ("#é1", None),
+            ("#+12", None),
+            ("nonsense", None),
+            ("", None),
+        ] {
+            assert_eq!(bytes(given), want, "{given}");
+        }
+    }
+}

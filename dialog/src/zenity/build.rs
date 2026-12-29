@@ -1,11 +1,11 @@
 //! The options as a dialog.
 
 use super::args::{Mode, Options, unavailable};
-use super::{Action, Dialect, Env, colour, feed, print};
+use super::{Action, Dialect, Env, feed, print};
 use crate::request::{Button, Dialog, Fail, Field, Files, FilesMode, Filter, How, Icon, Kind, List, Number, Select, Text};
 use crate::text::{compress, without_mnemonic};
 use rustop_common::dialog::files::{absolute, places};
-use rustop_common::dialog::{calendar, markup};
+use rustop_common::dialog::{calendar, colour, markup};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};

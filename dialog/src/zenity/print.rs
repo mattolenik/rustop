@@ -1,9 +1,10 @@
 //! An answer as zenity's or qarma's output and exit code.
 
 use super::args::Options;
-use super::{Dialect, Env, How, Value, colour};
+use super::{Dialect, Env, How, Value};
 use crate::request::{Answer, Dialog, Field, Kind, List, Number};
 use crate::text;
+use rustop_common::dialog::colour;
 use std::os::unix::ffi::OsStrExt;
 
 /// What the options say about the output.
