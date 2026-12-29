@@ -47,12 +47,11 @@ use wayland_client::{
 };
 
 pub const HEIGHT: u32 = 48;
-/// The surface reaches this far below the bar: the width of sway's `default_border pixel 4`,
-/// which the bar's popups keep when floated. Sway resizes a floating window dragged by its
-/// border, and the pointer crosses a popup's top one on its way from the bar; the bar takes the
-/// input there instead (`set_input`), and draws nothing.
-// shortcut: copied from Matt's sway config, not read from it; change both together.
-const STRIP: u32 = 4;
+/// The surface reaches this far below the bar: the height of the accent edge, the border on top
+/// of the bar's popups. Sway resizes a floating window dragged by its border, and the pointer
+/// crosses a popup's top one on its way from the bar; the bar takes the input there instead
+/// (`set_input`), and draws nothing.
+const STRIP: u32 = rustop_common::ACCENT_EDGE;
 const MIN_FRAME: Duration = Duration::from_millis(16);
 
 /// Replaces the pending repaint timer with one firing after `delay` (none if `None`).

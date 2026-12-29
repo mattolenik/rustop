@@ -32,9 +32,10 @@ not, so the mark needs no gap above the window.
   over IPC, reaching every window at once. A side that is off takes no room. `hide_edge_borders`
   and `smart_borders` still take sides away after it. A title bar is not a side: `border normal`
   keeps it.
-- **`client.hovered <border> <background> <text> <indicator> <child_border>`**: the colours of the
-  window under the pointer when it is not the focused one, as `client.unfocused` has them. Until it
-  is set such a window has its own class's colours, as now.
+- **`client.hovered <border> <background> <text> <indicator> <child_border>`**: for the
+  window under the pointer when it is not the focused one. Only its last colour is used, for the
+  border; the title bar keeps the window's own class. Until it is set the border has its own
+  class's colour too, as now.
 - **`border_offset` and `border_offset_hover` go**, with their test and their document. The ring,
   `border_inset`, `border_line` and `border_line_hover` stay as they are.
 
@@ -70,7 +71,8 @@ not, so the mark needs no gap above the window.
 - The inset ring follows the same rule.
 - rustop sends `hide_edge_borders none` and `border_inset disable`: his sway config has
   `hide_edge_borders both`, which would take the top border off the windows at the top.
-- Other programs' floating windows keep what sway's config gives them (none, in his): no mark.
+- themed also sends `default_floating_border pixel 3`, so a window that floats itself has the edge
+  too (ruled during the review).
 - The step from half to full strength is at once.
 
 ## Left to the builder

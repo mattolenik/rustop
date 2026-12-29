@@ -12,8 +12,8 @@ and are built to use no CPU while they sit idle.
 ![The right end of the bar with the calendar popup open under the clock](statusbar/docs/screenshots/desktop.png)
 
 The screenshots show the default theme, Gruvbox medium in dark, and corners of 8 px. They were
-taken when windows had a 1 px border; now only the focused one is marked, by an
-[accent edge](#system-settings).
+taken when windows had a 1 px border; now the focused one is marked by an
+[accent edge](#system-settings), and the one under the pointer by the same edge at half strength.
 
 Each product is its own Cargo project in its own folder, with its own tests and `Makefile`. The
 projects are members of one Cargo workspace, so they share the root `Cargo.lock` and `target/`. This file is the manual for all of them. Every screenshot below was taken on an
@@ -330,22 +330,23 @@ focus_follows_mouse no
 
 # The popups float under the bar. The bar moves each one under the item that opened it;
 # the positions here are for a single 5120x1440 output.
-for_window [app_id="me.olenik.fantical"] floating enable, sticky enable, resize set 380 640, move position 4730 0
-for_window [app_id="me.olenik.weather"] floating enable, sticky enable, resize set 640 1000, move position 4470 0
-for_window [app_id="me.olenik.activity-monitor"] floating enable, sticky enable, resize set 640 1100, move position 4470 0
+# Each height in a `resize set` is the program's own plus the 3 px of the border on top.
+for_window [app_id="me.olenik.fantical"] floating enable, sticky enable, resize set 380 643, move position 4730 0
+for_window [app_id="me.olenik.weather"] floating enable, sticky enable, resize set 640 1003, move position 4470 0
+for_window [app_id="me.olenik.activity-monitor"] floating enable, sticky enable, resize set 640 1103, move position 4470 0
 for_window [app_id="me.olenik.volume-panel"] floating enable, sticky enable, move position 4368 0
 for_window [app_id="me.olenik.brightness-panel"] floating enable, sticky enable, move position 4368 0
 for_window [app_id="me.olenik.maccel-panel"] floating enable, sticky enable, move position 4368 0
-for_window [app_id="me.olenik.wifi-panel"] floating enable, sticky enable, resize set 380 392, move position 3852 0
-for_window [app_id="me.olenik.bluetooth-panel"] floating enable, sticky enable, resize set 380 128, move position 3852 0
-for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 98, move position 3852 0
-for_window [app_id="me.olenik.blueferry-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
-for_window [app_id="me.olenik.signal-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
-for_window [app_id="me.olenik.about-computer"] floating enable, sticky enable, resize set 640 440, move position 10 0
-for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resize set 400 640, move position 4710 0
-for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move position center
+for_window [app_id="me.olenik.wifi-panel"] floating enable, sticky enable, resize set 380 395, move position 3852 0
+for_window [app_id="me.olenik.bluetooth-panel"] floating enable, sticky enable, resize set 380 131, move position 3852 0
+for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 101, move position 3852 0
+for_window [app_id="me.olenik.blueferry-panel"] floating enable, sticky enable, resize set 380 523, move position 3852 0
+for_window [app_id="me.olenik.signal-panel"] floating enable, sticky enable, resize set 380 523, move position 3852 0
+for_window [app_id="me.olenik.about-computer"] floating enable, sticky enable, resize set 640 443, move position 10 0
+for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resize set 400 643, move position 4710 0
+for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 703, move position center
 # The settings app is a window of its own: not sticky, so a click on the bar leaves it open
-for_window [app_id="me.olenik.system-settings"] floating enable, resize set 860 640, move position center
+for_window [app_id="me.olenik.system-settings"] floating enable, resize set 860 643, move position center
 # Dialogs size themselves; not sticky either, so a click on the bar leaves one open
 for_window [app_id="me.olenik.rustop-dialog"] floating enable, move position center
 ```
@@ -1077,22 +1078,28 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   side but, with the space under the bar switched on, the top. Each gap is set for the
   workspaces that are open and for the ones opened later.
 
-  **The windows have one look**, and nothing on the page changes it. Every window has a real border
-  of 3 px on top and none at the sides or the bottom, and gives up those 3 px whether they are
-  painted or not, so its size does not change with the focus and the mark needs no gap above the
-  window. The border is painted in the theme's accent on the focused window and, at half strength,
-  on the window under the pointer when that is not the focused one; on the others it is fully
-  see-through. With rounded corners it thins to nothing round the two top corners. For this
-  [themed](#themed) sends at each start `border_sides top`, `border_inset disable`,
-  `hide_edge_borders none` (so the windows at the top keep it), `border_line none`,
-  `border_line_hover none`, a border of 3 px for new windows, the open tiled ones and rustop's own
-  floating ones, and the colours `client.unfocused`, `client.focused_inactive`, `client.focused`
-  and `client.hovered`; the last two again when the theme changes. sway sets the five colours of
-  such a line together, so the other four go with each as its config has them (`client.hovered`
-  takes those of `client.unfocused`). Other programs' floating windows keep the border sway's config
-  gives them, and an urgent window has the config's `client.urgent` colour. `border_sides` and
-  `client.hovered` are commands of Matt's swayfx fork: a sway without them refuses them, unseen,
-  shows the focused window a border all round and does not mark the window under the pointer.
+  **The windows have one look**, and nothing on the page changes it. Every tiled window, and every
+  floating one that sway decorates, has a real border of 3 px on top and none at the sides or the
+  bottom, and gives up those 3 px whether they are painted or not, so its size does not change with
+  the focus and the mark needs no gap above the window. Without it are fullscreen windows, the
+  windows inside a tabbed or stacked container, which have their title bar, and floating windows
+  that draw their own decorations. The border is painted in the theme's accent on the focused window
+  and, at half strength, on the window under the pointer when that is not the focused one; on the
+  others it is fully see-through. With rounded corners it thins to nothing round the two top
+  corners. For this [themed](#themed) sends at each start `border_sides top`,
+  `border_inset disable`, `hide_edge_borders none` (so the windows at the top keep it),
+  `border_line none`, `border_line_hover none`, a border of 3 px for new windows, tiled and
+  floating, for the open tiled ones and for rustop's own open floating ones, and the colours
+  `client.unfocused`, `client.focused_inactive`, `client.focused` and `client.hovered`; the last two
+  again when the theme changes. sway sets the five colours of such a line together, so the other
+  four go with each as its config has them (`client.hovered` takes those of `client.unfocused`).
+  themed writes `client.unfocused`, `client.focused_inactive` and `client.hovered` from the colours
+  in sway's main config file at every start, so lines for those classes in an included file
+  (`sway.d`) lose their effect. A window that floats itself gets the border too; another program's
+  floating window that was open before themed ran keeps what it had. An urgent window has the
+  config's `client.urgent` colour. `border_sides` and `client.hovered` are commands of Matt's swayfx
+  fork: a sway without them refuses them, unseen, shows the focused window a border all round and
+  does not mark the window under the pointer.
 
   Smart corners, Effects, and Pointer but the delay come from one table,
   `rustop_common::sway_settings`: a setting sway takes over IPC is one more row there. Only the

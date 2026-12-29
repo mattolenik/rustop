@@ -87,7 +87,10 @@ const UNFOCUSED: [&str; 4] = ["#333333", "#222222", "#888888", "#292d2e"];
 /// none to set one alone: the other four are the ones of the `from` line in sway's config
 /// (`config` is its text), or sway's own (`stock`) where its config has no such line.
 /// shortcut: a config line with fewer than four colours gets sway's own for all four; read
-/// what sway derives for the missing ones when a config is written that way.
+/// what sway derives for the missing ones when a config is written that way. And `config` is the
+/// main file alone: a line for `client.unfocused`, `client.focused_inactive` or `client.hovered`
+/// in an included file (`sway.d`) loses its effect at every start of themed; read the included
+/// files too when someone sets those colours there.
 fn client(class: &str, from: &str, stock: [&str; 4], border: u32, config: &str) -> String {
     let line = config.lines().rfind(|l| l.split_whitespace().next() == Some(from));
     let theirs: Vec<&str> = line.map(|l| l.split_whitespace().skip(1).take(4).collect()).unwrap_or_default();
@@ -118,6 +121,7 @@ pub fn border_commands(t: &Palette, config: &str) -> Vec<String> {
         "border_line none".into(),
         "border_line_hover none".into(),
         format!("default_border pixel {px}"), // windows opened from now on
+        format!("default_floating_border pixel {px}"), // and the ones that float themselves
         format!("[tiling] border pixel {px}"), // the tiled ones already open
         // Our own that float: they opened with the config's. Another's may be meant to have none.
         format!("[floating app_id=\"^me.olenik\"] border pixel {px}"),
@@ -380,6 +384,7 @@ mod tests {
             "border_line none",
             "border_line_hover none",
             "default_border pixel 3",
+            "default_floating_border pixel 3",
             "[tiling] border pixel 3",
             "[floating app_id=\"^me.olenik\"] border pixel 3",
             "client.unfocused #313244 #1e1e2e #6c7086 #000000 #00000000",
@@ -413,16 +418,17 @@ mod tests {
                 "{config:?}"
             );
         }
-        assert_eq!(
-            border_commands(&t, "")[8..10],
-            ["client.unfocused #333333 #222222 #888888 #292d2e #00000000", "client.focused_inactive #333333 #5f676a #ffffff #484e50 #00000000"]
-        );
+        let cmds = border_commands(&t, "");
+        let line = |class: &str| cmds.iter().find(|c| c.starts_with(class)).unwrap();
+        assert_eq!(line("client.unfocused"), "client.unfocused #333333 #222222 #888888 #292d2e #00000000");
+        assert_eq!(line("client.focused_inactive"), "client.focused_inactive #333333 #5f676a #ffffff #484e50 #00000000");
     }
 
     #[test]
     fn a_file_with_the_old_border_lines_keeps_the_rest() {
         let kept = "smart_corner_radius 0\ndivider_hint 0\nfocus_follows_mouse 0\nshadow_blur_radius 40\nshadow_color #000000cb\nshadow_inactive_color #00000074\nblur 1\nblur_radius 5\ndefault_dim_inactive 0\n";
-        let old = format!("border_inset 1\nborder_line 1\ntheme_borders 0\nclient.focused base09ff\nclient.unfocused #000000ff\nhide_edge_borders 1\n{kept}");
+        // Matt's file as it was saved, which is why it names a command that no longer exists.
+        let old = format!("border_inset 1\nborder_line 1\nborder_offset 3\ntheme_borders 0\nclient.focused base09ff\nclient.unfocused #000000ff\nhide_edge_borders 1\n{kept}");
         let v = Values::from_saved(&old);
         let nine = [("smart_corner_radius", 0), ("divider_hint", 0), ("focus_follows_mouse", 0), ("shadow_blur_radius", 40), ("shadow_color", 0xcb), ("shadow_inactive_color", 0x74), ("blur", 1), ("blur_radius", 5), ("default_dim_inactive", 0)];
         assert_eq!(v, with(&nine));

@@ -17,9 +17,13 @@ font pango:sans 10
 output * bg #000000 solid_color
 
 # These borders and their colours stand only until themed has run (the exec_always line below):
-# it replaces them with rustop's one look, a 3 px border on top of every window, painted in the
-# accent on the focused one, at half strength under the pointer and see-through on the others.
+# it replaces them with rustop's one look, a 3 px border on top of every tiled window and every
+# floating one that sway decorates (not fullscreen windows, not those inside a tabbed or stacked
+# container, which have their title bar, and not floating ones that draw their own decorations),
+# painted in the accent on the focused one, at half strength under the pointer and see-through on
+# the others.
 default_border pixel 4
+# themed sets 3 px for the windows opened after it ran.
 default_floating_border none
 hide_edge_borders both
 gaps inner 0
@@ -170,12 +174,13 @@ for_window [app_id="firefox" title="^Picture-in-Picture$"] floating enable, stic
 for_window [class="steam" title="^(Friends List|Steam Settings|Steam - News.*)$"] floating enable
 for_window [window_role="pop-up"] floating enable
 for_window [window_type="dialog"] floating enable
+# Each height in a `resize set` is the program's own plus the 3 px of the border on top.
 # fantical popup: coordinates are relative to the area below the bar; fixed for the single 5120x1440 output
-for_window [app_id="me.olenik.fantical"] floating enable, sticky enable, resize set 380 640, move position 4730 0
+for_window [app_id="me.olenik.fantical"] floating enable, sticky enable, resize set 380 643, move position 4730 0
 # nmtui, opened from wifi-panel's Network settings
-for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move position center
+for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 703, move position center
 # shortcut: fixed position for the single 5120x1440 output
-for_window [app_id="me.olenik.wifi-panel"] floating enable, sticky enable, resize set 380 392, move position 3852 0
+for_window [app_id="me.olenik.wifi-panel"] floating enable, sticky enable, resize set 380 395, move position 3852 0
 # shortcut: fixed position for the single 5120x1440 output
 for_window [app_id="me.olenik.volume-panel"] floating enable, sticky enable, move position 4368 0
 # Brightness popup (statusbar brightness click); the bar moves it under the item. shortcut: fixed position for the single 5120x1440 output
@@ -183,24 +188,24 @@ for_window [app_id="me.olenik.brightness-panel"] floating enable, sticky enable,
 # Mouse acceleration popup (statusbar mouse click); the bar moves it under the item. shortcut: fixed position for the single 5120x1440 output
 for_window [app_id="me.olenik.maccel-panel"] floating enable, sticky enable, move position 4368 0
 # Activity monitor popup (statusbar CPU/memory click), right-aligned under the bar; fixed for the single 5120x1440 output
-for_window [app_id="me.olenik.activity-monitor"] floating enable, sticky enable, resize set 640 1100, move position 4470 0
+for_window [app_id="me.olenik.activity-monitor"] floating enable, sticky enable, resize set 640 1103, move position 4470 0
 # Weather popup (statusbar weather click), right-aligned under the bar like fantical; fixed for the single 5120x1440 output
-for_window [app_id="me.olenik.weather"] floating enable, sticky enable, resize set 640 1000, move position 4470 0
+for_window [app_id="me.olenik.weather"] floating enable, sticky enable, resize set 640 1003, move position 4470 0
 # About this computer popup (statusbar ♣ menu), at the bar's left end. shortcut: fixed position for the single 5120x1440 output
-for_window [app_id="me.olenik.about-computer"] floating enable, sticky enable, resize set 640 440, move position 10 0
+for_window [app_id="me.olenik.about-computer"] floating enable, sticky enable, resize set 640 443, move position 10 0
 # System settings (statusbar ♣ menu): a window of its own, so not sticky: a click on the bar leaves it open
-for_window [app_id="me.olenik.system-settings"] floating enable, resize set 860 640, move position center
+for_window [app_id="me.olenik.system-settings"] floating enable, resize set 860 643, move position center
 # rustop-dialog (zenity, kdialog, qarma and portal dialogs): a window of its own, centred; it sizes itself
 for_window [app_id="me.olenik.rustop-dialog"] floating enable, move position center
 # Bluetooth popup (statusbar Bluetooth click); the bar moves it under the item. shortcut: fixed position for the single 5120x1440 output
-for_window [app_id="me.olenik.bluetooth-panel"] floating enable, sticky enable, resize set 380 128, move position 3852 0
+for_window [app_id="me.olenik.bluetooth-panel"] floating enable, sticky enable, resize set 380 131, move position 3852 0
 # AirDrop popup (statusbar AirDrop click); the bar moves it under the item. shortcut: fixed position for the single 5120x1440 output
-for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 98, move position 3852 0
+for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 101, move position 3852 0
 # Messages popup (statusbar Messages click, BlueFerry); the bar moves it under the item. shortcut: fixed position for the single 5120x1440 output
-for_window [app_id="me.olenik.blueferry-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
+for_window [app_id="me.olenik.blueferry-panel"] floating enable, sticky enable, resize set 380 523, move position 3852 0
 # Signal popup (statusbar Signal click, signal-cli); the bar moves it under the item. shortcut: fixed position for the single 5120x1440 output
-for_window [app_id="me.olenik.signal-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
-for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resize set 400 640, move position 4710 0
+for_window [app_id="me.olenik.signal-panel"] floating enable, sticky enable, resize set 380 523, move position 3852 0
+for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resize set 400 643, move position 4710 0
 
 ### Bar: statusbar
 # The loop restarts the bar 2 s after a crash; it ends when the bar exits 0 (sway gone, or already running).

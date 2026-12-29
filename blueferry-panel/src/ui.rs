@@ -15,7 +15,7 @@ const ROW_H: f32 = 46.0;
 /// The widest a message bubble's text gets.
 const BUBBLE: f32 = 250.0;
 pub const WIDTH: f32 = 380.0;
-/// The sway rule sizes the window the same.
+/// The sway rule's height is `HEIGHT` plus the border's 3 px.
 pub const HEIGHT: f32 = 520.0;
 
 pub struct App {

@@ -11,7 +11,7 @@ pub struct Win {
     /// None = hidden in the scratchpad.
     pub workspace: Option<String>,
     pub ft_ident: Option<String>,
-    /// Output and x, y, w, h on it, when sway shows the window (current workspace, not a hidden tab).
+    /// Output and x, y, w, h on it of the contents, without the border, when sway shows the window (current workspace, not a hidden tab).
     pub on_screen: Option<(String, [i32; 4])>,
 }
 
@@ -62,7 +62,14 @@ fn walk(n: &Value, output: Option<&str>, origin: (i64, i64), ws: Option<&str>, s
             workspace: ws.filter(|w| *w != "__i3_scratch").map(str::to_string),
             ft_ident: n["foreign_toplevel_identifier"].as_str().map(str::to_string),
             on_screen: output.filter(|_| n["visible"].as_bool() == Some(true)).map(|o| {
-                (o.to_string(), [(rect("x") - origin.0) as i32, (rect("y") - origin.1) as i32, rect("width") as i32, rect("height") as i32])
+                // Relative to `rect`, which has the border in it.
+                let inner = |k| n["window_rect"][k].as_i64().unwrap_or(0);
+                let (x, y, w, h) = if inner("width") > 0 && inner("height") > 0 {
+                    (rect("x") + inner("x"), rect("y") + inner("y"), inner("width"), inner("height"))
+                } else {
+                    (rect("x"), rect("y"), rect("width"), rect("height"))
+                };
+                (o.to_string(), [(x - origin.0) as i32, (y - origin.1) as i32, w as i32, h as i32])
             }),
         });
         if n["focused"].as_bool() == Some(true) {
@@ -183,7 +190,7 @@ mod tests {
         assert!(by("term3").ft_ident.is_some());
         assert_eq!(s.focused, Some(by("term2").con_id));
         assert_eq!(s.focused_output.as_deref(), Some("HEADLESS-1"));
-        assert_eq!(by("term2").on_screen, Some(("HEADLESS-1".into(), [1276, 176, 2568, 1088])));
+        assert_eq!(by("term2").on_screen, Some(("HEADLESS-1".into(), [1280, 180, 2560, 1080])));
         assert_eq!((by("term1").on_screen.as_ref(), by("term4").on_screen.as_ref()), (None, None));
         assert_eq!(s.seed_order.len(), 3); // root focus skips the scratchpad output
         assert_eq!(s.seed_order[0], by("term2").con_id);
@@ -206,6 +213,18 @@ mod tests {
         let s = snapshot(&t);
         assert_eq!(s.wins[0].on_screen, Some(("DP-2".into(), [40, 48, 10, 20])));
         assert_eq!(s.wins[1].on_screen, None);
+    }
+
+    #[test]
+    fn on_screen_is_the_contents_without_the_border() {
+        let t = json!({"type":"root","id":1,"name":"root","nodes":[{"type":"output","id":2,"name":"DP-2",
+            "rect":{"x":0,"y":0},"nodes":[{"type":"workspace","id":3,"name":"2","nodes":[
+                {"type":"con","id":5,"name":"a","app_id":"a","visible":true,"rect":{"x":100,"y":200,"width":800,"height":603},
+                    "window_rect":{"x":0,"y":3,"width":800,"height":600}},
+                {"type":"con","id":6,"name":"b","app_id":"b","visible":true,"rect":{"x":100,"y":200,"width":800,"height":603}}]}]}]});
+        let s = snapshot(&t);
+        assert_eq!(s.wins[0].on_screen, Some(("DP-2".into(), [100, 203, 800, 600])));
+        assert_eq!(s.wins[1].on_screen, Some(("DP-2".into(), [100, 200, 800, 603])));
     }
 
     #[test]

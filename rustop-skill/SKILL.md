@@ -222,8 +222,8 @@ bindsym $mod+<key> exec ~/.local/bin/<name>-toggle
 - The position is where a key opens it. `y` counts from below the bar, and `X` is at most
   5120 − W − 10 on the single 5120×1440 output. Mark it with a `shortcut:` comment naming that
   limit, like its neighbours.
-- `W H` equal `WIDTH` and `HEIGHT` in `ui.rs`. Leave `resize set` out if the window sizes itself
-  to its content (`volume-panel`).
+- `W` is `WIDTH` in `ui.rs`, and `H` is `HEIGHT` plus 3 for the border on top. Leave `resize set`
+  out if the window sizes itself to its content (`volume-panel`).
 
 **Dotfiles rules**
 

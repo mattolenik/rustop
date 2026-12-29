@@ -2,7 +2,7 @@ use eframe::egui::{self, Button, RichText, vec2, widget_style::WidgetState};
 
 const MARGIN: f32 = 12.0;
 pub const WIDTH: f32 = 380.0;
-/// The sway rule sizes the window the same.
+/// The sway rule's height is `HEIGHT` plus the border's 3 px.
 pub const HEIGHT: f32 = 320.0;
 
 pub struct App {

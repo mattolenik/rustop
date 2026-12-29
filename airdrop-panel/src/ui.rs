@@ -10,7 +10,7 @@ const HEADER: f32 = 28.0;
 /// Room for a status line wrapped to two lines.
 const STATUS: f32 = 40.0;
 pub const WIDTH: f32 = 380.0;
-/// Header and status; the sway rule sizes the window the same.
+/// Header and status; the sway rule's height is `HEIGHT` plus the border's 3 px.
 pub const HEIGHT: f32 = 2.0 * MARGIN + HEADER + STATUS + GAP;
 
 pub struct App {

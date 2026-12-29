@@ -13,7 +13,7 @@ const MARGIN: f32 = 12.0;
 /// Width of the list of pages.
 const SIDE: f32 = 190.0;
 pub const WIDTH: f32 = 860.0;
-/// The sway rule sizes the window the same.
+/// The sway rule's height is `HEIGHT` plus the border's 3 px.
 pub const HEIGHT: f32 = 640.0;
 
 pub struct App {
