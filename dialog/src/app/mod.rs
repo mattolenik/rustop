@@ -12,6 +12,8 @@ use eframe::egui::{self, Rect, Vec2, ViewportCommand, vec2};
 use rustop_common::dialog::frame;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -117,6 +119,12 @@ fn window_title(title: &str) -> String {
     title.replace('\0', "")
 }
 
+/// What a panic said.
+fn reason(panic: &(dyn std::any::Any + Send)) -> String {
+    let said = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
+    said.unwrap_or_else(|| "no window".into())
+}
+
 /// Shows the dialog and returns what the user did. Err if no window could be opened.
 pub fn run(dialog: Dialog, hooks: Hooks) -> Result<Answer, String> {
     let view = view(&dialog.kind);
@@ -136,23 +144,43 @@ pub fn run(dialog: Dialog, hooks: Hooks) -> Result<Answer, String> {
     // None until there is a window.
     let answer = Rc::new(RefCell::new(None));
     let out = answer.clone();
-    let done = eframe::run_native(
-        &title,
-        options,
-        Box::new(move |cc| {
-            rustop_common::init(&cc.egui_ctx);
-            *out.borrow_mut() = Some(Answer::default());
-            let (tx, rx) = sync_channel(WAITING);
-            if let Some(feed) = hooks.feed {
-                let feeder = Feeder { tx, ctx: cc.egui_ctx.clone() };
-                std::thread::spawn(move || feed(feeder));
-            }
-            let deadline = dialog.timeout.map(|s| Instant::now() + Duration::from_secs(s.into()));
-            Ok(Box::new(App { dialog, view, changed: hooks.changed, rx, deadline, size, answered: false, out }))
-        }),
-    );
-    let answer = answer.take();
-    answer.ok_or_else(|| done.err().map_or_else(|| "no window".into(), |e| e.to_string()))
+    // Without a window a panic is a reason like any other: the libraries that open one panic when
+    // e.g. libwayland-egl.so can't be loaded. The caller reports it, or has the real program answer.
+    let loud = Arc::new(AtomicBool::new(false));
+    let hook = std::panic::take_hook();
+    let heard = loud.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        if heard.load(Ordering::Relaxed) {
+            hook(info);
+        }
+    }));
+    let opened = loud.clone();
+    let start = || {
+        eframe::run_native(
+            &title,
+            options,
+            Box::new(move |cc| {
+                opened.store(true, Ordering::Relaxed);
+                *out.borrow_mut() = Some(Answer::default());
+                rustop_common::init(&cc.egui_ctx);
+                let (tx, rx) = sync_channel(WAITING);
+                if let Some(feed) = hooks.feed {
+                    let feeder = Feeder { tx, ctx: cc.egui_ctx.clone() };
+                    std::thread::spawn(move || feed(feeder));
+                }
+                let deadline = dialog.timeout.map(|s| Instant::now() + Duration::from_secs(s.into()));
+                Ok(Box::new(App { dialog, view, changed: hooks.changed, rx, deadline, size, answered: false, out }))
+            }),
+        )
+    };
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+    loud.store(true, Ordering::Relaxed);
+    match (answer.take(), done) {
+        (Some(_), Err(panic)) => std::panic::resume_unwind(panic),
+        (Some(answer), Ok(_)) => Ok(answer),
+        (None, Err(panic)) => Err(reason(panic.as_ref())),
+        (None, Ok(done)) => Err(done.err().map_or_else(|| "no window".into(), |e| e.to_string())),
+    }
 }
 
 struct App {

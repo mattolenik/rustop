@@ -18,9 +18,23 @@ pub fn find(name: &str, path: &OsStr, skip_dirs: &[PathBuf], this_exe: &Path) ->
         .find(|file| file.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) && real(file) != this_exe)
 }
 
+/// In the environment of what a call was handed over to.
+const MARK: &str = "RUSTOP_DIALOG_HANDED_OVER";
+
+/// Refuses a second hand-over: a wrapper on PATH that starts us again would go on for ever.
+fn once(mark: Option<&OsStr>) -> std::io::Result<()> {
+    match mark {
+        Some(_) => Err(std::io::Error::other(format!("handed over once already ({MARK} is set)"))),
+        None => Ok(()),
+    }
+}
+
 /// `find` with the real PATH, `~/.local/bin/rustop` and `<this exe's folder>/rustop`, then exec.
-/// Returns only on failure; `NotFound` if there is no such program.
+/// Returns only on failure; `NotFound` if there is no such program. Only `once`.
 pub fn exec(name: &str, args: &[OsString]) -> std::io::Error {
+    if let Err(e) = once(std::env::var_os(MARK).as_deref()) {
+        return e;
+    }
     let this_exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => return e,
@@ -29,7 +43,7 @@ pub fn exec(name: &str, args: &[OsString]) -> std::io::Error {
     let beside = this_exe.parent().map(|dir| dir.join("rustop"));
     let skip: Vec<PathBuf> = home.into_iter().chain(beside).collect();
     match std::env::var_os("PATH").and_then(|path| find(name, &path, &skip, &this_exe)) {
-        Some(program) => std::process::Command::new(program).args(args).exec(),
+        Some(program) => std::process::Command::new(program).args(args).env(MARK, "1").exec(),
         None => std::io::ErrorKind::NotFound.into(),
     }
 }
@@ -39,6 +53,12 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn a_call_is_handed_over_once() {
+        assert!(once(None).is_ok());
+        assert!(once(Some(OsStr::new("1"))).unwrap_err().to_string().contains(MARK));
+    }
 
     #[test]
     fn skips_ourselves_and_the_shims() {
