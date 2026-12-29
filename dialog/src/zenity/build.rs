@@ -3,7 +3,7 @@
 use super::args::{Mode, Options, unavailable};
 use super::{Action, Dialect, Env, feed, print};
 use crate::request::{Button, Dialog, Fail, Field, Files, FilesMode, Filter, How, Icon, Kind, List, Number, Select, Text};
-use crate::text::{compress, read_file, without_mnemonic};
+use crate::text::{MOST, compress, cut_off, read_file, without_mnemonic};
 use rustop_common::dialog::files::{absolute, places};
 use rustop_common::dialog::{calendar, colour};
 use std::ffi::{OsStr, OsString};
@@ -118,8 +118,13 @@ pub fn dialog(dialect: Dialect, mode: Mode, options: &Options, env: &Env, warnin
             ("Progress", kind)
         }
         Mode::TextInfo => {
-            let file = options.text_file().map(|file| match read_file(file) {
-                Ok(bytes) => feed::decode_all(&bytes),
+            let file = options.text_file().map(|file| match read_file(file, MOST) {
+                Ok((bytes, cut)) => {
+                    if cut {
+                        warnings.push(cut_off(file));
+                    }
+                    feed::decode_all(&bytes)
+                }
                 Err(e) => {
                     warnings.push(format!("Cannot open file '{}': {e}\n", file.display()));
                     String::new()

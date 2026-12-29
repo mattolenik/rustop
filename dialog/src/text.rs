@@ -8,15 +8,24 @@ use std::path::Path;
 /// The most text a dialog takes, in bytes.
 pub const MOST: usize = 64 << 20;
 
-/// A text file, whole or not at all: a part could be taken for all of it and saved over it.
-pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
-    // Before it is opened: opening a pipe waits for whoever writes to it.
-    if !std::fs::metadata(path)?.is_file() {
-        return Err(io::Error::other("not a regular file"));
-    }
+/// The warning for a text that is.
+pub fn cut_off(path: &Path) -> String {
+    format!("rustop-dialog: {}: more than 64 MiB, the rest is left out\n", path.display())
+}
+
+/// The first `most` bytes, and whether there are more.
+pub fn read_most(input: impl Read, most: usize) -> io::Result<(Vec<u8>, bool)> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?.take(MOST as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > MOST { Err(io::Error::other("larger than 64 MiB")) } else { Ok(bytes) }
+    input.take(most as u64 + 1).read_to_end(&mut bytes)?;
+    let cut = bytes.len() > most;
+    bytes.truncate(most);
+    Ok((bytes, cut))
+}
+
+/// `read_most` of whatever the name opens, also a pipe. One that never ends is waited for until
+/// it has given `most`, before there is a window: so do the originals.
+pub fn read_file(path: &Path, most: usize) -> io::Result<(Vec<u8>, bool)> {
+    read_most(std::fs::File::open(path)?, most)
 }
 
 /// GLib's g_strcompress: \n \t \r \b \f \v, octal \NNN, any other \x → x.
@@ -197,25 +206,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_file_of_a_size_to_show_is_read() {
+    fn whatever_opens_is_read_up_to_a_limit() {
         let dir = std::env::temp_dir().join(format!("rustop-dialog-read-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
-        let large = |name: &str, size| {
-            std::fs::File::create(dir.join(name)).unwrap().set_len(size).unwrap();
-            read_file(&dir.join(name)).map(|bytes| bytes.len())
-        };
-        assert_eq!(large("most", MOST as u64).unwrap(), MOST);
-        assert!(large("more", MOST as u64 + 1).unwrap_err().to_string().contains("64 MiB"));
-        // A pipe that nobody writes to is not waited for, and what never ends is not read.
-        assert!(std::process::Command::new("mkfifo").arg(dir.join("pipe")).status().unwrap().success());
-        for path in [&dir.join("pipe"), &dir, Path::new("/dev/zero")] {
-            assert_eq!(read_file(path).unwrap_err().to_string(), "not a regular file", "{path:?}");
+        // A named pipe, whose writer comes later.
+        let pipe = dir.join("pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let to = pipe.clone();
+        let writer = std::thread::spawn(move || std::fs::write(to, "a\nb\n"));
+        assert_eq!(read_file(&pipe, 10).unwrap(), (b"a\nb\n".to_vec(), false));
+        writer.join().unwrap().unwrap();
+        // What a shell makes of `<(command)`.
+        let (reader, mut writer) = io::pipe().unwrap();
+        io::Write::write_all(&mut writer, b"short").unwrap();
+        drop(writer);
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
+        assert_eq!(read_file(Path::new(&format!("/dev/fd/{fd}")), 10).unwrap(), (b"short".to_vec(), false));
+
+        std::fs::write(dir.join("a"), b"0123\xff").unwrap();
+        for (most, want) in [(6, (&b"0123\xff"[..], false)), (5, (b"0123\xff", false)), (4, (b"0123", true))] {
+            assert_eq!(read_file(&dir.join("a"), most).unwrap(), (want.0.to_vec(), want.1), "{most}");
         }
-        assert_eq!(read_file(&dir.join("missing")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
-        std::fs::write(dir.join("a"), b"\xff\n").unwrap();
-        std::os::unix::fs::symlink(dir.join("a"), dir.join("link")).unwrap();
-        assert_eq!(read_file(&dir.join("link")).unwrap(), b"\xff\n");
+        assert_eq!(read_file(Path::new("/dev/zero"), 7).unwrap(), (vec![0; 7], true));
+        assert_eq!(read_file(&dir, 10).unwrap_err().kind(), io::ErrorKind::IsADirectory);
+        assert_eq!(read_file(&dir.join("missing"), 10).unwrap_err().kind(), io::ErrorKind::NotFound);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

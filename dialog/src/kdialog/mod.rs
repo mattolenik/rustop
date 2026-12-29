@@ -11,11 +11,11 @@ pub use progress::helper as progress_helper;
 
 use crate::process::{complain, print, today};
 use crate::request::{Dialog, Fail, Kind};
-use crate::text::read_file;
+use crate::text::{MOST, cut_off, read_file, read_most};
 use crate::{app, handover, notify};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Seek, Write};
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
 
@@ -108,12 +108,6 @@ pub fn parse(args: &[OsString], env: &Env) -> Result<Invocation, Fail> {
     })
 }
 
-fn read_stdin() -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    io::stdin().read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
 /// Makes `text` what stdin has to say, for the program that takes over after it was read.
 fn give_back(text: &str) {
     // SAFETY: it only makes a new file, whose descriptor is ours.
@@ -134,7 +128,13 @@ pub fn main(args: &[OsString]) -> i32 {
         home: &std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
         config: &rustop_common::config_dir(),
         today: today(),
-        read: &|path| if path == Path::new("-") { read_stdin() } else { read_file(path) },
+        read: &|path| {
+            let (bytes, cut) = if path == Path::new("-") { read_most(io::stdin(), MOST) } else { read_file(path, MOST) }?;
+            if cut {
+                complain(&cut_off(path));
+            }
+            Ok(bytes)
+        },
         opens: &|path| File::open(path).is_ok(),
         is_dir: &Path::is_dir,
     };

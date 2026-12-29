@@ -115,8 +115,9 @@ folder you ask for. The chosen files themselves are the caller's to write.
 - **A mount that hangs** holds up the sidebar and every later folder in that dialog. Cancel and
   Escape still work.
 - **Long texts.** A read-only text keeps a selection only while it is in view and has no select-all.
-  An editable one over 256 KiB is shown read-only and returned unchanged. A text file over 64 MiB, or
-  one that is no regular file (a pipe such as `<(command)`; stdin will do), is not read.
+  An editable one over 256 KiB is shown read-only and returned unchanged. Of a text
+  file or a pipe the first 64 MiB are read, with a warning on stderr if there is more; what OK
+  prints from an editable text is then cut off too.
 - **A list fed by an endless stdin** grows without limit, as zenity's does.
 - **A library that stops the program from loading at all** (a broken one on `LD_LIBRARY_PATH`, exit
   code 127) also stops it from handing over to the real one.

@@ -1006,7 +1006,8 @@ mod tests {
         let inv = p(&["--text-info", "--editable", "--filename=/dev/stdin"]).unwrap();
         assert!(inv.stdin == Stdin::Text { editable: true } && inv.warnings.is_empty());
         let inv = p(&["--text-info", "--filename=/dev/null"]).unwrap();
-        assert_eq!((inv.stdin, inv.warnings), (Stdin::None, vec!["Cannot open file '/dev/null': not a regular file\n".into()]));
+        assert!(inv.stdin == Stdin::None && inv.warnings.is_empty());
+        assert!(p(&["--text-info", "--filename=/"]).unwrap().warnings.concat().starts_with("Cannot open file '/': "));
 
         let text = || ok(Value::Text("a\nb".into()));
         assert_eq!(out(&["--text-info", "--editable"], text()), (b"a\nb".to_vec(), 0));
