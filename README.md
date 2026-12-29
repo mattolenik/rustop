@@ -1077,8 +1077,8 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   too, so the page takes it away again there with an outer gap as wide the other way, on every
   side but, with the space under the bar switched on, the top. Each gap is set for the
   workspaces that are open and for the ones opened later.
-  Windows one above the other are sent 3 px less space than windows side by side (none at all for
-  a setting of 3 px or less), because each window's top 3 px are its border's and empty unless it
+  Windows one above the other are sent 3 px less space than windows side by side (no space down at all
+  for a setting of 3 px or less), because each window's top 3 px are its border's and empty unless it
   is focused or under the pointer. This takes `gaps inner_vertical`, a command of Matt's swayfx
   fork; a sway without it refuses it and keeps one space for both directions.
 
