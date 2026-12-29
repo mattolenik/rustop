@@ -3,7 +3,8 @@
 A desktop for [sway](https://swaywm.org/) in small native programs: a status bar, a launcher
 and window switcher, a notification daemon, a settings app, and a set of popups the bar opens
 (calendar, weather, volume, Wi-Fi, Bluetooth, AirDrop, brightness, processes, messages, Signal,
-mouse, themes, about this computer). Everything
+mouse, themes, about this computer), and the dialogs that scripts and other applications ask for.
+Everything
 is Rust with [egui](https://github.com/emilk/egui). They share one base16
 [colour theme](#themes) that you can switch while they run, by hand or at sunrise and sunset,
 and are built to use no CPU while they sit idle.
@@ -32,7 +33,8 @@ off-screen sway with sample data.
   [wifi-panel](#wifi-panel) · [bluetooth-panel](#bluetooth-panel) ·
   [airdrop-panel](#airdrop-panel) · [blueferry-panel](#blueferry-panel) ·
   [signal-panel](#signal-panel) · [maccel-panel](#maccel-panel) · [about-computer](#about-computer) ·
-  [system-settings](#system-settings) · [theme-panel](#theme-panel) · [themed](#themed)
+  [system-settings](#system-settings) · [theme-panel](#theme-panel) · [themed](#themed) ·
+  [rustop-dialog](#rustop-dialog)
 - [Built for one machine](#built-for-one-machine)
 - [Development](#development)
 
@@ -58,6 +60,7 @@ off-screen sway with sample data.
 | [system-settings](#system-settings) | The settings app: themes, what the bar shows, and how windows look | The bar's ♣ menu, or Settings… in the bar's right-click menu |
 | [theme-panel](#theme-panel) | Picks the light and dark schemes and which is in use | The bar's theme item |
 | [themed](#themed) | Theme daemon: switches the scheme, tells the desktop light or dark, and can make [other apps follow](#other-apps-follow) | Started by systemd; a Unix socket |
+| [dialog](#rustop-dialog) | `rustop-dialog`: message boxes, lists, the file picker and other dialogs, in place of zenity, qarma and kdialog, and for the desktop portal | A script or an application asks for one |
 | `rustop-common` | Not a program: the library the others are built with (colour themes, and the code and scripts more than one of them needs) | |
 | `rustop-skill` | Not a program: the Claude skill and templates for writing or changing a widget | |
 
@@ -110,6 +113,7 @@ program behind it is installed.
 | system-settings | `swaymsg` | `themed`'s socket; the bar's `layout.json` and its socket; sway IPC; `windows` and `sway-settings` in `~/.config/rustop/` |
 | theme-panel | `swaymsg` | `themed`'s socket |
 | themed | `gsettings`, `swaymsg` (for the window settings); for [other apps](#other-apps-follow) also `systemctl`, `sha1sum`, `plasma-apply-colorscheme` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
+| rustop-dialog | The real `zenity`, `qarma` or `kdialog`, if installed, for [what it hands over](#rustop-dialog) | The notification daemon on D-Bus, for the notification modes. For the [portal steps](#install): the session D-Bus and xdg-desktop-portal, with its gtk backend for the rest |
 
 Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
 `wireplumber` (`wpctl`), `playerctl`, `pavucontrol`, `ddcutil`, `bluez-utils`, `vdirsyncer`,
@@ -209,6 +213,37 @@ Other apps follow on, GTK 4 and libadwaita apps take a new scheme only when they
 the steps done,
 stopping `themed` makes the portal fall back to the gtk backend at once.
 
+**rustop's dialogs in the desktop portal (optional).** With these steps, applications that ask the
+portal for a file chooser, a permission prompt or an "Open with…" list get
+[rustop-dialog](#rustop-dialog)'s. From the repository root:
+
+```sh
+make install-dialog
+install -Dm644 dialog/assets/rustop-dialog.portal ~/.local/share/xdg-desktop-portal/portals/rustop-dialog.portal
+install -Dm644 dialog/assets/org.freedesktop.impl.portal.desktop.rustop_dialog.service ~/.local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.rustop_dialog.service
+# add the three lines below to ~/.config/xdg-desktop-portal/sway-portals.conf, then:
+systemctl --user restart xdg-desktop-portal
+```
+
+- The three lines go under `[preferred]`. They are in
+  [sway-portals.conf](themed/portal/sway-portals.conf), so if you install that file with themed's
+  steps above you have them; if you installed it before they were there, add them to your own copy:
+
+  ```
+  org.freedesktop.impl.portal.FileChooser=rustop-dialog;gtk
+  org.freedesktop.impl.portal.Access=rustop-dialog;gtk
+  org.freedesktop.impl.portal.AppChooser=rustop-dialog;gtk
+  ```
+
+- The service file names `/home/matt/.local/bin/rustop-dialog`; change the path for another user.
+- The restart ends a running screen share or an open file dialog, as above.
+- To undo it, take the three lines out and restart the portal again.
+
+**The dialog shims.** `make install-dialog` also puts `zenity`, `qarma` and `kdialog` in
+`~/.local/bin/rustop/`. The bar and woodhouse give that folder to what they start, so after the first
+install put in their current builds too (`make install-statusbar install-woodhouse`) and restart both
+once. To undo it, delete the folder.
+
 ## Sway setup
 
 sway's `PATH` does not include `~/.local/bin`, so use absolute paths.
@@ -255,6 +290,8 @@ for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resi
 for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move position center
 # The settings app is a window of its own: not sticky, so a click on the bar leaves it open
 for_window [app_id="me.olenik.system-settings"] floating enable, resize set 860 640, move position center
+# Dialogs size themselves; not sticky either, so a click on the bar leaves one open
+for_window [app_id="me.olenik.rustop-dialog"] floating enable, move position center
 ```
 
 The bar's line starts [themed](#themed) and waits until it is ready, so the scheme to use is
@@ -276,8 +313,8 @@ would try again every 5 seconds, each time making every program read its colours
 
 ## How the popups behave
 
-Every popup (all products except statusbar, woodhouse, notifications, themed and system-settings,
-which is a window of its own) follows the same rules:
+Every popup (all products except statusbar, woodhouse, notifications, themed, and system-settings and
+rustop-dialog, which open windows of their own) follows the same rules:
 
 - **One instance.** A second copy exits at once; the lock is `$XDG_RUNTIME_DIR/<name>.lock`.
 - **Toggle.** `<name>-toggle` closes the popup if it is open and starts it otherwise. The bar
@@ -1100,6 +1137,57 @@ the running one does not answer, it exits with status 1 and one line in its log.
 by hand and then start the systemd unit, the unit's instance exits, and systemd retries it every 5
 seconds until you stop the one you started.
 
+## rustop-dialog
+
+The dialogs that scripts and other applications ask for, in rustop's look. It stands in for `zenity`,
+`qarma` and `kdialog`, with their options, output and exit codes, and answers the desktop portal's
+requests for a file chooser, a permission prompt and an "Open with…" list. Its folder is `dialog/`.
+
+| Alert | Checklist |
+|---|---|
+| ![A question with Keep and Delete](dialog/docs/screenshots/alert.png) | ![A checklist with a filter above it](dialog/docs/screenshots/checklist.png) |
+
+**How it is reached.** `rustop-dialog zenity`, `rustop-dialog qarma` or `rustop-dialog kdialog`,
+followed by that program's own arguments. Scripts need no change: programs started from the
+[statusbar](#statusbar) or [woodhouse](#woodhouse) find shims with the three names first in their
+`PATH`, in `~/.local/bin/rustop/`. Elsewhere, a terminal opened by a sway key binding included, the
+real programs run. The portal part needs [its own steps](#install).
+
+**What it shows.** Message boxes, text, password and number entry, lists (plain, check, radio, with
+pictures), progress, a slider, a calendar, a colour picker, a text or a picture, forms, and the file
+picker. Enter presses the outlined button and Escape closes; a click on another window does not.
+The notification modes of zenity and kdialog go to the notification daemon.
+
+![The file picker with a picture selected and its preview at the right](dialog/docs/screenshots/open.png)
+
+| In the file picker, to | Do this |
+|---|---|
+| Filter the folder | Type; Escape clears it |
+| Go to a path | Type `/` or `~`, or press Ctrl+L; Tab completes |
+| Go back, go up | Alt+Left, Alt+Up |
+| Show hidden files | Ctrl+H |
+| Bookmark the folder shown | Ctrl+D; right-click a bookmark to remove it |
+
+The bookmarks are GTK's own. One selected picture is previewed at the right. When saving there is a
+name field and a **New folder** button, and replacing a file is always asked about.
+
+![The file picker saving a file](dialog/docs/screenshots/save.png)
+
+**What it writes:** the last folder used, in `~/.local/state/rustop-dialog/last-folder`; GTK's
+bookmarks file (`~/.config/gtk-3.0/bookmarks`) when you change one; the KDE config file named by
+kdialog's `--dontagain`; and a new folder you ask for.
+
+**Handed to the real program**, if it is installed: qarma's `--font-selection` and `--dzen`, kdialog's
+`--geticon`, and every call when no window can be opened.
+
+**Limits.** Qt and KDE applications with `QT_QPA_PLATFORMTHEME=kde` keep KDE's file dialog. A dialog is
+centred on the screen, not tied to the window that asked. Extra options an application adds to the
+portal's dialogs are not shown. Not tried yet: the real portal in front of it, Chromium and
+Firefox, and Steam, spotify-launcher, umu-launcher, protontricks and winetricks with the shims.
+
+All the limits, what else is not verified, and the comparison with the real zenity and kdialog:
+[dialog/README.md](dialog/README.md).
+
 ## Built for one machine
 
 These were written for one desktop, and some of that is still in the code. To use them
@@ -1107,7 +1195,7 @@ elsewhere, expect to change:
 
 - **Paths.** The bar runs `/home/matt/.local/bin/<name>-toggle`, `/home/matt/.local/bin/woodhouse`
   and `/home/matt/.config/sway/scripts/new-workspace.sh` (`statusbar/src/actions.rs`). The
-  notifications D-Bus service file names the same home folder.
+  D-Bus service files of notifications and rustop-dialog name the same home folder.
 - **Screen.** The `for_window` positions are for one 5120×1440 output.
 - **Network devices.** The bar reads Wi-Fi from `wlan0` and the cable from `enp4s0`
   (`statusbar/src/net.rs`).
@@ -1119,15 +1207,18 @@ elsewhere, expect to change:
 
 - **Layout.** One folder per product: `src/`, `scripts/` (the toggle and detach scripts),
   `docs/screenshots/`, and often `docs/superpowers/` with the design notes and plans it was
-  built from. Eleven products have a README of their own with more detail than this manual.
+  built from. Twelve products have a README of their own with more detail than this manual.
   `rustop-common/` is the library they all depend on by path.
 - **Shared code lives in `rustop-common`, not in copies.** Besides the colour themes it holds
   the single-instance lock (`single_instance`), closing a popup when it loses focus (`Focus`),
   the XDG folders and `write_atomic` (`dirs`), the Close, Detach, Back and on/off buttons
   (`chrome`), a command runner with a time limit (`run`), Bluetooth state (`bt`), sway IPC
-  (`sway`), the session and power commands (`power`) and the window settings (`windows`,
-  `sway_settings`). Three parts are Cargo features, so only the programs that need them build their
-  dependencies: `bar` (the bar's layout file and socket messages), `icons` (app-icon lookup, SVG and PNG loading) and `layer` (pointer input,
+  (`sway`), the session and power commands (`power`), the window settings (`windows`,
+  `sway_settings`) and the environment that lets a started program find the dialog shims
+  (`launch_env`). Four parts are Cargo features, so only the programs that need them build their
+  dependencies: `bar` (the bar's layout file and socket messages), `icons` (app-icon lookup, SVG and PNG loading),
+  `dialogs` (what dialogs are drawn with: markup text, alert icons and buttons, the list, the month
+  grid, the progress bar, pictures and the file picker) and `layer` (pointer input,
   dma-buf capture support and a test helper for the layer-shell programs). Before writing a
   helper in a widget, look there; when a second widget needs one, move it there.
 - **One toggle script, one detach script.** `rustop-common/scripts/rustop-toggle` and
