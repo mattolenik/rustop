@@ -24,6 +24,7 @@ off-screen sway with sample data.
 - [Requirements](#requirements)
 - [Build and test](#build-and-test)
 - [Install](#install)
+- [The Rustop session](#the-rustop-session)
 - [Sway setup](#sway-setup)
 - [How the popups behave](#how-the-popups-behave)
 - [Themes](#themes)
@@ -95,7 +96,7 @@ program behind it is installed.
 
 | Product | Programs it runs | Services and files |
 |---|---|---|
-| statusbar | `nmcli`, `pactl`, `wpctl`, `ddcutil`, `sunsetr`, `setsid`, the `*-toggle` scripts, `~/.config/sway/scripts/new-workspace.sh` (the + button; not in this repository), `woodhouse`, `system-settings`; from the ♣ menu `swaylock`, `systemctl`, `swaymsg`, `busctl` | sway IPC, `weatherd`'s socket, the notification daemon on D-Bus, systemd-logind, `/proc`, `/sys/class/rfkill` |
+| statusbar | `nmcli`, `pactl`, `wpctl`, `ddcutil`, `sunsetr`, `setsid`, the `*-toggle` scripts, `rustop-new-workspace` (the + button; from `wm/`), `woodhouse`, `system-settings`; from the ♣ menu `swaylock`, `systemctl`, `swaymsg`, `busctl` | sway IPC, `weatherd`'s socket, the notification daemon on D-Bus, systemd-logind, `/proc`, `/sys/class/rfkill` |
 | woodhouse | `wl-copy`, `wl-paste`, `fd`, `plocate`, `firefox`, `xdg-open`, `busctl`, `systemctl`, `systemd-run`, `setsid`, `swaymsg`, `swaylock`; `ghostty` for terminal apps | sway IPC; the European Central Bank's daily rates over HTTPS |
 | notifications | `busctl` (toggle script) | Session D-Bus, name `org.freedesktop.Notifications` |
 | activity-monitor | | `/proc`, `/sys/block`, `/etc/passwd` |
@@ -259,9 +260,43 @@ if [ "$XDG_SESSION_DESKTOP" = sway ] && [ -d "$HOME/.local/bin/rustop" ]; then
 fi
 ```
 
+## The Rustop session
+
+rustop is a desktop of its own at the login screen: an entry named **Rustop** beside Sway. It runs
+sway with rustop's own config, [wm/sway/config](wm/sway/config), which is the whole of it: look,
+input, keys, workspaces, window rules and what starts with the session. It never reads
+`~/.config/sway/config`, so a plain Sway session and rustop no longer share a file.
+
+```sh
+make install-wm
+sudo install -Dm644 wm/rustop.desktop /usr/share/wayland-sessions/rustop.desktop
+```
+
+`make install-wm` installs, and prints the second line, which needs root once (a greeter can only
+list a session file outside your home folder):
+
+| File | What it is |
+|---|---|
+| `~/.local/bin/rustop-session` | What the greeter runs. It puts the [dialog shims](#rustop-dialog) first in `PATH` for every program of the session, sets `GTK_USE_PORTAL=1`, names the desktop `rustop` and starts sway with the config below |
+| `~/.local/share/rustop/sway/config` | The config. Replaced by every install: don't edit it |
+| `~/.config/rustop/sway.d/*.conf` | Yours: read last, so a key bound again there replaces rustop's. The folder is made empty and never written again |
+| `~/.config/xdg-desktop-portal/rustop-portals.conf` | Which portal backend answers what in this session: as `sway-portals.conf` in the [portal steps](#install), under the session's own name |
+| `~/.local/bin/rustop-new-workspace`, `rustop-screenshot` | The bar's + button, and the Print keys |
+
+- At the greeter, pick Rustop from the session list (F3 in tuigreet; with `--remember-user-session`
+  it stays picked). Sway is still there beside it, and is the way back if a change to the config
+  breaks the session.
+- The session is `rustop:sway:wlroots` to programs that ask (`XDG_CURRENT_DESKTOP`), so what
+  looks for sway or wlroots still finds it.
+- After changing `wm/sway/config`: `make test-wm` (sway checks the file without starting anything),
+  `make install-wm`, then Super+Shift+C.
+- The off-screen test sway takes its look and window rules from this file in the checkout.
+
 ## Sway setup
 
-sway's `PATH` does not include `~/.local/bin`, so use absolute paths.
+To run rustop under a sway you start yourself, with your own config, these are the lines it needs;
+they are the same as in [wm/sway/config](wm/sway/config). sway's `PATH` does not include
+`~/.local/bin`, so use absolute paths.
 
 ```
 # The bar and the notification daemon, restarted two seconds after a crash.
@@ -1211,7 +1246,8 @@ These were written for one desktop, and some of that is still in the code. To us
 elsewhere, expect to change:
 
 - **Paths.** The bar runs `/home/matt/.local/bin/<name>-toggle`, `/home/matt/.local/bin/woodhouse`
-  and `/home/matt/.config/sway/scripts/new-workspace.sh` (`statusbar/src/actions.rs`). The
+  and `/home/matt/.local/bin/rustop-new-workspace` (`statusbar/src/actions.rs`), and
+  `wm/rustop.desktop` and `wm/sway/config` name the same folder. The
   D-Bus service files of notifications and rustop-dialog name the same home folder.
 - **Screen.** The `for_window` positions are for one 5120×1440 output.
 - **Network devices.** The bar reads Wi-Fi from `wlan0` and the cable from `enp4s0`

@@ -1,0 +1,20 @@
+#!/bin/sh
+# Starts the Rustop desktop: sway with rustop's own config, and nothing from ~/.config/sway.
+# The greeter runs this for the "Rustop" entry (rustop.desktop); arguments go on to sway.
+
+prefix=$(dirname "$0")/..
+
+# rustop's stand-ins for zenity, kdialog and qarma come first for every program of the session.
+if [ -d "$prefix/bin/rustop" ]; then
+    PATH="$(cd "$prefix/bin/rustop" && pwd):$PATH"
+    export PATH
+    # GTK 3 programs then ask the portal for the file chooser, which is rustop-dialog's.
+    export GTK_USE_PORTAL=1
+fi
+
+# The greeter sets these from rustop.desktop; started any other way, the session still has its name.
+export XDG_SESSION_DESKTOP=rustop
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-rustop:sway:wlroots}"
+case ":$XDG_CURRENT_DESKTOP:" in *:rustop:*) ;; *) XDG_CURRENT_DESKTOP="rustop:$XDG_CURRENT_DESKTOP" ;; esac
+
+exec sway -c "$prefix/share/rustop/sway/config" "$@"

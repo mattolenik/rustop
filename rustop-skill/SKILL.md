@@ -189,10 +189,10 @@ scripts/headless key               # Escape
 
 When done, source it once more and run `scripts/headless stop`.
 
-- It copies the `me.olenik.*` rules from `~/.config/sway/config` when it starts, but not
-  `focus_follows_mouse no`, without which `Focus` never closes a popup. To test that, or a widget
-  whose rule isn't in the config yet, append the lines to `$STATUSBAR_HEADLESS_DIR/sway.config`,
-  run `swaymsg reload`, then start the widget.
+- It copies the `me.olenik.*` rules from `wm/sway/config` in the checkout when it starts, but not
+  `focus_follows_mouse no`, without which `Focus` never closes a popup. To test that, append the
+  line to `$STATUSBAR_HEADLESS_DIR/sway.config`, run `swaymsg reload`, then start the widget. A
+  new widget's rule goes into `wm/sway/config` first; restart the off-screen sway to pick it up.
 - To run it through its toggle script, set `<NAME>_BIN` (`MY_PANEL_BIN`) to your build; without
   it the script starts the installed program. `<NAME>_DETACH` does the same for the Detach button.
 - It keeps the live D-Bus session. To run the bar, notifications or anything that acts on
@@ -211,7 +211,7 @@ installed `~/.local/bin/<name>-toggle`, so install the popup before you test its
 centres the popup under the item. Matt's saved layout puts an item it doesn't know at the left of
 the right side; he can move it with Rearrange.
 
-**sway** (`~/.dotfiles/config/sway/config`, linked into `~/.config`), beside the other rules:
+**sway** (`wm/sway/config`, the Rustop session's own config), beside the other rules:
 
 ```
 for_window [app_id="me.olenik.<name>"] floating enable, sticky enable, resize set W H, move position X 0
@@ -231,8 +231,11 @@ bindsym $mod+<key> exec ~/.local/bin/<name>-toggle
   never stash, checkout or restore, and commit only if he asks.
 - `~/.dotfiles/AGENTS.md` asks that `docs/linux-desktop/README.md` (hotkeys, bar items, window
   rules) be updated with any desktop change.
-- Validate with `sway -C -c ~/.dotfiles/config/sway/config`. The rule and key work only after a
+- Validate with `make test-wm`, then `make install-wm`. The rule and key work only after a
   reload of the live sway: ask Matt to press Super+Shift+C, or for leave to run `swaymsg reload`.
+- If `~/.dotfiles/config/sway/config` still has `me.olenik` rules, Matt also logs into plain Sway
+  with rustop in it: add the lines there too (the Dotfiles rules above apply), and validate with
+  `sway -C -c ~/.dotfiles/config/sway/config`.
 - Two sways run: the real one and a VNC one. `SWAYSOCK` in your shell may be stale or name the
   wrong one; the real one's `swaymsg -t get_outputs` shows 5120×1440 on a physical output, not
   `HEADLESS-1`.

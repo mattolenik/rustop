@@ -1,0 +1,238 @@
+# The Rustop desktop's sway config (swayfx): the whole of it. `rustop-session` starts sway with
+# this file; the session never reads ~/.config/sway/config. `make install-wm` replaces the installed
+# copy, so don't edit that one: your own lines go in ~/.config/rustop/sway.d/*.conf, read last.
+# Reload with Super+Shift+c.  Docs: man 5 sway
+
+### Variables
+set $mod Mod4
+set $left h
+set $down j
+set $up k
+set $right l
+set $term ghostty
+set $menu /home/matt/.local/bin/woodhouse apps
+
+### Look
+font pango:sans 10
+output * bg #000000 solid_color
+
+# Borders only *between* tiled windows, coloured like the background so they
+# look like gaps. Drag them with the mouse to resize. Hidden at screen edges.
+default_border pixel 4
+default_floating_border none
+hide_edge_borders both
+gaps inner 0
+
+#                       border    background text      indicator child_border
+client.focused          #45475a   #45475a    #ffffff   #000000   #000000
+client.focused_inactive #45475a   #45475a    #cdd6f4   #000000   #000000
+client.unfocused        #313244   #1e1e2e    #6c7086   #000000   #000000
+client.urgent           #f38ba8   #f38ba8    #1e1e2e   #f38ba8   #f38ba8
+
+### SwayFX (these lines need swayfx; plain sway refuses to load them)
+# Rounded corners on every window, tiled and floating, plus a soft shadow.
+corner_radius 8
+# without this, swayfx only rounds windows that have gaps around them (gaps are 0 here)
+smart_corner_radius enable
+shadows enable
+shadow_blur_radius 20
+shadow_color #0000007f
+
+### Input (natural scrolling everywhere, tap-to-click on touchpads)
+input type:pointer {
+    natural_scroll enabled
+}
+input type:touchpad {
+    natural_scroll enabled
+    tap enabled
+}
+
+### Launchers
+bindsym $mod+Return exec $term
+bindsym $mod+space exec $menu
+bindsym $mod+d exec $menu
+# Window switcher
+bindsym Mod1+Tab exec /home/matt/.local/bin/woodhouse windows
+bindsym Mod1+Shift+Tab exec /home/matt/.local/bin/woodhouse windows --prev
+bindsym $mod+Shift+v exec /home/matt/.local/bin/woodhouse clipboard
+
+### Session
+bindsym $mod+Shift+q kill
+# SIGTERM the focused window's process (plain `kill` above only asks the window to close)
+bindsym $mod+q exec kill -TERM $(swaymsg -t get_tree | jq '.. | select(.focused? == true) | .pid // empty')
+bindsym $mod+Shift+c reload
+bindsym $mod+Shift+e exec swaynag -t warning -m 'Exit sway? This will end your Wayland session.' -B 'Yes, exit sway' 'swaymsg exit'
+# Super+right-drag moves windows. Super+left-drag (resize) is disabled below;
+# resize by dragging the handles between windows instead.
+floating_modifier $mod inverse
+bindsym --whole-window $mod+button1 nop
+
+### Focus / move (vim keys or arrows)
+# Focus changes on click only, not when the pointer passes over a window; floating
+# popups (weather, fantical, activity-monitor) close when you click off them.
+focus_follows_mouse no
+bindsym $mod+$left focus left
+bindsym $mod+$down focus down
+bindsym $mod+$up focus up
+bindsym $mod+$right focus right
+bindsym $mod+Left focus left
+bindsym $mod+Down focus down
+bindsym $mod+Up focus up
+bindsym $mod+Right focus right
+
+bindsym $mod+Shift+$left move left
+bindsym $mod+Shift+$down move down
+bindsym $mod+Shift+$up move up
+bindsym $mod+Shift+$right move right
+bindsym $mod+Shift+Left move left
+bindsym $mod+Shift+Down move down
+bindsym $mod+Shift+Up move up
+bindsym $mod+Shift+Right move right
+
+### Workspaces
+bindsym $mod+1 workspace number 1
+bindsym $mod+2 workspace number 2
+bindsym $mod+3 workspace number 3
+bindsym $mod+4 workspace number 4
+bindsym $mod+5 workspace number 5
+bindsym $mod+6 workspace number 6
+bindsym $mod+7 workspace number 7
+bindsym $mod+8 workspace number 8
+bindsym $mod+9 workspace number 9
+bindsym $mod+0 workspace number 10
+bindsym $mod+Shift+1 move container to workspace number 1
+bindsym $mod+Shift+2 move container to workspace number 2
+bindsym $mod+Shift+3 move container to workspace number 3
+bindsym $mod+Shift+4 move container to workspace number 4
+bindsym $mod+Shift+5 move container to workspace number 5
+bindsym $mod+Shift+6 move container to workspace number 6
+bindsym $mod+Shift+7 move container to workspace number 7
+bindsym $mod+Shift+8 move container to workspace number 8
+bindsym $mod+Shift+9 move container to workspace number 9
+bindsym $mod+Shift+0 move container to workspace number 10
+
+### Layout
+bindsym $mod+b splith
+bindsym $mod+v splitv
+bindsym $mod+s layout stacking
+bindsym $mod+w layout tabbed
+bindsym $mod+e layout toggle split
+bindsym $mod+f fullscreen
+bindsym $mod+Shift+space floating toggle
+# (sway's default for this is Super+Space, which is the launcher here)
+bindsym $mod+Tab focus mode_toggle
+bindsym $mod+a focus parent
+
+### Scratchpad
+bindsym $mod+Shift+minus move scratchpad
+bindsym $mod+minus scratchpad show
+# tile the focused (shown) scratchpad window into the current workspace, removing it from the scratchpad
+bindsym $mod+Control+minus floating disable
+
+### Resize mode
+mode "resize" {
+    bindsym $left resize shrink width 10px
+    bindsym $down resize grow height 10px
+    bindsym $up resize shrink height 10px
+    bindsym $right resize grow width 10px
+    bindsym Left resize shrink width 10px
+    bindsym Down resize grow height 10px
+    bindsym Up resize shrink height 10px
+    bindsym Right resize grow width 10px
+    bindsym Return mode "default"
+    bindsym Escape mode "default"
+}
+bindsym $mod+r mode "resize"
+
+### Media / hardware keys
+bindsym --locked XF86AudioMute exec pactl set-sink-mute @DEFAULT_SINK@ toggle
+bindsym --locked XF86AudioLowerVolume exec wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%-
+bindsym --locked XF86AudioRaiseVolume exec wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
+bindsym --locked XF86AudioMicMute exec pactl set-source-mute @DEFAULT_SOURCE@ toggle
+bindsym --locked XF86AudioPlay exec playerctl play-pause
+bindsym --locked XF86AudioPause exec playerctl play-pause
+bindsym --locked XF86AudioPrev exec playerctl previous
+bindsym --locked XF86AudioNext exec playerctl next
+bindsym --locked XF86AudioStop exec playerctl stop
+bindsym --locked XF86MonBrightnessDown exec brightnessctl set 5%-
+bindsym --locked XF86MonBrightnessUp exec brightnessctl set 5%+
+
+### Screenshots (wm/scripts/rustop-screenshot; each one shows a notification, click a file one to open it)
+# Print = whole screen to ~/Pictures/Screenshots, Shift+Print = pick an area to the clipboard,
+# Ctrl+Print = pick an area to ~/Pictures/Screenshots
+bindsym Print exec ~/.local/bin/rustop-screenshot screen-file
+bindsym Shift+Print exec ~/.local/bin/rustop-screenshot area-clip
+bindsym Ctrl+Print exec ~/.local/bin/rustop-screenshot area-file
+
+### Window rules
+for_window [app_id="firefox" title="^Picture-in-Picture$"] floating enable, sticky enable
+for_window [class="steam" title="^(Friends List|Steam Settings|Steam - News.*)$"] floating enable
+for_window [window_role="pop-up"] floating enable
+for_window [window_type="dialog"] floating enable
+# fantical popup: coordinates are relative to the area below the bar; fixed for the single 5120x1440 output
+for_window [app_id="me.olenik.fantical"] floating enable, sticky enable, resize set 380 640, move position 4730 0
+# nmtui, opened from wifi-panel's Network settings
+for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move position center
+# shortcut: fixed position for the single 5120x1440 output
+for_window [app_id="me.olenik.wifi-panel"] floating enable, sticky enable, resize set 380 392, move position 3852 0
+# shortcut: fixed position for the single 5120x1440 output
+for_window [app_id="me.olenik.volume-panel"] floating enable, sticky enable, move position 4368 0
+# Brightness popup (statusbar brightness click); the bar moves it under the item. shortcut: fixed position for the single 5120x1440 output
+for_window [app_id="me.olenik.brightness-panel"] floating enable, sticky enable, move position 4368 0
+# Mouse acceleration popup (statusbar mouse click); the bar moves it under the item. shortcut: fixed position for the single 5120x1440 output
+for_window [app_id="me.olenik.maccel-panel"] floating enable, sticky enable, move position 4368 0
+# Activity monitor popup (statusbar CPU/memory click), right-aligned under the bar; fixed for the single 5120x1440 output
+for_window [app_id="me.olenik.activity-monitor"] floating enable, sticky enable, resize set 640 1100, move position 4470 0
+# Weather popup (statusbar weather click), right-aligned under the bar like fantical; fixed for the single 5120x1440 output
+for_window [app_id="me.olenik.weather"] floating enable, sticky enable, resize set 640 1000, move position 4470 0
+# About this computer popup (statusbar ♣ menu), at the bar's left end. shortcut: fixed position for the single 5120x1440 output
+for_window [app_id="me.olenik.about-computer"] floating enable, sticky enable, resize set 640 440, move position 10 0
+# System settings (statusbar ♣ menu): a window of its own, so not sticky: a click on the bar leaves it open
+for_window [app_id="me.olenik.system-settings"] floating enable, resize set 860 640, move position center
+# rustop-dialog (zenity, kdialog, qarma and portal dialogs): a window of its own, centred; it sizes itself
+for_window [app_id="me.olenik.rustop-dialog"] floating enable, move position center
+# Bluetooth popup (statusbar Bluetooth click); the bar moves it under the item. shortcut: fixed position for the single 5120x1440 output
+for_window [app_id="me.olenik.bluetooth-panel"] floating enable, sticky enable, resize set 380 128, move position 3852 0
+# AirDrop popup (statusbar AirDrop click); the bar moves it under the item. shortcut: fixed position for the single 5120x1440 output
+for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 98, move position 3852 0
+# Messages popup (statusbar Messages click, BlueFerry); the bar moves it under the item. shortcut: fixed position for the single 5120x1440 output
+for_window [app_id="me.olenik.blueferry-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
+# Signal popup (statusbar Signal click, signal-cli); the bar moves it under the item. shortcut: fixed position for the single 5120x1440 output
+for_window [app_id="me.olenik.signal-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
+for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resize set 400 640, move position 4710 0
+
+### Bar: statusbar
+# The loop restarts the bar 2 s after a crash; it ends when the bar exits 0 (sway gone, or already running).
+exec sh -c 'until /home/matt/.local/bin/statusbar; do sleep 2; done'
+# Window settings saved by System settings (gaps, borders, colours, effects): themed sends them to
+# this sway, at login and after a reload, once systemd knows its socket; it also applies the theme again.
+exec_always sh -c 'n=0; until systemctl --user show-environment | grep -qxF "SWAYSOCK=$SWAYSOCK" || [ $n -ge 25 ]; do n=$((n+1)); sleep 0.2; done; systemctl --user start themed.service; exec /home/matt/.local/bin/themed'
+# Notification daemon. Bubbles top right; its panel
+# opens from the bell at the bar's far right. Restarts 2 s after a crash, like the bar;
+# D-Bus also starts it on demand (~/.local/share/dbus-1/services/org.freedesktop.Notifications.service).
+# Not under the VNC sway: there is one daemon per D-Bus session, and that sway starts first,
+# so its copy would take the name and draw every bubble and the panel on the headless output.
+exec sh -c '[ "$WLR_BACKENDS" = headless ] || until /home/matt/.local/bin/notifications; do sleep 2; done'
+# Clicking a notification focuses its app, switching workspace if needed. sway's default
+# (urgent) only marks the window urgent, so the click seemed to do nothing.
+focus_on_window_activation focus
+# Night light (sunsetr; controls in brightness-panel). Not under the VNC sway: it shares
+# XDG_RUNTIME_DIR, sunsetr allows one instance there, and a headless output has no gamma to set.
+exec sh -c '[ "$WLR_BACKENDS" = headless ] || exec /home/matt/.local/bin/sunsetr'
+# Polkit auth agent (password prompts for btrfs-assistant, etc.)
+exec /usr/lib/soteria-polkit/soteria
+
+# Tell systemd and D-Bus about this session, so services they start (the portal, themed, anything
+# D-Bus activates) open on this sway and know the desktop's name. In place of
+# /etc/sway/config.d/50-systemd-user.conf, which would call the desktop plain "sway".
+exec systemctl --user import-environment DISPLAY SWAYSOCK WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
+exec hash dbus-update-activation-environment 2>/dev/null && dbus-update-activation-environment --systemd DISPLAY SWAYSOCK WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
+
+# Woodhouse (launcher/switcher daemon); one per sway, restarted on demand by `woodhouse apps|windows`
+exec /home/matt/.local/bin/woodhouse daemon
+
+# Quick-add calendar event (khal + vdirsyncer, rule-based parser)
+bindsym $mod+c exec ~/.local/bin/fantical-toggle
+
+### Your own lines: read last, so a key bound again there replaces the one above
+include ~/.config/rustop/sway.d/*.conf

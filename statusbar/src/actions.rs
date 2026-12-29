@@ -46,7 +46,7 @@ pub fn ws_next() -> Action {
     Action::Sway("workspace next_on_output".into())
 }
 pub fn ws_new(take: bool) -> Action {
-    let script = "/home/matt/.config/sway/scripts/new-workspace.sh";
+    let script = "/home/matt/.local/bin/rustop-new-workspace";
     if take { exec(&[script, "move"]) } else { exec(&[script]) }
 }
 pub fn scratch_click(w: &ScratchWin) -> Action {
@@ -161,7 +161,7 @@ mod tests {
         assert_eq!(ws_move_here("3"), sway("move container to workspace \"3\""));
         assert_eq!(ws_prev(), sway("workspace prev_on_output"));
         assert_eq!(ws_next(), sway("workspace next_on_output"));
-        let nw = "/home/matt/.config/sway/scripts/new-workspace.sh";
+        let nw = "/home/matt/.local/bin/rustop-new-workspace";
         assert_eq!(ws_new(false), exec(&[nw]));
         assert_eq!(ws_new(true), exec(&[nw, "move"]));
         assert_eq!(scratch_click(&win(false)), sway("[con_id=7] scratchpad show"));
