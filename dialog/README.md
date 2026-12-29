@@ -133,8 +133,7 @@ folder you ask for. The chosen files themselves are the caller's to write.
   above all.
 - Not seen on screen: the mouse wheel; Ctrl+click and Shift+click, Ctrl+H, Ctrl+D, Alt+Left, Alt+Up
   and the devices in the file picker (their code has tests, the wheel has none); kdialog's
-  `--newpassword` and `--imginputbox`; a click on a notification shown by the real daemon; `qdbus`
-  with kdialog's progress bar (`busctl` was used).
+  `--newpassword` and `--imginputbox`; a click on a notification shown by the real daemon.
 - What [the catalogue](docs/superpowers/research/2026-12-28-cli-contracts.md) of the three command
   lines lists as not checked, at the end of each of its parts.
 

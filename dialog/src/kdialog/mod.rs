@@ -161,7 +161,14 @@ pub fn main(args: &[OsString]) -> i32 {
                 }
             };
         }
-        Action::Progress { text, title, total } => return progress::start(&text, &title, total),
+        Action::Progress { text, title, total } => {
+            let Err(failed) = progress::start(&text, &title, total) else { return 0 };
+            if failed == progress::Failed::NoWindow {
+                handover::exec("kdialog", args);
+            }
+            complain(&format!("kdialog: {failed}\n"));
+            return 1;
+        }
         Action::HandOver => {
             let e = handover::exec("kdialog", args);
             if e.kind() != io::ErrorKind::NotFound {
