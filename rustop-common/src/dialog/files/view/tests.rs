@@ -508,3 +508,19 @@ fn sorting_back_and_up_choose_nothing() {
         assert_eq!(w.picker.accept(), Some(vec![w.at(folder)]));
     }
 }
+
+#[test]
+fn accepting_nothing_says_so() {
+    for mode in [Mode::Open, Mode::OpenMany] {
+        let mut w = Window::new("nothing", mode, None);
+        assert_eq!(w.picker.accept(), None);
+        assert_eq!(w.picker.message.as_deref(), Some("Nothing is selected: choose a file first"));
+        // And it goes once there is something.
+        w.click(w.row(1), 1, Modifiers::NONE);
+        assert_eq!(w.picker.message, None);
+        assert!(w.picker.accept().is_some());
+    }
+    // There it means the folder shown.
+    let mut w = Window::new("nothing", Mode::Folder, None);
+    assert!(w.picker.accept().is_some() && w.picker.message.is_none());
+}

@@ -248,6 +248,9 @@ impl Picker {
         }
         let paths = self.model.answer(&self.name);
         if !self.saving() {
+            if paths.is_none() {
+                self.message = Some("Nothing is selected: choose a file first".into());
+            }
             return paths;
         }
         let Some(paths) = paths else {
