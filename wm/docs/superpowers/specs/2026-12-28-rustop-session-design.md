@@ -26,12 +26,14 @@ calls marked "my call" were not put to him first.
   cannot read a session file in a home folder of mode 700, hence the one root step.
 - **`wm/rustop-session`**: puts `~/.local/bin/rustop` first in `PATH` (only if it exists) and sets
   `GTK_USE_PORTAL=1` with it, names the desktop `rustop`, and runs sway with the config below. It
-  finds everything relative to its own place, so `PREFIX` works.
+  finds the shims and the config relative to its own place; the config, the bar and the session
+  file still name `~/.local/bin`, so another `PREFIX` is only half honoured.
 - **`wm/sway/config`**, installed to `~/.local/share/rustop/sway/config`: Matt's config of that day,
   moved in whole. Changed only where it pointed at the regular config: the screenshot keys run
   `rustop-screenshot`, and `include /etc/sway/config.d/*` became two lines of its own that pass the
   session's environment to systemd and D-Bus with the desktop's real name (the system's file calls
-  it plain `sway`). It ends with `include ~/.config/rustop/sway.d/*.conf`.
+  it plain `sway`), and not under a headless sway, so the VNC desktop can use this config without
+  taking the session over. It ends with `include ~/.config/rustop/sway.d/*.conf`.
 - **`wm/scripts/`**: `rustop-new-workspace` (the bar's + button) and `rustop-screenshot`, moved
   from `~/.config/sway/scripts/` and installed to `~/.local/bin`. The bar runs the first by its new
   path.

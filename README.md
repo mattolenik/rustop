@@ -268,19 +268,21 @@ input, keys, workspaces, window rules and what starts with the session. It never
 `~/.config/sway/config`, so a plain Sway session and rustop no longer share a file.
 
 ```sh
-make install-wm
+make install-wm install-statusbar
 sudo install -Dm644 wm/rustop.desktop /usr/share/wayland-sessions/rustop.desktop
 ```
 
-`make install-wm` installs, and prints the second line, which needs root once (a greeter can only
-list a session file outside your home folder):
+The bar goes in with it because its + button runs a script that `wm` installs: a bar from before
+this session still runs the one in `~/.config/sway/scripts/`. Restart the bar afterwards.
+`make install-wm` installs these, and prints the `sudo` line, which needs root once (a greeter can
+only list a session file outside your home folder):
 
 | File | What it is |
 |---|---|
 | `~/.local/bin/rustop-session` | What the greeter runs. It puts the [dialog shims](#rustop-dialog) first in `PATH` for every program of the session, sets `GTK_USE_PORTAL=1`, names the desktop `rustop` and starts sway with the config below |
 | `~/.local/share/rustop/sway/config` | The config. Replaced by every install: don't edit it |
-| `~/.config/rustop/sway.d/*.conf` | Yours: read last, so a key bound again there replaces rustop's. The folder is made empty and never written again |
-| `~/.config/xdg-desktop-portal/rustop-portals.conf` | Which portal backend answers what in this session: as `sway-portals.conf` in the [portal steps](#install), under the session's own name |
+| `~/.config/rustop/sway.d/*.conf` | Yours: read last. To replace one of rustop's keys write `bindsym --no-warn …` (sway otherwise warns at every login), with `--locked` where rustop's line has it. The folder is made empty and never written again. System settings and the popups read only the main config, so a setting changed here does not show there |
+| `~/.config/xdg-desktop-portal/rustop-portals.conf` | Which portal backend answers what in this session: as `sway-portals.conf` in the [portal steps](#install), under the session's own name. Replaced by every install too |
 | `~/.local/bin/rustop-new-workspace`, `rustop-screenshot` | The bar's + button, and the Print keys |
 
 - At the greeter, pick Rustop from the session list (F3 in tuigreet; with `--remember-user-session`
@@ -295,8 +297,9 @@ list a session file outside your home folder):
 ## Sway setup
 
 To run rustop under a sway you start yourself, with your own config, these are the lines it needs;
-they are the same as in [wm/sway/config](wm/sway/config). sway's `PATH` does not include
-`~/.local/bin`, so use absolute paths.
+they are the same as in [wm/sway/config](wm/sway/config), except that the Rustop session passes its
+environment to systemd by itself and your config keeps `include /etc/sway/config.d/*` for that.
+sway's `PATH` does not include `~/.local/bin`, so use absolute paths.
 
 ```
 # The bar and the notification daemon, restarted two seconds after a crash.

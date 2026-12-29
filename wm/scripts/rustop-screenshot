@@ -1,9 +1,9 @@
 #!/bin/sh
 # Take a screenshot with grim and announce it with a notification.
 #
-#   screenshot.sh screen-file   whole screen  -> ~/Pictures/Screenshots/<timestamp>.png
-#   screenshot.sh area-file     drag an area  -> ~/Pictures/Screenshots/<timestamp>.png
-#   screenshot.sh area-clip     drag an area  -> clipboard
+#   rustop-screenshot screen-file   whole screen  -> ~/Pictures/Screenshots/<timestamp>.png
+#   rustop-screenshot area-file     drag an area  -> ~/Pictures/Screenshots/<timestamp>.png
+#   rustop-screenshot area-clip     drag an area  -> clipboard
 #
 # File notifications show the path; clicking the notification opens the image
 # in the default viewer (xdg-open). Cancelling the area selection (Esc) does nothing.

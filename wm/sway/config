@@ -225,8 +225,9 @@ exec /usr/lib/soteria-polkit/soteria
 # Tell systemd and D-Bus about this session, so services they start (the portal, themed, anything
 # D-Bus activates) open on this sway and know the desktop's name. In place of
 # /etc/sway/config.d/50-systemd-user.conf, which would call the desktop plain "sway".
-exec systemctl --user import-environment DISPLAY SWAYSOCK WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
-exec hash dbus-update-activation-environment 2>/dev/null && dbus-update-activation-environment --systemd DISPLAY SWAYSOCK WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
+# Not under a headless sway (VNC): it would point the whole user session at its own output.
+exec sh -c '[ "$WLR_BACKENDS" = headless ] || systemctl --user import-environment DISPLAY SWAYSOCK WAYLAND_DISPLAY XDG_CURRENT_DESKTOP'
+exec sh -c '[ "$WLR_BACKENDS" = headless ] || ! hash dbus-update-activation-environment 2>/dev/null || dbus-update-activation-environment --systemd DISPLAY SWAYSOCK WAYLAND_DISPLAY XDG_CURRENT_DESKTOP'
 
 # Woodhouse (launcher/switcher daemon); one per sway, restarted on demand by `woodhouse apps|windows`
 exec /home/matt/.local/bin/woodhouse daemon
@@ -234,5 +235,6 @@ exec /home/matt/.local/bin/woodhouse daemon
 # Quick-add calendar event (khal + vdirsyncer, rule-based parser)
 bindsym $mod+c exec ~/.local/bin/fantical-toggle
 
-### Your own lines: read last, so a key bound again there replaces the one above
+### Your own lines: read last. To replace a key bound above, write `bindsym --no-warn …` (sway
+### otherwise warns at every login) and repeat `--locked` where the line above has it.
 include ~/.config/rustop/sway.d/*.conf

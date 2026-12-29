@@ -2,7 +2,7 @@
 # Starts the Rustop desktop: sway with rustop's own config, and nothing from ~/.config/sway.
 # The greeter runs this for the "Rustop" entry (rustop.desktop); arguments go on to sway.
 
-prefix=$(dirname "$0")/..
+prefix=$(dirname "$(readlink -f "$0")")/..
 
 # rustop's stand-ins for zenity, kdialog and qarma come first for every program of the session.
 if [ -d "$prefix/bin/rustop" ]; then
