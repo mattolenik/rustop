@@ -1,7 +1,7 @@
 //! Picture files: svg, png, jpg, webp and gif (its first frame).
 
 use crate::icons;
-use egui::{Color32, ColorImage};
+use egui::{Color32, ColorImage, Vec2};
 use image::{DynamicImage, ImageDecoder, ImageReader, metadata::Orientation};
 use std::path::Path;
 
@@ -42,6 +42,11 @@ pub fn size(path: &Path, max_side: u32) -> Result<[f32; 2], String> {
     use Orientation::*;
     let turned = matches!(decoder.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH));
     Ok(if turned { [h, w] } else { [w, h] })
+}
+
+/// The size to draw a picture of `size` at: all of it within `most`, and never larger than it is.
+pub fn fit(size: Vec2, most: Vec2) -> Vec2 {
+    size * (most / size.max(Vec2::splat(1.0))).min_elem().min(1.0)
 }
 
 /// As `icons::load` tells them apart.
@@ -87,6 +92,12 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_picture_fits_whole_and_never_grows() {
+        let fit = |w, h| fit(egui::vec2(w, h), egui::vec2(100.0, 50.0));
+        assert_eq!([fit(200.0, 50.0), fit(100.0, 200.0), fit(10.0, 5.0), fit(0.0, 0.0)], [[100.0, 25.0], [25.0, 50.0], [10.0, 5.0], [0.0, 0.0]].map(egui::Vec2::from));
     }
 
     #[test]

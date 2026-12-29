@@ -3,6 +3,7 @@ mod handover;
 mod kdialog;
 mod notify;
 mod portal;
+mod process;
 mod request;
 mod text;
 mod zenity;

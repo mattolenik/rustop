@@ -9,9 +9,9 @@ mod progress;
 
 pub use progress::helper as progress_helper;
 
+use crate::process::{complain, print, today};
 use crate::request::{Dialog, Fail, Kind};
 use crate::{app, handover, notify};
-use chrono::Datelike;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
@@ -106,16 +106,6 @@ pub fn parse(args: &[OsString], env: &Env) -> Result<Invocation, Fail> {
     })
 }
 
-fn complain(text: &str) {
-    let _ = io::stderr().write_all(text.as_bytes());
-}
-
-/// Whoever reads the output may be gone.
-fn print(bytes: &[u8]) {
-    let mut stdout = io::stdout().lock();
-    let _ = stdout.write_all(bytes).and_then(|()| stdout.flush());
-}
-
 /// Makes `text` what stdin has to say, for the program that takes over after it was read.
 fn give_back(text: &str) {
     // SAFETY: it only makes a new file, whose descriptor is ours.
@@ -131,12 +121,11 @@ fn give_back(text: &str) {
 
 /// The process: parse, show, print, exit code.
 pub fn main(args: &[OsString]) -> i32 {
-    let now = chrono::Local::now();
     let env = Env {
         cwd: &std::env::current_dir().unwrap_or_else(|_| "/".into()),
         home: &std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
         config: &rustop_common::config_dir(),
-        today: (now.year(), now.month(), now.day()),
+        today: today(),
         open: &|path| Ok(if path == Path::new("-") { Box::new(io::stdin()) as Box<dyn Read> } else { Box::new(File::open(path)?) }),
         is_dir: &Path::is_dir,
     };

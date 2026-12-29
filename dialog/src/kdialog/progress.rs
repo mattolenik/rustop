@@ -1,7 +1,7 @@
 //! `--progressbar`: a detached copy of this program shows the bar, and scripts drive it over D-Bus.
 
-use super::{complain, print};
 use crate::app::{self, Feeder};
+use crate::process::{complain, print};
 use crate::request::{Button, Dialog, How, Kind, Text, Update};
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;

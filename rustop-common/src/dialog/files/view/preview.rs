@@ -3,7 +3,8 @@
 use super::super::worker::Picture;
 use super::{PathBuf, Picker, Req, cur, modified};
 use crate::dialog::files::size_text;
-use egui::{RichText, TextureHandle, Vec2, vec2};
+use crate::dialog::picture::fit;
+use egui::{RichText, TextureHandle, vec2};
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -51,8 +52,7 @@ impl Picker {
         let mut size = None;
         match &preview.result {
             Some(Ok((texture, own))) => {
-                let shown = texture.resolution_vec2();
-                let fit = shown * (most / shown.max(Vec2::splat(1.0))).min_elem().min(1.0);
+                let fit = fit(texture.resolution_vec2(), most);
                 ui.vertical_centered(|ui| ui.add(egui::Image::new(texture).fit_to_exact_size(fit).corner_radius(5).alt_text(&*name)));
                 size = Some(format!("{} × {}", own[0], own[1]));
             }

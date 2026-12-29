@@ -1,8 +1,9 @@
 //! What a dialog reads from stdin.
 
 use super::args::SPACE;
-use super::{Dialect, build, complain};
+use super::{Dialect, build};
 use crate::app::Feeder;
+use crate::process::complain;
 use crate::request::{Text, Update};
 use crate::text::compress;
 use std::io::{BufRead, ErrorKind};

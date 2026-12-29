@@ -159,9 +159,7 @@ fn grid(ui: &mut egui::Ui, date: &mut (i32, u32, u32), today: (i32, u32, u32), w
         keys.request_focus();
         ui.ctx().request_repaint(); // it gets the keys from its next frame on
     }
-    // Else egui moves the focus with the arrow keys.
-    let filter = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
-    ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+    super::lock_arrows(ui, id, true);
     accepted || (focused && ui.input(|i| i.key_pressed(Key::Enter)))
 }
 

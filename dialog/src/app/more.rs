@@ -3,8 +3,8 @@
 use super::lines::{Lines, MOST};
 use super::simple::{EntryView, TEXT, accept, field_width, prompt, spans};
 use super::{Event, View, measuring};
+use crate::process::today;
 use crate::request::{Field, How, Kind, Text, Update, Value};
-use chrono::Datelike;
 use eframe::egui::{self, Key, RichText, TextureHandle, Vec2, vec2};
 use rustop_common::cur;
 use rustop_common::dialog::{calendar, frame, list, markup, picture, progress};
@@ -48,11 +48,6 @@ pub fn view(kind: &Kind) -> Option<Box<dyn View>> {
         Kind::Form { text, fields } => Box::new(FormView::new(text, fields)),
         _ => return None,
     })
-}
-
-fn today() -> (i32, u32, u32) {
-    let now = chrono::Local::now();
-    (now.year(), now.month(), now.day())
 }
 
 fn date_value((year, month, day): (i32, u32, u32)) -> Value {
@@ -286,14 +281,13 @@ impl View for PictureView {
             }
         }
         let most = vec2(PICTURE.x.min(ui.available_width()), PICTURE.y);
-        let fit = |size: Vec2| size * (most / size.max(Vec2::splat(1.0))).min_elem().min(1.0);
         ui.vertical_centered(|ui| match &self.picture {
             Some(Picture::Shown(texture)) => {
                 let name = self.path.file_name().unwrap_or_default().to_string_lossy();
-                ui.add(egui::Image::new(texture).fit_to_exact_size(fit(texture.resolution_vec2())).alt_text(name));
+                ui.add(egui::Image::new(texture).fit_to_exact_size(picture::fit(texture.resolution_vec2(), most)).alt_text(name));
             }
             Some(Picture::Loading(size, _)) => {
-                ui.allocate_space(fit(*size));
+                ui.allocate_space(picture::fit(*size, most));
             }
             Some(Picture::Failed(e)) => {
                 if ui.is_sizing_pass() {

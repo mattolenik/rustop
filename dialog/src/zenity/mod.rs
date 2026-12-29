@@ -6,13 +6,13 @@ mod build;
 mod feed;
 mod print;
 
+use crate::process::{complain, print, today};
 use crate::{app, handover, notify};
 use crate::request::{Dialog, Fail, How, Value};
 use args::{Mode, Read};
 use feed::Stdin;
-use chrono::Datelike;
 use std::ffi::OsString;
-use std::io::{BufReader, Write};
+use std::io::BufReader;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,10 +118,6 @@ pub fn parse(dialect: Dialect, args: &[OsString], env: &Env) -> Result<Invocatio
     }
 }
 
-fn complain(text: &str) {
-    let _ = std::io::stderr().write_all(text.as_bytes());
-}
-
 fn stdin() -> impl std::io::BufRead {
     BufReader::with_capacity(1 << 16, std::io::stdin().lock())
 }
@@ -188,14 +184,8 @@ fn notify(dialect: Dialect, (title, body, icon): (String, String, String), liste
 /// The process: parse, warnings to stderr, show, print, exit code.
 pub fn main(dialect: Dialect, args: &[OsString]) -> i32 {
     let caller = parent();
-    // Whoever reads the output may be gone.
-    let print = |bytes: &[u8]| {
-        let mut stdout = std::io::stdout().lock();
-        let _ = stdout.write_all(bytes).and_then(|()| stdout.flush());
-    };
-    let now = chrono::Local::now();
     let vars = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.to_string_lossy().into_owned())));
-    let env = Env { vars: vars.collect(), today: (now.year(), now.month(), now.day()) };
+    let env = Env { vars: vars.collect(), today: today() };
     let invocation = match parse(dialect, args, &env) {
         Ok(invocation) => invocation,
         Err(fail) => {

@@ -3,7 +3,7 @@
 use super::{Event, View};
 use crate::request::{How, Icon, Kind, Number, Text, Value};
 use eframe::egui::{self, Key, TextureHandle, vec2};
-use rustop_common::dialog::{frame, markup, picture};
+use rustop_common::dialog::{frame, lock_arrows, markup, picture};
 use rustop_common::{cur, icons};
 use std::path::Path;
 
@@ -88,13 +88,6 @@ fn entered(ui: &egui::Ui, response: &egui::Response) -> bool {
         response.request_focus();
     }
     enter
-}
-
-/// Whether the arrow keys stay with a widget that has the focus. Consuming them is not enough:
-/// egui has moved the focus before anything is drawn.
-fn lock_arrows(ui: &egui::Ui, id: egui::Id, lock: bool) {
-    let filter = egui::EventFilter { horizontal_arrows: lock, vertical_arrows: lock, ..Default::default() };
-    ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
 }
 
 pub(super) fn accept(yes: bool) -> Event {

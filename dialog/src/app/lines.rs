@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, FontId, Key, Rect, Vec2, pos2, vec2};
 use rustop_common::cur;
+use rustop_common::dialog::lock_arrows;
 use std::ops::Range;
 
 /// The most text kept while more is added.
@@ -171,9 +172,7 @@ impl Lines {
             focus.request_focus();
             ui.ctx().request_repaint(); // it gets the keys from its next frame on
         }
-        // Else egui moves the focus with the arrow keys.
-        let filter = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
-        ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+        lock_arrows(ui, id, true);
 
         ui.spacing_mut().item_spacing.y = 0.0;
         // Sideways also in a wrapped text: a letter can be wider than the others.
