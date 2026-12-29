@@ -247,6 +247,18 @@ systemctl --user restart xdg-desktop-portal
 install put in their current builds too (`make install-statusbar install-woodhouse`) and restart both
 once. To undo it, delete the folder.
 
+That leaves out what sway starts itself: a terminal opened by a key binding, and so every script
+run from it. For every program of the session to find the shims, put the folder first in `PATH`
+before sway starts. Under a greeter that reads `~/.profile` first (greetd with `source_profile`, its
+default), these lines there do it, for sway sessions only; they take effect at the next login:
+
+```sh
+if [ "$XDG_SESSION_DESKTOP" = sway ] && [ -d "$HOME/.local/bin/rustop" ]; then
+    export PATH="$HOME/.local/bin/rustop:$PATH"
+    export GTK_USE_PORTAL=1    # GTK 3 programs then ask the portal for the file chooser
+fi
+```
+
 ## Sway setup
 
 sway's `PATH` does not include `~/.local/bin`, so use absolute paths.
@@ -1154,8 +1166,9 @@ requests for a file chooser, a permission prompt and an "Open with…" list. Its
 **How it is reached.** `rustop-dialog zenity`, `rustop-dialog qarma` or `rustop-dialog kdialog`,
 followed by that program's own arguments. Scripts need no change: programs started from the
 [statusbar](#statusbar) or [woodhouse](#woodhouse) find shims with the three names first in their
-`PATH`, in `~/.local/bin/rustop/`. Elsewhere, a terminal opened by a sway key binding included, the
-real programs run. The portal part needs [its own steps](#install).
+`PATH`, in `~/.local/bin/rustop/`. With the [lines for `~/.profile`](#install) every program of the
+sway session does, a terminal opened by a sway key binding included; without them the real programs
+run there. The portal part needs [its own steps](#install).
 
 **What it shows.** Message boxes, text, password and number entry, lists (plain, check, radio, with
 pictures), progress, a slider, a calendar, a colour picker, a text or a picture, forms, and the file

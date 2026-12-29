@@ -91,8 +91,12 @@ folder you ask for. The chosen files themselves are the caller's to write.
 
 - **Qt and KDE applications** under `QT_QPA_PLATFORMTHEME=kde` use KDE's own file dialog, and ask
   neither kdialog nor the portal.
-- **What sway itself starts** does not get the shims: a terminal or a popup opened by one of sway's
-  key bindings runs the real zenity and kdialog. A terminal opened from woodhouse gets the shims.
+- **What sway itself starts** gets the shims only with the lines for `~/.profile` in the root
+  README's Install section, which put the folder first in `PATH` before sway starts. Without them a
+  terminal or a popup opened by one of sway's key bindings runs the real zenity and kdialog, and
+  only what the bar and woodhouse start gets the shims.
+- **Programs that D-Bus or systemd start** (not sway, the bar or woodhouse) have the session
+  manager's `PATH`, not sway's, and run the real zenity and kdialog.
 - **Not tied to the caller's window.** `--attach`, `--embed`, `--modal` and the portal's
   `parent_window` do nothing; a dialog is centred on the screen.
 - **zenity:** `--about`, `--html`, `--url` and `--no-interaction` fail as unknown options, and

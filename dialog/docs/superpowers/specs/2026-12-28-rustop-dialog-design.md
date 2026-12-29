@@ -410,6 +410,9 @@ Not put to Matt; each can be changed without touching the rest.
   unknown option. qarma's own values are accidents of its Qt version, and it is not installed.
 - **The terminal binding in the sway config is not changed.** Scripts run from a terminal that
   sway's own key opened keep the real zenity; a terminal opened from woodhouse gets the shims.
+  (Superseded on the day of the install: Matt asked that any program get the shims, a terminal
+  included. `~/.profile`, which greetd reads before it starts sway, now puts the folder first in
+  `PATH` for sway sessions; the README has the lines.)
 - **`GTK_USE_PORTAL=1`** is set next to `PATH` for the programs the bar and woodhouse start, so
   that GTK 3 applications (Firefox among them) ask the portal for the file chooser. GTK 3 reads
   that variable (the name is in `libgtk-3`); that Firefox follows it is not verified.
