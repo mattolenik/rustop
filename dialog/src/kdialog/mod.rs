@@ -155,11 +155,11 @@ pub fn main(args: &[OsString]) -> i32 {
         Action::Progress { text, title, total } => return progress::start(&text, &title, total),
         Action::HandOver => {
             let e = handover::exec("kdialog", args);
-            complain(&if e.kind() == io::ErrorKind::NotFound {
-                "kdialog: --geticon is not built into rustop-dialog and no other kdialog is installed.\n".into()
-            } else {
-                format!("kdialog: {e}\n")
-            });
+            if e.kind() != io::ErrorKind::NotFound {
+                complain(&format!("rustop-dialog: kdialog: {e}\n"));
+            }
+            // As the original fails on an option it doesn't have.
+            complain("kdialog: Unknown option 'geticon'.\n");
             return 1;
         }
     };

@@ -82,7 +82,7 @@ pub fn parse(dialect: Dialect, args: &[OsString], env: &Env) -> Result<Invocatio
     let out = |options: &args::Options| print::Out::new(dialect, options, env);
     let invocation = |action, out, warnings| Invocation { dialect, action, out, warnings, stdin: Stdin::None, auto_kill: false };
     // Before the options are read: what comes with these is not in the table.
-    if dialect == Dialect::Qarma && args::rarity(args).is_some() {
+    if dialect == Dialect::Qarma && args::rarity(args) {
         return Ok(invocation(Action::HandOver, out(&Default::default()), Vec::new()));
     }
     let options = match args::read(dialect, args)? {
@@ -203,13 +203,13 @@ pub fn main(dialect: Dialect, args: &[OsString]) -> i32 {
         Action::Notify { title, body, icon, listen, timeout } => return notify(dialect, (title, body, icon), listen, timeout, &env),
         Action::HandOver => {
             let e = handover::exec(dialect.name(), args);
-            let flag = args::rarity(args).unwrap_or_default();
-            complain(&if e.kind() == std::io::ErrorKind::NotFound {
-                format!("rustop-dialog: qarma is not installed, and {flag} is not built in\n")
-            } else {
-                format!("rustop-dialog: qarma: {e}\n")
-            });
-            return 1;
+            if e.kind() != std::io::ErrorKind::NotFound {
+                complain(&format!("rustop-dialog: qarma: {e}\n"));
+            }
+            // As the original fails on an option it doesn't have.
+            let fail = args::unavailable();
+            complain(&fail.stderr);
+            return fail.code;
         }
     };
     let mut hooks = app::Hooks::default();

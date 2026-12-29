@@ -185,14 +185,13 @@ const QARMA: &[Opt] = &[
     plain("forms", "tooltip", Arg::Str, Never),
 ];
 
-/// qarma's own modes, which only the real one has: the flag, if it is the first mode on the line.
-pub fn rarity(args: &[OsString]) -> Option<&'static str> {
+/// Whether the first mode on the line is one of those that only the real qarma has.
+pub fn rarity(args: &[OsString]) -> bool {
     let names = args.iter().map(|arg| arg.to_string_lossy());
     names.filter_map(|arg| arg.strip_prefix("--").map(|long| long.split_once('=').map_or(long, |(name, _)| name).to_owned())).find_map(|name| match name.as_str() {
-        "font-selection" => Some(Some("--font-selection")),
-        "dzen" => Some(Some("--dzen")),
-        name => find(Dialect::Qarma, name).filter(|o| matches!(o.arg, Arg::Mode(_))).map(|_| None),
-    })?
+        "font-selection" | "dzen" => Some(true),
+        name => find(Dialect::Qarma, name).filter(|o| matches!(o.arg, Arg::Mode(_))).map(|_| false),
+    }).unwrap_or(false)
 }
 
 /// What strtol and atoi skip.
