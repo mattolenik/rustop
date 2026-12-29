@@ -240,7 +240,8 @@ fn link_at<'a>(spans: &'a [Span], galley: &egui::Galley, at: egui::Vec2) -> Opti
     None
 }
 
-/// A wrapped, selectable label; a click on a link opens it with `xdg-open`.
+/// A wrapped, selectable label. A link shows its address under the pointer, and a click opens it
+/// with `xdg-open` if it is one of the web, of mail or of a file.
 // shortcut: links are reached by pointer only; make them widgets of their own if a dialog
 // must be usable by keyboard through its links.
 pub fn label(ui: &mut egui::Ui, spans: &[Span], size: f32, wrap: bool) -> egui::Response {
@@ -256,12 +257,21 @@ pub fn label(ui: &mut egui::Ui, spans: &[Span], size: f32, wrap: bool) -> egui::
     }
     // After the selection, which asks for the text cursor.
     if let Some(url) = link {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        if response.clicked() {
-            open(url);
+        if can_open(url) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                open(url);
+            }
         }
+        // The text can call it anything: this is where it goes.
+        response.clone().on_hover_text_at_pointer(url);
     }
     response
+}
+
+/// A dialog's text can come from anywhere, and `xdg-open` starts something for any scheme.
+fn can_open(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| ["http", "https", "mailto", "file"].iter().any(|s| scheme.eq_ignore_ascii_case(s)))
 }
 
 fn open(url: &str) {
@@ -342,6 +352,35 @@ mod tests {
     fn paragraphs_are_a_blank_line_apart() {
         assert_eq!(text(&parse("<p>a</p>\n<p>b</p>c").unwrap()), "a\n\nb\n\nc");
         assert_eq!(text(&parse("a\n<p>b</p>").unwrap()), "a\n\nb");
+    }
+    #[test]
+    fn only_some_links_are_opened() {
+        for url in ["https://e.org", "HTTP://e.org/a?b=c", "mailto:a@b.c", "file:///home/a%20b"] {
+            assert!(can_open(url), "{url}");
+        }
+        for url in ["", "e.org", "/etc/passwd", "--help", "javascript:x", "steam://run/1", "smb://h/x", " https://e.org", "https", "ftp://https://x"] {
+            assert!(!can_open(url), "{url}");
+        }
+    }
+    #[test]
+    fn a_link_shows_where_it_goes() {
+        let s = parse("<a href='https://e.org/x'>here</a> and more").unwrap();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut texts = |at: egui::Pos2| {
+            let mut last = Vec::new();
+            for frame in 0..6 {
+                time += 1.0;
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events: (frame == 0).then_some(egui::Event::PointerMoved(at)).into_iter().collect(), ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| drop(label(ui, &s, 14.0, true)));
+                output.textures_delta.clear(); // epaint insists they are handled
+                last = output.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some(t.galley.text().to_owned()) } else { None }).collect();
+            }
+            last
+        };
+        assert!(texts(egui::pos2(10.0, 8.0)).contains(&"https://e.org/x".to_owned()));
+        assert_eq!(texts(egui::pos2(80.0, 8.0)), ["here and more"]);
     }
     #[test]
     fn a_link_is_hit_only_on_its_own_letters() {
