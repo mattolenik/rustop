@@ -3,7 +3,7 @@
 use super::args::{Mode, Options, unavailable};
 use super::{Action, Dialect, Env, colour, feed, print};
 use crate::request::{Button, Dialog, Fail, Field, Files, FilesMode, Filter, How, Icon, Kind, List, Number, Select, Text};
-use crate::text::compress;
+use crate::text::{compress, without_mnemonic};
 use rustop_common::dialog::files::{absolute, places};
 use rustop_common::dialog::{calendar, markup};
 use std::ffi::{OsStr, OsString};
@@ -431,9 +431,4 @@ fn buttons(dialect: Dialect, mode: Mode, options: &Options) -> Vec<Button> {
     });
     let extra = options.all("extra-button").enumerate().map(|(i, label)| Button { label: without_mnemonic(label), how: How::Extra(i) });
     extra.chain(standard).collect()
-}
-
-/// GTK's label without the marks of its shortcut: `_` goes, `__` is one `_`.
-fn without_mnemonic(label: &str) -> String {
-    label.split("__").map(|part| part.replace('_', "")).collect::<Vec<_>>().join("_")
 }

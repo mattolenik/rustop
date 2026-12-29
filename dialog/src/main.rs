@@ -2,6 +2,7 @@ mod app;
 mod handover;
 mod kdialog;
 mod notify;
+mod portal;
 mod request;
 mod text;
 mod zenity;
@@ -24,10 +25,7 @@ fn main() {
         Some("kdialog") => kdialog::main(&arguments()),
         // Only for the program itself.
         Some("kdialog-progress") => kdialog::progress_helper(&arguments()),
-        Some(name @ "portal") => {
-            let _ = writeln!(std::io::stderr(), "rustop-dialog: {name}: not built yet");
-            2
-        }
+        Some("portal") => portal::main(),
         _ => {
             let _ = writeln!(std::io::stderr(), "usage: rustop-dialog zenity|qarma|kdialog|portal|request [arguments]");
             2

@@ -39,6 +39,11 @@ pub fn compress(s: &str) -> String {
     String::from_utf8_lossy(&out[..end]).into_owned()
 }
 
+/// GTK's label without the marks of its shortcut: `_` goes, `__` is one `_`.
+pub fn without_mnemonic(label: &str) -> String {
+    label.split("__").map(|part| part.replace('_', "")).collect::<Vec<_>>().join("_")
+}
+
 /// strftime patterns through chrono; an invalid pattern gives the pattern itself.
 pub fn strftime(pattern: &str, year: i32, month: u32, day: u32) -> String {
     let Some(midnight) = NaiveDate::from_ymd_opt(year, month, day).and_then(|d| d.and_hms_opt(0, 0, 0)) else { return pattern.into() };
