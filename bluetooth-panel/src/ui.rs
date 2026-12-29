@@ -11,7 +11,7 @@ const LINE: f32 = 18.0;
 /// Room for a status line wrapped to two lines, or one line and the Power on button.
 const STATUS: f32 = 46.0;
 pub const WIDTH: f32 = 380.0;
-/// Header, adapter line and status; the sway rule sizes the window the same.
+/// Header, adapter line and status; the sway rule's height is `HEIGHT` plus the border's 3 px.
 pub const HEIGHT: f32 = 2.0 * MARGIN + HEADER + LINE + STATUS + 2.0 * GAP;
 
 pub struct App {

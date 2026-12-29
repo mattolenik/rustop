@@ -13,7 +13,7 @@ const MARGIN: f32 = 12.0;
 /// Width of the list of pages.
 const SIDE: f32 = 190.0;
 pub const WIDTH: f32 = 860.0;
-/// The sway rule sizes the window the same.
+/// The sway rule's height is `HEIGHT` plus the border's 3 px.
 pub const HEIGHT: f32 = 640.0;
 
 pub struct App {
@@ -41,8 +41,8 @@ pub struct App {
     /// The Windows page's other settings: the ones that were set here, as saved.
     settings: Values,
     /// And all of them as sway's config has them, once sway has answered: what the page shows
-    /// for a setting that was not set here. With the config's text, which some commands need.
-    sway_config: Option<(Values, String)>,
+    /// for a setting that was not set here.
+    sway_config: Option<Values>,
     asked_sway: std::sync::mpsc::Receiver<Result<String, String>>,
     sway: rustop_common::sway::Commander,
 }
@@ -109,7 +109,7 @@ impl App {
         let mut w = now;
         // The table's settings. One that was not set here shows what sway's config has, so there
         // are none to show until sway has answered.
-        let shown = self.sway_config.as_ref().map(|(config, _)| self.settings.or(*config));
+        let shown = self.sway_config.map(|config| self.settings.or(config));
         let mut next = shown;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             section(ui, "Layout", |ui| {
@@ -124,23 +124,18 @@ impl App {
                     table(ui, "Layout", next);
                 }
             });
-            for group in ["Borders", "Pointer", "Effects"] {
+            for group in ["Pointer", "Effects"] {
                 if group == "Effects" && next.is_none() {
                     continue;
                 }
                 section(ui, group, |ui| {
-                    if group == "Borders" {
-                        setting(ui, "Border thickness", "", |ui| slider(ui, &mut w.border, 0, windows::BORDER_MAX, 1, " px"));
-                    }
                     if group == "Pointer" {
                         let hint = "Hold still this long and the windows rearrange";
                         setting(ui, "Window drag delay", hint, |ui| slider(ui, &mut w.drag_delay, windows::DRAG_DELAY_MIN, windows::DRAG_DELAY_MAX, 50, " ms"));
                     }
-                    let Some(next) = &mut next else { return };
-                    if group == "Borders" && w.border == 0 {
-                        ui.disable(); // no border, so nothing for the rest to change
+                    if let Some(next) = &mut next {
+                        table(ui, group, next);
                     }
-                    table(ui, group, next);
                 });
             }
             ui.add_space(4.0);
@@ -163,8 +158,7 @@ impl App {
                 }
             }
             self.windows_error = sway_settings::save(&sway_settings::file(), self.settings).err().map(|e| format!("Could not save the settings: {e}"));
-            let config = self.sway_config.as_ref().map_or("", |(_, text)| text);
-            for cmd in next.with_theme(&t).commands(Some(shown.with_theme(&t)), config) {
+            for cmd in next.with_theme(&t).commands(Some(shown.with_theme(&t))) {
                 self.sway.run(cmd);
             }
         }
@@ -260,17 +254,10 @@ impl App {
 
 /// The rows of `sway_settings`' table under one heading.
 fn table(ui: &mut egui::Ui, group: &str, next: &mut Values) {
-    let now = *next;
     for (s, (value, place)) in sway_settings::SETTINGS.iter().zip(next.0.iter_mut().zip(&mut next.1)).filter(|(s, _)| s.group == group) {
-        if !now.offers(s) {
-            continue;
-        }
         let v = value.get_or_insert(s.default);
         let hint = match s.key {
             "smart_corner_radius" => "Square corners if there is no space under the bar",
-            "border_inset" => "Over the edges of the focused window only",
-            "border_line" => "In place of the border; fainter under the pointer",
-            "border_offset" => "Above the window, in the gap; replaces the line",
             _ => "",
         };
         setting(ui, s.label, hint, |ui| match s.kind {
@@ -280,15 +267,15 @@ fn table(ui: &mut egui::Ui, group: &str, next: &mut Values) {
                 }
             }
             Kind::Range { min, max, step, unit } => slider(ui, v, min, max, step, unit),
-            Kind::Colour => colour(ui, s.label, v, place, s.group == "Borders"),
+            Kind::Colour => colour(ui, s.label, v, place),
         });
     }
 }
 
-/// A button that shows the colour and opens a picker for it, with the theme's colours above if
-/// `presets`. One of those is kept by its `place` in the theme, so it changes with the theme; it
-/// stays that when only made see-through, and any other change makes it a colour of its own.
-fn colour(ui: &mut egui::Ui, label: &str, v: &mut u32, place: &mut Option<u8>, presets: bool) {
+/// A button that shows the colour and opens a picker for it, with the theme's colours above. One
+/// of those is kept by its `place` in the theme, so it changes with the theme; it stays that when
+/// only made see-through, and any other change makes it a colour of its own.
+fn colour(ui: &mut egui::Ui, label: &str, v: &mut u32, place: &mut Option<u8>) {
     let t = rustop_common::cur();
     if let Some(place) = *place {
         *v = sway_settings::theme_value(&t, place, *v);
@@ -296,21 +283,19 @@ fn colour(ui: &mut egui::Ui, label: &str, v: &mut u32, place: &mut Option<u8>, p
     let button = swatch(ui, *v, ui.spacing().interact_size, label, false);
     egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.spacing_mut().slider_width = 275.0;
-        if presets {
-            ui.label(RichText::new("From the theme; changes with it").color(t.dim));
-            egui::Grid::new("theme").min_col_width(0.0).spacing(vec2(5.0, 5.0)).show(ui, |ui| {
-                for i in 0..16 {
-                    let name = format!("base{i:02X}");
-                    if swatch(ui, sway_settings::theme_value(&t, i, 0xff), vec2(30.0, 24.0), &name, *place == Some(i)).on_hover_text(&name).clicked() {
-                        (*v, *place) = (sway_settings::theme_value(&t, i, *v), Some(i));
-                    }
-                    if i == 7 {
-                        ui.end_row();
-                    }
+        ui.label(RichText::new("From the theme; changes with it").color(t.dim));
+        egui::Grid::new("theme").min_col_width(0.0).spacing(vec2(5.0, 5.0)).show(ui, |ui| {
+            for i in 0..16 {
+                let name = format!("base{i:02X}");
+                if swatch(ui, sway_settings::theme_value(&t, i, 0xff), vec2(30.0, 24.0), &name, *place == Some(i)).on_hover_text(&name).clicked() {
+                    (*v, *place) = (sway_settings::theme_value(&t, i, *v), Some(i));
                 }
-            });
-            ui.add_space(4.0);
-        }
+                if i == 7 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.add_space(4.0);
         // The picker's own numbers are kept while the colour is the one they gave: a grey has no
         // hue, so its slider would jump back at each step.
         let id = ui.scope_id().with("hsva");
@@ -359,7 +344,7 @@ impl eframe::App for App {
                 Ok(config) => {
                     // Only for a start with nothing saved: what was saved is what sway was last told.
                     self.windows.get_or_insert_with(|| Windows::from_sway_config(&config));
-                    self.sway_config = Some((Values::from_sway_config(&config), config));
+                    self.sway_config = Some(Values::from_sway_config(&config));
                 }
                 Err(e) => self.windows_error = Some(format!("Could not ask sway for its config: {e}")),
             }

@@ -9,7 +9,7 @@ const KEYS: f32 = 170.0;
 const ROW: f32 = 20.0;
 const TEXT: f32 = 15.0;
 pub const WIDTH: f32 = 640.0;
-/// The sway rule sizes the window the same.
+/// The sway rule's height is `HEIGHT` plus the border's 3 px.
 pub const HEIGHT: f32 = 440.0;
 
 pub struct App {

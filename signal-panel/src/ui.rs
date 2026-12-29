@@ -23,7 +23,7 @@ const ATTACHED_H: f32 = 64.0;
 // lay out just the visible ones (and load older on scroll) if more are wanted.
 const SHOWN: usize = 200;
 pub const WIDTH: f32 = 380.0;
-/// The sway rule sizes the window the same.
+/// The sway rule's height is `HEIGHT` plus the border's 3 px.
 pub const HEIGHT: f32 = 520.0;
 
 pub struct App {

@@ -21,7 +21,8 @@ start)
   mkdir -p "$dir/run" && chmod 700 "$dir/run"
   rm -f "$dir/env" "$dir/layout.json"
   # Same output as the live desktop, plus rustop's popup rules and window frame (border colours,
-  # swayfx corners and shadows) so popups are placed and look as they do live.
+  # swayfx corners and shadows) so popups are placed and look as they do live. But the borders are
+  # the config's: the live look (the accent edge on top) comes from themed.
   {
     echo 'xwayland disable'
     echo 'output HEADLESS-1 mode 5120x1440 pos 0 0'

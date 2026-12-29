@@ -47,8 +47,8 @@ Used as `rustop_common::…`:
 | `back_button(ui)`, `toggle(ui, on, "Wi-Fi")`, `clipped(…)` | the back chevron, the on/off switch, one line of text cut off with … |
 | `run(&argv, limit)` | run a command with a time limit: stdout, or its last error line. It blocks, so call it on a worker thread |
 | `runtime_dir()`, `state_dir()`, `config_dir()`, `data_dir()` | the XDG folders (these are the roots: join your program's name) |
-| `windows::{Windows, load, save, file}` | how the windows are set up (space between them, border, corner radius, space under the bar, drag delay) and the sway commands for it: saved by system-settings, sent to sway by it and by themed at start |
-| `sway_settings::{SETTINGS, Values, load, save, file}` | the table of sway's other settings on system-settings' Windows page: to offer another, add a row to `SETTINGS` |
+| `windows::{Windows, load, save, file}` | how the windows are set up (space between them, corner radius, space under the bar, drag delay) and the sway commands for it: saved by system-settings, sent to sway by it and by themed at start |
+| `sway_settings::{SETTINGS, Values, load, save, file}` | the table of sway's other settings on system-settings' Windows page: to offer another, add a row to `SETTINGS`. The windows' border is not one of them: `border_commands`, sent by themed, is their one look |
 | `sway::run_now(&socket, &cmds, limit)` | send sway commands and wait for the answers, in a program about to exit |
 | `write_atomic(&path, contents)` | write a file through a temporary one and a rename. It **replaces** what is there |
 | `watch_path(path, f)` | call `f`, on another thread, when a file is written, replaced or deleted |
@@ -222,8 +222,8 @@ bindsym $mod+<key> exec ~/.local/bin/<name>-toggle
 - The position is where a key opens it. `y` counts from below the bar, and `X` is at most
   5120 − W − 10 on the single 5120×1440 output. Mark it with a `shortcut:` comment naming that
   limit, like its neighbours.
-- `W H` equal `WIDTH` and `HEIGHT` in `ui.rs`. Leave `resize set` out if the window sizes itself
-  to its content (`volume-panel`).
+- `W` is `WIDTH` in `ui.rs`, and `H` is `HEIGHT` plus 3 for the border on top. Leave `resize set`
+  out if the window sizes itself to its content (`volume-panel`).
 
 **Dotfiles rules**
 

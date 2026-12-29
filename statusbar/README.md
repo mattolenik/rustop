@@ -17,9 +17,8 @@ settings…, Force Quit… (the activity monitor), Sleep, Restart…, Hibernate,
 and Log Out. Restart, Shut Down and Log Out act on a second click of the row. ♣ is not part of
 the layout: it cannot be hidden or moved.
 
-The menus are drawn like the focused window, from what is saved on `system-settings`' Windows page:
-its border or accent line, corners and shadow (a 1 px line, 8 px and a 20 px shadow until something
-is saved). An open menu has the keyboard: Escape or a click elsewhere closes it.
+The menus have the corners and shadow saved on `system-settings`' Windows page (8 px and a 20 px
+shadow until something is saved) and no border; a menu's top meets the bar. An open menu has the keyboard: Escape or a click elsewhere closes it.
 
 Right-click an empty part of the bar for its menu: Rearrange, and Settings…, which opens
 `system-settings` on its Status bar page, where the items are shown and hidden. In rearrange mode

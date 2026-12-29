@@ -11,8 +11,9 @@ and are built to use no CPU while they sit idle.
 
 ![The right end of the bar with the calendar popup open under the clock](statusbar/docs/screenshots/desktop.png)
 
-The screenshots show the default theme, Gruvbox medium in dark, and the default window frame: a
-1 px border and corners of 8 px.
+The screenshots show the default theme, Gruvbox medium in dark, and corners of 8 px. They were
+taken when windows had a 1 px border; now the focused one is marked by an
+[accent edge](#system-settings), and the one under the pointer by the same edge at half strength.
 
 Each product is its own Cargo project in its own folder, with its own tests and `Makefile`. The
 projects are members of one Cargo workspace, so they share the root `Cargo.lock` and `target/`. This file is the manual for all of them. Every screenshot below was taken on an
@@ -308,8 +309,8 @@ sway's `PATH` does not include `~/.local/bin`, so use absolute paths.
 # The bar waits for the theme daemon first.
 exec sh -c 'systemctl --user start themed.service; until /home/matt/.local/bin/statusbar; do sleep 2; done'
 exec sh -c '[ "$WLR_BACKENDS" = headless ] || until /home/matt/.local/bin/notifications; do sleep 2; done'
-# Once systemd knows this sway's socket, have themed send the saved window settings and apply the
-# theme again; exec_always, since a reload puts the config's own window settings back
+# Once systemd knows this sway's socket, have themed send the saved window settings and the windows'
+# look and apply the theme again; exec_always, since a reload puts the config's own settings back
 exec_always sh -c 'n=0; until systemctl --user show-environment | grep -qxF "SWAYSOCK=$SWAYSOCK" || [ $n -ge 25 ]; do n=$((n+1)); sleep 0.2; done; systemctl --user start themed.service; exec /home/matt/.local/bin/themed'
 
 # Woodhouse: one daemon per sway; `woodhouse apps|windows` starts it again if it died
@@ -329,22 +330,23 @@ focus_follows_mouse no
 
 # The popups float under the bar. The bar moves each one under the item that opened it;
 # the positions here are for a single 5120x1440 output.
-for_window [app_id="me.olenik.fantical"] floating enable, sticky enable, resize set 380 640, move position 4730 0
-for_window [app_id="me.olenik.weather"] floating enable, sticky enable, resize set 640 1000, move position 4470 0
-for_window [app_id="me.olenik.activity-monitor"] floating enable, sticky enable, resize set 640 1100, move position 4470 0
+# Each height in a `resize set` is the program's own plus the 3 px of the border on top.
+for_window [app_id="me.olenik.fantical"] floating enable, sticky enable, resize set 380 643, move position 4730 0
+for_window [app_id="me.olenik.weather"] floating enable, sticky enable, resize set 640 1003, move position 4470 0
+for_window [app_id="me.olenik.activity-monitor"] floating enable, sticky enable, resize set 640 1103, move position 4470 0
 for_window [app_id="me.olenik.volume-panel"] floating enable, sticky enable, move position 4368 0
 for_window [app_id="me.olenik.brightness-panel"] floating enable, sticky enable, move position 4368 0
 for_window [app_id="me.olenik.maccel-panel"] floating enable, sticky enable, move position 4368 0
-for_window [app_id="me.olenik.wifi-panel"] floating enable, sticky enable, resize set 380 392, move position 3852 0
-for_window [app_id="me.olenik.bluetooth-panel"] floating enable, sticky enable, resize set 380 128, move position 3852 0
-for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 98, move position 3852 0
-for_window [app_id="me.olenik.blueferry-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
-for_window [app_id="me.olenik.signal-panel"] floating enable, sticky enable, resize set 380 520, move position 3852 0
-for_window [app_id="me.olenik.about-computer"] floating enable, sticky enable, resize set 640 440, move position 10 0
-for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resize set 400 640, move position 4710 0
-for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 700, move position center
+for_window [app_id="me.olenik.wifi-panel"] floating enable, sticky enable, resize set 380 395, move position 3852 0
+for_window [app_id="me.olenik.bluetooth-panel"] floating enable, sticky enable, resize set 380 131, move position 3852 0
+for_window [app_id="me.olenik.airdrop-panel"] floating enable, sticky enable, resize set 380 101, move position 3852 0
+for_window [app_id="me.olenik.blueferry-panel"] floating enable, sticky enable, resize set 380 523, move position 3852 0
+for_window [app_id="me.olenik.signal-panel"] floating enable, sticky enable, resize set 380 523, move position 3852 0
+for_window [app_id="me.olenik.about-computer"] floating enable, sticky enable, resize set 640 443, move position 10 0
+for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resize set 400 643, move position 4710 0
+for_window [app_id="me.olenik.nmtui"] floating enable, resize set 900 703, move position center
 # The settings app is a window of its own: not sticky, so a click on the bar leaves it open
-for_window [app_id="me.olenik.system-settings"] floating enable, resize set 860 640, move position center
+for_window [app_id="me.olenik.system-settings"] floating enable, resize set 860 643, move position center
 # Dialogs size themselves; not sticky either, so a click on the bar leaves one open
 for_window [app_id="me.olenik.rustop-dialog"] floating enable, move position center
 ```
@@ -353,8 +355,8 @@ The bar's line starts [themed](#themed) and waits until it is ready, so the sche
 settled before the bar is first drawn. The wait is at most 5 seconds (the unit's start
 timeout), and the bar starts even if `themed` fails or is not installed.
 
-The `themed` line is what sends the saved window settings to sway: without it they are gone at the
-next login. It is also for [Other apps follow](#other-apps-follow): `themed` starts before sway has
+The `themed` line is what sends the saved window settings to sway and gives the windows their
+[one look](#system-settings): without it both are gone at the next login. It is also for [Other apps follow](#other-apps-follow): `themed` starts before sway has
 told systemd about the session, so without the line other apps can keep the last session's colours
 until the next scheme change. The line waits up to about 5 seconds for systemd to show this sway's
 socket and never changes systemd's environment itself. Then it starts the unit, which does nothing if
@@ -1038,7 +1040,7 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
 | Themes | Status bar |
 |---|---|
 | ![The Themes page](system-settings/docs/screenshots/themes.png) | ![The Status bar page: a switch for each item](system-settings/docs/screenshots/statusbar.png) |
-| **Windows** | **A border's colour picker** |
+| **Windows** | **A shadow colour's picker** |
 | ![The Windows page, with nothing changed yet](system-settings/docs/screenshots/windows.png) | ![The colour picker, with the theme's sixteen colours at the top](system-settings/docs/screenshots/picker.png) |
 
 - **Themes** is the picker of [theme-panel](#theme-panel), with the same mouse and keys, except
@@ -1058,71 +1060,67 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   under the bar, the radius of the windows' corners (8 px by default), and **Smart corners** (swayfx's
   `smart_corner_radius`): on, it squares the corners on a workspace without a gap at the top. It is
   off by default, which is sent at login even if never touched, whatever sway's config says.
-  **Borders** has the thickness of a window's border (1 px by default, up to 4 px; at 0 there is none, and
-  the settings below it are grayed out); **Inset borders** (the
-  fork's `border_inset`, on by default and sent in the same way), which draws the border inward over
-  the edges of the focused window and none on the others, so it takes no space; with those,
-  **Accent edge on top** (the fork's `border_offset`, 0 to 6 px, 3 px by default and sent in the same
-  way): the window's own shape in the accent, showing above the focused window, in place of the
-  border and the line. It sends `border_offset 0 -N`, and `border_offset none` at 0; a sway without
-  the command refuses it, unseen, and keeps the line. The edge is drawn in the gap above the
-  window, so where there is no gap above a window (no space between windows, or no space under the
-  status bar), the edge is drawn over the window above, or is not seen at all: under the bar, at the
-  screen's edge, or behind a neighbour that sway draws later. Where it is not seen, the window has no mark
-  of the focus while the edge is on. The line of the window under the pointer
-  (`border_line_hover`) stays while the edge is on. Only with the edge at 0 is there a switch for
-  **Accent line on top** (the fork's `border_line` and `border_line_hover`, on by default and sent in
-  the same way): in place of a border all round, a line along the top of the focused window that is
-  opaque in the middle and fades to nothing toward the sides, and a shorter, fainter one on the
-  window under the pointer, the one a click would focus. **Borders** also has a switch that takes
-  the borders' colours from the theme (on unless switched off; off, it shows a colour picker, with
-  how see-through it is, for the focused window's border and, if borders are not inset, one for the
-  other windows'); and whether the borders at the screen's edges are shown. **Pointer** has how long a dragged window
-  rests on a spot before the windows rearrange, whether the gap under the pointer is marked as
+  **Pointer** has how long a dragged window rests on a spot before the windows rearrange, whether the gap under the pointer is marked as
   draggable (both are commands of Matt's swayfx fork: `tiling_drag_delay`, `divider_hint`), and
   whether focus follows the pointer. **Effects** has shadows with their size, their
   colour for the focused window and for the others (black at 65 % and 40 %, sent at login even if
   never touched; in the fork only floating windows have shadows), blur
-  and its strength, the dimming of unfocused windows, and the length of animations.
+  and its strength, the dimming of unfocused windows, and the length of animations. The picker of
+  a shadow colour has the theme's sixteen colours at its top: one picked there is saved as its
+  place in the theme and its alpha (`shadow_color base0Dff`), so a new theme brings its own colour
+  for that place. Making it see-through keeps the place; any other change makes it a fixed colour.
+  While the two shadow colours are equal, sway moves the unfocused windows' one with the focused
+  window's; the page goes on showing the old one until the next login, which sends both again.
 
   The space between windows is sway's inner gap, which Matt's swayfx fork lets the pointer drag
   to resize; on another sway it cannot be dragged. sway puts that gap at the screen's edges
   too, so the page takes it away again there with an outer gap as wide the other way, on every
   side but, with the space under the bar switched on, the top. Each gap is set for the
-  workspaces that are open and for the ones opened later. The border is apart from the space and can be 0. Settings saved before the two were apart, when the space was made of borders in the
-  background's colour (as the sway config under [Sway setup](#sway-setup) still makes it), keep
-  their space and have no border.
+  workspaces that are open and for the ones opened later.
 
-  Smart corners, Borders but the thickness, Effects, and Pointer but the delay come from one table,
+  **The windows have one look**, and nothing on the page changes it. Every tiled window, and every
+  floating one that sway decorates, has a real border of 3 px on top and none at the sides or the
+  bottom, and gives up those 3 px whether they are painted or not, so its size does not change with
+  the focus and the mark needs no gap above the window. Without it are fullscreen windows, the
+  windows inside a tabbed or stacked container, which have their title bar, and floating windows
+  that draw their own decorations. The border is painted in the theme's accent on the focused window
+  and, at half strength, on the window under the pointer when that is not the focused one; on the
+  others it is fully see-through. With rounded corners it thins to nothing round the two top
+  corners. For this [themed](#themed) sends at each start `border_sides top`,
+  `border_inset disable`, `hide_edge_borders none` (so the windows at the top keep it),
+  `border_line none`, `border_line_hover none`, a border of 3 px for new windows, tiled and
+  floating, for the open tiled ones and for rustop's own open floating ones, and the colours
+  `client.unfocused`, `client.focused_inactive`, `client.focused` and `client.hovered`; the last two
+  again when the theme changes. sway sets the five colours of such a line together, so the other
+  four go with each as its config has them (`client.hovered` takes those of `client.unfocused`).
+  themed writes `client.unfocused`, `client.focused_inactive` and `client.hovered` from the colours
+  in sway's main config file at every start, so lines for those classes in an included file
+  (`sway.d`) lose their effect. A window that floats itself gets the border too; another program's
+  floating window that was open before themed ran keeps what it had. An urgent window has the
+  config's `client.urgent` colour. `border_sides` and `client.hovered` are commands of Matt's swayfx
+  fork: a sway without them refuses them, unseen, shows the focused window a border all round and
+  does not mark the window under the pointer.
+
+  Smart corners, Effects, and Pointer but the delay come from one table,
   `rustop_common::sway_settings`: a setting sway takes over IPC is one more row there. Only the
   ones that were changed on the page are saved, in `~/.config/rustop/sway-settings`, and sent;
   for the rest sway's config stands, and the page shows what it has. The exceptions are Smart
-  corners, Inset borders, the accent line, the accent edge and the two shadow colours, whose defaults are the page's own (above), and
-  the borders' colours: unless **Use theme colors for borders** is off, they are the theme's accent for the
-  focused window and its raised fill for the others, and [themed](#themed) changes them with the
-  theme. Colours picked before stay saved for when it is off. The picker of
-  a border's colour has the theme's sixteen colours at its top: one picked there is saved as its
-  place in the theme and its alpha (`client.focused base0Dff`), so a new theme brings its own
-  colour for that place. Making it see-through keeps the place; any other change makes it a fixed
-  colour. A border colour is sent
-  with the four other colours of its `client.*` line in sway's config, since sway sets the five
-  together. On stock swayfx `shadows` and `blur` reach only the focused window, and the fork's
-  own commands are refused, unseen, so there borders are never inset.
+  corners and the two shadow colours, whose defaults are the page's own (above). On stock swayfx `shadows` and `blur` reach only the focused window, and the fork's own
+  commands are refused, unseen.
 
   **Nothing is written to sway's config.** A change goes to the running sway at once, as sway
   commands, and is saved in `~/.config/rustop/windows`. [themed](#themed) sends the saved
   settings to sway each time it starts, which sway's config has it do at every login. Before anything is saved the page shows the gaps and the drag delay of sway's config, and the default
-  border and radius, which `themed` sends at login whatever that config says; opening the page changes
+  radius, which `themed` sends at login whatever that config says; opening the page changes
   nothing.
-  `swaymsg reload` puts back the config's radius for every window, and its border for windows
-  opened from then on; the `themed` line in [Sway setup](#sway-setup) sets the windows up again. The radius reaches the windows
+  `swaymsg reload` puts back the config's radius for every window, its borders' sides and colours,
+  and its border's width for windows opened from then on; the `themed` line in [Sway setup](#sway-setup) sets the windows up again. The radius reaches the windows
   that are open too, although swayfx by itself gives a new `corner_radius` only to windows
   opened later: it is set from a workspace that is empty for the length of one message, where
   swayfx resets every window. Nothing shows of that, but a program listening to sway hears a
   workspace come and go and the focus leave and return, at each step of the slider and when
-  themed starts. woodhouse's launcher and switcher have the saved radius, the accent edge, the border or the accent line, and the shadow; the bar's
-  menus are drawn with the saved radius and the focused window's border: an open menu has the
-  keyboard, and the fork takes the border off the window that had it.
+  themed starts. woodhouse's launcher and switcher always have the 3 px accent edge, with the saved radius and shadow; the bar's
+  menus have the saved radius and shadow and no border, their top meeting the bar.
 
 ## theme-panel
 
@@ -1176,12 +1174,12 @@ and window rule.
 ## themed
 
 It also sets the windows up: started from a sway session, `themed` sends that sway the settings
-saved by the Windows page of [system-settings](#system-settings) (space between windows, border,
+saved by the Windows page of [system-settings](#system-settings) (space between windows,
 corner radius, space under the bar, the drag delay, whichever of the page's other settings were changed there, and the ones with a default of the page's
-own even if they were not: a border of 1 px, corners of 8 px, Smart corners, Inset borders, the
-accent line, the accent edge and the shadow colours) and, unless that is switched off, the theme's colours for the borders, before it does
-anything else. That happens whether it becomes the daemon or finds one running, and does nothing
-when there is no sway. At every scheme change the daemon sends the borders' new colours to each
+own even if they were not: corners of 8 px, Smart corners and the shadow colours) and
+[the windows' one border](#system-settings), before it does anything else. That happens whether it becomes the daemon or finds one running, and does nothing
+when there is no sway. At every scheme change the daemon sends the new accent, and a
+shadow colour that comes from the theme, to each
 sway whose socket is in `$XDG_RUNTIME_DIR`.
 
 The theme daemon, the one writer of the picks, the mode and the scheme in use. It listens on

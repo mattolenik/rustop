@@ -1,6 +1,6 @@
 mod tools;
 
-use rustop_common::sway_settings::{self, Values};
+use rustop_common::sway_settings::{self, Values, accent_commands, border_commands};
 use rustop_common::windows;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
@@ -46,40 +46,46 @@ fn publish_again() -> Result<(), String> {
     }
 }
 
-/// Puts the saved window settings (system-settings' Windows page) into the sway this `themed`
-/// was started from; sway's config has nothing of them. A sway session starts `themed` at every
-/// login, as the daemon or, when systemd has that running, as the second one that only asks it
-/// to publish again: either way this runs. Outside a sway session (systemd starts the daemon
-/// before there is one), it does nothing.
+/// Puts the saved window settings (system-settings' Windows page) and the windows' one border
+/// into the sway this `themed` was started from; sway's config has nothing of them. A sway
+/// session starts `themed` at every login, as the daemon or, when systemd has that running, as
+/// the second one that only asks it to publish again: either way this runs. Outside a sway
+/// session (systemd starts the daemon before there is one), it does nothing.
 fn set_up_windows() {
     let Some(socket) = std::env::var_os("SWAYSOCK").map(PathBuf::from) else {
         return;
     };
-    send(&socket, windows::start_commands(windows::load(&windows::file())), sway_settings::load(&sway_settings::file()).or(Values::defaults()).with_theme(&rustop_common::cur()));
+    let t = rustop_common::cur();
+    let config = config_of(&socket);
+    let mut cmds = windows::start_commands(windows::load(&windows::file()));
+    cmds.extend(border_commands(&t, &config));
+    cmds.extend(sway_settings::load(&sway_settings::file()).or(Values::defaults()).with_theme(&t).commands(None));
+    send(&socket, &cmds);
 }
 
 /// The scheme changed: gives every sway that is running the colours that come from it.
-fn recolour_borders() {
-    let colours = sway_settings::load(&sway_settings::file()).of_theme(&rustop_common::cur());
-    if colours == Values::default() {
-        return;
-    }
+fn recolour() {
+    let t = rustop_common::cur();
+    let colours = sway_settings::load(&sway_settings::file()).of_theme(&t).commands(None);
     // The daemon is older than the session, so its own environment does not name the socket.
     for entry in std::fs::read_dir(rustop_common::runtime_dir()).into_iter().flatten().flatten() {
         let socket = entry.path();
         // One left behind by a sway that crashed refuses.
         if entry.file_name().to_string_lossy().starts_with("sway-ipc.") && UnixStream::connect(&socket).is_ok() {
-            send(&socket, Vec::new(), colours);
+            let mut cmds = accent_commands(&t, &config_of(&socket));
+            cmds.extend_from_slice(&colours);
+            send(&socket, &cmds);
         }
     }
 }
 
-/// Sends `cmds` and then `settings`, all that have a value.
-fn send(socket: &Path, mut cmds: Vec<String>, settings: Values) {
-    // A border colour is set with the four other colours of its line in sway's config.
-    let config = rustop_common::run(&["swaymsg", "-s", &socket.to_string_lossy(), "-p", "-t", "get_config"], Duration::from_secs(2)).unwrap_or_default();
-    cmds.extend(settings.commands(None, &config));
-    if let Err(e) = rustop_common::sway::run_now(socket, &cmds, Duration::from_secs(2)) {
+/// The text of the config of the sway at `socket`: the borders' colours are set with four colours of it.
+fn config_of(socket: &Path) -> String {
+    rustop_common::run(&["swaymsg", "-s", &socket.to_string_lossy(), "-p", "-t", "get_config"], Duration::from_secs(2)).unwrap_or_default()
+}
+
+fn send(socket: &Path, cmds: &[String]) {
+    if let Err(e) = rustop_common::sway::run_now(socket, cmds, Duration::from_secs(2)) {
         eprintln!("themed: window settings: {e}");
     }
 }
@@ -118,7 +124,7 @@ fn run() -> Result<(), String> {
     )
     .map_err(|e| format!("timer: {e}"))?;
     // The daemon writes the scheme in effect at every change, which this hears of as the apps do.
-    rustop_common::watch(recolour_borders);
+    rustop_common::watch(recolour);
     // Already logged. The apps keep the colours last written, and requests report the failure.
     let _ = daemon.ensure_valid();
     daemon::notify_ready();

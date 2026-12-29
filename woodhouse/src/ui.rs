@@ -81,7 +81,7 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             fx.extend(d.hide());
         }
         let p = ui.painter().clone();
-        let ring = card_frame(&p, card, d.snapshot(), &t);
+        card_frame(&p, card, d.snapshot(), &t);
 
         let input = Rect::from_min_size(card.min + vec2(PAD + 12.0, PAD), vec2(CARD_W - 2.0 * PAD - 24.0, INPUT_H));
         let edit = egui::TextEdit::singleline(&mut d.launcher_mut().query)
@@ -97,9 +97,9 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             d.on_query_edited();
         }
         let top = input.bottom() + PAD / 2.0;
-        p.hline(card.x_range().shrink(ring), top, Stroke::new(1.0, t.raised));
+        p.hline(card.x_range(), top, Stroke::new(1.0, t.raised));
         let divider = card.left() + LIST_W;
-        p.vline(divider, top..=card.bottom() - ring, Stroke::new(1.0, t.raised));
+        p.vline(divider, top..=card.bottom(), Stroke::new(1.0, t.raised));
 
         let list = Rect::from_min_max(pos2(card.left() + PAD, top + PAD), pos2(divider - PAD, card.bottom() - PAD));
         let history = d.launcher().mode == Mode::History;
@@ -177,10 +177,9 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
     fx
 }
 
-/// The launcher's or the switcher's card, framed like the focused window: its shadow, and the
-/// accent edge above it, a border round it or the accent line on top. Returns how wide the border round it is.
-fn card_frame(p: &Painter, card: Rect, snap: &Snapshot, t: &Palette) -> f32 {
-    let (border, radius) = (snap.windows.border as f32, snap.windows.radius as f32);
+/// The launcher's or the switcher's card, framed like the focused window: its shadow and the accent edge above it.
+fn card_frame(p: &Painter, card: Rect, snap: &Snapshot, t: &Palette) {
+    let radius = snap.windows.radius as f32;
     let s = snap.settings.with_theme(t);
     // shortcut: with no `shadows` saved sway's config decides, and Matt's has them on; ask sway
     // for its config (as system-settings does) if one ever turns them off.
@@ -190,21 +189,8 @@ fn card_frame(p: &Painter, card: Rect, snap: &Snapshot, t: &Palette) -> f32 {
         let blur = (2 * s.get("shadow_blur_radius").unwrap_or(20)).min(255) as u8;
         p.add(egui::Shadow { offset: [0, 0], blur, spread: 0, color: Color32::from_rgba_unmultiplied(r, g, b, a) }.as_shape(card, radius));
     }
-    // The edge and the line are shapes of the inset border; the edge replaces the line.
-    let edge = s.get("border_offset").unwrap_or(0) as f32;
-    if edge > 0.0 && border > 0.0 && s.get("border_inset") == Some(1) {
-        p.rect_filled(card.translate(vec2(0.0, -edge)), radius, t.accent);
-        p.rect_filled(card, radius, t.bg);
-        return 0.0;
-    }
-    // Without inset borders sway draws the border round.
-    if s.get("border_line") != Some(1) || s.get("border_inset") != Some(1) {
-        p.rect(card, radius, t.bg, Stroke::new(border, t.accent), StrokeKind::Inside);
-        return border;
-    }
+    rustop_common::accent_edge(p, card, radius);
     p.rect_filled(card, radius, t.bg);
-    rustop_common::accent_line(p, card, radius, border, t.accent);
-    0.0
 }
 
 pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, TextureHandle>, thumbs: &HashMap<i64, TextureHandle>, output: Option<&str>) -> Vec<Effect> {
@@ -683,66 +669,37 @@ mod tests {
             }
             let mut out = ctx.end_pass();
             out.textures_delta.clear();
-            let ring = out.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.fill == rustop_common::cur().bg => Some((r.stroke.width, r.corner_radius.nw)),
-                _ => None,
-            });
-            // The accent line: its ends, its thickness, and its colour at the ends and in the middle.
-            let line = out.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Mesh(m) => {
-                    let (a, z) = (m.vertices[0], m.vertices[m.vertices.len() - 1]);
-                    Some((a.pos.x, z.pos.x, z.pos.y - a.pos.y, [a.color, m.vertices[m.vertices.len() / 2].color, z.color]))
-                }
-                _ => None,
-            });
-            // The shadow: how blurred and what colour.
-            let shadow = out.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.blur_width > 0.0 => Some((r.blur_width, r.fill)),
-                _ => None,
-            });
-            // The accent edge: a copy of the card in the accent, how far above it and its corners, drawn between the shadow and the card.
-            let rects: Vec<_> = out.shapes.iter().enumerate().filter_map(|(i, s)| match &s.shape { egui::Shape::Rect(r) => Some((i, r)), _ => None }).collect();
-            let edge = rects.iter().find(|(_, r)| r.fill == rustop_common::cur().bg).and_then(|&(at, card)| rects.iter().find_map(|&(i, r)| {
-                let up = card.rect.top() - r.rect.top();
-                let between = i < at && rects.iter().all(|&(j, s)| s.blur_width == 0.0 || j < i);
-                (r.fill == rustop_common::cur().accent && up > 0.0 && r.rect == card.rect.translate(vec2(0.0, -up)) && between).then_some((up, r.corner_radius.nw))
-            }));
-            (ring, line, shadow, edge)
+            let rects: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Rect(r) => Some(r), _ => None }).collect();
+            assert!(!out.shapes.iter().any(|s| matches!(s.shape, egui::Shape::Mesh(_))), "no line");
+            let at = rects.iter().position(|r| r.fill == rustop_common::cur().bg).unwrap();
+            let card = rects[at];
+            assert_eq!(card.stroke.width, 0.0, "no border round the card");
+            // The shadow (how blurred and what colour) and the accent edge (how far above the card), both under the card.
+            let shadow = rects.iter().position(|r| r.blur_width > 0.0);
+            let edge = rects[..at].iter().position(|r| r.fill == rustop_common::cur().accent && r.rect == card.rect.translate(vec2(0.0, -3.0)) && r.corner_radius == card.corner_radius).unwrap();
+            assert!(shadow.is_none_or(|s| s < edge), "shadow under the edge");
+            (card.corner_radius.nw, shadow.map(|s| (rects[s].blur_width, rects[s].fill)))
         };
         // Nothing saved: sway's own shadow.
         let own = Some((40.0, Color32::from_black_alpha(0xa6)));
+        let windows = rustop_common::windows::Windows { radius: 12, ..Default::default() };
+        let at = |key| SETTINGS.iter().position(|s| s.key == key).unwrap();
+        let mut saved = Values::defaults();
+        (saved.0[at("shadow_blur_radius")], saved.0[at("shadow_color")]) = (Some(30), Some(0x11223380));
+        let mut zeros = Values::default();
+        zeros.0.fill(Some(0));
         for switcher in [false, true] {
-            assert_eq!(frame(Snapshot::default(), switcher), (Some((1.0, 8)), None, own, None), "default, switcher: {switcher}");
-            let windows = rustop_common::windows::Windows { border: 3, radius: 12, ..Default::default() };
-            assert_eq!(frame(Snapshot { windows, ..Default::default() }, switcher), (Some((3.0, 12)), None, own, None), "saved, switcher: {switcher}");
-            // With the accent line there is no border round the card: the line, as thick, between the corners.
-            // The page's defaults have the line; the shadow is the one saved, or none with shadows off.
-            let mut settings = Values::defaults();
-            let at = |key| SETTINGS.iter().position(|s| s.key == key).unwrap();
-            (settings.0[at("shadow_blur_radius")], settings.0[at("shadow_color")]) = (Some(30), Some(0x11223380));
-            // With the accent edge there is neither border nor line: the card's shape in the accent, moved up.
-            let (ring, line, shadow, edge) = frame(Snapshot { windows, settings, ..Default::default() }, switcher);
-            assert_eq!((ring, line, edge), (Some((0.0, 12)), None, Some((3.0, 12))), "edge, switcher: {switcher}");
-            assert_eq!(shadow, Some((60.0, Color32::from_rgba_unmultiplied(0x11, 0x22, 0x33, 0x80))), "shadow under the edge, switcher: {switcher}");
-            settings.0[at("border_offset")] = Some(5);
-            assert_eq!(frame(Snapshot { windows, settings, ..Default::default() }, switcher).3, Some((5.0, 12)), "5 px, switcher: {switcher}");
-            let none = rustop_common::windows::Windows { border: 0, ..windows };
-            assert_eq!(frame(Snapshot { windows: none, settings, ..Default::default() }, switcher).3, None, "no border, switcher: {switcher}");
-            settings.0[at("border_inset")] = Some(0);
-            assert_eq!(frame(Snapshot { windows, settings, ..Default::default() }, switcher).3, None, "not inset, switcher: {switcher}");
-            settings.0[at("border_inset")] = Some(1);
-            // With the edge at 0, the line.
-            settings.0[at("border_offset")] = Some(0);
-            let (ring, line, shadow, edge) = frame(Snapshot { windows, settings, ..Default::default() }, switcher);
-            assert_eq!(edge, None, "edge at 0, switcher: {switcher}");
-            assert_eq!(shadow, Some((60.0, Color32::from_rgba_unmultiplied(0x11, 0x22, 0x33, 0x80))), "shadow, switcher: {switcher}");
-            settings.0[at("shadows")] = Some(0);
-            assert_eq!(frame(Snapshot { windows, settings, ..Default::default() }, switcher).2, None, "no shadow, switcher: {switcher}");
-            let (from, to, thick, colours) = line.unwrap();
-            let accent = rustop_common::cur().accent;
-            assert_eq!((ring, thick, colours), (Some((0.0, 12)), 3.0, [Color32::TRANSPARENT, accent, Color32::TRANSPARENT]), "line, switcher: {switcher}");
-            // The launcher's card is 1040 wide in the middle of 1600.
-            assert!(switcher || (from, to) == (292.0, 1308.0), "{from} to {to}");
+            assert_eq!(frame(Snapshot::default(), switcher), (8, own), "default, switcher: {switcher}");
+            assert_eq!(frame(Snapshot { windows, ..Default::default() }, switcher), (12, own), "radius, switcher: {switcher}");
+            let with = |settings| frame(Snapshot { windows, settings, ..Default::default() }, switcher);
+            assert!(with(Values::defaults()).1.is_some(), "page's defaults, switcher: {switcher}");
+            assert_eq!(with(saved), (12, Some((60.0, Color32::from_rgba_unmultiplied(0x11, 0x22, 0x33, 0x80)))), "saved shadow, switcher: {switcher}");
+            // No setting changes the frame but the shadow's: all at 0, shadows are off.
+            assert_eq!(with(zeros), (12, None), "all 0, switcher: {switcher}");
+            // Shadows off over a saved 30 px blur: all at 0 would hide a shadow that was still painted.
+            let mut off = saved;
+            off.0[at("shadows")] = Some(0);
+            assert_eq!(with(off), (12, None), "no shadow, switcher: {switcher}");
         }
     }
 

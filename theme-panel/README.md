@@ -25,7 +25,7 @@ config (the key is only a suggestion; the window rule is needed either way):
 
 ```
 bindsym $mod+t exec ~/.local/bin/theme-panel-toggle
-for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resize set 400 640, move position 4710 0
+for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resize set 400 643, move position 4710 0
 ```
 
 The position is for a single 5120x1440 output.
