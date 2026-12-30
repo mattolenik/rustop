@@ -67,9 +67,18 @@ pub fn visible(rows: &[TrayEntry], open: &HashSet<i32>) -> Vec<TrayEntry> {
     out
 }
 
-/// dbusmenu's `shortcut`: [["Control","S"]] is "Ctrl+S".
+/// dbusmenu's `shortcut`: [["Control","S"]] is "Ctrl+S". Qt spells out the two keys that would
+/// read as its separator: [["Control","plus"]] is "Ctrl++".
 pub fn shortcut_text(keys: &[Vec<String>]) -> String {
-    let chord = |c: &Vec<String>| c.iter().map(|k| if k == "Control" { "Ctrl" } else { k.as_str() }).collect::<Vec<_>>().join("+");
+    fn key(k: &str) -> &str {
+        match k {
+            "Control" => "Ctrl",
+            "plus" => "+",
+            "minus" => "-",
+            k => k,
+        }
+    }
+    let chord = |c: &Vec<String>| c.iter().map(|k| key(k)).collect::<Vec<_>>().join("+");
     keys.iter().map(chord).collect::<Vec<_>>().join(", ")
 }
 
@@ -159,6 +168,8 @@ mod tests {
         assert_eq!(shortcut_text(&k(&[&["Control", "S"]])), "Ctrl+S");
         assert_eq!(shortcut_text(&k(&[&["Control", "Shift", "A"]])), "Ctrl+Shift+A");
         assert_eq!(shortcut_text(&k(&[&["Alt", "F4"], &["Control", "Q"]])), "Alt+F4, Ctrl+Q");
+        assert_eq!(shortcut_text(&k(&[&["Control", "plus"]])), "Ctrl++");
+        assert_eq!(shortcut_text(&k(&[&["Control", "minus"]])), "Ctrl+-");
         assert_eq!(shortcut_text(&[]), "");
     }
 
