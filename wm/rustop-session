@@ -21,4 +21,9 @@ export XDG_SESSION_DESKTOP=rustop
 export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-rustop:sway:wlroots}"
 case ":$XDG_CURRENT_DESKTOP:" in *:rustop:*) ;; *) XDG_CURRENT_DESKTOP="rustop:$XDG_CURRENT_DESKTOP" ;; esac
 
+# Electron apps keep their menubar in the window: Electron registers its menu under a number sway
+# cannot tie to a window (electron/electron issue 34335), so the bar cannot show it. This line goes
+# when Electron sends the address per window.
+export ELECTRON_FORCE_WINDOW_MENU_BAR=1
+
 exec sway -c "$prefix/share/rustop/sway/config" "$@"

@@ -233,7 +233,7 @@ exec /usr/lib/soteria-polkit/soteria
 # D-Bus activates) open on this sway and know the desktop's name. In place of
 # /etc/sway/config.d/50-systemd-user.conf, which would call the desktop plain "sway".
 # Not under a headless sway (VNC): it would point the whole user session at its own output.
-exec sh -c '[ "$WLR_BACKENDS" = headless ] || systemctl --user import-environment DISPLAY SWAYSOCK WAYLAND_DISPLAY XDG_CURRENT_DESKTOP'
+exec sh -c '[ "$WLR_BACKENDS" = headless ] || systemctl --user import-environment DISPLAY SWAYSOCK WAYLAND_DISPLAY XDG_CURRENT_DESKTOP ELECTRON_FORCE_WINDOW_MENU_BAR'
 exec sh -c '[ "$WLR_BACKENDS" = headless ] || ! hash dbus-update-activation-environment 2>/dev/null || dbus-update-activation-environment --systemd DISPLAY SWAYSOCK WAYLAND_DISPLAY XDG_CURRENT_DESKTOP'
 
 # Woodhouse (launcher/switcher daemon); one per sway, restarted on demand by `woodhouse apps|windows`

@@ -1,7 +1,7 @@
 # statusbar
 
 A status bar for sway, written in Rust with egui (layer-shell, EGL):
-Apps, workspaces and their buttons, scratchpad (app icons with hover previews), title, system tray,
+Apps, workspaces and their buttons, scratchpad (app icons with hover previews), title, app menu, system tray,
 AirDrop, Bluetooth, network, CPU, memory, messages, Signal, mouse, brightness, theme, volume,
 weather, clock, notifications, and a system menu. Its colours come from the
 [shared theme](../README.md#themes). One instance per compositor (flock on `$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.lock`).
@@ -35,6 +35,28 @@ connection puts it out. `system-settings` sends it for the item under the pointe
 Try it by hand: `socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.sock`, then
 type `highlight clock`. Where `WAYLAND_DISPLAY` is a full path, as on the headless sway, each `/` in
 it is `_` in the file name.
+
+## App menu
+
+The `App menu` item shows the focused window's own menu (File, Edit, View…) after the title, for
+Qt 6 and Chromium windows on Wayland and for X11 apps that register one. It needs the `appmenu`
+field in sway's IPC, which Matt's swayfx fork has. GTK apps are not covered.
+
+While the item is shown, the bar owns `com.canonical.AppMenu.Registrar` on the session bus, and an
+app that finds it owned leaves its menubar out of its window. Apps decide once, at their start:
+hiding the item gives apps started afterwards their own menubar back, and an app started while
+the item was hidden keeps its own menubar until it is restarted.
+
+With the menubar in the bar, Alt+F no longer opens a menu: the bar's menu is pointer only. A
+dialog shows no menu. A submenu opens in place on a click, and a long menu scrolls with the wheel.
+
+The menus X11 apps register are kept in `$XDG_RUNTIME_DIR/statusbar-appmenu`, so a restart of the
+bar keeps them.
+
+Electron apps keep their menubar in the window, in the Rustop session only:
+`rustop-session` sets `ELECTRON_FORCE_WINDOW_MENU_BAR=1`, which another session does not, because
+Electron does not say which window a menu belongs to (electron/electron issue 34335). The line
+goes when Electron sends the address per window (pull request 54629).
 
 ## Brightness
 
@@ -83,6 +105,9 @@ one, and its windows must not change the live screen.
 ## Build and install
 
     cargo install --path . --root ~/.local
+
+Install the swayfx fork with the `appmenu` IPC field first, and log in again, before the bar:
+under a sway without it, the [App menu](#app-menu) item takes Qt apps' menubars and shows none.
 
 ## sway
 

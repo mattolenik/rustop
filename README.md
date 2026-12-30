@@ -277,12 +277,14 @@ sudo install -Dm644 wm/rustop.desktop /usr/share/wayland-sessions/rustop.desktop
 
 The bar goes in with it because its + button runs a script that `wm` installs: a bar from before
 this session still runs the one in `~/.config/sway/scripts/`. Restart the bar afterwards.
+Install Matt's swayfx fork with the `appmenu` IPC field first, and log in again: a bar with the
+[App menu](#statusbar) item under a sway without it takes Qt apps' menubars and shows none.
 `make install-wm` installs these, and prints the `sudo` line, which needs root once (a greeter can
 only list a session file outside your home folder):
 
 | File | What it is |
 |---|---|
-| `~/.local/bin/rustop-session` | What the greeter runs. It puts the [dialog shims](#rustop-dialog) first in `PATH` for every program of the session, sets `GTK_USE_PORTAL=1` and adds `colorreload-gtk-module` to `GTK_MODULES` (with the first set, GTK 3 no longer asks `themed` for its modules, and [running GTK 3 apps and Firefox](#other-apps-follow) would keep the last scheme's colours), names the desktop `rustop` and starts sway with the config below |
+| `~/.local/bin/rustop-session` | What the greeter runs. It puts the [dialog shims](#rustop-dialog) first in `PATH` for every program of the session, sets `GTK_USE_PORTAL=1` and adds `colorreload-gtk-module` to `GTK_MODULES` (with the first set, GTK 3 no longer asks `themed` for its modules, and [running GTK 3 apps and Firefox](#other-apps-follow) would keep the last scheme's colours), names the desktop `rustop`, sets `ELECTRON_FORCE_WINDOW_MENU_BAR=1` and starts sway with the config below |
 | `~/.local/share/rustop/sway/config` | The config. Replaced by every install: don't edit it |
 | `~/.config/rustop/sway.d/*.conf` | Yours: read last. To replace one of rustop's keys write `bindsym --no-warn …` (sway otherwise warns at every login), with `--locked` where rustop's line has it. The folder is made empty and never written again. System settings and the popups read only the main config, so a setting changed here does not show there |
 | `~/.config/xdg-desktop-portal/rustop-portals.conf` | Which portal backend answers what in this session: as `sway-portals.conf` in the [portal steps](#install), under the session's own name. Replaced by every install too |
@@ -293,6 +295,10 @@ only list a session file outside your home folder):
   breaks the session.
 - The session is `rustop:sway:wlroots` to programs that ask (`XDG_CURRENT_DESKTOP`), so what
   looks for sway or wlroots still finds it.
+- Electron apps keep their menubar in the window: the session sets
+  `ELECTRON_FORCE_WINDOW_MENU_BAR=1`, and it is not set under another session. Electron does not
+  say which window a menu belongs to (electron/electron issue 34335), so the bar cannot show it.
+  The line goes when Electron sends the address per window (pull request 54629).
 - After changing `wm/sway/config`: `make test-wm` (sway checks the file without starting anything),
   `make install-wm`, then Super+Shift+C.
 - The off-screen test sway takes its look and window rules from this file in the checkout.
@@ -671,6 +677,7 @@ Left to right:
 | ← → + | | Previous, next, new workspace | Right-click on + takes the focused window to the new workspace |
 | Scratchpad | An icon per scratchpad window; hover for a preview | Shows or focuses the window | Right-click puts it back in the layout |
 | Title | The focused window's title | | |
+| App menu | The focused window's own menu (File, Edit, View…), when it has one | Opens that menu; a submenu opens in place | A long menu scrolls with the wheel; see below |
 | Tray | StatusNotifierItem icons | The app's own action, or its menu if it has no action | Right-click opens its menu; middle-click is the app's second action |
 | AirDrop, Bluetooth | State icons | Open [airdrop-panel](#airdrop-panel), [bluetooth-panel](#bluetooth-panel) | Hidden on a machine without a Bluetooth adapter |
 | Network | Wi-Fi name and signal, or "offline"; "wired" with a cable in | Opens [wifi-panel](#wifi-panel) | |
@@ -694,6 +701,16 @@ open; Escape, another row or closing the menu calls it off. Sleep, Hibernate and
 at once. Hibernate is greyed out when systemd-logind says the machine cannot hibernate.
 
 ![The system menu open under ♣](statusbar/docs/screenshots/system-menu.png)
+
+**App menu.** It shows the menu of Qt 6 and Chromium windows on Wayland and of X11 apps that
+register one; GTK apps are not covered. It needs the `appmenu` IPC field of Matt's swayfx fork, so
+install the fork before the bar. While the item is shown the bar owns
+`com.canonical.AppMenu.Registrar`, and apps decide once, at their start: hiding the item gives apps
+started afterwards their own menubar back, and an app started while it was hidden keeps its own
+menubar until it is restarted. With the menubar in the bar, Alt+F no longer opens a menu (the
+bar's menu is pointer only), and a dialog shows no menu. The menus X11 apps register are kept in
+`$XDG_RUNTIME_DIR/statusbar-appmenu`, so a restart of the bar keeps them. Electron apps keep their
+menubar, in [the Rustop session](#the-rustop-session) only.
 
 **Arranging the bar.** Right-click an empty part of the bar for its menu: Rearrange, and
 Settings…, which opens [system-settings](#system-settings) on its Status bar page, where each
