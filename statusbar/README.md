@@ -63,8 +63,9 @@ Electron apps keep their menubar in the window: `rustop-session` sets
 request 54629). Sway hands the variable to systemd and the bus, where it stays until the user
 manager stops, so another session started under the same manager may still have it. All it does
 anywhere is make Electron apps draw their own menubar.
-Under a sway you start yourself, set `ELECTRON_FORCE_WINDOW_MENU_BAR=1` in its environment, or
-Electron apps lose their menubar and the bar shows none.
+Under a sway you start yourself that has the menu protocol (the fork), set
+`ELECTRON_FORCE_WINDOW_MENU_BAR=1` in its environment, or Electron apps lose their menubar and
+the bar shows none.
 
 ## Brightness
 

@@ -313,8 +313,9 @@ they are the same as in [wm/sway/config](wm/sway/config), except that the Rustop
 environment to systemd by itself and your config keeps `include /etc/sway/config.d/*` for that.
 sway's `PATH` does not include `~/.local/bin`, so use absolute paths.
 
-Under a sway you start yourself, set `ELECTRON_FORCE_WINDOW_MENU_BAR=1` in its environment, or
-Electron apps lose their menubar and the bar shows none.
+Under a sway you start yourself that has the menu protocol (the fork), set
+`ELECTRON_FORCE_WINDOW_MENU_BAR=1` in its environment, or Electron apps lose their menubar and
+the bar shows none.
 
 ```
 # The bar and the notification daemon, restarted two seconds after a crash.

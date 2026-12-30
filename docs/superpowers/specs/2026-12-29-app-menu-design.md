@@ -135,7 +135,8 @@ would take the menu away under the pointer.
 out), replacing the spike's:
 
 - *The name.* It owns `com.canonical.AppMenu.Registrar` exactly while the item is shown in the
-  layout, and asks for it queued, so that of two bars on one bus (the live one and the VNC
+  layout and the compositor offers `org_kde_kwin_appmenu_manager` (the second part added
+  2026-12-30, see "Order of going live"), and asks for it queued, so that of two bars on one bus (the live one and the VNC
   desktop's) the second takes over when the first goes.
 - *The registrar.* It serves the interface at `/com/canonical/AppMenu/Registrar`:
   `RegisterWindow(u windowId, o menuObjectPath)` keeps, per caller, id → path together with the
@@ -280,7 +281,7 @@ starts on; he moves it with Rearrange, or hides it.
    grab allows it is for the builder to find, and to say if not.
 5. **Title and menu are two items.** The window's title stays where it is; the menu comes after.
 6. **The name follows the item.** Hidden item, no name, apps started from then on keep their own
-   menubar. No separate switch.
+   menubar. No separate switch. (Nor is there a name under a sway without the protocol.)
 7. **X11 apps are in**, through the registrar, because owning the name takes their menubar.
 8. **Long menus scroll** with the wheel.
 9. **The registered menus are kept in a file**, so a restart of the bar does not lose them.
