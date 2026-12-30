@@ -296,9 +296,12 @@ only list a session file outside your home folder):
 - The session is `rustop:sway:wlroots` to programs that ask (`XDG_CURRENT_DESKTOP`), so what
   looks for sway or wlroots still finds it.
 - Electron apps keep their menubar in the window: the session sets
-  `ELECTRON_FORCE_WINDOW_MENU_BAR=1`, and it is not set under another session. Electron does not
-  say which window a menu belongs to (electron/electron issue 34335), so the bar cannot show it.
-  The line goes when Electron sends the address per window (pull request 54629).
+  `ELECTRON_FORCE_WINDOW_MENU_BAR=1`. Electron does not say which window a menu belongs to
+  (electron/electron issue 34335), so the bar cannot show it. The line goes when Electron sends the
+  address per window (pull request 54629). The session's start script sets the variable and sway
+  hands it to systemd and the bus, where it stays until the user manager stops, so another session
+  started under the same manager may still have it. All it does anywhere is make Electron apps draw
+  their own menubar.
 - After changing `wm/sway/config`: `make test-wm` (sway checks the file without starting anything),
   `make install-wm`, then Super+Shift+C.
 - The off-screen test sway takes its look and window rules from this file in the checkout.
@@ -710,7 +713,7 @@ started afterwards their own menubar back, and an app started while it was hidde
 menubar until it is restarted. With the menubar in the bar, Alt+F no longer opens a menu (the
 bar's menu is pointer only), and a dialog shows no menu. The menus X11 apps register are kept in
 `$XDG_RUNTIME_DIR/statusbar-appmenu`, so a restart of the bar keeps them. Electron apps keep their
-menubar, in [the Rustop session](#the-rustop-session) only.
+menubar: [the Rustop session](#the-rustop-session) sets a variable for that.
 
 **Arranging the bar.** Right-click an empty part of the bar for its menu: Rearrange, and
 Settings…, which opens [system-settings](#system-settings) on its Status bar page, where each

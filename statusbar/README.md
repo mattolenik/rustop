@@ -53,10 +53,12 @@ dialog shows no menu. A submenu opens in place on a click, and a long menu scrol
 The menus X11 apps register are kept in `$XDG_RUNTIME_DIR/statusbar-appmenu`, so a restart of the
 bar keeps them.
 
-Electron apps keep their menubar in the window, in the Rustop session only:
-`rustop-session` sets `ELECTRON_FORCE_WINDOW_MENU_BAR=1`, which another session does not, because
-Electron does not say which window a menu belongs to (electron/electron issue 34335). The line
-goes when Electron sends the address per window (pull request 54629).
+Electron apps keep their menubar in the window: `rustop-session` sets
+`ELECTRON_FORCE_WINDOW_MENU_BAR=1`, because Electron does not say which window a menu belongs to
+(electron/electron issue 34335). The line goes when Electron sends the address per window (pull
+request 54629). Sway hands the variable to systemd and the bus, where it stays until the user
+manager stops, so another session started under the same manager may still have it. All it does
+anywhere is make Electron apps draw their own menubar.
 
 ## Brightness
 
