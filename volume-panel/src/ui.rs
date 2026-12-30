@@ -155,21 +155,25 @@ impl App {
         let now = self.player.lock().ok().and_then(|p| p.clone());
         if let Some(np) = now {
             heading(ui, "NOW PLAYING");
-            ui.horizontal(|ui| {
-                let text = match (np.artist.is_empty(), np.title.is_empty()) {
-                    (true, true) => "Unknown".into(),
-                    (true, _) => np.title.clone(),
-                    (_, true) => np.artist.clone(),
-                    _ => format!("{} — {}", np.artist, np.title),
-                };
-                left(ui, 96.0, |ui| ui.add(Label::new(text).truncate()));
-                let play = if np.playing { "\u{f03e4}" } else { "\u{f040a}" };
-                for (glyph, verb) in [("\u{f04ae}", "previous"), (play, "play-pause"), ("\u{f04ad}", "next")] {
-                    if ui.add(Button::new(RichText::new(glyph).size(18.0)).frame(false)).clicked() {
-                        player::control(verb);
+            let text = match (np.artist.is_empty(), np.title.is_empty()) {
+                (true, true) => "Unknown".into(),
+                (true, _) => np.title.clone(),
+                (_, true) => np.artist.clone(),
+                _ => format!("{} — {}", np.artist, np.title),
+            };
+            let play = if np.playing { "\u{f03e4}" } else { "\u{f040a}" };
+            row(
+                ui,
+                // Right to left: next is added first.
+                |ui| {
+                    for (glyph, verb) in [("\u{f04ad}", "next"), (play, "play-pause"), ("\u{f04ae}", "previous")] {
+                        if ui.add(Button::new(RichText::new(glyph).size(18.0)).frame(false)).clicked() {
+                            player::control(verb);
+                        }
                     }
-                }
-            });
+                },
+                |ui| ui.add(Label::new(text).truncate()),
+            );
             ui.add_space(8.0);
         }
 
@@ -207,27 +211,30 @@ impl App {
             }
             for d in &s.sinks {
                 let card = s.cards.iter().find(|c| Some(&c.name) == d.card.as_ref() && !c.profiles.is_empty());
-                ui.horizontal(|ui| {
-                    let is_default = d.name == s.default_sink;
-                    let text = format!("{} {}", if is_default { "●" } else { "○" }, d.label);
-                    let r = left(ui, 28.0, |ui| ui.add(Button::selectable(is_default, text).truncate()))
-                        .on_hover_text(&d.label);
-                    if r.clicked() && !is_default {
-                        send(Cmd::DefaultSink(d.name.clone()));
-                    }
-                    if let Some(card) = card {
-                        ui.menu_button("⋯", |ui| {
-                            for p in &card.profiles {
-                                if ui.selectable_label(p.name == card.active, &p.description).clicked() {
-                                    send(Cmd::Profile(card.name.clone(), p.name.clone()));
-                                    ui.close();
+                let is_default = d.name == s.default_sink;
+                let text = format!("{} {}", if is_default { "●" } else { "○" }, d.label);
+                let r = row(
+                    ui,
+                    |ui| {
+                        if let Some(card) = card {
+                            ui.menu_button("⋯", |ui| {
+                                for p in &card.profiles {
+                                    if ui.selectable_label(p.name == card.active, &p.description).clicked() {
+                                        send(Cmd::Profile(card.name.clone(), p.name.clone()));
+                                        ui.close();
+                                    }
                                 }
-                            }
-                        })
-                        .response
-                        .on_hover_text("Profile");
-                    }
-                });
+                            })
+                            .response
+                            .on_hover_text("Profile");
+                        }
+                    },
+                    |ui| ui.add(Button::selectable(is_default, text).truncate()),
+                )
+                .on_hover_text(&d.label);
+                if r.clicked() && !is_default {
+                    send(Cmd::DefaultSink(d.name.clone()));
+                }
             }
             ui.add_space(8.0);
         }
@@ -235,32 +242,37 @@ impl App {
         if apps {
             heading(ui, "APPS");
             for st in &s.streams {
-                ui.horizontal(|ui| {
-                    match self.icons.get(&st.icon_key) {
-                        Some(Some(tex)) => {
-                            let size = icons::SIZE as f32;
-                            ui.add(egui::Image::from_texture(tex).fit_to_exact_size(vec2(size, size)));
-                        }
-                        _ => {
-                            ui.label(RichText::new(icons::fallback_glyph(&st.icon_key)).size(18.0));
-                        }
-                    }
-                    left(ui, 130.0, |ui| ui.add(Label::new(&st.label).truncate()));
-                    let current = s.sinks.iter().find(|d| d.index == st.sink);
-                    ComboBox::from_id_salt(("route", st.index))
-                        .selected_text(current.map_or("?", |d| d.label.as_str()))
-                        .width(120.0)
-                        .truncate()
-                        .show_ui(ui, |ui| {
-                            for d in &s.sinks {
-                                if ui.selectable_label(d.index == st.sink, &d.label).clicked() && d.index != st.sink {
-                                    send(Cmd::MoveStream(st.index, d.name.clone()));
+                row(
+                    ui,
+                    |ui| {
+                        let current = s.sinks.iter().find(|d| d.index == st.sink);
+                        ComboBox::from_id_salt(("route", st.index))
+                            .selected_text(current.map_or("?", |d| d.label.as_str()))
+                            .width(120.0)
+                            .truncate()
+                            .show_ui(ui, |ui| {
+                                for d in &s.sinks {
+                                    if ui.selectable_label(d.index == st.sink, &d.label).clicked() && d.index != st.sink {
+                                        send(Cmd::MoveStream(st.index, d.name.clone()));
+                                    }
                                 }
+                            })
+                            .response
+                            .on_hover_text(current.map_or("", |d| d.label.as_str()));
+                    },
+                    |ui| {
+                        match self.icons.get(&st.icon_key) {
+                            Some(Some(tex)) => {
+                                let size = icons::SIZE as f32;
+                                ui.add(egui::Image::from_texture(tex).fit_to_exact_size(vec2(size, size)));
                             }
-                        })
-                        .response
-                        .on_hover_text(current.map_or("", |d| d.label.as_str()));
-                });
+                            _ => {
+                                ui.label(RichText::new(icons::fallback_glyph(&st.icon_key)).size(18.0));
+                            }
+                        }
+                        ui.add(Label::new(&st.label).truncate());
+                    },
+                );
                 let (mute, vol) = volume_row(ui, sliders, format!("stream:{}", st.index), [SPEAKER, SPEAKER_OFF], st.mute, st.volume);
                 if mute {
                     send(Cmd::StreamMute(st.index, !st.mute));
@@ -278,7 +290,7 @@ impl App {
             let label = current.map_or("Choose a microphone", |d| d.label.as_str());
             ComboBox::from_id_salt("mic")
                 .selected_text(label)
-                .width(ui.available_width() - 8.0)
+                .width(ui.available_width())
                 .truncate()
                 .show_ui(ui, |ui| {
                     for o in &s.sources {
@@ -320,12 +332,16 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(11.0).strong().color(t.dim));
 }
 
-/// Lays `add` out left-aligned in the row's width minus `reserve` px, so it truncates.
-fn left<R>(ui: &mut Ui, reserve: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let size = vec2((ui.available_width() - reserve).max(40.0), ui.spacing().interact_size.y);
-    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
-        ui.set_min_width(size.x);
-        add(ui)
+/// A row with `trailing` at its right end and `lead` in the width that is left, where it
+/// truncates. Laid out from the right: a width guessed for `trailing` made the row wider than the
+/// window, and every row after it wider still.
+fn row<R>(ui: &mut Ui, trailing: impl FnOnce(&mut Ui), lead: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            trailing(ui);
+            ui.with_layout(Layout::left_to_right(Align::Center), lead).inner
+        })
+        .inner
     })
     .inner
 }
