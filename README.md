@@ -277,8 +277,8 @@ sudo install -Dm644 wm/rustop.desktop /usr/share/wayland-sessions/rustop.desktop
 
 The bar goes in with it because its + button runs a script that `wm` installs: a bar from before
 this session still runs the one in `~/.config/sway/scripts/`. Restart the bar afterwards.
-Install Matt's swayfx fork with the `appmenu` IPC field first, and log in again: a bar with the
-[App menu](#statusbar) item under a sway without it takes Qt apps' menubars and shows none.
+The bar's [App menu](#statusbar) item needs Matt's swayfx fork with the `appmenu` IPC field: install
+it first, and log in again. Under a sway without it the item shows nothing and takes no menubar away.
 `make install-wm` installs these, and prints the `sudo` line, which needs root once (a greeter can
 only list a session file outside your home folder):
 
@@ -710,7 +710,8 @@ at once. Hibernate is greyed out when systemd-logind says the machine cannot hib
 
 **App menu.** It shows the menu of Qt 6 and Chromium windows on Wayland and of X11 apps that
 register one; GTK apps are not covered. It needs the `appmenu` IPC field of Matt's swayfx fork, so
-install the fork before the bar. While the item is shown the bar owns
+install the fork before the bar; under a sway without the fork's menu protocol the item shows
+nothing and apps keep their own menubars. While the item is shown under the fork the bar owns
 `com.canonical.AppMenu.Registrar`, and apps decide once, at their start: hiding the item gives apps
 started afterwards their own menubar back, and an app started while it was hidden keeps its own
 menubar until it is restarted. Apps started while it was shown have no menu anywhere once it is

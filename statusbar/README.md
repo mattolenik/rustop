@@ -40,13 +40,16 @@ it is `_` in the file name.
 
 The `App menu` item shows the focused window's own menu (File, Edit, View…) after the title, for
 Qt 6 and Chromium windows on Wayland and for X11 apps that register one. It needs the `appmenu`
-field in sway's IPC, which Matt's swayfx fork has. GTK apps are not covered.
+field in sway's IPC, which Matt's swayfx fork has. GTK apps are not covered. Under a sway without
+the fork's menu protocol (`org_kde_kwin_appmenu_manager`) the item shows nothing, and apps keep
+their own menubars.
 
-While the item is shown, the bar owns `com.canonical.AppMenu.Registrar` on the session bus, and an
-app that finds it owned leaves its menubar out of its window. Apps decide once, at their start:
-hiding the item gives apps started afterwards their own menubar back, and an app started while
-the item was hidden keeps its own menubar until it is restarted. An app started while the item was
-shown has no menu anywhere once it is hidden, until the app is restarted or the item is shown again.
+While the item is shown under the fork, the bar owns `com.canonical.AppMenu.Registrar` on the
+session bus, and an app that finds it owned leaves its menubar out of its window. Apps decide once,
+at their start: hiding the item gives apps started afterwards their own menubar back, and an app
+started while the item was hidden keeps its own menubar until it is restarted. An app started while
+the item was shown has no menu anywhere once it is hidden, until the app is restarted or the item is
+shown again.
 
 With the menubar in the bar, Alt+F no longer opens a menu: the bar's menu is pointer only. A
 dialog shows no menu. A submenu opens in place on a click, and a long menu scrolls with the wheel.
@@ -111,8 +114,8 @@ one, and its windows must not change the live screen.
 
     cargo install --path . --root ~/.local
 
-Install the swayfx fork with the `appmenu` IPC field first, and log in again, before the bar:
-under a sway without it, the [App menu](#app-menu) item takes Qt apps' menubars and shows none.
+The [App menu](#app-menu) item needs the swayfx fork with the `appmenu` IPC field: install it
+first, and log in again. Under a sway without it the item shows nothing and takes no menubar away.
 
 ## sway
 

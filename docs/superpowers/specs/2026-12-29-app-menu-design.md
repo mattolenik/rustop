@@ -221,8 +221,11 @@ Nobody ties a registrar number to a Wayland window.
 ## Order of going live
 
 The fork first: I build it, Matt installs it with sudo and logs in again. Then the bar, installed
-and restarted. A bar with the item under a sway without the protocol would take the menubars of
-Qt apps and show none, so the bar is not installed before the fork is. No code guards this.
+and restarted. The item needs the fork to work, but a bar installed before it does no harm: the
+bar asks for the registrar's name only when the item is shown and the compositor it is connected to
+offers the Wayland global `org_kde_kwin_appmenu_manager`. Under a sway without it the item shows
+nothing and Qt apps keep their menubars. The bar looks once, at its start, and does not bind the
+global.
 
 Matt's saved layout does not know the item, so it goes to the end of the left side, the side it
 starts on; he moves it with Rearrange, or hides it.
