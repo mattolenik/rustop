@@ -195,8 +195,8 @@ When done, source it once more and run `scripts/headless stop`.
   new widget's rule goes into `wm/sway/config` first; restart the off-screen sway to pick it up.
 - To run it through its toggle script, set `<NAME>_BIN` (`MY_PANEL_BIN`) to your build; without
   it the script starts the installed program. `<NAME>_DETACH` does the same for the Detach button.
-- It keeps the live D-Bus session. To run the bar, notifications or anything that acts on
-  D-Bus, use a private bus as `AGENTS.md` shows.
+- Its env points D-Bus at a private test bus that does not run yet. To run the bar, notifications
+  or anything that acts on D-Bus, start it with `scripts/headless bus`, as `AGENTS.md` shows.
 - Data and devices are still the real ones. Several panels have stand-ins (root `README.md`,
   "Development").
 - Check idle CPU there too: `top -b -n 3 -p <pid>`.

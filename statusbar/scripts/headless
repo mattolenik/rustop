@@ -29,7 +29,8 @@ start)
   # Same output as the live desktop, plus rustop's popup rules and window frame (border colours,
   # swayfx corners and shadows) so popups are placed and look as they do live. But the borders are
   # the config's: the live look (the accent edge on top) comes from themed.
-  xwayland=disable display_var= display_arg=
+  # Without XWayland the env takes the live DISPLAY away, so no X11 app starts on it.
+  xwayland=disable display_var='\\nunset DISPLAY' display_arg=
   if [ "${STATUSBAR_HEADLESS_XWAYLAND:-}" = 1 ]; then
     xwayland=enable display_var=' DISPLAY=%%s' display_arg=' "$DISPLAY"'
   fi
@@ -38,12 +39,13 @@ start)
     echo 'output HEADLESS-1 mode 5120x1440 pos 0 0'
     echo 'swaybg_command -'
     grep -E '^(font|default_(floating_)?border|gaps|client\.|corner_radius|smart_corner_radius|shadow|for_window \[app_id="me\.olenik\.)' "$config"
-    # Audio stays on the real session's sockets, so the volume item shows.
-    printf 'exec sh -c '\''printf "export XDG_RUNTIME_DIR=%%s WAYLAND_DISPLAY=%%s SWAYSOCK=%%s PIPEWIRE_RUNTIME_DIR=%s PULSE_SERVER=unix:%s/pulse/native STATUSBAR_LAYOUT=%s/layout.json'"$display_var"'\\n" "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$SWAYSOCK"'"$display_arg"' > %s/env.tmp && mv %s/env.tmp %s/env'\''\n' \
-      "$real_run" "$real_run" "$dir" "$dir" "$dir" "$dir"
+    # Audio stays on the real session's sockets, so the volume item shows. The bus is the test one,
+    # started or not: a bar on the live bus takes the menubars out of the live apps.
+    printf 'exec sh -c '\''printf "export XDG_RUNTIME_DIR=%%s WAYLAND_DISPLAY=%%s SWAYSOCK=%%s PIPEWIRE_RUNTIME_DIR=%s PULSE_SERVER=unix:%s/pulse/native STATUSBAR_LAYOUT=%s/layout.json DBUS_SESSION_BUS_ADDRESS=unix:path=%s/bus'"$display_var"'\\n" "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$SWAYSOCK"'"$display_arg"' > %s/env.tmp && mv %s/env.tmp %s/env'\''\n' \
+      "$real_run" "$real_run" "$dir" "$dir" "$dir" "$dir" "$dir"
   } >"$dir/sway.config"
   # -u DISPLAY: the env file must never carry the live one.
-  env -u WAYLAND_DISPLAY -u SWAYSOCK -u DISPLAY XDG_RUNTIME_DIR="$dir/run" \
+  env -u WAYLAND_DISPLAY -u SWAYSOCK -u DISPLAY XDG_RUNTIME_DIR="$dir/run" DBUS_SESSION_BUS_ADDRESS="unix:path=$dir/bus" \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 \
     "${SWAY:-sway}" -c "$dir/sway.config" >"$dir/log" 2>&1 &
   echo $! >"$dir/pid"
@@ -67,7 +69,7 @@ env)
   ;;
 bus)
   # A private session bus with no service folders, so it cannot start a portal or a notification daemon.
-  # Printed first: if the bus fails to start, the caller's `eval` still moves off the live bus.
+  # The env has this address too; printed for a caller that did not source it, even if the bus fails to start.
   echo "export DBUS_SESSION_BUS_ADDRESS=unix:path=$dir/bus"
   if ! bus_alive; then
     mkdir -p "$dir"
