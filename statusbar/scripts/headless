@@ -1,7 +1,8 @@
 #!/bin/sh
-# Off-screen sway for testing the bar and its popups: start | stop | env | click X [Y [BUTTON]] | drag X1 X2 [Y [Y2]] | key [CODE [WAIT_MS]].
+# Off-screen sway for testing the bar and its popups: start | stop | env | bus | click X [Y [BUTTON]] | drag X1 X2 [Y [Y2]] | key [CODE [WAIT_MS]].
 # Never touches the live session. It gets its own XDG_RUNTIME_DIR, so the bar's and the
 # popups' single-instance locks don't collide with the live ones.
+# SWAY is the sway to run (default: sway); STATUSBAR_HEADLESS_XWAYLAND=1 starts it with XWayland.
 set -eu
 # rustop's own sway config, in this checkout: a rule added there is tested without installing it.
 config="$(cd "$(dirname "$0")/../.." && pwd)/wm/sway/config"
@@ -15,6 +16,11 @@ alive() {
     tr '\0' ' ' <"/proc/$pid/cmdline" | grep -q -- "$dir/sway.config"
 }
 
+bus_alive() {
+  [ -f "$dir/bus.pid" ] && pid="$(cat "$dir/bus.pid")" && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = dbus-daemon ] &&
+    tr '\0' ' ' <"/proc/$pid/cmdline" | grep -q -- "$dir/bus.conf"
+}
+
 case "${1:-}" in
 start)
   if alive; then exit 0; fi
@@ -23,18 +29,23 @@ start)
   # Same output as the live desktop, plus rustop's popup rules and window frame (border colours,
   # swayfx corners and shadows) so popups are placed and look as they do live. But the borders are
   # the config's: the live look (the accent edge on top) comes from themed.
+  xwayland=disable display_var= display_arg=
+  if [ "${STATUSBAR_HEADLESS_XWAYLAND:-}" = 1 ]; then
+    xwayland=enable display_var=' DISPLAY=%%s' display_arg=' "$DISPLAY"'
+  fi
   {
-    echo 'xwayland disable'
+    echo "xwayland $xwayland"
     echo 'output HEADLESS-1 mode 5120x1440 pos 0 0'
     echo 'swaybg_command -'
     grep -E '^(font|default_(floating_)?border|gaps|client\.|corner_radius|smart_corner_radius|shadow|for_window \[app_id="me\.olenik\.)' "$config"
     # Audio stays on the real session's sockets, so the volume item shows.
-    printf 'exec sh -c '\''printf "export XDG_RUNTIME_DIR=%%s WAYLAND_DISPLAY=%%s SWAYSOCK=%%s PIPEWIRE_RUNTIME_DIR=%s PULSE_SERVER=unix:%s/pulse/native STATUSBAR_LAYOUT=%s/layout.json\\n" "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$SWAYSOCK" > %s/env.tmp && mv %s/env.tmp %s/env'\''\n' \
+    printf 'exec sh -c '\''printf "export XDG_RUNTIME_DIR=%%s WAYLAND_DISPLAY=%%s SWAYSOCK=%%s PIPEWIRE_RUNTIME_DIR=%s PULSE_SERVER=unix:%s/pulse/native STATUSBAR_LAYOUT=%s/layout.json'"$display_var"'\\n" "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$SWAYSOCK"'"$display_arg"' > %s/env.tmp && mv %s/env.tmp %s/env'\''\n' \
       "$real_run" "$real_run" "$dir" "$dir" "$dir" "$dir"
   } >"$dir/sway.config"
-  env -u WAYLAND_DISPLAY -u SWAYSOCK XDG_RUNTIME_DIR="$dir/run" \
+  # -u DISPLAY: the env file must never carry the live one.
+  env -u WAYLAND_DISPLAY -u SWAYSOCK -u DISPLAY XDG_RUNTIME_DIR="$dir/run" \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 \
-    sway -c "$dir/sway.config" >"$dir/log" 2>&1 &
+    "${SWAY:-sway}" -c "$dir/sway.config" >"$dir/log" 2>&1 &
   echo $! >"$dir/pid"
   i=0
   until [ -f "$dir/env" ]; do
@@ -48,10 +59,31 @@ start)
   ;;
 stop)
   if alive; then kill "$(cat "$dir/pid")" 2>/dev/null || true; fi
+  if bus_alive; then kill "$(cat "$dir/bus.pid")" 2>/dev/null || true; fi
   rm -f "$dir/pid" "$dir/env"
   ;;
 env)
   cat "$dir/env"
+  ;;
+bus)
+  # A private session bus with no service folders, so it cannot start a portal or a notification daemon.
+  if ! bus_alive; then
+    mkdir -p "$dir"
+    cat >"$dir/bus.conf" <<EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=$dir/bus</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+    dbus-daemon --config-file="$dir/bus.conf" --fork --print-pid >"$dir/bus.pid"
+  fi
+  echo "export DBUS_SESSION_BUS_ADDRESS=unix:path=$dir/bus"
   ;;
 click | drag)
   # Click (left, or BUTTON: right|middle) at output coordinates (the bar is y 0–47), or drag: left press
@@ -75,7 +107,7 @@ key)
   "$root/../target/release/examples/key" ${2:+"$2"} ${3:+"$3"}
   ;;
 *)
-  echo "usage: $0 start|stop|env|click X [Y [left|right|middle]]|drag X1 X2 [Y [Y2]]|key [CODE [WAIT_MS]]" >&2
+  echo "usage: $0 start|stop|env|bus|click X [Y [left|right|middle]]|drag X1 X2 [Y [Y2]]|key [CODE [WAIT_MS]]" >&2
   exit 2
   ;;
 esac

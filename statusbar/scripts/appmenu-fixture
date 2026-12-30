@@ -1,0 +1,92 @@
+#!/usr/bin/python3 -I
+"""Test fixture for menus in the bar: one process, several windows.
+
+Fixture A      menus Alpha (with long and deep submenus), Shared
+Fixture B      menus Beta, Shared, Extra
+Fixture Dialog a dialog of A, no menubar
+Fixture Plain  a top-level window, no menubar
+Fixture Late   opens after --late seconds (default 6), menu Late
+
+--swap SECONDS gives A a new menubar with the one menu Gamma.
+
+Every entry prints "<window>: <menu> > <entry> checked=<bool> active=<bool>", so the log says which window
+a click reached and whether that window was active when it arrived.
+"""
+import argparse
+import sys
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMainWindow, QMenuBar, QWidget
+
+
+def entry(w, menu, title, text, checkable=False):
+    a = QAction(text, w, checkable=checkable)
+    a.triggered.connect(lambda checked: print(
+        f"{w.windowTitle().removeprefix('Fixture ')}: {title} > {text} checked={checked} active={w.isActiveWindow()}",
+        flush=True))
+    menu.addAction(a)
+    return a
+
+
+def add_menu(w, title, *texts):
+    """A menubar menu; a text ending in "?" is checkable."""
+    menu = w.menuBar().addMenu("&" + title)
+    for text in texts:
+        entry(w, menu, title, text.removesuffix("?"), text.endswith("?"))
+    return menu
+
+
+def window(name):
+    w = QMainWindow()
+    w.setWindowTitle(f"Fixture {name}")
+    w.setCentralWidget(QLabel(f"window {name}"))
+    w.resize(400, 300)
+    w.show()
+    return w
+
+
+def swap():
+    a.setMenuBar(QMenuBar())
+    add_menu(a, "Gamma", "Say Gamma")
+
+
+def late():
+    w = window("Late")
+    add_menu(w, "Late", "Say Late")
+    keep.append(w)
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--late", type=float, default=6, metavar="SECONDS")
+parser.add_argument("--swap", type=float, metavar="SECONDS")
+args = parser.parse_args()
+app = QApplication(sys.argv[:1])
+keep = []
+
+a = window("A")
+alpha = add_menu(a, "Alpha", "Say A", "Check A?")
+alpha.actions()[0].setShortcut(QKeySequence("Ctrl+Shift+A"))
+many = alpha.addMenu("Many")
+for n in range(1, 61):
+    entry(a, many, "Alpha", f"Entry {n}")
+entry(a, alpha.addMenu("Deep").addMenu("Deeper"), "Alpha", "Bottom")
+add_menu(a, "Shared", "Hello")
+
+b = window("B")
+add_menu(b, "Beta", "Say B", "Check B?")
+add_menu(b, "Shared", "Hello")
+add_menu(b, "Extra", "Only in B")
+
+dialog = QDialog(a)
+dialog.setWindowTitle("Fixture Dialog")
+dialog.resize(300, 200)
+dialog.show()
+plain = QWidget()
+plain.setWindowTitle("Fixture Plain")
+plain.resize(300, 200)
+plain.show()
+
+QTimer.singleShot(int(args.late * 1000), late)
+if args.swap is not None:
+    QTimer.singleShot(int(args.swap * 1000), swap)
+sys.exit(app.exec())
