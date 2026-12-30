@@ -58,8 +58,9 @@ impl Table {
     }
 }
 
+/// One per compositor: X11 ids mean nothing on another one.
 pub fn file() -> PathBuf {
-    rustop_common::runtime_dir().join("statusbar-appmenu")
+    rustop_common::bar::runtime_file("statusbar-appmenu", "")
 }
 
 #[cfg(test)]

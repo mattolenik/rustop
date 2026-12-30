@@ -50,8 +50,8 @@ the item was hidden keeps its own menubar until it is restarted.
 With the menubar in the bar, Alt+F no longer opens a menu: the bar's menu is pointer only. A
 dialog shows no menu. A submenu opens in place on a click, and a long menu scrolls with the wheel.
 
-The menus X11 apps register are kept in `$XDG_RUNTIME_DIR/statusbar-appmenu`, so a restart of the
-bar keeps them.
+The menus X11 apps register are kept in `$XDG_RUNTIME_DIR/statusbar-appmenu-<WAYLAND_DISPLAY>`
+(each `/` is `_` here too), one file for each bar, so a restart of the bar keeps them.
 
 Electron apps keep their menubar in the window: `rustop-session` sets
 `ELECTRON_FORCE_WINDOW_MENU_BAR=1`, because Electron does not say which window a menu belongs to

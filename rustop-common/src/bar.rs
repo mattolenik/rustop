@@ -159,11 +159,20 @@ pub fn path() -> PathBuf {
     crate::config_dir().join("statusbar/layout.json")
 }
 
-/// The socket of the bar on this compositor (`WAYLAND_DISPLAY`, which may be a full path): there
-/// is a bar for each sway. The bar listens there; see `highlight_line` for what it is told.
+/// A runtime file of the bar on this compositor: there is a bar for each sway, and they may share
+/// the runtime directory.
+pub fn runtime_file(prefix: &str, suffix: &str) -> PathBuf {
+    crate::runtime_dir().join(file_name(prefix, &std::env::var("WAYLAND_DISPLAY").unwrap_or_default(), suffix))
+}
+
+/// `display` may be a full socket path.
+fn file_name(prefix: &str, display: &str, suffix: &str) -> String {
+    format!("{prefix}-{}{suffix}", display.replace('/', "_"))
+}
+
+/// The socket the bar on this compositor listens at; see `highlight_line` for what it is told.
 pub fn socket_path() -> PathBuf {
-    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
-    crate::runtime_dir().join(format!("statusbar-{}.sock", display.replace('/', "_")))
+    runtime_file("statusbar", ".sock")
 }
 
 /// The message that has the bar highlight `item`, or nothing: one line, `highlight cpu`.
@@ -200,6 +209,14 @@ mod tests {
     use super::*;
 
     fn ids(l: &Layout) -> Vec<&'static str> { l.order.iter().map(|i| i.id()).collect() }
+
+    #[test]
+    fn runtime_files_are_per_display_and_have_no_slashes() {
+        assert_eq!(file_name("statusbar", "wayland-1", ".lock"), "statusbar-wayland-1.lock");
+        assert_eq!(file_name("statusbar", "/run/user/1000/x/wayland-1", ".lock"), "statusbar-_run_user_1000_x_wayland-1.lock");
+        assert_eq!(file_name("statusbar-appmenu", "wayland-1", ""), "statusbar-appmenu-wayland-1");
+        assert_eq!(file_name("statusbar-appmenu", "/run/user/1000/x/wayland-1", ""), "statusbar-appmenu-_run_user_1000_x_wayland-1");
+    }
 
     #[test]
     fn default_is_todays_order() {

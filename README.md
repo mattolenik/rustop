@@ -715,8 +715,8 @@ install the fork before the bar. While the item is shown the bar owns
 started afterwards their own menubar back, and an app started while it was hidden keeps its own
 menubar until it is restarted. With the menubar in the bar, Alt+F no longer opens a menu (the
 bar's menu is pointer only), and a dialog shows no menu. The menus X11 apps register are kept in
-`$XDG_RUNTIME_DIR/statusbar-appmenu`, so a restart of the bar keeps them. Electron apps keep their
-menubar: [the Rustop session](#the-rustop-session) sets a variable for that.
+`$XDG_RUNTIME_DIR/statusbar-appmenu-<WAYLAND_DISPLAY>`, so a restart of the bar keeps them. Electron
+apps keep their menubar: [the Rustop session](#the-rustop-session) sets a variable for that.
 
 **Arranging the bar.** Right-click an empty part of the bar for its menu: Rearrange, and
 Settings…, which opens [system-settings](#system-settings) on its Status bar page, where each
