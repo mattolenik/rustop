@@ -98,6 +98,8 @@ fn main() -> std::io::Result<()> {
                 new.map(|l| a.layout = l).is_some()
             }
             Update::KeyboardReleased => {
+                // The next focus goes to the menu worker even if it is the same: a click waits for it.
+                focus = None;
                 sway::refocus();
                 false
             }
