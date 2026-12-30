@@ -67,6 +67,8 @@ env)
   ;;
 bus)
   # A private session bus with no service folders, so it cannot start a portal or a notification daemon.
+  # Printed first: if the bus fails to start, the caller's `eval` still moves off the live bus.
+  echo "export DBUS_SESSION_BUS_ADDRESS=unix:path=$dir/bus"
   if ! bus_alive; then
     mkdir -p "$dir"
     cat >"$dir/bus.conf" <<EOF
@@ -83,7 +85,6 @@ bus)
 EOF
     dbus-daemon --config-file="$dir/bus.conf" --fork --print-pid >"$dir/bus.pid"
   fi
-  echo "export DBUS_SESSION_BUS_ADDRESS=unix:path=$dir/bus"
   ;;
 click | drag)
   # Click (left, or BUTTON: right|middle) at output coordinates (the bar is y 0–47), or drag: left press
