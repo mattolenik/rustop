@@ -1,6 +1,6 @@
 //! The bar: draws `BarState` and maps clicks and scrolls to actions.
 use crate::actions::{self, Action};
-use crate::model::{BarState, Bt, Mem, Net, ScratchWin, TrayEntry, Update};
+use crate::model::{BarState, Bt, Focus, Mem, Net, ScratchWin, SwayState, TrayEntry, Update};
 use crate::theme::FONT_SIZE;
 use crate::layout::{Arrange, Drag, Item};
 use crate::{clock, icons, net, tray, weather, wl};
@@ -46,7 +46,13 @@ fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
 /// Stores `u`; true when the bar's visible text or colours changed.
 pub fn apply(s: &mut BarState, u: Update) -> bool {
     match u {
-        Update::Sway(w) => set(&mut s.sway, w),
+        Update::Sway(mut w) => {
+            // The bar has the keyboard: the window behind it is still the one it was.
+            if w.focus == Focus::Elsewhere {
+                w.title.clone_from(&s.sway.title);
+            }
+            set(&mut s.sway, w)
+        }
         Update::Cpu(c) => set(&mut s.cpu, c),
         Update::Mem(m) => {
             let t = rustop_common::cur();
@@ -197,8 +203,8 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
     let [left_items, right_items] = a.layout.visible().map(|side| side.into_iter().filter(|&i| shows(i, s, a.on)).collect::<Vec<_>>());
     // Rearranging: the items' clicks, wheel steps, previews and tray menus go nowhere.
     let (mut no_frame, mut no_acts) = (wl::Frame::default(), Vec::new());
-    // The app's menu gives way to its item's name.
-    let named = a.on.then(|| BarState { appmenu: Vec::new(), ..s.clone() });
+    // The window's title and the app's menu give way to their items' names.
+    let named = a.on.then(|| BarState { appmenu: Vec::new(), sway: SwayState { title: None, ..s.sway.clone() }, ..s.clone() });
     let s = named.as_ref().unwrap_or(s);
     let (f, ac) = if a.on { (&mut no_frame, &mut no_acts) } else { (&mut *frame, &mut acts) };
     // The right side first: the left side gets what room it leaves.
@@ -308,7 +314,7 @@ fn shows(item: Item, s: &BarState, rearranging: bool) -> bool {
     match item {
         Item::Workspaces => !s.sway.workspaces.is_empty() || sway_mode(s).is_some(),
         Item::Scratchpad => !s.sway.scratch.is_empty(),
-        // Rearranging takes the focus from every window, and with it the title: its name stands in.
+        // While rearranging its name stands in, see `bar`.
         Item::Title => s.sway.title.is_some() || rearranging,
         Item::Menu => !s.appmenu.is_empty() || rearranging,
         Item::Tray => !s.tray.is_empty(),
@@ -1246,6 +1252,35 @@ mod tests {
         assert!(!apply(&mut s, Update::AppMenu(Vec::new())));
         assert!(!shows(Item::Menu, &s, false));
         assert!(shows(Item::Menu, &s, true));
+    }
+
+    #[test]
+    fn the_title_stays_while_the_bar_has_the_keyboard() {
+        let mut s = BarState::default();
+        let mut on = |focus, title: Option<&str>| {
+            apply(&mut s, Update::Sway(SwayState { focus, title: title.map(Into::into), ..Default::default() }));
+            s.sway.title.clone()
+        };
+        let window = |con_id| Focus::Window { con_id, menu: None, xid: None };
+        assert_eq!(on(window(1), Some("one")).as_deref(), Some("one"));
+        assert_eq!(on(Focus::Elsewhere, None).as_deref(), Some("one"));
+        assert_eq!(on(Focus::Elsewhere, None).as_deref(), Some("one"));
+        assert_eq!(on(window(2), Some("two")).as_deref(), Some("two"));
+        assert_eq!(on(Focus::Nothing, None), None);
+        assert_eq!(on(Focus::Elsewhere, None), None);
+    }
+
+    #[test]
+    fn rearranging_shows_the_titles_name_not_a_kept_title() {
+        let width = |title: Option<&str>| {
+            let mut s = state(Vec::new());
+            s.sway.title = title.map(Into::into);
+            let mut a = Arrange { on: true, ..Default::default() };
+            test_rects::clear();
+            pass_with(&egui::Context::default(), &s, &mut a, Vec::new());
+            test_rects::get("title").unwrap().width()
+        };
+        assert_eq!(width(Some("a window with a much longer title than the name")), width(None));
     }
 
     #[test]
