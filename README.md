@@ -1272,16 +1272,6 @@ Firefox, and Steam, spotify-launcher, umu-launcher, protontricks and winetricks 
 All the limits, what else is not verified, and the comparison with the real zenity and kdialog:
 [dialog/README.md](dialog/README.md).
 
-## Built for one machine
-
-These were written for one desktop, and some of that is still in the code. To use them
-elsewhere, expect to change:
-
-- **Paths.** The bar runs `/home/matt/.local/bin/<name>-toggle`, `/home/matt/.local/bin/woodhouse`
-  and `/home/matt/.local/bin/rustop-new-workspace` (`statusbar/src/actions.rs`), and
-  `wm/rustop.desktop` and `wm/sway/config` name the same folder. The
-  D-Bus service files of notifications and rustop-dialog name the same home folder, and so does
-  `file-preview/file-preview.desktop`.
 ## file-preview
 
 ![File preview: a picture, the previous and next buttons each side, and the folder's thumbnails under it](file-preview/docs/screenshots/file-preview.png)
@@ -1340,6 +1330,16 @@ are kept, 8 MiB in all. The rest is freed as you move on. Files over 64 MiB, or 
 more than 256 MiB decoded, are refused with a message. An svg is drawn once, into a square of
 2048 px, so it blurs when zoomed past that.
 
+## Built for one machine
+
+These were written for one desktop, and some of that is still in the code. To use them
+elsewhere, expect to change:
+
+- **Paths.** The bar runs `/home/matt/.local/bin/<name>-toggle`, `/home/matt/.local/bin/woodhouse`
+  and `/home/matt/.local/bin/rustop-new-workspace` (`statusbar/src/actions.rs`), and
+  `wm/rustop.desktop` and `wm/sway/config` name the same folder. The
+  D-Bus service files of notifications and rustop-dialog name the same home folder, and so does
+  `file-preview/file-preview.desktop`.
 - **Screen.** The `for_window` positions are for one 5120×1440 output.
 - **Network devices.** The bar reads Wi-Fi from `wlan0` and the cable from `enp4s0`
   (`statusbar/src/net.rs`).
