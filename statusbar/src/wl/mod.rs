@@ -80,6 +80,8 @@ pub struct Frame {
     pub keyboard: bool,
     /// `SwayState::popup_tops`: where the bar takes the input on the strip below it.
     pub popup_tops: Vec<(i32, i32)>,
+    /// For the UI, set once at the start: the compositor offers `org_kde_kwin_appmenu_manager`.
+    pub appmenu_offered: bool,
 }
 
 
@@ -247,7 +249,8 @@ pub fn run(
         })
         .map_err(|e| e.to_string())?;
 
-    let mut frame = Frame::default();
+    let appmenu_offered = app.registry_state.globals_by_interface("org_kde_kwin_appmenu_manager").next().is_some();
+    let mut frame = Frame { appmenu_offered, ..Default::default() };
     let mut frames = 0u64;
     let mut repaint: Option<RegistrationToken> = None;
     let mut last_draw: Option<Instant> = None;

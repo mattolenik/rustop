@@ -17,14 +17,13 @@ real PipeWire/Pulse sockets.
 scripts/headless start
 eval "$(scripts/headless env)"          # this shell now talks only to the headless sway
 export XDG_STATE_HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)"  # scratch: the saved theme is shared with the live desktop
-bus="$(dirname "$STATUSBAR_LAYOUT")/bus" && rm -f "$bus"  # in the headless directory
-dbus-daemon --session --fork --address="unix:path=$bus" --print-pid  # a private bus: kill this pid when done
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
+eval "$(scripts/headless bus)"           # starts the test bus, which the env already points at; `stop` ends it
 cargo build --release && (../target/release/statusbar >/dev/null 2>&1 &)
 grim -g "2560,0 2560x48" bar.png         # look at the right half of the bar
 scripts/headless click 4900              # left click at output x 4900, y 20 (the bar is y 0–47)
 scripts/headless click 4900 20 right     # right (or middle) click
 scripts/headless drag 4700 4900          # left press at x 4700, move to 4900 in ten steps, release
+scripts/headless wheel 4900 300 5        # turn the wheel five steps down there (-5: up)
 scripts/headless key                     # press Escape (or another evdev key code)
 swaymsg -t get_tree | jq '.. | objects | select(.app_id? == "me.olenik.fantical") | .rect'
 scripts/headless stop                    # the bar and popups inside it exit with it
@@ -38,14 +37,22 @@ scripts/headless stop                    # the bar and popups inside it exit wit
   binaries, and they inherit the headless env.
 - Don't `pkill -f` a pattern containing `statusbar-headless`: it matches your own shell.
   Use `scripts/headless stop`.
-- Run every headless bar on a private bus, as above. The headless env keeps the live session
-  bus, and on it the bar would show Matt's live tray apps (it is their StatusNotifierWatcher)
-  and its notifications item would act on the live notification daemon. Tray test apps need
-  the same `DBUS_SESSION_BUS_ADDRESS`.
+- Run every headless bar on the test bus, as above. A test bus must not be able to start
+  services (a portal, a notification daemon), so `scripts/headless bus` gives it no service
+  folders. The headless env points `DBUS_SESSION_BUS_ADDRESS` at the test bus whether or not it
+  runs: until `bus` starts it, programs find no bus at all. Never set the live address back: a bar
+  or menu registrar there takes the menubars out of Matt's own apps, shows his live tray apps (it
+  is their StatusNotifierWatcher), and its notifications item acts on the live notification
+  daemon. Tray test apps need the same address.
 - Before starting anything on the headless sway, export `XDG_STATE_HOME` and `XDG_CONFIG_HOME`
   to scratch directories; the headless env leaves both on the real ones. Never start `themed` or
   `theme-panel` without them: the saved theme (`~/.local/state/rustop/theme`) is shared by the
   whole desktop, so a write there repaints Matt's live bar and apps.
+- `SWAY=/path/to/sway scripts/headless start` runs another build (the binary must be named
+  `sway`). `STATUSBAR_HEADLESS_XWAYLAND=1` at `start` enables XWayland and puts its `DISPLAY` in
+  the env; without it `env` unsets `DISPLAY`, so an X11 app finds no display.
+- `scripts/appmenu-fixture` (Qt, several windows; `--late`, `--swap`) and
+  `scripts/appmenu-electron-fixture` test menus in the bar.
 - If `scripts/headless env` fails, the headless sway is gone: stop there, or `grim` and
   `swaymsg` fall through to the live session.
 - Wait for a popup to be gone before clicking its item again: a toggle that still sees the

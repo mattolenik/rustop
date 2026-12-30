@@ -390,10 +390,10 @@ before starting it. When done, stop it before the sway:
   with `--popup` the popup. To run the popup through its toggle script, set `<NAME>_BIN`
   (`MY_APP_BIN`) to your build; without it the script starts the installed program. `<NAME>_DETACH` does the same for the
   Detach button.
-- It keeps the live D-Bus session. `zenity`, `kdialog` and anything else that asks the portal
-  (a file chooser) would open **on Matt's live desktop**: test the caller with a stand-in first
-  in `PATH`. To run the bar, notifications or anything that acts on D-Bus, use a private bus as
-  `AGENTS.md` shows.
+- Its env points D-Bus at a private test bus that does not run until `scripts/headless bus`
+  starts it, as `AGENTS.md` shows: do that to run the bar, notifications or anything that acts on
+  D-Bus. `zenity`, `kdialog` and anything else that asks the portal (a file chooser) find no
+  portal there: test the caller with a stand-in first in `PATH`.
 - Data and devices are still the real ones. Several panels have stand-ins (root `README.md`,
   "Development").
 - Check idle CPU there too, `top -b -n 3 -p <pid>`, and an app's memory after real use, `ps -o rss= -p <pid>`.

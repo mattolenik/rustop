@@ -5,7 +5,7 @@
 //! Sway gives its windows a shadow and an xdg popup none, so the surface is `MENU_SHADOW` larger
 //! than the menu at the left, right and bottom (the top meets the bar), and the menu draws its own.
 
-use super::{App, preview::positioner};
+use super::{App, HEIGHT, preview::positioner};
 use smithay_client_toolkit::{
     dispatch2::Dispatch2,
     shell::{WaylandSurface, wlr_layer::KeyboardInteractivity, xdg::popup::Popup},
@@ -23,6 +23,11 @@ pub const MENU_SHADOW: u32 = 84;
 /// The surface that holds a `w`x`h` menu and its shadow.
 pub(super) fn surface((w, h): (u32, u32)) -> (u32, u32) {
     (w + 2 * MENU_SHADOW, h + MENU_SHADOW)
+}
+
+/// The size asked for, its height held to what fits under the bar.
+fn clamp((w, h): (u32, u32), limit: u32) -> (u32, u32) {
+    (w, h.min(limit))
 }
 
 type Draw<'a> = &'a mut dyn FnMut(&egui::Context, &str) -> Option<egui::Vec2>;
@@ -75,6 +80,13 @@ pub(super) struct Menu {
 }
 
 impl App {
+    /// The tallest menu that fits under the bar with its shadow; no limit while the output's size is not known.
+    fn menu_limit(&self) -> u32 {
+        // shortcut: the first output (single output), use the one the bar is on for multi-head.
+        let info = self.output_state.outputs().next().and_then(|o| self.output_state.info(&o));
+        info.and_then(|i| i.logical_size).map_or(u32::MAX, |(_, h)| (h as u32).saturating_sub(HEIGHT + MENU_SHADOW))
+    }
+
     /// Opens the menu at `addr` (a tray item's, or the bar's) under `anchor`, or closes it if it is the one open.
     pub(super) fn toggle_menu(&mut self, anchor: egui::Rect, addr: String, ctx: &egui::Context, draw: Draw, time: Option<f64>, qh: &QueueHandle<Self>) {
         let same = self.menu.as_ref().is_some_and(|m| m.addr == addr);
@@ -86,6 +98,7 @@ impl App {
         // Measured before the popup exists, so it opens at its size: a popup resized before its
         // first frame showed a corner of the menu until the next redraw.
         let (out, Some(requested)) = pass(ctx, draw, &addr, (1, 1), self.scale, time, Vec::new()) else { return };
+        let requested = clamp(requested, self.menu_limit());
         let Some(pos) = positioner(&self.xdg, anchor, requested) else { return };
         let surface = self.compositor.create_surface(qh);
         let Ok(popup) = Popup::from_surface(None, &pos, qh, surface, &self.xdg) else { return };
@@ -138,6 +151,7 @@ impl App {
     /// drew), so both need another pass to show it. Closing wakes too, for the bar pass that
     /// gives back the keyboard.
     pub(super) fn draw_menu(&mut self, ctx: &egui::Context, draw: Draw, time: Option<f64>) -> Option<Duration> {
+        let limit = self.menu_limit();
         let (Some(m), Some(gl)) = (&mut self.menu, &mut self.gl) else { return None };
         let (w, h) = surface(m.size?);
         let wake = (!m.events.is_empty()).then_some(super::MIN_FRAME);
@@ -147,6 +161,7 @@ impl App {
             self.close_menu();
             return Some(super::MIN_FRAME);
         };
+        let want = clamp(want, limit);
         if want != m.requested {
             // The menu changed while open. Paint nothing until the compositor sizes it: no frame at the wrong size.
             if let Some(pos) = positioner(&self.xdg, m.anchor, want) {
@@ -160,5 +175,16 @@ impl App {
         let size_px = [w * self.scale as u32, h * self.scale as u32];
         super::log_streak(&mut m.paint_failing, gl.paint_popup(size_px, out.pixels_per_point, &prims, &mut m.tex));
         wake
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tall_menu_is_held_to_the_room_under_the_bar() {
+        assert_eq!(clamp((300, 2000), 1308), (300, 1308));
+        assert_eq!(clamp((300, 500), 1308), (300, 500));
     }
 }

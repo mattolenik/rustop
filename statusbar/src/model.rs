@@ -17,6 +17,24 @@ pub struct ScratchWin {
     pub ft_ident: Option<String>,
 }
 
+/// Where an app serves its menu bar over D-Bus.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MenuAddr {
+    pub service: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Focus {
+    /// A workspace has the focus, or would get it back from a layer surface that holds the keyboard.
+    #[default]
+    Nothing,
+    /// A layer surface holds the keyboard (the bar's own menu, rearranging) and a window waits behind it.
+    Elsewhere,
+    /// `xid`: the X11 window id, for an xwayland window only.
+    Window { con_id: i64, menu: Option<MenuAddr>, xid: Option<u32> },
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SwayState {
     pub workspaces: Vec<Workspace>,
@@ -29,6 +47,7 @@ pub struct SwayState {
     pub brightness_panel: bool,
     /// The x and width of each of the bar's popups that hangs from it.
     pub popup_tops: Vec<(i32, i32)>,
+    pub focus: Focus,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -82,7 +101,7 @@ pub struct TrayItem {
     pub menu: Vec<TrayEntry>,
 }
 
-/// One row of a tray menu, submenus flattened in order with their `depth`.
+/// One row of a tray's or an app's menu, submenus flattened in order with their `depth`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TrayEntry {
     pub id: i32,
@@ -94,6 +113,10 @@ pub struct TrayEntry {
     pub header: bool,
     /// Checkmark or radio state.
     pub checked: Option<bool>,
+    /// "" for none; app menus only.
+    pub shortcut: String,
+    /// Some: a submenu's row that opens in place; None: any other row.
+    pub open: Option<bool>,
 }
 
 /// Bluetooth's rfkill block: On = not blocked. Whether BlueZ is ready is the panel's business.
@@ -118,6 +141,8 @@ pub struct BarState {
     pub weather: Option<Weather>,
     pub clock: (String, String),
     pub tray: Vec<TrayItem>,
+    /// The focused app's top-level menus; their `addr` is `appmenu:<id>`.
+    pub appmenu: Vec<TrayItem>,
     /// Notification count and do-not-disturb, from ~/widgets/rustop/notifications; `None` until it answers.
     pub notifications: Option<(u32, bool)>,
     /// The item the settings app has the pointer on, drawn on a lit background.
@@ -139,6 +164,7 @@ pub enum Update {
     Weather(Option<Weather>),
     Tick,
     Tray(Vec<TrayItem>),
+    AppMenu(Vec<TrayItem>),
     Notifications(Option<(u32, bool)>),
     /// A loaded app icon at bar and preview size (None if none was found), from the icon loader.
     Icon(String, Option<egui::ColorImage>, Option<egui::ColorImage>),

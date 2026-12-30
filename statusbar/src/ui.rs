@@ -1,6 +1,6 @@
 //! The bar: draws `BarState` and maps clicks and scrolls to actions.
 use crate::actions::{self, Action};
-use crate::model::{BarState, Bt, Mem, Net, ScratchWin, TrayEntry, Update};
+use crate::model::{BarState, Bt, Focus, Mem, Net, ScratchWin, SwayState, TrayEntry, Update};
 use crate::theme::FONT_SIZE;
 use crate::layout::{Arrange, Drag, Item};
 use crate::{clock, icons, net, tray, weather, wl};
@@ -46,7 +46,13 @@ fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
 /// Stores `u`; true when the bar's visible text or colours changed.
 pub fn apply(s: &mut BarState, u: Update) -> bool {
     match u {
-        Update::Sway(w) => set(&mut s.sway, w),
+        Update::Sway(mut w) => {
+            // The bar has the keyboard: the window behind it is still the one it was.
+            if w.focus == Focus::Elsewhere {
+                w.title.clone_from(&s.sway.title);
+            }
+            set(&mut s.sway, w)
+        }
         Update::Cpu(c) => set(&mut s.cpu, c),
         Update::Mem(m) => {
             let t = rustop_common::cur();
@@ -62,6 +68,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         Update::Weather(w) => set(&mut s.weather, w),
         Update::Tick => set(&mut s.clock, clock::now_strings()),
         Update::Tray(t) => set(&mut s.tray, t),
+        Update::AppMenu(m) => set(&mut s.appmenu, m),
         Update::Notifications(n) => set(&mut s.notifications, n),
         Update::Theme => true,
         Update::Highlight(item) => set(&mut s.highlight, item),
@@ -196,6 +203,9 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
     let [left_items, right_items] = a.layout.visible().map(|side| side.into_iter().filter(|&i| shows(i, s, a.on)).collect::<Vec<_>>());
     // Rearranging: the items' clicks, wheel steps, previews and tray menus go nowhere.
     let (mut no_frame, mut no_acts) = (wl::Frame::default(), Vec::new());
+    // The window's title and the app's menu give way to their items' names.
+    let named = a.on.then(|| BarState { appmenu: Vec::new(), sway: SwayState { title: None, ..s.sway.clone() }, ..s.clone() });
+    let s = named.as_ref().unwrap_or(s);
     let (f, ac) = if a.on { (&mut no_frame, &mut no_acts) } else { (&mut *frame, &mut acts) };
     // The right side first: the left side gets what room it leaves.
     let right = ui.scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(egui::Align::Center)), |ui| {
@@ -304,8 +314,9 @@ fn shows(item: Item, s: &BarState, rearranging: bool) -> bool {
     match item {
         Item::Workspaces => !s.sway.workspaces.is_empty() || sway_mode(s).is_some(),
         Item::Scratchpad => !s.sway.scratch.is_empty(),
-        // Rearranging takes the focus from every window, and with it the title: its name stands in.
+        // While rearranging its name stands in, see `bar`.
         Item::Title => s.sway.title.is_some() || rearranging,
+        Item::Menu => !s.appmenu.is_empty() || rearranging,
         Item::Tray => !s.tray.is_empty(),
         Item::Airdrop | Item::Bluetooth => s.bt != Bt::Hidden,
         Item::Network => s.net.iter().any(|n| *n != Net::Hidden),
@@ -568,6 +579,27 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
             let r = text_sensing(ui, &title, fg, None, Sense::hover());
             record("title", r.rect);
         }
+        Item::Menu if s.appmenu.is_empty() => { // while rearranging, see `shows`
+            let r = text_sensing(ui, item.name(), t.dim, None, Sense::hover());
+            record("menu", r.rect);
+        }
+        Item::Menu => {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let mut room = ui.available_width();
+                let fits = s.appmenu.iter().map(|m| (format!(" {} ", m.title), m)).take_while(|(title, _)| {
+                    room -= text_width(ui, title);
+                    room >= 0.0
+                });
+                for (title, m) in ltr(ui, fits.collect::<Vec<_>>()) {
+                    let r = text(ui, &title, t.subtle, None);
+                    record(&m.addr, r.rect);
+                    if r.clicked() {
+                        frame.menu = Some((r.rect, m.addr.clone()));
+                    }
+                }
+            });
+        }
         Item::Notifications => {
             let (label, color) = notifications_label(&t, s.notifications);
             let r = text(ui, &label, color, None);
@@ -720,6 +752,8 @@ const MENU_PAD: f32 = 8.0;
 const MENU_SHADOW: f32 = wl::MENU_SHADOW as f32;
 const MENU_INDENT: f32 = 18.0;
 const MENU_CHECK: f32 = 24.0;
+/// Between the labels and the column of shortcuts and submenu chevrons.
+const MENU_GAP: f32 = 24.0;
 
 /// The corners and shadow sway gives a window and not an xdg popup, so a menu draws its own, as
 /// system-settings' Windows page has saved them. No border or edge: its top meets the bar.
@@ -752,9 +786,11 @@ impl MenuFrame {
     }
 }
 
-/// A menu (a tray item's, or the bar's) in a popup with `MENU_SHADOW` of room at the left, right
+/// A menu (a tray item's, an app's, or the bar's) in a popup with `MENU_SHADOW` of room at the left, right
 /// and bottom; returns the size the menu needs without that room, and the row clicked.
-pub fn menu(ui: &mut Ui, entries: &[TrayEntry], frame: &MenuFrame) -> (egui::Vec2, Option<i32>) {
+/// On a surface too short for all rows they scroll: `scroll` is how far they are moved up, kept
+/// by the caller, changed by the wheel, and 0 whenever everything fits.
+pub fn menu(ui: &mut Ui, entries: &[TrayEntry], frame: &MenuFrame, scroll: &mut f32) -> (egui::Vec2, Option<i32>) {
     let t = rustop_common::cur();
     let surface = ui.max_rect();
     let outer = Rect::from_min_max(surface.min + vec2(MENU_SHADOW, 0.0), surface.max - vec2(MENU_SHADOW, MENU_SHADOW));
@@ -763,14 +799,33 @@ pub fn menu(ui: &mut Ui, entries: &[TrayEntry], frame: &MenuFrame) -> (egui::Vec
     }
     ui.painter().rect_filled(outer, frame.radius, t.bg);
     let check_w = if entries.iter().any(|e| e.checked.is_some()) { MENU_CHECK } else { 0.0 };
-    let (mut y, mut w, mut clicked) = (outer.top() + MENU_PAD, 0.0f32, None);
+    let height = 2.0 * MENU_PAD + entries.iter().map(|e| if e.separator { MENU_SEP } else { MENU_ROW }).sum::<f32>();
+    // A surface under a row tall only measures the menu.
+    let overhang = if outer.height() < MENU_ROW { 0.0 } else { (height - outer.height()).max(0.0) };
+    // Not egui's smoothed scroll: that needs repaints nobody schedules.
+    let wheel: f32 = ui.input(|i| {
+        let moved = |e: &egui::Event| match e {
+            egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                egui::MouseWheelUnit::Line => delta.y * MENU_ROW,
+                egui::MouseWheelUnit::Point => delta.y,
+                egui::MouseWheelUnit::Page => delta.y * outer.height(),
+            },
+            _ => 0.0,
+        };
+        i.events.iter().map(moved).sum()
+    });
+    *scroll = (*scroll - wheel).clamp(0.0, overhang);
+    if overhang > 0.0 {
+        ui.set_clip_rect(outer.shrink(MENU_PAD)); // rows out of sight take no clicks either
+    }
+    let (mut y, mut labels_w, mut right_w, mut clicked) = (outer.top() + MENU_PAD - *scroll, 0.0f32, 0.0f32, None);
     for e in entries {
         if e.separator {
             ui.painter().hline(outer.left() + MENU_PAD..=outer.right() - MENU_PAD, y + MENU_SEP / 2.0, (1.0, t.raised));
             y += MENU_SEP;
             continue;
         }
-        let live = e.enabled && !e.header;
+        let live = e.enabled && (!e.header || e.open.is_some());
         let row = Rect::from_min_size(pos2(outer.left() + MENU_PAD, y), vec2(outer.width() - 2.0 * MENU_PAD, MENU_ROW));
         let r = ui.interact(row, ui.scope_id().with(("tray-row", e.id)), if live { Sense::click() } else { Sense::hover() });
         record(&format!("menu:{}", e.id), row);
@@ -781,16 +836,25 @@ pub fn menu(ui: &mut Ui, entries: &[TrayEntry], frame: &MenuFrame) -> (egui::Vec
         if e.checked == Some(true) {
             ui.painter().text(pos2(x, row.center().y), egui::Align2::LEFT_CENTER, "\u{f012c}", font.clone(), t.on(fill, t.accent));
         }
-        let galley = ui.painter().layout_no_wrap(e.label.clone(), font, if live { t.text } else { t.dim });
+        let ink = if live { t.text } else { t.dim };
+        let (right, right_ink) = match e.open {
+            Some(open) => (if open { "\u{f0140}" } else { "\u{f0142}" }, ink),
+            None => (e.shortcut.as_str(), t.dim),
+        };
+        if !right.is_empty() {
+            let r = ui.painter().text(pos2(row.right() - MENU_PAD, row.center().y), egui::Align2::RIGHT_CENTER, right, font.clone(), right_ink);
+            right_w = right_w.max(MENU_GAP + r.width());
+        }
+        let galley = ui.painter().layout_no_wrap(e.label.clone(), font, ink);
         let text_x = x + check_w;
-        w = w.max(text_x + galley.size().x + 2.0 * MENU_PAD - outer.left());
+        labels_w = labels_w.max(text_x + galley.size().x + 2.0 * MENU_PAD - outer.left());
         ui.painter().galley(pos2(text_x, row.center().y - galley.size().y / 2.0), galley, t.text);
         if live && r.clicked() {
             clicked = Some(e.id);
         }
         y += MENU_ROW;
     }
-    (vec2(w.max(200.0), y + MENU_PAD - outer.top()).ceil(), clicked)
+    (vec2((labels_w + right_w).max(200.0), height).ceil(), clicked)
 }
 
 /// Test hook: each item's rect from the last pass, by key ("cpu", "ws:2", "scratch:9", "scratch").
@@ -1133,6 +1197,94 @@ mod tests {
         assert!(matches!(&acts[..], [Action::Tray(tray::Cmd::Activate { secondary: true, .. })]));
     }
 
+    /// A state whose focused app has the menus File and Edit.
+    fn app_state() -> BarState {
+        let mut s = state(Vec::new());
+        let top = |id: i32, title: &str| crate::model::TrayItem { addr: format!("appmenu:{id}"), title: title.into(), is_menu: true, has_menu: true, ..Default::default() };
+        s.appmenu = vec![top(1, "File"), top(33, "Edit")];
+        s
+    }
+
+    #[test]
+    fn menu_item_shows_titles_and_opens_one() {
+        let s = app_state();
+        let ctx = egui::Context::default();
+        test_rects::clear();
+        pass(&ctx, &s, Vec::new());
+        let x = xs(&["appmenu:1", "appmenu:33"]);
+        assert!(x.is_sorted(), "{x:?}");
+        let pos = test_rects::get("appmenu:33").unwrap().center();
+        let (acts, frame) = pass_with(&ctx, &s, &mut Arrange::default(), vec![Event::PointerMoved(pos), press(pos, true), press(pos, false)]);
+        assert!(acts.is_empty(), "{acts:?}");
+        assert_eq!(frame.menu, test_rects::get("appmenu:33").map(|r| (r, "appmenu:33".into())));
+        // Rearranging: the item's name, not the titles.
+        test_rects::clear();
+        pass_with(&ctx, &s, &mut Arrange { on: true, ..Default::default() }, Vec::new());
+        assert!(test_rects::get("menu").is_some() && test_rects::get("appmenu:1").is_none());
+    }
+
+    #[test]
+    fn menu_item_leaves_out_titles_that_do_not_fit() {
+        let mut s = app_state();
+        let ctx = egui::Context::default();
+        let draw = |s: &BarState| {
+            test_rects::clear();
+            pass(&ctx, s, Vec::new());
+            [test_rects::get("appmenu:1"), test_rects::get("appmenu:33")]
+        };
+        let [Some(file), Some(_)] = draw(&s) else { panic!("both fit") };
+        // A long network name takes the room: step by step, until Edit has none.
+        for n in 0.. {
+            s.net = vec![Net::Wifi { ssid: "x".repeat(n), signal: 50 }];
+            let [first, second] = draw(&s);
+            let first = first.expect("Edit goes before File");
+            assert_eq!(first, file); // whole, where it was
+            let Some(second) = second else { break };
+            assert_eq!(second.left(), first.right());
+        }
+    }
+
+    #[test]
+    fn menu_item_hides_without_a_menu() {
+        let mut s = app_state();
+        assert!(shows(Item::Menu, &s, false));
+        assert!(apply(&mut s, Update::AppMenu(Vec::new())));
+        assert!(!apply(&mut s, Update::AppMenu(Vec::new())));
+        assert!(!shows(Item::Menu, &s, false));
+        assert!(shows(Item::Menu, &s, true));
+    }
+
+    #[test]
+    fn the_title_stays_while_the_bar_has_the_keyboard() {
+        let mut s = BarState::default();
+        let mut on = |focus, title: Option<&str>| {
+            apply(&mut s, Update::Sway(SwayState { focus, title: title.map(Into::into), ..Default::default() }));
+            s.sway.title.clone()
+        };
+        let window = |con_id| Focus::Window { con_id, menu: None, xid: None };
+        assert_eq!(on(window(1), Some("one")).as_deref(), Some("one"));
+        assert_eq!(on(Focus::Elsewhere, None).as_deref(), Some("one"));
+        assert_eq!(on(Focus::Elsewhere, None).as_deref(), Some("one"));
+        assert_eq!(on(window(2), Some("two")).as_deref(), Some("two"));
+        // The window closed under the open menu, and no other is left.
+        assert_eq!(on(Focus::Elsewhere, None).as_deref(), Some("two"));
+        assert_eq!(on(Focus::Nothing, None), None);
+        assert_eq!(on(Focus::Elsewhere, None), None);
+    }
+
+    #[test]
+    fn rearranging_shows_the_titles_name_not_a_kept_title() {
+        let width = |title: Option<&str>| {
+            let mut s = state(Vec::new());
+            s.sway.title = title.map(Into::into);
+            let mut a = Arrange { on: true, ..Default::default() };
+            test_rects::clear();
+            pass_with(&egui::Context::default(), &s, &mut a, Vec::new());
+            test_rects::get("title").unwrap().width()
+        };
+        assert_eq!(width(Some("a window with a much longer title than the name")), width(None));
+    }
+
     #[test]
     fn menu_frame_has_the_windows_corners_and_shadow() {
         let t = rustop_common::cur();
@@ -1171,7 +1323,7 @@ mod tests {
             let ctx = egui::Context::default();
             let screen = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 200.0)));
             let out = ctx.run_pass(RawInput { screen_rect: screen, ..Default::default() }, |ctx| {
-                ctx.root_ui(|ui| menu(ui, &rows, &frame));
+                ctx.root_ui(|ui| menu(ui, &rows, &frame, &mut 0.0));
             });
             for s in &out.shapes {
                 assert!(!matches!(s.shape, Shape::Mesh(_) | Shape::LineSegment { .. }), "{settings:?}");
@@ -1197,18 +1349,92 @@ mod tests {
             let screen = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 200.0)));
             test_rects::clear();
             let mut size = egui::Vec2::ZERO;
-            ctx.run_pass(RawInput { screen_rect: screen, ..Default::default() }, |ctx| size = ctx.root_ui(|ui| menu(ui, &rows, &frame)).0).textures_delta.clear();
+            ctx.run_pass(RawInput { screen_rect: screen, ..Default::default() }, |ctx| size = ctx.root_ui(|ui| menu(ui, &rows, &frame, &mut 0.0)).0).textures_delta.clear();
             let pos = test_rects::get(key).unwrap().center();
             let btn = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
             let raw = RawInput { screen_rect: screen, events: vec![Event::PointerMoved(pos), btn(true), btn(false)], ..Default::default() };
             let mut got = None;
-            ctx.run_pass(raw, |ctx| got = ctx.root_ui(|ui| menu(ui, &rows, &frame)).1).textures_delta.clear();
+            ctx.run_pass(raw, |ctx| got = ctx.root_ui(|ui| menu(ui, &rows, &frame, &mut 0.0)).1).textures_delta.clear();
             (got, size)
         };
         let (got, size) = click("menu:3");
         assert_eq!(got, Some(3));
         assert_eq!(size.y, 2.0 * MENU_PAD + 2.0 * MENU_ROW + MENU_SEP);
         assert_eq!(click("menu:1").0, None);
+    }
+
+    /// One pass of a menu of `rows` on a surface `height` tall.
+    fn menu_pass(ctx: &egui::Context, rows: &[TrayEntry], height: f32, events: Vec<Event>, scroll: &mut f32) -> (egui::Vec2, Option<i32>) {
+        let frame = MenuFrame { radius: 8.0, shadow: None };
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, height)));
+        let mut got = Default::default();
+        ctx.run_pass(RawInput { screen_rect, events, ..Default::default() }, |ctx| got = ctx.root_ui(|ui| menu(ui, rows, &frame, scroll))).textures_delta.clear();
+        got
+    }
+
+    /// Clicks row `id`, once a pass has placed it.
+    fn menu_click(ctx: &egui::Context, rows: &[TrayEntry], height: f32, id: i32, scroll: &mut f32) -> Option<i32> {
+        test_rects::clear();
+        menu_pass(ctx, rows, height, Vec::new(), scroll);
+        let pos = test_rects::get(&format!("menu:{id}")).unwrap().center();
+        let btn = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
+        menu_pass(ctx, rows, height, vec![Event::PointerMoved(pos), btn(true), btn(false)], scroll).1
+    }
+
+    #[test]
+    fn menu_counts_the_shortcut_in_its_width() {
+        let width = |shortcut: &str| {
+            let rows = [
+                TrayEntry { id: 1, label: "Select everything".into(), enabled: true, ..Default::default() },
+                TrayEntry { id: 2, label: "Copy".into(), enabled: true, shortcut: shortcut.into(), ..Default::default() },
+            ];
+            menu_pass(&egui::Context::default(), &rows, 400.0, Vec::new(), &mut 0.0).0.x
+        };
+        assert!(width("") >= 200.0);
+        assert!(width("Ctrl+Shift+A") > width(""));
+    }
+
+    #[test]
+    fn menu_submenu_row_returns_its_id() {
+        let click = |open, enabled| {
+            let rows = [TrayEntry { id: 7, label: "Recent".into(), enabled, header: true, open, ..Default::default() }];
+            menu_click(&egui::Context::default(), &rows, 400.0, 7, &mut 0.0)
+        };
+        assert_eq!(click(Some(false), true), Some(7));
+        assert_eq!(click(Some(true), true), Some(7));
+        assert_eq!(click(Some(false), false), None);
+        assert_eq!(click(None, true), None);
+    }
+
+    #[test]
+    fn menu_scrolls_on_a_short_surface() {
+        let rows: Vec<_> = (0..60).map(|id| TrayEntry { id, label: format!("Row {id}"), enabled: true, ..Default::default() }).collect();
+        let full = 2.0 * MENU_PAD + 60.0 * MENU_ROW;
+        let overhang = full - (400.0 - MENU_SHADOW);
+        let down = |unit, y: f32| {
+            let phase = egui::TouchPhase::Move;
+            vec![Event::MouseWheel { unit, delta: vec2(0.0, -y), phase, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::default() }]
+        };
+        let (line, point) = (egui::MouseWheelUnit::Line, egui::MouseWheelUnit::Point);
+        let ctx = egui::Context::default();
+        let mut scroll = 0.0;
+        assert_eq!(menu_pass(&ctx, &rows, 400.0, down(line, 5.0), &mut scroll).0.y, full);
+        assert_eq!(scroll, 5.0 * MENU_ROW);
+        menu_pass(&ctx, &rows, 400.0, down(point, 7.0), &mut scroll);
+        assert_eq!(scroll, 5.0 * MENU_ROW + 7.0);
+        menu_pass(&ctx, &rows, 400.0, down(line, 1000.0), &mut scroll);
+        assert_eq!(scroll, overhang);
+        // The last row is in reach there, and a row scrolled out of sight is not.
+        assert_eq!(menu_click(&ctx, &rows, 400.0, 59, &mut scroll), Some(59));
+        assert_eq!(menu_click(&ctx, &rows, 400.0, 50, &mut scroll), None);
+        menu_pass(&ctx, &rows, 400.0, down(line, -1000.0), &mut scroll);
+        assert_eq!(scroll, 0.0);
+        // Everything fits, and the measuring pass.
+        for height in [full + MENU_SHADOW, 1.0] {
+            let mut scroll = 9.0;
+            assert_eq!(menu_pass(&egui::Context::default(), &rows, height, down(line, 5.0), &mut scroll).0.y, full);
+            assert_eq!(scroll, 0.0);
+        }
     }
 
     #[test]
@@ -1409,7 +1635,7 @@ mod tests {
         assert_eq!(sides(&a), before);
         // Past it: the left side's last item, still under the pointer, and the right side closes up.
         pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(1275.0, at.y))]);
-        assert_eq!(sides(&a)[0], ["apps", "workspaces", "workspace-buttons", "title", "cpu"]);
+        assert_eq!(sides(&a)[0], ["apps", "workspaces", "workspace-buttons", "title", "menu", "cpu"]);
         assert!(!sides(&a)[1].contains(&"cpu"));
         pass_with(&ctx, &s, &mut a, Vec::new());
         assert!(close(centre("item:cpu"), 1275.0));
@@ -1417,8 +1643,10 @@ mod tests {
         // On the left it swaps with that side's items as it passes them.
         // No window has the focus while rearranging, so the title's name stands in for it.
         let title = centre("item:title");
-        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(title - 5.0, at.y))]);
-        assert_eq!(sides(&a)[0], ["apps", "workspaces", "workspace-buttons", "cpu", "title"]);
+        for _ in 0..2 { // a swap a pass: past the app menu's name, then the title's
+            pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(title - 5.0, at.y))]);
+        }
+        assert_eq!(sides(&a)[0], ["apps", "workspaces", "workspace-buttons", "cpu", "title", "menu"]);
         let (acts, _) = pass_with(&ctx, &s, &mut a, vec![press(egui::pos2(title - 5.0, at.y), false)]);
         assert_eq!(acts, vec![Action::SaveLayout]);
         pass_with(&ctx, &s, &mut a, Vec::new());
@@ -1427,12 +1655,12 @@ mod tests {
 
         // A left-side item goes the other way: past its neighbours, then past the middle.
         let at = lift(&ctx, &s, &mut a, Item::Apps);
-        for _ in 0..4 { // a swap a pass
+        for _ in 0..5 { // a swap a pass
             pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(1275.0, at.y))]);
         }
-        assert_eq!(sides(&a)[0], ["workspaces", "workspace-buttons", "cpu", "title", "apps"]);
+        assert_eq!(sides(&a)[0], ["workspaces", "workspace-buttons", "cpu", "title", "menu", "apps"]);
         pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(1285.0, at.y))]);
-        assert_eq!(sides(&a)[0], ["workspaces", "workspace-buttons", "cpu", "title"]);
+        assert_eq!(sides(&a)[0], ["workspaces", "workspace-buttons", "cpu", "title", "menu"]);
         assert_eq!(sides(&a)[1][0], "apps");
         pass_with(&ctx, &s, &mut a, vec![press(egui::pos2(1285.0, at.y), false)]);
         pass_with(&ctx, &s, &mut a, Vec::new());
@@ -1442,19 +1670,20 @@ mod tests {
 
     #[test]
     fn a_side_past_the_middle_keeps_its_items() {
-        // A long title carries the left side over the middle: the sides then meet at its end.
+        // A long workspace name carries the left side over the middle: the sides then meet at its end.
         let mut s = state(Vec::new());
-        s.sway.title = Some("m".repeat(TITLE_MAX));
+        s.sway.workspaces[0].name = "m".repeat(TITLE_MAX);
         let mut a = Arrange::default();
         let ctx = egui::Context::default();
         a.on = true;
         test_rects::clear();
         pass_with(&ctx, &s, &mut a, Vec::new());
-        let title = test_rects::get("item:title").unwrap();
-        assert!(title.center().x < 1280.0 && title.right() > 1280.0, "{title:?}");
-        let at = lift(&ctx, &s, &mut a, Item::Title);
+        let wide = test_rects::get("item:workspaces").unwrap();
+        assert!(wide.center().x < 1280.0 && wide.right() > 1280.0, "{wide:?}");
+        let at = lift(&ctx, &s, &mut a, Item::Workspaces);
         let before = sides(&a);
-        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(at + egui::vec2(20.0, 0.0))]);
+        // Its centre just past the bar's middle.
+        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(at + egui::vec2(1300.0 - wide.center().x, 0.0))]);
         assert_eq!(sides(&a), before);
     }
 

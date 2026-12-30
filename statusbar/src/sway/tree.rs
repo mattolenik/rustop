@@ -1,5 +1,5 @@
 //! Pure parsers from sway IPC JSON to bar state.
-use crate::model::{ScratchWin, Workspace};
+use crate::model::{Focus, MenuAddr, ScratchWin, Workspace};
 use serde_json::Value;
 
 const MAX_TITLE: usize = 80;
@@ -30,6 +30,30 @@ pub fn focused_title(tree: &Value) -> Option<String> {
         });
     }
     children(tree).find_map(focused_title)
+}
+
+/// What has the focus, with a window's menu address and X11 id.
+pub fn focus(tree: &Value) -> Focus {
+    let Some(n) = focused_node(tree) else {
+        // No event tells when an empty workspace has the focus again, so it counts as focused already.
+        return if focus_inactive(tree).is_some() { Focus::Elsewhere } else { Focus::Nothing };
+    };
+    if n["type"] == "workspace" {
+        return Focus::Nothing;
+    }
+    let part = |k: &str| n["appmenu"][k].as_str().filter(|s| !s.is_empty()).map(String::from);
+    Focus::Window {
+        con_id: n["id"].as_i64().unwrap_or_default(),
+        menu: part("service").zip(part("path")).map(|(service, path)| MenuAddr { service, path }),
+        xid: n["window"].as_u64().and_then(|x| x.try_into().ok()),
+    }
+}
+
+fn focused_node(n: &Value) -> Option<&Value> {
+    if n["focused"] == true {
+        return Some(n);
+    }
+    children(n).find_map(focused_node)
 }
 
 /// The window sway's focus stack puts first on the focused workspace: each node's `focus`
@@ -238,5 +262,45 @@ mod tests {
         assert_eq!(focus_inactive(&ws(json!([9, 5, 7]), split.clone())), Some(6));
         assert_eq!(focus_inactive(&ws(json!([7, 5, 9]), split)), Some(7));
         assert_eq!(focus_inactive(&ws(json!([]), json!([]))), None); // an empty workspace
+    }
+
+    #[test]
+    fn focus_reads_the_menu_address() {
+        let t = json!({"type":"root","nodes":[{"type":"workspace","nodes":[
+            {"type":"con","id":7,"focused":true,"pid":1,"window":null,
+             "appmenu":{"service":":1.11","path":"/MenuBar/2"}}]}]});
+        assert_eq!(focus(&t), Focus::Window { con_id: 7, xid: None,
+            menu: Some(MenuAddr { service: ":1.11".into(), path: "/MenuBar/2".into() }) });
+    }
+
+    #[test]
+    fn focus_of_an_x11_window_has_its_id_and_no_address() {
+        let t = json!({"type":"root","nodes":[{"type":"con","id":9,"focused":true,"pid":1,
+            "window":4194311,"appmenu":null}]});
+        assert_eq!(focus(&t), Focus::Window { con_id: 9, menu: None, xid: Some(4194311) });
+    }
+
+    #[test]
+    fn focus_without_a_window() {
+        let ws = json!({"type":"root","nodes":[{"type":"workspace","focused":true,"nodes":[]}]});
+        assert_eq!(focus(&ws), Focus::Nothing);
+        // No node has it, so a layer surface does: with a window behind it, and without.
+        let behind = |focus: Value, windows: Value| {
+            json!({"type":"root","focus":[3],"nodes":[{"type":"output","id":3,"focus":[4],"nodes":[
+                {"type":"workspace","id":4,"focus":focus,"nodes":windows},
+                {"type":"workspace","id":6,"focus":[8],"nodes":[{"type":"con","id":8,"pid":1,"focus":[]}]}]}]})
+        };
+        assert_eq!(focus(&behind(json!([7]), json!([{"type":"con","id":7,"pid":1,"focus":[]}]))), Focus::Elsewhere);
+        assert_eq!(focus(&behind(json!([]), json!([]))), Focus::Nothing);
+    }
+
+    #[test]
+    fn a_half_address_is_none() {
+        let t = json!({"type":"root","nodes":[{"type":"con","id":7,"focused":true,"pid":1,
+            "appmenu":{"service":":1.11","path":""}}]});
+        assert!(matches!(focus(&t), Focus::Window { menu: None, .. }));
+        // A sway without the field (the installed one, until the fork is): no address either.
+        let old = json!({"type":"root","nodes":[{"type":"con","id":7,"focused":true,"pid":1}]});
+        assert!(matches!(focus(&old), Focus::Window { menu: None, .. }));
     }
 }
