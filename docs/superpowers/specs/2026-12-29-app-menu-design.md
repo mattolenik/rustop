@@ -224,8 +224,8 @@ The fork first: I build it, Matt installs it with sudo and logs in again. Then t
 and restarted. A bar with the item under a sway without the protocol would take the menubars of
 Qt apps and show none, so the bar is not installed before the fork is. No code guards this.
 
-Matt's saved layout puts an item it does not know at the left of the right side; he moves it with
-Rearrange, or hides it.
+Matt's saved layout does not know the item, so it goes to the end of the left side, the side it
+starts on; he moves it with Rearrange, or hides it.
 
 ## Testing
 
