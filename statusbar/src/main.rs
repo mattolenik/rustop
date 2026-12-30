@@ -24,7 +24,7 @@ mod workers;
 use rustop_common::layer::test_util;
 
 use actions::Action;
-use appmenu::logic::PREFIX;
+use appmenu::logic::{PREFIX, wants_name};
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use layout::{Arrange, Item};
 use model::{BarState, Update};
@@ -192,7 +192,7 @@ fn main() -> std::io::Result<()> {
     let commander = sway::Commander::new("statusbar");
     let mut textures: HashMap<String, TextureHandle> = HashMap::new();
     let shared = state.clone();
-    let mut item_shown = None;
+    let mut name_wanted = None;
     let draw = move |ctx: &egui::Context, frame: &mut wl::Frame| {
         let (bar, pending, _) = &mut *shared.borrow_mut();
         for (id, img) in pending.drain(..) {
@@ -220,9 +220,10 @@ fn main() -> std::io::Result<()> {
             }
         }
         let shown = arrange.borrow().layout.visible().concat().contains(&Item::Menu);
-        if item_shown != Some(shown) {
-            item_shown = Some(shown);
-            let _ = appmenu.send(appmenu::Cmd::Shown(shown));
+        let wanted = wants_name(shown, frame.appmenu_offered);
+        if name_wanted != Some(wanted) {
+            name_wanted = Some(wanted);
+            let _ = appmenu.send(appmenu::Cmd::Shown(wanted));
         }
         if frame.menu.is_some() {
             *new_view.borrow_mut() = Default::default();

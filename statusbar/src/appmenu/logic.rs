@@ -15,6 +15,12 @@ pub fn pick(focus: &Focus, table: &Table) -> Option<MenuAddr> {
     menu.clone().or_else(|| table.get((*xid)?))
 }
 
+/// Whether to hold the registrar's name: the item is shown and the compositor can tell which
+/// window a menu belongs to. Without the protocol, owning the name would only take menubars away.
+pub fn wants_name(item_shown: bool, protocol_offered: bool) -> bool {
+    item_shown && protocol_offered
+}
+
 /// One `TrayItem` per top-level menu that is visible and has a label.
 pub fn tops(items: &[MenuItem]) -> Vec<TrayItem> {
     let top = |m: &MenuItem| {
@@ -73,5 +79,13 @@ mod tests {
         let item = |id, label: Option<&str>, visible| MenuItem { id, label: label.map(Into::into), visible, enabled: true, ..Default::default() };
         let got = tops(&[item(1, Some("_File"), true), item(2, None, true), item(3, Some(""), true), item(4, Some("Edit"), false)]);
         assert_eq!(got.iter().map(|t| (t.addr.as_str(), t.title.as_str())).collect::<Vec<_>>(), [("appmenu:1", "File")]);
+    }
+
+    #[test]
+    fn the_name_needs_the_item_and_the_protocol() {
+        assert!(wants_name(true, true));
+        assert!(!wants_name(true, false)); // a sway without org_kde_kwin_appmenu_manager
+        assert!(!wants_name(false, true)); // the item is hidden
+        assert!(!wants_name(false, false));
     }
 }

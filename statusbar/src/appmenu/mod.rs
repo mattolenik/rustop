@@ -27,7 +27,7 @@ const DBUSMENU: &str = "com.canonical.dbusmenu";
 const DBUS: &str = "org.freedesktop.DBus";
 
 pub enum Cmd {
-    /// The item is shown in the layout: own the registrar's name; hidden: give it up.
+    /// `logic::wants_name`: own the registrar's name, or give it up.
     Shown(bool),
     Focus(Focus),
     /// A top-level menu is opening, by its address (`appmenu:<id>`).
