@@ -1668,19 +1668,20 @@ mod tests {
 
     #[test]
     fn a_side_past_the_middle_keeps_its_items() {
-        // A long title carries the left side over the middle: the sides then meet at its end.
+        // A long workspace name carries the left side over the middle: the sides then meet at its end.
         let mut s = state(Vec::new());
-        s.sway.title = Some("m".repeat(TITLE_MAX));
+        s.sway.workspaces[0].name = "m".repeat(TITLE_MAX);
         let mut a = Arrange::default();
         let ctx = egui::Context::default();
         a.on = true;
         test_rects::clear();
         pass_with(&ctx, &s, &mut a, Vec::new());
-        let title = test_rects::get("item:title").unwrap();
-        assert!(title.center().x < 1280.0 && title.right() > 1280.0, "{title:?}");
-        let at = lift(&ctx, &s, &mut a, Item::Title);
+        let wide = test_rects::get("item:workspaces").unwrap();
+        assert!(wide.center().x < 1280.0 && wide.right() > 1280.0, "{wide:?}");
+        let at = lift(&ctx, &s, &mut a, Item::Workspaces);
         let before = sides(&a);
-        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(at + egui::vec2(20.0, 0.0))]);
+        // Its centre just past the bar's middle.
+        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(at + egui::vec2(1300.0 - wide.center().x, 0.0))]);
         assert_eq!(sides(&a), before);
     }
 
