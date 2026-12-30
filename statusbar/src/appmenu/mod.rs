@@ -4,7 +4,7 @@
 pub mod logic;
 pub mod table;
 
-use crate::menu_rows::submenu_ids;
+use crate::menu_rows::{item, submenu_ids};
 use crate::model::{Focus, MenuAddr, Update};
 use logic::{CALL_TIMEOUT, CLICK_WAIT, PREFIX, Pending, pick, ready, tops};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
@@ -249,7 +249,7 @@ async fn read(conn: Connection, addr: MenuAddr, opening: Vec<i32>) -> Option<Vec
     let reply = call(&conn, &addr, "GetLayout", &(0i32, -1i32, Vec::<&str>::new())).await?.ok()?;
     let body = reply.body();
     let (_, (_, _, tops)): (u32, Node) = body.deserialize().ok()?;
-    Some(tops.iter().filter_map(|v| MenuItem::try_from(v).ok()).collect())
+    Some(tops.iter().filter_map(item).collect())
 }
 
 /// Sends the click on a task of its own: an app may answer only once the dialog it opened closes.

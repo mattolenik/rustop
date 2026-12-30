@@ -2,6 +2,24 @@
 use crate::model::TrayEntry;
 use std::collections::HashSet;
 use system_tray::menu::{MenuItem, MenuType, ToggleState, ToggleType};
+use zbus::zvariant::{Array, OwnedValue, Structure, Value};
+
+/// An entry of dbusmenu's `GetLayout`. The crate's own reading leaves out the shortcut and drops every `_` of a label.
+pub fn item(v: &OwnedValue) -> Option<MenuItem> {
+    let mut m = MenuItem::try_from(v).ok()?;
+    complete(&mut m, v);
+    Some(m)
+}
+
+fn complete(m: &mut MenuItem, v: &Value) {
+    let Ok(entry) = v.downcast_ref::<&Structure>() else { return };
+    let [_, Value::Dict(props), Value::Array(children)] = entry.fields() else { return };
+    m.label = props.get::<_, &str>(&"label").ok().flatten().map(Into::into);
+    m.shortcut = props.get::<_, &Array>(&"shortcut").ok().flatten().and_then(|keys| Vec::try_from(keys.try_clone().ok()?).ok());
+    for (m, v) in m.submenu.iter_mut().zip(children.iter()) {
+        complete(m, v);
+    }
+}
 
 /// Visible rows in order; a submenu becomes a header row followed by its rows one level deeper.
 /// `app`: an app's menu, whose submenu rows get `open: Some(false)` and whose rows get `shortcut`.
@@ -148,5 +166,20 @@ mod tests {
         flatten(&[save, sub], 0, true, &mut out);
         assert_eq!((out[0].label.as_str(), out[0].shortcut.as_str(), out[0].open), ("Save", "Ctrl+S", None));
         assert_eq!((out[1].header, out[1].open, out[2].depth), (true, Some(false), 1));
+    }
+
+    #[test]
+    fn an_entry_off_the_bus_keeps_its_shortcut_and_underscores() {
+        use std::collections::HashMap;
+        let entry = |id: i32, props: Vec<(&'static str, Value<'static>)>, children: Vec<Value<'static>>| {
+            Value::from((id, props.into_iter().collect::<HashMap<_, _>>(), children))
+        };
+        let save = entry(2, vec![("label", "_Save my__file".into()), ("shortcut", vec![vec!["Control", "S"], vec!["F2"]].into())], vec![]);
+        let plain = entry(3, vec![("label", "Plain".into())], vec![]);
+        let top = item(&OwnedValue::try_from(entry(1, vec![("label", "_File".into())], vec![save, plain])).unwrap()).unwrap();
+        let mut rows = Vec::new();
+        flatten(&top.submenu, 0, true, &mut rows);
+        let got: Vec<_> = rows.iter().map(|r| (r.id, r.label.as_str(), r.shortcut.as_str())).collect();
+        assert_eq!(got, [(2, "Save my_file", "Ctrl+S, F2"), (3, "Plain", "")]);
     }
 }
