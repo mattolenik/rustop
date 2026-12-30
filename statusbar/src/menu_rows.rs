@@ -22,17 +22,24 @@ fn complete(m: &mut MenuItem, v: &Value) {
 }
 
 /// Visible rows in order; a submenu becomes a header row followed by its rows one level deeper.
-/// `app`: an app's menu, whose submenu rows get `open: Some(false)` and whose rows get `shortcut`.
+/// `app`: an app's menu, whose submenu rows get `open: Some(false)` and whose rows get `shortcut`,
+/// and that loses needless separators.
 // shortcut: submenus are shown inline, not as fly-outs; add nested popups if a deep menu gets unwieldy.
 pub fn flatten(items: &[MenuItem], depth: u8, app: bool, out: &mut Vec<TrayEntry>) {
-    for m in items.iter().filter(|m| m.visible) {
+    let rows: Vec<&MenuItem> = items.iter().filter(|m| m.visible).collect();
+    let separator = |m: &&MenuItem| m.menu_type == MenuType::Separator;
+    for (i, m) in rows.iter().enumerate() {
+        // An app's own menubar would not show a separator that comes first, last or after another.
+        if app && separator(m) && (i == 0 || separator(&rows[i - 1]) || rows[i..].iter().all(separator)) {
+            continue;
+        }
         let header = is_submenu(m);
         out.push(TrayEntry {
             id: m.id,
             label: strip_mnemonic(m.label.as_deref().unwrap_or_default()),
             depth,
             enabled: m.enabled,
-            separator: m.menu_type == MenuType::Separator,
+            separator: separator(m),
             header,
             checked: (m.toggle_type != ToggleType::CannotBeToggled).then_some(m.toggle_state == ToggleState::On),
             shortcut: m.shortcut.as_deref().filter(|_| app).map(shortcut_text).unwrap_or_default(),
@@ -181,5 +188,32 @@ mod tests {
         flatten(&top.submenu, 0, true, &mut rows);
         let got: Vec<_> = rows.iter().map(|r| (r.id, r.label.as_str(), r.shortcut.as_str())).collect();
         assert_eq!(got, [(2, "Save my_file", "Ctrl+S, F2"), (3, "Plain", "")]);
+    }
+
+    #[test]
+    fn an_apps_menu_has_no_needless_separators() {
+        let item = |id| MenuItem { id, label: Some("x".into()), enabled: true, visible: true, ..Default::default() };
+        let sep = |id| MenuItem { menu_type: MenuType::Separator, ..item(id) };
+        let hidden = |id| MenuItem { visible: false, ..item(id) };
+        let sub = |id, submenu| MenuItem { submenu, ..item(id) };
+        let ids = |items: &[MenuItem], app| {
+            let mut rows = Vec::new();
+            flatten(items, 0, app, &mut rows);
+            rows.iter().map(|r| r.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&[sep(1), item(2), sep(3)], true), [2]);
+        assert_eq!(ids(&[item(1), sep(2), sep(3), sep(4), item(5)], true), [1, 2, 5]);
+        assert_eq!(ids(&[item(1), sep(2), sep(3)], true), [1]);
+        // Hidden items do not count.
+        assert_eq!(ids(&[hidden(1), sep(2), item(3), sep(4), hidden(5), sep(6), item(7), sep(8), hidden(9)], true), [3, 4, 7]);
+        // A submenu's rows are a level of their own, and end nothing outside it.
+        let menu = [item(1), sep(2), sub(3, vec![sep(4), item(5), sep(6)]), sep(7), item(8)];
+        assert_eq!(ids(&menu, true), [1, 2, 3, 5, 7, 8]);
+        let mut rows = Vec::new();
+        flatten(&menu, 0, true, &mut rows);
+        assert_eq!(visible(&rows, &HashSet::new()).iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2, 3, 7, 8]);
+        // A tray menu keeps them all.
+        assert_eq!(ids(&menu, false), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(ids(&[sep(1), sep(2), item(3), sep(4)], false), [1, 2, 3, 4]);
     }
 }
