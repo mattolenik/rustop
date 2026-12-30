@@ -306,6 +306,8 @@ fn shows(item: Item, s: &BarState, rearranging: bool) -> bool {
         Item::Scratchpad => !s.sway.scratch.is_empty(),
         // Rearranging takes the focus from every window, and with it the title: its name stands in.
         Item::Title => s.sway.title.is_some() || rearranging,
+        // Nothing to draw yet but its name, for placing it.
+        Item::Menu => rearranging,
         Item::Tray => !s.tray.is_empty(),
         Item::Airdrop | Item::Bluetooth => s.bt != Bt::Hidden,
         Item::Network => s.net.iter().any(|n| *n != Net::Hidden),
@@ -567,6 +569,10 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
             // Hover only, so a right-click on it reaches the bar's background.
             let r = text_sensing(ui, &title, fg, None, Sense::hover());
             record("title", r.rect);
+        }
+        Item::Menu => {
+            let r = text_sensing(ui, item.name(), t.dim, None, Sense::hover());
+            record("menu", r.rect);
         }
         Item::Notifications => {
             let (label, color) = notifications_label(&t, s.notifications);
@@ -1409,7 +1415,7 @@ mod tests {
         assert_eq!(sides(&a), before);
         // Past it: the left side's last item, still under the pointer, and the right side closes up.
         pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(1275.0, at.y))]);
-        assert_eq!(sides(&a)[0], ["apps", "workspaces", "workspace-buttons", "title", "cpu"]);
+        assert_eq!(sides(&a)[0], ["apps", "workspaces", "workspace-buttons", "title", "menu", "cpu"]);
         assert!(!sides(&a)[1].contains(&"cpu"));
         pass_with(&ctx, &s, &mut a, Vec::new());
         assert!(close(centre("item:cpu"), 1275.0));
@@ -1417,8 +1423,10 @@ mod tests {
         // On the left it swaps with that side's items as it passes them.
         // No window has the focus while rearranging, so the title's name stands in for it.
         let title = centre("item:title");
-        pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(title - 5.0, at.y))]);
-        assert_eq!(sides(&a)[0], ["apps", "workspaces", "workspace-buttons", "cpu", "title"]);
+        for _ in 0..2 { // a swap a pass: past the app menu's name, then the title's
+            pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(title - 5.0, at.y))]);
+        }
+        assert_eq!(sides(&a)[0], ["apps", "workspaces", "workspace-buttons", "cpu", "title", "menu"]);
         let (acts, _) = pass_with(&ctx, &s, &mut a, vec![press(egui::pos2(title - 5.0, at.y), false)]);
         assert_eq!(acts, vec![Action::SaveLayout]);
         pass_with(&ctx, &s, &mut a, Vec::new());
@@ -1427,12 +1435,12 @@ mod tests {
 
         // A left-side item goes the other way: past its neighbours, then past the middle.
         let at = lift(&ctx, &s, &mut a, Item::Apps);
-        for _ in 0..4 { // a swap a pass
+        for _ in 0..5 { // a swap a pass
             pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(1275.0, at.y))]);
         }
-        assert_eq!(sides(&a)[0], ["workspaces", "workspace-buttons", "cpu", "title", "apps"]);
+        assert_eq!(sides(&a)[0], ["workspaces", "workspace-buttons", "cpu", "title", "menu", "apps"]);
         pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(egui::pos2(1285.0, at.y))]);
-        assert_eq!(sides(&a)[0], ["workspaces", "workspace-buttons", "cpu", "title"]);
+        assert_eq!(sides(&a)[0], ["workspaces", "workspace-buttons", "cpu", "title", "menu"]);
         assert_eq!(sides(&a)[1][0], "apps");
         pass_with(&ctx, &s, &mut a, vec![press(egui::pos2(1285.0, at.y), false)]);
         pass_with(&ctx, &s, &mut a, Vec::new());

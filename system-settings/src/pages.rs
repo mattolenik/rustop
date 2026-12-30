@@ -153,12 +153,12 @@ mod tests {
         assert!(step(&mut l, Item::Apps, true));
         assert_eq!(left(&l)[..2], [Item::Workspaces, Item::Apps]);
         // The left side's last item steps over to the right side, as its first; and back.
-        assert!(step(&mut l, Item::Title, true));
-        assert_eq!((left(&l).len(), l.sides()[1][0]), (4, Item::Title));
-        assert!(step(&mut l, Item::Title, true));
-        assert_eq!(l.sides()[1][..2], [Item::Tray, Item::Title]);
-        assert!(step(&mut l, Item::Title, false) && step(&mut l, Item::Title, false));
-        assert_eq!(left(&l).last(), Some(&Item::Title));
+        assert!(step(&mut l, Item::Menu, true));
+        assert_eq!((left(&l).len(), l.sides()[1][0]), (5, Item::Menu));
+        assert!(step(&mut l, Item::Menu, true));
+        assert_eq!(l.sides()[1][..2], [Item::Tray, Item::Menu]);
+        assert!(step(&mut l, Item::Menu, false) && step(&mut l, Item::Menu, false));
+        assert_eq!(left(&l).last(), Some(&Item::Menu));
         // The bar's last item cannot go further down; every item is still there once.
         assert!(!step(&mut l, Item::Notifications, true));
         assert_eq!(l.order.len(), Item::ALL.len());
@@ -167,19 +167,19 @@ mod tests {
     #[test]
     fn a_dragged_name_steps_past_the_middle_of_its_neighbours() {
         let l = Layout::default();
-        // Rows 30 apart from y 100; the "Right side" heading sits at 260, between Title and Tray.
+        // Rows 30 apart from y 100; the "Right side" heading sits at 290, between Menu and Tray.
         let rows: Vec<(Item, f32)> = l.order.iter().enumerate().map(|(n, &i)| (i, 100.0 + 30.0 * n as f32 + if n >= Item::LEFT { 50.0 } else { 0.0 })).collect();
-        let dir = |item, y| drag_step(&l, item, y, &rows, 260.0);
+        let dir = |item, y| drag_step(&l, item, y, &rows, 290.0);
         // Workspaces is at 130, between Apps (100) and Workspace buttons (160).
         assert_eq!(dir(Item::Workspaces, 130.0), None);
         assert_eq!(dir(Item::Workspaces, 101.0), None);
         assert_eq!(dir(Item::Workspaces, 99.0), Some(false));
         assert_eq!(dir(Item::Workspaces, 161.0), Some(true));
         // At a side's end the heading is the neighbour.
-        assert_eq!(dir(Item::Title, 259.0), None);
-        assert_eq!(dir(Item::Title, 261.0), Some(true));
-        assert_eq!(dir(Item::Tray, 261.0), None);
-        assert_eq!(dir(Item::Tray, 259.0), Some(false));
+        assert_eq!(dir(Item::Menu, 289.0), None);
+        assert_eq!(dir(Item::Menu, 291.0), Some(true));
+        assert_eq!(dir(Item::Tray, 291.0), None);
+        assert_eq!(dir(Item::Tray, 289.0), Some(false));
         // The ends of the bar have nothing beyond them.
         assert_eq!(dir(Item::Apps, -500.0), None);
         assert_eq!(dir(Item::Notifications, 5000.0), None);

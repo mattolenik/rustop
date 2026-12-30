@@ -6,18 +6,18 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Item { Apps, Workspaces, Buttons, Scratchpad, Title, Tray, Airdrop, Bluetooth, Network, Cpu, Memory, Messages, Signal, Mouse, Brightness, Theme, Volume, Weather, Clock, Notifications }
+pub enum Item { Apps, Workspaces, Buttons, Scratchpad, Title, Menu, Tray, Airdrop, Bluetooth, Network, Cpu, Memory, Messages, Signal, Mouse, Brightness, Theme, Volume, Weather, Clock, Notifications }
 
 impl Item {
     /// Default order, left to right.
-    pub const ALL: [Item; 20] = [
-        Item::Apps, Item::Workspaces, Item::Buttons, Item::Scratchpad, Item::Title,
+    pub const ALL: [Item; 21] = [
+        Item::Apps, Item::Workspaces, Item::Buttons, Item::Scratchpad, Item::Title, Item::Menu,
         Item::Tray, Item::Airdrop, Item::Bluetooth, Item::Network, Item::Cpu, Item::Memory,
         Item::Messages, Item::Signal, Item::Mouse, Item::Brightness, Item::Theme, Item::Volume, Item::Weather, Item::Clock, Item::Notifications,
     ];
 
     /// How many of `ALL`, from its start, begin on the left side.
-    pub const LEFT: usize = 5;
+    pub const LEFT: usize = 6;
 
     pub fn id(self) -> &'static str {
         match self {
@@ -26,6 +26,7 @@ impl Item {
             Item::Buttons => "workspace-buttons",
             Item::Scratchpad => "scratchpad",
             Item::Title => "title",
+            Item::Menu => "menu",
             Item::Tray => "tray",
             Item::Airdrop => "airdrop",
             Item::Bluetooth => "bluetooth",
@@ -51,6 +52,7 @@ impl Item {
             Item::Buttons => "Workspace buttons",
             Item::Scratchpad => "Scratchpad",
             Item::Title => "Window title",
+            Item::Menu => "App menu",
             Item::Tray => "Tray",
             Item::Airdrop => "AirDrop",
             Item::Bluetooth => "Bluetooth",
@@ -201,10 +203,26 @@ mod tests {
 
     #[test]
     fn default_is_todays_order() {
-        assert_eq!(ids(&Layout::default()), ["apps", "workspaces", "workspace-buttons", "scratchpad", "title", "tray", "airdrop", "bluetooth", "network", "cpu", "memory", "messages", "signal", "mouse", "brightness", "theme", "volume", "weather", "clock", "notifications"]);
+        assert_eq!(ids(&Layout::default()), ["apps", "workspaces", "workspace-buttons", "scratchpad", "title", "menu", "tray", "airdrop", "bluetooth", "network", "cpu", "memory", "messages", "signal", "mouse", "brightness", "theme", "volume", "weather", "clock", "notifications"]);
         assert!(Layout::default().hidden.is_empty());
         let [left, right] = Layout::default().visible();
-        assert_eq!((left.last(), right.first()), (Some(&Item::Title), Some(&Item::Tray)));
+        assert_eq!((left.last(), right.first()), (Some(&Item::Menu), Some(&Item::Tray)));
+    }
+
+    #[test]
+    fn menu_item_comes_after_the_title() {
+        assert_eq!(Item::from_id("menu"), Some(Item::Menu));
+        assert_eq!(Item::Menu.name(), "App menu");
+        let left = &Item::ALL[..Item::LEFT];
+        assert_eq!(left[left.len() - 2..], [Item::Title, Item::Menu]);
+    }
+
+    #[test]
+    fn a_layout_saved_before_the_menu_gets_it_once() {
+        let old = Layout::default().to_json().replace("\"menu\",", "").replace(",\"menu\"", "");
+        let l = Layout::parse(&old).unwrap();
+        assert_eq!(l.order.iter().filter(|i| **i == Item::Menu).count(), 1);
+        assert_eq!(l.order.len(), Item::ALL.len());
     }
 
     #[test]
@@ -224,9 +242,9 @@ mod tests {
     fn move_past_leaves_the_items_between_in_place() {
         let mut l = Layout::default();
         l.move_past(Item::Apps, Item::Title); // over the scratchpad, say with nothing in it
-        assert_eq!(l.visible()[0], [Item::Workspaces, Item::Buttons, Item::Scratchpad, Item::Title, Item::Apps]);
+        assert_eq!(l.visible()[0], [Item::Workspaces, Item::Buttons, Item::Scratchpad, Item::Title, Item::Apps, Item::Menu]);
         l.move_past(Item::Apps, Item::Buttons);
-        assert_eq!(l.visible()[0], [Item::Workspaces, Item::Apps, Item::Buttons, Item::Scratchpad, Item::Title]);
+        assert_eq!(l.visible()[0], [Item::Workspaces, Item::Apps, Item::Buttons, Item::Scratchpad, Item::Title, Item::Menu]);
         assert_eq!(l.visible()[1], Item::ALL[Item::LEFT..]);
     }
 
@@ -235,14 +253,14 @@ mod tests {
         let mut l = Layout::default();
         l.cross(Item::Clock);
         let [left, right] = l.visible();
-        assert_eq!(&left[4..], [Item::Title, Item::Clock]);
+        assert_eq!(&left[5..], [Item::Menu, Item::Clock]);
         assert!(!right.contains(&Item::Clock));
         l.cross(Item::Apps);
         let [left, right] = l.visible();
         assert_eq!((left[0], &right[..2]), (Item::Workspaces, &[Item::Apps, Item::Tray][..]));
         l.cross(Item::Apps);
         l.cross(Item::Clock);
-        assert_eq!(l.visible().concat()[..7], [Item::Workspaces, Item::Buttons, Item::Scratchpad, Item::Title, Item::Apps, Item::Clock, Item::Tray]);
+        assert_eq!(l.visible().concat()[..8], [Item::Workspaces, Item::Buttons, Item::Scratchpad, Item::Title, Item::Menu, Item::Apps, Item::Clock, Item::Tray]);
         assert_eq!(l.order.len(), Item::ALL.len());
     }
 
@@ -260,7 +278,7 @@ mod tests {
         // An item is on the side that names it; named twice, the left side has it.
         let l = Layout::parse(r#"{"left":["clock","title","clock"],"right":["apps","title","volume"]}"#).unwrap();
         let [left, right] = l.visible();
-        assert_eq!(left, [Item::Clock, Item::Title, Item::Workspaces, Item::Buttons, Item::Scratchpad]);
+        assert_eq!(left, [Item::Clock, Item::Title, Item::Workspaces, Item::Buttons, Item::Scratchpad, Item::Menu]);
         assert_eq!((right[0], &right[right.len() - 2..]), (Item::Tray, &[Item::Apps, Item::Volume][..]));
         assert_eq!(l.order.len(), Item::ALL.len());
         // Wrong shapes fall back to the default order rather than failing.
