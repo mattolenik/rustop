@@ -713,7 +713,8 @@ register one; GTK apps are not covered. It needs the `appmenu` IPC field of Matt
 install the fork before the bar. While the item is shown the bar owns
 `com.canonical.AppMenu.Registrar`, and apps decide once, at their start: hiding the item gives apps
 started afterwards their own menubar back, and an app started while it was hidden keeps its own
-menubar until it is restarted. With the menubar in the bar, Alt+F no longer opens a menu (the
+menubar until it is restarted. Apps started while it was shown have no menu anywhere once it is
+hidden, until they are restarted or it is shown again. With the menubar in the bar, Alt+F no longer opens a menu (the
 bar's menu is pointer only), and a dialog shows no menu. The menus X11 apps register are kept in
 `$XDG_RUNTIME_DIR/statusbar-appmenu-<WAYLAND_DISPLAY>`, so a restart of the bar keeps them. Electron
 apps keep their menubar: [the Rustop session](#the-rustop-session) sets a variable for that.
