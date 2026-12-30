@@ -1,21 +1,23 @@
 use eframe::egui::{self, Button, RichText, vec2, widget_style::WidgetState};
 
-const MARGIN: f32 = 12.0;
 pub const WIDTH: f32 = 380.0;
-/// The sway rule's height is `HEIGHT` plus the border's 3 px.
+/// The popup's sway rule has this plus the border's 3 px.
 pub const HEIGHT: f32 = 320.0;
+/// The least the app's window can be while it floats; tiled, sway decides.
+pub const MIN: [f32; 2] = [280.0, 200.0];
 
 pub struct App {
-    focus: rustop_common::Focus,
-    // Sample state: replace it, and `row`, with the widget's own.
+    /// Some in a popup, which closes when the focus leaves it and on Escape. None in the app, which stays.
+    focus: Option<rustop_common::Focus>,
+    // Sample state: replace it, and `row`, with the program's own.
     selected: usize,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext) -> App {
+    pub fn new(cc: &eframe::CreationContext, popup: bool) -> App {
         // Font, visuals, and a repaint on every theme change. Once per process.
         rustop_common::init(&cc.egui_ctx);
-        App { focus: rustop_common::Focus::new(), selected: 0 }
+        App { focus: popup.then(rustop_common::Focus::new), selected: 0 }
     }
 }
 
@@ -26,17 +28,20 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        // Escape first goes back a level (a search, a detail view) in the popup and the app alike: put that here.
+        let Some(focus) = &mut self.focus else { return };
         // `true` instead of `false` while closing would lose something the user typed.
-        self.focus.tick(ctx, false);
+        focus.tick(ctx, false);
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
+    // One view for both: the popup has WIDTH x HEIGHT, the app whatever sway gives it.
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let t = rustop_common::cur();
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(t.bg).inner_margin(MARGIN))
+            .frame(egui::Frame::new().fill(t.bg).inner_margin(rustop_common::MARGIN))
             .show(ui, |ui| {
                 ui.label(RichText::new("__TITLE__").size(17.0));
                 for (i, name) in ["First", "Second"].into_iter().enumerate() {

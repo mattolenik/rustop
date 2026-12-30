@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=__TITLE__
+Exec=/home/matt/.local/bin/__NAME__
+StartupWMClass=me.olenik.app.__NAME__

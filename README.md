@@ -65,7 +65,7 @@ off-screen sway with sample data.
 | [dialog](#rustop-dialog) | `rustop-dialog`: message boxes, lists, the file picker and other dialogs, in place of zenity, qarma and kdialog, and for the desktop portal | A script or an application asks for one |
 | [file-preview](#file-preview) | Image viewer: one picture large, its folder's others to move through, zoom and pan | The launcher, as File preview; `file-preview <image or folder>` |
 | `rustop-common` | Not a program: the library the others are built with (colour themes, and the code and scripts more than one of them needs) | |
-| `rustop-skill` | Not a program: the Claude skill and templates for writing or changing a widget | |
+| `rustop-skill` | Not a program: the Claude skill `rustop` and its templates, for writing or changing any of these, a popup or an app with a window of its own | |
 
 ## Requirements
 
@@ -1357,7 +1357,8 @@ more than 256 MiB decoded, are refused with a message. An svg is drawn once, int
   dma-buf capture support and a test helper for the layer-shell programs). Before writing a
   helper in a widget, look there; when a second widget needs one, move it there.
 - **One toggle script, one detach script.** `rustop-common/scripts/rustop-toggle` and
-  `rustop-detach` read the popup's name from the name they are run as. A project's
+  `rustop-detach` read the popup's name from the name they are run as. The toggle starts the
+  program with `--popup`, which only the programs that are also apps look at. A project's
   `scripts/<name>-toggle` and `scripts/<name>-detach` are links to them, installed under the
   project's own names. `activity-monitor-toggle` and `notifications-toggle` are their own
   scripts.
@@ -1368,9 +1369,14 @@ more than 256 MiB decoded, are refused with a message. An svg is drawn once, int
 - **Stand-ins.** `blueferry-panel/scripts/fake-daemon`, `signal-panel/scripts/fake-signal-cli`,
   `brightness-panel/dev/stubs` with `examples/fake_sunsetr`, and `maccel-panel/dev/stubs` let
   those panels run without a phone, a Signal account, a DDC monitor or the driver.
-- **A new widget.** `rustop-skill/SKILL.md` describes the conventions and `rustop-skill/assets/`
-  holds the templates (`Cargo.toml`, `main.rs`, `ui.rs`). Colours and shared helpers come from
-  `rustop-common`; a widget defines no colour and copies no helper. Copy another widget's
-  `Makefile`, link its toggle script to the shared one, and name the scripts in its `install`
-  target, so the root `make build`, `make test` and `make install` pick it up. Add its folder to
-  `members` in the root `Cargo.toml`.
+- **A new program.** `rustop-skill/SKILL.md` (the Claude skill `rustop`: link the folder as
+  `~/.claude/skills/rustop`) describes the conventions for popups and for apps with a window of
+  their own, how a program takes its colours and what `themed` does for it, and the swayfx fork
+  the desktop runs under. `rustop-skill/assets/`
+  holds the templates (`Cargo.toml`, `Makefile`, `main.rs`, `ui.rs`, `app.desktop`) of a program
+  with one view and two ways to open: its toggle script starts it with `--popup`, as the popup
+  under the bar (app id `me.olenik.<name>`), and a plain launch is an app in a window like any
+  other (`me.olenik.app.<name>`), with a `.desktop` entry for the launcher if it stands on its
+  own. Colours and shared helpers come from `rustop-common`; a program defines no colour and
+  copies no helper. Its `Makefile` is what makes the root `make build`, `make test` and
+  `make install` pick it up. Add its folder to `members` in the root `Cargo.toml`.
