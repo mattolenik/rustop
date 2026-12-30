@@ -146,7 +146,8 @@ those by hand with `cargo test -- --ignored` after reading the project's own REA
 
 The root `Makefile` treats every folder that has a `Makefile` as a project, so a new widget
 joins `make build`, `make test` and `make install` by having one. `rustop-common` is a library,
-so its `install` does nothing; its `test` builds every optional part.
+so its `install` builds nothing: it copies the [colour schemes](#themes) to
+`~/.local/share/rustop/themes/`. Its `test` builds every optional part.
 
 ## Install
 
@@ -406,26 +407,27 @@ times from `weatherd`, day is 07:00 to 19:00 on the machine's clock. Details are
 [themed/API.md](themed/API.md#auto).
 
 **Themes and schemes.** A scheme is one set of colours. The picker shows a light scheme and a
-dark scheme whose names differ only in `light`, `dark` or `night` as one theme. 15 of the
-built-in themes have both; Gruvbox dark pale, Tomorrow Night Eighties and Twilight are dark
-only. The two picks are free: the light one of one theme goes with the dark one of another.
+dark scheme whose names differ only in `light`, `dark` or `night` as one theme. 78 of the
+themes rustop comes with have both; 190 are dark only, Twilight and Dracula among them, and 28
+light only. The two picks are free: the light one of one theme goes with the dark one of another.
 
-33 schemes are built in, dark and light:
+rustop comes with 374 schemes, 268 dark and 106 light: every base16 scheme of
+[tinted-theming/schemes](https://github.com/tinted-theming/schemes), from 0x96f to Zenburn. The
+picker's list scrolls, and opens at the theme in use. They are unmodified files of that
+repository, MIT-licensed; see [SOURCE.md](rustop-common/schemes/SOURCE.md).
 
-| Family | Schemes |
-|---|---|
-| Gruvbox | 7: dark hard, medium, soft and pale; light hard, medium and soft |
-| Atelier | 20: cave, dune, estuary, forest, heath, lakeside, plateau, savanna, seaside and sulphurpool, each dark and light |
-| Tomorrow | 3: Tomorrow, Tomorrow Night, Tomorrow Night Eighties |
-| Solarized | 2: dark and light |
-| Twilight | 1 |
-
-They are unmodified files from [tinted-theming/schemes](https://github.com/tinted-theming/schemes),
-MIT-licensed; see [SOURCE.md](rustop-common/schemes/SOURCE.md).
+**Schemes are files.** `make install` (or `make install-rustop-common`) copies them to
+`~/.local/share/rustop/themes/` (`$XDG_DATA_HOME/rustop/themes/`), read-only. No program has them
+compiled in, so a new or changed scheme needs no rebuild. `~/.local/state/rustop/theme` is a
+symlink to the file of the scheme in use: `themed` points it, and every program reads the file it
+leads to, and again each time it is pointed. Only Gruvbox medium, dark and light, is compiled in:
+it is what a program shows when the link is missing or leads to no scheme it can read, and what
+`themed` has to pick from before the files are installed, when it can point the link at nothing
+and says so in its log.
 
 **Your own schemes.** Put a base16 YAML file (either layout: colours under `palette:`, or the
 older flat one) in `~/.config/rustop/themes/` (`$XDG_CONFIG_HOME/rustop/themes/`). Its file name
-without `.yaml` is its id, and a file with a built-in's id replaces the built-in. A file missing
+without `.yaml` is its id, and a file with the id of an installed one replaces it. A file missing
 one of the 16 colours, or larger than 64 KiB, is skipped. Reopen the picker to see a new file.
 The folder is not watched: after editing a scheme in use, apply it again (click its colour
 strip in the picker, or send `{"choose":{}}`) to re-apply it everywhere. If the file of a picked
@@ -435,14 +437,16 @@ the scheme again.
 
 Two files whose ids differ only by the words `light`, `dark` or `night` between hyphens
 (`mine-light.yaml` and `mine-dark.yaml`) make one theme, provided they are exactly two and one is
-light and the other dark, judged by their colours. Built-in schemes count towards the two: a
-light `twilight-light.yaml` joins the built-in Twilight as one theme, while a `solarized-night.yaml`
+light and the other dark, judged by their colours. Installed schemes count towards the two: a
+light `twilight-light.yaml` joins the installed Twilight as one theme, while a `solarized-night.yaml`
 makes three, which splits Solarized into three single-scheme themes. A scheme with no pair is a
 light-only or dark-only theme of its own.
 
 **Readability.** Colours come from the scheme. Where text would fall below a 3:1 contrast ratio
 against its background they are adjusted, so a few colours in some schemes differ, and secondary
-text is a blend of two of the scheme's greys.
+text is a blend of two of the scheme's greys. Emphasised text is the scheme's `base07`, or its
+`base05` or `base06` where one of those stands out more from the background: some schemes put
+another colour at `base07`, even the background again.
 
 ### Other apps follow
 
@@ -516,6 +520,10 @@ the next sway session, so the two can disagree.
 - **Hard to read:** a selected row under the pointer in a GTK 3 list (Breeze does this with its own
   colours too), and, on some schemes (all Gruvbox ones, for instance), selected text in an entry box
   or spin button of an unfocused window.
+- **Tuned on five families.** How far a selected row, disabled text and secondary text stand apart
+  was measured on the Gruvbox, Atelier, Tomorrow, Solarized and Twilight schemes. In the other
+  schemes text is as readable, but these can be closer together, and in a scheme whose
+  `base01` and `base02` are one colour the Herdr app's selected row looks like the others.
 - **KDE's helper** `kded6` runs in a Plasma login, and once System Settings has been opened. When it
   starts, it sets the icon theme to KDE's own. If that is `breeze` or `breeze-dark`, rustop's next
   change sets the one that fits the scheme; any other is left alone. While it runs, it rewrites
@@ -648,11 +656,12 @@ printf '{"choose":{"light":"solarized-light","dark":"twilight"}}\n' | socat - UN
 printf '{"set":"solarized-light"}\n' | socat - UNIX-CONNECT:"$sock"
 ```
 
-The id of the scheme in use is kept on one line in `~/.local/state/rustop/theme`
-(`$XDG_STATE_HOME/rustop/theme`), and the picks, the mode and the
-[Other apps follow](#other-apps-follow) switch in `choice` beside it. Treat both files as read only:
-`themed` is the one that writes them. If `themed` is not running, the programs keep their colours
-and only switching stops.
+`~/.local/state/rustop/theme` (`$XDG_STATE_HOME/rustop/theme`) is a symlink to the file of the
+scheme in use, whose name without `.yaml` is its id:
+`basename "$(readlink ~/.local/state/rustop/theme)" .yaml`. The picks, the mode and the
+[Other apps follow](#other-apps-follow) switch are in `choice` beside it. Treat both as read only:
+`themed` is the one that writes them, and **what is written to `theme` goes into the scheme file it
+points at**. If `themed` is not running, the programs keep their colours and only switching stops.
 
 ## statusbar
 
@@ -1134,17 +1143,17 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
 Picks the light scheme, the dark scheme and the mode for all the programs, and turns
 [Other apps follow](#other-apps-follow) on and off.
 
-![The theme picker: a Light, Dark and Auto switch with Dark selected, an Other apps follow box, not ticked, then themes in two groups with their colour strips. Gruvbox medium is ticked and both its strips are outlined](theme-panel/docs/screenshots/theme-panel.png)
+![The theme picker: a Light, Dark and Auto switch with Dark selected, an Other apps follow box, not ticked, then the list of themes with their colour strips, scrolled to Gruvbox medium, which is ticked and has both its strips outlined](theme-panel/docs/screenshots/theme-panel.png)
 
-*As it is at first: Gruvbox medium is both picks. Only built-in schemes are listed.*
+*As it is at first: Gruvbox medium is both picks, and the list has scrolled to it.*
 
 At the top is the Light / Dark / Auto switch, and below it **Other apps follow**, with a line for
 each part that cannot run on this machine when it is on. The switch is not shown without `themed`,
 or with one from before it. Then the themes are listed by name in up to
 three groups: **Themes** (those with a light and a dark scheme), **Light** (light only) and
-**Dark** (dark only). A group with nothing in it is not shown, so without schemes of your own
-there is no Light group. A theme's strips show the background and eight hues, the light scheme
-in the left column and the dark one in the right.
+**Dark** (dark only). A group with nothing in it is not shown. The list scrolls, with the wheel
+or the keys below, and opens at the theme in use. A theme's strips show the background and eight
+hues, the light scheme in the left column and the dark one in the right.
 
 | To | Mouse | Keys |
 |---|---|---|

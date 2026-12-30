@@ -117,7 +117,7 @@ fn run() -> Result<(), String> {
     });
     let daemon = Daemon::start(
         saved,
-        rustop_common::user_dir(),
+        rustop_common::scheme_dirs().into(),
         sock.with_file_name("weatherd.sock"),
         Duration::from_secs(30),
         export.clone(),

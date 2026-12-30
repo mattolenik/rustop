@@ -310,12 +310,14 @@ mod tests {
     #[test]
     fn three_groups_in_order_and_empty_ones_hidden() {
         let now = want("solarized-light", "solarized-dark", Mode::Dark);
-        let m = Model::new(group(builtins()), now);
-        assert_eq!(m.groups(), [("Themes", 0..15), ("Dark", 15..18)]);
+        let mut few = builtins();
+        few.retain(|s| s.id.starts_with("solarized") || s.id == "twilight");
+        let m = Model::new(group(few), now);
+        assert_eq!(m.groups(), [("Themes", 0..1), ("Dark", 1..2)]);
         let m = solarized();
         assert_eq!(
             m.groups(),
-            [("Themes", 0..15), ("Light", 15..16), ("Dark", 16..19)]
+            [("Themes", 0..78), ("Light", 78..107), ("Dark", 107..297)]
         );
         for (_, rows) in m.groups() {
             assert!(m.rows[rows].is_sorted_by_key(|r| r.name.to_lowercase()));
@@ -396,13 +398,13 @@ mod tests {
     #[test]
     fn step_only_moves_the_highlight() {
         let mut m = solarized();
-        m.step(-99);
+        m.step(-999);
         for i in 0..m.rows.len() {
             assert_eq!(m.sel, i);
             m.step(1);
         }
         assert_eq!(m.sel, m.rows.len() - 1);
-        m.step(-99);
+        m.step(-999);
         m.step(-1);
         assert_eq!(m.sel, 0);
         assert_eq!(checked(&m), [("Solarized", Check::Full)]);

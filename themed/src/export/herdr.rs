@@ -27,11 +27,13 @@ pub fn json(p: &Palette) -> String {
     } else {
         p.strong
     };
-    // The app paints secondary text on the focused agent row, so these are computed against its fill.
+    // The app paints secondary text on the focused agent row, so these are computed against its
+    // fill, then against the sidebar's, which a few schemes make the harder of the two.
     let selected = p.surface.lerp_to_gamma(p.raised, 0.35);
-    let muted = p.on(selected, p.subtle);
+    let on_rows = |c| p.on(p.surface, p.on(selected, c));
+    let muted = on_rows(p.subtle);
     // `dim` moves in its own steps and can end up stronger than `muted`.
-    let dim = Some(p.on(selected, p.dim))
+    let dim = Some(on_rows(p.dim))
         .filter(|&d| contrast(d, p.bg) <= contrast(muted, p.bg))
         .unwrap_or(muted);
     let (muted, dim) = (hex(muted), hex(dim));
@@ -73,7 +75,7 @@ pub fn json(p: &Palette) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::testing::builtins;
+    use crate::export::testing::{builtins, tuned};
     use egui::Color32;
     use rustop_common::{FLOOR, contrast};
     use serde_json::Value;
@@ -214,7 +216,7 @@ mod tests {
 
     #[test]
     fn secondary_text_stays_below_the_main_text() {
-        for (id, p) in builtins() {
+        for (id, p) in tuned() {
             let t = theme(&p);
             let on_bg = |key: &str| {
                 let bg = colour(&t["background"]);
@@ -228,7 +230,7 @@ mod tests {
 
     #[test]
     fn the_selected_row_can_be_seen() {
-        for (id, p) in builtins() {
+        for (id, p) in tuned() {
             let t = theme(&p);
             let ui = |key: &str| colour(&t["colors"][key]);
             let c = contrast(ui("selected"), ui("chrome"));
@@ -240,6 +242,7 @@ mod tests {
 
     #[test]
     fn bright_black_can_be_seen() {
+        let tuned = Vec::from_iter(tuned().into_iter().map(|(id, _)| id));
         for (id, p) in builtins() {
             let t = theme(&p);
             let black = colour(&t["ansi"][8]);
@@ -247,7 +250,8 @@ mod tests {
             let c = contrast(black, background);
             assert!(c >= FLOOR, "{id}: {c}");
             let white = contrast(colour(&t["ansi"][7]), background);
-            assert!(c <= white, "{id}: {c} over {white}");
+            // Some schemes have a base03 brighter than their text.
+            assert!(c <= white || !tuned.contains(&id), "{id}: {c} over {white}");
             assert_ne!(black, colour(&t["ansi"][0]), "{id}");
         }
     }

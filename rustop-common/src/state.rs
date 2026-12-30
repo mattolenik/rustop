@@ -3,29 +3,40 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-/// Where the saved choice lives.
+/// The symlink to the file of the scheme in use.
 pub fn state_file() -> PathBuf {
     crate::state_dir().join("rustop/theme")
 }
 
-/// The first line of `path`, trimmed; `None` if missing or empty.
-pub fn read_id(path: &Path) -> Option<String> {
-    // Reading a FIFO would block the app.
-    if !path.is_file() {
-        return None;
+/// The id of the scheme `link` points at, which is its file's name without `.yaml`; `None` if
+/// `link` is missing or no symlink. The file is not looked at.
+pub fn read_id(link: &Path) -> Option<String> {
+    let file = std::fs::read_link(link).ok()?;
+    Some(file.file_stem()?.to_str()?.to_owned())
+}
+
+/// Makes `link` a symlink to `target`, in place of whatever is there, creating its folder if
+/// needed. The link is made beside it and renamed: a reader never finds it missing, and a rename
+/// is what [`watch_path`] hears, which a symlink made in place is not.
+pub fn point_at(link: &Path, target: &Path) -> io::Result<()> {
+    if let Some(parent) = link.parent() {
+        std::fs::create_dir_all(parent)?;
     }
-    let text = std::fs::read_to_string(path).ok()?;
-    let id = text.lines().next()?.trim();
-    (!id.is_empty()).then(|| id.to_owned())
+    let mut temp = link.as_os_str().to_owned();
+    temp.push(format!(".{}.tmp", std::process::id()));
+    // One left by a crash: `symlink` replaces nothing.
+    _ = std::fs::remove_file(&temp);
+    let done =
+        std::os::unix::fs::symlink(target, &temp).and_then(|()| std::fs::rename(&temp, link));
+    if done.is_err() {
+        _ = std::fs::remove_file(&temp);
+    }
+    done
 }
 
-/// Replaces `path` atomically, creating its folder if needed.
-pub fn write_id(path: &Path, id: &str) -> io::Result<()> {
-    crate::write_atomic(path, format!("{id}\n"))
-}
-
-/// Calls `on_change` from a new thread whenever `path` is written, renamed into place,
-/// moved away or deleted.
+/// Calls `on_change` from a new thread whenever `path` is created, written, renamed into place,
+/// moved away or deleted. It is the folder's entry of that name that is watched: for a symlink,
+/// a change of the link, never of the file it points at.
 /// The watch is in place when this returns.
 pub fn watch_path(path: PathBuf, on_change: impl Fn() + Send + 'static) {
     if let Err(why) = spawn(&path, on_change) {
@@ -100,7 +111,9 @@ fn spawn(path: &Path, on_change: impl Fn() + Send + 'static) -> io::Result<()> {
 fn add_watch(fd: i32, folder: &Path) -> io::Result<i32> {
     std::fs::create_dir_all(folder)?;
     let folder = std::ffi::CString::new(folder.as_os_str().as_bytes())?;
+    // `IN_CREATE` for a symlink made in place, which is never written to or closed.
     let mask = libc::IN_CLOSE_WRITE
+        | libc::IN_CREATE
         | libc::IN_MOVED_TO
         | libc::IN_MOVED_FROM
         | libc::IN_DELETE
@@ -154,34 +167,31 @@ mod tests {
         seen
     }
 
+    /// Points `link` at the file a scheme `id` would have. Nothing reads it here.
+    fn write_id(link: &Path, id: &str) -> io::Result<()> {
+        point_at(link, Path::new(&format!("/nonexistent/themes/{id}.yaml")))
+    }
+
     #[test]
-    fn missing_and_empty_read_as_none() {
-        let path = temp("empty").join("theme");
+    fn missing_and_plain_files_read_as_none() {
+        let path = temp("plain").join("theme");
         assert_eq!(read_id(&path), None);
-        for text in ["", "\n"] {
-            std::fs::write(&path, text).unwrap();
-            assert_eq!(read_id(&path), None, "{text:?}");
-        }
+        // What versions before the link wrote.
+        std::fs::write(&path, "twilight\n").unwrap();
+        assert_eq!(read_id(&path), None);
     }
 
     #[test]
-    fn reads_first_line_trimmed() {
-        let path = temp("trim").join("theme");
-        for (text, id) in [
-            ("solarized-dark\r\nignored\n", "solarized-dark"),
-            ("  twilight  \n", "twilight"),
-        ] {
-            std::fs::write(&path, text).unwrap();
-            assert_eq!(read_id(&path).as_deref(), Some(id));
-        }
-    }
-
-    #[test]
-    fn write_then_read() {
+    fn point_then_read() {
         let folder = temp("write").join("a/b");
         let path = folder.join("theme");
-        write_id(&path, "twilight").unwrap();
-        assert_eq!(read_id(&path).as_deref(), Some("twilight"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&path, "a plain file is replaced\n").unwrap();
+        for id in ["twilight", "tomorrow", "tomorrow"] {
+            write_id(&path, id).unwrap();
+            assert_eq!(read_id(&path).as_deref(), Some(id));
+            assert!(path.symlink_metadata().unwrap().is_symlink());
+        }
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     }
 
@@ -189,10 +199,29 @@ mod tests {
     fn watcher_sees_rename_and_overwrite() {
         let path = temp("watch").join("theme");
         let count = counting(&path);
-        write_id(&path, "tomorrow").unwrap();
+        crate::write_atomic(&path, "tomorrow\n").unwrap();
         wait_for(|| count.load(Ordering::SeqCst) == 1);
         std::fs::write(&path, "twilight\n").unwrap();
         wait_for(|| count.load(Ordering::SeqCst) == 2);
+    }
+
+    #[test]
+    fn watcher_sees_the_link_pointed_again_even_at_the_same_file() {
+        let path = temp("link").join("theme");
+        let count = counting(&path);
+        for n in 1..=3 {
+            write_id(&path, ["tomorrow", "twilight", "twilight"][n - 1]).unwrap();
+            wait_for(|| count.load(Ordering::SeqCst) == n);
+        }
+    }
+
+    /// Not how `point_at` does it, but how `ln -s` by hand may.
+    #[test]
+    fn watcher_sees_a_link_made_in_place() {
+        let path = temp("in-place").join("theme");
+        let seen = reading(&path);
+        std::os::unix::fs::symlink("/nonexistent/themes/twilight.yaml", &path).unwrap();
+        wait_for(|| seen.lock().unwrap().as_deref() == Some("twilight"));
     }
 
     #[test]

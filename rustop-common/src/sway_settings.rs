@@ -447,8 +447,8 @@ mod tests {
 
     #[test]
     fn a_colour_picked_from_the_theme_follows_it() {
-        let user = Path::new("/nonexistent/rustop-common");
-        let [dark, light] = ["twilight", "gruvbox-light-medium"].map(|id| Palette::from_scheme(&crate::schemes_in(user).into_iter().find(|s| s.id == id).unwrap()));
+        let all = crate::schemes_in(&[crate::scheme::SOURCE.into()]);
+        let [dark, light] = ["twilight", "gruvbox-light-medium"].map(|id| Palette::from_scheme(all.iter().find(|s| s.id == id).unwrap()));
         assert_ne!(dark.base[8], light.base[8]);
         // Saved by its place in the theme, with how see-through it is.
         let text = "shadow_color base0880\nshadow_inactive_color #112233ff\n";

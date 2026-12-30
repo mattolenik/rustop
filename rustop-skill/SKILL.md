@@ -138,8 +138,13 @@ change of yours to this contract updates `themed/API.md`, the README's "Themes" 
 **Who does what**
 
 - `themed` holds a light pick, a dark pick and a mode (light, dark, auto by the sun). It is the
-  one writer of `$XDG_STATE_HOME/rustop/theme`, the id of the scheme in use, and of `choice`.
-- Every program reads and watches the `theme` file through `rustop-common`. **No program asks
+  one writer of `$XDG_STATE_HOME/rustop/theme`, a symlink to the file of the scheme in use, and
+  of `choice`.
+- Schemes are files, never compiled in (but Gruvbox medium, the fallback): `make install` copies
+  `rustop-common/schemes/` to `$XDG_DATA_HOME/rustop/themes/`, and the user's own are in
+  `$XDG_CONFIG_HOME/rustop/themes/`. A new scheme is a new file; no program is rebuilt for it.
+  `BUILTIN` is the checkout's files for tests only.
+- Every program reads the file `theme` leads to, and watches the link, through `rustop-common`. **No program asks
   the daemon for its colours**, so they keep them while it is down.
 - sway draws each window's frame, and `themed` tells it how: a 3 px border on top only, the
   **accent edge**, in the accent on the focused window, at half strength on the one under the
@@ -175,7 +180,8 @@ change of yours to this contract updates `themed/API.md`, the README's "Themes" 
 
 - `themed::proto::request(&Request::…)` with `themed = { path = "../themed" }`: `get`, `choose`,
   `set`, `list`. It can take 2 s, so call it on a worker (`theme-panel/src/ui.rs`).
-- Never write `theme` or `choice`.
+- Never write `theme` or `choice`. Text written to `theme` lands in the scheme file it points at:
+  a test that needs a saved scheme calls `point_at`, never `fs::write`.
 - A picker in another program is `theme-panel`'s, used as a library, as system-settings does.
 - Another setting of sway's look is a row in `sway_settings::SETTINGS`, not a line in a program.
 - GTK, Qt and Herdr apps following the scheme, and the portal's light/dark and accent, are
@@ -349,6 +355,7 @@ without them it would write Matt's saved theme, take over the portal on his sess
 
 ```sh
 . /path/to/offscreen.sh
+make -s -C ../rustop-common install XDG_DATA_HOME="$STATUSBAR_HEADLESS_DIR/data"   # its schemes
 env XDG_DATA_HOME="$STATUSBAR_HEADLESS_DIR/data" XDG_CACHE_HOME="$STATUSBAR_HEADLESS_DIR/cache" \
   DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent GSETTINGS_BACKEND=memory \
   ../target/release/themed >"$STATUSBAR_HEADLESS_DIR/themed.log" 2>&1 &

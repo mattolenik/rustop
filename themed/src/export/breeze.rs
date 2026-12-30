@@ -2,12 +2,17 @@
 
 use crate::export::{disabled, muted, on_fill, surfaces};
 use egui::Color32;
-use rustop_common::Palette;
+use rustop_common::{FLOOR, Palette, contrast};
 
 /// The fill of a selected list row in an unfocused window. 23% is the most accent on which `subtle`
 /// stays readable in every built-in scheme but `tomorrow`, where `unfocused_text` moves it.
 fn unfocused_row(p: &Palette) -> Color32 {
-    p.bg.lerp_to_gamma(p.accent, 0.23)
+    // Less accent in a scheme so low in contrast that nothing could be read on 23% (Vulcan).
+    [0.23, 0.15, 0.08]
+        .into_iter()
+        .map(|share| p.bg.lerp_to_gamma(p.accent, share))
+        .find(|&row| contrast(p.strong, row) >= FLOOR)
+        .unwrap_or(p.bg)
 }
 
 /// Breeze paints this on `bg` and, in a selected row, on `unfocused_row`.

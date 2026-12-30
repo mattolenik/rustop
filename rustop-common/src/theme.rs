@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::PathBuf;
 
-use crate::{Scheme, schemes_in, user_dir};
+use crate::{Scheme, scheme_dirs, schemes_in};
 
 pub const DEFAULT_LIGHT_ID: &str = "gruvbox-light-medium";
 
@@ -34,7 +34,7 @@ pub fn group(schemes: Vec<Scheme>) -> Vec<Theme> {
                 members.sort_by_key(Scheme::is_dark);
                 let [light, dark] = [members.remove(0), members.remove(0)];
                 themes.push(Theme {
-                    name: pair_name(&dark.name, &key),
+                    name: pair_name(&dark.name, &light.name, &key),
                     light: Some(light),
                     dark: Some(dark),
                 });
@@ -54,13 +54,20 @@ pub fn group(schemes: Vec<Scheme>) -> Vec<Theme> {
     themes
 }
 
-/// `dark_name` without its mode words; `key`, or the name as it is, if nothing is left.
-fn pair_name(dark_name: &str, key: &str) -> String {
+/// `dark_name` without the mode words that `light_name` lacks (both halves of Tokyo Night have
+/// "Night"); `key`, or the name as it is, if nothing is left.
+fn pair_name(dark_name: &str, light_name: &str, key: &str) -> String {
+    fn bare(word: &str) -> &str {
+        word.trim_matches(|c: char| !c.is_alphanumeric())
+    }
     let words: Vec<String> = dark_name
         .split_whitespace()
         .map(|word| {
-            let core = word.trim_matches(|c: char| !c.is_alphanumeric());
-            if MODE_WORDS.iter().any(|m| core.eq_ignore_ascii_case(m)) {
+            let core = bare(word);
+            let is = |other: &str| core.eq_ignore_ascii_case(other);
+            if MODE_WORDS.iter().any(|m| is(m))
+                && !light_name.split_whitespace().any(|w| is(bare(w)))
+            {
                 word.replacen(core, "", 1)
             } else {
                 word.to_owned()
@@ -77,13 +84,13 @@ fn pair_name(dark_name: &str, key: &str) -> String {
         .to_owned()
 }
 
-/// The themes of the built-ins and the scheme files in `user`.
-pub fn themes_in(user: &Path) -> Vec<Theme> {
-    group(schemes_in(user))
+/// The themes of the scheme files in `dirs`.
+pub fn themes_in(dirs: &[PathBuf]) -> Vec<Theme> {
+    group(schemes_in(dirs))
 }
 
 pub fn themes() -> Vec<Theme> {
-    themes_in(&user_dir())
+    themes_in(&scheme_dirs())
 }
 
 #[cfg(test)]
@@ -123,44 +130,26 @@ mod tests {
     }
 
     #[test]
-    fn builtins_give_eighteen_themes() {
+    fn builtins_pair_up() {
         let all = builtins();
-        assert_eq!(all.len(), 18);
-        let both: Vec<&str> = all
-            .iter()
-            .filter(|t| t.light.is_some() && t.dark.is_some())
-            .map(|t| t.name.as_str())
-            .collect();
+        let count = |light: bool, dark: bool| {
+            all.iter()
+                .filter(|t| (t.light.is_some(), t.dark.is_some()) == (light, dark))
+                .count()
+        };
         assert_eq!(
-            both,
-            [
-                "Atelier Cave",
-                "Atelier Dune",
-                "Atelier Estuary",
-                "Atelier Forest",
-                "Atelier Heath",
-                "Atelier Lakeside",
-                "Atelier Plateau",
-                "Atelier Savanna",
-                "Atelier Seaside",
-                "Atelier Sulphurpool",
-                "Gruvbox, hard",
-                "Gruvbox, medium",
-                "Gruvbox, soft",
-                "Solarized",
-                "Tomorrow",
-            ]
+            (count(true, true), count(true, false), count(false, true)),
+            (78, 28, 190)
         );
-        let dark_only: Vec<&str> = all
-            .iter()
-            .filter(|t| t.light.is_none())
-            .map(|t| t.name.as_str())
-            .collect();
         assert_eq!(
-            dark_only,
-            ["Gruvbox dark, pale", "Tomorrow Night Eighties", "Twilight"]
+            all.len() + 78,
+            BUILTIN.len(),
+            "every scheme is in one theme"
         );
-        assert!(all.iter().all(|t| t.dark.is_some()));
+        for dark_only in ["Gruvbox dark, pale", "Tomorrow Night Eighties", "Twilight"] {
+            let t = all.iter().find(|t| t.name == dark_only).unwrap();
+            assert!(t.light.is_none(), "{dark_only}");
+        }
     }
 
     #[test]
@@ -171,6 +160,8 @@ mod tests {
             ("Atelier Cave", "atelier-cave-light", "atelier-cave"),
             ("Solarized", "solarized-light", "solarized-dark"),
             ("Tomorrow", "tomorrow", "tomorrow-night"),
+            ("Tokyo Night", "tokyo-night-light", "tokyo-night-dark"),
+            ("Nord", "nord-light", "nord"),
         ] {
             let t = all.iter().find(|t| t.name == name).unwrap();
             assert_eq!(ids(t), (Some(light), Some(dark)), "{name}");
@@ -242,8 +233,8 @@ mod tests {
         // A light override of a dark built-in breaks its pair.
         let light = BUILTIN.iter().find(|b| b.0 == DEFAULT_LIGHT_ID).unwrap().1;
         std::fs::write(dir.join(format!("{DEFAULT_ID}.yaml")), light).unwrap();
-        let all = themes_in(&dir);
+        let all = themes_in(&[crate::scheme::SOURCE.into(), dir.clone()]);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(all.len(), 19);
+        assert_eq!(all.len(), builtins().len() + 1);
     }
 }
