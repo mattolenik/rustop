@@ -151,7 +151,8 @@ async fn run(tx: Sender<Update>, mut cmds: mpsc::UnboundedReceiver<Cmd>) -> zbus
                 None => return Ok(()),
                 Some(Cmd::Shown(on)) => {
                     // Flags 0: wait in the queue if another bar has the name.
-                    let res = if on { bus(&conn, "RequestName", &(NAME, 0u32)).await } else { bus(&conn, "ReleaseName", &NAME).await };
+                    let ask = async { if on { bus(&conn, "RequestName", &(NAME, 0u32)).await } else { bus(&conn, "ReleaseName", &NAME).await } };
+                    let res = timeout(CALL_TIMEOUT, ask).await.unwrap_or_else(|_| Err(zbus::Error::Failure("no answer from the bus".into())));
                     if let Err(e) = res {
                         eprintln!("statusbar: app menu: {NAME}: {e}");
                     }
