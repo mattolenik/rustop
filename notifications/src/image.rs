@@ -66,8 +66,13 @@ pub fn from_data(raw: &RawImage, size: u32) -> Option<Image> {
     fit(&src, size)
 }
 
-/// Dark first: bubbles are dark, and breeze's status icons are drawn for light panels.
-const THEMES: [&str; 3] = ["breeze-dark", "breeze", "hicolor"];
+/// Breeze's status icons are lines of one colour, light in breeze-dark and dark in breeze: the
+/// set that shows on the bubble's fill comes first.
+// shortcut: decided when the notification arrives, so one kept across a change between light and
+// dark keeps the icon it got; look it up again on a palette change if that shows.
+fn themes(dark: bool) -> [&'static str; 3] {
+    if dark { ["breeze-dark", "breeze", "hicolor"] } else { ["breeze", "breeze-dark", "hicolor"] }
+}
 
 /// An `app_icon` / `image-path` value (file:// URI, absolute path or theme icon name), or the
 /// icon of desktop entry `desktop` (a file name without `.desktop`), as an image.
@@ -79,7 +84,7 @@ pub fn lookup(icon: &str, desktop: &str, size: u32) -> Option<Image> {
     } else {
         return None;
     };
-    load(&find_icon(&name, &icon_roots(), &THEMES, size)?, size)
+    load(&find_icon(&name, &icon_roots(), &themes(rustop_common::cur().dark), size)?, size)
 }
 
 #[cfg(test)]
@@ -87,6 +92,12 @@ mod tests {
     use super::*;
 
     const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width="64" height="32" fill="red"/></svg>"#;
+
+    #[test]
+    fn a_light_theme_takes_breeze_s_dark_icons_first() {
+        assert_eq!(themes(false)[0], "breeze");
+        assert_eq!(themes(true)[0], "breeze-dark");
+    }
 
     #[test]
     fn image_data_rgb_with_padded_rows() {
