@@ -1,6 +1,7 @@
 //! Click on scripts/headless's sway through a virtual pointer: `click X [Y [left|right|middle]]`,
 //! or `click drag X1 X2 [Y [Y2]]` (left press at X1, ten moves 20 ms apart to X2 (and Y2), release), in output
-//! pixels. `CLICK_HOLD_MS=N` keeps the button down N ms after a drag's last move.
+//! pixels, or `click wheel X Y LINES` (turn the wheel there, one step per line, down when positive).
+//! `CLICK_HOLD_MS=N` keeps the button down N ms after a drag's last move.
 //! The headless seat has no input devices, so this is how tests reach the bar.
 //! Run it only with that sway's WAYLAND_DISPLAY (`scripts/headless click` does).
 use smithay_client_toolkit::reexports::protocols_wlr::virtual_pointer::v1::client::{
@@ -9,7 +10,7 @@ use smithay_client_toolkit::reexports::protocols_wlr::virtual_pointer::v1::clien
 };
 use std::time::Duration;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
-use wayland_client::protocol::{wl_pointer::ButtonState, wl_registry::WlRegistry, wl_seat::WlSeat};
+use wayland_client::protocol::{wl_pointer::{Axis, AxisSource, ButtonState}, wl_registry::WlRegistry, wl_seat::WlSeat};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 
 const BTN_LEFT: u32 = 0x110;
@@ -27,16 +28,18 @@ delegate_noop!(S: Manager);
 delegate_noop!(S: Pointer);
 
 fn main() {
-    const USAGE: &str = "usage: click X [Y [left|right|middle]] | click drag X1 X2 [Y [Y2]]";
+    const USAGE: &str = "usage: click X [Y [left|right|middle]] | click drag X1 X2 [Y [Y2]] | click wheel X Y LINES";
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let drag = args.first().is_some_and(|a| a == "drag");
-    if drag {
+    let wheel = args.first().is_some_and(|a| a == "wheel");
+    if drag || wheel {
         args.remove(0);
     }
     let num = |i: usize, default: Option<u32>| args.get(i).map_or(default, |a| a.parse().ok()).expect(USAGE);
     let (x, to, y) = if drag { (num(0, None), Some(num(1, None)), num(2, Some(20))) } else { (num(0, None), None, num(1, Some(20))) };
     let y2 = if drag { num(3, Some(y)) } else { y };
-    let button = match args.get(2).filter(|_| !drag).map_or("left", String::as_str) {
+    let lines: i32 = if wheel { args.get(2).and_then(|a| a.parse().ok()).expect(USAGE) } else { 0 };
+    let button = match args.get(2).filter(|_| !drag && !wheel).map_or("left", String::as_str) {
         "left" => BTN_LEFT,
         "right" => BTN_RIGHT,
         "middle" => BTN_MIDDLE,
@@ -53,6 +56,18 @@ fn main() {
     std::thread::sleep(Duration::from_millis(300));
     p.motion_absolute(0, x, y, OUTPUT.0, OUTPUT.1);
     p.frame();
+    if wheel {
+        for _ in 0..lines.abs() {
+            p.axis_source(AxisSource::Wheel);
+            p.axis_discrete(0, Axis::VerticalScroll, 15.0 * f64::from(lines.signum()), lines.signum());
+            p.frame();
+            conn.flush().expect("flush");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        q.roundtrip(&mut S).expect("roundtrip");
+        std::thread::sleep(Duration::from_millis(100)); // as after a click, below
+        return;
+    }
     p.button(0, button, ButtonState::Pressed);
     p.frame();
     if let Some(to) = to {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Off-screen sway for testing the bar and its popups: start | stop | env | bus | click X [Y [BUTTON]] | drag X1 X2 [Y [Y2]] | key [CODE [WAIT_MS]].
+# Off-screen sway for testing the bar and its popups: start | stop | env | bus | click X [Y [BUTTON]] | drag X1 X2 [Y [Y2]] | wheel X Y LINES | key [CODE [WAIT_MS]].
 # Never touches the live session. It gets its own XDG_RUNTIME_DIR, so the bar's and the
 # popups' single-instance locks don't collide with the live ones.
 # SWAY is the sway to run (default: sway); STATUSBAR_HEADLESS_XWAYLAND=1 starts it with XWayland.
@@ -86,7 +86,7 @@ EOF
     dbus-daemon --config-file="$dir/bus.conf" --fork --print-pid >"$dir/bus.pid"
   fi
   ;;
-click | drag)
+click | drag | wheel)
   # Click (left, or BUTTON: right|middle) at output coordinates (the bar is y 0–47), or drag: left press
   # at X1, ten moves 20 ms apart to X2 (and from Y to Y2), release. The seat has no devices, so examples/click makes a
   # virtual pointer; `swaymsg seat - cursor` would reach no client.
@@ -95,6 +95,9 @@ click | drag)
   cargo build -q --release --example click --manifest-path "$root/Cargo.toml"
   if [ "$1" = drag ]; then
     "$root/../target/release/examples/click" drag "${2:?x1}" "${3:?x2}" "${4:-20}" ${5:+"$5"}
+  elif [ "$1" = wheel ]; then
+    # LINES steps of the wheel at X Y, down when positive.
+    "$root/../target/release/examples/click" wheel "${2:?x}" "${3:?y}" "${4:?lines}"
   else
     "$root/../target/release/examples/click" "${2:?x}" "${3:-20}" ${4:+"$4"}
   fi
@@ -108,7 +111,7 @@ key)
   "$root/../target/release/examples/key" ${2:+"$2"} ${3:+"$3"}
   ;;
 *)
-  echo "usage: $0 start|stop|env|bus|click X [Y [left|right|middle]]|drag X1 X2 [Y [Y2]]|key [CODE [WAIT_MS]]" >&2
+  echo "usage: $0 start|stop|env|bus|click X [Y [left|right|middle]]|drag X1 X2 [Y [Y2]]|wheel X Y LINES|key [CODE [WAIT_MS]]" >&2
   exit 2
   ;;
 esac
