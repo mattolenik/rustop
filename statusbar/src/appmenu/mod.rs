@@ -101,17 +101,17 @@ async fn run(tx: Sender<Update>, mut cmds: mpsc::UnboundedReceiver<Cmd>) -> zbus
     let conn = Connection::session().await?;
     let rule = MatchRule::builder().msg_type(zbus::message::Type::Signal).sender(DBUS)?.interface(DBUS)?.member("NameOwnerChanged")?.build();
     let mut owners = Some(MessageStream::for_match_rule(rule, &conn, None).await?);
-    let mut kept = Table::parse(&std::fs::read_to_string(table::file()).unwrap_or_default());
-    for service in kept.services() {
+    let kept = Table::parse(&std::fs::read_to_string(table::file()).unwrap_or_default());
+    let reg = Arc::new(Registered { table: Mutex::new(kept), changed: Notify::new() });
+    for service in reg.read(Table::services) {
         let owned = match bus(&conn, "NameHasOwner", &service).await {
             Ok(reply) => reply.body().deserialize()?,
             Err(_) => false, // not a name
         };
         if !owned {
-            kept.drop_service(&service);
+            reg.edit(|t| t.drop_service(&service));
         }
     }
-    let reg = Arc::new(Registered { table: Mutex::new(kept), changed: Notify::new() });
     conn.object_server().at(PATH, Registrar(reg.clone())).await?;
 
     // The last focus that was not `Elsewhere`.
