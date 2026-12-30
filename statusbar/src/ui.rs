@@ -1266,6 +1266,8 @@ mod tests {
         assert_eq!(on(Focus::Elsewhere, None).as_deref(), Some("one"));
         assert_eq!(on(Focus::Elsewhere, None).as_deref(), Some("one"));
         assert_eq!(on(window(2), Some("two")).as_deref(), Some("two"));
+        // The window closed under the open menu, and no other is left.
+        assert_eq!(on(Focus::Elsewhere, None).as_deref(), Some("two"));
         assert_eq!(on(Focus::Nothing, None), None);
         assert_eq!(on(Focus::Elsewhere, None), None);
     }

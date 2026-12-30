@@ -26,10 +26,10 @@ pub struct MenuAddr {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Focus {
-    /// A workspace has the focus: no window.
+    /// A workspace has the focus, or would get it back from a layer surface that holds the keyboard.
     #[default]
     Nothing,
-    /// No node has it: a layer surface holds the keyboard (the bar's own menu, rearranging).
+    /// A layer surface holds the keyboard (the bar's own menu, rearranging) and a window waits behind it.
     Elsewhere,
     /// `xid`: the X11 window id, for an xwayland window only.
     Window { con_id: i64, menu: Option<MenuAddr>, xid: Option<u32> },

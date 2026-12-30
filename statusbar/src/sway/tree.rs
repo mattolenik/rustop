@@ -34,7 +34,10 @@ pub fn focused_title(tree: &Value) -> Option<String> {
 
 /// What has the focus, with a window's menu address and X11 id.
 pub fn focus(tree: &Value) -> Focus {
-    let Some(n) = focused_node(tree) else { return Focus::Elsewhere };
+    let Some(n) = focused_node(tree) else {
+        // No event tells when an empty workspace has the focus again, so it counts as focused already.
+        return if focus_inactive(tree).is_some() { Focus::Elsewhere } else { Focus::Nothing };
+    };
     if n["type"] == "workspace" {
         return Focus::Nothing;
     }
@@ -281,8 +284,14 @@ mod tests {
     fn focus_without_a_window() {
         let ws = json!({"type":"root","nodes":[{"type":"workspace","focused":true,"nodes":[]}]});
         assert_eq!(focus(&ws), Focus::Nothing);
-        let none = json!({"type":"root","nodes":[{"type":"workspace","nodes":[{"type":"con","id":7,"pid":1}]}]});
-        assert_eq!(focus(&none), Focus::Elsewhere);
+        // No node has it, so a layer surface does: with a window behind it, and without.
+        let behind = |focus: Value, windows: Value| {
+            json!({"type":"root","focus":[3],"nodes":[{"type":"output","id":3,"focus":[4],"nodes":[
+                {"type":"workspace","id":4,"focus":focus,"nodes":windows},
+                {"type":"workspace","id":6,"focus":[8],"nodes":[{"type":"con","id":8,"pid":1,"focus":[]}]}]}]})
+        };
+        assert_eq!(focus(&behind(json!([7]), json!([{"type":"con","id":7,"pid":1,"focus":[]}]))), Focus::Elsewhere);
+        assert_eq!(focus(&behind(json!([]), json!([]))), Focus::Nothing);
     }
 
     #[test]
