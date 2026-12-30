@@ -101,7 +101,7 @@ pub struct TrayItem {
     pub menu: Vec<TrayEntry>,
 }
 
-/// One row of a tray menu, submenus flattened in order with their `depth`.
+/// One row of a tray's or an app's menu, submenus flattened in order with their `depth`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TrayEntry {
     pub id: i32,
@@ -141,6 +141,8 @@ pub struct BarState {
     pub weather: Option<Weather>,
     pub clock: (String, String),
     pub tray: Vec<TrayItem>,
+    /// The focused app's top-level menus; their `addr` is `appmenu:<id>`.
+    pub appmenu: Vec<TrayItem>,
     /// Notification count and do-not-disturb, from ~/widgets/rustop/notifications; `None` until it answers.
     pub notifications: Option<(u32, bool)>,
     /// The item the settings app has the pointer on, drawn on a lit background.
@@ -162,6 +164,7 @@ pub enum Update {
     Weather(Option<Weather>),
     Tick,
     Tray(Vec<TrayItem>),
+    AppMenu(Vec<TrayItem>),
     Notifications(Option<(u32, bool)>),
     /// A loaded app icon at bar and preview size (None if none was found), from the icon loader.
     Icon(String, Option<egui::ColorImage>, Option<egui::ColorImage>),

@@ -62,6 +62,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         Update::Weather(w) => set(&mut s.weather, w),
         Update::Tick => set(&mut s.clock, clock::now_strings()),
         Update::Tray(t) => set(&mut s.tray, t),
+        Update::AppMenu(m) => set(&mut s.appmenu, m),
         Update::Notifications(n) => set(&mut s.notifications, n),
         Update::Theme => true,
         Update::Highlight(item) => set(&mut s.highlight, item),
@@ -196,6 +197,9 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
     let [left_items, right_items] = a.layout.visible().map(|side| side.into_iter().filter(|&i| shows(i, s, a.on)).collect::<Vec<_>>());
     // Rearranging: the items' clicks, wheel steps, previews and tray menus go nowhere.
     let (mut no_frame, mut no_acts) = (wl::Frame::default(), Vec::new());
+    // The app's menu gives way to its item's name.
+    let named = a.on.then(|| BarState { appmenu: Vec::new(), ..s.clone() });
+    let s = named.as_ref().unwrap_or(s);
     let (f, ac) = if a.on { (&mut no_frame, &mut no_acts) } else { (&mut *frame, &mut acts) };
     // The right side first: the left side gets what room it leaves.
     let right = ui.scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(egui::Align::Center)), |ui| {
@@ -306,8 +310,7 @@ fn shows(item: Item, s: &BarState, rearranging: bool) -> bool {
         Item::Scratchpad => !s.sway.scratch.is_empty(),
         // Rearranging takes the focus from every window, and with it the title: its name stands in.
         Item::Title => s.sway.title.is_some() || rearranging,
-        // Nothing to draw yet but its name, for placing it.
-        Item::Menu => rearranging,
+        Item::Menu => !s.appmenu.is_empty() || rearranging,
         Item::Tray => !s.tray.is_empty(),
         Item::Airdrop | Item::Bluetooth => s.bt != Bt::Hidden,
         Item::Network => s.net.iter().any(|n| *n != Net::Hidden),
@@ -570,9 +573,26 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
             let r = text_sensing(ui, &title, fg, None, Sense::hover());
             record("title", r.rect);
         }
-        Item::Menu => {
+        Item::Menu if s.appmenu.is_empty() => { // while rearranging, see `shows`
             let r = text_sensing(ui, item.name(), t.dim, None, Sense::hover());
             record("menu", r.rect);
+        }
+        Item::Menu => {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let mut room = ui.available_width();
+                let fits = s.appmenu.iter().map(|m| (format!(" {} ", m.title), m)).take_while(|(title, _)| {
+                    room -= text_width(ui, title);
+                    room >= 0.0
+                });
+                for (title, m) in ltr(ui, fits.collect::<Vec<_>>()) {
+                    let r = text(ui, &title, t.subtle, None);
+                    record(&m.addr, r.rect);
+                    if r.clicked() {
+                        frame.menu = Some((r.rect, m.addr.clone()));
+                    }
+                }
+            });
         }
         Item::Notifications => {
             let (label, color) = notifications_label(&t, s.notifications);
@@ -760,7 +780,7 @@ impl MenuFrame {
     }
 }
 
-/// A menu (a tray item's, or the bar's) in a popup with `MENU_SHADOW` of room at the left, right
+/// A menu (a tray item's, an app's, or the bar's) in a popup with `MENU_SHADOW` of room at the left, right
 /// and bottom; returns the size the menu needs without that room, and the row clicked.
 /// On a surface too short for all rows they scroll: `scroll` is how far they are moved up, kept
 /// by the caller, changed by the wheel, and 0 whenever everything fits.
@@ -1169,6 +1189,63 @@ mod tests {
         assert_eq!(menu.as_deref(), Some(":1.5/StatusNotifierItem"));
         let (acts, _) = click_tray(PointerButton::Middle);
         assert!(matches!(&acts[..], [Action::Tray(tray::Cmd::Activate { secondary: true, .. })]));
+    }
+
+    /// A state whose focused app has the menus File and Edit.
+    fn app_state() -> BarState {
+        let mut s = state(Vec::new());
+        let top = |id: i32, title: &str| crate::model::TrayItem { addr: format!("appmenu:{id}"), title: title.into(), is_menu: true, has_menu: true, ..Default::default() };
+        s.appmenu = vec![top(1, "File"), top(33, "Edit")];
+        s
+    }
+
+    #[test]
+    fn menu_item_shows_titles_and_opens_one() {
+        let s = app_state();
+        let ctx = egui::Context::default();
+        test_rects::clear();
+        pass(&ctx, &s, Vec::new());
+        let x = xs(&["appmenu:1", "appmenu:33"]);
+        assert!(x.is_sorted(), "{x:?}");
+        let pos = test_rects::get("appmenu:33").unwrap().center();
+        let (acts, frame) = pass_with(&ctx, &s, &mut Arrange::default(), vec![Event::PointerMoved(pos), press(pos, true), press(pos, false)]);
+        assert!(acts.is_empty(), "{acts:?}");
+        assert_eq!(frame.menu, test_rects::get("appmenu:33").map(|r| (r, "appmenu:33".into())));
+        // Rearranging: the item's name, not the titles.
+        test_rects::clear();
+        pass_with(&ctx, &s, &mut Arrange { on: true, ..Default::default() }, Vec::new());
+        assert!(test_rects::get("menu").is_some() && test_rects::get("appmenu:1").is_none());
+    }
+
+    #[test]
+    fn menu_item_leaves_out_titles_that_do_not_fit() {
+        let mut s = app_state();
+        let ctx = egui::Context::default();
+        let draw = |s: &BarState| {
+            test_rects::clear();
+            pass(&ctx, s, Vec::new());
+            [test_rects::get("appmenu:1"), test_rects::get("appmenu:33")]
+        };
+        let [Some(file), Some(_)] = draw(&s) else { panic!("both fit") };
+        // A long network name takes the room: step by step, until Edit has none.
+        for n in 0.. {
+            s.net = vec![Net::Wifi { ssid: "x".repeat(n), signal: 50 }];
+            let [first, second] = draw(&s);
+            let first = first.expect("Edit goes before File");
+            assert_eq!(first, file); // whole, where it was
+            let Some(second) = second else { break };
+            assert_eq!(second.left(), first.right());
+        }
+    }
+
+    #[test]
+    fn menu_item_hides_without_a_menu() {
+        let mut s = app_state();
+        assert!(shows(Item::Menu, &s, false));
+        assert!(apply(&mut s, Update::AppMenu(Vec::new())));
+        assert!(!apply(&mut s, Update::AppMenu(Vec::new())));
+        assert!(!shows(Item::Menu, &s, false));
+        assert!(shows(Item::Menu, &s, true));
     }
 
     #[test]

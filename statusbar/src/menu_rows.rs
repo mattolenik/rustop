@@ -27,7 +27,6 @@ pub fn flatten(items: &[MenuItem], depth: u8, app: bool, out: &mut Vec<TrayEntry
 }
 
 /// The rows to draw: a submenu's rows only while its id is in `open`; its row says which.
-#[allow(dead_code)] // used by the worker in the next task of this plan
 pub fn visible(rows: &[TrayEntry], open: &HashSet<i32>) -> Vec<TrayEntry> {
     let mut out = Vec::new();
     // The depth of the closed submenu whose rows are being skipped.

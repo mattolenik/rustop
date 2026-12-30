@@ -24,8 +24,9 @@ mod workers;
 use rustop_common::layer::test_util;
 
 use actions::Action;
+use appmenu::logic::PREFIX;
 use egui::{ColorImage, TextureHandle, TextureOptions};
-use layout::Arrange;
+use layout::{Arrange, Item};
 use model::{BarState, Update};
 use smithay_client_toolkit::reexports::calloop::channel;
 use std::cell::RefCell;
@@ -67,6 +68,7 @@ fn main() -> std::io::Result<()> {
     });
     let brightness = workers::spawn_all(tx.clone());
     let tray = tray::spawn_worker(tx.clone());
+    let appmenu = appmenu::spawn_worker(tx.clone());
     let (icon_req, icon_rx) = mpsc::channel::<String>();
     // Before wl::run applies the visuals, so a change made in between is not missed.
     let theme_tx = tx.clone();
@@ -90,6 +92,7 @@ fn main() -> std::io::Result<()> {
     let (panel_tx, mut panel_open) = (brightness.clone(), false);
     // The night light pauses while a window is fullscreen.
     let (night, mut fullscreen) = (nightlight::spawn_worker(), None);
+    let (menu_focus, mut focus) = (appmenu.clone(), None);
     let saved = arrange.clone();
     let on_update = move |u: Update| {
         let (bar, pending, pending_big) = &mut *shared.borrow_mut();
@@ -120,6 +123,10 @@ fn main() -> std::io::Result<()> {
                         fullscreen = Some(sw.fullscreen);
                         let _ = night.send(sw.fullscreen);
                     }
+                    if focus.as_ref() != Some(&sw.focus) {
+                        focus = Some(sw.focus.clone());
+                        let _ = menu_focus.send(appmenu::Cmd::Focus(sw.focus.clone()));
+                    }
                     for w in &sw.scratch {
                         if requested.insert(w.app_id.clone()) {
                             let _ = icon_req.send(w.app_id.clone());
@@ -132,10 +139,13 @@ fn main() -> std::io::Result<()> {
     };
 
     let shared = state.clone();
-    let tray_menu = tray.clone();
+    let (tray_menu, app_menu) = (tray.clone(), appmenu.clone());
     let menu_arrange = arrange.clone();
     let system_menu = Rc::new(RefCell::new(system::Menu::new()));
     let (opened, user) = (system_menu.clone(), std::env::var("USER").unwrap_or_default());
+    // Of the open menu: how far it is scrolled, and an app menu's open submenus.
+    let menu_view = Rc::new(RefCell::new((0.0f32, HashSet::<i32>::new())));
+    let new_view = menu_view.clone();
     // What a menu row starts: a program, or a popup under the bar.
     let run = |act: Option<Action>| match act {
         Some(Action::Exec(argv)) => actions::spawn_detached(&argv),
@@ -143,24 +153,39 @@ fn main() -> std::io::Result<()> {
         _ => {}
     };
     let draw_menu = move |ctx: &egui::Context, addr: &str| {
+        let (scroll, open) = &mut *menu_view.borrow_mut();
         if addr == ui::BAR_MENU {
             let a = &mut *menu_arrange.borrow_mut();
-            let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &ui::bar_menu(a), &ui::MenuFrame::load(), &mut 0.0));
+            let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &ui::bar_menu(a), &ui::MenuFrame::load(), scroll));
             let Some(id) = clicked else { return Some(size) };
             run(ui::bar_menu_click(a, id));
             return None;
         }
         if addr == system::MENU {
             let m = &mut *system_menu.borrow_mut();
-            let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &m.rows(&user), &ui::MenuFrame::load(), &mut 0.0));
+            let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &m.rows(&user), &ui::MenuFrame::load(), scroll));
             let Some(id) = clicked else { return Some(size) };
             let (act, close) = m.click(id);
             run(act);
             return (!close).then_some(size);
         }
         let (bar, _, _) = &*shared.borrow();
+        if addr.starts_with(PREFIX) {
+            let item = bar.appmenu.iter().find(|m| m.addr == addr)?;
+            let rows = menu_rows::visible(&item.menu, open);
+            let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &rows, &ui::MenuFrame::load(), scroll));
+            let Some(id) = clicked else { return Some(size) };
+            if rows.iter().any(|r| r.id == id && r.open.is_some()) {
+                if !open.remove(&id) {
+                    open.insert(id);
+                }
+                return Some(size);
+            }
+            let _ = app_menu.send(appmenu::Cmd::Click(id));
+            return None;
+        }
         let item = bar.tray.iter().find(|t| t.addr == addr)?;
-        let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &item.menu, &ui::MenuFrame::load(), &mut 0.0));
+        let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &item.menu, &ui::MenuFrame::load(), scroll));
         if let Some(id) = clicked {
             let _ = tray_menu.send(tray::Cmd::MenuClick { addr: addr.to_string(), id });
             return None;
@@ -171,6 +196,7 @@ fn main() -> std::io::Result<()> {
     let commander = sway::Commander::new("statusbar");
     let mut textures: HashMap<String, TextureHandle> = HashMap::new();
     let shared = state.clone();
+    let mut item_shown = None;
     let draw = move |ctx: &egui::Context, frame: &mut wl::Frame| {
         let (bar, pending, _) = &mut *shared.borrow_mut();
         for (id, img) in pending.drain(..) {
@@ -197,8 +223,19 @@ fn main() -> std::io::Result<()> {
                 Action::SaveLayout => save_layout(&arrange.borrow().layout),
             }
         }
+        let shown = arrange.borrow().layout.visible().concat().contains(&Item::Menu);
+        if item_shown != Some(shown) {
+            item_shown = Some(shown);
+            let _ = appmenu.send(appmenu::Cmd::Shown(shown));
+        }
+        if frame.menu.is_some() {
+            *new_view.borrow_mut() = Default::default();
+        }
         match &frame.menu {
             Some((_, addr)) if addr == system::MENU => opened.borrow_mut().opened(),
+            Some((_, addr)) if addr.starts_with(PREFIX) => {
+                let _ = appmenu.send(appmenu::Cmd::Opened(addr.clone()));
+            }
             Some((_, addr)) if addr != ui::BAR_MENU => {
                 let _ = tray.send(tray::Cmd::MenuOpened(addr.clone()));
             }

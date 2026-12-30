@@ -3,12 +3,6 @@ use crate::model::MenuAddr;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-pub struct Entry {
-    pub xid: u32,
-    pub service: String,
-    pub path: String,
-}
-
 #[derive(Debug, Default, PartialEq)]
 pub struct Table(BTreeMap<u32, MenuAddr>);
 
