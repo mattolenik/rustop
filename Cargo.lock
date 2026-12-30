@@ -1366,6 +1366,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "file-preview"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "rustop-common",
+ "zbus",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"

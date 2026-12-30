@@ -1,7 +1,7 @@
 # rustop
 
 A desktop for [sway](https://swaywm.org/) in small native programs: a status bar, a launcher
-and window switcher, a notification daemon, a settings app, and a set of popups the bar opens
+and window switcher, a notification daemon, a settings app, an image viewer, and a set of popups the bar opens
 (calendar, weather, volume, Wi-Fi, Bluetooth, AirDrop, brightness, processes, messages, Signal,
 mouse, themes, about this computer), and the dialogs that scripts and other applications ask for.
 Everything
@@ -36,7 +36,7 @@ off-screen sway with sample data.
   [airdrop-panel](#airdrop-panel) · [blueferry-panel](#blueferry-panel) ·
   [signal-panel](#signal-panel) · [maccel-panel](#maccel-panel) · [about-computer](#about-computer) ·
   [system-settings](#system-settings) · [theme-panel](#theme-panel) · [themed](#themed) ·
-  [rustop-dialog](#rustop-dialog)
+  [rustop-dialog](#rustop-dialog) · [file-preview](#file-preview)
 - [Built for one machine](#built-for-one-machine)
 - [Development](#development)
 
@@ -63,6 +63,7 @@ off-screen sway with sample data.
 | [theme-panel](#theme-panel) | Picks the light and dark schemes and which is in use | The bar's theme item |
 | [themed](#themed) | Theme daemon: switches the scheme, tells the desktop light or dark, and can make [other apps follow](#other-apps-follow) | Started by systemd; a Unix socket |
 | [dialog](#rustop-dialog) | `rustop-dialog`: message boxes, lists, the file picker and other dialogs, in place of zenity, qarma and kdialog, and for the desktop portal | A script or an application asks for one |
+| [file-preview](#file-preview) | Image viewer: one picture large, its folder's others to move through, zoom and pan | The launcher, as File preview; `file-preview <image or folder>` |
 | `rustop-common` | Not a program: the library the others are built with (colour themes, and the code and scripts more than one of them needs) | |
 | `rustop-skill` | Not a program: the Claude skill and templates for writing or changing a widget | |
 
@@ -116,6 +117,7 @@ program behind it is installed.
 | theme-panel | `swaymsg` | `themed`'s socket |
 | themed | `gsettings`, `swaymsg` (for the window settings); for [other apps](#other-apps-follow) also `systemctl`, `sha1sum`, `plasma-apply-colorscheme` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
 | rustop-dialog | The real `zenity`, `qarma` or `kdialog`, if installed, for [what it hands over](#rustop-dialog) | The notification daemon on D-Bus, for the notification modes. For the [portal steps](#install): the session D-Bus and xdg-desktop-portal, with its gtk backend for the rest |
+| file-preview | `swaymsg` (a second launch has sway bring the open window forward) | For the folder chooser: the session D-Bus and xdg-desktop-portal with a file-chooser backend ([rustop-dialog](#rustop-dialog)'s after the [portal steps](#install), or gtk's) |
 
 Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
 `wireplumber` (`wpctl`), `playerctl`, `pavucontrol`, `ddcutil`, `bluez-utils`, `vdirsyncer`,
@@ -370,8 +372,8 @@ would try again every 5 seconds, each time making every program read its colours
 
 ## How the popups behave
 
-Every popup (all products except statusbar, woodhouse, notifications, themed, and system-settings and
-rustop-dialog, which open windows of their own) follows the same rules:
+Every popup (all products except statusbar, woodhouse, notifications, themed, and system-settings,
+rustop-dialog and file-preview, which open windows of their own) follows the same rules:
 
 - **One instance.** A second copy exits at once; the lock is `$XDG_RUNTIME_DIR/<name>.lock`.
 - **Toggle.** `<name>-toggle` closes the popup if it is open and starts it otherwise. The bar
@@ -1269,7 +1271,66 @@ elsewhere, expect to change:
 - **Paths.** The bar runs `/home/matt/.local/bin/<name>-toggle`, `/home/matt/.local/bin/woodhouse`
   and `/home/matt/.local/bin/rustop-new-workspace` (`statusbar/src/actions.rs`), and
   `wm/rustop.desktop` and `wm/sway/config` name the same folder. The
-  D-Bus service files of notifications and rustop-dialog name the same home folder.
+  D-Bus service files of notifications and rustop-dialog name the same home folder, and so does
+  `file-preview/file-preview.desktop`.
+## file-preview
+
+![File preview: a picture, the previous and next buttons each side, and the folder's thumbnails under it](file-preview/docs/screenshots/file-preview.png)
+
+An image viewer in the manner of macOS Preview: one picture large, and the other pictures of its
+folder to move through. It is an app, not a popup: the launcher lists it as **File preview**, its
+window tiles like any other and stays open when the focus leaves it, and Escape never closes it.
+The × at its top right does.
+
+```sh
+file-preview photo.jpg      # that picture, among the others of its folder
+file-preview ~/Pictures     # the folder's first picture
+file-preview                # nothing open, which is how the launcher starts it
+```
+
+Starting it again with a path shows that picture in the open window and brings the window
+forward. From the launcher it opens empty, with an **Open a folder…** button.
+
+**Opening a folder.** Ctrl+O, or that button, asks the desktop's file chooser (the XDG portal's,
+so in a Rustop session [rustop-dialog](#rustop-dialog)'s) for a folder, starting at the folder of
+the picture shown, and opens its first picture. Cancel changes nothing. If the portal cannot be
+reached, the reason is shown: in place of the line under the picture until you move on, or in the
+empty window.
+
+- **What it reads.** png, jpg, webp, gif (its first frame) and svg. A file that is missing,
+  damaged or not a picture is still shown in its place among the folder's pictures, with the
+  reason where the picture would be.
+- **Order.** As in a file manager: capitals count for nothing and a number counts as a number
+  (`img2` before `img10`). Hidden files are left out. The folder is read when a path is opened,
+  not watched.
+- **The picture** is fitted to the window and centred, and never shown larger than it is unless
+  you zoom in. The line under it has its name, its place in the folder, its size in pixels and
+  the zoom.
+- **Previous and next.** The buttons at the left and right edges, or the arrow keys. At the
+  first picture there is no previous button and at the last no next one; nothing wraps around.
+- **Thumbnails.** The strip at the bottom has the picture shown in the middle, outlined, the
+  ones before it to its left and the ones after it to its right, as many as fit. A click on one
+  goes to it.
+
+| Key or pointer | What it does |
+|---|---|
+| ← → | The previous or next picture |
+| Ctrl+O | Choose a folder to open |
+| + or =, with or without Ctrl | Zoom in a step (a quarter more), stopping at 100 % on the way; at most 800 % |
+| −, with or without Ctrl | Zoom out a step; at the fitting size it is fitted again |
+| 0, Ctrl+0, Escape | Back to fitted |
+| Ctrl and the wheel | Zoom around the pointer |
+| Drag with the left button; the wheel or the touchpad | Move a picture that is larger than its space. It cannot be moved out of view |
+
+Moving to another picture shows it fitted again.
+
+**Memory.** Only the picture shown is kept in full, at up to 32 megapixels (128 MiB of pixels,
+about 170 MiB of GPU memory with its mipmaps): a 24-megapixel photo zooms to its own pixels, and
+a larger picture is loaded scaled down to 32 megapixels. Up to 64 thumbnails each side of it
+are kept, 8 MiB in all. The rest is freed as you move on. Files over 64 MiB, or that would take
+more than 256 MiB decoded, are refused with a message. An svg is drawn once, into a square of
+2048 px, so it blurs when zoomed past that.
+
 - **Screen.** The `for_window` positions are for one 5120×1440 output.
 - **Network devices.** The bar reads Wi-Fi from `wlan0` and the cable from `enp4s0`
   (`statusbar/src/net.rs`).
