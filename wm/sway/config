@@ -209,7 +209,9 @@ for_window [app_id="me.olenik.theme-panel"] floating enable, sticky enable, resi
 
 ### Bar: statusbar
 # The loop restarts the bar 2 s after a crash; it ends when the bar exits 0 (sway gone, or already running).
-exec sh -c 'until /home/matt/.local/bin/statusbar; do sleep 2; done'
+# themed first, so the scheme to use is settled before the bar is first drawn; the bar starts
+# without it too.
+exec sh -c 'systemctl --user start themed.service; until /home/matt/.local/bin/statusbar; do sleep 2; done'
 # Window settings saved by System settings (gaps, corners, effects) and the windows' one border:
 # themed sends them to this sway, at login and after a reload, once systemd knows its socket; it
 # also applies the theme again.
@@ -241,6 +243,8 @@ exec /home/matt/.local/bin/woodhouse daemon
 
 # Quick-add calendar event (khal + vdirsyncer, rule-based parser)
 bindsym $mod+c exec ~/.local/bin/fantical-toggle
+# The theme picker; the bar's theme item opens it too
+bindsym $mod+t exec ~/.local/bin/theme-panel-toggle
 
 ### Your own lines: read last. To replace a key bound above, write `bindsym --no-warn …` (sway
 ### otherwise warns at every login) and repeat `--locked` where the line above has it.

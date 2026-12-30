@@ -60,7 +60,7 @@ off-screen sway with sample data.
 | [maccel-panel](#maccel-panel) | Mouse acceleration curve editor | The bar's mouse item |
 | [about-computer](#about-computer) | What this machine is: system, hardware, memory and disk | The bar's ♣ menu |
 | [system-settings](#system-settings) | The settings app: themes, what the bar shows, and how windows look | The bar's ♣ menu, or Settings… in the bar's right-click menu |
-| [theme-panel](#theme-panel) | Picks the light and dark schemes and which is in use | The bar's theme item |
+| [theme-panel](#theme-panel) | Picks the light and dark schemes and which is in use | The bar's theme item, or Super+T |
 | [themed](#themed) | Theme daemon: switches the scheme, tells the desktop light or dark, and can make [other apps follow](#other-apps-follow) | Started by systemd; a Unix socket |
 | [dialog](#rustop-dialog) | `rustop-dialog`: message boxes, lists, the file picker and other dialogs, in place of zenity, qarma and kdialog, and for the desktop portal | A script or an application asks for one |
 | [file-preview](#file-preview) | Image viewer: one picture large, its folder's others to move through, zoom and pan | The launcher, as File preview; `file-preview <image or folder>` |
@@ -333,9 +333,8 @@ only list a session file outside your home folder):
 ## Sway setup
 
 To run rustop under a sway you start yourself, with your own config, these are the lines it needs;
-they are the same as in [wm/sway/config](wm/sway/config), with three exceptions: the Rustop session
-passes its environment to systemd by itself, where your config keeps `include /etc/sway/config.d/*`
-for that; its bar's line does not start `themed` first; and it has no key for the theme picker.
+they are the same as in [wm/sway/config](wm/sway/config), except that the Rustop session passes its
+environment to systemd by itself and your config keeps `include /etc/sway/config.d/*` for that.
 sway's `PATH` does not include `~/.local/bin`, so use absolute paths.
 
 Under a sway you start yourself that has the menu protocol (the fork), set
@@ -534,7 +533,7 @@ names it under the switch:
 |---|---|---|
 | Everything | A sway session that systemd's user environment knows about ([sway setup](#sway-setup)) | `not a sway session` |
 | Setting the GTK and icon theme | `glib2` and `gsettings-desktop-schemas` (`gsettings`) | `GTK: gsettings not installed` |
-| GTK 3 and GTK 4 colours (libadwaita apps follow without it) | `breeze-gtk` | `GTK: Breeze theme not installed`; none if `kde-gtk-config` is installed, which brings a `Breeze` folder of its own |
+| GTK 3 and GTK 4 colours (libadwaita apps follow without it) | `breeze-gtk` | `GTK: Breeze theme not installed` |
 | Running GTK 3 apps | `kde-gtk-config` | `GTK 3: live reload not installed` |
 | Running GTK 4 and libadwaita apps | The [portal steps](#install), and an app that gets its settings from the portal (the app is not checked) | `GTK 4: live reload needs the portal steps` |
 | Qt 6 and KDE apps | `plasma-workspace` (`plasma-apply-colorscheme`) | `Qt: plasma-apply-colorscheme not installed` |

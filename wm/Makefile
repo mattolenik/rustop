@@ -5,8 +5,9 @@ CONFIG ?= $(HOME)/.config
 build:
 	@:
 # The config is checked by sway itself (it starts nothing), the scripts by the shell.
+# Headless, so the check needs no display and opens nothing on one.
 test:
-	sway -C -c sway/config
+	WLR_BACKENDS=headless sway -C -c sway/config
 	sh -n rustop-session
 	sh -n scripts/rustop-new-workspace
 	sh -n scripts/rustop-screenshot
