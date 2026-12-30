@@ -113,6 +113,10 @@ pub struct TrayEntry {
     pub header: bool,
     /// Checkmark or radio state.
     pub checked: Option<bool>,
+    /// "" for none; app menus only.
+    pub shortcut: String,
+    /// Some: a submenu's row that opens in place; None: any other row.
+    pub open: Option<bool>,
 }
 
 /// Bluetooth's rfkill block: On = not blocked. Whether BlueZ is ready is the panel's business.

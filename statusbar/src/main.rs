@@ -1,9 +1,11 @@
 mod actions;
+mod appmenu;
 mod brightness;
 mod clock;
 mod control;
 mod icons;
 mod layout;
+mod menu_rows;
 mod model;
 mod net;
 mod nightlight;

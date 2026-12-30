@@ -1,14 +1,14 @@
 //! The system tray: StatusNotifierWatcher and Host (the `system-tray` crate) on a tokio thread.
 //! Sends `Update::Tray` with the visible items and `Update::Icon("tray:<addr>")` when an icon changes.
 use crate::icons;
-use crate::model::{TrayEntry, TrayItem, Update};
+use crate::menu_rows::{flatten, submenu_ids};
+use crate::model::{TrayItem, Update};
 use egui::ColorImage;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use system_tray::client::{ActivateRequest, Client};
 use system_tray::item::{IconPixmap, Status};
-use system_tray::menu::{MenuItem, MenuType, ToggleState, ToggleType};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 /// Dark first: the bar is black, and breeze's status icons are drawn for light panels.
@@ -88,17 +88,6 @@ fn is_menu_only(menu_path: Option<&str>, item_is_menu: bool) -> bool {
     item_is_menu || menu_path.is_some_and(|p| p.starts_with("/org/ayatana/NotificationItem/"))
 }
 
-fn submenu_ids(items: &[MenuItem], out: &mut Vec<i32>) {
-    for m in items.iter().filter(|m| is_submenu(m)) {
-        out.push(m.id);
-        submenu_ids(&m.submenu, out);
-    }
-}
-
-fn is_submenu(m: &MenuItem) -> bool {
-    !m.submenu.is_empty() || m.children_display.as_deref() == Some("submenu")
-}
-
 type IconKey = (Option<String>, Option<String>, Option<Vec<IconPixmap>>);
 
 /// Sends the visible items, and the icons changed since the last call; false once the bar is gone.
@@ -118,7 +107,7 @@ fn publish(client: &Client, tx: &Sender<Update>, shown: &mut HashMap<String, Ico
             }
         }
         let mut entries = Vec::new();
-        menu.iter().for_each(|m| flatten(&m.submenus, 0, &mut entries));
+        menu.iter().for_each(|m| flatten(&m.submenus, 0, false, &mut entries));
         let title = it.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| it.id.clone());
         out.push(TrayItem { addr: addr.clone(), title, is_menu: is_menu_only(it.menu.as_deref(), it.item_is_menu), has_menu: it.menu.is_some(), menu: entries });
     }
@@ -154,39 +143,6 @@ fn pixmap(ps: &[IconPixmap]) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied([w, h], &rgba))
 }
 
-/// Visible rows in order; a submenu becomes a header row followed by its rows one level deeper.
-// shortcut: submenus are shown inline, not as fly-outs; add nested popups if a deep menu gets unwieldy.
-fn flatten(items: &[MenuItem], depth: u8, out: &mut Vec<TrayEntry>) {
-    for m in items.iter().filter(|m| m.visible) {
-        let header = is_submenu(m);
-        out.push(TrayEntry {
-            id: m.id,
-            label: strip_mnemonic(m.label.as_deref().unwrap_or_default()),
-            depth,
-            enabled: m.enabled,
-            separator: m.menu_type == MenuType::Separator,
-            header,
-            checked: (m.toggle_type != ToggleType::CannotBeToggled).then_some(m.toggle_state == ToggleState::On),
-        });
-        if header {
-            flatten(&m.submenu, depth + 1, out);
-        }
-    }
-}
-
-/// DBusMenu labels mark the access key with `_`; `__` is a literal underscore.
-fn strip_mnemonic(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '_' => out.extend(chars.next()),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,13 +153,6 @@ mod tests {
         assert!(!is_menu_only(Some("/MenuBar"), false));
         assert!(!is_menu_only(None, false));
         assert!(is_menu_only(None, true));
-    }
-
-    #[test]
-    fn mnemonics_stripped() {
-        assert_eq!(strip_mnemonic("_Quit"), "Quit");
-        assert_eq!(strip_mnemonic("a__b"), "a_b");
-        assert_eq!(strip_mnemonic("trail_"), "trail");
     }
 
     #[test]
@@ -222,33 +171,5 @@ mod tests {
         assert_eq!(pixmap(&[sq(16), sq(64), sq(32)]).unwrap().resolution(), [32, 32]);
         assert_eq!(pixmap(&[sq(16), sq(22)]).unwrap().resolution(), [22, 22]);
         assert!(pixmap(&[]).is_none());
-    }
-
-    #[test]
-    fn menu_flattens_submenus() {
-        let item = |id, label: &str| MenuItem { id, label: Some(label.into()), visible: true, enabled: true, ..Default::default() };
-        let mut sub = item(2, "_More");
-        sub.submenu = vec![item(3, "Deep")];
-        let mut hidden = item(4, "Hidden");
-        hidden.visible = false;
-        let mut check = item(5, "Check");
-        check.toggle_type = ToggleType::Checkmark;
-        check.toggle_state = ToggleState::Off;
-        let sep = MenuItem { id: 6, menu_type: MenuType::Separator, visible: true, ..Default::default() };
-        let mut out = Vec::new();
-        flatten(&[item(1, "Open"), sub, hidden, check, sep], 0, &mut out);
-        let rows: Vec<_> = out.iter().map(|e| (e.id, e.label.as_str(), e.depth, e.header, e.checked, e.separator)).collect();
-        assert_eq!(rows, vec![
-            (1, "Open", 0, false, None, false),
-            (2, "More", 0, true, None, false),
-            (3, "Deep", 1, false, None, false),
-            (5, "Check", 0, false, Some(false), false),
-            (6, "", 0, false, None, true),
-        ]);
-        let mut ids = vec![0];
-        let mut sub = item(2, "More");
-        sub.submenu = vec![item(3, "Deep")];
-        submenu_ids(&[item(1, "Open"), sub], &mut ids);
-        assert_eq!(ids, vec![0, 2]);
     }
 }
