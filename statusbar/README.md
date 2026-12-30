@@ -6,7 +6,7 @@ AirDrop, Bluetooth, network, CPU, memory, messages, Signal, mouse, brightness, t
 weather, clock, notifications, and a system menu. Its colours come from the
 [shared theme](../README.md#themes). One instance per compositor (flock on `$XDG_RUNTIME_DIR/statusbar-$WAYLAND_DISPLAY.lock`).
 
-![The right end of the bar](docs/screenshots/bar-right.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/bar-right-dark.png"><img alt="The right end of the bar" src="docs/screenshots/bar-right-light.png"></picture>
 
 The tray speaks StatusNotifierItem and DBusMenu (the `system-tray` crate). The bar runs the
 StatusNotifierWatcher when no one else does, and draws the menus itself. Start the bar before
@@ -43,6 +43,8 @@ Qt 6 and Chromium windows on Wayland and for X11 apps that register one. It need
 field in sway's IPC, which Matt's swayfx fork has. GTK apps are not covered. Under a sway without
 the fork's menu protocol (`org_kde_kwin_appmenu_manager`) the item shows nothing, and apps keep
 their own menubars.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/app-menu-dark.png"><img alt="The bar with a Qt window's menu titles after the window title, and its View menu open: a ticked entry and shortcuts at the right" src="docs/screenshots/app-menu-light.png"></picture>
 
 While the item is shown under the fork, the bar owns `com.canonical.AppMenu.Registrar` on the
 session bus, and an app that finds it owned leaves its menubar out of its window. Apps decide once,

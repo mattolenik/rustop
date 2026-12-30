@@ -9,11 +9,11 @@ is Rust with [egui](https://github.com/emilk/egui). They share one base16
 [colour theme](#themes) that you can switch while they run, by hand or at sunrise and sunset,
 and are built to use no CPU while they sit idle.
 
-![The right end of the bar with the calendar popup open under the clock](statusbar/docs/screenshots/desktop.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="statusbar/docs/screenshots/desktop-dark.png"><img alt="The right end of the bar with the calendar popup open under the clock" src="statusbar/docs/screenshots/desktop-light.png"></picture>
 
-The screenshots show the default theme, Gruvbox medium in dark, and corners of 8 px. They were
-taken when windows had a 1 px border; now the focused one is marked by an
-[accent edge](#system-settings), and the one under the pointer by the same edge at half strength.
+Every screenshot comes in two themes, Atelier Cave Light and Twilight; you see the one that
+matches your browser's light or dark setting. They show corners of 8 px and, on top of the focused
+window, the [accent edge](#system-settings).
 
 Each product is its own Cargo project in its own folder, with its own tests and `Makefile`. The
 projects are members of one Cargo workspace, so they share the root `Cargo.lock` and `target/`. This file is the manual for all of them. Every screenshot below was taken on an
@@ -44,7 +44,7 @@ off-screen sway with sample data.
 
 | Folder | What it is | How you reach it |
 |---|---|---|
-| [statusbar](#statusbar) | The bar: workspaces, title, scratchpad, system items, tray | Started by sway |
+| [statusbar](#statusbar) | The bar: workspaces, scratchpad, title, the focused app's menu, tray, system items | Started by sway |
 | [woodhouse](#woodhouse) | Launcher, clipboard history and Alt+Tab switcher | Super+Space, Alt+Tab, the bar's Apps button |
 | [notifications](#notifications) | Notification daemon: bubbles and a panel of recent ones | Started by sway; the bar's bell |
 | [activity-monitor](#activity-monitor) | Process tree and system stats | The bar's CPU or memory item |
@@ -64,6 +64,7 @@ off-screen sway with sample data.
 | [themed](#themed) | Theme daemon: switches the scheme, tells the desktop light or dark, and can make [other apps follow](#other-apps-follow) | Started by systemd; a Unix socket |
 | [dialog](#rustop-dialog) | `rustop-dialog`: message boxes, lists, the file picker and other dialogs, in place of zenity, qarma and kdialog, and for the desktop portal | A script or an application asks for one |
 | [file-preview](#file-preview) | Image viewer: one picture large, its folder's others to move through, zoom and pan | The launcher, as File preview; `file-preview <image or folder>` |
+| [wm](#the-rustop-session) | Not a program: the Rustop session's sway config, its start script and the scripts behind the bar's + button and the Print keys. `make install` prints its one step that needs root | Rustop at the login screen |
 | `rustop-common` | Not a program: the library the others are built with (colour themes, and the code and scripts more than one of them needs) | |
 | `rustop-skill` | Not a program: the Claude skill `rustop` and its templates, for writing or changing any of these, a popup or an app with a window of its own | |
 
@@ -73,10 +74,11 @@ off-screen sway with sample data.
 
 | Need | Arch package | Notes |
 |---|---|---|
-| Rust and Cargo | `rust` | Edition 2024, so 1.85 at the least; built and tested here with 1.100.1 |
+| Rust and Cargo | `rust` | 1.95 at the least, which egui 0.38 asks for; built and tested here with 1.100.1 |
 | `make` | `make` | For the Makefiles; plain `cargo` works too |
-| `dbus-daemon` | `dbus` | Only for `make test`: `themed`'s tests start private buses with it |
-| A C linker | `gcc` | |
+| `dbus-daemon` | `dbus` | Only for `make test`: the tests of `themed` and `file-preview` start private buses with it |
+| A C compiler and linker | `gcc` | The TLS libraries contain C code |
+| `pkg-config` | `pkgconf` | Finds the Wayland libraries for statusbar, notifications and woodhouse |
 | Wayland and xkbcommon libraries | `wayland`, `libxkbcommon` | statusbar, notifications and woodhouse link them |
 
 All Rust dependencies come from crates.io; TLS is rustls, so no OpenSSL is needed.
@@ -85,9 +87,9 @@ All Rust dependencies come from crates.io; TLS is rustls, so no OpenSSL is neede
 
 | Need | Arch package | Notes |
 |---|---|---|
-| sway | `sway` or `swayfx` | The bar, woodhouse and notifications use wlr-layer-shell; the popups ask sway to place and close them |
+| sway | `sway` or `swayfx` | The bar, woodhouse and notifications use wlr-layer-shell; the popups ask sway to place and close them. [The Rustop session](#the-rustop-session)'s config, and so `make test`, needs swayfx; the bar's [App menu](#statusbar) and some [window settings](#system-settings) need Matt's fork of it |
 | OpenGL through EGL | `mesa`, `libglvnd` | wifi-panel and fantical use eframe's default wgpu renderer instead |
-| `swaymsg`, `jq` | `sway`, `jq` | Every `*-toggle` and `*-detach` script |
+| `swaymsg`, `jq` | `sway`, `jq` | Every `*-toggle` and `*-detach` script but `notifications-toggle`; each popup also runs `swaymsg` itself, to read whether a click elsewhere should close it |
 | MesloLGM Nerd Font | `ttf-meslo-nerd` | Read from `/usr/share/fonts/TTF/MesloLGMNerdFont-Regular.ttf`; without it egui's built-in font is used and icons may not draw |
 | Noto Sans | `noto-fonts` | fantical only |
 
@@ -98,12 +100,12 @@ program behind it is installed.
 
 | Product | Programs it runs | Services and files |
 |---|---|---|
-| statusbar | `nmcli`, `pactl`, `wpctl`, `ddcutil`, `sunsetr`, `setsid`, the `*-toggle` scripts, `rustop-new-workspace` (the + button; from `wm/`), `woodhouse`, `system-settings`; from the ♣ menu `swaylock`, `systemctl`, `swaymsg`, `busctl` | sway IPC, `weatherd`'s socket, the notification daemon on D-Bus, systemd-logind, `/proc`, `/sys/class/rfkill` |
+| statusbar | `nmcli`, `pactl`, `wpctl`, `ddcutil`, `sunsetr`, `setsid`, the `*-toggle` scripts, `rustop-new-workspace` (the + button; from `wm/`), `woodhouse`, `system-settings`; from the ♣ menu `swaylock`, `systemctl`, `swaymsg`, `busctl` | sway IPC, `weatherd`'s socket, sunsetr's event socket, the session D-Bus (the notification daemon, the tray, and the [App menu](#statusbar), which also needs Matt's swayfx fork), systemd-logind, `/proc`, `/sys/class/rfkill` |
 | woodhouse | `wl-copy`, `wl-paste`, `fd`, `plocate`, `firefox`, `xdg-open`, `busctl`, `systemctl`, `systemd-run`, `setsid`, `swaymsg`, `swaylock`; `ghostty` for terminal apps | sway IPC; the European Central Bank's daily rates over HTTPS |
 | notifications | `busctl` (toggle script) | Session D-Bus, name `org.freedesktop.Notifications` |
 | activity-monitor | | `/proc`, `/sys/block`, `/etc/passwd` |
 | weather | `notify-send` | Open-Meteo and Nominatim over HTTPS, no API key |
-| fantical | `vdirsyncer`, `xdg-open` | Calendars as `.ics` files under `~/.local/share/calendars/fastmail/`; when discovering calendars, the CalDAV server over HTTPS, with the account from vdirsyncer's config |
+| fantical | `vdirsyncer`, `xdg-open`, and the `password.fetch` command of vdirsyncer's config, if it has one | Calendars as `.ics` files under `~/.local/share/calendars/fastmail/`; when discovering calendars, the CalDAV server over HTTPS, with the account from vdirsyncer's config |
 | volume-panel | `pactl`, `parec`, `playerctl`, `pavucontrol` | PulseAudio, or PipeWire with pipewire-pulse |
 | brightness-panel | `ddcutil`, `sunsetr` | A monitor that answers DDC/CI; sunsetr's event socket |
 | wifi-panel | `nmcli`, `iw`, `ghostty` with `nmtui` | NetworkManager |
@@ -114,16 +116,18 @@ program behind it is installed.
 | maccel-panel | `maccel` | The [maccel](https://github.com/Gnarus-G/maccel) kernel module; your user in the `maccel` group |
 | about-computer | `fastfetch` | |
 | system-settings | `swaymsg` | `themed`'s socket; the bar's `layout.json` and its socket; sway IPC; `windows` and `sway-settings` in `~/.config/rustop/` |
-| theme-panel | `swaymsg` | `themed`'s socket |
+| theme-panel | | `themed`'s socket |
 | themed | `gsettings`, `swaymsg` (for the window settings); for [other apps](#other-apps-follow) also `systemctl`, `sha1sum`, `plasma-apply-colorscheme` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
-| rustop-dialog | The real `zenity`, `qarma` or `kdialog`, if installed, for [what it hands over](#rustop-dialog) | The notification daemon on D-Bus, for the notification modes. For the [portal steps](#install): the session D-Bus and xdg-desktop-portal, with its gtk backend for the rest |
+| rustop-dialog | `xdg-open`, for a link in a dialog's text; the real `zenity`, `qarma` or `kdialog`, if installed, for [what it hands over](#rustop-dialog) | The notification daemon on D-Bus, for the notification modes. For the [portal steps](#install): the session D-Bus and xdg-desktop-portal, with its gtk backend for the rest |
 | file-preview | `swaymsg` (a second launch has sway bring the open window forward) | For the folder chooser: the session D-Bus and xdg-desktop-portal with a file-chooser backend ([rustop-dialog](#rustop-dialog)'s after the [portal steps](#install), or gtk's) |
+| wm ([the Rustop session](#the-rustop-session)) | `ghostty`, `swaymsg`, `swaynag`, `jq`, `pactl`, `wpctl`, `playerctl`, `brightnessctl`, `sunsetr`, `systemctl`; for screenshots `grim`, `slurp`, `wl-copy`, `notify-send`, `xdg-open`; `soteria` for password prompts | swayfx; xdg-desktop-portal with its gtk and wlr backends |
 
 Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
 `wireplumber` (`wpctl`), `playerctl`, `pavucontrol`, `ddcutil`, `bluez-utils`, `vdirsyncer`,
 `libnotify`, `wl-clipboard`, `zenity`, `fd`, `plocate`, `swaylock`, `xdg-utils`, `ghostty`, `firefox`, `socat`, `fastfetch`,
-`glib2` and `gsettings-desktop-schemas` (`gsettings`), `xdg-desktop-portal`, `xdg-desktop-portal-gtk`.
-`sunsetr`, `maccel`, `owly` and BlueFerry are installed from their own projects. The optional packages
+`glib2` and `gsettings-desktop-schemas` (`gsettings`), `xdg-desktop-portal`, `xdg-desktop-portal-gtk`, `xdg-desktop-portal-wlr` (screen sharing), `grim`, `slurp`,
+`brightnessctl`.
+`sunsetr`, `maccel`, `owly`, `signal-cli` and BlueFerry are installed from their own projects. The optional packages
 for making Qt and GTK apps follow the theme are listed under [Other apps follow](#other-apps-follow).
 
 ## Build and test
@@ -132,7 +136,7 @@ From the repository root:
 
 ```sh
 make build              # cargo build --release in every project
-make test               # cargo test in every project
+make test               # cargo test in every project; in wm, sway checks the session's config
 make install            # install every project into ~/.local
 make build-weather      # one project
 make test-weather
@@ -145,7 +149,8 @@ mouse driver, or an off-screen desktop) are marked `#[ignore]`, so `make test` s
 those by hand with `cargo test -- --ignored` after reading the project's own README.
 
 The root `Makefile` treats every folder that has a `Makefile` as a project, so a new widget
-joins `make build`, `make test` and `make install` by having one. `rustop-common` is a library,
+joins `make build`, `make test` and `make install` by having one, once its folder is in `members` in
+the root `Cargo.toml`. `rustop-common` is a library,
 so its `install` builds nothing: it copies the [colour schemes](#themes) to
 `~/.local/share/rustop/themes/`. Its `test` builds every optional part.
 
@@ -159,8 +164,11 @@ make install-weather      # one project
 Each program's `install` target builds its release binaries with the versions in the root
 `Cargo.lock` and copies them, with the project's `*-toggle` and `*-detach` scripts, to
 `~/.local/bin`. `make install` inside a project folder does the same for that project. To
-install somewhere else, set `PREFIX`: `make install PREFIX=$HOME/opt` puts everything in
-`~/opt/bin`. The bar and the sway setup below expect `~/.local/bin`.
+install somewhere else, set `PREFIX`: `make install PREFIX=$HOME/opt` puts the programs in
+`~/opt/bin` and the rest (the colour schemes, the session's config, file-preview's launcher entry)
+under `~/opt/share`; the session's portal file still goes to `~/.config`. The bar and the sway setup
+below expect `~/.local/bin`, and the programs look for the schemes only in
+`~/.local/share/rustop/themes/` (or under `XDG_DATA_HOME`) and `~/.config/rustop/themes/`.
 
 A program that is running keeps running the old binary until it is restarted. After an
 upgrade `themed` must be restarted (`systemctl --user restart themed`); until then, if the old one
@@ -207,9 +215,14 @@ systemctl --user restart xdg-desktop-portal
 - If you keep `~/.config` in a dotfiles repository, add `sway-portals.conf` there.
 - [sway-portals.conf](themed/portal/sway-portals.conf) is for sway: it repeats the lines of the
   system's `/usr/share/xdg-desktop-portal/sway-portals.conf` on Arch and adds the `Settings`
-  line. Another desktop needs its own file name (`<desktop>-portals.conf`) and its own base
+  line and the three lines for [rustop-dialog](#rustop-dialog), which name gtk next and so change
+  nothing until its own steps below are done. Another desktop needs its own file name (`<desktop>-portals.conf`) and its own base
   lines.
 - Only `xdg-desktop-portal` needs the restart, not its backends.
+- [The Rustop session](#the-rustop-session) reads `rustop-portals.conf` instead, which `make install-wm`
+  puts in place with the `Settings` line and the three lines of the dialog steps below. For that
+  session leave out the `sway-portals.conf` command here and the three lines there; the other
+  commands are still needed.
 
 Without these steps the rustop programs still switch, and `themed` still sets GNOME's
 `color-scheme` with `gsettings`, so applications that read that setting through the gtk backend
@@ -245,14 +258,17 @@ systemctl --user restart xdg-desktop-portal
 
 - The service file names `/home/matt/.local/bin/rustop-dialog`; change the path for another user.
 - The restart ends a running screen share or an open file dialog, as above.
-- To undo it, take the three lines out and restart the portal again.
+- To undo it, take the three lines out and restart the portal again. In the Rustop session, whose
+  file every install replaces, delete `~/.local/share/xdg-desktop-portal/portals/rustop-dialog.portal`
+  instead: each line names gtk as the next choice.
 
 **The dialog shims.** `make install-dialog` also puts `zenity`, `qarma` and `kdialog` in
 `~/.local/bin/rustop/`. The bar and woodhouse give that folder to what they start, so after the first
 install put in their current builds too (`make install-statusbar install-woodhouse`) and restart both
 once. To undo it, delete the folder.
 
-That leaves out what sway starts itself: a terminal opened by a key binding, and so every script
+[The Rustop session](#the-rustop-session) does the rest by itself. In a plain sway session, that
+leaves out what sway starts itself: a terminal opened by a key binding, and so every script
 run from it. For every program of the session to find the shims, put the folder first in `PATH`
 before sway starts. Under a greeter that reads `~/.profile` first (greetd with `source_profile`, its
 default), these lines there do it, for sway sessions only; they take effect at the next login:
@@ -271,7 +287,9 @@ fi
 rustop is a desktop of its own at the login screen: an entry named **Rustop** beside Sway. It runs
 sway with rustop's own config, [wm/sway/config](wm/sway/config), which is the whole of it: look,
 input, keys, workspaces, window rules and what starts with the session. It never reads
-`~/.config/sway/config`, so a plain Sway session and rustop no longer share a file.
+`~/.config/sway/config`, so a plain Sway session and rustop no longer share a file. The config
+needs swayfx: plain sway refuses its lines for corners and shadows. The windows'
+[accent edge](#system-settings) needs Matt's fork of it.
 
 ```sh
 make install-wm install-statusbar
@@ -287,7 +305,7 @@ only list a session file outside your home folder):
 
 | File | What it is |
 |---|---|
-| `~/.local/bin/rustop-session` | What the greeter runs. It puts the [dialog shims](#rustop-dialog) first in `PATH` for every program of the session, sets `GTK_USE_PORTAL=1` and adds `colorreload-gtk-module` to `GTK_MODULES` (with the first set, GTK 3 no longer asks `themed` for its modules, and [running GTK 3 apps and Firefox](#other-apps-follow) would keep the last scheme's colours), names the desktop `rustop`, sets `ELECTRON_FORCE_WINDOW_MENU_BAR=1` and starts sway with the config below |
+| `~/.local/bin/rustop-session` | What the greeter runs. If rustop-dialog is installed, it puts the [dialog shims](#rustop-dialog) first in `PATH` for every program of the session, sets `GTK_USE_PORTAL=1` and adds `colorreload-gtk-module` to `GTK_MODULES` (with the first set, GTK 3 no longer asks `themed` for its modules, and [running GTK 3 apps and Firefox](#other-apps-follow) would keep the last scheme's colours). Always, it names the desktop `rustop`, sets `ELECTRON_FORCE_WINDOW_MENU_BAR=1` and starts sway with the config below |
 | `~/.local/share/rustop/sway/config` | The config. Replaced by every install: don't edit it |
 | `~/.config/rustop/sway.d/*.conf` | Yours: read last. To replace one of rustop's keys write `bindsym --no-warn …` (sway otherwise warns at every login), with `--locked` where rustop's line has it. The folder is made empty and never written again. System settings and the popups read only the main config, so a setting changed here does not show there |
 | `~/.config/xdg-desktop-portal/rustop-portals.conf` | Which portal backend answers what in this session: as `sway-portals.conf` in the [portal steps](#install), under the session's own name. Replaced by every install too |
@@ -308,23 +326,32 @@ only list a session file outside your home folder):
 - After changing `wm/sway/config`: `make test-wm` (sway checks the file without starting anything),
   `make install-wm`, then Super+Shift+C.
 - The off-screen test sway takes its look and window rules from this file in the checkout.
+- The session's own keys and lines also run `ghostty` (Super+Return), `grim`, `slurp`, `wl-copy` and
+  `notify-send` (the Print keys), `pactl`, `wpctl`, `playerctl` and `brightnessctl` (the media keys),
+  `sunsetr` (the night light) and `soteria` (password prompts).
 
 ## Sway setup
 
 To run rustop under a sway you start yourself, with your own config, these are the lines it needs;
-they are the same as in [wm/sway/config](wm/sway/config), except that the Rustop session passes its
-environment to systemd by itself and your config keeps `include /etc/sway/config.d/*` for that.
+they are the same as in [wm/sway/config](wm/sway/config), with three exceptions: the Rustop session
+passes its environment to systemd by itself, where your config keeps `include /etc/sway/config.d/*`
+for that; its bar's line does not start `themed` first; and it has no key for the theme picker.
 sway's `PATH` does not include `~/.local/bin`, so use absolute paths.
 
 Under a sway you start yourself that has the menu protocol (the fork), set
 `ELECTRON_FORCE_WINDOW_MENU_BAR=1` in its environment, or Electron apps lose their menubar and
-the bar shows none.
+the bar shows none. For programs that systemd or D-Bus starts, add
+`exec dbus-update-activation-environment --systemd ELECTRON_FORCE_WINDOW_MENU_BAR`.
 
 ```
 # The bar and the notification daemon, restarted two seconds after a crash.
 # The bar waits for the theme daemon first.
 exec sh -c 'systemctl --user start themed.service; until /home/matt/.local/bin/statusbar; do sleep 2; done'
 exec sh -c '[ "$WLR_BACKENDS" = headless ] || until /home/matt/.local/bin/notifications; do sleep 2; done'
+# Clicking a notification focuses its app; sway's default only marks the window urgent
+focus_on_window_activation focus
+# The night light, for brightness-panel
+exec sh -c '[ "$WLR_BACKENDS" = headless ] || exec /home/matt/.local/bin/sunsetr'
 # Once systemd knows this sway's socket, have themed send the saved window settings and the windows'
 # look and apply the theme again; exec_always, since a reload puts the config's own settings back
 exec_always sh -c 'n=0; until systemctl --user show-environment | grep -qxF "SWAYSOCK=$SWAYSOCK" || [ $n -ge 25 ]; do n=$((n+1)); sleep 0.2; done; systemctl --user start themed.service; exec /home/matt/.local/bin/themed'
@@ -396,12 +423,14 @@ rustop-dialog and file-preview, which open windows of their own) follows the sam
   In [theme-panel](#theme-panel) it also puts back the previous picks and mode.
 - **Clicking elsewhere** closes it, but only when sway's config has `focus_follows_mouse no`;
   otherwise the pointer passing over another window would close it. A popup stays open while
-  you are in the middle of something: typing a Wi-Fi password, writing a reply.
+  you are in the middle of something: typing a Wi-Fi password, writing a reply. A click on the
+  bar closes it in any case.
 - **Detach.** activity-monitor, weather, fantical, blueferry-panel, signal-panel and theme-panel
   have a detach button (top right, left of the ×) that turns the popup into a tiled column at
   the nearer edge of the workspace. A detached window no longer closes on Escape or on a click
   elsewhere, and cannot be reattached.
-- **Floating and position** come from the `for_window` rules above, not from the programs.
+- **Floating and position** come from the `for_window` rules above, not from the programs. The bar
+  then moves a popup it opened under its item; one opened by a key stays where the rule puts it.
 
 ## Themes
 
@@ -409,8 +438,8 @@ All the programs take their colours from one [base16](https://github.com/tinted-
 scheme, through the `rustop-common` library. A switch repaints the running ones at once.
 
 You choose two schemes, a **light pick** and a **dark pick**, and a **mode** that says which is
-in use: Light, Dark or Auto. Set all three in [theme-panel](#theme-panel); [themed](#themed)
-saves them. To begin with the picks are `gruvbox-light-medium` and `gruvbox-dark-medium` and the
+in use: Light, Dark or Auto. Set all three in [theme-panel](#theme-panel) or on the Themes
+page of [system-settings](#system-settings); [themed](#themed) saves them. To begin with the picks are `gruvbox-light-medium` and `gruvbox-dark-medium` and the
 mode is Dark.
 
 **Auto** uses the light pick from sunrise to sunset and the dark pick otherwise, at the place
@@ -505,7 +534,7 @@ names it under the switch:
 |---|---|---|
 | Everything | A sway session that systemd's user environment knows about ([sway setup](#sway-setup)) | `not a sway session` |
 | Setting the GTK and icon theme | `glib2` and `gsettings-desktop-schemas` (`gsettings`) | `GTK: gsettings not installed` |
-| GTK 3 and GTK 4 colours (libadwaita apps follow without it) | `breeze-gtk` | `GTK: Breeze theme not installed` |
+| GTK 3 and GTK 4 colours (libadwaita apps follow without it) | `breeze-gtk` | `GTK: Breeze theme not installed`; none if `kde-gtk-config` is installed, which brings a `Breeze` folder of its own |
 | Running GTK 3 apps | `kde-gtk-config` | `GTK 3: live reload not installed` |
 | Running GTK 4 and libadwaita apps | The [portal steps](#install), and an app that gets its settings from the portal (the app is not checked) | `GTK 4: live reload needs the portal steps` |
 | Qt 6 and KDE apps | `plasma-workspace` (`plasma-apply-colorscheme`) | `Qt: plasma-apply-colorscheme not installed` |
@@ -531,7 +560,7 @@ the next sway session, so the two can disagree.
   dark shows Firefox's own colours for about half a second, and on some schemes (Solarized, Nord)
   the accent looks like the window colour.
 - **Hard to read:** a selected row under the pointer in a GTK 3 list (Breeze does this with its own
-  colours too), and, on some schemes (all Gruvbox ones, for instance), selected text in an entry box
+  colours too), and, on many schemes (Gruvbox medium, for instance), selected text in an entry box
   or spin button of an unfocused window.
 - **Tuned on five families.** How far a selected row, disabled text and secondary text stand apart
   was measured on the Gruvbox, Atelier, Tomorrow, Solarized and Twilight schemes. In the other
@@ -548,8 +577,10 @@ the next sway session, so the two can disagree.
   turned light 17 minutes before rustop's sunrise. Use one switcher, not both. To turn KDE's off:
   `kwriteconfig6 --file kdeglobals --group KDE --key AutomaticLookAndFeel --type bool --notify false`
   (a Plasma login then no longer switches by itself either).
-- **Left alone:** sway's own colours, the terminal (Herdr's panes do follow) and fonts. KDE
-  applications such as Dolphin and Kate, Flatpak, Chromium and Electron apps have not been tried.
+- **Left alone:** the terminal (Herdr's panes do follow), fonts, and sway's colours apart from the
+  [windows' accent edge](#system-settings) and shadows, which `themed` sets with this switch on or
+  off. KDE applications such as Dolphin and Kate, Flatpak, Chromium and Electron apps have not been
+  tried.
 
 #### The Herdr desktop app
 
@@ -594,7 +625,9 @@ covered.
 
 Applications set to follow the system's appearance read these, such as libadwaita applications
 and browsers set to follow the device. With [Other apps follow](#other-apps-follow) off, that is all
-they get: sway, the terminal, GTK and Qt colours, contrast and fonts are left as they are. (These
+they get: the terminal, GTK and Qt colours, contrast and fonts are left as they are. sway itself is
+sent the accent for the [windows' edge](#system-settings), and any shadow colour picked from the
+theme, at every change, switch on or off. (These
 settings were checked by watching the portal's signals, not with real applications.)
 
 ### What rustop's theming changes in your home folder
@@ -607,7 +640,7 @@ Every file and setting outside rustop's own that the theming writes, by whose it
 
 | File or setting | What rustop does | When | Turning the switch off |
 |---|---|---|---|
-| GNOME setting `org.gnome.desktop.interface color-scheme` | Set to `prefer-dark` or `prefer-light` | At every change between light and dark, switch on or off, in any session | Not put back: rustop keeps setting it |
+| GNOME setting `org.gnome.desktop.interface color-scheme` | Set to `prefer-dark` or `prefer-light` | Each time `themed` starts and at every change between light and dark, switch on or off, in any session | Not put back: rustop keeps setting it |
 | GNOME setting `org.gnome.desktop.interface gtk-theme` | Set to `Breeze` | On, with the Breeze GTK theme installed | Your saved value is put back |
 | GNOME setting `org.gnome.desktop.interface icon-theme` | Set to `breeze` or `breeze-dark` to fit the scheme; only if it already is one of the two | On | Your saved value is put back |
 | GNOME setting `org.gnome.desktop.interface font-name` | One space or two before the size, the other each time; the font is the same | On, after each change of scheme | Changed once more; the spacing you had is not kept |
@@ -633,6 +666,7 @@ these):
 |---|---|---|
 | `~/.local/share/xdg-desktop-portal/portals/rustop.portal` | Added: tells the portal that `themed` can answer for settings | Delete it |
 | `~/.config/xdg-desktop-portal/sway-portals.conf` | Added, or replaced with your old one kept beside it as `sway-portals.conf.~1~`: puts `themed` first for settings | Delete it, or put yours back; then restart `xdg-desktop-portal` |
+| `~/.config/xdg-desktop-portal/rustop-portals.conf` | The same for the [Rustop session](#the-rustop-session). Not one of the steps: `make install-wm` writes it, and replaces it at every install | Delete it; then restart `xdg-desktop-portal` |
 
 **The Herdr desktop app:**
 
@@ -681,9 +715,9 @@ points at**. If `themed` is not running, the programs keep their colours and onl
 The bar across the top of the output, drawn on a layer-shell surface. One instance per
 compositor.
 
-![The left end of the bar: Apps, workspaces, back, forward, new workspace](statusbar/docs/screenshots/bar-left.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="statusbar/docs/screenshots/bar-left-dark.png"><img alt="The left end of the bar: Apps, workspaces, back, forward, new workspace" src="statusbar/docs/screenshots/bar-left-light.png"></picture>
 
-![The right end of the bar](statusbar/docs/screenshots/bar-right.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="statusbar/docs/screenshots/bar-right-dark.png"><img alt="The right end of the bar" src="statusbar/docs/screenshots/bar-right-light.png"></picture>
 
 Left to right:
 
@@ -706,7 +740,7 @@ Left to right:
 | Brightness | Backlight %, or `--` when the monitor does not answer | Opens [brightness-panel](#brightness-panel) | The wheel steps 5 % |
 | Theme | | Opens [theme-panel](#theme-panel) | |
 | Volume | Output volume, mute | Opens [volume-panel](#volume-panel) | The wheel steps 5 %, up to 100 % |
-| Weather | Icon, temperature, and rain about to start or stop ("light rain in 20 min", "light rain for 20 min") | Opens [weather](#weather) | Needs `weatherd`; `--` without it |
+| Weather | Icon, temperature, and when rain or snow starts or stops in the next 12 hours ("light rain in 20 min", "light rain for 20 min") | Opens [weather](#weather) | Needs `weatherd`; `--` without it, before a place is chosen, or once the forecast is 6 hours old |
 | Clock | Date and time | Opens [fantical](#fantical) | |
 | Bell | Count of waiting notifications, do not disturb | Opens the [notifications](#notifications) panel | Right-click toggles do not disturb |
 
@@ -718,7 +752,7 @@ need a second click**: the first turns the row into "Click again to restart" and
 open; Escape, another row or closing the menu calls it off. Sleep, Hibernate and Lock Screen act
 at once. Hibernate is greyed out when systemd-logind says the machine cannot hibernate.
 
-![The system menu open under ♣](statusbar/docs/screenshots/system-menu.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="statusbar/docs/screenshots/system-menu-dark.png"><img alt="The system menu open under ♣" src="statusbar/docs/screenshots/system-menu-light.png"></picture>
 
 **App menu.** It shows the menu of Qt 6 and Chromium windows on Wayland and of X11 apps that
 register one; GTK apps are not covered. It needs the `appmenu` IPC field of Matt's swayfx fork, so
@@ -727,10 +761,16 @@ nothing and apps keep their own menubars. While the item is shown under the fork
 `com.canonical.AppMenu.Registrar`, and apps decide once, at their start: hiding the item gives apps
 started afterwards their own menubar back, and an app started while it was hidden keeps its own
 menubar until it is restarted. Apps started while it was shown have no menu anywhere once it is
-hidden, until they are restarted or it is shown again. With the menubar in the bar, Alt+F no longer opens a menu (the
-bar's menu is pointer only), and a dialog shows no menu. The menus X11 apps register are kept in
-`$XDG_RUNTIME_DIR/statusbar-appmenu-<WAYLAND_DISPLAY>`, so a restart of the bar keeps them. Electron
-apps keep their menubar: [the Rustop session](#the-rustop-session) sets a variable for that.
+hidden, until they are restarted or it is shown again. With the menubar in the bar, Alt+F no longer
+opens a menu (the bar's menu is pointer only), and a dialog shows no menu. An entry's keyboard
+shortcut is shown beside it. Menus that do not fit in the room left on the bar are left out. The
+menus X11 apps register are kept in `$XDG_RUNTIME_DIR/statusbar-appmenu-<WAYLAND_DISPLAY>`, so a
+restart of the bar keeps them. Electron
+apps keep their menubar in [the Rustop session](#the-rustop-session), which sets a variable for that;
+under another sway with the fork, set `ELECTRON_FORCE_WINDOW_MENU_BAR=1` in its environment yourself,
+or they have no menu anywhere.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="statusbar/docs/screenshots/app-menu-dark.png"><img alt="The bar with a Qt window's menu titles after the window title, and its View menu open: a ticked entry and shortcuts at the right" src="statusbar/docs/screenshots/app-menu-light.png"></picture>
 
 **Arranging the bar.** Right-click an empty part of the bar for its menu: Rearrange, and
 Settings…, which opens [system-settings](#system-settings) on its Status bar page, where each
@@ -762,7 +802,7 @@ More, including the test hooks: [statusbar/README.md](statusbar/README.md).
 A launcher, clipboard history and Alt+Tab window switcher in one resident daemon. It appears at
 once, covers fullscreen windows, and shows live window thumbnails.
 
-![The launcher on an empty search](woodhouse/docs/screenshots/launcher.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="woodhouse/docs/screenshots/launcher-dark.png"><img alt="The launcher on an empty search" src="woodhouse/docs/screenshots/launcher-light.png"></picture>
 
 | Command | What it does |
 |---|---|
@@ -771,11 +811,15 @@ once, covers fullscreen windows, and shows live window thumbnails.
 | `woodhouse windows` / `windows --prev` | Show the switcher, or step to the next or previous window |
 | `woodhouse clipboard` | Show the clipboard history, or close it if it is showing |
 
+rustop's sway config binds them: Super+Space and Super+D open the launcher, Alt+Tab and Alt+Shift+Tab
+the switcher, and Super+Shift+V the clipboard history.
+
 **Launcher.** An empty search lists the apps you opened most recently, then the rest by how
 often you open them. Typing fuzzy-searches apps, open windows, snippets and
 session commands (lock, suspend, reboot…), lists commands on `$PATH` that start with the text, and
-ends with a web search row. Enter on an
-app that is already running focuses it; Shift+Enter opens another instance.
+ends with a web search row (DuckDuckGo, in Firefox). Enter on an
+app that is already running focuses it; Shift+Enter opens another instance. Log out, Reboot and
+Power off need a second Enter; any other key calls it off.
 
 What you type first chooses a mode:
 
@@ -789,16 +833,17 @@ What you type first chooses a mode:
 
 Maths typed without the `=` shows its result as the first row; Enter copies it.
 
-![5 km/h -> mph in the launcher](woodhouse/docs/screenshots/calc.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="woodhouse/docs/screenshots/calc-dark.png"><img alt="5 km/h -&gt; mph in the launcher" src="woodhouse/docs/screenshots/calc-light.png"></picture>
 
 **Switcher.** Hold Alt and press Tab to step through live thumbnails, most recently used
 first; release Alt to switch. A quick Alt+Tab goes straight to the previous window.
 
-![The window switcher](woodhouse/docs/screenshots/switcher.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="woodhouse/docs/screenshots/switcher-dark.png"><img alt="The window switcher" src="woodhouse/docs/screenshots/switcher-light.png"></picture>
 
 **Settings** are in `~/.config/woodhouse/woodhouse.ini`, written with the defaults on first
 start: how many recent apps to list, how much clipboard history to keep and for how long, and
-your snippets. Restart the daemon after editing (`pkill -f 'woodhouse daemon'`).
+your snippets. Restart the daemon after editing: `pkill -f 'woodhouse daemon'` stops it, and the next
+`woodhouse apps`, `windows` or `clipboard` starts it again.
 
 Every key, every mode with a screenshot, and the clipboard's privacy rules:
 [woodhouse/README.md](woodhouse/README.md).
@@ -811,9 +856,15 @@ panel of the recent ones.
 
 | Bubbles | Panel |
 |---|---|
-| ![Four notification bubbles](notifications/docs/screenshots/bubbles.png) | ![The notifications panel with four entries](notifications/docs/screenshots/panel.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="notifications/docs/screenshots/bubbles-dark.png"><img alt="Four notification bubbles" src="notifications/docs/screenshots/bubbles-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="notifications/docs/screenshots/panel-dark.png"><img alt="The notifications panel with four entries" src="notifications/docs/screenshots/panel-light.png"></picture> |
 
 - In the panel, × dismisses one notification and **Clear all** dismisses the lot.
+- A bubble stays 8 seconds (4 for low urgency) or as long as its sender asks; a critical one stays until
+  clicked. At most five show at once, and none while the panel is open.
+- Left click runs a notification's default action, or else hides the bubble; right click dismisses it.
+- The panel keeps the last 100, in memory only, so a restart of the daemon empties it and switches do
+  not disturb off. Escape or a click elsewhere closes it. More:
+  [notifications/README.md](notifications/README.md).
 - **Do not disturb** (in the panel, or right-click the bell) stops the bubbles, except for
   critical notifications. Everything still arrives in the panel.
 - `notifications-toggle` opens and closes the panel; `notifications-toggle dnd` toggles do not
@@ -828,7 +879,7 @@ Only one notification daemon can own the D-Bus name, so stop any other one first
 
 A process tree with system stats above it, refreshed every second.
 
-![The activity monitor with two process trees expanded](activity-monitor/docs/screenshots/activity-monitor.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="activity-monitor/docs/screenshots/activity-monitor-dark.png"><img alt="The activity monitor with two process trees expanded" src="activity-monitor/docs/screenshots/activity-monitor-light.png"></picture>
 
 **Header.** CPU and memory use with a one-minute sparkline each, a bar per core, load averages,
 uptime, I/O wait, swap (yellow when any is in use), pressure for CPU, memory and I/O (yellow
@@ -843,6 +894,7 @@ processes in it; expanded, it shows its own values. 100 % CPU is one busy core.
 | Sort | Click the PID, Name, CPU% or Mem heading; click again to reverse |
 | Expand or collapse | Click the ▸ or ▾, or select the row and press Right or Left (not while filtering) |
 | Filter | Type; matches by process name, with their parents kept in view |
+| Select a process | Click it, or press Up or Down; Enter in the filter takes the first match. Delete works only once a row is selected this way |
 | Show kernel threads | Tick the box beside the filter |
 | End a process | Select it, then **Kill** or Delete (SIGTERM, that process only) |
 | Force a process tree to end | **Force** or Shift+Delete (SIGKILL, the process and everything under it) |
@@ -851,7 +903,7 @@ Kill and Force act at once, with no confirmation; the result appears in the line
 bottom. Row order holds still ("sorting paused") while the pointer is over the list or a row is
 selected, so a row does not move away as you reach for it.
 
-`activity-monitor --sort cpu|mem|name|pid` chooses the starting order, and
+`activity-monitor --sort cpu|mem|name|pid` chooses the starting order (by name without it; `cpu` and `mem` put the biggest first), and
 `activity-monitor-toggle cpu|mem|name|pid` does the same when it opens the popup.
 
 ## weather
@@ -860,7 +912,7 @@ A forecast popup, and `weatherd`, a small daemon that fetches and caches the for
 and for the bar. Forecasts come from [Open-Meteo](https://open-meteo.com/) and place names from
 OpenStreetMap's Nominatim; neither needs an account.
 
-![The weather popup for Seattle](weather/docs/screenshots/weather.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="weather/docs/screenshots/weather-dark.png"><img alt="The weather popup for Seattle" src="weather/docs/screenshots/weather-light.png"></picture>
 
 - **Today:** conditions, temperature, high and low, how today compares with yesterday, chance
   of rain, feels-like, wind and gusts, humidity, UV, sunrise and sunset, and the US air quality
@@ -875,7 +927,7 @@ OpenStreetMap's Nominatim; neither needs an account.
 - **Rain warning:** when rain or snow is about to start within half an hour, `weatherd` sends a
   desktop notification, once per spell.
 
-Units are fixed: °F, mph, inches and 24-hour times. The chosen place is kept in
+Units are fixed: °F, mph and 24-hour times. The chosen place is kept in
 `~/.local/state/weather/location`. `weatherd` listens on `$XDG_RUNTIME_DIR/weatherd.sock`;
 without it the popup says "weatherd isn't running".
 
@@ -884,7 +936,7 @@ without it the popup says "weatherd isn't running".
 A calendar popup in the manner of Fantastical: type an event in plain words, see the month and
 the coming weeks.
 
-![The calendar popup](fantical/docs/screenshots/fantical.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="fantical/docs/screenshots/fantical-dark.png"><img alt="The calendar popup" src="fantical/docs/screenshots/fantical-light.png"></picture>
 
 **Quick add.** Type in the field at the top; a preview shows how it was understood, and Enter
 saves it.
@@ -900,13 +952,13 @@ saves it.
 | `Birthday party next sat 8pm-1am @ Alex's place :: bring cake` | Location after `@`, notes after `::` |
 
 `#name` picks the calendar (the start of its name is enough), `@` a location, `::` notes, and
-`!15m`, `!2h` or `!1d` a reminder. Dates with a slash are month/day. A time with no date means
+`!15m`, `!2h` or `!1d` a reminder. Dates with a slash are month/day. `sat` is the first Saturday from today on, `next sat` the one a week after it. A time with no date means
 today, or tomorrow if that time has passed.
 
 **Month and agenda.** Dots under a day are the calendars with events on it, in their
 colours, three at most. Click a day
 to scroll the agenda to it; ‹ and › change the month. Up and Down move through the agenda, and
-Enter on an empty field opens the highlighted event: its calendar, time, location, repeat,
+a click on an event, or Enter on an empty field for the highlighted one, opens it: its calendar, time, location, repeat,
 attendees, notes and links.
 
 **Settings** (the gear): show or hide calendars (a hidden one is not synced either), choose the default calendar for new events,
@@ -914,20 +966,23 @@ and discover calendars added on the server.
 
 **Sync.** fantical reads and writes `.ics` files and runs `vdirsyncer` to sync them: when it
 opens, after adding an event, when it gets the focus back more than 30 seconds after the last sync,
-after discovering calendars, and from the refresh button, whose icon turns red if a sync fails.
+after discovering calendars, and from the refresh button, which also fetches the calendars' names and colours. Its icon turns red if a sync fails.
 
 Events cannot be edited or deleted here, and invitations cannot be answered; use the
 calendar's own app for those.
 
 **Setting up.** fantical expects a working vdirsyncer whose pair is named `fastmail_cal` and
-whose local storage is `~/.local/share/calendars/fastmail/`, one folder per calendar. Its own
+whose local storage is `~/.local/share/calendars/fastmail/`, one folder per calendar. The server
+must be the pair's `b` side, and every pair in the config needs `collections = ["from b"]`:
+**Discover new calendars** answers yes to all of vdirsyncer's questions, and with `"from a"` that
+would create calendars on the server. Its own
 settings are in `~/.config/fantical/`.
 
 ## volume-panel
 
 A mixer for PulseAudio, or PipeWire with pipewire-pulse. It updates as things change.
 
-![The volume panel](volume-panel/docs/screenshots/volume-panel.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="volume-panel/docs/screenshots/volume-panel-dark.png"><img alt="The volume panel" src="volume-panel/docs/screenshots/volume-panel-light.png"></picture>
 
 - **Now playing:** the current track with previous, play/pause and next. Shown when a media
   player is running and `playerctl` is installed.
@@ -946,11 +1001,13 @@ Sliders run from 0 to 100 %.
 The external monitor's backlight over DDC/CI, and the
 [sunsetr](https://github.com/psi4j/sunsetr) night light.
 
-![The brightness panel](brightness-panel/docs/screenshots/brightness-panel.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="brightness-panel/docs/screenshots/brightness-panel-dark.png"><img alt="The brightness panel" src="brightness-panel/docs/screenshots/brightness-panel-light.png"></picture>
 
 - **Brightness:** drag to set the backlight. It reads `--` until the monitor answers, and
   "Monitor did not answer" if it does not.
-- **Night light:** Auto follows sunsetr's schedule, On is warm now, Off is neutral now.
+- **Night light:** Auto follows sunsetr's schedule, On is warm now, Off is neutral now. When the
+  panel opens it gives sunsetr the place chosen in [weather](#weather), so sunset and sunrise are
+  that place's.
 - **Warmth:** the night colour temperature, from 6000 K to 2500 K.
 - The line under the slider says what the night light is doing: `Night · 3300 K · until 07:55`.
 - **Off while an app is fullscreen:** the [statusbar](#statusbar) turns the night light off
@@ -963,17 +1020,19 @@ the `warm` and `day` presets from `brightness-panel/assets/sunsetr` (see [Instal
 
 Wi-Fi through NetworkManager.
 
-![The Wi-Fi panel](wifi-panel/docs/screenshots/wifi-panel.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="wifi-panel/docs/screenshots/wifi-panel-dark.png"><img alt="The Wi-Fi panel" src="wifi-panel/docs/screenshots/wifi-panel-light.png"></picture>
 
-- Click a network to join it. A new secured network asks for its password.
+- Click a network to join it. A new secured network asks for its password. One
+  that needs more than a password (802.1X, at work or a university) or uses WEP is not joined here:
+  the panel says "Use Network settings for this network".
 - Click the connected network (in the accent colour), or right-click any saved one, for its
   details. From there you can connect, disconnect, or forget it.
 - The switch at the top right turns the Wi-Fi radio on and off; the arrow beside it rescans.
-- **Network settings** opens `nmtui` in a terminal for everything else.
+- **Network settings** opens `nmtui` in ghostty for everything else.
 
 ## bluetooth-panel
 
-![The Bluetooth panel](bluetooth-panel/docs/screenshots/bluetooth-panel.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="bluetooth-panel/docs/screenshots/bluetooth-panel-dark.png"><img alt="The Bluetooth panel" src="bluetooth-panel/docs/screenshots/bluetooth-panel-light.png"></picture>
 
 A switch for Bluetooth, with a line saying whether the adapter came up, or why not. If Bluetooth is
 unblocked but the adapter is off, a **Power on** button turns it on. It needs
@@ -982,7 +1041,7 @@ is not. Switching needs no password.
 
 ## airdrop-panel
 
-![The AirDrop panel](airdrop-panel/docs/screenshots/airdrop-panel.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="airdrop-panel/docs/screenshots/airdrop-panel-dark.png"><img alt="The AirDrop panel" src="airdrop-panel/docs/screenshots/airdrop-panel-light.png"></picture>
 
 Says whether Bluetooth is ready for AirDrop with owly, or what is in the way: Bluetooth
 blocked, the service not running, or the adapter off or unable to advertise. It only reads;
@@ -994,7 +1053,7 @@ Wi-Fi, which `owly doctor` checks.
 The iPhone's SMS and iMessage conversations on the desktop, through the
 [BlueFerry](https://github.com/erikwb/blueferry) daemon.
 
-![The messages panel listing three conversations](blueferry-panel/docs/screenshots/conversations.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="blueferry-panel/docs/screenshots/conversations-dark.png"><img alt="The messages panel listing three conversations" src="blueferry-panel/docs/screenshots/conversations-light.png"></picture>
 
 - The newest 50 conversations, unread ones marked with a dot. Click one to read it; that marks
   it read on the iPhone too.
@@ -1014,24 +1073,25 @@ Signal conversations on the desktop: `signald`, a user service that keeps
 [signal-cli](https://github.com/AsamK/signal-cli) running and holds the history, and a popup
 that shows what it has.
 
-![The Signal panel listing two conversations](signal-panel/docs/screenshots/conversations.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="signal-panel/docs/screenshots/conversations-dark.png"><img alt="The Signal panel listing two conversations" src="signal-panel/docs/screenshots/conversations-light.png"></picture>
 
 - Conversations newest first, unread ones marked with a dot. Click one to read it; that marks
-  it read on your other devices too.
+  it read on your other devices too, and tells the senders if the account has read receipts on.
 - Type a reply and press Enter, to a person or a group. The text stays in the field until
   `signald` confirms it went out; if sending is refused, the reason is shown and the text is
   kept.
 - `+` beside the reply field opens the file picker ([rustop-dialog](#rustop-dialog)'s, once its shims
   are installed) for a picture to send, and Ctrl+V
   attaches the one on the clipboard. It is shown small above the field; Enter sends it, with
-  what is typed as its caption or alone.
-- `+` starts a new conversation with a person or group signal-cli knows, found by name or
-  number, or with any number typed in full.
+  what is typed as its caption or alone. One picture a message: JPEG, PNG, WebP or GIF.
+- `+` beside the title, or Ctrl+N in the list, starts a new conversation with a person or group
+  signal-cli knows, found by name or number, or with any number typed in full with its `+` and
+  country code.
 - Text, pictures, edits, deletions and reactions are shown; a click on a picture opens it
-  whole. Other attachments are named, not shown.
+  whole. Other attachments are named, not shown, and `signald` deletes their files: open those on the phone.
 - signal-cli keeps no history, so `signald` keeps its own, from the day it first ran. It
   receives messages whether or not the popup is open, so the popup opens at once with
-  everything in it. A new message from someone else is announced as a desktop notification.
+  what has arrived. A conversation shows its newest 200 messages. A new message from someone else is announced as a desktop notification.
 
 `signald` listens on `$XDG_RUNTIME_DIR/signald.sock`; without it the popup says "signald isn't
 running". It needs `signal-cli` with an account. The message log, the socket's protocol, what
@@ -1043,7 +1103,7 @@ is left out and how to try it without an account:
 Tunes the [maccel](https://github.com/Gnarus-G/maccel) mouse acceleration driver while you
 watch the curve change.
 
-![The panel in Synchronous mode](maccel-panel/docs/screenshots/synchronous.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="maccel-panel/docs/screenshots/synchronous-dark.png"><img alt="The panel in Synchronous mode" src="maccel-panel/docs/screenshots/synchronous-light.png"></picture>
 
 - **Mode:** Linear, Natural, Synchronous, or Off.
 - **Sliders:** the chosen mode's parameters, then sensitivity, Y/X ratio, mouse DPI and
@@ -1058,17 +1118,17 @@ driver's quirks and the stub for trying it without the driver:
 
 ## about-computer
 
-![About this computer: the user, host and system, then a table of hardware](about-computer/docs/screenshots/about-computer.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="about-computer/docs/screenshots/about-computer-dark.png"><img alt="About this computer: the user, host and system, then a table of hardware" src="about-computer/docs/screenshots/about-computer-light.png"></picture>
 
 Opened by **About this computer** in the bar's ♣ menu, as a popup under it. It shows the user and
-host name and the system's name, then what `fastfetch` reports: kernel, uptime, packages,
+host name and the system's name, then what `fastfetch` reports: the machine's model (as "Host"), kernel, uptime, packages,
 displays, window manager, CPU, GPU, memory, swap and disks. What fastfetch cannot find on a
 machine is left out. The figures are read again each time the window gets the focus back. Escape,
 or a click on another window, closes it.
 
 ## system-settings
 
-The settings app, opened by **System settings…** in the bar's ♣ menu. Unlike the popups it is a
+The settings app, opened by **System settings…** in the bar's ♣ menu, or on its Status bar page by **Settings…** in the bar's right-click menu. Unlike the popups it is a
 window of its own: it stays open when the focus leaves it, a click on the bar does not close it,
 and Escape does nothing. The buttons at its top right are Detach, which makes it a tiled column
 at the nearer edge of the workspace, and Close. Starting it again brings the open window forward. `system-settings themes`, `system-settings statusbar` and
@@ -1076,9 +1136,9 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
 
 | Themes | Status bar |
 |---|---|
-| ![The Themes page](system-settings/docs/screenshots/themes.png) | ![The Status bar page: a switch for each item](system-settings/docs/screenshots/statusbar.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="system-settings/docs/screenshots/themes-dark.png"><img alt="The Themes page" src="system-settings/docs/screenshots/themes-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="system-settings/docs/screenshots/statusbar-dark.png"><img alt="The Status bar page: a switch for each item" src="system-settings/docs/screenshots/statusbar-light.png"></picture> |
 | **Windows** | **A shadow colour's picker** |
-| ![The Windows page, with nothing changed yet](system-settings/docs/screenshots/windows.png) | ![The colour picker, with the theme's sixteen colours at the top](system-settings/docs/screenshots/picker.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="system-settings/docs/screenshots/windows-dark.png"><img alt="The Windows page, with nothing changed yet" src="system-settings/docs/screenshots/windows-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="system-settings/docs/screenshots/picker-dark.png"><img alt="The colour picker, with the theme&#x27;s sixteen colours at the top" src="system-settings/docs/screenshots/picker-light.png"></picture> |
 
 - **Themes** is the picker of [theme-panel](#theme-panel), with the same mouse and keys, except
   that Enter and Escape do not close anything, so there is no putting back the previous picks.
@@ -1108,6 +1168,9 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   for that place. Making it see-through keeps the place; any other change makes it a fixed colour.
   While the two shadow colours are equal, sway moves the unfocused windows' one with the focused
   window's; the page goes on showing the old one until the next login, which sends both again.
+- The sliders go from 0 to 40 px (space between windows), 0 to 24 px (radius), 200 to 800 ms (drag
+  delay, 400 by default), 0 to 60 px (shadow size), 0 to 10 (blur strength), 0 to 50 % (dimming) and
+  0 to 500 ms (animations).
 
   The space between windows is sway's inner gap, which Matt's swayfx fork lets the pointer drag
   to resize; on another sway it cannot be dragged. sway puts that gap at the screen's edges
@@ -1135,8 +1198,8 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   `client.unfocused`, `client.focused_inactive`, `client.focused` and `client.hovered`; the last two
   again when the theme changes. sway sets the five colours of such a line together, so the other
   four go with each as its config has them (`client.hovered` takes those of `client.unfocused`).
-  themed writes `client.unfocused`, `client.focused_inactive` and `client.hovered` from the colours
-  in sway's main config file at every start, so lines for those classes in an included file
+  themed writes all four from the colours in sway's main config file at every start, so lines for
+  those classes in an included file
   (`sway.d`) lose their effect. A window that floats itself gets the border too; another program's
   floating window that was open before themed ran keeps what it had. An urgent window has the
   config's `client.urgent` colour. `border_sides` and `client.hovered` are commands of Matt's swayfx
@@ -1146,12 +1209,12 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
   Smart corners, Effects, and Pointer but the delay come from one table,
   `rustop_common::sway_settings`: a setting sway takes over IPC is one more row there. Only the
   ones that were changed on the page are saved, in `~/.config/rustop/sway-settings`, and sent;
-  for the rest sway's config stands, and the page shows what it has. The exceptions are Smart
+  for the rest sway's config stands, and the page shows what its main file has: a line in an included file (`sway.d`) works but does not show here. The exceptions are Smart
   corners and the two shadow colours, whose defaults are the page's own (above). On stock swayfx `shadows` and `blur` reach only the focused window, and the fork's own
   commands are refused, unseen.
 
   **Nothing is written to sway's config.** A change goes to the running sway at once, as sway
-  commands, and is saved in `~/.config/rustop/windows`. [themed](#themed) sends the saved
+  commands, and is saved in `~/.config/rustop/windows`. That file has the space, the space under the bar, the radius and the drag delay, always all four: once one was changed, sway's config no longer decides the others. [themed](#themed) sends the saved
   settings to sway each time it starts, which sway's config has it do at every login. Before anything is saved the page shows the gaps and the drag delay of sway's config, and the default
   radius, which `themed` sends at login whatever that config says; opening the page changes
   nothing.
@@ -1169,9 +1232,11 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
 Picks the light scheme, the dark scheme and the mode for all the programs, and turns
 [Other apps follow](#other-apps-follow) on and off.
 
-![The theme picker: a Light, Dark and Auto switch with Dark selected, an Other apps follow box, not ticked, then the list of themes with their colour strips, scrolled to Gruvbox medium, which is ticked and has both its strips outlined](theme-panel/docs/screenshots/theme-panel.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="theme-panel/docs/screenshots/theme-panel-dark.png"><img alt="The theme picker: a Light, Dark and Auto switch, an Other apps follow box, not ticked, then the list of themes with their colour strips, opened at the theme in use" src="theme-panel/docs/screenshots/theme-panel-light.png"></picture>
 
-*As it is at first: Gruvbox medium is both picks, and the list has scrolled to it.*
+*With Atelier Cave as the light pick and Twilight as the dark one. The light picture is in Light
+mode: the list has opened at Atelier Cave, which has a dash because it gives only one of the two
+picks. The dark picture is in Dark mode, at Twilight, which is dark only and so is ticked.*
 
 At the top is the Light / Dark / Auto switch, and below it **Other apps follow**, with a line for
 each part that cannot run on this machine when it is on. The switch is not shown without `themed`,
@@ -1200,7 +1265,7 @@ outlined. Everything applies at once, though a pick the mode is not using shows 
 mode turns to it. A held Space, L or D acts once.
 
 - Enter closes the popup and keeps the choice (on the Other apps follow row it only turns the
-  switch). So does `theme-panel-toggle`, and clicking elsewhere.
+  switch; on a theme reached with Tab, not the arrows, it picks that theme first). So does `theme-panel-toggle`, and clicking elsewhere.
 - Escape puts back both picks and the mode found when the popup opened, then closes. It leaves
   Other apps follow as it is.
 - The buttons at the top right are Detach and Close. A detached picker is a tiled column; it
@@ -1228,15 +1293,17 @@ The theme daemon, the one writer of the picks, the mode and the scheme in use. I
 `$XDG_RUNTIME_DIR/themed.sock` for four requests: `get` (what is chosen and in use), `choose`
 (change the picks, the mode or
 Other apps follow), `set` (show one scheme) and `list` (all schemes); the protocol
-is in [themed/API.md](themed/API.md). The programs do not talk to it: they watch the saved file,
-so they keep their colours when it is down.
+is in [themed/API.md](themed/API.md). The programs do not talk to it: they watch
+`~/.local/state/rustop/theme`, a symlink that `themed` points at the file of the scheme in use, so
+they keep their colours when it is down. The picks, the mode and Other apps follow are saved beside
+it, in `choice`.
 
 It also switches at sunrise and sunset in auto, makes [other apps follow](#other-apps-follow) when
 that is on, and serves the light/dark and accent settings to
 [the rest of the desktop](#the-rest-of-the-desktop). If there is no session D-Bus, or another
 program has its portal name, it says so in its log and carries on without the portal part.
 
-At startup it writes the scheme to use, repairing a missing or unusable choice, then tells
+At startup it points that link at the scheme to use, repairing a missing or unusable choice, then tells
 systemd it is ready, which is what lets the bar wait for it. It takes no arguments and has no
 config file of its own (it reads the two that [system-settings](#system-settings) saves for the
 windows); its log is in `journalctl --user -u themed`.
@@ -1254,21 +1321,21 @@ requests for a file chooser, a permission prompt and an "Open with…" list. Its
 
 | Alert | Checklist |
 |---|---|
-| ![A question with Keep and Delete](dialog/docs/screenshots/alert.png) | ![A checklist with a filter above it](dialog/docs/screenshots/checklist.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="dialog/docs/screenshots/alert-dark.png"><img alt="A question with Keep and Delete" src="dialog/docs/screenshots/alert-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="dialog/docs/screenshots/checklist-dark.png"><img alt="A checklist with a filter above it" src="dialog/docs/screenshots/checklist-light.png"></picture> |
 
 **How it is reached.** `rustop-dialog zenity`, `rustop-dialog qarma` or `rustop-dialog kdialog`,
 followed by that program's own arguments. Scripts need no change: programs started from the
 [statusbar](#statusbar) or [woodhouse](#woodhouse) find shims with the three names first in their
-`PATH`, in `~/.local/bin/rustop/`. With the [lines for `~/.profile`](#install) every program of the
-sway session does, a terminal opened by a sway key binding included; without them the real programs
-run there. The portal part needs [its own steps](#install).
+`PATH`, in `~/.local/bin/rustop/`. In the [Rustop session](#the-rustop-session) every program does, a
+terminal opened by a sway key binding included. In a plain sway session that takes the
+[lines for `~/.profile`](#install); without them the real programs run there. The portal part needs [its own steps](#install).
 
 **What it shows.** Message boxes, text, password and number entry, lists (plain, check, radio, with
 pictures), progress, a slider, a calendar, a colour picker, a text or a picture, forms, and the file
 picker. Enter presses the outlined button and Escape closes; a click on another window does not.
 The notification modes of zenity and kdialog go to the notification daemon.
 
-![The file picker with a picture selected and its preview at the right](dialog/docs/screenshots/open.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="dialog/docs/screenshots/open-dark.png"><img alt="The file picker with a picture selected and its preview at the right" src="dialog/docs/screenshots/open-light.png"></picture>
 
 | In the file picker, to | Do this |
 |---|---|
@@ -1276,12 +1343,12 @@ The notification modes of zenity and kdialog go to the notification daemon.
 | Go to a path | Type `/` or `~`, or press Ctrl+L; Tab completes |
 | Go back, go up | Alt+Left, Alt+Up |
 | Show hidden files | Ctrl+H |
-| Bookmark the folder shown | Ctrl+D; right-click a bookmark to remove it |
+| Bookmark the folder shown | Ctrl+D; right-click a folder in the list to add that one, or a bookmark to remove it |
 
 The bookmarks are GTK's own. One selected picture is previewed at the right. When saving there is a
 name field and a **New folder** button, and replacing a file is always asked about.
 
-![The file picker saving a file](dialog/docs/screenshots/save.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="dialog/docs/screenshots/save-dark.png"><img alt="The file picker saving a file" src="dialog/docs/screenshots/save-light.png"></picture>
 
 **What it writes:** the last folder used, in `~/.local/state/rustop-dialog/last-folder`; GTK's
 bookmarks file (`~/.config/gtk-3.0/bookmarks`) when you change one; the KDE config file named by
@@ -1300,7 +1367,7 @@ All the limits, what else is not verified, and the comparison with the real zeni
 
 ## file-preview
 
-![File preview: a picture, the previous and next buttons each side, and the folder's thumbnails under it](file-preview/docs/screenshots/file-preview.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="file-preview/docs/screenshots/file-preview-dark.png"><img alt="File preview: a picture, the previous and next buttons each side, and the folder&#x27;s thumbnails under it" src="file-preview/docs/screenshots/file-preview-light.png"></picture>
 
 An image viewer in the manner of macOS Preview: one picture large, and the other pictures of its
 folder to move through. It is an app, not a popup: the launcher lists it as **File preview**, its
@@ -1314,10 +1381,10 @@ file-preview                # nothing open, which is how the launcher starts it
 ```
 
 Starting it again with a path shows that picture in the open window and brings the window
-forward. From the launcher it opens empty, with an **Open a folder…** button.
+forward. From the launcher it opens empty, with an **Open a folder…** button. Only the first path is used if there are several. A folder without pictures empties the window, which then says so.
 
-**Opening a folder.** Ctrl+O, or that button, asks the desktop's file chooser (the XDG portal's,
-so in a Rustop session [rustop-dialog](#rustop-dialog)'s) for a folder, starting at the folder of
+**Opening a folder.** Ctrl+O, or that button, asks the desktop's file chooser (the XDG portal's:
+[rustop-dialog](#rustop-dialog)'s once its [portal steps](#install) are done) for a folder, starting at the folder of
 the picture shown, and opens its first picture. Cancel changes nothing. If the portal cannot be
 reached, the reason is shown: in place of the line under the picture until you move on, or in the
 empty window.
@@ -1361,8 +1428,8 @@ more than 256 MiB decoded, are refused with a message. An svg is drawn once, int
 These were written for one desktop, and some of that is still in the code. To use them
 elsewhere, expect to change:
 
-- **Paths.** The bar runs `/home/matt/.local/bin/<name>-toggle`, `/home/matt/.local/bin/woodhouse`
-  and `/home/matt/.local/bin/rustop-new-workspace` (`statusbar/src/actions.rs`), and
+- **Paths.** The bar runs `/home/matt/.local/bin/<name>-toggle`, and `woodhouse`, `system-settings` and
+  `rustop-new-workspace` in the same folder (`statusbar/src/actions.rs`), and
   `wm/rustop.desktop` and `wm/sway/config` name the same folder. The
   D-Bus service files of notifications and rustop-dialog name the same home folder, and so does
   `file-preview/file-preview.desktop`.
@@ -1371,7 +1438,7 @@ elsewhere, expect to change:
   (`statusbar/src/net.rs`).
 - **Calendar.** fantical's folder and vdirsyncer pair are named for Fastmail.
 - **Units.** weather is °F, mph and inches.
-- **Font.** The icon font is read from one fixed path.
+- **Fonts.** MesloLGM Nerd Font, and Noto Sans for fantical, are read from fixed paths under `/usr/share/fonts/`.
 
 ## Development
 
@@ -1393,7 +1460,7 @@ elsewhere, expect to change:
   helper in a widget, look there; when a second widget needs one, move it there.
 - **One toggle script, one detach script.** `rustop-common/scripts/rustop-toggle` and
   `rustop-detach` read the popup's name from the name they are run as. The toggle starts the
-  program with `--popup`, which only the programs that are also apps look at. A project's
+  program with `--popup`, for programs that are also apps; only the [template](rustop-skill/assets/main.rs) reads it so far. A project's
   `scripts/<name>-toggle` and `scripts/<name>-detach` are links to them, installed under the
   project's own names. `activity-monitor-toggle` and `notifications-toggle` are their own
   scripts.

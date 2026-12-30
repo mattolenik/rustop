@@ -31,7 +31,7 @@ empty search) or the selected row's keys. Hover selects a row, a click opens it,
 wheel scrolls the list. When there are more rows than fit, a scroll bar at the list's right
 edge shows where you are in it.
 
-![The launcher on an empty search: five recent apps above a divider, then the rest, and the prefixes](docs/screenshots/launcher.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/launcher-dark.png"><img alt="The launcher on an empty search: five recent apps above a divider, then the rest, and the prefixes" src="docs/screenshots/launcher-light.png"></picture>
 
 The launcher and the switcher always have the accent edge above the card: its shape in the theme's
 accent, 3 px higher. Their corners (8 px until something is saved) and shadow are as saved on the
@@ -59,7 +59,7 @@ days. Woodhouse also learns what you type for what: once you have picked an app 
 after typing the start of a word (`fi` → Files), that app leads whenever you type it again;
 the habit fades over a few weeks if you stop.
 
-![Searching "nvim": the Neovim app, other apps that match, three open nvim windows, the nvim command and a web search](docs/screenshots/search.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/search-dark.png"><img alt="Searching &quot;nvim&quot;: the Neovim app, other apps that match, three open nvim windows, the nvim command and a web search" src="docs/screenshots/search-light.png"></picture>
 
 ### Running apps and windows
 
@@ -67,7 +67,7 @@ Enter on an app that is already running focuses it, bringing it out of the scrat
 if it was hidden; Shift+Enter opens a second instance. A running window's row shows its
 workspace, and the right pane a live thumbnail of it.
 
-![The "nvim calc.rs" window selected, with a live thumbnail of it](docs/screenshots/window.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/window-dark.png"><img alt="The &quot;nvim calc.rs&quot; window selected, with a live thumbnail of it" src="docs/screenshots/window-light.png"></picture>
 
 ### Calculator
 
@@ -76,18 +76,18 @@ arithmetic (`3*3+2`), functions (`sqrt(2)*pi`, `sin(30°)`) and units with conve
 (`5 km/h -> mph`, `100 °F to °C`, `30 min + 2 h`). Enter copies the result to the
 clipboard; the row below searches the web for the text instead.
 
-![5 km/h -> mph: the result 3.10685596119 mph, then a web-search row](docs/screenshots/calc.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/calc-dark.png"><img alt="5 km/h -&gt; mph: the result 3.10685596119 mph, then a web-search row" src="docs/screenshots/calc-light.png"></picture>
 
 Text needs an operator, a call or a conversion to count, so `42`, `e` or an app name
 search as usual. A leading `=` always calculates (`=e`, `=5 km`) and lists nothing else.
 
-![=sqrt(2)*pi: only the result row](docs/screenshots/equals.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/equals-dark.png"><img alt="=sqrt(2)*pi: only the result row" src="docs/screenshots/equals-light.png"></picture>
 
 Currencies (`10 USD -> EUR`) use the European Central Bank's daily rates (29
 currencies), downloaded in the background when the daemon starts and retried every
 minute until it works. Until they arrive, currency text searches the web.
 
-![10 USD -> EUR: the result in euros, then a web-search row](docs/screenshots/currency.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/currency-dark.png"><img alt="10 USD -&gt; EUR: the result in euros, then a web-search row" src="docs/screenshots/currency-light.png"></picture>
 
 ### Clipboard history
 
@@ -98,7 +98,7 @@ Ctrl+D deletes it. The right pane shows the image, or the text's first 16 lines 
 first 200 characters when it is over 64 KiB). Copying something
 again moves it to the top.
 
-![The clipboard history: a pinned note at the top, then four entries; the note shown whole on the right](docs/screenshots/clipboard.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/clipboard-dark.png"><img alt="The clipboard history: a pinned note at the top, then four entries; the note shown whole on the right" src="docs/screenshots/clipboard-light.png"></picture>
 
 Entries are kept for `clipboard_days` (30) up to `clipboard_max_items` (200); pinned ones
 stay. They live in `$XDG_STATE_HOME/woodhouse/clipboard/` (files 0600, folder 0700).
@@ -115,7 +115,7 @@ copies one. A bare `:` lists the ones you use first. They are drawn in one colou
 the copy is the real emoji. Ones egui cannot draw (very new ones, families and other joined
 sequences) show a smiley but copy fine.
 
-![:heart lists red heart, heart suit, smiling face with heart-eyes and more, with their shortcodes](docs/screenshots/emoji.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/emoji-dark.png"><img alt=":heart lists red heart, heart suit, smiling face with heart-eyes and more, with their shortcodes" src="docs/screenshots/emoji-light.png"></picture>
 
 ### Files
 
@@ -126,7 +126,7 @@ a dot), elsewhere with plocate's database; at most 50 are listed. Enter opens wi
 Shift+Enter opens the containing folder, Alt+Enter copies the path, and Ctrl+Enter runs
 the typed text as a command.
 
-![~/ lists Documents, Downloads, Music and the other folders, then files](docs/screenshots/files.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/files-dark.png"><img alt="~/ lists Documents, Downloads, Music and the other folders, then files" src="docs/screenshots/files-light.png"></picture>
 
 ### Session commands
 
@@ -134,7 +134,7 @@ Lock, Log out, Suspend, Hibernate (when the system supports it), Reboot, Power o
 Reload sway appear when you type their names (or `shutdown`, `restart`, `sleep`, `logout`…).
 Log out, Reboot and Power off need a second Enter; any other key cancels.
 
-![reboot: the Reboot row saying "Enter again to reboot"](docs/screenshots/system.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/system-dark.png"><img alt="reboot: the Reboot row, with &quot;Enter twice to confirm&quot; under the empty preview" src="docs/screenshots/system-light.png"></picture>
 
 ### Snippets
 
@@ -153,7 +153,7 @@ shrug = ¯\_(ツ)_/¯
 Up on an empty search lists past searches, most recent first; Up and Down step through
 them, Enter puts one back in the search box, and Esc returns to the search.
 
-![Up on an empty search: five past searches](docs/screenshots/history.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/history-dark.png"><img alt="Up on an empty search: five past searches" src="docs/screenshots/history-light.png"></picture>
 
 ### Window switcher
 
@@ -162,7 +162,7 @@ used first and minimized ones last. Hold Alt and press Tab to step; release Alt 
 switch. A quick Alt+Tab goes straight to the previous window. When the selected window
 is on screen, it stays undimmed behind the switcher and gets an outline in the accent colour.
 
-![The window switcher with four window thumbnails, the second selected](docs/screenshots/switcher.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/switcher-dark.png"><img alt="The window switcher with four window thumbnails, the second selected" src="docs/screenshots/switcher-light.png"></picture>
 
 ## Keys
 

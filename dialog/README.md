@@ -8,11 +8,11 @@ the small portal service once it has been asked for something.
 
 | Alert | Checklist |
 |---|---|
-| ![A question with Keep and Delete](docs/screenshots/alert.png) | ![A checklist with a filter above it](docs/screenshots/checklist.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/alert-dark.png"><img alt="A question with Keep and Delete" src="docs/screenshots/alert-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/checklist-dark.png"><img alt="A checklist with a filter above it" src="docs/screenshots/checklist-light.png"></picture> |
 
-![The file picker with a picture selected and its preview at the right](docs/screenshots/open.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/open-dark.png"><img alt="The file picker with a picture selected and its preview at the right" src="docs/screenshots/open-light.png"></picture>
 
-![The file picker saving a file](docs/screenshots/save.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/save-dark.png"><img alt="The file picker saving a file" src="docs/screenshots/save-light.png"></picture>
 
 The install steps, the portal steps and the sway rule are in the [root README](../README.md#install).
 After the portal's service file is installed, the session bus has to read it:

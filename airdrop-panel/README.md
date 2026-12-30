@@ -8,7 +8,7 @@ and the adapter powered and able to advertise (LE advertising instances in
 `bluetoothctl show`). The files themselves go over Wi-Fi (AWDL), which this panel
 doesn't check; `owly doctor` does.
 
-![The AirDrop panel](docs/screenshots/airdrop-panel.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/airdrop-panel-dark.png"><img alt="The AirDrop panel" src="docs/screenshots/airdrop-panel-light.png"></picture>
 
 It only reads. Switching Bluetooth on and off is bluetooth-panel's job.
 

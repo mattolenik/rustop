@@ -4,7 +4,7 @@ A small popup for the sway desktop (Rust + eframe, colours from the
 [shared theme](../README.md#themes)) that picks that theme's light scheme, dark scheme and mode,
 and switches through [themed](../themed/README.md).
 
-![The theme picker: the Light, Dark and Auto switch, an Other apps follow box, not ticked, and the list of themes, scrolled to Gruvbox medium, which is ticked](docs/screenshots/theme-panel.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/theme-panel-dark.png"><img alt="The theme picker: a Light, Dark and Auto switch, an Other apps follow box, not ticked, then the list of themes with their colour strips, opened at the theme in use" src="docs/screenshots/theme-panel-light.png"></picture>
 
 The switch at the top is the mode. The themes below are in three groups, each sorted by name:
 "Themes" (a light and a dark scheme), "Light" (light only) and "Dark" (dark only). An empty

@@ -4,7 +4,7 @@ A small popup for tuning the [maccel](https://github.com/Gnarus-G/maccel) mouse 
 driver on sway: pick the mode, drag the sliders, and watch the sensitivity curve change. Rust and
 egui, colours from the [shared theme](../README.md#themes), one instance at a time, no CPU use while it sits open.
 
-![The panel in Synchronous mode](docs/screenshots/synchronous.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/synchronous-dark.png"><img alt="The panel in Synchronous mode" src="docs/screenshots/synchronous-light.png"></picture>
 
 ## What it does
 
@@ -23,11 +23,11 @@ are shown as they are and left alone until you move that slider.
 
 | Linear | Natural |
 |---|---|
-| ![Linear mode with an offset and an output cap](docs/screenshots/linear.png) | ![Natural mode](docs/screenshots/natural.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/linear-dark.png"><img alt="Linear mode with an offset and an output cap" src="docs/screenshots/linear-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/natural-dark.png"><img alt="Natural mode" src="docs/screenshots/natural-light.png"></picture> |
 
 With a Y/X ratio other than 1, the graph draws both axes: X in blue, Y in green.
 
-![Synchronous mode with a Y/X ratio of 0.7](docs/screenshots/yx-ratio.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/yx-ratio-dark.png"><img alt="Synchronous mode with a Y/X ratio of 0.7" src="docs/screenshots/yx-ratio-light.png"></picture>
 
 ## The graph shows what the driver does
 
@@ -36,7 +36,7 @@ curves. In Synchronous mode with Smooth away from 0.5, it loses precision near t
 can fall back to a sensitivity of 1 further out. Below, with Gamma 0.5 and Smooth 0.1, the curve
 drops to 1 × the sensitivity multiplier above about 47 counts/ms:
 
-![Synchronous mode with Smooth 0.1: the curve steps and then drops](docs/screenshots/driver-fixed-point.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/driver-fixed-point-dark.png"><img alt="Synchronous mode with Smooth 0.1: the curve steps and then drops" src="docs/screenshots/driver-fixed-point-light.png"></picture>
 
 So the graph is drawn with a port of the driver's own arithmetic (`src/curve.rs`), not with
 floating-point formulas. A test builds the driver's C code and compares every value as an

@@ -5,7 +5,7 @@ switches Bluetooth on and off (the rfkill block) and says whether the adapter ca
 up, or why not. Design: `docs/superpowers/specs/2026-12-10-bluetooth-panel-design.md`;
 the AirDrop readiness line it describes moved to `~/widgets/rustop/airdrop-panel`.
 
-![The Bluetooth panel](docs/screenshots/bluetooth-panel.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/bluetooth-panel-dark.png"><img alt="The Bluetooth panel" src="docs/screenshots/bluetooth-panel-light.png"></picture>
 
 ## Opening it
 

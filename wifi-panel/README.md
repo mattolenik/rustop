@@ -4,7 +4,7 @@ A small Wi-Fi popup for the sway desktop (Rust + eframe, colours from the [share
 Lists networks, joins them (saved or new, with password), shows details, disconnects,
 forgets, toggles the radio and rescans. It talks to NetworkManager through `nmcli`.
 
-![The Wi-Fi panel](docs/screenshots/wifi-panel.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/wifi-panel-dark.png"><img alt="The Wi-Fi panel" src="docs/screenshots/wifi-panel-light.png"></picture>
 
 ## Opening it
 

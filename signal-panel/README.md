@@ -2,7 +2,7 @@
 
 Signal on the sway desktop, in two programs:
 
-![The Signal panel listing two conversations](docs/screenshots/conversations.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/conversations-dark.png"><img alt="The Signal panel listing two conversations" src="docs/screenshots/conversations-light.png"></picture>
 
 - **signald**, a user service that keeps [signal-cli](https://github.com/AsamK/signal-cli)
   running (`signal-cli jsonRpc`), logs what it receives, and sends. It holds everything: the

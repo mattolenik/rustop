@@ -6,7 +6,7 @@ iPhone's SMS and iMessage conversations through the
 It lists the newest 50 conversations, opens one to read it, and replies to one-to-one
 conversations. Group conversations are read-only: reply to those on the iPhone.
 
-![The messages panel listing three conversations](docs/screenshots/conversations.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/conversations-dark.png"><img alt="The messages panel listing three conversations" src="docs/screenshots/conversations-light.png"></picture>
 
 It needs the BlueFerry backend installed (BlueFerry's README: `./build.sh -si`, or the
 `blueferry-backend` package). Without it the panel says "BlueFerry isn't running".

@@ -8,7 +8,7 @@ the statusbar's far right. Rust + egui on a wlr-layer-shell surface (glue from
 
 | Bubbles | Panel |
 |---|---|
-| ![Four notification bubbles](docs/screenshots/bubbles.png) | ![The panel with four entries](docs/screenshots/panel.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/bubbles-dark.png"><img alt="Four notification bubbles" src="docs/screenshots/bubbles-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/panel-dark.png"><img alt="The panel with four entries" src="docs/screenshots/panel-light.png"></picture> |
 
 ## Install
 
