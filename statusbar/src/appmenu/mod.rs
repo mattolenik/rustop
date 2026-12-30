@@ -191,6 +191,10 @@ async fn run(tx: Sender<Update>, mut cmds: mpsc::UnboundedReceiver<Cmd>) -> zbus
                 let Some(msg) = msg else { return Err(zbus::Error::Failure("the bus is gone".into())) };
                 if let Ok((name, _, new)) = msg?.body().deserialize::<(String, String, String)>() && new.is_empty() {
                     reg.edit(|t| t.drop_service(&name));
+                    // The read fails at once and takes the menu away: while it is open the focus does not change.
+                    if current.as_ref().is_some_and(|a| a.service == name) {
+                        next.get_or_insert_default();
+                    }
                 }
             }
             msg = recv(&mut signals) => match msg {
