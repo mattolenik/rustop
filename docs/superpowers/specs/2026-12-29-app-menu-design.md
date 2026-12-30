@@ -92,9 +92,11 @@ in sway's tree. When the registrar's owner was replaced, **nothing registered ag
 2. **The address is kept per surface.** `create` ties an appmenu object to a `wl_surface`;
    `set_address` stores the service name and the object path for that surface. It has to be the
    surface: the toplevel, and so the view, does not exist yet when Qt sends it. When several
-   objects were made for one surface, the address set last is the surface's; releasing an object
-   forgets the address only if it is still the one that object set. The surface going away
-   forgets it.
+   objects were made for one surface, the address set last is the surface's. It stays until a
+   new one is set, an empty one is set, or the surface goes away. Releasing an object changes
+   nothing, as in KWin: when a window's menubar is replaced Qt names the new menu and releases
+   that same object at once (found while building this, 2026-12-29; the first draft forgot the
+   address then). The bar takes a menu that no longer answers as no menu.
 3. **IPC.** A view's node in `get_tree`, and in window events, has
    `"appmenu": {"service": ":1.11", "path": "/MenuBar/2"}`, or `null` without one. For xdg and
    xwayland views alike; an xwayland view never has one.
