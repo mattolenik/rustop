@@ -145,14 +145,14 @@ fn main() -> std::io::Result<()> {
     let draw_menu = move |ctx: &egui::Context, addr: &str| {
         if addr == ui::BAR_MENU {
             let a = &mut *menu_arrange.borrow_mut();
-            let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &ui::bar_menu(a), &ui::MenuFrame::load()));
+            let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &ui::bar_menu(a), &ui::MenuFrame::load(), &mut 0.0));
             let Some(id) = clicked else { return Some(size) };
             run(ui::bar_menu_click(a, id));
             return None;
         }
         if addr == system::MENU {
             let m = &mut *system_menu.borrow_mut();
-            let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &m.rows(&user), &ui::MenuFrame::load()));
+            let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &m.rows(&user), &ui::MenuFrame::load(), &mut 0.0));
             let Some(id) = clicked else { return Some(size) };
             let (act, close) = m.click(id);
             run(act);
@@ -160,7 +160,7 @@ fn main() -> std::io::Result<()> {
         }
         let (bar, _, _) = &*shared.borrow();
         let item = bar.tray.iter().find(|t| t.addr == addr)?;
-        let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &item.menu, &ui::MenuFrame::load()));
+        let (size, clicked) = ctx.root_ui(|ui| ui::menu(ui, &item.menu, &ui::MenuFrame::load(), &mut 0.0));
         if let Some(id) = clicked {
             let _ = tray_menu.send(tray::Cmd::MenuClick { addr: addr.to_string(), id });
             return None;
