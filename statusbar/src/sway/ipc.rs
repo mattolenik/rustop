@@ -52,6 +52,7 @@ fn snapshot(q: &mut Conn, mode: &str, prev: &mut Vec<ScratchWin>) -> io::Result<
         fullscreen: tree::fullscreen_visible(&t),
         brightness_panel: tree::has_app(&t, "me.olenik.brightness-panel"),
         popup_tops: tree::popup_tops(&t, crate::wl::HEIGHT as i64),
+        focus: tree::focus(&t),
     })
 }
 

@@ -17,6 +17,24 @@ pub struct ScratchWin {
     pub ft_ident: Option<String>,
 }
 
+/// Where an app serves its menu bar over D-Bus.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MenuAddr {
+    pub service: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Focus {
+    /// A workspace has the focus: no window.
+    #[default]
+    Nothing,
+    /// No node has it: a layer surface holds the keyboard (the bar's own menu, rearranging).
+    Elsewhere,
+    /// `xid`: the X11 window id, for an xwayland window only.
+    Window { con_id: i64, menu: Option<MenuAddr>, xid: Option<u32> },
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SwayState {
     pub workspaces: Vec<Workspace>,
@@ -29,6 +47,7 @@ pub struct SwayState {
     pub brightness_panel: bool,
     /// The x and width of each of the bar's popups that hangs from it.
     pub popup_tops: Vec<(i32, i32)>,
+    pub focus: Focus,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
