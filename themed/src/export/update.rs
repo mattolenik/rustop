@@ -86,10 +86,11 @@ pub fn session(t: &dyn Tools, limit: Duration) -> Option<Session> {
     (sway && live).then_some(Session { socket })
 }
 
+// Its GTK 3 part: kde-gtk-config has a `Breeze` folder of its own, with window decorations only.
 fn has_breeze(p: &Paths) -> bool {
     [p.root.join("usr/share/themes"), p.data.join("themes")]
         .iter()
-        .any(|folder| folder.join("Breeze").is_dir())
+        .any(|folder| folder.join("Breeze/gtk-3.0").is_dir())
 }
 
 /// Whether KDE's live reload module for GTK 3 is installed.
@@ -677,7 +678,7 @@ mod tests {
 
         let t = Fake::new("no-breeze");
         let p = t.paths();
-        fs::remove_dir(p.root.join("usr/share/themes/Breeze")).unwrap();
+        fs::remove_dir_all(p.root.join("usr/share/themes/Breeze")).unwrap();
         let notes = update(&p, &t, &palette(true, 0)).unwrap().1;
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert_eq!(t.setting("gtk-theme"), "Materia");
@@ -1106,7 +1107,7 @@ mod tests {
             assert_eq!(unavailable(&p, &t), [""; 0]);
             fs::remove_file(&file).unwrap();
         }
-        fs::remove_dir(p.root.join("usr/share/themes/Breeze")).unwrap();
+        fs::remove_dir_all(p.root.join("usr/share/themes/Breeze")).unwrap();
         fs::remove_dir_all(p.root.join("etc")).unwrap();
         t.environment.clear();
         t.missing = vec!["gsettings", "plasma-apply-colorscheme"];
@@ -1121,8 +1122,12 @@ mod tests {
                 "Qt: plasma-apply-colorscheme not installed",
             ]
         );
+        // kde-gtk-config's folder alone is not the theme.
+        put(&p.root.join("usr/share/themes/Breeze/window_decorations.css"), "");
+        assert!(unavailable(&p, &t).contains(&"GTK: Breeze theme not installed".into()));
         fs::create_dir_all(p.data.join("themes")).unwrap();
-        symlink("/", p.data.join("themes/Breeze")).unwrap();
+        fs::create_dir_all(p.data.join("elsewhere/gtk-3.0")).unwrap();
+        symlink(p.data.join("elsewhere"), p.data.join("themes/Breeze")).unwrap();
         assert!(!unavailable(&p, &t).contains(&"GTK: Breeze theme not installed".into()));
     }
 

@@ -61,7 +61,7 @@ impl Fake {
             fake.set(key, value);
         }
         let p = fake.paths();
-        for folder in ["themes/Breeze", "themes/Materia"] {
+        for folder in ["themes/Breeze/gtk-3.0", "themes/Materia"] {
             fs::create_dir_all(p.root.join("usr/share").join(folder)).unwrap();
         }
         put(

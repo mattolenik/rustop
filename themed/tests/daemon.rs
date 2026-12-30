@@ -97,7 +97,7 @@ impl Rig {
 
     /// A Breeze GTK theme for the daemons, whatever this machine has.
     fn install_breeze(&self) {
-        std::fs::create_dir_all(self.dir.join("data/themes/Breeze")).unwrap();
+        std::fs::create_dir_all(self.dir.join("data/themes/Breeze/gtk-3.0")).unwrap();
     }
 
     fn save_choice(&self, json: &str) {

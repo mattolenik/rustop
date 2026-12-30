@@ -95,7 +95,7 @@ pub fn pretend_export(
 ) -> (Arc<Export>, Arc<Session>) {
     let [config, data, state, root] = ["config", "data", "state", "root"].map(|f| bus.dir.join(f));
     fs::create_dir_all(&config).unwrap();
-    fs::create_dir_all(root.join("usr/share/themes/Breeze")).unwrap();
+    fs::create_dir_all(root.join("usr/share/themes/Breeze/gtk-3.0")).unwrap();
     if module {
         let modules = root.join("usr/lib/gtk-3.0/modules");
         fs::create_dir_all(&modules).unwrap();

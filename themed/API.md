@@ -313,7 +313,7 @@ The texts of `apps_notes`, in this order. Each is checked when a reply is made.
 |---|---|
 | `not a sway session` | The [sway check](#sway-only) fails within 1 s |
 | `GTK: gsettings not installed` | No executable `gsettings` on `PATH` |
-| `GTK: Breeze theme not installed` | Neither `/usr/share/themes/Breeze` nor `data/themes/Breeze` is a folder |
+| `GTK: Breeze theme not installed` | Neither `/usr/share/themes/Breeze` nor `data/themes/Breeze` has a `gtk-3.0` folder |
 | `GTK 3: live reload not installed` | No `gtk-3.0/modules/libcolorreload-gtk-module.so` under `/usr/lib`, `/usr/lib64` or a folder in `/usr/lib` |
 | `GTK 4: live reload needs the portal steps` | No `xdg-desktop-portal/portals/rustop.portal` in `data` or `/usr/share`, or no file ending in `portals.conf` that mentions `rustop` in `config/xdg-desktop-portal` or `/etc/xdg/xdg-desktop-portal` |
 | `Qt: plasma-apply-colorscheme not installed` | No executable `plasma-apply-colorscheme` on `PATH` |
