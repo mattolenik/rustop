@@ -29,9 +29,24 @@ pub fn close_button(ui: &mut egui::Ui) -> egui::Response {
     icon_button(ui, "Close", close_icon)
 }
 
+/// The space between a window's edge and what is in it, the window buttons included.
+pub const MARGIN: f32 = 12.0;
+
+/// A window button's side.
+pub const WINDOW_BUTTON: f32 = 32.0;
+
+/// Close at the top right of `window`, `MARGIN` in from both edges, where a row with
+/// `window_buttons` has it: for a window with no such row. It closes the window.
+pub fn close_corner(ui: &mut egui::Ui, window: egui::Rect) {
+    let at = egui::Rect::from_min_size(window.right_top() + egui::vec2(-MARGIN - WINDOW_BUTTON, MARGIN), egui::Vec2::splat(WINDOW_BUTTON));
+    if close_button(&mut ui.new_child(egui::UiBuilder::new().max_rect(at))).clicked() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
 /// A square button that paints its own icon, given its ink and the fill under it.
 fn icon_button(ui: &mut egui::Ui, tip: &str, icon: fn(&egui::Painter, egui::Rect, egui::Color32, egui::Color32)) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(WINDOW_BUTTON), egui::Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     let v = ui.style().interact(&resp);
     ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
