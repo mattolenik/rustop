@@ -1,0 +1,12 @@
+[package]
+name = "file-preview"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# glow, not eframe's default wgpu: about 200 MB less GPU memory.
+eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts"] }
+# Theme, lock, folders, command runner; "dialogs" for the picture loader.
+rustop-common = { path = "../rustop-common", features = ["dialogs"] }
+# The folder chooser is asked of the XDG portal over D-Bus; the dialogs and themed use it too.
+zbus = "5.19"

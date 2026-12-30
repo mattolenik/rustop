@@ -14,7 +14,8 @@ pub struct Palette {
     pub dim: Color32,
     pub subtle: Color32,
     pub text: Color32,
-    /// The scheme's far end from its background, for emphasis; never adjusted.
+    /// The scheme's far end from its background, for emphasis: of base05, base06 and base07 the
+    /// one that stands out most there, which is base07 in nearly every scheme. Never adjusted.
     pub strong: Color32,
     pub red: Color32,
     pub orange: Color32,
@@ -37,7 +38,13 @@ impl Palette {
     /// The scheme's exact colours, except those that would fall below [`FLOOR`].
     pub fn from_scheme(s: &Scheme) -> Palette {
         let bg = colour(s.base[0]);
-        let readable = |c: [u8; 3]| toward(c, s.base[7], |c| contrast(c, bg) >= FLOOR);
+        // base07 in a scheme that follows the spec; some stop at base05 or base06 and put
+        // something else there, even the background again.
+        let far = [s.base[5], s.base[6], s.base[7]]
+            .into_iter()
+            .max_by(|&a, &b| contrast(colour(a), bg).total_cmp(&contrast(colour(b), bg)))
+            .unwrap();
+        let readable = |c: [u8; 3]| toward(c, far, |c| contrast(c, bg) >= FLOOR);
         let text = readable(s.base[5]);
         let fill = |i: usize| toward(s.base[i], s.base[0], |c| contrast(text, c) >= FLOOR);
         let hue = |i: usize| readable(s.base[i]);
@@ -50,7 +57,7 @@ impl Palette {
             dim: readable(midpoint(s.base[3], s.base[4])),
             subtle: readable(s.base[4]),
             text,
-            strong: colour(s.base[7]),
+            strong: colour(far),
             red,
             orange: hue(9),
             yellow,
@@ -250,6 +257,15 @@ mod tests {
         ] {
             assert_eq!(Palette::from_scheme(&builtin(id)).strong, colour(rgb));
         }
+    }
+
+    #[test]
+    fn strong_is_the_far_end_where_base07_is_not() {
+        // Its base07 is the background again.
+        let s = builtin("sequoia-monochrome-dark");
+        assert_eq!(s.base[7], s.base[0]);
+        let p = Palette::from_scheme(&s);
+        assert!(contrast(p.strong, p.bg) >= contrast(p.text, p.bg));
     }
 
     #[test]

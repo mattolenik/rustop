@@ -1,6 +1,6 @@
 //! The light pick, the dark pick and the mode, and the file that remembers them.
 
-use rustop_common::{DEFAULT_ID, DEFAULT_LIGHT_ID, Scheme, group, read_id, write_id};
+use rustop_common::{DEFAULT_ID, DEFAULT_LIGHT_ID, Scheme, group, read_id, write_atomic};
 use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -94,7 +94,7 @@ pub fn load(choice: &Path, saved: &Path, all: &[Scheme]) -> Choice {
     }
 }
 
-/// The first start after a version that saved one scheme only.
+/// The first start with no choice saved: the scheme the link names is one pick.
 fn migrated(saved: &Path, all: &[Scheme]) -> Choice {
     let mut c = Choice {
         light: default_pick(false, all),
@@ -131,7 +131,7 @@ pub fn save(choice: &Path, c: &Choice) -> io::Result<()> {
         "mode": c.mode.as_str(),
         "apps": c.apps,
     });
-    write_id(choice, &value.to_string())
+    write_atomic(choice, format!("{value}\n"))
 }
 
 fn find<'a>(id: &str, all: &'a [Scheme]) -> Result<&'a Scheme, String> {
@@ -197,7 +197,12 @@ pub fn effective(c: &Choice, day: bool) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustop_common::{BUILTIN, DEFAULT_ID, DEFAULT_LIGHT_ID, Scheme, parse, write_id};
+    use rustop_common::{BUILTIN, DEFAULT_ID, DEFAULT_LIGHT_ID, Scheme, parse, point_at};
+
+    /// Points the link at the file a scheme `id` would have; only its name is read here.
+    fn write_id(link: &Path, id: &str) -> io::Result<()> {
+        point_at(link, Path::new(&format!("/nonexistent/themes/{id}.yaml")))
+    }
     use std::path::PathBuf;
 
     fn all() -> Vec<Scheme> {

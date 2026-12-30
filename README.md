@@ -1,7 +1,7 @@
 # rustop
 
 A desktop for [sway](https://swaywm.org/) in small native programs: a status bar, a launcher
-and window switcher, a notification daemon, a settings app, and a set of popups the bar opens
+and window switcher, a notification daemon, a settings app, an image viewer, and a set of popups the bar opens
 (calendar, weather, volume, Wi-Fi, Bluetooth, AirDrop, brightness, processes, messages, Signal,
 mouse, themes, about this computer), and the dialogs that scripts and other applications ask for.
 Everything
@@ -36,7 +36,7 @@ off-screen sway with sample data.
   [airdrop-panel](#airdrop-panel) · [blueferry-panel](#blueferry-panel) ·
   [signal-panel](#signal-panel) · [maccel-panel](#maccel-panel) · [about-computer](#about-computer) ·
   [system-settings](#system-settings) · [theme-panel](#theme-panel) · [themed](#themed) ·
-  [rustop-dialog](#rustop-dialog)
+  [rustop-dialog](#rustop-dialog) · [file-preview](#file-preview)
 - [Built for one machine](#built-for-one-machine)
 - [Development](#development)
 
@@ -63,8 +63,9 @@ off-screen sway with sample data.
 | [theme-panel](#theme-panel) | Picks the light and dark schemes and which is in use | The bar's theme item |
 | [themed](#themed) | Theme daemon: switches the scheme, tells the desktop light or dark, and can make [other apps follow](#other-apps-follow) | Started by systemd; a Unix socket |
 | [dialog](#rustop-dialog) | `rustop-dialog`: message boxes, lists, the file picker and other dialogs, in place of zenity, qarma and kdialog, and for the desktop portal | A script or an application asks for one |
+| [file-preview](#file-preview) | Image viewer: one picture large, its folder's others to move through, zoom and pan | The launcher, as File preview; `file-preview <image or folder>` |
 | `rustop-common` | Not a program: the library the others are built with (colour themes, and the code and scripts more than one of them needs) | |
-| `rustop-skill` | Not a program: the Claude skill and templates for writing or changing a widget | |
+| `rustop-skill` | Not a program: the Claude skill `rustop` and its templates, for writing or changing any of these, a popup or an app with a window of its own | |
 
 ## Requirements
 
@@ -116,6 +117,7 @@ program behind it is installed.
 | theme-panel | `swaymsg` | `themed`'s socket |
 | themed | `gsettings`, `swaymsg` (for the window settings); for [other apps](#other-apps-follow) also `systemctl`, `sha1sum`, `plasma-apply-colorscheme` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
 | rustop-dialog | The real `zenity`, `qarma` or `kdialog`, if installed, for [what it hands over](#rustop-dialog) | The notification daemon on D-Bus, for the notification modes. For the [portal steps](#install): the session D-Bus and xdg-desktop-portal, with its gtk backend for the rest |
+| file-preview | `swaymsg` (a second launch has sway bring the open window forward) | For the folder chooser: the session D-Bus and xdg-desktop-portal with a file-chooser backend ([rustop-dialog](#rustop-dialog)'s after the [portal steps](#install), or gtk's) |
 
 Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
 `wireplumber` (`wpctl`), `playerctl`, `pavucontrol`, `ddcutil`, `bluez-utils`, `vdirsyncer`,
@@ -144,7 +146,8 @@ those by hand with `cargo test -- --ignored` after reading the project's own REA
 
 The root `Makefile` treats every folder that has a `Makefile` as a project, so a new widget
 joins `make build`, `make test` and `make install` by having one. `rustop-common` is a library,
-so its `install` does nothing; its `test` builds every optional part.
+so its `install` builds nothing: it copies the [colour schemes](#themes) to
+`~/.local/share/rustop/themes/`. Its `test` builds every optional part.
 
 ## Install
 
@@ -383,8 +386,8 @@ would try again every 5 seconds, each time making every program read its colours
 
 ## How the popups behave
 
-Every popup (all products except statusbar, woodhouse, notifications, themed, and system-settings and
-rustop-dialog, which open windows of their own) follows the same rules:
+Every popup (all products except statusbar, woodhouse, notifications, themed, and system-settings,
+rustop-dialog and file-preview, which open windows of their own) follows the same rules:
 
 - **One instance.** A second copy exits at once; the lock is `$XDG_RUNTIME_DIR/<name>.lock`.
 - **Toggle.** `<name>-toggle` closes the popup if it is open and starts it otherwise. The bar
@@ -417,26 +420,27 @@ times from `weatherd`, day is 07:00 to 19:00 on the machine's clock. Details are
 [themed/API.md](themed/API.md#auto).
 
 **Themes and schemes.** A scheme is one set of colours. The picker shows a light scheme and a
-dark scheme whose names differ only in `light`, `dark` or `night` as one theme. 15 of the
-built-in themes have both; Gruvbox dark pale, Tomorrow Night Eighties and Twilight are dark
-only. The two picks are free: the light one of one theme goes with the dark one of another.
+dark scheme whose names differ only in `light`, `dark` or `night` as one theme. 78 of the
+themes rustop comes with have both; 190 are dark only, Twilight and Dracula among them, and 28
+light only. The two picks are free: the light one of one theme goes with the dark one of another.
 
-33 schemes are built in, dark and light:
+rustop comes with 374 schemes, 268 dark and 106 light: every base16 scheme of
+[tinted-theming/schemes](https://github.com/tinted-theming/schemes), from 0x96f to Zenburn. The
+picker's list scrolls, and opens at the theme in use. They are unmodified files of that
+repository, MIT-licensed; see [SOURCE.md](rustop-common/schemes/SOURCE.md).
 
-| Family | Schemes |
-|---|---|
-| Gruvbox | 7: dark hard, medium, soft and pale; light hard, medium and soft |
-| Atelier | 20: cave, dune, estuary, forest, heath, lakeside, plateau, savanna, seaside and sulphurpool, each dark and light |
-| Tomorrow | 3: Tomorrow, Tomorrow Night, Tomorrow Night Eighties |
-| Solarized | 2: dark and light |
-| Twilight | 1 |
-
-They are unmodified files from [tinted-theming/schemes](https://github.com/tinted-theming/schemes),
-MIT-licensed; see [SOURCE.md](rustop-common/schemes/SOURCE.md).
+**Schemes are files.** `make install` (or `make install-rustop-common`) copies them to
+`~/.local/share/rustop/themes/` (`$XDG_DATA_HOME/rustop/themes/`), read-only. No program has them
+compiled in, so a new or changed scheme needs no rebuild. `~/.local/state/rustop/theme` is a
+symlink to the file of the scheme in use: `themed` points it, and every program reads the file it
+leads to, and again each time it is pointed. Only Gruvbox medium, dark and light, is compiled in:
+it is what a program shows when the link is missing or leads to no scheme it can read, and what
+`themed` has to pick from before the files are installed, when it can point the link at nothing
+and says so in its log.
 
 **Your own schemes.** Put a base16 YAML file (either layout: colours under `palette:`, or the
 older flat one) in `~/.config/rustop/themes/` (`$XDG_CONFIG_HOME/rustop/themes/`). Its file name
-without `.yaml` is its id, and a file with a built-in's id replaces the built-in. A file missing
+without `.yaml` is its id, and a file with the id of an installed one replaces it. A file missing
 one of the 16 colours, or larger than 64 KiB, is skipped. Reopen the picker to see a new file.
 The folder is not watched: after editing a scheme in use, apply it again (click its colour
 strip in the picker, or send `{"choose":{}}`) to re-apply it everywhere. If the file of a picked
@@ -446,14 +450,16 @@ the scheme again.
 
 Two files whose ids differ only by the words `light`, `dark` or `night` between hyphens
 (`mine-light.yaml` and `mine-dark.yaml`) make one theme, provided they are exactly two and one is
-light and the other dark, judged by their colours. Built-in schemes count towards the two: a
-light `twilight-light.yaml` joins the built-in Twilight as one theme, while a `solarized-night.yaml`
+light and the other dark, judged by their colours. Installed schemes count towards the two: a
+light `twilight-light.yaml` joins the installed Twilight as one theme, while a `solarized-night.yaml`
 makes three, which splits Solarized into three single-scheme themes. A scheme with no pair is a
 light-only or dark-only theme of its own.
 
 **Readability.** Colours come from the scheme. Where text would fall below a 3:1 contrast ratio
 against its background they are adjusted, so a few colours in some schemes differ, and secondary
-text is a blend of two of the scheme's greys.
+text is a blend of two of the scheme's greys. Emphasised text is the scheme's `base07`, or its
+`base05` or `base06` where one of those stands out more from the background: some schemes put
+another colour at `base07`, even the background again.
 
 ### Other apps follow
 
@@ -527,6 +533,10 @@ the next sway session, so the two can disagree.
 - **Hard to read:** a selected row under the pointer in a GTK 3 list (Breeze does this with its own
   colours too), and, on some schemes (all Gruvbox ones, for instance), selected text in an entry box
   or spin button of an unfocused window.
+- **Tuned on five families.** How far a selected row, disabled text and secondary text stand apart
+  was measured on the Gruvbox, Atelier, Tomorrow, Solarized and Twilight schemes. In the other
+  schemes text is as readable, but these can be closer together, and in a scheme whose
+  `base01` and `base02` are one colour the Herdr app's selected row looks like the others.
 - **KDE's helper** `kded6` runs in a Plasma login, and once System Settings has been opened. When it
   starts, it sets the icon theme to KDE's own. If that is `breeze` or `breeze-dark`, rustop's next
   change sets the one that fits the scheme; any other is left alone. While it runs, it rewrites
@@ -659,11 +669,12 @@ printf '{"choose":{"light":"solarized-light","dark":"twilight"}}\n' | socat - UN
 printf '{"set":"solarized-light"}\n' | socat - UNIX-CONNECT:"$sock"
 ```
 
-The id of the scheme in use is kept on one line in `~/.local/state/rustop/theme`
-(`$XDG_STATE_HOME/rustop/theme`), and the picks, the mode and the
-[Other apps follow](#other-apps-follow) switch in `choice` beside it. Treat both files as read only:
-`themed` is the one that writes them. If `themed` is not running, the programs keep their colours
-and only switching stops.
+`~/.local/state/rustop/theme` (`$XDG_STATE_HOME/rustop/theme`) is a symlink to the file of the
+scheme in use, whose name without `.yaml` is its id:
+`basename "$(readlink ~/.local/state/rustop/theme)" .yaml`. The picks, the mode and the
+[Other apps follow](#other-apps-follow) switch are in `choice` beside it. Treat both as read only:
+`themed` is the one that writes them, and **what is written to `theme` goes into the scheme file it
+points at**. If `themed` is not running, the programs keep their colours and only switching stops.
 
 ## statusbar
 
@@ -1158,17 +1169,17 @@ at the nearer edge of the workspace, and Close. Starting it again brings the ope
 Picks the light scheme, the dark scheme and the mode for all the programs, and turns
 [Other apps follow](#other-apps-follow) on and off.
 
-![The theme picker: a Light, Dark and Auto switch with Dark selected, an Other apps follow box, not ticked, then themes in two groups with their colour strips. Gruvbox medium is ticked and both its strips are outlined](theme-panel/docs/screenshots/theme-panel.png)
+![The theme picker: a Light, Dark and Auto switch with Dark selected, an Other apps follow box, not ticked, then the list of themes with their colour strips, scrolled to Gruvbox medium, which is ticked and has both its strips outlined](theme-panel/docs/screenshots/theme-panel.png)
 
-*As it is at first: Gruvbox medium is both picks. Only built-in schemes are listed.*
+*As it is at first: Gruvbox medium is both picks, and the list has scrolled to it.*
 
 At the top is the Light / Dark / Auto switch, and below it **Other apps follow**, with a line for
 each part that cannot run on this machine when it is on. The switch is not shown without `themed`,
 or with one from before it. Then the themes are listed by name in up to
 three groups: **Themes** (those with a light and a dark scheme), **Light** (light only) and
-**Dark** (dark only). A group with nothing in it is not shown, so without schemes of your own
-there is no Light group. A theme's strips show the background and eight hues, the light scheme
-in the left column and the dark one in the right.
+**Dark** (dark only). A group with nothing in it is not shown. The list scrolls, with the wheel
+or the keys below, and opens at the theme in use. A theme's strips show the background and eight
+hues, the light scheme in the left column and the dark one in the right.
 
 | To | Mouse | Keys |
 |---|---|---|
@@ -1295,7 +1306,66 @@ elsewhere, expect to change:
 - **Paths.** The bar runs `/home/matt/.local/bin/<name>-toggle`, `/home/matt/.local/bin/woodhouse`
   and `/home/matt/.local/bin/rustop-new-workspace` (`statusbar/src/actions.rs`), and
   `wm/rustop.desktop` and `wm/sway/config` name the same folder. The
-  D-Bus service files of notifications and rustop-dialog name the same home folder.
+  D-Bus service files of notifications and rustop-dialog name the same home folder, and so does
+  `file-preview/file-preview.desktop`.
+## file-preview
+
+![File preview: a picture, the previous and next buttons each side, and the folder's thumbnails under it](file-preview/docs/screenshots/file-preview.png)
+
+An image viewer in the manner of macOS Preview: one picture large, and the other pictures of its
+folder to move through. It is an app, not a popup: the launcher lists it as **File preview**, its
+window tiles like any other and stays open when the focus leaves it, and Escape never closes it.
+The × at its top right does.
+
+```sh
+file-preview photo.jpg      # that picture, among the others of its folder
+file-preview ~/Pictures     # the folder's first picture
+file-preview                # nothing open, which is how the launcher starts it
+```
+
+Starting it again with a path shows that picture in the open window and brings the window
+forward. From the launcher it opens empty, with an **Open a folder…** button.
+
+**Opening a folder.** Ctrl+O, or that button, asks the desktop's file chooser (the XDG portal's,
+so in a Rustop session [rustop-dialog](#rustop-dialog)'s) for a folder, starting at the folder of
+the picture shown, and opens its first picture. Cancel changes nothing. If the portal cannot be
+reached, the reason is shown: in place of the line under the picture until you move on, or in the
+empty window.
+
+- **What it reads.** png, jpg, webp, gif (its first frame) and svg. A file that is missing,
+  damaged or not a picture is still shown in its place among the folder's pictures, with the
+  reason where the picture would be.
+- **Order.** As in a file manager: capitals count for nothing and a number counts as a number
+  (`img2` before `img10`). Hidden files are left out. The folder is read when a path is opened,
+  not watched.
+- **The picture** is fitted to the window and centred, and never shown larger than it is unless
+  you zoom in. The line under it has its name, its place in the folder, its size in pixels and
+  the zoom.
+- **Previous and next.** The buttons at the left and right edges, or the arrow keys. At the
+  first picture there is no previous button and at the last no next one; nothing wraps around.
+- **Thumbnails.** The strip at the bottom has the picture shown in the middle, outlined, the
+  ones before it to its left and the ones after it to its right, as many as fit. A click on one
+  goes to it.
+
+| Key or pointer | What it does |
+|---|---|
+| ← → | The previous or next picture |
+| Ctrl+O | Choose a folder to open |
+| + or =, with or without Ctrl | Zoom in a step (a quarter more), stopping at 100 % on the way; at most 800 % |
+| −, with or without Ctrl | Zoom out a step; at the fitting size it is fitted again |
+| 0, Ctrl+0, Escape | Back to fitted |
+| Ctrl and the wheel | Zoom around the pointer |
+| Drag with the left button; the wheel or the touchpad | Move a picture that is larger than its space. It cannot be moved out of view |
+
+Moving to another picture shows it fitted again.
+
+**Memory.** Only the picture shown is kept in full, at up to 32 megapixels (128 MiB of pixels,
+about 170 MiB of GPU memory with its mipmaps): a 24-megapixel photo zooms to its own pixels, and
+a larger picture is loaded scaled down to 32 megapixels. Up to 64 thumbnails each side of it
+are kept, 8 MiB in all. The rest is freed as you move on. Files over 64 MiB, or that would take
+more than 256 MiB decoded, are refused with a message. An svg is drawn once, into a square of
+2048 px, so it blurs when zoomed past that.
+
 - **Screen.** The `for_window` positions are for one 5120×1440 output.
 - **Network devices.** The bar reads Wi-Fi from `wlan0` and the cable from `enp4s0`
   (`statusbar/src/net.rs`).
@@ -1322,7 +1392,8 @@ elsewhere, expect to change:
   dma-buf capture support and a test helper for the layer-shell programs). Before writing a
   helper in a widget, look there; when a second widget needs one, move it there.
 - **One toggle script, one detach script.** `rustop-common/scripts/rustop-toggle` and
-  `rustop-detach` read the popup's name from the name they are run as. A project's
+  `rustop-detach` read the popup's name from the name they are run as. The toggle starts the
+  program with `--popup`, which only the programs that are also apps look at. A project's
   `scripts/<name>-toggle` and `scripts/<name>-detach` are links to them, installed under the
   project's own names. `activity-monitor-toggle` and `notifications-toggle` are their own
   scripts.
@@ -1333,9 +1404,14 @@ elsewhere, expect to change:
 - **Stand-ins.** `blueferry-panel/scripts/fake-daemon`, `signal-panel/scripts/fake-signal-cli`,
   `brightness-panel/dev/stubs` with `examples/fake_sunsetr`, and `maccel-panel/dev/stubs` let
   those panels run without a phone, a Signal account, a DDC monitor or the driver.
-- **A new widget.** `rustop-skill/SKILL.md` describes the conventions and `rustop-skill/assets/`
-  holds the templates (`Cargo.toml`, `main.rs`, `ui.rs`). Colours and shared helpers come from
-  `rustop-common`; a widget defines no colour and copies no helper. Copy another widget's
-  `Makefile`, link its toggle script to the shared one, and name the scripts in its `install`
-  target, so the root `make build`, `make test` and `make install` pick it up. Add its folder to
-  `members` in the root `Cargo.toml`.
+- **A new program.** `rustop-skill/SKILL.md` (the Claude skill `rustop`: link the folder as
+  `~/.claude/skills/rustop`) describes the conventions for popups and for apps with a window of
+  their own, how a program takes its colours and what `themed` does for it, and the swayfx fork
+  the desktop runs under. `rustop-skill/assets/`
+  holds the templates (`Cargo.toml`, `Makefile`, `main.rs`, `ui.rs`, `app.desktop`) of a program
+  with one view and two ways to open: its toggle script starts it with `--popup`, as the popup
+  under the bar (app id `me.olenik.<name>`), and a plain launch is an app in a window like any
+  other (`me.olenik.app.<name>`), with a `.desktop` entry for the launcher if it stands on its
+  own. Colours and shared helpers come from `rustop-common`; a program defines no colour and
+  copies no helper. Its `Makefile` is what makes the root `make build`, `make test` and
+  `make install` pick it up. Add its folder to `members` in the root `Cargo.toml`.

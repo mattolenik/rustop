@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=File preview
+Comment=Look through the images of a folder
+Exec=/home/matt/.local/bin/file-preview %F
+StartupWMClass=me.olenik.app.file-preview

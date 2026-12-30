@@ -60,7 +60,7 @@ is a `bad request` error.
 | `{"get":"current"}` | Reports the choice and the scheme in use | [state](#reply) |
 | `{"choose":{"light":"<id>","dark":"<id>","mode":"light"\|"dark"\|"auto","apps":true\|false}}` | Stores any of the four in one step | [state](#reply) |
 | `{"set":"<id>"}` | Puts that scheme into effect: makes it the pick of its kind and sets the mode to its kind | [state](#reply) |
-| `{"list":"schemes"}` | Lists built-in and user schemes, sorted by name | `ok`, `schemes` |
+| `{"list":"schemes"}` | Lists the installed and the user's schemes, sorted by name | `ok`, `schemes` |
 
 - **`choose`:** each of `light`, `dark`, `mode` and `apps` may be left out; `{"choose":{}}` changes
   nothing and applies the current choice again (use it after editing a scheme file). `light`
@@ -74,9 +74,13 @@ is a `bad request` error.
   use stays the same. That is how an open picker learns of a change.
 - A request that begins auto can take up to 2 s, the limit on asking `weatherd`.
 
-A scheme's id is its file name without `.yaml`. User schemes are the `*.yaml` files in
-`$XDG_CONFIG_HOME/rustop/themes/` (default `~/.config/rustop/themes/`); one with the id of a
-built-in replaces it. The folder is read on every request, so new files need no restart.
+A scheme's id is its file name without `.yaml`. The schemes are the `*.yaml` files in two
+folders: those `make install` puts in `$XDG_DATA_HOME/rustop/themes/` (default
+`~/.local/share/rustop/themes/`), then the user's in `$XDG_CONFIG_HOME/rustop/themes/` (default
+`~/.config/rustop/themes/`), where one with the id of an installed scheme replaces it. Both are
+read on every request, so new files need no restart and no rebuild. `gruvbox-dark-medium` and
+`gruvbox-light-medium` are also compiled in, so the defaults are always listed; a scheme that has
+no file cannot be put into effect, and the request is refused with `no file for the scheme …`.
 
 `get` never writes.
 
@@ -115,19 +119,27 @@ A failed request is `{"ok":false,"error":"<message>"}`.
 ## State files
 
 Both are in `$XDG_STATE_HOME/rustop/`, or `~/.local/state/rustop/` when `XDG_STATE_HOME` is
-unset or not an absolute path. Each is written by writing a temporary file and renaming it.
+unset or not an absolute path. Each is made beside its place under a temporary name and renamed.
 
 | File | Content | Written |
 |---|---|---|
-| `theme` | The id of the scheme in use, on one line. This is what the apps read and watch | At startup, on every accepted `choose` or `set`, and on an automatic switch |
+| `theme` | A symlink to the file of the scheme in use, by its absolute path. The apps read the file it leads to, and take its name without `.yaml` as the id | At startup, on every accepted `choose` or `set`, and on an automatic switch |
 | `choice` | The picks, the mode and the other-apps switch, one line of JSON: `{"apps":false,"dark":"<id>","light":"<id>","mode":"dark"}` | The same times |
 
 The folder also holds [the saved originals](#files-and-settings) while other apps follow.
 
-Treat both as read only. `themed` overwrites a hand edit of `theme` the next time it writes, so
-use `choose` or `set`.
+Treat both as read only, and use `choose` or `set`. `themed` points `theme` again the next time
+it writes, and text written to `theme` goes into the scheme file it leads to (the installed ones
+are read-only for that reason).
 
-`themed` and the apps must see the same `XDG_STATE_HOME` and `XDG_CONFIG_HOME`. Variables
+**What the apps watch.** The folder, for its entry `theme`: they read the scheme again when the
+link is renamed into place (as `themed` does it), made in place (`ln -s`), moved away or deleted.
+They do not watch the scheme file: after editing the one in use, send `{"choose":{}}`, which
+points the link again. A `theme` that is no symlink, as versions before the link wrote it, or one
+that leads to no readable scheme, shows `gruvbox-dark-medium`; `themed` replaces it at its start.
+
+`themed` and the apps must see the same `XDG_STATE_HOME`, and `themed` and the pickers the same
+`XDG_DATA_HOME` and `XDG_CONFIG_HOME`. Variables
 exported only in a shell profile do not reach a systemd user service; then a request replies
 `ok` and the apps do not change.
 
@@ -139,8 +151,7 @@ saved at startup, on the next accepted `choose` or `set` and on an automatic swi
 scheme that cannot be read at that moment is replaced by the default for good and must be chosen
 again.
 
-**Without a `choice` file** (the first start after a version that saved one scheme only), the
-choice is worked out from `theme`. If that scheme is half of a light and dark pair, both picks
+**Without a `choice` file**, the choice is worked out from the scheme `theme` names. If that scheme is half of a light and dark pair, both picks
 come from the pair; otherwise it fills the pick of its kind and the other is the default. The
 mode is the scheme's kind. A saved `atelier-cave` becomes light `atelier-cave-light`, dark
 `atelier-cave`, mode `dark`. With no usable `theme` either, the defaults apply.

@@ -5,7 +5,7 @@ use crate::desktop::{Desktop, appearance};
 use crate::export::{Export, update};
 use crate::proto::{Info, Reply, Request, State};
 use crate::sun::{self, Retries, Timer, Woke};
-use rustop_common::{DEFAULT_ID, Palette, Scheme, read_id, schemes_in, write_id};
+use rustop_common::{DEFAULT_ID, Palette, Scheme, point_at, read_id, scheme_file, schemes_in};
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::linux::net::SocketAddrExt;
@@ -21,8 +21,8 @@ const NO_FOLDERS: &str = "other apps: no home or config folder";
 /// Bounds how long weatherd can hold up readiness.
 const WEATHERD_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Held from reading the choice to writing it: one writer at a time, and `write_id` names its
-/// temp file by pid, so concurrent writes in one process would collide.
+/// Held from reading the choice to writing it: one writer at a time, and `point_at` names its
+/// temp link by pid, so concurrent writes in one process would collide.
 static WRITING: Mutex<()> = Mutex::new(());
 
 fn unix_now() -> i64 {
@@ -75,7 +75,8 @@ fn follow(c: &Choice, scheme: &Scheme) -> Option<Palette> {
 pub struct Daemon {
     /// The saved-choice file; the choice is beside it.
     saved: PathBuf,
-    user: PathBuf,
+    /// The folders of scheme files, a later one winning on id.
+    dirs: Vec<PathBuf>,
     weatherd: PathBuf,
     /// The scheduler's latest answer, day or night. Changed only with `WRITING` held; `None`
     /// until auto needs one.
@@ -100,7 +101,7 @@ impl Daemon {
     /// Starts the scheduler, which waits `retry_every` between its questions at start-up.
     pub fn start(
         saved: PathBuf,
-        user: PathBuf,
+        dirs: Vec<PathBuf>,
         weatherd: PathBuf,
         retry_every: Duration,
         export: Option<Arc<Export>>,
@@ -109,7 +110,7 @@ impl Daemon {
         let (tx, rx) = channel();
         let daemon = Arc::new(Self {
             saved,
-            user,
+            dirs,
             weatherd,
             day: Mutex::new(None),
             scheduler: tx.clone(),
@@ -139,14 +140,14 @@ impl Daemon {
 
     /// Migrates or repairs the choice and writes both files.
     pub fn ensure_valid(&self) -> Result<State, String> {
-        self.apply(&schemes_in(&self.user), Ok)
+        self.apply(&schemes_in(&self.dirs), Ok)
     }
 
     /// Tells `desktop` the scheme the apps show now, and every later change.
     pub fn drive(&self, desktop: Desktop) {
         // Held so that no change falls between the two.
         let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let all = schemes_in(&self.user);
+        let all = schemes_in(&self.dirs);
         let at = |id: &str| all.iter().find(|s| s.id == id);
         // Resolved as the apps do. It is not the scheme in effect if that could not be saved.
         let shown = read_id(&self.saved).as_deref().and_then(at);
@@ -183,8 +184,14 @@ impl Daemon {
         };
         let choice_path = choice_file(&self.saved);
         choice::save(&choice_path, c).map_err(|e| failed(&choice_path, e))?;
-        // Rewritten even when unchanged: that is how the apps and the picker hear of a change.
-        write_id(&self.saved, &now.id).map_err(|e| failed(&self.saved, e))?;
+        // Only the two compiled in can be without one, where `make install` never ran.
+        let file = scheme_file(&self.dirs, &now.id).ok_or_else(|| {
+            let error = format!("no file for the scheme \"{}\" in {:?}", now.id, self.dirs);
+            eprintln!("themed: {error}");
+            error
+        })?;
+        // Pointed again even when unchanged: that is how the apps and the picker hear of a change.
+        point_at(&self.saved, &file).map_err(|e| failed(&self.saved, e))?;
         if let Some(desktop) = self.desktop.get()
             && let Some(scheme) = all.iter().find(|s| s.id == now.id)
         {
@@ -233,7 +240,7 @@ impl Daemon {
     /// Whether the mode is auto; if not, the day is forgotten.
     fn in_auto(&self) -> bool {
         let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let auto = self.load(&schemes_in(&self.user)).mode == Mode::Auto;
+        let auto = self.load(&schemes_in(&self.dirs)).mode == Mode::Auto;
         if !auto {
             self.set_day(None);
         }
@@ -243,7 +250,7 @@ impl Daemon {
     /// Switches to the scheme for `day` if the mode is still auto and that is a change.
     fn switch(&self, day: bool) {
         let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let all = schemes_in(&self.user);
+        let all = schemes_in(&self.dirs);
         let c = self.load(&all);
         if c.mode == Mode::Auto && self.set_day(Some(day)) != Some(day) {
             // A failure is logged there; the next change writes again.
@@ -363,7 +370,7 @@ fn info(s: &Scheme) -> Info {
 }
 
 fn handle(req: Request, daemon: &Daemon) -> Reply {
-    let all = schemes_in(&daemon.user);
+    let all = schemes_in(&daemon.dirs);
     let applied = match req {
         Request::List => return Reply::Schemes(all.iter().map(info).collect()),
         Request::Get => {
@@ -441,14 +448,15 @@ mod tests {
         fn state(&self) -> PathBuf {
             self.0.join("state/theme")
         }
-        /// Never created, so only the built-ins are visible.
-        fn user(&self) -> PathBuf {
-            self.0.join("no-user-schemes")
+        /// The checkout's schemes, and a user folder that is never created.
+        fn dirs(&self) -> Vec<PathBuf> {
+            let installed = concat!(env!("CARGO_MANIFEST_DIR"), "/../rustop-common/schemes");
+            vec![installed.into(), self.0.join("no-user-schemes")]
         }
         fn daemon(&self) -> Arc<Daemon> {
             let weatherd = self.0.join("w");
             let retry_every = Duration::from_millis(100);
-            Daemon::start(self.state(), self.user(), weatherd, retry_every, None).unwrap()
+            Daemon::start(self.state(), self.dirs(), weatherd, retry_every, None).unwrap()
         }
     }
 
@@ -489,10 +497,19 @@ mod tests {
     #[test]
     fn repairs_missing_empty_and_unknown() {
         let dir = Temp::new("repair");
-        for before in [None, Some(""), Some("no-such\n")] {
-            if let Some(text) = before {
-                std::fs::write(dir.state(), text).unwrap();
-            }
+        let link = dir.state();
+        let states: [fn(&Path); 3] = [
+            |_| (),
+            // What versions before the link left there. Written to as it is, the link would
+            // pass the text on to the scheme's file.
+            |link| {
+                std::fs::remove_file(link).unwrap();
+                std::fs::write(link, "twilight\n").unwrap();
+            },
+            |link| point_at(link, Path::new("/nonexistent/no-such.yaml")).unwrap(),
+        ];
+        for before in states {
+            before(&link);
             assert_eq!(dir.daemon().ensure_valid().unwrap().id, DEFAULT_ID);
             assert_eq!(read_id(&dir.state()).as_deref(), Some(DEFAULT_ID));
         }
@@ -501,8 +518,7 @@ mod tests {
     #[test]
     fn keeps_a_valid_saved_scheme() {
         let dir = Temp::new("valid");
-        std::fs::create_dir_all(dir.0.join("state")).unwrap();
-        std::fs::write(dir.state(), "twilight\n\n").unwrap();
+        point_at(&dir.state(), &dir.dirs()[0].join("twilight.yaml")).unwrap();
         assert_eq!(dir.daemon().ensure_valid().unwrap().id, "twilight");
         assert_eq!(read_id(&dir.state()).as_deref(), Some("twilight"));
     }
@@ -579,9 +595,9 @@ mod tests {
         let asked = weatherd(&dir, usize::MAX);
         let daemon = dir.daemon();
         let dark =
-            |c| choice::changed(&c, None, None, Some("dark"), None, &schemes_in(&dir.user()));
+            |c| choice::changed(&c, None, None, Some("dark"), None, &schemes_in(&dir.dirs()));
         daemon.ensure_valid().unwrap();
-        daemon.apply(&schemes_in(&dir.user()), dark).unwrap();
+        daemon.apply(&schemes_in(&dir.dirs()), dark).unwrap();
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         assert_eq!(daemon.day(), None);
@@ -611,7 +627,7 @@ mod tests {
         let Reply::Schemes(all) = request_at(&sock, &Request::List).unwrap() else {
             panic!()
         };
-        assert_eq!(all.len(), 33);
+        assert_eq!(all.len(), rustop_common::BUILTIN.len());
         assert!(all.iter().any(|i| i.id == "twilight"));
     }
 

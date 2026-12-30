@@ -54,6 +54,10 @@ impl Rig {
             .find(|file| file.exists())
             .expect("these tests need `sha1sum` on PATH");
         std::os::unix::fs::symlink(sha1sum, dir.join("bin/sha1sum")).unwrap();
+        // The schemes, where `make install` puts them.
+        let schemes = concat!(env!("CARGO_MANIFEST_DIR"), "/../rustop-common/schemes");
+        std::fs::create_dir_all(dir.join("data/rustop")).unwrap();
+        std::os::unix::fs::symlink(schemes, dir.join("data/rustop/themes")).unwrap();
         let notify = UnixDatagram::bind(dir.join("notify")).unwrap();
         notify
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -232,11 +236,12 @@ impl Rig {
         }
     }
 
-    /// The saved-choice file's text and inode; an atomic rewrite changes the inode.
+    /// The id of the scheme the theme link names, and the link's inode: pointing it again
+    /// changes the inode.
     fn saved(&self) -> (String, u64) {
         let path = self.dir.join("state/rustop/theme");
-        let inode = std::fs::metadata(&path).unwrap().ino();
-        (std::fs::read_to_string(path).unwrap(), inode)
+        let inode = std::fs::symlink_metadata(&path).unwrap().ino();
+        (rustop_common::read_id(&path).unwrap(), inode)
     }
 }
 
@@ -266,8 +271,9 @@ fn starts_ready_and_valid() {
     let mut rig = Rig::new("ready");
     rig.start();
     rig.wait_ready();
-    let state = std::fs::read_to_string(rig.dir.join("state/rustop/theme")).unwrap();
-    assert_eq!(state, "gruvbox-dark-medium\n");
+    let link = std::fs::read_link(rig.dir.join("state/rustop/theme")).unwrap();
+    let file = rig.dir.join("data/rustop/themes/gruvbox-dark-medium.yaml");
+    assert_eq!(link, file);
     rig.assert_answers();
     let mode = std::fs::metadata(rig.dir.join("themed.sock")).unwrap();
     assert_eq!(mode.permissions().mode() & 0o777, 0o600);
@@ -409,7 +415,7 @@ fn choose_each_key_and_all() {
     let rig = started("choose");
     let got = rig.current(choose(None, None, Some("light")));
     assert_eq!((got.id.as_str(), got.dark), ("gruvbox-light-medium", false));
-    assert_eq!(rig.saved().0, "gruvbox-light-medium\n");
+    assert_eq!(rig.saved().0, "gruvbox-light-medium");
     let got = rig.current(choose(None, Some("twilight"), None));
     assert_eq!(got.id, "gruvbox-light-medium");
     assert_eq!(got.dark_id, "twilight");
@@ -420,12 +426,12 @@ fn choose_each_key_and_all() {
     ));
     assert_eq!(got.id, "twilight");
     assert_eq!(got.light_id, "solarized-light");
-    assert_eq!(rig.saved().0, "twilight\n");
+    assert_eq!(rig.saved().0, "twilight");
 
     let got = rig.current(choose(None, None, Some("auto")));
     let day = got.day.expect("day in auto");
     assert_eq!(got.id, if day { "solarized-light" } else { "twilight" });
-    assert_eq!(rig.saved().0, format!("{}\n", got.id));
+    assert_eq!(rig.saved().0, got.id);
 }
 
 #[test]
@@ -552,12 +558,12 @@ fn auto_switches_at_sunset() {
     let got = rig.current(choose(None, None, Some("auto")));
     assert_eq!((got.day, got.dark), (Some(true), false));
     assert_eq!(rig.current(Request::Get), got);
-    assert_eq!(rig.saved().0, "gruvbox-light-medium\n");
+    assert_eq!(rig.saved().0, "gruvbox-light-medium");
     assert!(unix_now() < sunset, "too slow to see the day");
     assert!(rig.timer_armed());
 
     eventually(Duration::from_secs(6), "dark after sunset", || {
-        rig.saved().0 == "gruvbox-dark-medium\n"
+        rig.saved().0 == "gruvbox-dark-medium"
     });
     assert!(unix_now() >= sunset);
     let got = rig.current(Request::Get);
@@ -584,7 +590,7 @@ fn a_sunset_is_kept_when_weatherd_goes_away() {
     assert!(unix_now() < sunset, "too slow to see the day");
 
     eventually(Duration::from_secs(6), "dark after sunset", || {
-        rig.saved().0 == "gruvbox-dark-medium\n"
+        rig.saved().0 == "gruvbox-dark-medium"
     });
     assert_eq!(rig.current(Request::Get).day, Some(false));
     // From 16:20 to 07:54 the next day.
@@ -627,7 +633,7 @@ fn ready_in_auto_though_weatherd_never_answers() {
     let took = start.elapsed();
     assert!(took >= Duration::from_millis(1900), "{took:?}");
     assert!(took < Duration::from_secs(3), "{took:?}");
-    assert_eq!(rig.saved().0, "gruvbox-light-medium\n");
+    assert_eq!(rig.saved().0, "gruvbox-light-medium");
     let start = Instant::now();
     assert_eq!(rig.current(Request::Get).day, Some(true));
     assert!(start.elapsed() < Duration::from_millis(500));
@@ -715,7 +721,8 @@ fn a_failed_start_tells_the_desktop_what_the_apps_show() {
         rig.bus = bus.address.clone();
         let folder = rig.dir.join("state/rustop");
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("theme"), saved).unwrap();
+        let file = rig.dir.join(format!("data/rustop/themes/{saved}.yaml"));
+        std::os::unix::fs::symlink(file, folder.join("theme")).unwrap();
         std::fs::write(folder.join("choice"), r#"{"mode":"light"}"#).unwrap();
         // `Rig` makes it writable again when dropped.
         chmod(&folder, 0o555).unwrap();
@@ -789,14 +796,17 @@ fn apps_off_by_default_and_nothing_is_written() {
     std::thread::sleep(Duration::from_millis(500));
 
     assert_eq!(rig.commands(), format!("{COLOR_SCHEME} prefer-dark\n"));
-    for folder in ["config", "data", "cache", "home"] {
+    for folder in ["config", "cache", "home"] {
         assert_eq!(names(&rig.dir.join(folder)), [""; 0], "{folder}");
     }
+    // The schemes, which `Rig` put there.
+    assert_eq!(names(&rig.dir.join("data")), ["rustop"]);
     assert_eq!(names(&rig.dir.join("state")), ["rustop"]);
     assert_eq!(names(&rig.dir.join("state/rustop")), ["choice", "theme"]);
     let ours = [
         "bin",
         "commands.log",
+        "data",
         "notify",
         "state",
         "stderr.log",
@@ -857,7 +867,7 @@ fn ready_does_not_wait_for_the_export() {
     });
     let start = Instant::now();
     rig.current(Request::Set("twilight".into()));
-    assert_eq!(rig.saved().0, "twilight\n");
+    assert_eq!(rig.saved().0, "twilight");
     assert!(start.elapsed() < Duration::from_secs(1));
     assert_eq!(rig.config("gtk-3.0/colors.css"), "");
 }
@@ -877,7 +887,7 @@ fn apps_on_outside_sway_writes_nothing() {
     eventually(Duration::from_secs(3), "the update ran", || checks() == 2);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(names(&rig.dir.join("config")), [""; 0]);
-    assert_eq!(names(&rig.dir.join("data")), [""; 0]);
+    assert_eq!(names(&rig.dir.join("data")), ["rustop"]);
     assert!(!rig.commands().contains("gtk-theme"));
 }
 
@@ -961,7 +971,8 @@ fn fake_sway(path: &Path) -> std::sync::mpsc::Receiver<String> {
 const SWAY_CONFIG: &str = "client.focused #45475a #45475a #ffffff #000000 #000000";
 
 fn palette(id: &str) -> rustop_common::Palette {
-    let all = rustop_common::schemes_in(Path::new("/nonexistent/themed"));
+    let schemes = concat!(env!("CARGO_MANIFEST_DIR"), "/../rustop-common/schemes");
+    let all = rustop_common::schemes_in(&[schemes.into()]);
     rustop_common::Palette::from_scheme(all.iter().find(|s| s.id == id).unwrap())
 }
 

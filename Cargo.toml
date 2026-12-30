@@ -11,6 +11,7 @@ members = [
     "brightness-panel",
     "dialog",
     "fantical",
+    "file-preview",
     "maccel-panel",
     "notifications",
     "rustop-common",

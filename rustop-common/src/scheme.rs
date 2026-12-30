@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_ID: &str = "gruvbox-dark-medium";
 
-/// The largest user scheme file read, in bytes. Every app loads them while drawing waits.
+/// The largest scheme file read, in bytes. An app loads the one in use while drawing waits.
 const MAX_FILE: u64 = 64 << 10;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,151 +77,55 @@ fn rgb(value: &str) -> Option<[u8; 3]> {
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 
-/// The schemes compiled into the crate, as (id, file contents).
-pub const BUILTIN: &[(&str, &str)] = &[
+/// The two schemes compiled in: a program has colours, and themed its default picks, where no
+/// scheme file is installed.
+const EMBEDDED: [(&str, &str); 2] = [
     (
-        "gruvbox-dark-hard",
-        include_str!("../schemes/gruvbox-dark-hard.yaml"),
-    ),
-    (
-        "gruvbox-dark-medium",
+        DEFAULT_ID,
         include_str!("../schemes/gruvbox-dark-medium.yaml"),
     ),
     (
-        "gruvbox-dark-pale",
-        include_str!("../schemes/gruvbox-dark-pale.yaml"),
-    ),
-    (
-        "gruvbox-dark-soft",
-        include_str!("../schemes/gruvbox-dark-soft.yaml"),
-    ),
-    (
-        "gruvbox-light-hard",
-        include_str!("../schemes/gruvbox-light-hard.yaml"),
-    ),
-    (
-        "gruvbox-light-medium",
+        crate::DEFAULT_LIGHT_ID,
         include_str!("../schemes/gruvbox-light-medium.yaml"),
-    ),
-    (
-        "gruvbox-light-soft",
-        include_str!("../schemes/gruvbox-light-soft.yaml"),
-    ),
-    ("twilight", include_str!("../schemes/twilight.yaml")),
-    ("tomorrow", include_str!("../schemes/tomorrow.yaml")),
-    (
-        "tomorrow-night",
-        include_str!("../schemes/tomorrow-night.yaml"),
-    ),
-    (
-        "tomorrow-night-eighties",
-        include_str!("../schemes/tomorrow-night-eighties.yaml"),
-    ),
-    (
-        "solarized-dark",
-        include_str!("../schemes/solarized-dark.yaml"),
-    ),
-    (
-        "solarized-light",
-        include_str!("../schemes/solarized-light.yaml"),
-    ),
-    ("atelier-cave", include_str!("../schemes/atelier-cave.yaml")),
-    (
-        "atelier-cave-light",
-        include_str!("../schemes/atelier-cave-light.yaml"),
-    ),
-    ("atelier-dune", include_str!("../schemes/atelier-dune.yaml")),
-    (
-        "atelier-dune-light",
-        include_str!("../schemes/atelier-dune-light.yaml"),
-    ),
-    (
-        "atelier-estuary",
-        include_str!("../schemes/atelier-estuary.yaml"),
-    ),
-    (
-        "atelier-estuary-light",
-        include_str!("../schemes/atelier-estuary-light.yaml"),
-    ),
-    (
-        "atelier-forest",
-        include_str!("../schemes/atelier-forest.yaml"),
-    ),
-    (
-        "atelier-forest-light",
-        include_str!("../schemes/atelier-forest-light.yaml"),
-    ),
-    (
-        "atelier-heath",
-        include_str!("../schemes/atelier-heath.yaml"),
-    ),
-    (
-        "atelier-heath-light",
-        include_str!("../schemes/atelier-heath-light.yaml"),
-    ),
-    (
-        "atelier-lakeside",
-        include_str!("../schemes/atelier-lakeside.yaml"),
-    ),
-    (
-        "atelier-lakeside-light",
-        include_str!("../schemes/atelier-lakeside-light.yaml"),
-    ),
-    (
-        "atelier-plateau",
-        include_str!("../schemes/atelier-plateau.yaml"),
-    ),
-    (
-        "atelier-plateau-light",
-        include_str!("../schemes/atelier-plateau-light.yaml"),
-    ),
-    (
-        "atelier-savanna",
-        include_str!("../schemes/atelier-savanna.yaml"),
-    ),
-    (
-        "atelier-savanna-light",
-        include_str!("../schemes/atelier-savanna-light.yaml"),
-    ),
-    (
-        "atelier-seaside",
-        include_str!("../schemes/atelier-seaside.yaml"),
-    ),
-    (
-        "atelier-seaside-light",
-        include_str!("../schemes/atelier-seaside-light.yaml"),
-    ),
-    (
-        "atelier-sulphurpool",
-        include_str!("../schemes/atelier-sulphurpool.yaml"),
-    ),
-    (
-        "atelier-sulphurpool-light",
-        include_str!("../schemes/atelier-sulphurpool-light.yaml"),
     ),
 ];
 
-/// Where the user's own scheme files live.
-pub fn user_dir() -> PathBuf {
-    crate::config_dir().join("rustop/themes")
+/// The default scheme, as compiled in.
+pub fn default_scheme() -> Scheme {
+    parse(DEFAULT_ID, EMBEDDED[0].1).expect("the default scheme parses")
 }
 
-/// Built-ins plus the `*.yaml` files in `user`, which win on id; sorted by name.
-pub fn schemes_in(user: &Path) -> Vec<Scheme> {
-    let mut all: BTreeMap<String, Scheme> = BUILTIN
+/// Every scheme file of this checkout, as (id, file contents), sorted by id: for tests. No
+/// program uses it, so none carries it: they read the files in [`scheme_dirs`].
+pub const BUILTIN: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
+
+/// The scheme files of this checkout, which `make install` copies.
+#[cfg(test)]
+pub(crate) const SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schemes");
+
+/// Where scheme files are: those `make install` puts there, then the user's own.
+pub fn scheme_dirs() -> [PathBuf; 2] {
+    [
+        crate::data_dir().join("rustop/themes"),
+        crate::config_dir().join("rustop/themes"),
+    ]
+}
+
+/// The two compiled in, then the `*.yaml` files in `dirs`, a later folder's winning on id;
+/// sorted by name.
+pub fn schemes_in(dirs: &[PathBuf]) -> Vec<Scheme> {
+    let mut all: BTreeMap<String, Scheme> = EMBEDDED
         .iter()
         .filter_map(|(id, text)| Some((id.to_string(), parse(id, text).ok()?)))
         .collect();
-    for path in std::fs::read_dir(user)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-    {
+    let files = dirs
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten());
+    for path in files.map(|e| e.path()) {
         if path.extension().is_none_or(|x| x != "yaml") {
             continue;
         }
-        match load(&path) {
+        match from_file(&path) {
             Ok(s) => _ = all.insert(s.id.clone(), s),
             Err(why) => eprintln!("rustop-common: skipping {}: {why}", path.display()),
         }
@@ -231,7 +135,16 @@ pub fn schemes_in(user: &Path) -> Vec<Scheme> {
     all
 }
 
-fn load(path: &Path) -> Result<Scheme, String> {
+/// The file [`schemes_in`] took the scheme `id` from; `None` for one that is only compiled in.
+pub fn scheme_file(dirs: &[PathBuf], id: &str) -> Option<PathBuf> {
+    dirs.iter()
+        .rev()
+        .map(|dir| dir.join(format!("{id}.yaml")))
+        .find(|file| from_file(file).is_ok())
+}
+
+/// The scheme in the file `path`, whose name without `.yaml` is its id.
+pub(crate) fn from_file(path: &Path) -> Result<Scheme, String> {
     let id = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -251,7 +164,7 @@ fn load(path: &Path) -> Result<Scheme, String> {
 }
 
 pub fn schemes() -> Vec<Scheme> {
-    schemes_in(&user_dir())
+    schemes_in(&scheme_dirs())
 }
 
 #[cfg(test)]
@@ -295,28 +208,30 @@ mod tests {
     }
 
     #[test]
-    fn every_builtin_parses_and_table_matches_folder() {
-        let mut files: Vec<String> =
-            std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/schemes"))
-                .unwrap()
-                .map(|e| e.unwrap().path())
-                .filter(|p| p.extension().is_some_and(|x| x == "yaml"))
-                .map(|p| p.file_stem().unwrap().to_str().unwrap().to_owned())
-                .collect();
-        files.sort();
-        let mut ids: Vec<&str> = BUILTIN.iter().map(|b| b.0).collect();
-        ids.sort();
-        assert_eq!(files, ids);
-        assert_eq!(ids.len(), 33);
+    fn every_file_of_the_checkout_parses() {
+        assert_eq!(BUILTIN.len(), 374);
+        assert!(BUILTIN.is_sorted_by_key(|b| b.0));
         for (id, text) in BUILTIN {
-            parse(id, text).unwrap();
+            parse(id, text).unwrap_or_else(|why| panic!("{id}: {why}"));
         }
+        assert_eq!(schemes_in(&[SOURCE.into()]).len(), BUILTIN.len());
+    }
+
+    #[test]
+    fn the_defaults_are_there_without_any_file() {
+        let all = schemes_in(&["/nonexistent/rustop-common".into()]);
+        let ids: Vec<&str> = all.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, [DEFAULT_ID, crate::DEFAULT_LIGHT_ID]);
+        assert_eq!(all[0], default_scheme());
+        let nord = Some(Path::new(SOURCE).join("nord.yaml"));
+        assert_eq!(scheme_file(&[SOURCE.into()], "nord"), nord);
+        assert_eq!(scheme_file(&[SOURCE.into()], "no-such"), None);
+        assert_eq!(scheme_file(&[], DEFAULT_ID), None);
     }
 
     #[test]
     fn default_is_builtin_and_dark() {
-        let all = schemes_in(Path::new("/nonexistent/rustop-common"));
-        assert!(all.iter().find(|s| s.id == DEFAULT_ID).unwrap().is_dark());
+        assert!(default_scheme().is_dark());
     }
 
     #[test]
@@ -344,9 +259,16 @@ mod tests {
             (NEW.to_owned() + &"#".repeat(100 << 10)).as_bytes(),
         );
 
-        let all = schemes_in(&dir);
+        let dirs = [SOURCE.into(), dir.clone()];
+        let all = schemes_in(&dirs);
+        let file = scheme_file(&dirs, "gruvbox-dark-medium");
+        assert_eq!(file, Some(dir.join("gruvbox-dark-medium.yaml")));
+        // A user file that cannot be read leaves the installed one in use.
+        std::fs::write(dir.join("nord.yaml"), "junk").unwrap();
+        let nord = Some(Path::new(SOURCE).join("nord.yaml"));
+        assert_eq!(scheme_file(&dirs, "nord"), nord);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(all.len(), 34);
+        assert_eq!(all.len(), BUILTIN.len() + 1);
         assert_eq!(
             all.iter()
                 .find(|s| s.id == "gruvbox-dark-medium")
