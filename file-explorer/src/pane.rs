@@ -872,7 +872,14 @@ impl Pane {
     pub fn keep_ordered(&mut self, wake: &(impl Fn() + Clone + Send + 'static)) {
         self.others.iter_mut().for_each(|other| other.keep_ordered(wake));
         match self.sorting.as_ref().map(Receiver::try_recv) {
-            Some(Ok((entries, ordered))) => self.arrange(Some(entries), Put::So(ordered)),
+            Some(Ok((entries, ordered))) => {
+                // As `ended` does where it puts them in order itself.
+                let found = self.ordered.by.is_none() && matches!(self.place, Place::Search { .. });
+                self.arrange(Some(entries), Put::So(ordered));
+                if found && self.focus.is_some() {
+                    self.scroll = Scroll::Focus;
+                }
+            }
             Some(Err(TryRecvError::Empty)) => return, // another order asked for meanwhile is the next one's
             // It panicked: left as they are, they are at least shown.
             Some(Err(TryRecvError::Disconnected)) => (self.sorting, self.ordered.by) = (None, Some(self.order())),
@@ -1670,6 +1677,26 @@ mod tests {
         assert!(ready(&mut p));
         p.go(folder("/e"));
         assert_eq!((p.sorting(), p.entries().len()), (false, 0));
+    }
+
+    #[test]
+    fn a_huge_search_that_ends_keeps_what_is_selected_in_view() {
+        let mut p = Pane::new(folder("/d"));
+        p.go(Place::Search { root: "/d".into(), text: "f".into(), contents: false });
+        p.found((0..=HUGE).rev().map(|i| Entry::bare(format!("/d/f{i}").into(), Kind::File)).collect());
+        p.click(0, NONE);
+        let (called, wake) = channel();
+        let done = move || {
+            let _ = called.send(());
+        };
+        p.keep_ordered(&done);
+        assert!(!p.sorting(), "not while it is still looking");
+        p.ended(None);
+        p.scroll = Scroll::Stay; // drawn
+        p.keep_ordered(&done);
+        wake.recv_timeout(Duration::from_secs(20)).unwrap();
+        p.keep_ordered(&done);
+        assert_eq!((shown(&p)[0], p.focused(), p.selected(), p.scroll), ("f0", Some(HUGE), vec![HUGE], Scroll::Focus));
     }
 
     #[test]
