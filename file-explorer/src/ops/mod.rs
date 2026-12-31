@@ -1,0 +1,251 @@
+//! What is done to files: copy, move, link, trash, restore, delete and new items. An operation runs as a job
+//! on a thread of its own, says how far it is, asks about what is in the way and what fails, can be paused
+//! and cancelled, and answers with the operation that undoes it. No egui: the window draws what a `Job` says.
+
+mod copy;
+mod run;
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use crate::trash;
+
+pub use run::run;
+
+/// One thing the user asked for. The pairs are (from, to), where `to` is the whole path it gets.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    Copy(Vec<(PathBuf, PathBuf)>),
+    Move(Vec<(PathBuf, PathBuf)>),
+    /// (what the link leads to, the link's own path).
+    Link(Vec<(PathBuf, PathBuf)>),
+    Trash(Vec<PathBuf>),
+    Restore(Vec<trash::Item>),
+    /// For good.
+    Delete(Vec<PathBuf>),
+    EmptyTrash,
+    NewFolder(PathBuf),
+    NewFile { path: PathBuf, template: Option<PathBuf> },
+}
+
+/// Each source under its own name in `folder`.
+pub fn into(sources: &[PathBuf], folder: &Path) -> Vec<(PathBuf, PathBuf)> {
+    sources.iter().filter_map(|source| Some((source.clone(), folder.join(source.file_name()?)))).collect()
+}
+
+/// "a.txt", or "3 items".
+fn what<'a>(mut paths: impl ExactSizeIterator<Item = &'a PathBuf>) -> String {
+    match paths.len() {
+        1 => paths.next().and_then(|path| path.file_name()).unwrap_or_default().to_string_lossy().into_owned(),
+        n => format!("{n} items"),
+    }
+}
+
+impl Op {
+    /// What a job of it is called: "Copying 3 items", "Moving a.txt".
+    pub fn title(&self) -> String {
+        match self {
+            Op::Copy(pairs) => format!("Copying {}", what(pairs.iter().map(|(from, _)| from))),
+            Op::Move(pairs) => match &pairs[..] {
+                [(from, to)] if from.parent() == to.parent() => format!("Renaming {}", what([from].into_iter())),
+                _ => format!("Moving {}", what(pairs.iter().map(|(from, _)| from))),
+            },
+            Op::Link(pairs) => format!("Linking {}", what(pairs.iter().map(|(from, _)| from))),
+            Op::Trash(paths) => format!("Moving {} to Trash", what(paths.iter())),
+            Op::Restore(items) => format!("Restoring {}", what(items.iter().map(|item| &item.original))),
+            Op::Delete(paths) => format!("Deleting {}", what(paths.iter())),
+            Op::EmptyTrash => "Emptying Trash".into(),
+            Op::NewFolder(path) | Op::NewFile { path, .. } => format!("Making {}", what([path].into_iter())),
+        }
+    }
+}
+
+/// How far a job is. `files` counts everything dealt with, folders too; a total is None until it is counted.
+#[derive(Clone, Debug, Default)]
+pub struct Progress {
+    pub files: u64,
+    pub files_total: Option<u64>,
+    pub bytes: u64,
+    pub bytes_total: Option<u64>,
+    pub current: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Question {
+    /// Something is at `to`. `merge`: both are folders, and Replace means "put what is in it into the other".
+    Conflict { from: PathBuf, to: PathBuf, merge: bool },
+    /// Retry, Skip or Cancel.
+    Failed { path: PathBuf, error: String },
+    /// Its file system has no Trash: Delete (for good), Skip or Cancel.
+    NoTrash { path: PathBuf },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Answer {
+    Replace,
+    Skip,
+    KeepBoth,
+    Retry,
+    Cancel,
+    /// For good; only `Question::NoTrash` takes it.
+    Delete,
+}
+
+/// How a job ended.
+#[derive(Debug, Default)]
+pub struct Done {
+    /// What the user named that is now at its new place, replaced and merged ones too: to select.
+    pub made: Vec<PathBuf>,
+    /// What undoes it. What was replaced or skipped is not in it.
+    pub inverse: Option<Op>,
+    /// What was left out, and why.
+    pub skipped: Vec<(PathBuf, String)>,
+    /// How many files were overwritten.
+    pub replaced: usize,
+    pub cancelled: bool,
+    /// Why nothing at all was done.
+    pub refused: Option<String>,
+}
+
+/// What a job needs to know of the system.
+pub struct Env {
+    pub trash: trash::Roots,
+}
+
+/// The one a job reports to and asks.
+pub trait Control {
+    fn progress(&self, p: &Progress);
+    /// Waits for the answer. The bool is "for all the rest" of that kind of question.
+    fn ask(&self, q: Question) -> (Answer, bool);
+    /// Waits while the job is paused. False when it is cancelled.
+    fn wait_if_paused(&self) -> bool;
+}
+
+#[derive(Default)]
+struct State {
+    progress: Progress,
+    question: Option<Question>,
+    answer: Option<(Answer, bool)>,
+    paused: bool,
+    cancelled: bool,
+    done: Option<Done>,
+    /// When the window was last woken for progress.
+    woke: Option<Instant>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Changes the state, and lets the job's thread and the window know.
+    fn set(&self, change: impl FnOnce(&mut State)) {
+        change(&mut self.state());
+        self.changed.notify_all();
+        (self.wake)();
+    }
+}
+
+impl Control for Shared {
+    fn progress(&self, p: &Progress) {
+        let mut state = self.state();
+        state.progress = p.clone();
+        // A job of many small files reports each: the window need not draw for every one.
+        if state.woke.is_none_or(|at| at.elapsed() >= Duration::from_millis(100)) {
+            state.woke = Some(Instant::now());
+            drop(state);
+            (self.wake)();
+        }
+    }
+
+    fn ask(&self, q: Question) -> (Answer, bool) {
+        self.set(|state| (state.question, state.answer) = (Some(q), None));
+        let mut state = self.state();
+        while state.answer.is_none() && !state.cancelled {
+            state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        state.question = None;
+        state.answer.take().filter(|_| !state.cancelled).unwrap_or((Answer::Cancel, false))
+    }
+
+    fn wait_if_paused(&self) -> bool {
+        let mut state = self.state();
+        while state.paused && !state.cancelled {
+            state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        !state.cancelled
+    }
+}
+
+/// A running operation, as the window holds it. Dropped, it is cancelled.
+pub struct Job {
+    pub id: u64,
+    pub title: String,
+    shared: Arc<Shared>,
+}
+
+/// Runs `op` on a thread of its own. `wake` is called after every change the window can show.
+pub fn start(op: Op, env: Env, wake: impl Fn() + Send + Sync + 'static) -> Job {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let shared = Arc::new(Shared { state: Mutex::default(), changed: Condvar::new(), wake: Box::new(wake) });
+    let job = Job { id: NEXT.fetch_add(1, Ordering::Relaxed), title: op.title(), shared: shared.clone() };
+    std::thread::spawn(move || {
+        let work = std::panic::AssertUnwindSafe(|| run(op, &env, &*shared));
+        // A job that never ends would stay in the window for ever. Not `refused`: some of it may be done.
+        let done = std::panic::catch_unwind(work).unwrap_or_else(|_| {
+            let why = "the operation stopped here on an error of the program's own; what it had done is not undone";
+            Done { skipped: vec![(shared.state().progress.current.clone(), why.into())], ..Done::default() }
+        });
+        shared.set(|state| state.done = Some(done));
+    });
+    job
+}
+
+impl Job {
+    pub fn progress(&self) -> Progress {
+        self.shared.state().progress.clone()
+    }
+
+    /// What it is waiting to be answered.
+    pub fn question(&self) -> Option<Question> {
+        self.shared.state().question.clone()
+    }
+
+    pub fn answer(&self, a: Answer, for_all: bool) {
+        self.shared.set(|state| state.answer = Some((a, for_all)));
+    }
+
+    pub fn paused(&self) -> bool {
+        self.shared.state().paused
+    }
+
+    pub fn set_paused(&self, p: bool) {
+        self.shared.set(|state| state.paused = p);
+    }
+
+    /// It stops at the next piece, and answers with what it had done.
+    pub fn cancel(&self) {
+        self.shared.set(|state| state.cancelled = true);
+    }
+
+    /// How it ended, once.
+    pub fn take_done(&mut self) -> Option<Done> {
+        self.shared.state().done.take()
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}

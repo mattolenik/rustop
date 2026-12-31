@@ -129,3 +129,104 @@ Limits
 - A mount that appears while the window keeps the focus is not in Devices until the focus comes back (Task 16).
 
 Not checked: a real mounted device in the sidebar; dragging a bookmark while the sidebar is scrolled; more than eight tabs on screen; the wheel over the tabs.
+## Task 7: Names and the Trash
+
+Decisions
+- **Which trash** goes by the mount, not `st_dev`: a file whose folder is on the same mount as the home trash goes there. Two mounts of one file system can share an `st_dev` and still refuse a rename. A btrfs subvolume inside a mount refuses one too: what is in a subvolume that is not mounted by itself gets `CrossesDevices` (a `shortcut:`).
+- **`CrossesDevices`** is the answer when the mount has no trash of the user's and none can be made (no permission, a read-only volume, something else under that name; or the rename says so). Any other failure keeps its own kind (no permission for the folder the file is in, a full disk): deleting for good is not the answer to all of them.
+- A mount's trash must be a real folder that belongs to the user, or it is neither used nor listed: on a shared volume somebody else could have made `.Trash-1000`, or a link of that name.
+- **Mounts inside a folder.** The system moves a mount along with the folder it is in, so `put` refuses a folder with anything mounted in it (`ResourceBusy`: do not offer Delete for that, it would delete what is on the mount). `remove` looks through the whole tree first and deletes nothing if a folder in it is on another file system (`ResourceBusy`). Task 8's own Delete needs the same care.
+- `restore` where a file is now in place of the old folder is `NotADirectory`, not `AlreadyExists`: only something at `to` itself is a conflict.
+- `put` refuses (`InvalidInput`) `/`, what is in that trash already, and a folder the trash is in. A path with a slash at the end is still the link, not its target. A path with `..` in it is resolved first; otherwise `original` is the path as given, links in it included.
+- **A stray file** in `files` without its info is never overwritten: the rename is `RENAME_NOREPLACE`, and the next name is tried.
+- **Long names.** Copies, links and trash names are cut to 255 bytes, the stem first, between UTF-8 letters. In the trash the limit is 245, so that `.trashinfo` fits; the original name is whole in the info file.
+- `directorysizes` holds what `du -B1` counts (blocks on the disk, a hard-linked file once), as the specification says, not the files' lengths. It is a cache, so failing to write it fails nothing.
+- `parse_info` answers None for a path with `..`. An absolute path in a mount's trash is accepted, though the specification only advises it for the home trash: restoring never overwrites, and From shows where it would go.
+
+Interfaces beyond the plan
+- `trash::rename_new(from, to)`: a rename that never replaces (`AlreadyExists`). Task 8 should use it for moves.
+- `names::insert(name, text, folder, max)`, `names::number(n)`, `names::MAX`. `both(name, 1, …)` is the name itself, so `free(dir, |n| both(name, n, folder))` works.
+- `rustop_common::dialog::files::places::mounts(text)`: every mount point and its type; `devices` uses it now.
+- `restore` can fail with `CrossesDevices` (to a folder on another file system, or an item another program copied into the home trash): Task 8 has to copy, then `remove`.
+- `restore` also takes the item's `directorysizes` line out. `parse_info`'s date is empty when there is none.
+
+Limits
+- `shortcut:` where the file system knows no `RENAME_NOREPLACE` (NFS, some FUSE), `rename_new` looks and then renames.
+- `put` measures a folder after moving it, with no progress and no cancel: a huge tree takes a while.
+- `remove` fails on a tree with a folder in it that is not writable, as `rm -rf` does, and on one with a btrfs subvolume in it.
+- `shortcut:` `remove` does not notice a bind mount of the same file system (`put` does), which only an item trashed by another program, or a mount made later, can have.
+- An info file whose path is broken is not listed, so Empty Trash will not delete what it belongs to.
+
+Not checked: another program reading these trashes (`gio trash` asks a daemon of the live session); a real removable volume, NFS or FAT; the fallback of `rename_new`.
+
+## Task 8: The operations
+
+Decisions
+- **One engine for copy, move, link and restore** (`ops/run.rs`): a thing is put at its place, and what is in the way or fails is asked about there. A restore is a move out of the Trash by that engine (conflicts, merging and another file system work as for any move), after which `trash::forget` takes the item's record away if its file is gone. `trash::restore` is not called by a job; it stays the plain form, and shares `trash::with_parents`.
+- **A move across file systems** goes file by file: each original is removed once its copy has its final name, each folder once it is empty (`rmdir`, never a recursive delete). So nothing is ever removed that was not copied, a file that turns up in the source meanwhile stays, and whatever was skipped is still where it was. Cancelled or skipped halfway, the folder is in two halves, both whole; the inverse has its pair, and running it asks to merge them.
+- **A move makes the folder its destination is in** if that is gone (for what the user named, not inside a tree), as a restore does, and takes it away again if the move fails. From the window only an inverse ever meets that: what undoes a merged move puts things back into the source folder, which went once it was empty, and does so in one step with no question. The cost: the folders a move made are not taken away by its inverse, so undoing such a move, or redoing such an undo, can leave an empty folder behind.
+- **An `Op`'s paths are rebuilt without a slash or a dot at the end** before anything else: with either, the system takes what a link leads to for the thing named.
+- **The inverse of a move has its pairs in the reverse order**, so that names shifted along (b to c, then a to b) go back with no question.
+- **A file's copy is closed with its error looked at** before it gets its name (a network file system may report a full disk only then), and in a move it is synced to the disk first, since the original goes next.
+- **Delete and Empty Trash can be paused and cancelled inside a folder**: `wait_if_paused` is asked at each thing in it, both while the folder is looked through for mounts and while it is deleted, and `Progress::current` says where it is. What is deleted when it is cancelled stays deleted.
+- **Replace is one rename**, so it never takes a folder away: a file onto a folder or a folder onto a file is skipped with a reason, also under "for all the rest". Two folders merge. Replace of the same file under another name (a hard link, or one folder mounted at two places) fails with a reason: a move would remove the original and its copy with it, a link would leave a link to itself. A folder merged with itself by another path fails the same way (a move would take its empty folders away), and "into itself" is also told by the inode of each folder the destination is in, which sees a second mount of the folder and a `..` after a link.
+- **Onto itself** (the same place once links in the folders' paths are followed): a move does nothing; a copy gets `names::copy`; a link gets `names::link`. So Duplicate is `Op::Copy(vec![(p, p)])` and Make link is `Op::Link(vec![(p, p)])`.
+- **Never into a mount.** A copy leaves a folder that something is mounted on as it is and names it in `skipped`; a move across file systems and Delete look through the whole tree first and fail (`Failed`, with where) if a mount is in it, having touched nothing. What the user named is itself gone into (copying a mounted volume's folder copies it), but not deleted. A mount is told by the system's mount id (`statx`), compared with that of the folder it is in, not by `st_dev`: a folder of the same file system mounted a second time (a bind mount) is a mount, through which Delete would empty the folder it shows, and a btrfs subvolume, which has a device of its own, is none. Task 7's two limits on this (`remove` and bind mounts, `remove` and subvolumes) are gone with it. `trash::put` still goes by the mount table.
+- **What is asked and what is not.** A conflict's Skip is the user's choice and is not in `skipped`; a failure's Skip is. A pipe, socket or device, a mount point in a tree and a file/folder Replace are skipped with their reason and no question: there is nothing to try again. "For all the rest" is kept per kind of question; Retry is never kept.
+- **`Done::made`** is what the user named that is now at its place: new, replaced and merged ones, to select. **`inverse`** has only what is at a place where nothing was, at the highest level this job made (inside a merged folder: the new things in it).
+- **`Progress::files`** counts everything dealt with, folders too, so that it meets `files_total`. A move within a file system counts each thing named as one (it is one rename) and no bytes; if such a move then merges, `files` passes the total. A job that got everything to its place waits for the count, which has no more to walk than the job had, so its last report is whole; one that was cancelled, or skipped or failed anything, stops the count as it ends.
+- New folder and New file say why they failed in `refused` (there is one thing and nothing to retry). A new file from a template has the template's mode and the time of now; a template that is a link is followed.
+- An error's words are the system's (`io::Error`'s text, with its "(os error 13)"), as for a listing.
+- `Job`: `wake` is called at once for a question, an answer, pause, cancel and the end, and at most every 100 ms for progress. Dropping a `Job` cancels it. If the engine ever panics the job ends instead of staying in the window, with one line in `skipped` at the path it had reached: not `refused`, since part of it may be done, and what was done is not in an inverse.
+
+Interfaces beyond the plan, or changed
+- **`Question::NoTrash { path }` and `Answer::Delete`.** `trash::put`'s `CrossesDevices` is asked as its own question (Delete for good, Skip, Cancel, each "for all the rest"), since only the engine knows the kind: `ResourceBusy` (something mounted in the folder) stays a plain `Failed`, which offers no Delete. **Undo must answer `NoTrash` with Skip itself** (undoing never deletes) and show `skipped`.
+- `trash::delete(path, go_on)`: deletes for good, as `remove` did for an item; `Op::Delete` and `trash::remove(item, go_on)` use it. `go_on` is asked at each thing with its path, and false stops (`Interrupted`). `trash::no_mounts(path)`, `trash::mount_at(path)`. `trash::forget(item)` is public. `trash::with_parents(to, put)`. They are the file system's rules more than the Trash's; they live there because `remove` needs them and `ops` builds on `trash`.
+- `Control::wait_if_paused` is asked once before each thing and after each piece of a file; a file that is cloned is one piece.
+- `ops/tests.rs` holds the tests. `trash::tests::{namespace, mount, bind, unmount}` are shared with them: `namespace("module::test")` runs the test again in a mount namespace of its own.
+
+Task 7's findings, fixed in `trash.rs`
+- `remove` compares with the mount of the folder the item is in, so a mount on the item itself is noticed (before, what was on it was deleted and only the last `rmdir` failed).
+- The walk goes by the open folder (`/proc/self/fd/N/name`), so a tree nested past 4096 bytes is checked and removed; one folder a level is open.
+- `Roots::system` reads the mount table lossily, and `put` compares the folder's lossy path with it: a mount point that is not text refuses more than it must, never less.
+- A failed `restore` takes away the folders it made (those that were missing before and are empty).
+
+Limits
+- `shortcut:` in a move across file systems the file is synced before its original goes, the folder it is in is not: a power cut in that moment can lose the new name.
+- `shortcut:` a rename that only changes the case of letters, on a file system where both are one name (FAT, exFAT), finds itself in the way: a Conflict is asked, and Replace then fails as "this file itself".
+- `shortcut:` holes in a file are filled where it cannot be cloned; extended attributes and ACLs are not copied; the copy belongs to the user; hard links become files of their own; a link's own times are not kept.
+- `shortcut:` on a kernel before 5.8, which has no mount ids, the device stands in and a bind mount is not noticed.
+- A read-only btrfs snapshot in a tree makes Delete fail when it gets there, with what came before it already deleted, as `rm -rf` does.
+- A copy goes by whole paths: a tree nested past 4096 bytes fails there (asked about, skipped). Deleting does not have this limit.
+- A process killed mid-file leaves its `.<name>.<random>.part`. Nothing waits for jobs when the window closes: whoever closes it should cancel them and wait for `take_done`.
+- `Op::Delete` of a path inside a trash deletes the file and leaves its info file (not listed, but litter). Task 14 should delete trashed items with `trash::remove`, as `EmptyTrash` does.
+- A folder cannot be replaced by a file or the other way round, even when the folder is empty.
+- Moving a tree with a pipe or device in it to another file system leaves those in the source (they are not made anew).
+
+Not checked: an error that a file system reports only at `close` or `fsync` (NFS, sshfs: none here to test with); FAT, NFS, XFS or a real removable volume; a copy of several GB with Pause on screen (Task 9 draws it); the read-and-write fallback for a kernel that refuses `copy_file_range` (it is the standard library's `io::copy`). Checked beyond the tests: all of them with the temp folder on btrfs, where files are cloned; there, a tree with a subvolume in it copied whole, the subvolume moved out, and all of it deleted; 508 real files copied and compared with `diff -r`; 64 MiB copied in 8 pieces with 13 read and 9 write calls, so in the kernel.
+
+## Tasks 10 and 11, the modules
+
+`clipboard.rs` and `rename.rs` without their windows: no command, menu or sheet uses them yet.
+
+Decisions beyond the plan: the clipboard
+- **The plain text has the names' own bytes**, no newline at the end (pasted into a terminal it runs nothing). A path that is not UTF-8 is then not valid as `text/plain;charset=utf-8`, which a strict program may refuse; the URIs carry it whole. `set_text` takes text, so Copy path of such a name can only be lossy.
+- **Exactly the five types are offered.** `wl-clipboard-rs` would add `STRING`, `UTF8_STRING` and `TEXT` holding the first text type, which is the list of URIs. `set_text` offers all its text types.
+- **`x-special/gnome-copied-files` that says neither cut nor copy, or has no local file, is passed over** for `text/uri-list`.
+- **Everything runs on a thread of its own with 2 seconds at the most** (`limited`), so a program that is frozen, no display, or a panic in the library ends as `None` or an error's text. Checked with a stopped `wl-copy`.
+- `clear` empties the clipboard whoever filled it: after a pasted cut, the caller should make sure that it still holds that cut.
+
+Decisions beyond the plan: renaming
+- `case: true` tells capitals from small letters. Without it any script's letters are compared, not only ASCII.
+- **A name that gets too long is not cut**: `clashes` says so. A number that passes the end of `u64` repeats and is a clash. An empty `name` in Number gives `009.jpg`, without a space before it.
+- Clashes go by the whole path, so items of several folders (search results) can be renamed together. Both of two that become one name are marked, also one of them that keeps its name.
+- **`order` puts what is in a folder before the folder**, and leaves out what does not change. A ring goes through `names::both` (`a 2.txt`), a name that is neither on the disk nor any item's new one: if a job stops halfway the file is still seen, under a name that says where it is from. `order` looks at the disk for it: not on the UI thread.
+- For Task 11's sheet: with a ring, `Op::Move` has one pair more than there are items, so its title and progress count one more and `Done::made` also has the temporary path, where nothing is by then. A `there` for `clashes` should use `symlink_metadata`, to see broken links.
+
+Limits
+- What was copied is served by this process: it goes from the clipboard when the program ends, unless a clipboard manager keeps it.
+- `shortcut:` a program that never hands over its files keeps one thread for each `get` until it ends.
+- A name that only changes the case of its letters is marked as a clash on a file system where both are one name (FAT, exFAT).
+- `clashes` does not see that `é` can be written in two ways (one letter, or a letter and an accent); nor does Replace.
+
+Not checked: pasting into and from Dolphin, Nautilus or Thunar (only `wl-copy` and `wl-paste`, off screen); an XWayland program.

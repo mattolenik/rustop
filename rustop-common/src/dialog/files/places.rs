@@ -110,16 +110,21 @@ fn unescape(field: &str) -> PathBuf {
     OsString::from_vec(bytes).into()
 }
 
+/// Every mount point and its file system's type, from the text of /proc/self/mountinfo.
+pub fn mounts(mountinfo: &str) -> impl Iterator<Item = (PathBuf, &str)> {
+    mountinfo.lines().filter_map(|line| {
+        let (mount, fs) = line.split_once(" - ")?;
+        Some((unescape(mount.split(' ').nth(4)?), fs.split(' ').next()?))
+    })
+}
+
 /// Mounted volumes a user expects to see, from the text of /proc/self/mountinfo:
 /// mount points under /run/media, /media and /mnt, and file systems of type cifs, nfs, nfs4, sshfs (fuse.sshfs).
 pub fn devices(mountinfo: &str) -> Vec<Place> {
     const PSEUDO: [&str; 8] = ["autofs", "proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "ramfs", "overlay"];
     const NETWORK: [&str; 5] = ["cifs", "nfs", "nfs4", "sshfs", "fuse.sshfs"];
     let mut found: Vec<Place> = Vec::new();
-    for line in mountinfo.lines() {
-        let Some((mount, fs)) = line.split_once(" - ") else { continue };
-        let (Some(point), Some(kind)) = (mount.split(' ').nth(4), fs.split(' ').next()) else { continue };
-        let path = unescape(point);
+    for (path, kind) in mounts(mountinfo) {
         let removable = ["/run/media", "/media", "/mnt"].iter().any(|base| path.starts_with(base) && path != Path::new(base));
         let system = path == Path::new("/") || path == Path::new("/home") || path.starts_with("/boot");
         if !system && !PSEUDO.contains(&kind) && (removable || NETWORK.contains(&kind)) && !found.iter().any(|p| p.path == path) {
