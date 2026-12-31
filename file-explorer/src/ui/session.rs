@@ -147,11 +147,17 @@ impl App {
         // Asked whether to stop the jobs and close, the user may say yes: what waits under that would be lost.
         let asks = matches!(self.sheet, Some(Sheet::Confirm(Confirm { then: Then::Close, .. })));
         self.session.closing.store(going || asks || self.closing, Ordering::Relaxed);
-        // Whoever asked for these was told that they are taken. Not what is still being looked at, nor what this window
-        // was itself started for: on a mount that hangs, each window that is closed would start the next.
+        // Whoever asked for these was told that they are taken. Not what this window was itself started for: on a mount
+        // that hangs, each window that is closed would start the next. Nor what was looked at for long without an answer;
+        // what waited behind as many of those as are looked at at once was not looked at at all.
         if going {
             let session = &mut self.session;
-            let waiting: Vec<Request> = session.found.drain(..).map(|(request, _)| request).chain(session.looking.drain(..).filter_map(|(request, _, found)| found.map(|_| request))).chain(session.asked.try_iter()).collect();
+            let mut begun = 0;
+            let looking = session.looking.drain(..).filter(|(_, since, found)| {
+                begun += found.is_none() as usize;
+                found.is_some() || begun > worker::AT_ONCE || since.elapsed() < IN_TURN
+            });
+            let waiting: Vec<Request> = session.found.drain(..).map(|(request, _)| request).chain(looking.map(|(request, ..)| request)).chain(session.asked.try_iter()).collect();
             let own = session.waits.take().map(|(_, first)| first);
             waiting.into_iter().filter(|request| Some(request) != own.as_ref()).for_each(|request| (self.session.pass_on)(request));
         }

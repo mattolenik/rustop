@@ -18,15 +18,29 @@ pub struct Keys {
     pub(super) held: Vec<Event>,
     /// Typed while a name was on its way to its item, or its field on its way to the keyboard: for what comes after that.
     pub(super) for_name: Vec<Event>,
-    /// Since when the name is on its way; and whether it is that of something still to be made.
-    pub(super) since: Option<Instant>,
+    /// While a job is waited for.
+    pub(super) clock: Option<Clock>,
+    /// They are for the name of something still to be made.
     made: bool,
     /// So many events were left for a frame that has not been drawn: a hidden window has none, and gets them again.
     left: usize,
 }
 
-/// The keys wait so long for a name at the most: what gives it may be on a mount that hangs.
+/// The keys wait so long for a job at the most, which may be on a mount that hangs.
 const NAME_WITHIN: Duration = Duration::from_secs(5);
+/// After that what is still typed for the name is dropped, until so long nothing is typed.
+const PAUSE: Duration = Duration::from_secs(1);
+
+/// How long a job has been waited for, and what came of it.
+pub(super) struct Clock {
+    pub(super) since: Instant,
+    /// When a key was dropped last, since the job took too long.
+    pub(super) dropped: Option<Instant>,
+    /// The keys are commands again, though it still runs.
+    free: bool,
+    /// What the status row was told of it.
+    told: Option<String>,
+}
 
 /// What the keys wait for.
 #[derive(Clone, Copy, PartialEq)]
@@ -154,52 +168,75 @@ impl App {
     /// Takes out of the events those that wait for a name, or puts them back before the others once it is there. What
     /// was typed for a name that does not come is dropped: it was meant as no command.
     fn for_name(&mut self, all: Vec<Event>) -> Vec<Event> {
-        let up = |event: &Event| matches!(event, Event::Key { pressed: false, .. });
         let wait = self.name_on_its_way();
-        let since = wait.map(|_| *self.keys.since.get_or_insert_with(Instant::now));
-        if since.is_none() && self.sheet.is_none() {
-            self.keys.since = None;
-            // What was to be made is not there, or is not to be named.
-            let named = self.tabs.pane().renaming.is_some();
-            if std::mem::take(&mut self.keys.made) && !named {
-                self.keys.for_name.retain(up);
-            }
+        let job = matches!(wait, Some(Wait::Job | Wait::Made));
+        if !job && let Some(Clock { told: Some(told), .. }) = self.keys.clock.take() {
+            // It has answered after all.
+            self.said.take_if(|(said, _)| *said == told);
         }
-        self.keys.made |= wait == Some(Wait::Made);
         // By a press the user turns to something else, and by Escape or Ctrl+Q gives up what was typed.
         let leaves = |event: &Event| match event {
             Event::PointerButton { pressed: true, .. } => true,
-            Event::Key { key, pressed: true, modifiers, .. } => matches!(wait, Some(Wait::Job | Wait::Made)) && matches!(cmd::for_key(*key, *modifiers), Some(Cmd::Escape | Cmd::Quit)),
+            Event::Key { key, pressed: true, modifiers, .. } => job && matches!(cmd::for_key(*key, *modifiers), Some(Cmd::Escape | Cmd::Quit)),
             _ => false,
         };
         let left = all.iter().rposition(leaves);
-        if left.is_some() {
-            self.keys.for_name.retain(up);
+        // What was to be made is not there, or is not to be named.
+        let lost = wait.is_none() && self.sheet.is_none() && std::mem::take(&mut self.keys.made) && self.tabs.pane().renaming.is_none();
+        self.keys.made |= wait == Some(Wait::Made);
+        let mut others = if left.is_some() || lost { self.drop_typed() } else { Vec::new() };
+        if wait.is_none() {
+            if self.sheet.is_none() {
+                others.append(&mut self.keys.for_name);
+            }
+            others.extend(all);
+            return others;
         }
-        match since {
-            Some(since) if since.elapsed() < NAME_WITHIN => {
-                let mut others = Vec::new();
-                for (n, event) in all.into_iter().enumerate() {
-                    if !of_keyboard(&event) || leaves(&event) {
-                        others.push(event);
-                    } else if left.is_none_or(|left| n > left) || up(&event) {
-                        self.keys.for_name.push(event);
-                    }
-                }
-                others
+        let late = job && self.keys.clock.get_or_insert_with(|| Clock { since: Instant::now(), dropped: None, free: false, told: None }).since.elapsed() >= NAME_WITHIN;
+        if late && !self.keys.for_name.is_empty() {
+            others.append(&mut self.drop_typed());
+            self.too_late();
+        }
+        for (n, event) in all.into_iter().enumerate() {
+            let clock = self.keys.clock.as_mut().filter(|_| late);
+            if leaves(&event) {
+                clock.into_iter().for_each(|clock| clock.free = true);
+                others.push(event);
+            } else if !of_keyboard(&event) {
+                others.push(event);
+            } else if let Event::Key { key, pressed: false, .. } = &event {
+                // Behind its press if that waits; else egui has seen the press, and would take the key for held.
+                let waits = self.keys.for_name.iter().any(|held| matches!(held, Event::Key { key: other, pressed: true, .. } if other == key));
+                if waits { self.keys.for_name.push(event) } else { others.push(event) }
+            } else if left.is_some_and(|left| n < left) {
+                // Given up.
+            } else if let Some(clock) = clock {
+                clock.free |= clock.dropped.is_some_and(|last| last.elapsed() >= PAUSE);
+                if clock.free { others.push(event) } else { self.too_late() }
+            } else {
+                self.keys.for_name.push(event);
             }
-            _ if self.sheet.is_some() => all,
-            _ => {
-                if since.is_some() && !self.keys.for_name.iter().all(up) {
-                    self.keys.for_name.retain(up);
-                    let folder = title(self.tabs.pane().place(), &self.roots.home);
-                    self.say(format!("“{folder}” does not answer: what was typed is dropped"));
-                    self.news = FAILED;
-                }
-                let mut before = std::mem::take(&mut self.keys.for_name);
-                before.extend(all);
-                before
-            }
+        }
+        others
+    }
+
+    /// Forgets what was typed for a name. The answer is the keys let go among that: egui may have seen them pressed.
+    fn drop_typed(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.keys.for_name).into_iter().filter(|event| matches!(event, Event::Key { pressed: false, .. })).collect()
+    }
+
+    /// A key was dropped since the job takes too long: that is said, once.
+    fn too_late(&mut self) {
+        let Some(clock) = &mut self.keys.clock else { return };
+        clock.dropped = Some(Instant::now());
+        if clock.told.is_some() {
+            return;
+        }
+        let folder = title(self.tabs.pane().place(), &self.roots.home);
+        self.say(format!("“{folder}” does not answer: what was typed is dropped"));
+        self.news = FAILED;
+        if let Some(clock) = &mut self.keys.clock {
+            clock.told = self.said.as_ref().map(|(said, _)| said.clone());
         }
     }
 
@@ -228,8 +265,8 @@ impl App {
 
     /// When it is to be said that the name does not come, if keys wait for it.
     pub(super) fn name_due(&self) -> Option<Duration> {
-        let since = self.keys.since.filter(|_| !self.keys.for_name.is_empty() && self.name_on_its_way().is_some())?;
-        Some(NAME_WITHIN.saturating_sub(since.elapsed()))
+        let clock = self.keys.clock.as_ref().filter(|_| !self.keys.for_name.is_empty())?;
+        Some(NAME_WITHIN.saturating_sub(clock.since.elapsed()))
     }
 
     /// The field of a name that is given, or left as it was, lets go of the keyboard at once: egui would leave it that

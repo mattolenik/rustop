@@ -397,8 +397,19 @@ fn what_gives_no_answer_is_not_passed_on_from_window_to_window() {
     w.draw(Vec::new(), NONE);
     assert_eq!(w.app.waiting(), Some("Too many folders do not answer: what was asked for waits"));
     hidden(&mut w, true);
-    assert_eq!(*passed.lock().unwrap(), []);
-    // Nor is what the window was itself started for, answered or not.
+    let never_begun = [worker::AT_ONCE, worker::AT_ONCE + 1].map(|n| Request::Select(vec![format!("/hangs/{n}").into()]));
+    assert_eq!(std::mem::take(&mut *passed.lock().unwrap()), never_begun);
+    // One taken a moment before is passed on, whatever it asks for.
+    let mut w = Window::new("asked-just-now", &[]);
+    let to = asker(&mut w);
+    hand_over(&mut w);
+    let path = vec!["/hangs/x".into()];
+    let requests = [Request::Open(path.clone()), Request::Select(path.clone()), Request::Properties(path)];
+    requests.iter().for_each(|request| to.send(request.clone()).unwrap());
+    w.draw(Vec::new(), NONE);
+    hidden(&mut w, true);
+    assert_eq!(std::mem::take(&mut *passed.lock().unwrap()), requests);
+    // Not is what the window was itself started for, answered or not.
     for (name, path) in [("first-hangs", "/hangs/x"), ("first-answers", "/")] {
         let mut w = Window::new(name, &[]);
         hand_over(&mut w);

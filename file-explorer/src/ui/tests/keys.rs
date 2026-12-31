@@ -346,18 +346,112 @@ fn a_job_that_hangs_does_not_keep_the_keyboard() {
     w.draw(Vec::new(), NONE);
     assert!(w.app.sheet.is_some(), "it asks whether to stop the job");
 
-    // After a while it is said, what was typed is dropped, and the keys are commands again. So it is with a rename.
-    for mut w in [slow_make("hang-long"), slow_rename("hang-rename")] {
-        typed_slowly(&mut w, vec![text("s"), key(Key::Delete, NONE)]);
+    // Pressed twice it is two presses: the filter goes, and then what is selected.
+    let mut w = slow_make("hang-escape-twice");
+    w.run(Cmd::Filter);
+    w.app.tabs.pane_mut().set_filter("txt");
+    w.app.elsewhere(); // the view has the keyboard
+    w.draw(Vec::new(), NONE);
+    for _ in 0..2 {
+        w.press(NONE, Key::Escape);
+    }
+    assert_eq!((w.app.tabs.pane().filtering, w.shown()), (false, at("", &[])));
+    // And a sheet that comes after it hears it.
+    w.press(CTRL, Key::Q);
+    w.time += 1.0;
+    w.draw(Vec::new(), NONE);
+    assert!(w.app.sheet.is_some());
+    w.press(NONE, Key::Escape);
+    assert!(w.app.sheet.is_none());
+}
+
+const DROPPED: &str = "“Home” does not answer: what was typed is dropped";
+
+/// The job has been waited for so much longer.
+fn waited(w: &mut Window, secs: u64) {
+    let since = &mut w.app.keys.clock.as_mut().unwrap().since;
+    *since = since.checked_sub(Duration::from_secs(secs)).unwrap();
+}
+
+/// Nothing was typed for a while.
+fn paused(w: &mut Window) {
+    let last = w.app.keys.clock.as_mut().unwrap().dropped.as_mut().unwrap();
+    *last = last.checked_sub(Duration::from_secs(1)).unwrap();
+}
+
+#[test]
+fn what_is_typed_on_for_a_name_that_takes_too_long_is_no_command() {
+    let slow = |tag: &str| [slow_make(&format!("{tag}-make")), slow_rename(&format!("{tag}-rename"))];
+    for mut w in slow("typed-on") {
+        typed_slowly(&mut w, vec![text("m"), text("y")]);
         assert_eq!((w.app.keys.for_name.len(), said(&w)), (2, ""));
-        let since = w.app.keys.since.as_mut().unwrap();
-        *since = since.checked_sub(Duration::from_secs(10)).unwrap();
+        waited(&mut w, 10);
+        typed_slowly(&mut w, vec![text("s"), text("u"), text("b"), key(Key::Enter, NONE)]);
         w.draw(Vec::new(), NONE);
-        w.draw(Vec::new(), NONE);
-        assert_eq!((w.shown(), said(&w)), (at("", &["a.txt"]), "“Home” does not answer: what was typed is dropped"));
-        w.draw(vec![key(Key::ArrowDown, NONE)], NONE);
+        assert_eq!((w.shown(), said(&w)), (at("", &["a.txt"]), DROPPED));
+        // After a pause they are commands again.
+        paused(&mut w);
+        typed_slowly(&mut w, vec![key(Key::ArrowDown, NONE)]);
         assert_eq!(w.shown(), at("", &["b.txt"]));
     }
+    // Also where nothing was typed before.
+    for mut w in slow("typed-late") {
+        w.draw(Vec::new(), NONE);
+        waited(&mut w, 10);
+        w.draw(Vec::new(), NONE);
+        assert_eq!(said(&w), "");
+        typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+        w.draw(Vec::new(), NONE);
+        assert_eq!((w.shown(), said(&w)), (at("", &["a.txt"]), DROPPED));
+        assert!(w.home.join("b.txt").exists() && w.home.join("a.txt").exists());
+        // Escape gives it up, and what comes after that is a command at once.
+        burst(&mut w, vec![key(Key::Escape, NONE), key(Key::Home, NONE)]);
+        assert_eq!(w.shown(), at("", &["sub"]));
+    }
+    // It ends after all: the field is as it would have been, and nothing is said of an answer that did not come.
+    let mut w = slow_make("typed-ends");
+    typed_slowly(&mut w, vec![text("m")]);
+    waited(&mut w, 10);
+    typed_slowly(&mut w, vec![text("y")]);
+    assert_eq!(said(&w), DROPPED);
+    w.app.jobs[0].rename = false;
+    w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
+    w.draw(Vec::new(), NONE);
+    w.draw(Vec::new(), NONE);
+    assert_eq!((typed(&w), said(&w)), (Some("sub"), ""));
+    w.type_text("new");
+    assert_eq!(typed(&w), Some("new"));
+}
+
+#[test]
+fn the_time_under_a_sheet_and_that_of_a_field_do_not_count() {
+    for mut w in [slow_make("sheet-make"), slow_rename("sheet-rename")] {
+        typed_slowly(&mut w, vec![text("m")]);
+        waited(&mut w, 10);
+        w.app.confirm(sheets::Confirm { title: "?".into(), detail: "", no: "No", yes: "Yes", enter_is_yes: false, then: sheets::Then::Close });
+        w.draw(Vec::new(), NONE);
+        w.app.sheet = None;
+        for _ in 0..3 {
+            w.draw(Vec::new(), NONE);
+        }
+        typed_slowly(&mut w, vec![key(Key::ArrowDown, NONE)]);
+        assert_eq!((w.shown(), said(&w), w.app.keys.for_name.len()), (at("", &["a.txt"]), "", 2));
+    }
+    // Listed while the sheet was there: its field has what was typed for it.
+    let mut w = slow_make("sheet-field");
+    typed_slowly(&mut w, vec![text("m")]);
+    waited(&mut w, 10);
+    w.app.confirm(sheets::Confirm { title: "?".into(), detail: "", no: "No", yes: "Yes", enter_is_yes: false, then: sheets::Then::Close });
+    w.draw(Vec::new(), NONE);
+    w.app.jobs[0].rename = false;
+    w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
+    w.draw(Vec::new(), NONE);
+    w.app.sheet = None;
+    for _ in 0..4 {
+        w.draw(Vec::new(), NONE);
+    }
+    // (Behind the name: egui marks nothing in a field that was first drawn without the keyboard, under the sheet.)
+    assert_eq!((typed(&w), said(&w)), (Some("subm"), ""));
 }
 
 #[test]
