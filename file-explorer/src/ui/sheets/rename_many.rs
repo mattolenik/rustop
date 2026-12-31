@@ -14,7 +14,6 @@ use crate::entry::Kind;
 use crate::names::one_line;
 use crate::ops::Op;
 use crate::pane::Pane;
-use crate::place::Place;
 use crate::rename::{self, Rule};
 use crate::worker::{Req, Unfit};
 
@@ -230,8 +229,7 @@ fn list(ui: &mut egui::Ui, many: &RenameMany, changed: bool) {
 impl App {
     /// F2 with several selected: the sheet for their names.
     pub(in super::super) fn rename_many(&mut self) {
-        // What is in the Trash keeps the names it was deleted under.
-        if *self.tabs.pane().place() != Place::Trash && !self.name_waits(None) {
+        if !self.name_waits(None) {
             self.open(Sheet::RenameMany(RenameMany::new(self.tabs.pane())));
         }
     }

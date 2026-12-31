@@ -8,6 +8,7 @@ use std::fs;
 mod clip;
 mod ops;
 mod names;
+mod trashed;
 
 /// A window without a screen, in a home of its own with `sub/` (`deep/`, `f.txt`, `.dot`) and
 /// `a.txt`; in `sub/deep/`, `listed`, which its `.hidden` file names, and `broken`, a link to nowhere.
@@ -56,12 +57,9 @@ impl Window {
         let home = dir.join("home");
         let launch = crate::args::parse(args.iter().map(OsString::from), &home);
         let roots = Roots { home: home.clone(), config: dir.join("config"), state: dir.join("state") };
-        let mut app = App::with(egui::Context::default(), roots, dir.join("cache"), launch);
+        // (Its Trash is `Trash` in `dir`: `trash::Roots::of`.)
+        let app = App::with(egui::Context::default(), roots, dir.join("cache"), launch);
         app.ctx.enable_accesskit();
-        // A Trash of its own, and for whatever file system the files are on: never the real one, nor one at a mount's top.
-        let trash = dir.join("Trash");
-        // SAFETY: only reads the process's own id.
-        app.trash = Box::new(move || trash::Roots { home: trash.clone(), mountinfo: String::new(), uid: unsafe { libc::geteuid() } });
         let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), focused: true, asked: Vec::new(), copied: None, labels: Vec::new(), _dir: Dir(dir) };
         window.settle();
         window
@@ -237,9 +235,9 @@ fn moving_around() {
     assert_eq!(w.shown(), at("sub", &[]));
     w.run(Cmd::Home);
     assert_eq!(w.shown(), at("", &[]));
-    // A place that is not built yet says so, and is left like any other.
+    // A place that is no folder is left like any other.
     w.run(Cmd::Go(Place::Trash));
-    assert_eq!(w.app.tabs.pane().error(), Some("not built yet"));
+    assert_eq!((w.names(), w.app.tabs.pane().error()), (vec![], None));
     w.run(Cmd::Back);
     w.run(Cmd::Go(Place::Folder(w.home.join("sub/deep"))));
     assert_eq!(w.shown(), at("sub/deep", &[]));

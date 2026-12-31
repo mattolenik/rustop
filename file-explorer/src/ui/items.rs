@@ -200,6 +200,8 @@ fn nothing(pane: &Pane) -> Option<String> {
         Place::Search { text, contents: false, .. } => Some(format!("No names contain “{text}”")),
         Place::Search { text, .. } => Some(format!("No names or files contain “{text}”")),
         Place::Recent => Some("No recent files".into()),
+        // (There may be broken things in it, which the strip over it tells of.)
+        Place::Trash => Some("Nothing to restore".into()),
         _ => None,
     }
 }

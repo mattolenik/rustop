@@ -15,6 +15,7 @@ use super::sheets::{Confirm, Then};
 use crate::names;
 use crate::ops::{self, Answer, Done, Env, Job, Op, Progress, Question};
 use crate::place::Place;
+use crate::trash;
 use crate::worker::Req;
 
 /// So many operations can be undone, and as many done again.
@@ -120,7 +121,7 @@ impl App {
         let takes = op.takes();
         let ctx = self.ctx.clone();
         // The trashes are looked up for each job: what is mounted changes.
-        let job = ops::start(op, Env { trash: (self.trash)() }, move || ctx.request_repaint());
+        let job = ops::start(op, Env { trash: trash::Roots::of(&self.roots) }, move || ctx.request_repaint());
         let id = job.id;
         self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None });
         id
@@ -325,6 +326,7 @@ impl App {
         self.list(|pane| *pane.place() != Place::Recent);
         // A volume is fuller or emptier now: the free space of the status row and the devices' bars.
         self.ask(Req::Sidebar);
+        self.ask(Req::InTrash);
         // Last: a new job, with the other one's end on the stack before it.
         if let Some(folder) = into {
             let id = self.start(Op::Move(ops::into(&fill, &folder)));

@@ -1,0 +1,247 @@
+//! The Trash as a place, in a window with a Trash of its own.
+
+use super::ops::{asks, ends, lists, select, until};
+use super::*;
+use crate::pane::View;
+use sheets::Sheet;
+
+const NONE: Modifiers = Modifiers::NONE;
+const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+const SHIFT: Modifiers = Modifiers::SHIFT;
+
+fn said(w: &Window) -> &str {
+    w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
+}
+
+fn question(w: &Window) -> String {
+    match &w.app.sheet {
+        Some(Sheet::Confirm(confirm)) => confirm.title.clone(),
+        Some(Sheet::Asked(asked)) => asked.title(),
+        _ => String::new(),
+    }
+}
+
+fn trash_folder(w: &Window) -> PathBuf {
+    w.home.parent().unwrap().join("Trash")
+}
+
+/// How many names the Trash's `files` and `info` have.
+fn held(w: &Window) -> (usize, usize) {
+    let count = |sub: &str| fs::read_dir(trash_folder(w).join(sub)).into_iter().flatten().count();
+    (count("files"), count("info"))
+}
+
+/// Trashes these as another program would, each so many seconds after the one before, and shows the Trash.
+fn trashed(tag: &str, paths: &[&str]) -> Window {
+    let mut w = Window::new(tag, &[]);
+    let roots = trash::Roots::of(&w.app.roots);
+    assert_eq!(roots.home, trash_folder(&w));
+    for (i, path) in paths.iter().enumerate() {
+        let at = std::time::SystemTime::now() - Duration::from_secs(100 - i as u64);
+        trash::put(&w.home.join(path), &roots, at).unwrap();
+    }
+    w.run(Cmd::Go(Place::Trash));
+    w
+}
+
+fn labels(items: &[menu::MenuItem]) -> Vec<String> {
+    let label = |item: &menu::MenuItem| match item {
+        menu::MenuItem::Cmd { label, enabled, .. } => format!("{label}{}", if *enabled { "" } else { " (off)" }),
+        menu::MenuItem::Separator => "-".into(),
+        menu::MenuItem::Sub(label, _) => format!("{label} ▸"),
+    };
+    items.iter().map(label).collect()
+}
+
+#[test]
+fn what_was_deleted_last_is_first_and_goes_back_to_where_it_was() {
+    let mut w = trashed("trash-view", &["a.txt", "sub/deep", "sub/f.txt"]);
+    // The folders' own order and view are left alone.
+    assert_eq!((w.names(), w.app.tabs.pane().view), (vec!["f.txt".into(), "deep".into(), "a.txt".into()], View::List));
+    let from = w.home.join("sub").display().to_string();
+    assert!(w.find("From").is_some() && w.find("Deleted").is_some());
+    assert!(w.labels.iter().any(|(label, _)| label.starts_with(&format!("f.txt, {from}, "))), "{:?}", w.labels);
+
+    // The button is the selection's: with none it does nothing.
+    w.click("Restore", PointerButton::Primary, NONE);
+    assert_eq!(w.app.jobs.len(), 0);
+    select(&mut w, &["f.txt", "deep"]);
+    w.click("Restore", PointerButton::Primary, NONE);
+    lists(&mut w, &["a.txt"]);
+    assert_eq!((said(&w), w.app.offers_undo, held(&w)), ("Restored 2 items", true, (1, 1)));
+    assert!(w.home.join("sub/f.txt").is_file() && w.home.join("sub/deep").is_dir());
+    // Undone, they are in the Trash again, and it shows them.
+    w.press(CTRL, Key::Z);
+    until(&mut w, "both are back in the Trash", |app| app.running() == 0 && app.tabs.pane().entries().len() == 3);
+    assert!(!w.home.join("sub/f.txt").exists());
+
+    // Undo of a trash, from the folder it came from.
+    w.run(Cmd::Home);
+    w.run(Cmd::NewFile(None));
+    lists(&mut w, &["sub", "New file"]);
+    w.press(NONE, Key::Escape);
+    select(&mut w, &["New file"]);
+    w.press(NONE, Key::Delete);
+    lists(&mut w, &["sub"]);
+    w.press(CTRL, Key::Z);
+    lists(&mut w, &["sub", "New file"]);
+}
+
+#[test]
+fn what_is_at_the_old_place_by_now_is_asked_about() {
+    let mut w = trashed("trash-conflict", &["a.txt"]);
+    fs::write(w.home.join("a.txt"), "new").unwrap();
+    for (button, left, texts) in [("Skip", 1, vec!["new"]), ("Keep both", 0, vec!["new", ""])] {
+        select(&mut w, &["a.txt"]);
+        w.run(Cmd::Restore);
+        asks(&mut w);
+        assert_eq!(question(&w), "“a.txt” is already in “home”");
+        w.click(button, PointerButton::Primary, NONE);
+        ends(&mut w);
+        assert_eq!((w.names().len(), held(&w)), (left, (left, left)), "{button}");
+        let there: Vec<String> = ["a.txt", "a 2.txt"].iter().filter_map(|name| fs::read_to_string(w.home.join(name)).ok()).collect();
+        assert_eq!(there, texts, "{button}");
+    }
+}
+
+#[test]
+fn deleting_there_is_for_good_and_asked_first() {
+    let mut w = trashed("trash-delete", &["a.txt", "sub"]);
+    fs::write(w.home.join("a.txt"), "another").unwrap();
+    trash::put(&w.home.join("a.txt"), &trash::Roots::of(&w.app.roots), std::time::SystemTime::now()).unwrap();
+    // Told by the watcher: nothing was asked for.
+    until(&mut w, "it is listed", |app| app.tabs.pane().entries().len() == 3);
+    assert_eq!(w.names(), ["a.txt", "sub", "a.txt"]);
+    // By the name it had, not the one it has in the Trash; and Enter gives it up.
+    w.app.tabs.pane_mut().click(0, Default::default());
+    for (mods, key) in [(NONE, Key::Delete), (SHIFT, Key::Delete)] {
+        w.press(mods, key);
+        asks(&mut w);
+        assert_eq!(question(&w), "Delete “a.txt” for good?");
+        w.press(NONE, Key::Enter);
+        assert_eq!((w.app.jobs.len(), held(&w)), (0, (3, 3)));
+    }
+    w.press(NONE, Key::Delete);
+    asks(&mut w);
+    w.click("Delete", PointerButton::Primary, NONE);
+    lists(&mut w, &["sub", "a.txt"]);
+    // The record went with it, and there is no undo.
+    assert_eq!((held(&w), said(&w), w.app.undo.len()), ((2, 2), "Deleted a.txt", 0));
+    assert_eq!(fs::read_to_string(trash_folder(&w).join("files/a.txt")).unwrap(), "", "the other of that name stays");
+}
+
+#[test]
+fn emptying_says_how_many_and_takes_what_is_not_listed_too() {
+    let mut w = trashed("trash-empty", &["a.txt", "sub/f.txt"]);
+    let trash = trash_folder(&w);
+    fs::write(trash.join("files/stray"), "").unwrap();
+    fs::write(trash.join("info/alone.trashinfo"), "").unwrap();
+    until(&mut w, "it is counted", |app| app.trash_count == 4);
+    assert_eq!(w.names().len(), 2);
+    assert!(w.find("2 more items can't be restored: Empty Trash deletes them too").is_some());
+    w.click("Empty Trash", PointerButton::Primary, NONE);
+    asks(&mut w);
+    assert_eq!(question(&w), "Delete 4 items in the Trash for good?");
+    // What comes while it is asked is not among them.
+    trash::put(&w.home.join("sub"), &trash::Roots::of(&w.app.roots), std::time::SystemTime::now()).unwrap();
+    // The button of the strip under the sheet has the same name.
+    let yes = *w.labels_named("Empty Trash").iter().max_by_key(|rect| rect.top() as i32).unwrap();
+    w.click_at(yes.center(), PointerButton::Primary, NONE);
+    lists(&mut w, &["sub"]);
+    assert_eq!((held(&w), said(&w)), ((1, 1), "Emptied Trash"));
+    // Without the question, if that is how it is set; from any place, as a command.
+    w.app.settings.confirm_empty = false;
+    w.run(Cmd::Home);
+    w.run(Cmd::EmptyTrash);
+    until(&mut w, "it is empty", |app| app.trash_count == 0 && app.running() == 0);
+    assert_eq!((held(&w), w.app.sheet.is_none()), ((0, 0), true));
+    w.run(Cmd::EmptyTrash);
+    until(&mut w, "it says so", |app| app.said.as_ref().is_some_and(|(what, _)| what == "The Trash is empty"));
+    w.run(Cmd::Go(Place::Trash));
+    assert_eq!((w.names(), w.app.tabs.pane().error()), (vec![], None));
+}
+
+#[test]
+fn what_is_in_the_trash_is_not_changed() {
+    let mut w = trashed("trash-read-only", &["a.txt", "sub"]);
+    let sort = ["Select all", "Select matching…", "-", "Sort by ▸", "Group by ▸"];
+    assert_eq!(labels(&menu::context(&w.app, false)), [&["Empty Trash", "-"][..], &sort].concat());
+    let main = |w: &Window| labels(&menu::main(&w.app)).contains(&"New folder".to_string());
+    assert!(!main(&w));
+    select(&mut w, &["a.txt"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look", "-", "Copy", "Copy path", "-", "Restore", "-", "Delete…"]);
+    w.press(NONE, Key::Enter);
+    assert_eq!(said(&w), "Restore it to open it");
+    let refused = [Cmd::NewFolder, Cmd::NewFile(None), Cmd::NewFolderWithSelection, Cmd::Rename, Cmd::Duplicate, Cmd::MakeLink, Cmd::MoveToOther, Cmd::Cut, Cmd::Paste];
+    let refuses = |w: &mut Window, cmds: &[Cmd]| {
+        for cmd in cmds {
+            w.app.said = None;
+            w.run(cmd.clone());
+            assert_eq!((said(w), w.app.jobs.len(), w.app.sheet.is_none(), ops::typed(w)), ("What is in the Trash can't be changed: restore it first", 0, true, None), "{cmd:?}");
+        }
+    };
+    refuses(&mut w, &refused);
+
+    // A trashed folder is opened, by its real path, and only looked at: there nothing is deleted either.
+    select(&mut w, &["sub"]);
+    w.press(NONE, Key::Enter);
+    assert_eq!((w.names(), w.app.tabs.pane().place()), (vec!["deep".into(), "f.txt".into()], &Place::Folder(trash_folder(&w).join("files/sub"))));
+    assert!(!main(&w) && w.find("Restore").is_none());
+    assert_eq!(labels(&menu::context(&w.app, false)), sort);
+    select(&mut w, &["f.txt"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look", "-", "Copy", "Copy path"]);
+    refuses(&mut w, &refused);
+    refuses(&mut w, &[Cmd::Trash, Cmd::Delete]);
+    assert!(w.app.jobs.is_empty() && trash_folder(&w).join("files/sub/f.txt").is_file());
+    // Deleted by another program, it leads to the Trash, not to the folder that keeps what is in it.
+    fs::remove_dir_all(trash_folder(&w).join("files/sub")).unwrap();
+    until(&mut w, "the Trash is shown", |app| *app.tabs.pane().place() == Place::Trash && !app.tabs.pane().loading());
+}
+
+#[test]
+fn a_copy_out_of_the_trash_has_the_name_it_had() {
+    let mut w = trashed("trash-copy", &["a.txt"]);
+    fs::write(w.home.join("a.txt"), "second").unwrap();
+    trash::put(&w.home.join("a.txt"), &trash::Roots::of(&w.app.roots), std::time::SystemTime::now()).unwrap();
+    until(&mut w, "both are listed", |app| app.tabs.pane().entries().len() == 2);
+    w.run(Cmd::Split);
+    w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
+    w.run(Cmd::OtherPane);
+    w.app.tabs.pane_mut().click(0, Default::default());
+    assert!(labels(&menu::context(&w.app, true)).contains(&"Copy to the other pane".to_string()));
+    w.run(Cmd::CopyToOther);
+    ends(&mut w);
+    assert_eq!((fs::read_to_string(w.home.join("sub/a.txt")).unwrap(), held(&w)), ("second".into(), (2, 2)));
+    // Into a trashed folder nothing is copied.
+    fs::create_dir(trash_folder(&w).join("files/stray")).unwrap();
+    w.run(Cmd::Go(Place::Folder(w.home.clone())));
+    w.run(Cmd::OtherPane);
+    w.run(Cmd::Go(Place::Folder(trash_folder(&w).join("files/stray"))));
+    w.run(Cmd::OtherPane);
+    select(&mut w, &["sub"]);
+    assert!(!labels(&menu::context(&w.app, true)).iter().any(|label| label.contains("other pane") && label != "Open in the other pane"));
+    w.run(Cmd::CopyToOther);
+    assert_eq!(w.app.jobs.len(), 0);
+    // By the clipboard, as anywhere.
+    w.run(Cmd::Go(Place::Trash));
+    w.app.tabs.pane_mut().click(0, Default::default());
+    w.press(CTRL, Key::C);
+    w.wait(|app| app.pasteable);
+}
+
+#[test]
+fn the_sidebar_knows_whether_there_is_anything_in_it() {
+    let mut w = Window::new("trash-icon", &[]);
+    assert_eq!(w.app.trash_count, 0);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::Delete);
+    until(&mut w, "its own is known", |app| app.running() == 0 && app.trash_count == 1);
+    w.settle();
+    // By another program, both ways.
+    let roots = trash::Roots::of(&w.app.roots);
+    let item = trash::put(&w.home.join("sub"), &roots, std::time::SystemTime::now()).unwrap();
+    until(&mut w, "it is told of one more", |app| app.trash_count == 2);
+    trash::remove(&item, &mut |_| true).unwrap();
+    trash::remove(&trash::list(&roots)[0], &mut |_| true).unwrap();
+    until(&mut w, "it is told that it is empty", |app| app.trash_count == 0);
+}

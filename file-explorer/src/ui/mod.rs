@@ -20,6 +20,7 @@ mod status;
 mod tabs;
 mod textures;
 mod toolbar;
+mod trashed;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -112,8 +113,6 @@ pub struct App {
     /// What undoes the last operations, the latest last, and what does those undone again.
     undo: Vec<Op>,
     redo: Vec<Op>,
-    /// Where the trashes are, looked up for each job. Tests have their own.
-    trash: Box<dyn Fn() -> trash::Roots>,
     /// What is asked over the window.
     sheet: Option<sheets::Sheet>,
     /// The jobs are being stopped, and the window closes once they have ended.
@@ -133,6 +132,9 @@ pub struct App {
     /// How often a text was asked for to paste into a field, and the one that is under way.
     texts_asked: u64,
     field_paste: Option<clip::FieldPaste>,
+    /// The home trash, and how many things all the trashes have, as far as is known.
+    trash_home: PathBuf,
+    trash_count: usize,
 }
 
 /// Of a pane.
@@ -209,8 +211,10 @@ impl App {
         let devices = devices::Devices::new(&ctx);
         let saver = Saver::new(roots.state.clone());
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), trash: Box::new(trash::Roots::system), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None };
+        let trash_home = trash::Roots::of(&roots).home;
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0 };
         app.ask(Req::Sidebar); // first: a folder can take long
+        app.ask(Req::InTrash);
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
         app.list(|_| true);
@@ -219,6 +223,9 @@ impl App {
 
     /// Does what a key, a button or a menu asked for.
     pub fn run(&mut self, cmd: Cmd) {
+        if self.run_in_trash(&cmd) {
+            return;
+        }
         match cmd {
             Cmd::Back => self.jump(-1),
             Cmd::Forward => self.jump(1),
@@ -405,6 +412,8 @@ impl App {
             Cmd::Paste => self.paste(),
             Cmd::CopyPath => self.copy_path(),
             Cmd::NewFolderWithSelection => self.new_folder_with(),
+            Cmd::Restore => self.restore(),
+            Cmd::EmptyTrash => self.ask(Req::ToEmpty),
         }
     }
 
@@ -554,10 +563,13 @@ impl App {
         }
     }
 
-    /// Watches the folders that the active tab shows, and no others.
+    /// Watches the folders that the active tab shows, and the home trash, and no others.
     fn watch(&self) {
         let shown = self.tabs.shown().panes.iter().flat_map(Pane::all);
-        self.watcher.set(shown.filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect());
+        let folders = shown.filter_map(|pane| pane.place().folder().map(Path::to_owned));
+        // And the home trash, for the sidebar's icon.
+        // shortcut: the other volumes' are looked at when the window gets the focus and when a job ends, and one that is not there yet is watched from the next listing on; watch them all if that is felt.
+        self.watcher.set(folders.chain([self.trash_home.join("info")]).collect());
     }
 
     /// The one place where a listing is handed to the panes that show it, which put it in order here, on the UI's thread.
@@ -587,7 +599,8 @@ impl App {
             if pane.loading() || pane.error().is_some() || place.folder() == Some(&nearest) {
                 pane.loaded(&place, Err(error.clone()));
             } else {
-                pane.go(Place::Folder(nearest.clone()));
+                // Restored or deleted, a trashed folder leads to the Trash and not to the folder that keeps it.
+                pane.go(if trash::holds(&self.trash_home, &nearest) { Place::Trash } else { Place::Folder(nearest.clone()) });
                 left = true;
             }
         }
@@ -678,6 +691,8 @@ impl App {
                     self.describe_kinds();
                 }
                 Reply::Names(sheet, found) => self.names_looked_at(sheet, found),
+                Reply::InTrash(count) => self.trash_count = count,
+                Reply::ToEmpty(items) => self.empty_trash(items),
             }
         }
         self.searched();
@@ -688,6 +703,9 @@ impl App {
         }
         // Folders shown have changed: they are read again, each once for all that was reported.
         let changed: HashSet<PathBuf> = self.changed.try_iter().collect();
+        if changed.contains(&self.trash_home.join("info")) {
+            self.trash_changed();
+        }
         if !changed.is_empty() {
             self.list(|pane| pane.place().folder().is_some_and(|folder| changed.contains(folder)));
         }
@@ -762,6 +780,13 @@ impl App {
             let ink = if focused { t.accent } else { t.dim };
             rustop_common::clipped(ui, at, header.width() - 2.0 * MARGIN, &title(pane.place(), &self.roots.home), 12.0, ink);
             ui.painter().hline(header.x_range(), header.bottom(), Stroke::new(1.0, t.surface));
+        }
+        if *pane.place() == Place::Trash {
+            let strip;
+            (strip, rect) = rect.split_top_bottom_at_y((rect.top() + toolbar::HEIGHT + 2.0 * PAD).min(rect.bottom()));
+            // While something is deleted or restored the two counts are not of one moment.
+            let broken = if pane.loading() || self.running() > 0 { 0 } else { self.trash_count.saturating_sub(pane.paths().count()) };
+            part(ui, "trash", strip.shrink2(vec2(MARGIN, PAD)), |ui| trashed::strip(ui, pane, self.trash_count > 0, broken, cmds));
         }
         if pane.filtering {
             let field;
@@ -869,8 +894,10 @@ impl App {
         if let Some(at) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
             self.state.sidebar_width = (at.x - area.left()).round().clamp(*settings::SIDEBAR.start(), *settings::SIDEBAR.end());
         }
+        // A trashed folder is the Trash's, though the home folder has it.
+        let place = if self.in_trash() { &Place::Trash } else { self.tabs.pane().place() };
         let (bar, rest) = area.split_left_right_at_x(area.left() + self.state.sidebar_width);
-        part(ui, "sidebar", Rect::from_x_y_ranges(bar.left() + INSET..=bar.right() - 3.0, bar.y_range()), |ui| sidebar::show(ui, &mut self.sidebar, &self.devices, self.tabs.pane().place(), &mut self.icons, cmds));
+        part(ui, "sidebar", Rect::from_x_y_ranges(bar.left() + INSET..=bar.right() - 3.0, bar.y_range()), |ui| sidebar::show(ui, &mut self.sidebar, &self.devices, place, self.trash_count > 0, &mut self.icons, cmds));
         let t = cur();
         let ink = if grip.hovered() || grip.dragged() { t.accent } else { t.surface };
         ui.painter().vline(bar.right(), area.y_range(), Stroke::new(1.0, ink));
@@ -967,6 +994,7 @@ impl App {
         // Bookmarks, mounts and the clipboard may have changed while the user was elsewhere.
         if ui.input(|i| i.events.contains(&Event::WindowFocused(true))) {
             self.ask(Req::Sidebar);
+            self.ask(Req::InTrash);
             self.ask(Req::Clipboard);
         }
         self.receive();

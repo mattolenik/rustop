@@ -263,6 +263,55 @@ fn a_ring_that_is_cancelled_or_closed_over_leaves_no_temporary_name() {
     assert!(w.app.closing && w.asked.contains(&ViewportCommand::Close));
 }
 
+/// A ring that is ended by `end` while it goes through its temporary name, with a file put in the way of taking it back.
+fn stranded(tag: &str, end: fn(&mut App)) -> Window {
+    const N: usize = 2000;
+    let mut w = window(tag, &[]);
+    let sub = w.home.join("sub");
+    let at = |i: usize| sub.join(format!("{i:04}"));
+    (0..N).for_each(|i| fs::write(at(i), i.to_string()).unwrap());
+    let ring = crate::rename::order((0..N).map(|i| (at(i), at((i + 1) % N))).collect());
+    let back: Vec<_> = ring.iter().rev().map(|(from, to)| (to.clone(), from.clone())).collect();
+    // The job may be done before it is held: then it is taken back whole, and tried again.
+    for _ in 0..20 {
+        w.app.start(Op::Rename(ring.clone()));
+        while w.app.jobs.last().is_some_and(|row| row.job.progress().files < 2) {
+            std::hint::spin_loop();
+        }
+        w.app.jobs.last().unwrap().job.set_paused(true);
+        std::thread::sleep(Duration::from_millis(50)); // the one it was at is done
+        if ring[0].1.exists() {
+            // Held, there is one name that nothing has: what had it last cannot go back there now.
+            let free = (0..N).map(&at).find(|path| !path.exists()).unwrap();
+            fs::write(free, "in the way").unwrap();
+            end(&mut w.app);
+            until(&mut w, "it ends", |app| app.running() == 0);
+            let (was, now) = (jobs::shown(&ring[0].0), jobs::shown(&ring[0].1));
+            let told = format!("“{was}” is now called “{now}”. Renaming 2000 items was cancelled. ");
+            assert!(said(&w).starts_with(&told), "{}", said(&w));
+            assert!(ring[0].1.exists());
+            return w;
+        }
+        w.app.jobs.last().unwrap().job.set_paused(false);
+        until(&mut w, "it is done", |app| app.running() == 0);
+        w.app.start(Op::Rename(back.clone()));
+        until(&mut w, "it is taken back", |app| app.running() == 0);
+    }
+    panic!("never caught in the ring");
+}
+
+#[test]
+fn a_file_left_under_a_temporary_name_is_said_and_keeps_the_window() {
+    let mut w = stranded("many-stranded", |app| app.jobs.last().unwrap().job.cancel());
+    // Its row says so until it is dismissed.
+    assert_eq!(w.app.jobs.len(), 1);
+    w.click("Dismiss", PointerButton::Primary, NONE);
+    assert_eq!(w.app.jobs.len(), 0);
+    // A window that was to close stays, to say it.
+    let w = stranded("many-stranded-close", App::stop_and_close);
+    assert_eq!((w.app.closing, w.app.jobs.len(), w.asked.contains(&ViewportCommand::Close)), (false, 1, false));
+}
+
 #[test]
 fn while_a_name_is_typed_no_sheet_for_several_comes() {
     let mut w = window("many-waits", &["a", "b", "c"]);

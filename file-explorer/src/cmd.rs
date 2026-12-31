@@ -126,6 +126,10 @@ pub enum Cmd {
     CopyPath,
     /// Makes a folder, moves what is selected into it, and puts it into rename.
     NewFolderWithSelection,
+    /// What is selected in the Trash, to where it was.
+    Restore,
+    /// All that is in the Trash, for good, once it is asked.
+    EmptyTrash,
 }
 
 /// The command a key sends, if any.

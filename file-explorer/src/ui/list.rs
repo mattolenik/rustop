@@ -57,7 +57,8 @@ enum When {
 /// From left to right: where there is no room for all, the last go first.
 const COLUMNS: [Column; 10] = [
     Column { title: "Location", key: SortKey::Location, width: 220.0, when: When::Gathered },
-    Column { title: "From", key: SortKey::Location, width: 220.0, when: When::Trashed },
+    // With Deleted beside it in a window 700 wide.
+    Column { title: "From", key: SortKey::Location, width: 130.0, when: When::Trashed },
     Column { title: "Deleted", key: SortKey::Deleted, width: 104.0, when: When::Trashed },
     Column { title: "Used", key: SortKey::Deleted, width: 104.0, when: When::Used },
     // Room for `200000 items`.

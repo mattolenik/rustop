@@ -23,6 +23,7 @@ use crate::order::{self, Sort, SortKey};
 use crate::place::{Place, nearest_existing};
 use crate::recent;
 use crate::rename;
+use crate::trash;
 use crate::volumes;
 use crate::clipboard::still_there;
 #[cfg(not(test))]
@@ -74,6 +75,10 @@ pub enum Req {
     Became(Vec<(PathBuf, Option<PathBuf>)>),
     /// Whether these can be renamed so (from, to), all that a sheet of this number has, and in which order.
     Names(u64, Vec<(PathBuf, PathBuf)>),
+    /// How much there is in the Trash.
+    InTrash,
+    /// What Empty Trash would delete.
+    ToEmpty,
 }
 
 /// The files on the clipboard, if there are any, and whether they were cut.
@@ -128,6 +133,9 @@ pub enum Reply {
     Became(Vec<(PathBuf, Option<Entry>)>),
     /// `rename::order`'s pairs, or why they cannot be renamed so.
     Names(u64, Result<Vec<(PathBuf, PathBuf)>, Unfit>),
+    /// How many things there are in the Trash, with those that are not listed. It also comes with the Trash's listing.
+    InTrash(usize),
+    ToEmpty(Vec<trash::Item>),
 }
 
 /// What the disk has against new names: those that something else has, and the items that are not there any more.
@@ -230,7 +238,8 @@ pub struct Requests {
 impl Requests {
     pub fn send(&self, req: Req) {
         let to = match &req {
-            Req::Count(..) | Req::Uncount(_) => &self.counts,
+            // A trash on a mount that hangs must not hold up the folders.
+            Req::Count(..) | Req::Uncount(_) | Req::List(_, Place::Trash) | Req::InTrash | Req::ToEmpty => &self.counts,
             Req::Describe(_) | Req::Icon(..) => &self.types,
             Req::Preview(_) => &self.previews,
             Req::Clipboard | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_) => &self.clipboard,
@@ -300,8 +309,14 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
                     result => Reply::Listed(place, result.map_err(|e| e.to_string())),
                 },
                 Place::Recent => Reply::Listed(place, recent::list(&rustop_common::data_dir().join("recently-used.xbel"))),
-                // (A search is not listed: it has threads of its own.)
-                _ => Reply::Listed(place, Err("not built yet".into())),
+                Place::Trash => {
+                    let roots = trash::Roots::of(roots);
+                    let items = trash::list(&roots);
+                    let all = items.len() + trash::leftovers(&roots, &items).len();
+                    return vec![Reply::InTrash(all), Reply::Listed(place, Ok(items.iter().filter_map(trash::Item::entry).collect()))];
+                }
+                // It has threads of its own.
+                Place::Search { .. } => return Vec::new(),
             }]
         }
         Req::Count(_, dirs) => dirs.into_iter().filter_map(|dir| entry::count(&dir).map(|items| Reply::Counted(dir, items))).collect(),
@@ -424,6 +439,8 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
             }
             vec![Reply::Names(sheet, if unfit == Unfit::default() { Ok(rename::order(pairs)) } else { Err(unfit) })]
         }
+        Req::InTrash => vec![Reply::InTrash(trash::everything(&trash::Roots::of(roots)).len())],
+        Req::ToEmpty => vec![Reply::ToEmpty(trash::everything(&trash::Roots::of(roots)))],
     }
 }
 
@@ -525,6 +542,39 @@ mod tests {
     }
 
     #[test]
+    fn the_trash_lists_originals() {
+        let dir = std::env::temp_dir().join(format!("file-explorer-worker-trash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let roots = Roots { home: dir.clone(), config: dir.join("config"), state: dir.join("state") };
+        let trash = trash::Roots::of(&roots);
+        assert_eq!(trash.home, dir.join("Trash"), "never the real one");
+        let listing = |roots| {
+            let mut replies = answer(Req::List(1, Place::Trash), roots).into_iter();
+            let (Some(Reply::InTrash(all)), Some(Reply::Listed(Place::Trash, Ok(mut entries)))) = (replies.next(), replies.next()) else { panic!("no listing") };
+            entries.sort_by(|a, b| a.origin.cmp(&b.origin));
+            (all, entries)
+        };
+        assert_eq!(listing(&roots), (0, vec![]), "there is none yet");
+        // Two of one name, one of them hidden no more.
+        let paths = ["sub/.a.txt", ".a.txt"].map(|name| dir.join(name));
+        for path in &paths {
+            std::fs::write(path, "text").unwrap();
+            trash::put(path, &trash, SystemTime::now()).unwrap();
+        }
+        std::fs::write(trash.home.join("files/stray"), "").unwrap();
+        let (all, entries) = listing(&roots);
+        assert_eq!((all, entries.len()), (3, 2), "what has no record is only counted");
+        for (e, path) in entries.iter().zip([&paths[1], &paths[0]]) {
+            assert_eq!((e.origin.as_ref(), e.name.to_str(), e.hidden, e.size, e.deleted.is_some()), (Some(path), Some(".a.txt"), false, 4, true));
+            assert!(e.path.starts_with(trash.home.join("files")) && e.path.is_file());
+        }
+        let Reply::ToEmpty(items) = answer(Req::ToEmpty, &roots).remove(0) else { panic!("nothing to empty") };
+        assert_eq!(items.len(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn the_thread_answers() {
         let dir = std::env::temp_dir().join(format!("file-explorer-worker-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -544,8 +594,6 @@ mod tests {
         assert_eq!((place, nearest), (Place::Folder(dir.join("missing/deeper")), dir.clone()));
         // A file is no folder, but it is there.
         let Reply::Listed(Place::Folder(_), Err(_)) = ask(Req::List(1, Place::Folder(dir.join("a")))) else { panic!("a file was listed") };
-        let Reply::Listed(Place::Trash, Err(e)) = ask(Req::List(1, Place::Trash)) else { panic!("the Trash is listed") };
-        assert_eq!(e, "not built yet");
 
         // What cannot be counted is left out.
         let Reply::Counted(counted, items) = ask(Req::Count(1, vec![dir.join("a"), dir.join("sub")])) else { panic!("no count") };

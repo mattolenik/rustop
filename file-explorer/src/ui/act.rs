@@ -9,12 +9,11 @@ use super::App;
 use super::jobs::shown;
 use super::sheets::{Confirm, Then};
 use crate::names;
-use crate::ops::{self, Op};
+use crate::ops::Op;
 use crate::pane::Scroll;
-use crate::place::Place;
 
 /// "“a.txt”", or "3 items".
-fn counted(paths: &[PathBuf]) -> String {
+pub(super) fn counted(paths: &[PathBuf]) -> String {
     match paths {
         [one] => format!("“{}”", shown(one)),
         _ => format!("{} items", paths.len()),
@@ -45,7 +44,7 @@ impl App {
 
     /// Makes a folder and moves what is selected into it, as a second job, after which its name is typed.
     pub(super) fn new_folder_with(&mut self) {
-        let paths = self.selected_outside_trash();
+        let paths = self.tabs.pane().selected_paths();
         if paths.is_empty() {
             return;
         }
@@ -84,22 +83,17 @@ impl App {
     /// What is selected, copied or moved into the folder of the pane without the focus.
     pub(super) fn across(&mut self, op: fn(Vec<(PathBuf, PathBuf)>) -> Op) {
         let pane = self.tabs.pane();
-        let paths = pane.selected_paths();
-        let to = self.tabs.other().and_then(|other| other.place().folder());
-        // What is in the Trash is restored, not moved out of it.
-        if let Some(to) = to.filter(|_| !paths.is_empty() && *pane.place() != Place::Trash) {
-            self.start(op(ops::into(&paths, to)));
+        // Not into a trashed folder.
+        let Some(to) = self.tabs.other().filter(|other| !self.is_trashed(other.place())).and_then(|other| other.place().folder()) else { return };
+        // By the name shown: in the Trash the file's own can be another.
+        let pairs: Vec<_> = pane.selected().into_iter().map(|i| &pane.entries()[i]).map(|e| (e.path.clone(), to.join(&e.name))).collect();
+        if !pairs.is_empty() {
+            self.start(op(pairs));
         }
     }
 
-    /// What is selected, or none of it in the Trash: what is there is deleted or restored there.
-    pub(super) fn selected_outside_trash(&self) -> Vec<PathBuf> {
-        let pane = self.tabs.pane();
-        if *pane.place() == Place::Trash { Vec::new() } else { pane.selected_paths() }
-    }
-
     pub(super) fn trash(&mut self) {
-        let paths = self.selected_outside_trash();
+        let paths = self.tabs.pane().selected_paths();
         if paths.is_empty() {
             return;
         }
@@ -114,7 +108,7 @@ impl App {
 
     /// For good, which is always asked first; and Enter gives it up, since it cannot be taken back.
     pub(super) fn delete(&mut self) {
-        let paths = self.selected_outside_trash();
+        let paths = self.tabs.pane().selected_paths();
         if !paths.is_empty() {
             let title = format!("Delete {} for good?", counted(&paths));
             self.confirm(Confirm { title, detail: "This cannot be undone.", no: "Cancel", yes: "Delete", enter_is_yes: false, then: Then::Start(Op::Delete(paths)) });

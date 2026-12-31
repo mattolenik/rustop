@@ -53,7 +53,7 @@ fn group_by(app: &App) -> MenuItem {
 
 /// New folder and New file ▸, where things can be made: in a folder, not in the Trash, in Recent or among what a search found.
 fn new_items(app: &App) -> Vec<MenuItem> {
-    if app.tabs.pane().place().folder().is_none() {
+    if app.tabs.pane().place().folder().is_none() || app.in_trash() {
         return Vec::new();
     }
     let template = |file: &std::path::PathBuf| item(&super::jobs::shown(file), Cmd::NewFile(Some(file.clone())));
@@ -77,10 +77,13 @@ fn parts(parts: Vec<Vec<MenuItem>>) -> Vec<MenuItem> {
 /// The menu of what is selected (`on_item`), or of the folder shown.
 pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     let pane = app.tabs.pane();
-    let here = pane.place().folder().is_some();
+    // A trashed folder is only looked at.
+    let trashed = app.in_trash();
+    let here = pane.place().folder().is_some() && !trashed;
     if !on_item {
         let paste = if here { vec![item_if(app.can_paste(), "Paste", Cmd::Paste)] } else { Vec::new() };
-        return parts(vec![new_items(app), paste, vec![item("Select all", Cmd::SelectAll), item("Select matching…", Cmd::SelectMatching)], vec![sort_by(app), group_by(app)]]);
+        let empty = if *pane.place() == Place::Trash { vec![item_if(app.trash_count > 0, "Empty Trash", Cmd::EmptyTrash)] } else { Vec::new() };
+        return parts(vec![new_items(app), paste, empty, vec![item("Select all", Cmd::SelectAll), item("Select matching…", Cmd::SelectMatching)], vec![sort_by(app), group_by(app)]]);
     }
     // shortcut: Open is only into one folder, as `Cmd::Open` is; files open with Task 13.
     let folder = app.chosen_folder().is_some();
@@ -92,21 +95,30 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
         open.push(item_if(pane.selected().len() == 1, "Open containing folder", Cmd::OpenContaining));
     }
     open.push(item("Quick Look", Cmd::QuickLook));
-    // What changes the files. In the Trash none of it does: what is there is restored or deleted there.
-    let (mut clip, mut change, mut remove) = (Vec::new(), Vec::new(), Vec::new());
-    if *pane.place() != Place::Trash {
+    // What changes the files. In the Trash none of it does: what is there is restored, deleted or copied out.
+    let other = app.tabs.other().is_some_and(|other| other.place().folder().is_some() && !app.is_trashed(other.place()));
+    let clip;
+    let (mut change, mut remove) = (Vec::new(), Vec::new());
+    if trashed {
+        clip = vec![item("Copy", Cmd::Copy), item("Copy path", Cmd::CopyPath)];
+        if *pane.place() == Place::Trash {
+            change.push(item("Restore", Cmd::Restore));
+            remove.push(item("Delete…", Cmd::Delete));
+        }
+        change.extend(other.then(|| item("Copy to the other pane", Cmd::CopyToOther)));
+    } else {
         clip = vec![item("Cut", Cmd::Cut), item("Copy", Cmd::Copy), item_if(app.can_paste(), "Paste", Cmd::Paste), item("Copy path", Cmd::CopyPath)];
         change.push(item(if pane.several_selected() { "Rename…" } else { "Rename" }, Cmd::Rename));
         // A copy or a link beside it is made in the folder shown: among what a search found there is none.
         if here {
             change.extend([item("New folder with selection", Cmd::NewFolderWithSelection), item("Duplicate", Cmd::Duplicate), item("Make link", Cmd::MakeLink)]);
         }
-        if app.tabs.other().is_some_and(|other| other.place().folder().is_some()) {
+        if other {
             change.extend([item("Copy to the other pane", Cmd::CopyToOther), item("Move to the other pane", Cmd::MoveToOther)]);
         }
         remove = vec![item("Move to Trash", Cmd::Trash), item("Delete…", Cmd::Delete)];
     }
-    let bookmark = if folder { vec![item("Add to bookmarks", Cmd::Bookmark)] } else { Vec::new() };
+    let bookmark = if folder && !trashed { vec![item("Add to bookmarks", Cmd::Bookmark)] } else { Vec::new() };
     parts(vec![open, clip, change, remove, bookmark])
 }
 

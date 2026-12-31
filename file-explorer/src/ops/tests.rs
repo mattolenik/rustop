@@ -611,7 +611,7 @@ fn a_delete_is_cancelled_inside_a_folder() {
     // The same in the Trash.
     t.run(Op::Trash(vec![t.path("big")]));
     let script = Script { waits: Cell::new(Some(4)), ..Script::default() };
-    let done = run(Op::EmptyTrash, &t.1, &script);
+    let done = run(Op::EmptyTrash(trash::everything(&t.1.trash)), &t.1, &script);
     assert_eq!((done.cancelled, trash::list(&t.1.trash).len(), names(&t.1.trash.home.join("files/big")).len()), (true, 1, 1));
 }
 
@@ -684,9 +684,52 @@ fn empty_trash() {
     symlink(&kept, t.path("link")).unwrap();
     t.run(Op::Trash(vec![t.path("tree"), t.path("link")]));
     assert_eq!(trash::list(&t.1.trash).len(), 2);
-    let done = t.run(Op::EmptyTrash);
+    let done = t.run(Op::EmptyTrash(trash::everything(&t.1.trash)));
     assert_eq!((trash::list(&t.1.trash), names(&t.1.trash.home.join("files")), names(&t.1.trash.home.join("info"))), (vec![], vec![], vec![]));
     assert!(done.inverse.is_none() && done.skipped.is_empty() && there(&kept));
+}
+
+#[test]
+fn what_is_deleted_in_the_trash_leaves_no_record() {
+    let t = Dir::new("delete-trashed");
+    t.file("tree/f", "f");
+    let kept = t.file("kept", "kept");
+    let Some(Op::Restore(items)) = t.run(Op::Trash(vec![t.path("tree"), kept.clone()])).inverse else { panic!() };
+    // What came since it was asked is not deleted with the rest.
+    let empty = Op::EmptyTrash(items[..1].to_vec());
+    let done = t.run(Op::DeleteTrashed(items[..1].to_vec()));
+    assert_eq!((trash::list(&t.1.trash), names(&t.1.trash.home.join("info"))), (items[1..].to_vec(), vec!["kept.trashinfo".to_string()]));
+    assert_eq!((done.inverse, text(&t.1.trash.home.join("directorysizes"))), (None, String::new()));
+    t.run(empty);
+    assert_eq!(trash::list(&t.1.trash), items[1..]);
+}
+
+#[test]
+fn what_cannot_be_deleted_in_the_trash_is_asked_about_one_by_one() {
+    // SAFETY: only reads the process's own id.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root can delete it
+    }
+    let t = Dir::new("trash-fails");
+    let files = ["a", "b", "c"].map(|name| t.file(name, ""));
+    let Some(Op::Restore(items)) = t.run(Op::Trash(files.to_vec())).inverse else { panic!() };
+    // The Trash's own folder is not one of what was thrown away: it stays as it is.
+    let held = t.1.trash.home.join("files");
+    chmod(&held, 0o555);
+    let (done, asked) = t.asked(Op::EmptyTrash(items), &[(Skip, false), (Skip, true)]);
+    chmod(&held, 0o755);
+    assert!(matches!(&asked[..], [Question::Failed { path: a, .. }, Question::Failed { path: b, .. }] if *a == files[0] && *b == files[1]), "{asked:?}");
+    assert_eq!((done.skipped.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), trash::list(&t.1.trash).len()), (files.to_vec(), 3));
+}
+
+#[test]
+fn a_folder_with_a_mount_in_it_is_a_failure_and_not_offered_to_delete() {
+    let mut t = Dir::new("busy");
+    let tree = t.folder("tree");
+    t.1.trash.mountinfo = format!("2 1 0:2 / {}/in rw - ext4 /dev/y rw\n", tree.display());
+    let (done, asked) = t.asked(Op::Trash(vec![tree.clone()]), &[(Skip, false)]);
+    assert!(matches!(&asked[..], [Question::Failed { error, .. }] if error.contains("mounted")), "{asked:?}");
+    assert_eq!((there(&tree), done.skipped.len(), done.inverse), (true, 1, None));
 }
 
 #[test]
@@ -972,6 +1015,20 @@ fn a_ring_that_is_not_finished_is_taken_back() {
 }
 
 #[test]
+fn a_ring_is_told_from_one_before_it_with_the_same_temporary_name() {
+    let t = Dir::new("two-rings");
+    let pair = |from: &str, to: &str| (t.path(from), t.path(to));
+    let make = || ["a", "b", "c", "d"].map(|name| t.file(name, name));
+    let texts = |names: [&str; 4]| names.map(|name| text(&t.path(name)));
+    make();
+    t.file("taken", "taken");
+    // Long names shorten to one and the same: the second ring's is free again once the first is round.
+    let done = t.run(Op::Rename(vec![pair("a", "tmp"), pair("b", "a"), pair("tmp", "b"), pair("c", "tmp"), pair("d", "c"), pair("tmp", "taken")]));
+    assert_eq!(done.refused.as_deref(), Some("Renaming stopped at “c”: “taken” is taken"));
+    assert_eq!((texts(["a", "b", "c", "d"]), there(&t.path("tmp"))), (["b", "a", "c", "d"].map(String::from), false), "the first ring stays");
+}
+
+#[test]
 fn titles() {
     let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
     assert_eq!(Op::Copy(into(&paths(&["/a/x.txt", "/a/y", "/a/z"]), "/b".as_ref())).title(), "Copying 3 items");
@@ -989,7 +1046,10 @@ fn titles() {
     // An item that goes through a temporary name is one.
     let ring = Op::Rename([("/a/x", "/a/x 2"), ("/a/y", "/a/x"), ("/a/x 2", "/a/y")].map(|(from, to)| (from.into(), to.into())).to_vec());
     assert_eq!((ring.title(), ring.past()), ("Renaming 2 items".into(), "Renamed 2 items".into()));
-    assert_eq!(Op::EmptyTrash.past(), "Emptied Trash");
+    assert_eq!(Op::EmptyTrash(vec![]).past(), "Emptied Trash");
+    // By the name it had: in the Trash it can have another.
+    let item = trash::Item { info: "/t/info/a 2.trashinfo".into(), file: "/t/files/a 2".into(), original: "/x/a".into(), deleted: None };
+    assert_eq!(Op::DeleteTrashed(vec![item]).title(), "Deleting a");
     assert_eq!(into(&paths(&["/a/x", "/"]), "/b".as_ref()), [("/a/x".into(), "/b/x".into())]);
 }
 
@@ -1055,7 +1115,7 @@ fn a_job_cancelled_while_it_asks_or_is_paused_ends() {
         assert_eq!((text(&to), names(&t.path("dst"))), ("old".into(), vec!["a".to_string()]));
     }
     // Two jobs are told apart.
-    let (one, two) = (started(&t, Op::EmptyTrash).0, started(&t, Op::EmptyTrash).0);
+    let (one, two) = (started(&t, Op::EmptyTrash(vec![])).0, started(&t, Op::EmptyTrash(vec![])).0);
     assert_ne!(one.id, two.id);
 }
 

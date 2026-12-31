@@ -272,10 +272,6 @@ fn what_makes_or_changes_things_is_not_offered_where_it_cannot_be() {
     w.press(CTRL_SHIFT, Key::N);
     w.press(CTRL_SHIFT, Key::D);
     assert_eq!((w.app.running(), w.app.jobs.len()), (0, 0));
-    // In the Trash nothing is changed from here.
-    w.app.run(Cmd::Go(Place::Trash));
-    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "Select matching…", "-", "Sort by ▸", "Group by ▸"]);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look"]);
 }
 
 #[test]

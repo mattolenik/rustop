@@ -10,7 +10,6 @@ use eframe::egui::{self, Event};
 use super::App;
 use crate::cmd::{self, Cmd};
 use crate::ops::{self, Op};
-use crate::place::Place;
 use crate::worker::{Held, Req};
 
 fn cut_id() -> egui::Id {
@@ -79,7 +78,7 @@ impl App {
 
     /// Puts what is selected on the clipboard.
     pub(super) fn hold(&self, cut: bool) {
-        let paths = self.selected_outside_trash();
+        let paths = self.tabs.pane().selected_paths();
         if !paths.is_empty() {
             self.ask(Req::Hold(paths, cut));
         }
@@ -88,7 +87,7 @@ impl App {
     /// The paths of what is selected as text, a line each.
     // shortcut: a path that is no text is copied as it is shown; offer its bytes if such paths are ever pasted.
     pub(super) fn copy_path(&self) {
-        let paths: Vec<_> = self.selected_outside_trash().iter().map(|path| path.to_string_lossy().into_owned()).collect();
+        let paths: Vec<_> = self.tabs.pane().selected_paths().iter().map(|path| path.to_string_lossy().into_owned()).collect();
         if !paths.is_empty() {
             self.ask(Req::HoldText(paths.join("\n")));
         }
@@ -96,8 +95,7 @@ impl App {
 
     /// Where Paste puts things: into the one folder selected, and into the folder shown.
     fn paste_into(&self) -> (Option<PathBuf>, Option<PathBuf>) {
-        let place = self.tabs.pane().place();
-        (self.chosen_folder().filter(|_| *place != Place::Trash), place.folder().map(Into::into))
+        (self.chosen_folder(), self.tabs.pane().place().folder().map(Into::into))
     }
 
     pub(super) fn can_paste(&self) -> bool {

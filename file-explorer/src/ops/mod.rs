@@ -28,7 +28,8 @@ pub enum Op {
     Restore(Vec<trash::Item>),
     /// For good.
     Delete(Vec<PathBuf>),
-    EmptyTrash,
+    /// These, which are all that was in the Trash when it was asked (`trash::everything`): what came since stays.
+    EmptyTrash(Vec<trash::Item>),
     NewFolder(PathBuf),
     NewFile { path: PathBuf, template: Option<PathBuf> },
     /// Things of one folder into a new archive, whose name says the format.
@@ -42,6 +43,8 @@ pub enum Op {
     /// that fails: the next may need the name that one was to leave, and would find the file still there. Ended early,
     /// it takes back the ring it was in, so that nothing is left under a temporary name.
     Rename(Vec<(PathBuf, PathBuf)>),
+    /// Some of what is in the Trash, for good.
+    DeleteTrashed(Vec<trash::Item>),
 }
 
 /// Each source under its own name in `folder`.
@@ -70,7 +73,8 @@ impl Op {
             Op::Trash(paths) => ("Moving", "Moved", format!("{} to Trash", what(paths.iter()))),
             Op::Restore(items) => ("Restoring", "Restored", what(items.iter().map(|item| &item.original))),
             Op::Delete(paths) => ("Deleting", "Deleted", what(paths.iter())),
-            Op::EmptyTrash => ("Emptying", "Emptied", "Trash".into()),
+            Op::EmptyTrash(_) => ("Emptying", "Emptied", "Trash".into()),
+            Op::DeleteTrashed(items) => ("Deleting", "Deleted", what(items.iter().map(|item| &item.original))),
             Op::NewFolder(path) | Op::NewFile { path, .. } => ("Making", "Made", what([path].into_iter())),
             Op::Compress { sources, .. } => ("Compressing", "Compressed", what(sources.iter())),
             Op::Extract { archive, .. } => ("Extracting", "Extracted", what([archive].into_iter())),

@@ -47,7 +47,8 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
         }
         Op::Trash(paths) => run.trash(&cleaned(paths)),
         Op::Delete(paths) => run.each(&cleaned(paths), |path| path, |run, path| trash::delete(path, &mut |at| run.step(at))),
-        Op::EmptyTrash => run.each(&trash::list(&env.trash), |item| &item.file, |run, item| trash::remove(item, &mut |at| run.step(at))),
+        // Told of by where each was: its name in the Trash can be another.
+        Op::EmptyTrash(items) | Op::DeleteTrashed(items) => run.each(&items, |item| &item.original, |run, item| trash::remove(item, &mut |at| run.step(at))),
         Op::NewFolder(path) => run.made(&clean(&path), fs::create_dir(clean(&path))),
         Op::NewFile { path, template } => run.made(&clean(&path), new_file(&clean(&path), template.as_deref())),
         Op::Compress { sources, archive } => run.compress(&cleaned(sources), &clean(&archive)),
@@ -267,7 +268,7 @@ impl Run<'_> {
         self.transfer(How::Move, pairs.clone(), |_| ());
         // Said of the item by the name it had, not by a temporary one.
         if let (Some(why), Some((at, _))) = (&self.done.refused, pairs.get(self.fresh.len())) {
-            let at = self.fresh.iter().find(|(_, to)| to == at).map_or(at, |(from, _)| from);
+            let at = self.fresh.iter().rev().find(|(_, to)| to == at).map_or(at, |(from, _)| from);
             self.done.refused = Some(format!("Renaming stopped at “{}”: {why}", shown(at)));
         }
         let stranded = self.take_back(&pairs);
@@ -293,8 +294,9 @@ impl Run<'_> {
     /// under the ring's temporary name, if one cannot be: what it was called, and where it is.
     fn take_back(&mut self, pairs: &[(PathBuf, PathBuf)]) -> Option<(PathBuf, PathBuf)> {
         let to_come: HashSet<&PathBuf> = pairs[self.fresh.len()..].iter().map(|(from, _)| from).collect();
-        // Only a temporary name is one that something went to and is yet to leave.
-        let start = self.fresh.iter().position(|(_, to)| to_come.contains(to))?;
+        // Only a temporary name is one that something went to and is yet to leave. The last to go there: a ring done
+        // before can have had the same one.
+        let start = self.fresh.iter().rposition(|(_, to)| to_come.contains(to))?;
         while self.fresh.len() > start {
             let (from, to) = &self.fresh[self.fresh.len() - 1];
             // Gone meanwhile, there is nothing to take back.

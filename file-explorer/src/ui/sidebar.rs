@@ -61,8 +61,8 @@ fn row_with(ui: &mut egui::Ui, icons: &mut Icons, icon: &[String], name: &str, h
     row
 }
 
-/// `place` is the one shown.
-pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Place, icons: &mut Icons, cmds: &mut Vec<Cmd>) {
+/// `place` is the one shown; `trash_full`: there is something in the Trash.
+pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Place, trash_full: bool, icons: &mut Icons, cmds: &mut Vec<Cmd>) {
     let files::Sidebar { places, bookmarks, .. } = &bar.listed;
     // A bookmark that is gone has no name to give: its field would wait for ever, unseen.
     bar.renaming.take_if(|name| !bookmarks.iter().any(|mark| mark.path == name.path));
@@ -76,8 +76,9 @@ pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Pla
         for p in places {
             go(&place_row(ui, icons, &textures::folder_icon(&p.path), &p.name, here(p), Sense::click()), folder(p), cmds);
         }
-        for (p, icon) in [(Place::Recent, "folder-recent"), (Place::Trash, "user-trash")] {
-            go(&place_row(ui, icons, &[icon.into()], &p.title(), *place == p, Sense::click()), p, cmds);
+        let trash: &[&str] = if trash_full { &["user-trash-full", "user-trash"] } else { &["user-trash"] };
+        for (p, names) in [(Place::Recent, &["folder-recent"][..]), (Place::Trash, trash)] {
+            go(&place_row(ui, icons, &names.iter().map(|name| name.to_string()).collect::<Vec<_>>(), &p.title(), *place == p, Sense::click()), p, cmds);
         }
         if !bookmarks.is_empty() {
             section_title(ui, "Bookmarks");

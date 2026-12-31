@@ -15,7 +15,6 @@ use crate::entry::Kind;
 use crate::names;
 use crate::ops::{Done, Op};
 use crate::pane::{Mods, Pane, Renaming, Scroll};
-use crate::place::Place;
 
 /// How long what was just made may take to be listed, to be put into rename.
 const LISTED_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
@@ -151,8 +150,7 @@ impl App {
     /// F2: the selected item's name becomes a text field.
     pub(super) fn rename(&mut self) {
         let pane = self.tabs.pane();
-        // What is in the Trash keeps the name it was deleted under.
-        if let (&[i], false) = (&pane.selected()[..], *pane.place() == Place::Trash) {
+        if let &[i] = &pane.selected()[..] {
             let path = pane.entries()[i].path.clone();
             let here = Whose::Item { tab: self.tabs.active(), pane: self.tabs.shown().focused };
             if !self.name_waits(Some((here, &path))) {

@@ -279,8 +279,8 @@ impl Pane {
             self.view = View::List;
             self.others.clear();
         }
-        if self.place == Place::Recent {
-            self.sort = Sort { key: SortKey::Deleted, descending: true, folders_first: false }; // last used first
+        if matches!(self.place, Place::Recent | Place::Trash) {
+            self.sort = Sort { key: SortKey::Deleted, descending: true, folders_first: false }; // last used or deleted first
         }
     }
 
