@@ -13,7 +13,7 @@ use crate::{names, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
-    let mut run = Run { env, control, how: How::Copy, parents: false, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), inside: 0, whole: true, for_all: [None; 3], totals: None };
+    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), inside: 0, whole: true, for_all: [None; 3], totals: None };
     let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();
     match op {
         Op::Copy(pairs) => {
@@ -32,9 +32,7 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
         }
         Op::Restore(items) => {
             let pairs = items.iter().map(|item| (item.file.clone(), item.original.clone())).collect();
-            // A restore is a move out of the Trash, to where the folder may be gone. What is left of an item
-            // there keeps its record.
-            run.parents = true;
+            // A restore is a move out of the Trash: what is left of an item there keeps its record.
             run.transfer(How::Move, pairs, |i| {
                 let gone = |item: &&trash::Item| item.file.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound);
                 if let Some(item) = items.get(i).filter(gone) {
@@ -96,8 +94,6 @@ struct Run<'a> {
     env: &'a Env,
     control: &'a dyn Control,
     how: How,
-    /// Whether the folder a thing goes to is made if it is gone: for a restore.
-    parents: bool,
     progress: Progress,
     done: Done,
     /// (from, to) of what is at a place where nothing was, and is not in a folder that is itself in here:
@@ -253,7 +249,9 @@ impl Run<'_> {
                     // shortcut: a rename that only changes the case of letters, where both are one name (FAT, exFAT), finds itself in the way and is asked about; tell that case by the inode when such volumes matter.
                     Way::Fresh if to.symlink_metadata().is_ok() => Err(ErrorKind::AlreadyExists.into()),
                     Way::Merge => self.merge(from, &meta, &to),
-                    _ if above.is_none() && self.parents => trash::with_parents(&to, || self.put(from, &meta, &to, way == Way::Over)),
+                    // The folder it goes to is made if it is gone: where a trashed thing was, and where what undoes
+                    // a merged move puts things back, the folder they came from having gone once it was empty.
+                    _ if above.is_none() && self.how == How::Move => trash::with_parents(&to, || self.put(from, &meta, &to, way == Way::Over)),
                     _ => self.put(from, &meta, &to, way == Way::Over),
                 }
             });

@@ -270,24 +270,26 @@ fn a_merged_move_goes_back() {
     let (done, asked) = t.asked(Op::Move(vec![(from.clone(), to.clone())]), &[(Replace, false)]);
     assert_eq!(asked, [conflict(&from, &to, true)]);
     assert_eq!((names(&to), there(&from)), (vec!["sub".to_string(), "x".into(), "z".into()], false));
-    // A move makes no folders, so it cannot put back into the one that went when it was empty: that is asked
-    // about, and nothing is lost. With the folder there again, it goes back.
-    let inverse = done.inverse.unwrap();
-    let (back, asked) = t.asked(inverse.clone(), &[(Skip, true)]);
-    assert!(matches!(&asked[..], [Question::Failed { .. }]), "{asked:?}");
-    assert_eq!((back.skipped.len(), there(&from), names(&to).len()), (2, false, 3));
-    fs::create_dir(&from).unwrap();
-    t.run(inverse);
+    // Undone in one step, with no question: the folder it came from, gone once it was empty, is made again.
+    let back = t.run(done.inverse.unwrap());
+    assert!(back.skipped.is_empty() && back.refused.is_none(), "{back:?}");
     assert_eq!((tree(&t.path("src")), names(&to)), (before, vec!["z".to_string()]));
 }
 
 #[test]
-fn a_move_makes_no_folders_and_a_restore_does() {
+fn a_move_and_a_restore_make_the_folder_they_go_to() {
     let t = Dir::new("parents");
     let a = t.file("a", "a");
-    let (done, asked) = t.asked(Op::Move(vec![(a.clone(), t.path("new/deeper/a"))]), &[(Skip, false)]);
+    let done = t.run(Op::Move(vec![(a.clone(), t.path("new/deeper/a"))]));
+    assert_eq!((text(&t.path("new/deeper/a")), done.skipped.len()), ("a".into(), 0));
+    // Undone, the folders made for it stay, empty.
+    t.run(done.inverse.unwrap());
+    assert_eq!((text(&a), names(&t.path("new/deeper")).len()), ("a".into(), 0));
+    // A file where a folder would be is asked about, and nothing is made.
+    let block = t.file("block", "");
+    let (done, asked) = t.asked(Op::Move(vec![(a.clone(), block.join("in/a"))]), &[(Skip, false)]);
     assert!(matches!(&asked[..], [Question::Failed { .. }]), "{asked:?}");
-    assert_eq!((names(&t.0), done.made.len(), done.inverse), (vec!["a".to_string()], 0, None));
+    assert_eq!((text(&a), text(&block), done.made.len()), ("a".into(), String::new(), 0));
     // Where a trashed thing was, the folder may be gone.
     let sub = t.file("sub/deeper/b", "b");
     let Some(restore) = t.run(Op::Trash(vec![t.path("sub")])).inverse else { panic!() };
