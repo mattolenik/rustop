@@ -1,6 +1,9 @@
 //! Walking a folder for names, or for text in files. It runs on threads of its own.
+//! Both look at the same files, whatever a `.gitignore` says. Text in a binary file is not found: `rg`
+//! gives up on a file as it meets a NUL in it.
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -67,7 +70,7 @@ pub fn start(root: PathBuf, text: String, contents: bool, hidden: bool, found: i
     let (send, entries) = sync_channel(BATCH);
     let looking = shared.clone();
     std::thread::spawn(move || {
-        let looked = if contents { in_files(&root, &text, hidden, &looking, &send) } else { in_names(&root, &text, hidden, &looking, &send) };
+        let looked = if contents { in_files(&root, rg(&root, &text, hidden), &looking, &send) } else { in_names(&root, &text, hidden, &looking, &send) };
         if let Err(why) = looked {
             let _ = send.send(Err(why));
         }
@@ -146,28 +149,33 @@ fn in_names(root: &Path, text: &str, hidden: bool, shared: &Shared, found: &Foun
     }
 }
 
-// shortcut: `rg` hands over names it ends with a NUL only 1 KB at a time, so few and rare finds show late; `-c -m1 --null --line-buffered` ends each with a line, whose count is then to be read past.
+/// Prints each file with a match as its path, a NUL, `1` and a newline. The count is for the newline, at which `rg`
+/// hands over what it has: with `-l --null` it would keep names back until it has 1 KB of them.
 fn rg(root: &Path, text: &str, hidden: bool) -> Command {
     let mut rg = Command::new("rg");
-    rg.args(["-l", "--null", "-F", "-i"]).args(hidden.then_some("--hidden")).args(["--", text]).arg(root);
+    rg.args(["-c", "-m1", "--null", "--line-buffered", "--no-ignore", "-F", "-i"]).args(hidden.then_some("--hidden")).args(["--", text]).arg(root);
     // The user's own defaults could change what is printed.
     rg.env_remove("RIPGREP_CONFIG_PATH").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     rg
 }
 
-fn in_files(root: &Path, text: &str, hidden: bool, shared: &Shared, found: &Found) -> Result<(), String> {
+fn in_files(root: &Path, mut rg: Command, shared: &Shared, found: &Found) -> Result<(), String> {
     fs::read_dir(root).map_err(|e| e.to_string())?;
     let paths = {
         let mut held = shared.child();
         if shared.stopped() {
             return Ok(());
         }
-        let started = rg(root, text, hidden).spawn();
+        let started = rg.spawn();
         let child = held.insert(started.map_err(|e| if e.kind() == ErrorKind::NotFound { "rg is not installed".into() } else { format!("rg: {e}") })?);
         child.stdout.take()
     };
-    for path in paths.into_iter().flat_map(|paths| BufReader::new(paths).split(0)).map_while(Result::ok) {
-        if shared.stopped() || !hand_over(&PathBuf::from(std::ffi::OsString::from_vec(path)), found) {
+    let mut out = paths.map(BufReader::new);
+    while let Some(out) = &mut out {
+        let (mut path, mut count) = (Vec::new(), Vec::new());
+        // Up to the NUL first: a name can have a newline.
+        let read = out.read_until(0, &mut path).and_then(|_| out.read_until(b'\n', &mut count));
+        if read.is_err() || path.pop() != Some(0) || shared.stopped() || !hand_over(&PathBuf::from(OsString::from_vec(path)), found) {
             break;
         }
     }
@@ -314,6 +322,46 @@ mod tests {
         // As it is written, not as a pattern.
         assert_eq!(paths(&t.0, "needle.*", true, false), [Path::new(odd), Path::new("a")]);
         is(paths(&t.0, "--files", true, false), &[]);
+    }
+
+    #[test]
+    fn an_ignore_file_hides_nothing() {
+        let t = Dir::new("ignore");
+        fs::create_dir_all(t.0.join(".git")).unwrap();
+        for name in [".gitignore", ".ignore", ".rgignore"] {
+            t.file(name, "*.log\nbuild/\n");
+        }
+        t.file("x.log", "text");
+        t.file("build/x", "text");
+        is(paths(&t.0, "x", false, false), &["build/x", "x.log"]);
+        if !no_rg() {
+            is(paths(&t.0, "text", true, false), &["build/x", "x.log"]);
+        }
+    }
+
+    #[test]
+    fn a_find_comes_while_rg_still_looks() {
+        if no_rg() {
+            return;
+        }
+        let t = Dir::new("stream");
+        let (tree, slow) = (t.0.join("tree"), t.0.join("slow"));
+        let file = t.file("tree/a", "text");
+        let c = std::ffi::CString::new(slow.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a C string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        // A pipe that nobody writes to: this `rg` cannot end.
+        let mut rg = rg(&tree, "text", false);
+        rg.arg(&slow);
+        let shared = Arc::new(Shared::default());
+        let (send, entries) = sync_channel(BATCH);
+        let looking = shared.clone();
+        let looked = std::thread::spawn(move || in_files(&tree, rg, &looking, &send));
+        let first = entries.recv_timeout(Duration::from_secs(20));
+        assert!(!looked.is_finished());
+        shared.end();
+        assert_eq!(looked.join().unwrap(), Ok(()));
+        assert_eq!(first.expect("it was kept back").unwrap().path, file);
     }
 
     #[test]

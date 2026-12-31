@@ -202,7 +202,7 @@ Decisions beyond the plan: search and recent
 - **Without `hidden`, hidden files are passed over too**, not only what is in hidden folders: `rg` does the same. Only a dot makes a name hidden here, not a folder's `.hidden` file; each `Entry` still says so in `hidden`.
 - The nearest first: all names of a folder before those in the folders in it. A folder that cannot be read is passed over; the root itself is an error in `done`. A search goes into what is mounted under the root (a search from `/` finds what is in `/home`), so from `/` also into `/proc` and `/sys`.
 - `done` comes once and last, also after `stop`, then with `None`. It says "more than 10 000" only when there is one more. A batch on its way as `stop` is called can still arrive: the window should drop what is not of its present search.
-- `rg` keeps its own rules, as the plan's command has it: files that a `.gitignore` names are not searched, nor binary ones after their first NUL. `--no-ignore` would change the first. It gets `--hidden` when asked, and never the user's `RIPGREP_CONFIG_PATH`.
+- **The command is `rg -c -m1 --null --line-buffered --no-ignore -F -i [--hidden] -- <text> <root>`**, not the plan's `rg -l --null -F -i`. Each find is the path, a NUL, `1` and a newline, and comes as soon as its file matches; with `-l --null` there is no newline, and `rg` keeps names back until it has 1 KB of them. No ignore file applies (`--no-ignore`), and `--hidden` is there only when hidden files are shown, so names and contents are looked for in the same files. The user's `RIPGREP_CONFIG_PATH` is not read. Binary files are not searched: `rg` gives up on one as it meets a NUL.
 - `recent::parse` leaves out an entry without a readable time. `markup::decode` in rustop-common is public for its entities.
 
 Decisions beyond the plan: archives
@@ -226,7 +226,6 @@ Decisions beyond the plan: permissions
 The two fixes: `portal::bus` makes a new connection when the bus has closed the one it kept (asked before use, with zbus's `is_closed`, so not even one request fails); `apps::launch` takes only the desktop file whose name is the id, capitals and all.
 
 Limits
-- `shortcut:` `rg` hands over names only 1 KB at a time, so few and rare finds show late, at the latest when it ends.
 - `shortcut:` the names to compress are arguments, 2 MB together.
 - A 7z with a name that is not UTF-8 holds it changed, and says so in `skipped`.
 - A link in an archive cannot be unpacked onto FAT, and then the whole archive is not.
