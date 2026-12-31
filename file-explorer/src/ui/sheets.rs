@@ -1,8 +1,9 @@
 //! What is asked over the window, one sheet at a time, while the rest is dimmed and takes nothing:
-//! what a job asks (`conflict`), and whether to go on with something (`confirm`).
+//! what a job asks (`conflict`), whether to go on with something (`confirm`), and a locked volume's password (`unlock`).
 
 mod confirm;
 mod conflict;
+mod unlock;
 
 use std::path::Path;
 
@@ -17,10 +18,12 @@ use crate::worker::{Req, Side};
 
 pub use confirm::{Confirm, Then};
 pub use conflict::Asked;
+pub use unlock::Unlock;
 
 pub enum Sheet {
     Asked(Asked),
     Confirm(Confirm),
+    Unlock(Unlock),
 }
 
 /// A sheet's width, where the window has it, and the space around what is in it.
@@ -74,15 +77,20 @@ fn note(ui: &mut egui::Ui, text: &str, ink: egui::Color32) {
 /// outlined one's, unless a button that Tab reached has the keyboard, which Enter then presses. Until
 /// the sheet is `ready` none of them answers it.
 fn buttons(ui: &mut egui::Ui, labels: &[&str], outlined: usize, ready: bool) -> Option<usize> {
+    buttons_if(ui, labels, &[], outlined, ready)
+}
+
+/// As `buttons`; one that `enabled` has false for is greyed out, and neither a click nor Enter presses it.
+fn buttons_if(ui: &mut egui::Ui, labels: &[&str], enabled: &[bool], outlined: usize, ready: bool) -> Option<usize> {
     ui.add_space(12.0);
     let labels: Vec<String> = labels.iter().map(|label| label.to_string()).collect();
-    let clicked = frame::button_row(ui, &labels, Some(outlined), &[]);
+    let clicked = frame::button_row(ui, &labels, Some(outlined), enabled);
     let escape = pressed(ui, Key::Escape);
     let enter = ui.memory(|m| m.focused().is_none()) && pressed(ui, Key::Enter);
     match (ready, escape, enter) {
         (false, ..) => None,
         (_, true, _) => Some(0),
-        (_, _, true) => Some(outlined),
+        (_, _, true) => Some(outlined).filter(|i| enabled.get(*i).copied().unwrap_or(true)),
         _ => clicked,
     }
 }
@@ -93,7 +101,7 @@ impl App {
         self.open(Sheet::Confirm(confirm));
     }
 
-    fn open(&mut self, sheet: Sheet) {
+    pub(super) fn open(&mut self, sheet: Sheet) {
         egui::Popup::close_all(&self.ctx); // a menu would lie over it, with the keys
         // Nothing of the sheet before it is this one's: it is another to egui, and the button that Tab reached
         // there does not have the keyboard here, where Enter is the outlined one's again.
@@ -196,6 +204,19 @@ impl App {
                     (Some(false), _) => {}
                     (Some(true), Then::Start(op)) => drop(self.start(op)),
                     (Some(true), Then::Close) => self.stop_and_close(),
+                }
+            }
+            Sheet::Unlock(mut unlock) => {
+                let answered = modal.show(ctx, |ui| {
+                    ui.set_width(width);
+                    unlock::show(ui, &mut unlock, ready)
+                });
+                // Sent, it stays until UDisks2 has answered; given up, it goes, and what was typed with it.
+                if answered.inner == Some(true) {
+                    self.unlock(&mut unlock);
+                }
+                if answered.inner != Some(false) {
+                    self.sheet = Some(Sheet::Unlock(unlock));
                 }
             }
         }

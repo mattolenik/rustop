@@ -81,6 +81,7 @@ fn sheet(w: &Window) -> Option<String> {
     match w.app.sheet.as_ref()? {
         Sheet::Confirm(confirm) => Some(format!("{} {}", confirm.title, confirm.detail).trim().into()),
         Sheet::Asked(asked) => Some(asked.title()),
+        Sheet::Unlock(unlock) => Some(format!("{} is locked", unlock.volume.name)),
     }
 }
 

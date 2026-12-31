@@ -12,6 +12,7 @@ use eframe::egui::{self, FontId, Rect, pos2};
 use rustop_common::dialog::files::{self, bytes_text, places};
 use rustop_common::{MARGIN, cur};
 
+use super::sheets::{Sheet, Unlock};
 use super::{App, FAILED, SLOW};
 use crate::cmd::Cmd;
 use crate::pane::Pane;
@@ -69,6 +70,7 @@ pub(super) struct Busy {
 }
 
 /// Where a volume is to be shown once it is mounted.
+#[derive(Clone)]
 pub(super) struct Goal {
     /// The pane the click was for, and what that showed.
     pane: u64,
@@ -197,7 +199,11 @@ impl Devices {
         if self.busy(&volume) {
             return;
         }
-        let doing = if matches!(act, Act::Eject) { "Ejecting" } else { "Mounting" };
+        let doing = match act {
+            Act::Eject => "Ejecting",
+            Act::Unlock(_) => "Unlocking",
+            _ => "Mounting",
+        };
         self.busy.push(Busy { id: volume.id.clone(), drive: volume.drive.clone(), doing: format!("{doing} {}…", volume.name) });
         let (acts, tell) = (self.act.clone(), self.teller());
         std::thread::spawn(move || {
@@ -296,13 +302,21 @@ impl App {
 
     pub(super) fn open_volume(&mut self, id: &str, tab: bool) {
         let Some(volume) = self.devices.volumes.iter().find(|volume| volume.id == id).cloned() else { return };
-        if volume.locked {
-            // shortcut: a locked volume can't be opened; ask for its password in the unlock sheet (never sending an empty one), then `Act::Unlock`, once the window has sheets.
-            return self.say(format!("{} is locked", volume.name));
-        }
         let pane = self.tabs.pane();
         let goal = Goal { pane: pane.id(), from: pane.place().clone(), tab };
+        if volume.locked {
+            // Its password is asked for first: `unlock` goes on from there.
+            return self.open(Sheet::Unlock(Unlock::new(volume, goal)));
+        }
         self.devices.begin(volume, Act::Mount, Some(goal));
+    }
+
+    /// Sends the password of the sheet, which stays until UDisks2 has answered: unlocked, the volume is mounted and
+    /// shown as one that was clicked.
+    pub(super) fn unlock(&mut self, sheet: &mut Unlock) {
+        if let Some(password) = sheet.sent() {
+            self.devices.begin(sheet.volume.clone(), Act::Unlock(password), Some(sheet.goal.clone()));
+        }
     }
 
     pub(super) fn eject(&mut self, id: &str) {
@@ -313,6 +327,15 @@ impl App {
 
     fn acted(&mut self, volume: &Volume, goal: Option<Goal>, result: Result<Done, String>) {
         self.devices.busy.retain(|busy| busy.id != volume.id);
+        // The sheet that asked for its password goes, or says why it stays: not the status row under it.
+        if let Some(Sheet::Unlock(sheet)) = &mut self.sheet
+            && sheet.volume.id == volume.id
+        {
+            match result {
+                Err(error) => return sheet.failed(error),
+                Ok(_) => self.sheet = None,
+            }
+        }
         let name = &volume.name;
         match result {
             Err(error) => {

@@ -173,6 +173,26 @@ pub enum Act {
     Eject,
 }
 
+/// A password is not left behind in memory that is given back.
+impl Drop for Act {
+    fn drop(&mut self) {
+        if let Act::Unlock(password) = self {
+            wipe(password);
+        }
+    }
+}
+
+/// Empties a text and overwrites all the room it ever had, which stays its own.
+pub fn wipe(text: &mut String) {
+    let mut bytes = std::mem::take(text).into_bytes();
+    bytes.clear();
+    bytes.resize(bytes.capacity(), 0);
+    // Or the writes could be left out, as nobody reads them.
+    std::hint::black_box(&mut bytes);
+    bytes.clear();
+    *text = String::from_utf8(bytes).unwrap_or_default();
+}
+
 /// How an `Act` ended.
 #[derive(Debug, PartialEq)]
 pub enum Done {
@@ -435,6 +455,18 @@ mod tests {
             let last = |path: &str| path.rsplit(['/', '.']).next().unwrap().to_owned();
             plan(&self.0, &volume, &act).unwrap().iter().map(|(path, interface, method)| format!("{} {}.{method}", last(path), last(interface))).collect()
         }
+    }
+
+    #[test]
+    fn a_password_is_overwritten_where_it_was() {
+        let mut text = String::with_capacity(64);
+        text.push_str("hunter2 and more");
+        text.truncate(7); // typed, and some taken back: that is still there
+        let (at, room) = (text.as_ptr(), text.capacity());
+        wipe(&mut text);
+        assert!(text.is_empty() && text.as_ptr() == at && text.capacity() == room);
+        // SAFETY: all of its room was written, and is still the text's.
+        assert!(unsafe { std::slice::from_raw_parts(at, room) }.iter().all(|byte| *byte == 0));
     }
 
     #[test]

@@ -43,10 +43,11 @@ impl Standin {
         let (asked, answers) = (Arc::new(Mutex::new(Vec::new())), Mutex::new(answers));
         let notes = asked.clone();
         w.app.devices.act = Arc::new(move |volume, act| {
-            let act = match act {
-                Act::Mount => "mount",
-                Act::Eject => "eject",
-                _ => "something else",
+            let act = match &act {
+                Act::Mount => "mount".into(),
+                Act::Eject => "eject".into(),
+                Act::Unlock(password) => format!("unlock with {password}:"),
+                Act::Unmount => "unmount".into(),
             };
             notes.lock().unwrap().push(format!("{act} {}", volume.name));
             answers.lock().unwrap().recv().unwrap()
@@ -143,8 +144,88 @@ fn a_click_mounts_and_shows_it() {
     assert_eq!(w.tabs(), "Home [deep]");
     udisks.asked();
 
+    // A locked one is asked about first: `a_locked_volume_asks_for_its_password`.
     w.click("secret", PointerButton::Primary, NONE);
-    assert_eq!((said(&w), udisks.asked(), w.app.devices.busy.len()), (Some("secret is locked"), vec![], 0));
+    assert_eq!((w.app.sheet.is_some(), udisks.asked(), w.app.devices.busy.len()), (true, vec![], 0));
+}
+
+/// A moment passes: a sheet that has just come takes no answer before that.
+fn ready(w: &mut Window) {
+    w.time += 1.0;
+    w.draw(Vec::new(), NONE);
+}
+
+#[test]
+fn a_locked_volume_asks_for_its_password() {
+    let mut w = Window::new("unlocks", &["sub"]);
+    let udisks = Standin::new(&mut w);
+    let deep = w.home.join("sub/deep");
+    plug(&mut w, vec![Volume { locked: true, ..volume("secret", None) }], &[]);
+    let open = |w: &mut Window| {
+        w.click("secret", PointerButton::Primary, NONE);
+        ready(w);
+    };
+    open(&mut w);
+    assert!(w.find("“secret” is locked").is_some(), "{:?}", w.labels);
+    // An empty password is never sent: not by Enter in the field, which keeps the keyboard, nor by the button, which is off.
+    w.press(NONE, Key::Enter);
+    w.press(NONE, Key::Enter);
+    w.click("Unlock", PointerButton::Primary, NONE);
+    w.click("secret", PointerButton::Primary, NONE); // under the sheet: nothing
+    assert_eq!((w.app.sheet.is_some(), udisks.asked(), w.app.devices.busy.len()), (true, vec![], 0));
+
+    // What is typed is shown as dots, and Enter in the field sends it.
+    w.type_text("hunter2");
+    assert!(w.labels.iter().all(|(label, _)| !label.contains("hunter2")) && w.labels.iter().any(|(label, _)| label == "•••••••"), "{:?}", w.labels);
+    w.press(NONE, Key::Enter);
+    assert_eq!(w.app.devices.text(w.app.tabs.pane()).as_deref(), Some("Unlocking secret…"));
+    // While UDisks2 has it, it is not sent again.
+    w.press(NONE, Key::Enter);
+    w.click("Unlock", PointerButton::Primary, NONE);
+    // Wrong: UDisks2's words are in the sheet, which stays, with the field emptied; the status row says nothing.
+    udisks.answer(&mut w, Err("The passphrase does not match".into()));
+    w.draw(Vec::new(), NONE);
+    assert_eq!((udisks.asked(), w.app.sheet.is_some(), said(&w)), (vec!["unlock with hunter2: secret".to_string()], true, None));
+    assert!(w.find("The passphrase does not match").is_some() && w.labels.iter().all(|(label, _)| !label.contains('•')), "{:?}", w.labels);
+    w.press(NONE, Key::Enter);
+    assert_eq!(udisks.asked(), Vec::<String>::new(), "emptied, there is nothing to send");
+    // The field has the keyboard again, and the button sends too. Unlocked, it is mounted, and shown.
+    w.type_text("right one");
+    w.click("Unlock", PointerButton::Primary, NONE);
+    udisks.answer(&mut w, Ok(Done::Mounted(deep)));
+    assert_eq!((udisks.asked(), w.app.sheet.is_none(), w.shown()), (vec!["unlock with right one: secret".to_string()], true, at("sub/deep", &[])));
+
+    // A password can be pasted, the program's own way, and never copied or cut out of the field.
+    open(&mut w);
+    super::clip::text_elsewhere(&mut w, "pasted");
+    w.press(CTRL, Key::V);
+    super::ops::until(&mut w, "it is in the field", |app| app.field_paste.is_none());
+    assert!(w.find("••••••").is_some(), "{:?}", w.labels);
+    w.press(CTRL, Key::A);
+    for key in [Key::C, Key::X] {
+        w.draw(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: CTRL }], CTRL);
+        assert_eq!(w.copied, None);
+    }
+    w.press(NONE, Key::Escape);
+    // Escape gives it up, and so does Cancel: nothing is sent.
+    for cancel in [false, true] {
+        open(&mut w);
+        w.type_text("typed");
+        if cancel {
+            w.click("Cancel", PointerButton::Primary, NONE);
+        } else {
+            w.press(NONE, Key::Escape);
+        }
+        assert_eq!((w.app.sheet.is_none(), udisks.asked(), w.app.devices.busy.len()), (true, vec![], 0));
+    }
+    // Given up while UDisks2 has it: what comes of it is said where it is seen.
+    open(&mut w);
+    w.type_text("late");
+    w.press(NONE, Key::Enter);
+    w.press(NONE, Key::Escape);
+    assert!(w.app.sheet.is_none());
+    udisks.answer(&mut w, Err("Not authorized".into()));
+    assert_eq!((udisks.asked(), said(&w)), (vec!["unlock with late: secret".to_string()], Some("Not authorized")));
 }
 
 #[test]
