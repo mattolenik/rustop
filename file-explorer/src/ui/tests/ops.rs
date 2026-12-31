@@ -200,8 +200,7 @@ fn a_name_is_changed_in_place() {
     until(&mut w, "the one before is in rename", |app| app.running() == 0 && app.tabs.pane().renaming.is_some_and_path("sub"));
     assert_eq!((w.home.join("three.txt").is_file(), w.shown().1), (true, vec!["sub".to_string()]));
     // Left as it is, nothing is renamed, and Tab still goes on; after the last there is no next.
-    w.draw(Vec::new(), NONE);
-    assert_eq!(listed(&w.app), ["sub", "one.txt", "three.txt", "two.tar.gz"]);
+    lists(&mut w, &["sub", "one.txt", "three.txt", "two.tar.gz"]);
     for next in ["one.txt", "three.txt", "two.tar.gz"] {
         w.press(NONE, Key::Tab);
         assert!(w.app.running() == 0 && w.app.tabs.pane().renaming.is_some_and_path(next), "{next}: {:?}", typed(&w));
