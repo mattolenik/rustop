@@ -140,6 +140,26 @@ pub enum Cmd {
     NewWindow,
     /// Shows the settings.
     Settings,
+    /// What is selected, with this application, a desktop id.
+    OpenWith(String),
+    /// With one that the desktop's dialog asks for.
+    OpenWithOther,
+    /// In the folder shown.
+    OpenTerminal,
+    /// What is selected, into a folder that the desktop's dialog asks for.
+    CopyTo,
+    MoveTo,
+    /// A new e-mail with the selected files attached.
+    Email,
+    /// The one selected PDF.
+    Print,
+    /// The selected folder. Does nothing until Task 19, which sends it.
+    #[allow(dead_code)]
+    OpenInNewWindow,
+    /// These items are dragged out of their view, which is the Trash's if the flag says so.
+    Drag(Vec<PathBuf>, bool),
+    /// What the menu of a drop was answered: None gives the drop up.
+    DropAs(Option<crate::dnd::Drop>),
 }
 
 /// The command a key sends, if any.
@@ -200,6 +220,7 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (ALT, Key::Enter) => Cmd::Properties,
         (CTRL, Key::N) => Cmd::NewWindow,
         (CTRL, Key::Comma) => Cmd::Settings,
+        (SHIFT, Key::F4) => Cmd::OpenTerminal,
         _ => return None,
     })
 }
@@ -284,6 +305,7 @@ mod tests {
             (Key::Enter, ALT, false, false), // Properties, and does not press the button
             (Key::N, CTRL, false, false),
             (Key::Comma, CTRL, false, false),
+            (Key::F4, Modifiers::SHIFT, false, false),
         ] {
             assert_eq!((for_widget(key, mods, true), for_widget(key, mods, false)), (field, button), "{key:?} {mods:?}");
         }
@@ -353,6 +375,7 @@ mod tests {
             (Key::Enter, ALT, Cmd::Properties),
             (Key::N, CTRL, Cmd::NewWindow),
             (Key::Comma, CTRL, Cmd::Settings),
+            (Key::F4, Modifiers::SHIFT, Cmd::OpenTerminal),
         ] {
             assert_eq!(for_key(key, mods), Some(cmd), "{key:?} {mods:?}");
         }

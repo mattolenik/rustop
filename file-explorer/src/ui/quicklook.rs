@@ -148,7 +148,9 @@ impl App {
                 Key::Space | Key::Escape if !repeat => self.quick = None,
                 Key::Enter if !repeat => {
                     self.quick = None;
-                    self.run(Cmd::Open);
+                    // What is shown, and not what else is selected.
+                    let shown = self.tabs.pane().focused();
+                    self.or_say_not_given(|app| app.open_entries(shown.as_slice()));
                 }
                 _ => {}
             }

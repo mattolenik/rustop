@@ -68,6 +68,7 @@ fn tab(ui: &mut egui::Ui, tabs: &Tabs, i: usize, rect: Rect, home: &Path, cmds: 
     let name = title(place, home);
     let id = id(ui, tabs, i);
     let response = ui.interact(rect, id, Sense::click_and_drag());
+    super::drag::offer(ui.ctx(), response.interact_rect, || Some(super::drag::Target::Tab(i, place.folder().map(Into::into))));
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, &name));
     let cross = Rect::from_center_size(pos2(rect.right() - 6.0 - CLOSE / 2.0, rect.center().y), vec2(CLOSE, CLOSE));
     let close = ui.interact(cross, id.with("close"), Sense::click());

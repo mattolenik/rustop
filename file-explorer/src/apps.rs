@@ -1,4 +1,5 @@
-//! The applications for a type of file, starting one, and the terminal. All of it blocks: call it on the worker.
+//! The applications for a type of file, starting one, and the terminal. All of it blocks: call it on
+//! a thread of its own, not on the window's nor the worker's, whose listings would wait for it.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt;
@@ -8,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use rustop_common::icons::{app_dirs, app_name};
+use rustop_common::icons::{app_dirs, app_name, icon_name};
 
 /// How long `gio` gets.
 const LIMIT: Duration = Duration::from_secs(5);
@@ -45,13 +46,29 @@ pub fn apps_for(mime: &str) -> Apps {
 /// file of its own before one that starts with a `-`.
 pub fn launch(app: &str, paths: &[PathBuf]) -> Result<(), String> {
     let file = entry_of(app, &app_dirs()).ok_or_else(|| format!("{app} is not installed"))?;
-    let ended = start(&launch_argv(&file, paths), &rustop_common::home_dir())?;
-    // `gio` ends as soon as the application has started. One that takes longer is not known to have failed.
-    if ended.recv_timeout(LIMIT) == Ok(false) {
-        let name = std::fs::read_to_string(&file).ok().and_then(|entry| app_name(&entry));
-        return Err(format!("{} could not be started", name.as_deref().unwrap_or(app)));
+    if !started(&launch_argv(&file, paths))? {
+        return Err(format!("{} could not be started", look_up(app).map_or(app.into(), |(name, _)| name)));
     }
     Ok(())
+}
+
+/// Opens a file as `gio` sees fit: for a desktop without a session bus, and so without a portal.
+pub fn open(path: &Path) -> Result<(), String> {
+    let opened = started(&["gio".into(), "open".into(), path.into()])?;
+    if opened { Ok(()) } else { Err(format!("“{}” could not be opened", path.file_name().unwrap_or_default().display())) }
+}
+
+/// Whether a `gio` that starts something succeeded. It ends as soon as the application has started: one that takes
+/// longer is not known to have failed.
+fn started(argv: &[OsString]) -> Result<bool, String> {
+    Ok(start(argv, &rustop_common::home_dir())?.recv_timeout(LIMIT) != Ok(false))
+}
+
+/// The name of an application, a desktop id, and its icon's.
+pub fn look_up(app: &str) -> Option<(String, Option<String>)> {
+    let entry = std::fs::read(entry_of(app, &app_dirs())?).ok()?;
+    let entry = String::from_utf8_lossy(&entry);
+    Some((app_name(&entry)?, icon_name(&entry)))
 }
 
 /// The file of a desktop id, by its name alone: `icons::find_desktop` also takes other capitals and a window's class, another application's.

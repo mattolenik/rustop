@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock, RwLock};
 
 use crate::entry::{Entry, Kind};
@@ -148,6 +150,27 @@ pub fn of(e: &Entry) -> String {
     }
 }
 
+/// The type to open a file by: what its name tells, else its first bytes. It blocks: for a thread.
+pub fn to_open(path: &Path) -> Result<String, String> {
+    let name = path.file_name().unwrap_or_default();
+    let failed = |e: std::io::Error| format!("“{}” can't be opened: {e}", name.display());
+    let meta = path.metadata().map_err(failed)?;
+    if meta.is_dir() {
+        return Ok("inode/directory".into());
+    }
+    // Reading a pipe or a device could go on for ever.
+    if !meta.is_file() {
+        return Err(format!("“{}” is no file that can be opened", name.display()));
+    }
+    if let Some(mime) = Db::system().of_name(name) {
+        return Ok(mime.into());
+    }
+    let mut head = Vec::new();
+    File::open(path).and_then(|file| file.take(512).read_to_end(&mut head)).map_err(failed)?;
+    // One with nothing in it, as New file makes, is there to be written in.
+    Ok(if head.is_empty() { "text/plain" } else { sniff(&head) }.into())
+}
+
 /// The description in a type's file of the database: the comment in no language.
 pub fn description(xml: &str) -> Option<String> {
     let (_, rest) = xml.split_once("<comment>")?;
@@ -267,6 +290,25 @@ mod tests {
         ] {
             assert_eq!(sniff(head), want, "{head:?}");
         }
+    }
+
+    #[test]
+    fn the_type_to_open_a_file_by() {
+        let dir = std::env::temp_dir().join(format!("file-explorer-to-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder.txt")).unwrap();
+        // The name first, whatever is in it; without one that tells, the first bytes; a link by what it leads to.
+        for (name, head, want) in [("a.txt", &b"%PDF-"[..], "text/plain"), ("bytes", b"%PDF-1.7", "application/pdf"), ("script", b"#!/bin/sh", "application/x-shellscript"), ("empty", b"", "text/plain"), ("other", b"a\0b", UNKNOWN)] {
+            std::fs::write(dir.join(name), head).unwrap();
+            assert_eq!(to_open(&dir.join(name)).as_deref(), Ok(want), "{name}");
+        }
+        std::os::unix::fs::symlink("bytes", dir.join("link")).unwrap();
+        std::os::unix::fs::symlink("nowhere", dir.join("broken")).unwrap();
+        assert_eq!(to_open(&dir.join("link")).as_deref(), Ok("application/pdf"));
+        assert_eq!(to_open(&dir.join("folder.txt")).as_deref(), Ok("inode/directory"));
+        assert!(to_open(&dir.join("broken")).unwrap_err().contains("broken"));
+        assert!(to_open("/dev/null".as_ref()).unwrap_err().contains("null"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

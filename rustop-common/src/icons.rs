@@ -187,19 +187,24 @@ pub fn fallback_glyph(app_id: &str) -> &'static str {
     }
 }
 
-/// Where desktop files live: the user's folder, then the system's, Flatpak's among them.
-pub fn app_dirs() -> Vec<PathBuf> {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let sys = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    std::iter::once(crate::data_dir())
-        .chain(sys.split(':').filter(|s| !s.is_empty()).map(PathBuf::from))
-        .map(|d| d.join("applications"))
-        .collect()
+/// `sub` in the user's data folder, then in the system's: `system` is `$XDG_DATA_DIRS`, Flatpak's among them.
+fn in_data_dirs(own: PathBuf, system: Option<String>, sub: &str) -> Vec<PathBuf> {
+    let system = system.filter(|v| !v.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    std::iter::once(own).chain(system.split(':').filter(|s| !s.is_empty()).map(PathBuf::from)).map(|d| d.join(sub)).collect()
 }
 
-/// Where icon themes live: the user's folder, then the system's.
-pub fn icon_roots() -> [PathBuf; 2] {
-    [crate::data_dir().join("icons"), "/usr/share/icons".into()]
+/// Where desktop files live.
+pub fn app_dirs() -> Vec<PathBuf> {
+    in_data_dirs(crate::data_dir(), std::env::var("XDG_DATA_DIRS").ok(), "applications")
+}
+
+/// Where icon themes live. The system's own folder is there whatever the environment says.
+pub fn icon_roots() -> Vec<PathBuf> {
+    let mut roots = in_data_dirs(crate::data_dir(), std::env::var("XDG_DATA_DIRS").ok(), "icons");
+    if !roots.iter().any(|root| root == Path::new("/usr/share/icons")) {
+        roots.push("/usr/share/icons".into());
+    }
+    roots
 }
 
 #[cfg(test)]
@@ -271,6 +276,16 @@ mod tests {
         let app = Some(t.0.join("icons/hicolor/48x48/apps/firefox.png"));
         assert_eq!(find_app_icon("firefox", &[t.0.join("icons")], &["breeze", "hicolor"], 24), app);
         assert_eq!(find_icon("firefox", &[t.0.join("icons")], &["breeze", "hicolor"], 24), app);
+    }
+
+    #[test]
+    fn the_data_folders() {
+        let dirs = |system: Option<&str>| in_data_dirs("/home/m/share".into(), system.map(Into::into), "icons").iter().map(|d| d.display().to_string()).collect::<Vec<_>>();
+        assert_eq!(dirs(Some("/flatpak/share/::/usr/share")), ["/home/m/share/icons", "/flatpak/share/icons", "/usr/share/icons"]);
+        for none in [None, Some("")] {
+            assert_eq!(dirs(none), ["/home/m/share/icons", "/usr/local/share/icons", "/usr/share/icons"]);
+        }
+        assert!(icon_roots().contains(&"/usr/share/icons".into()));
     }
 
     #[test]

@@ -440,3 +440,33 @@ fn the_password_s_field_takes_nothing_from_a_name_being_typed() {
     until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("half!.txt").is_file());
     assert_eq!((w.app.sheet.is_some(), typed(&w), udisks.asked()), (true, None, vec![]));
 }
+
+#[test]
+fn a_mount_that_comes_or_goes_says_what_was_not_renamed_in_the_folder_left() {
+    use super::ops::{select, typed};
+    let mut w = Window::new("mount-name", &[]);
+    let udisks = Standin::new(&mut w);
+    let deep = w.home.join("sub/deep");
+    plug(&mut w, vec![volume("stick", None)], &[]);
+    // Half a name, which waits; a click on a volume, which is mounted and then shown in place of the folder.
+    let half = |w: &mut Window, item: &str| {
+        select(w, &[item]);
+        w.press(NONE, Key::F2);
+        w.draw(Vec::new(), NONE);
+        w.type_text("half");
+        w.press(CTRL, Key::L);
+        w.press(NONE, Key::Escape);
+    };
+    half(&mut w, "a.txt");
+    w.click("stick", PointerButton::Primary, NONE);
+    assert_eq!((udisks.asked(), typed(&w)), (vec!["mount stick".to_string()], Some("half.txt")));
+    w.app.devices.volumes[0].mount = Some(deep.clone());
+    udisks.answer(&mut w, Ok(Done::Mounted(deep.clone())));
+    assert_eq!((w.shown(), typed(&w), said(&w), w.home.join("a.txt").is_file()), (at("sub/deep", &[]), None, Some("a.txt was not renamed"), true));
+    // And one under a mount that goes away: the pane goes Home, which is said, and then this.
+    plug(&mut w, vec![volume("stick", Some(&deep))], &[]);
+    half(&mut w, "broken");
+    plug(&mut w, vec![], &[]);
+    assert_eq!((w.shown(), typed(&w), said(&w)), (at("", &[]), None, Some("stick is no longer mounted · broken was not renamed")));
+    assert_eq!(udisks.asked(), Vec::<String>::new());
+}

@@ -38,6 +38,7 @@ mod watch;
 #[allow(dead_code)]
 mod volumes;
 mod worker;
+mod dnd;
 
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, Ordering};

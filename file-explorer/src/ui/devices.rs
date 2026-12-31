@@ -236,7 +236,8 @@ impl App {
                     self.ask(Req::Sidebar); // the mounts as they are since
                 }
                 News::Space(path, space) => self.devices.measured(path, space),
-                News::Acted(volume, goal, result) => self.acted(&volume, goal, result),
+                // (Mounted, it is shown in place of the folder that was; ejected, what was shown of it is left.)
+                News::Acted(volume, goal, result) => self.or_say_not_given(|app| app.acted(&volume, goal, result)),
             }
         }
     }
@@ -264,7 +265,7 @@ impl App {
         let before = std::mem::replace(&mut self.devices.listed, now);
         let is_mounted = |path: &Path| self.devices.listed.iter().any(|device| device.mounted.as_ref().is_some_and(|at| at.path == path));
         let gone: Vec<_> = before.into_iter().filter_map(|device| device.mounted).filter(|was| !is_mounted(&was.path)).collect();
-        self.leave(&gone);
+        self.or_say_not_given(|app| app.leave(&gone));
         let mounted: Vec<PathBuf> = self.devices.listed.iter().filter_map(|device| Some(device.mounted.as_ref()?.path.clone())).collect();
         self.devices.spaces.retain(|path, _| mounted.contains(path));
         for path in mounted {

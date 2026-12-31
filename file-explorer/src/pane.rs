@@ -626,6 +626,17 @@ impl Pane {
                     if self.selected.remove(&e.path) {
                         selected.push(new.path.clone());
                     }
+                    // A name being typed is still this item's, and so is the one that Tab goes on to.
+                    if let Some(name) = &mut self.renaming {
+                        // Left as it was, it is the new name's field: given, it would else put the old one back.
+                        if name.path == e.path && !name.changed() {
+                            name.was = new.name.to_string_lossy().into_owned();
+                            name.text.clone_from(&name.was);
+                        }
+                        for path in [Some(&mut name.path), name.then.as_mut()].into_iter().flatten().filter(|path| **path == e.path) {
+                            path.clone_from(&new.path);
+                        }
+                    }
                     kept.push(new);
                     moved = true;
                 }
@@ -1770,6 +1781,14 @@ mod tests {
         p.became(&[(at("f"), Some(Entry::bare(at("g"), Kind::Folder)))]);
         assert_eq!(p.entries().iter().map(|e| e.path.clone()).collect::<Vec<_>>(), [at("g/x"), at("g"), at("g/deep/y"), at("fz")]);
         assert_eq!((p.selected_paths(), p.entries()[2].deleted), (vec![at("g/deep/y")], day(3)));
+        // A name's field that waits as it was has the new name, and one with another typed in it keeps that.
+        for (typed, want) in [("fz", ("new", "new")), ("half", ("fz", "half"))] {
+            p.loaded(&Place::Recent, Ok(vec![used("fz", 2)]));
+            p.renaming = Some(Renaming { text: typed.into(), ..Renaming::new(at("fz"), "fz".into()) });
+            p.became(&[(at("fz"), Some(used("new", 9)))]);
+            let name = p.renaming.take().unwrap();
+            assert_eq!((name.path, (name.was.as_str(), name.text.as_str())), (at("new"), want));
+        }
         // A folder is watched, and told nothing so.
         let mut p = pane(&["a", "b"]);
         p.became(&[(at("a"), None)]);

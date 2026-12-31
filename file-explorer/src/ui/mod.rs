@@ -22,6 +22,8 @@ mod textures;
 mod toolbar;
 mod trashed;
 mod session;
+mod open;
+mod drag;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -155,6 +157,10 @@ pub struct App {
     views_saver: Saver<Views>,
     /// The window was closed while jobs ran, and the user is still to be asked about that.
     close_asked: bool,
+    /// The applications, the terminal and the desktop's dialogs.
+    opening: open::Opening,
+    /// What is dragged out of the window and over it.
+    drags: drag::Drags,
 }
 
 /// Of a pane.
@@ -183,6 +189,8 @@ impl App {
         if let Some(first) = first {
             app.wait_for(first);
         }
+        app.opening.start(); // nor starts an application
+        app.drags.dnd = crate::dnd::Dnd::new(cc); // nor has a compositor
         app
     }
 
@@ -257,7 +265,7 @@ impl App {
         });
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache.clone(), &settings));
         let trash_home = trash::Roots::of(&roots).home;
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default() };
         app.ask(Req::Sidebar); // first: a folder can take long
         app.ask(Req::InTrash);
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
@@ -336,12 +344,7 @@ impl App {
                 self.describe_kinds();
             }
             Cmd::ToggleColumn(title) => list::toggle(&mut self.state.columns, title),
-            // shortcut: only into one folder; opening files is Task 13.
-            Cmd::Open => {
-                if let Some(folder) = self.chosen_folder() {
-                    self.go(Place::Folder(folder));
-                }
-            }
+            Cmd::Open => self.open_entries(&self.tabs.pane().selected()),
             Cmd::OpenInNewTab => {
                 if let Some(folder) = self.chosen_folder() {
                     self.run(Cmd::OpenTab(Place::Folder(folder)));
@@ -470,6 +473,16 @@ impl App {
             // At the folder shown, or the one searched; from another place at Home.
             Cmd::NewWindow => self.ask(Req::NewWindow(self.tabs.pane().place().base().map(Path::to_owned))),
             Cmd::Settings => self.settings(),
+            Cmd::OpenWith(app) => self.open_with(Some(app)),
+            Cmd::OpenWithOther => self.open_with(None),
+            Cmd::OpenTerminal => self.open_terminal(),
+            Cmd::CopyTo => self.send_to("Copy", Op::Copy),
+            Cmd::MoveTo => self.send_to("Move", Op::Move),
+            Cmd::Email => self.email(),
+            Cmd::Print => self.print(),
+            Cmd::OpenInNewWindow => {}
+            Cmd::Drag(paths, from_trash) => self.drag(paths, from_trash),
+            Cmd::DropAs(how) => self.drop_as(how),
         }
     }
 
@@ -488,7 +501,7 @@ impl App {
             return self.describe_kinds();
         }
         let id = pane.id();
-        if self.leave_search(id) || typing {
+        if self.or_say_not_given(|app| app.leave_search(id)) || typing {
             return;
         }
         let pane = self.tabs.pane_mut();
@@ -720,7 +733,8 @@ impl App {
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
                 Reply::Listed(place, result) => self.listed(&place, result),
-                Reply::Gone(place, error, nearest) => self.gone(place, error, nearest),
+                // (By these a pane leaves its folder, as by a command.)
+                Reply::Gone(place, error, nearest) => self.or_say_not_given(|app| app.gone(place, error, nearest)),
                 Reply::Counted(dir, items) => {
                     self.tabs.panes_mut().filter(|pane| pane.counting.contains(&dir)).for_each(|pane| pane.counted(&dir, items));
                 }
@@ -734,7 +748,7 @@ impl App {
                         path.completed(&self.ctx, &text, full, candidates);
                     }
                 }
-                Reply::Found(text, result) => self.found(text, result),
+                Reply::Found(text, result) => self.or_say_not_given(|app| app.found(text, result)),
                 Reply::Located(path, result) => self.located(path, result),
                 Reply::Folders(of, folders) => {
                     if let Some(inside) = self.inside.as_mut().filter(|inside| inside.of == of) {
@@ -757,12 +771,14 @@ impl App {
                 Reply::InTrash(count) => self.trash_count = count,
                 Reply::ToEmpty(items) => self.empty_trash(items),
                 Reply::Shown(found) => self.session.found.push_back(found),
+                Reply::Landing(from, to, met) => self.landed(from, to, met),
             }
         }
         self.searched();
         self.hear_devices();
         self.hear_requests();
         self.hear_settings();
+        self.hear_opening();
         // What is in the order of the kinds is put in order again, once for all of them.
         if described {
             self.tabs.panes_mut().filter(|pane| pane.by_kind()).for_each(|pane| pane.set_kind(mime::kind));
@@ -794,22 +810,23 @@ impl App {
         }
     }
 
-    /// Does what the keys and the mouse's side buttons pressed since the last frame ask for.
-    fn keys(&mut self) {
+    /// Does what the keys pressed since the last frame ask for. The answer is what the mouse's side buttons ask for,
+    /// to be done with what the drawn window asks for: theirs is a press, which a name's field is to see first.
+    fn keys(&mut self) -> Vec<Cmd> {
         self.field_clip();
         // An open menu takes the keys, Escape too; and so does a sheet, under which nothing does anything.
         if egui::Popup::is_any_open(&self.ctx) || self.sheet.is_some() {
-            return;
+            return Vec::new();
         }
         // A text field being typed in has keys of its own; a button reached with Tab only those that press it.
         let held = self.ctx.memory(|m| m.focused().is_some());
         let typing = self.ctx.text_edit_focused();
-        let (mut cmds, mut path) = (Vec::new(), None);
+        let (mut cmds, mut side, mut path) = (Vec::new(), Vec::new(), None);
         // After Ctrl with an arrow Space puts the focused item into the selection, and in a name being typed it is a letter.
         let space = !self.tabs.pane().roaming() && !self.tabs.pane().typing(Instant::now());
         self.ctx.input_mut(|i| {
-            cmds.extend(i.pointer.button_pressed(PointerButton::Extra1).then_some(Cmd::Back));
-            cmds.extend(i.pointer.button_pressed(PointerButton::Extra2).then_some(Cmd::Forward));
+            side.extend(i.pointer.button_pressed(PointerButton::Extra1).then_some(Cmd::Back));
+            side.extend(i.pointer.button_pressed(PointerButton::Extra2).then_some(Cmd::Forward));
             i.events.retain(|event| match event {
                 Event::Key { key, pressed: true, repeat, modifiers, .. } => {
                     let theirs = held && cmd::for_widget(*key, *modifiers, typing);
@@ -831,6 +848,7 @@ impl App {
         if let Some(path) = path {
             self.edit_location(path);
         }
+        side
     }
 
     /// One pane of the active tab: its name if there are two, its filter, and its view.
@@ -1048,6 +1066,10 @@ impl eframe::App for App {
     // egui otherwise grows the font atlas up to the GPU max (16384 under glow).
     fn raw_input_hook(&mut self, _: &egui::Context, i: &mut egui::RawInput) {
         i.max_texture_side = Some(2048);
+        // A drag's own news of the pointer, which winit has none of.
+        if let Some(dnd) = &mut self.drags.dnd {
+            dnd.raw_input(i);
+        }
     }
 
     // Before each frame, and all there is while the window is hidden: a job that ends then, and the window being closed,
@@ -1072,10 +1094,13 @@ impl App {
         }
         self.receive();
         self.drop_stray_keys();
+        self.drags_begin();
         self.jobs_frame(ui);
+        items::set_single_click(ui.ctx(), self.settings.single_click);
+        let mut cmds = Vec::new();
         if self.quick.is_none() {
             self.focus_pressed();
-            self.keys();
+            cmds = self.keys();
         }
         // Quick Look is drawn in place of the window. A sheet lies over it as over the window, and comes first: it
         // has the keys, of which Quick Look would leave none.
@@ -1087,7 +1112,6 @@ impl App {
             }
         }
         let t = cur();
-        let mut cmds = Vec::new();
         let more = menu::main(self);
         if self.said.as_ref().is_some_and(|(_, when)| when.elapsed() >= self.news) {
             self.said = None;
@@ -1122,7 +1146,9 @@ impl App {
             let bottom = self.space_left(ui, bottom);
             let said = self.said.as_ref().map(|(what, _)| what.as_str());
             let undo = said.is_some() && self.offers_undo;
-            part(ui, "status", bottom, |ui| status::show(ui, self.tabs.pane(), said.or(self.waiting()), undo, &mut cmds));
+            // What a drag held over the window would do comes before the news.
+            let (said, undo) = self.drags.says.as_deref().map_or((said.or(self.waiting()), undo), |says| (Some(says), false));
+            part(ui, "status", bottom, |ui| status::show(ui, self.tabs.pane(), said, undo, &mut cmds));
         });
         // While a button has the keyboard the arrows are still the view's, and Escape is a command:
         // egui would move the focus to the next button with the one and drop it with the other,
@@ -1135,11 +1161,13 @@ impl App {
         }
         // Over everything, and after the view, which asks for it.
         if items::menu_opens(ui.ctx()) {
+            self.offer_apps();
             self.packs = Some(self.packs());
         } else if !egui::Popup::is_any_open(ui.ctx()) {
             self.packs = None;
         }
         items::menu(ui, |ui, on_item| menu::show(ui, &menu::context(self, on_item), &mut cmds));
+        self.drop_menu(ui, &mut cmds);
         if !cmds.is_empty() {
             ui.ctx().request_repaint(); // what they change was drawn before
         }
@@ -1155,6 +1183,7 @@ impl App {
 
     /// The frame is drawn.
     fn drawn(&mut self) {
+        self.drags_end();
         self.icons.thumbs.frame_done();
         self.remember();
         self.names_frame_ends();

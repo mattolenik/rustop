@@ -9,6 +9,7 @@ use std::time::Instant;
 use eframe::egui::{self, Event, Id, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use rustop_common::cur;
 
+use super::drag::Target;
 use crate::cmd::Cmd;
 use crate::entry::{Entry, Kind};
 use crate::pane::{Mods, Pane, Row, Scroll};
@@ -81,6 +82,15 @@ struct Spots {
     corner: Pos2,
 }
 
+fn single_click_id() -> Id {
+    Id::unique("file-explorer opens with one click")
+}
+
+/// Whether one click opens an item: for the views, which have no other way of knowing.
+pub fn set_single_click(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(single_click_id(), on));
+}
+
 fn menu_id() -> Id {
     Id::unique("file-explorer context menu")
 }
@@ -101,15 +111,21 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         ui.data_mut(|d| d.insert_temp(by_keys, false));
     }
 
-    // What was cut is faint: half of it is the background's.
-    let cut = super::clip::cut(ui.ctx());
-    for d in drawn.iter().filter(|d| pane.entries().get(d.index).is_some_and(|e| cut.contains(&e.path))) {
+    // What was cut is faint: half of it is the background's. So is what is being dragged.
+    let (cut, dragged) = (super::clip::cut(ui.ctx()), super::drag::dragged(ui.ctx()));
+    for d in drawn.iter().filter(|d| pane.entries().get(d.index).is_some_and(|e| cut.contains(&e.path) || dragged.contains(&e.path))) {
         ui.painter().rect_filled(d.rect, 0.0, t.bg.gamma_multiply(0.5));
     }
 
     // The empty space first: the items are over it. Neither is focusable: the arrow keys go
     // through the items, and Tab past them.
     let space = ui.interact(area.rect, area.id, Sense::CLICK | Sense::DRAG);
+    // What is dropped anywhere in the view goes into the folder shown, unless a folder in it is under the pointer.
+    super::drag::offer(ui.ctx(), space.interact_rect, || match pane.place() {
+        Place::Folder(folder) => Some(Target::Pane(folder.clone())),
+        Place::Trash => Some(Target::Trash),
+        Place::Recent | Place::Search { .. } => None,
+    });
     // (The side buttons are Back and Forward, wherever they are pressed.)
     let side = ui.input(|i| i.pointer.button_down(PointerButton::Extra1) || i.pointer.button_down(PointerButton::Extra2));
     let on = |r: &egui::Response| !side && (r.is_pointer_button_down_on() || r.clicked() || r.secondary_clicked() || r.middle_clicked());
@@ -124,18 +140,36 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         (menu, changed) = (Some(false), true);
     }
     changed |= band(ui, area, drawn, pane, &space, mods.ctrl);
+    let single = ui.data(|d| d.get_temp(single_click_id())).unwrap_or(false);
 
     for d in drawn {
         let Some(e) = pane.entries().get(d.index) else { continue };
         // A drag that begins on an item is the item's and no band; nothing is made of it yet.
         let response = ui.interact(d.hit, id(area.id, e), Sense::CLICK | Sense::DRAG);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pane.is_selected(d.index), &d.label));
+        // What is dragged takes nothing, on all of its row: under it is the view, which takes a copy.
+        if dragged.contains(&e.path) {
+            super::drag::offer(ui.ctx(), d.rect.intersect(ui.clip_rect()), || Some(Target::Dragged));
+        // (A folder that lies in the Trash takes nothing: the Trash does.)
+        } else if e.kind == Kind::Folder && *pane.place() != Place::Trash {
+            super::drag::offer(ui.ctx(), response.interact_rect, || Some(Target::Item(pane.id(), e.path.clone())));
+        }
         pane.pressed |= on(&response);
+        // A press on an item that moves drags it out: with all that is selected if it is, else alone, and then it is.
+        if response.dragged_by(PointerButton::Primary) && super::drag::begins(ui) {
+            if !pane.is_selected(d.index) {
+                pane.click(d.index, Mods::default());
+                changed = true;
+            }
+            cmds.push(Cmd::Drag(pane.selected_paths(), *pane.place() == Place::Trash));
+        }
         if response.clicked() {
             // To egui two quick clicks on one spot are a double click, whatever has moved there in between.
             let again = pane.focused() == Some(d.index) && pane.is_selected(d.index);
             pane.click(d.index, mods);
-            if response.double_clicked() && again && !mods.ctrl && !mods.shift {
+            // The second of two quick clicks opens nothing more, whatever the first has put there.
+            let opens = if single { !response.double_clicked() && !response.triple_clicked() } else { response.double_clicked() && again };
+            if opens && !mods.ctrl && !mods.shift {
                 cmds.push(Cmd::Open);
             }
             changed = true;
@@ -349,9 +383,9 @@ pub fn open_menu_at_focus(ctx: &egui::Context, pane: &Pane) {
     open_menu(ctx, focused.unwrap_or(spots.corner), !pane.selected().is_empty());
 }
 
-/// Whether the context menu is to be drawn for the first time since it was opened.
+/// Whether the selection's menu is about to be drawn for the first time since it was asked for.
 pub fn menu_opens(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<Menu>(menu_id())).is_some_and(|menu| menu.new)
+    ctx.data(|d| d.get_temp::<Menu>(menu_id())).is_some_and(|menu| menu.new && menu.on_item)
 }
 
 /// Draws the context menu while it is open: `content` gets whether it is the selection's.
@@ -367,7 +401,7 @@ pub fn menu(ui: &egui::Ui, content: impl FnOnce(&mut egui::Ui, bool)) {
         .layout(egui::Layout::top_down_justified(egui::Align::Min))
         .style(egui::containers::menu::menu_style)
         .open_memory(open)
-        .show(|ui| content(ui, menu.on_item));
+        .show(|ui| super::menu::scrolled(ui, |ui| content(ui, menu.on_item)));
 }
 
 #[cfg(test)]
@@ -521,6 +555,21 @@ mod tests {
     }
 
     #[test]
+    fn one_click_opens_if_that_is_set() {
+        let mut v = View::new();
+        set_single_click(&v.ctx, true);
+        v.click(name(2), PointerButton::Primary, NONE);
+        assert_eq!((v.selected(), &v.cmds), (vec![2], &vec![Cmd::Open]));
+        // Not once more with the second click of a double click.
+        v.click(name(2), PointerButton::Primary, NONE);
+        assert_eq!(v.cmds.len(), 1);
+        // With a key held it selects, as ever.
+        v.click(name(4), PointerButton::Primary, CTRL);
+        v.click(name(6), PointerButton::Primary, SHIFT);
+        assert_eq!((v.selected(), v.cmds.len()), (vec![4, 5, 6], 1));
+    }
+
+    #[test]
     fn a_band_selects_what_it_covers() {
         let mut v = View::new();
         v.click(name(8), PointerButton::Primary, NONE);
@@ -540,10 +589,15 @@ mod tests {
         assert_eq!(v.selected(), [1, 2, 4, 6, 7]);
         v.release(pos2(260.0, 150.0));
         assert_eq!(v.selected(), [1, 2, 4, 6, 7]);
-        // A press on a name is no band: the name is clicked.
+        // A press on a name is no band: the item is dragged out, once however far, and alone if it was not selected.
         v.drag(name(5), &[name(9)], NONE);
         v.release(name(9));
-        assert_eq!(v.selected(), [1, 2, 4, 6, 7]);
+        assert_eq!((v.selected(), std::mem::take(&mut v.cmds)), (vec![5], vec![Cmd::Drag(vec!["/d/f5".into()], false)]));
+        // One of those selected takes the others with it.
+        v.click(name(7), PointerButton::Primary, CTRL);
+        v.drag(name(5), &[name(2)], NONE);
+        v.release(name(2));
+        assert_eq!((v.selected(), std::mem::take(&mut v.cmds)), (vec![5, 7], vec![Cmd::Drag(vec!["/d/f5".into(), "/d/f7".into()], false)]));
         // The entries change while a band is held: it has what it covers by name.
         v.drag(beside(0), &[beside(1)], NONE);
         assert_eq!(v.pane.selected_paths(), [PathBuf::from("/d/f0"), "/d/f1".into()]);

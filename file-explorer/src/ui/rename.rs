@@ -76,8 +76,14 @@ fn keyboard_before(ctx: &egui::Context) -> Option<Id> {
     ctx.data(|d| d.get_temp::<Option<Id>>(keyboard_id())).flatten()
 }
 
+/// Whether a press is in the field: in what is seen of it. Columns are scrolled sideways, and a field's end can lie
+/// under the pane or the sidebar beside it, where a press is one on that.
+fn inside(field: &egui::Response, pos: egui::Pos2) -> bool {
+    field.interact_rect.contains(pos)
+}
+
 fn pressed_beside(ui: &egui::Ui, field: &egui::Response) -> bool {
-    ui.input(|i| i.events.iter().any(|event| matches!(event, Event::PointerButton { pos, pressed: true, .. } if !field.rect.contains(*pos))))
+    ui.input(|i| i.events.iter().any(|event| matches!(event, Event::PointerButton { pos, pressed: true, .. } if !inside(field, *pos))))
 }
 
 /// What this frame's events do to the name in a field, in their order. `had`: the field had the keyboard as they came,
@@ -94,7 +100,7 @@ fn events_do(ui: &egui::Ui, field: &egui::Response, had: bool, has: bool) -> Doe
                     continue;
                 }
                 Event::Key { key, pressed: true, repeat, modifiers, .. } => (Input::Key { key: *key, repeat: *repeat, modifiers: *modifiers }, has),
-                Event::PointerButton { pos, pressed: true, .. } => (Input::Press { inside: field.rect.contains(*pos) }, had),
+                Event::PointerButton { pos, pressed: true, .. } => (Input::Press { inside: inside(field, *pos) }, had),
                 _ => continue,
             };
             let does = does(input, keyboard);
@@ -184,19 +190,28 @@ impl App {
         self.sidebar.renaming = None;
     }
 
-    /// Does `what`: a command, or the dropping of columns. If the item's name that was being typed in the tab shown is
-    /// not typed there after it, the status row says that the item was not renamed: the name went with its place or its
-    /// column, or it was refused and its tab is no longer shown, where its field can no longer say why. One that only
-    /// waits in such a tab does so on, and nothing is said.
+    /// Does `what`, by which a pane may leave its folder or go: a command, the worker's answers, the dropping of
+    /// columns. If an item's name was being typed before it and is not after it, the status row says that the item was
+    /// not renamed, after what `what` itself had to say (that a mount is gone). So it does if the name was refused and
+    /// its tab is no longer the one shown, where its field cannot say why; one that only waits in such a tab does so on.
     pub(super) fn or_say_not_given<T>(&mut self, what: impl FnOnce(&mut App) -> T) -> T {
-        let before = self.tabs.shown().panes.iter().find_map(typed_in).map(|name| (name.path.clone(), name.error.clone()));
+        // The one name that is typed: whose, why it was refused, and whether in the tab shown.
+        let typed = |app: &App| (0..app.tabs.len()).find_map(|tab| app.tabs.tab(tab).panes.iter().find_map(typed_in).map(|name| (name.path.clone(), name.error.clone(), tab == app.tabs.active())));
+        let (before, news) = (typed(self), self.said.as_ref().map(|(_, when)| *when));
         let done = what(self);
-        if let Some((path, error)) = before {
-            let typed = |tab: usize| self.tabs.tab(tab).panes.iter().find_map(typed_in).is_some_and(|name| name.path == path);
-            let tabs = if error.is_some() { self.tabs.active()..self.tabs.active() + 1 } else { 0..self.tabs.len() };
-            if !tabs.into_iter().any(typed) {
-                let why = error.map(|why| format!(": {why}")).unwrap_or_default();
-                self.say(format!("{} was not renamed{why}", jobs::shown(&path)));
+        let Some((path, error, shown)) = before else { return done };
+        let lost = match typed(self) {
+            None => true,
+            Some((.., still)) => error.is_some() && shown && !still,
+        };
+        if lost {
+            let why = error.map(|why| format!(": {why}")).unwrap_or_default();
+            let line = format!("{} was not renamed{why}", jobs::shown(&path));
+            match self.said.as_ref().filter(|(_, when)| Some(*when) != news).map(|(said, _)| said.clone()) {
+                // (Said already, by a command within this one.)
+                Some(said) if said.ends_with(&line) => {}
+                Some(said) => self.say(format!("{said} · {line}")),
+                None => self.say(line),
             }
         }
         done

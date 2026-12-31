@@ -1,10 +1,13 @@
 //! A question with two buttons, asked before something that is not undone, or that stops work.
 
+use std::path::PathBuf;
+
 use eframe::egui;
 use rustop_common::cur;
 use rustop_common::dialog::frame::Icon;
 
 use crate::ops::Op;
+use crate::ui::open::How;
 
 pub struct Confirm {
     /// The question, with the count of what it is about: "Delete 3 items for good?"
@@ -23,6 +26,8 @@ pub enum Then {
     Start(Op),
     /// Stops the jobs, and closes the window once they have ended.
     Close,
+    /// Opens these files so.
+    Open(Vec<PathBuf>, How),
 }
 
 /// Some(true) when it is answered with yes. Nothing is an answer until the sheet is `ready`.

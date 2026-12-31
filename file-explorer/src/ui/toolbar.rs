@@ -112,7 +112,9 @@ fn location(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
                 }
             });
         };
-        let clicked = ui.scope(|ui| crumbs(ui, &way, Some(&mut opens))).inner;
+        // Things can be dropped on each of them.
+        let mut each = |crumb: &egui::Response, folder: &Path| super::drag::offer(&crumb.ctx, crumb.interact_rect, || folder.is_absolute().then(|| super::drag::Target::Crumb(folder.into())));
+        let clicked = ui.scope(|ui| crumbs(ui, &way, Some(&mut opens), &mut each)).inner;
         cmds.extend(clicked.filter(|path| path.is_absolute()).map(|path| Cmd::Go(Place::Folder(path))));
         let blank = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("blank"), Sense::CLICK);
         if blank.on_hover_cursor(egui::CursorIcon::Text).on_hover_text("Type a path (Ctrl+L)").clicked() {

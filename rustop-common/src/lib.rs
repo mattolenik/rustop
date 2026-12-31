@@ -20,6 +20,7 @@ pub mod layer;
 pub mod lock;
 pub mod natural;
 pub mod palette;
+pub mod pipe;
 /// Not re-exported from the root, like `bt`.
 #[cfg(feature = "portal")]
 pub mod portal;

@@ -85,6 +85,8 @@ pub enum Req {
     Show(Request),
     /// Start another window, at this folder.
     NewWindow(Option<PathBuf>),
+    /// What a drop from this folder into that one would meet. No folder: the things dragged are of several, or not known yet.
+    Landing(Option<PathBuf>, PathBuf),
 }
 
 /// The files on the clipboard, if there are any, and whether they were cut.
@@ -107,6 +109,8 @@ pub enum Edit {
     Rename(PathBuf, String),
     /// To this place among them.
     Move(PathBuf, usize),
+    /// Those of these that are folders.
+    AddFolders(Vec<PathBuf>),
 }
 
 /// A folder, and the name of the file in it if the path was one's.
@@ -148,6 +152,8 @@ pub enum Reply {
     InTrash(usize),
     ToEmpty(Vec<trash::Item>),
     Shown(request::Found),
+    /// For the two folders asked about.
+    Landing(Option<PathBuf>, PathBuf, Landing),
 }
 
 /// What the disk has against new names: those that something else has, and the items that are not there any more.
@@ -157,6 +163,24 @@ pub struct Unfit {
     pub gone: HashSet<PathBuf>,
     /// The first that could not be looked at, and why.
     pub error: Option<String>,
+}
+
+/// What a drop into a folder meets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Landing {
+    /// It is on the file system that the things come from.
+    pub same_fs: bool,
+    pub writable: bool,
+}
+
+fn landing(from: Option<&Path>, to: &Path) -> Landing {
+    use std::os::unix::fs::MetadataExt;
+    let device = |path: &Path| path.metadata().ok().map(|m| m.dev());
+    let writable = std::ffi::CString::new(to.as_os_str().as_bytes()).is_ok_and(|to| {
+        // SAFETY: the path ends in a zero.
+        unsafe { libc::access(to.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+    });
+    Landing { same_fs: from.and_then(device).is_some_and(|from| Some(from) == device(to)), writable }
 }
 
 /// One of the two things of a conflict.
@@ -248,6 +272,8 @@ pub struct Requests {
     /// Any program can name a path on a mount that hangs.
     // shortcut: those asked for after such a one wait as long as it does; look at each on a thread of its own if that is met.
     others: Sender<Req>,
+    /// What a drag is held over waits for no preview.
+    landings: Sender<Req>,
 }
 
 impl Requests {
@@ -257,6 +283,8 @@ impl Requests {
             Req::Count(..) | Req::Uncount(_) | Req::List(_, Place::Trash) | Req::InTrash | Req::ToEmpty => &self.counts,
             Req::Describe(_) | Req::Icon(..) | Req::NewWindow(_) => &self.types,
             Req::Preview(_) => &self.previews,
+            // (It asks the disk about a folder that may be on a mount that hangs.)
+            Req::Landing(..) => &self.landings,
             Req::Clipboard | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_) => &self.clipboard,
             Req::Show(_) => &self.others,
             _ => &self.first,
@@ -281,7 +309,7 @@ pub(crate) fn start(ctx: egui::Context, roots: Roots, answer: fn(Req, &Roots) ->
         std::thread::spawn(move || serve(&ctx, &waiting, &replies, |req| answer(req, &roots)));
         requests
     };
-    (Requests { first: thread(), counts: thread(), types: thread(), previews: thread(), clipboard: thread(), others: thread() }, replies)
+    (Requests { first: thread(), counts: thread(), types: thread(), previews: thread(), clipboard: thread(), others: thread(), landings: thread() }, replies)
 }
 
 /// Answers until the window is gone.
@@ -305,7 +333,7 @@ fn serve(ctx: &egui::Context, requests: &Receiver<Req>, replies: &Sender<Reply>,
 }
 
 /// Breeze's set for the scheme, and what other programs bring.
-fn themes(dark: bool) -> [&'static str; 3] {
+pub(crate) fn themes(dark: bool) -> [&'static str; 3] {
     if dark { ["breeze-dark", "breeze", "hicolor"] } else { ["breeze", "breeze-dark", "hicolor"] }
 }
 
@@ -383,6 +411,7 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
                     Some(from) => places::move_bookmark(text, from, *to),
                     None => text.into(),
                 }),
+                Edit::AddFolders(paths) => edit_bookmarks(&file, |text| paths.iter().filter(|path| path.is_dir()).fold(text.to_owned(), |text, folder| places::add_bookmark(&text, folder))),
             };
             done.err().map(Reply::Failed).into_iter().chain([Reply::Sidebar(sidebar(roots))]).collect()
         }
@@ -459,6 +488,10 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
         Req::ToEmpty => vec![Reply::ToEmpty(trash::everything(&trash::Roots::of(roots)))],
         Req::Show(request) => vec![Reply::Shown(request::look(request))],
         Req::NewWindow(place) => request::new_window(place).err().map(Reply::Failed).into_iter().collect(),
+        Req::Landing(from, to) => {
+            let met = landing(from.as_deref(), &to);
+            vec![Reply::Landing(from, to, met)]
+        }
     }
 }
 
@@ -483,7 +516,7 @@ impl Queue {
             Req::Count(pane, dirs) => self.counts.extend(dirs.into_iter().map(|dir| (pane, dir))),
             req => {
                 // Of these the last asked for counts; the others are each done.
-                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..) | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_) | Req::Became(_) | Req::Show(_) | Req::NewWindow(_)) {
+                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..) | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_) | Req::Became(_) | Req::Show(_) | Req::NewWindow(_) | Req::Landing(..)) {
                     self.first.retain(|other| discriminant(other) != discriminant(&req));
                 }
                 self.first.push_back(req);
@@ -680,6 +713,19 @@ mod tests {
         assert_eq!(edit(Edit::Move("/gone".into(), 0)), "z x Why");
         assert_eq!(edit(Edit::Remove("/x".into())), "z Why");
         assert_eq!(std::fs::read_to_string(dir.join("config/gtk-3.0/bookmarks")).unwrap(), "file:///z\nfile:///y Why\n");
+        // Of what was dropped on them, the folders.
+        assert_eq!(edit(Edit::AddFolders(vec![dir.join("a"), dir.join("sub"), dir.join("missing"), "/z".into()])), "z Why sub");
+        edit(Edit::Remove(dir.join("sub")));
+
+        // What a drop into a folder meets: its own file system or another, and whether it can be written to.
+        let met = |from: Option<&Path>, to: &Path| match ask(Req::Landing(from.map(Into::into), to.into())) {
+            Reply::Landing(asked_from, asked_to, met) if asked_from.as_deref() == from && asked_to == to => (met.same_fs, met.writable),
+            _ => panic!("no landing"),
+        };
+        assert_eq!(met(Some(&dir), &dir.join("sub")), (true, true));
+        assert_eq!(met(None, &dir.join("sub")), (false, true), "from several folders, or from none that is known");
+        assert_eq!(met(Some(&dir), Path::new("/proc")), (false, false));
+        assert_eq!(met(Some(&dir.join("missing")), &dir.join("missing")), (false, false));
 
         // Templates: the files of the folder that `user-dirs.dirs` names, and none while it names none.
         let templates = || match ask(Req::Templates) {

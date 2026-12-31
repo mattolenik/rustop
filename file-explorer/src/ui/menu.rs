@@ -4,6 +4,7 @@ use eframe::egui;
 
 use super::App;
 use crate::cmd::Cmd;
+use crate::entry::Kind;
 use crate::order::{GroupBy, SortKey};
 use crate::place::Place;
 
@@ -16,6 +17,8 @@ pub enum MenuItem {
         /// Of a switch, or of one of a choice: whether it is on.
         on: Option<bool>,
     },
+    /// An application, with its icon if it has one.
+    App { name: String, icon: Option<egui::TextureId>, cmd: Cmd },
     Separator,
     Sub(String, Vec<MenuItem>),
 }
@@ -61,6 +64,15 @@ fn new_items(app: &App) -> Vec<MenuItem> {
     vec![item("New folder", Cmd::NewFolder), MenuItem::Sub("New file".into(), files)]
 }
 
+/// The applications for what is selected, once they are known, and the desktop's dialog for any other.
+fn open_with(app: &App) -> MenuItem {
+    let apps = match &app.opening.offered {
+        None => vec![item_if(false, "Looking for applications…", Cmd::OpenWithOther)],
+        Some(apps) => apps.iter().map(|app| MenuItem::App { name: app.name.clone(), icon: app.icon.as_ref().map(|icon| icon.id()), cmd: Cmd::OpenWith(app.id.clone()) }).collect(),
+    };
+    MenuItem::Sub("Open with".into(), parts(vec![apps, vec![item("Other…", Cmd::OpenWithOther)]]))
+}
+
 /// The parts of a menu that have anything in them, with a line between them. In every menu they are in one order:
 /// what opens and leads somewhere, what makes and changes things, what is selected, how it is shown, the rest.
 fn parts(parts: Vec<Vec<MenuItem>>) -> Vec<MenuItem> {
@@ -83,12 +95,19 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     if !on_item {
         let paste = if here { vec![item_if(app.can_paste(), "Paste", Cmd::Paste)] } else { Vec::new() };
         let empty = if *pane.place() == Place::Trash { vec![item_if(app.trash_count > 0, "Empty Trash", Cmd::EmptyTrash)] } else { Vec::new() };
-        return parts(vec![new_items(app), paste, empty, vec![item("Select all", Cmd::SelectAll), item("Select matching…", Cmd::SelectMatching)], vec![sort_by(app), group_by(app)], if pane.place().folder().is_some() { vec![item("Properties", Cmd::Properties)] } else { Vec::new() }]);
+        let terminal = if here { vec![item("Open terminal here", Cmd::OpenTerminal)] } else { Vec::new() };
+        let properties = if pane.place().folder().is_some() { vec![item("Properties", Cmd::Properties)] } else { Vec::new() };
+        return parts(vec![new_items(app), paste, empty, vec![item("Select all", Cmd::SelectAll), item("Select matching…", Cmd::SelectMatching)], vec![sort_by(app), group_by(app)], terminal, properties]);
     }
-    // shortcut: Open is only into one folder, as `Cmd::Open` is; files open with Task 13.
     let folder = app.chosen_folder().is_some();
-    let mut open = vec![item_if(folder, "Open", Cmd::Open), item_if(folder, "Open in new tab", Cmd::OpenInNewTab)];
-    // shortcut: no "Open in new window", which is `Cmd::OpenInNewWindow` in the other line of work; once merged it goes here and asks for `Req::NewWindow` of the folder.
+    // Of several, the files.
+    let files = pane.selected().iter().any(|&i| pane.entries()[i].kind != Kind::Folder);
+    let mut open = vec![item_if(folder || files, "Open", Cmd::Open)];
+    if *pane.place() != Place::Trash {
+        open.push(open_with(app));
+    }
+    open.push(item_if(folder, "Open in new tab", Cmd::OpenInNewTab));
+    // shortcut: no "Open in new window" yet: `Cmd::OpenInNewWindow` goes here once it asks for `Req::NewWindow` of the folder.
     if app.tabs.other().is_some() {
         open.push(item_if(folder, "Open in the other pane", Cmd::OpenInOther));
     }
@@ -99,7 +118,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     // What changes the files. In the Trash none of it does: what is there is restored, deleted or copied out.
     let other = app.tabs.other().is_some_and(|other| other.place().folder().is_some() && !app.is_trashed(other.place()));
     let clip;
-    let (mut change, mut remove) = (Vec::new(), Vec::new());
+    let (mut change, mut remove, mut rest) = (Vec::new(), Vec::new(), Vec::new());
     if trashed {
         clip = vec![item("Copy", Cmd::Copy), item("Copy path", Cmd::CopyPath)];
         if *pane.place() == Place::Trash {
@@ -118,13 +137,16 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
         change.push(item_if(packs.one_folder, "Compress…", Cmd::Compress));
         // shortcut: no "Extract to…", which needs the portal's folder chooser in the window (Task 13); it goes after this one once that is merged.
         change.extend(packs.archives.then(|| item("Extract here", Cmd::ExtractHere)));
+        change.extend([item("Copy to…", Cmd::CopyTo), item("Move to…", Cmd::MoveTo)]);
         if other {
             change.extend([item("Copy to the other pane", Cmd::CopyToOther), item("Move to the other pane", Cmd::MoveToOther)]);
         }
         remove = vec![item("Move to Trash", Cmd::Trash), item("Delete…", Cmd::Delete)];
+        rest.extend(app.only_files().then(|| item("E-mail…", Cmd::Email)));
+        rest.extend(app.chosen_pdf().map(|_| item("Print…", Cmd::Print)));
     }
-    let bookmark = if folder && !trashed { vec![item("Add to bookmarks", Cmd::Bookmark)] } else { Vec::new() };
-    parts(vec![open, clip, change, remove, bookmark, vec![item("Properties", Cmd::Properties)]])
+    rest.extend((folder && !trashed).then(|| item("Add to bookmarks", Cmd::Bookmark)));
+    parts(vec![open, clip, change, remove, rest, vec![item("Properties", Cmd::Properties)]])
 }
 
 /// The toolbar's ⋯ menu: everything that has no button.
@@ -143,22 +165,44 @@ pub fn main(app: &App) -> Vec<MenuItem> {
     ])
 }
 
+/// A menu that the window is too low for is scrolled, not cut off.
+pub fn scrolled(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    let most = ui.ctx().content_rect().height() - ui.spacing().menu_margin.sum().y - 4.0;
+    // As high as the window lets it, also where there is less under the pointer: it is moved up then.
+    egui::ScrollArea::vertical().max_height(most).min_scrolled_height(most).show(ui, content);
+}
+
 /// Draws a menu's items; the commands of those clicked go to `cmds`.
 pub fn show(ui: &mut egui::Ui, items: &[MenuItem], cmds: &mut Vec<Cmd>) {
     for item in items {
-        match item {
+        let (response, cmd) = match item {
             MenuItem::Cmd { label, cmd, enabled, on } => {
-                let clicked = match *on {
-                    Some(mut on) => ui.add_enabled(*enabled, egui::Checkbox::new(&mut on, label)).clicked(),
-                    None => ui.add_enabled(*enabled, egui::Button::new(label)).clicked(),
+                let response = match *on {
+                    Some(mut on) => ui.add_enabled(*enabled, egui::Checkbox::new(&mut on, label)),
+                    None => ui.add_enabled(*enabled, egui::Button::new(label)),
                 };
-                if clicked {
-                    cmds.push(cmd.clone());
-                    ui.close(); // chosen with Enter it stays open otherwise
-                }
+                (response, Some(cmd))
             }
-            MenuItem::Separator => drop(ui.separator()),
-            MenuItem::Sub(label, items) => drop(ui.menu_button(label, |ui| show(ui, items, cmds))),
+            MenuItem::App { name, icon, cmd } => {
+                let button = match icon {
+                    Some(icon) => egui::Button::image_and_text(egui::load::SizedTexture::new(*icon, egui::Vec2::splat(super::open::ICON)), name),
+                    None => egui::Button::new(name),
+                };
+                (ui.add(button), Some(cmd))
+            }
+            MenuItem::Separator => {
+                ui.separator();
+                continue;
+            }
+            MenuItem::Sub(label, items) => (ui.menu_button(label, |ui| scrolled(ui, |ui| show(ui, items, cmds))).response, None),
+        };
+        // Reached with an arrow, in a menu that is scrolled.
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
+        if let Some(cmd) = cmd.filter(|_| response.clicked()) {
+            cmds.push(cmd.clone());
+            ui.close(); // chosen with Enter it stays open otherwise
         }
     }
 }

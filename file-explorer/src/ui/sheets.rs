@@ -263,6 +263,7 @@ impl App {
                     (Some(false), _) => {}
                     (Some(true), Then::Start(op)) => drop(self.start(op)),
                     (Some(true), Then::Close) => self.stop_and_close(),
+                    (Some(true), Then::Open(files, how)) => self.open_now(files, how),
                 }
             }
             Sheet::Unlock(mut unlock) => {
