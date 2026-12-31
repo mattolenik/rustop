@@ -37,9 +37,9 @@ impl std::fmt::Display for There {
 
 impl std::error::Error for There {}
 
-/// Marks an error as one of the place something goes to.
+/// Marks an error as one of the place something goes to. Not that the name is taken: that is no fault of the folder's.
 pub fn there(e: io::Error) -> io::Error {
-    io::Error::new(e.kind(), There(e))
+    if e.kind() == io::ErrorKind::AlreadyExists { e } else { io::Error::new(e.kind(), There(e)) }
 }
 
 /// Whether what failed was writing where something goes to: a job then asks about that folder, not about the thing.

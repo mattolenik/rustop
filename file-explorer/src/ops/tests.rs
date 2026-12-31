@@ -2041,6 +2041,8 @@ fn what_cannot_be_written_to_is_asked_about_by_its_own_name() {
     let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
     let failed = copy::fill(&fs::File::open(&a).unwrap(), &full, 1, &mut |_| true).unwrap_err();
     assert!(copy::is_there(&failed) && failed.kind() == std::io::ErrorKind::StorageFull, "{failed:?}");
+    // A name that is taken is not: that is asked about as ever.
+    assert!(!copy::is_there(&copy::link("x".as_ref(), &a, false).unwrap_err()));
 }
 
 /// Does something once, at the so-manieth wait at which the job says it is at a thing called `a`; answers Replace.
