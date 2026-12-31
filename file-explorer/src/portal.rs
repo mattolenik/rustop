@@ -20,10 +20,15 @@ const ID: &str = "me.olenik.file-explorer";
 fn bus() -> Result<Connection, String> {
     static BUS: Mutex<Option<Connection>> = Mutex::new(None);
     let mut kept = BUS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(bus) = &*kept {
+    connected(&mut kept, session)
+}
+
+/// The connection kept, or a new one if there is none or the bus has closed it.
+fn connected(kept: &mut Option<Connection>, connect: impl FnOnce() -> Result<Connection, String>) -> Result<Connection, String> {
+    if let Some(bus) = kept.as_ref().filter(|bus| !bus.is_closed()) {
         return Ok(bus.clone());
     }
-    let bus = session()?;
+    let bus = connect()?;
     // shortcut: a portal that is restarted no longer knows the program; register again when its name changes owner if that matters.
     register_on(&bus);
     Ok(kept.insert(bus).clone())
@@ -215,6 +220,25 @@ mod tests {
             assert!(result.unwrap_err().contains(NAME));
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_connection_that_closed_is_made_anew() {
+        let (first, second) = (Bus::new(), Bus::new());
+        let mut kept = None;
+        let one = connected(&mut kept, || Ok(first.connect())).unwrap();
+        let again = connected(&mut kept, || panic!("it is still open")).unwrap();
+        assert_eq!(again.server_guid(), one.server_guid());
+        drop(first);
+        // Nobody asks anything on it: it notices by itself.
+        let begun = std::time::Instant::now();
+        while !one.is_closed() {
+            assert!(begun.elapsed() < Duration::from_secs(5), "it never notices");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(connected(&mut kept, || Err("no bus".into())).is_err());
+        let new = connected(&mut kept, || Ok(second.connect())).unwrap();
+        assert!(!new.is_closed() && new.server_guid() != one.server_guid());
     }
 
     #[test]

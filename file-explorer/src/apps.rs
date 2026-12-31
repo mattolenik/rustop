@@ -44,8 +44,7 @@ pub fn apps_for(mime: &str) -> Apps {
 /// Starts an application, a desktop id, with these files. Their paths must be absolute: `gio` keeps the `--` as a
 /// file of its own before one that starts with a `-`.
 pub fn launch(app: &str, paths: &[PathBuf]) -> Result<(), String> {
-    // shortcut: an entry in a folder below `applications` (`wine-Programs-x.desktop`) is not found; look for its `-` as `/` if one is wanted.
-    let file = find_desktop(app.strip_suffix(".desktop").unwrap_or(app), &app_dirs()).ok_or_else(|| format!("{app} is not installed"))?;
+    let file = entry_of(app, &app_dirs()).ok_or_else(|| format!("{app} is not installed"))?;
     let ended = start(&launch_argv(&file, paths), &rustop_common::home_dir())?;
     // `gio` ends as soon as the application has started. One that takes longer is not known to have failed.
     if ended.recv_timeout(LIMIT) == Ok(false) {
@@ -53,6 +52,13 @@ pub fn launch(app: &str, paths: &[PathBuf]) -> Result<(), String> {
         return Err(format!("{} could not be started", name.as_deref().unwrap_or(app)));
     }
     Ok(())
+}
+
+/// The file of a desktop id. Its name must be the id: `find_desktop` also finds one by its window's class, another application.
+// shortcut: an entry in a folder below `applications` (`wine-Programs-x.desktop`) is not found; look for its `-` as `/` if one is wanted.
+fn entry_of(app: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let id = app.strip_suffix(".desktop").unwrap_or(app);
+    find_desktop(id, dirs).filter(|file| file.file_stem() == Some(id.as_ref()))
 }
 
 fn launch_argv(file: &Path, paths: &[PathBuf]) -> Vec<OsString> {
@@ -146,6 +152,18 @@ mod tests {
         let expected: [&[u8]; 6] = [b"gio", b"launch", b"/usr/share/applications/x.desktop", b"--", b"/a b", b"/\xff\n%"];
         assert_eq!(argv, expected.map(OsStr::from_bytes));
         assert_eq!(default_argv("text/plain", "x.desktop"), ["gio", "mime", "text/plain", "x.desktop"]);
+    }
+
+    #[test]
+    fn an_id_is_a_files_name_not_a_windows_class() {
+        let dir = std::env::temp_dir().join(format!("file-explorer-apps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("org.x.One.desktop"), "[Desktop Entry]\nName=One\nStartupWMClass=two\n").unwrap();
+        let dirs = [dir.clone()];
+        assert_eq!(entry_of("org.x.One.desktop", &dirs), Some(dir.join("org.x.One.desktop")));
+        assert_eq!(entry_of("two.desktop", &dirs), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
