@@ -2005,6 +2005,60 @@ impl<F: Fn()> Control for Meanwhile<F> {
     }
 }
 
+/// Does something once, at the so-manieth wait at which the job says it is at a thing called `a`; answers Replace.
+struct AtA<F: Fn()>(F, Cell<usize>, RefCell<Progress>);
+
+impl<F: Fn()> Control for AtA<F> {
+    fn progress(&self, p: &Progress) {
+        *self.2.borrow_mut() = p.clone();
+    }
+
+    fn ask(&self, _: Question) -> (Answer, bool) {
+        (Replace, false)
+    }
+
+    fn wait_if_paused(&self) -> bool {
+        if self.2.borrow().current.file_name() == Some("a".as_ref()) {
+            if self.1.get() == 1 {
+                (self.0)();
+            }
+            self.1.set(self.1.get().saturating_sub(1));
+        }
+        true
+    }
+}
+
+#[test]
+fn a_trashed_folder_that_becomes_another_while_it_is_looked_through_or_emptied_is_not_taken_for_it() {
+    // Restored to another file system, a folder is looked through, copied thing by thing and then removed: each can wait.
+    // At the look through it, at the first thing in it once its copy is begun, and the same where it is merged into one.
+    for (tag, wait, merged) in [("looked", 1, false), ("begun", 2, false), ("merged", 1, true)] {
+        let Some(far) = elsewhere(&format!("record-folder-{tag}")) else { return };
+        let t = Dir::new(&format!("record-folder-{tag}"));
+        t.file("x/tree/a", "MINE");
+        let Some(Op::Restore(mut items)) = t.run(Op::Trash(vec![t.path("x/tree")])).inverse else { panic!() };
+        items[0].original = if merged { far.folder("was/tree") } else { far.path("was/tree") };
+        // Meanwhile another program restores the folder elsewhere and throws an empty one of its name away.
+        let theirs = RefCell::new(None);
+        let swap = || {
+            fs::rename(&items[0].file, t.path("elsewhere")).unwrap();
+            fs::remove_file(&items[0].info).unwrap();
+            *theirs.borrow_mut() = Some(trash::put(&t.folder("y/tree"), &t.1.trash, SystemTime::now()).unwrap());
+        };
+        let done = run(Op::Restore(items.clone()), &t.1, &AtA(swap, Cell::new(wait), RefCell::default()));
+        let theirs = theirs.borrow_mut().take().unwrap_or_else(|| panic!("{tag}: it never waited there"));
+        // The other's folder is in the Trash as it was, with its record, and nothing of the user's is lost.
+        assert_eq!((&theirs.file, there(&theirs.file), trash::list(&t.1.trash)), (&items[0].file, true, vec![theirs.clone()]), "{tag}");
+        assert_eq!(text(&t.path("elsewhere/a")), "MINE", "{tag}");
+        // (Merged, the wait is in the copy of `a`, which is then whole in both places: that its original is gone is said.)
+        assert!(done.skipped.iter().any(|(_, why)| merged || why == trash::GONE), "{tag}: {:?}", done.skipped);
+        // Found out at the look through it, nothing was made where it would have gone.
+        if tag == "looked" {
+            assert_eq!((there(&far.path("was")), done.made.len(), done.skipped.len()), (false, 0, 1));
+        }
+    }
+}
+
 #[test]
 fn a_trashed_item_that_becomes_another_while_a_question_stands_open_is_not_taken_for_it() {
     for answer in [KeepBoth, Replace] {

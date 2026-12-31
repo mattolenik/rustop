@@ -438,15 +438,12 @@ impl Run<'_> {
             self.progress.current = from.into();
             // Said before anything is done to it: a job that fails here on an error of the program's own is said to have stopped here.
             self.report();
-            let meta = from.symlink_metadata();
+            // (First: of what is gone from a trash that is the reason, not that its file is not found.)
+            let meta = self.held_still().and_then(|()| from.symlink_metadata());
             let folder = meta.as_ref().is_ok_and(|m| m.is_dir());
             let put = meta.and_then(|meta| {
                 if folder && self.made.contains(&id(&meta)) {
                     return Err(io::Error::new(ErrorKind::Unsupported, "it is a folder that this operation made itself, by another path"));
-                }
-                // Restored or deleted by another program while this waited, its name in the Trash can be another thing's.
-                if self.taken.as_ref().is_some_and(|(held, item)| !held.has(item)) {
-                    return Err(io::Error::new(ErrorKind::Unsupported, trash::GONE));
                 }
                 // A job goes into nothing that is mounted in what it was sent to.
                 if folder && let Some(mount) = above && trash::mount_at(from)? != mount {
@@ -513,6 +510,16 @@ impl Run<'_> {
         }
     }
 
+    /// Fails (`trash::GONE`) if what is being taken out of a trash is no longer the item that was looked at: restored
+    /// or deleted by another program while this waited, its name in the Trash can be another thing's. Asked again after
+    /// every wait, before anything is moved, copied or removed there.
+    fn held_still(&self) -> io::Result<()> {
+        match &self.taken {
+            Some((held, item)) if !held.has(item) => Err(io::Error::new(ErrorKind::Unsupported, trash::GONE)),
+            _ => Ok(()),
+        }
+    }
+
     /// Puts one thing where nothing is, or over the file there if `over`.
     fn put(&mut self, from: &Path, meta: &fs::Metadata, to: &Path, over: bool) -> io::Result<()> {
         // One file by two names or two mounts: a link over it, or its original removed, would take the file away.
@@ -530,6 +537,7 @@ impl Run<'_> {
                         // Its folders are taken away one by one below, which must not reach into a mount. All of it is
                         // looked through before a byte is copied: that can be paused and cancelled like the rest.
                         trash::no_mounts(from, &mut |at| self.step(at))?;
+                        self.held_still()?;
                         return self.copy(from, meta, to, over);
                     }
                     renamed => renamed?,
@@ -605,7 +613,8 @@ impl Run<'_> {
             if let Ok(folder) = fs::File::open(to) {
                 copy::keep(&folder, meta);
             }
-            if self.how == How::Move {
+            // (What was in it took its time: a trashed folder is the one that was looked at, or it stays.)
+            if self.how == How::Move && self.held_still().is_ok() {
                 let _ = fs::remove_dir(from); // what was skipped stays in it
             }
         }
@@ -620,7 +629,7 @@ impl Run<'_> {
         }
         let (names, mount) = (copy::names_in(from)?, trash::mount_at(from)?);
         self.children(from, to, &names, mount);
-        if self.how == How::Move && !self.done.cancelled {
+        if self.how == How::Move && !self.done.cancelled && self.held_still().is_ok() {
             let _ = fs::remove_dir(from); // what was skipped stays in it
         }
         Ok(())
