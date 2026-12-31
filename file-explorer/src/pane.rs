@@ -148,9 +148,16 @@ pub struct Renaming {
     pub job: Option<u64>,
     /// The entry whose name is changed next, once this one has its name: Tab.
     pub then: Option<PathBuf>,
-    /// The field is without the keyboard, and not because it was left: it is new, has an error, a sheet lies over it, or
-    /// its entry is out of view. It names nothing, and gets the keyboard once it is seen and nothing else has it.
+    /// The field gets the keyboard by itself once it is seen and nothing else has it: it is new, has an error, or a
+    /// sheet or the view's edge came over it as it was typed in. Without this it waits for a click in it.
     pub covered: bool,
+}
+
+impl Renaming {
+    /// Whether what is typed is another name than the entry's, as that is shown.
+    pub fn changed(&self) -> bool {
+        self.path.file_name().is_none_or(|name| self.text != name.to_string_lossy())
+    }
 }
 
 impl Pane {

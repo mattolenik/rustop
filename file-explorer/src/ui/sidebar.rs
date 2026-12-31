@@ -140,8 +140,8 @@ fn go(row: &egui::Response, place: Place, cmds: &mut Vec<Cmd>) {
     }
 }
 
-/// The name of a bookmark as a text field in its row, and whether it was left, with Enter or for
-/// something else: not under a sheet, which takes the keyboard. (Escape takes the field away before it is drawn.)
+/// The name of a bookmark as a text field in its row, and whether it is done: by the rule for
+/// an item's name (`rename::does`). (Escape takes the field away before it is drawn.)
 fn name_field(ui: &mut egui::Ui, renaming: &mut Renaming) -> (Rect, bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, row_height(ui)), Sense::hover());
     let mut left = false;
@@ -154,7 +154,7 @@ fn name_field(ui: &mut egui::Ui, renaming: &mut Renaming) -> (Rect, bool) {
         } else if std::mem::take(&mut renaming.covered) {
             field.request_focus();
         } else {
-            left = field.lost_focus();
+            left = super::rename::events_do(ui, &field) != super::rename::Does::Nothing;
         }
     });
     (rect, left)

@@ -353,11 +353,8 @@ impl App {
 
     /// Back one level.
     fn escape(&mut self) {
-        if self.sidebar.renaming.take().is_some() || self.location.take().is_some() {
-            return;
-        }
         // A name being changed in place stays as it was.
-        if self.tabs.pane_mut().renaming.take().is_some() {
+        if self.give_up_name() || self.sidebar.renaming.take().is_some() || self.location.take().is_some() {
             return;
         }
         let pane = self.tabs.pane_mut();
@@ -891,6 +888,7 @@ impl App {
         self.sheet(ui);
         self.icons.thumbs.frame_done();
         self.remember();
+        rename::frame_ends(ui.ctx());
     }
 }
 

@@ -1190,13 +1190,14 @@ fn a_name_that_failed_or_is_taken_takes_the_keyboard_from_nothing() {
     w.type_text("t");
     assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("f.t", Some("half.txt")));
 
-    // A name that is taken, left for the filter.
+    // A name that is taken, and then the filter.
     let mut w = Window::new("taken-left", &["sub"]);
     fs::write(w.home.join("sub/x.txt"), "").unwrap();
     until(&mut w, "x.txt is listed", |app| app.tabs.pane().entries().len() == 3);
     select(&mut w, &["x.txt"]);
     w.press(NONE, Key::F2);
     w.type_text("f");
+    w.press(NONE, Key::Enter);
     w.press(CTRL, Key::I);
     w.type_text("x");
     assert_eq!((w.app.tabs.pane().filter(), typed(&w), w.app.running()), ("x", Some("f.txt"), 0));
@@ -1216,8 +1217,10 @@ fn a_name_that_failed_or_is_taken_takes_the_keyboard_from_nothing() {
     assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("", Some("made")));
 }
 
+const TYPED: &str = "A name is being typed. Press Enter to give the name, or Escape to leave it";
+
 #[test]
-fn a_click_that_brings_the_focus_to_a_waiting_name_s_pane_does_not_give_the_name() {
+fn clicks_into_a_waiting_name_s_pane_do_not_give_the_name() {
     let mut w = Window::new("waiting-click", &[]);
     w.run(Cmd::Split);
     select(&mut w, &["a.txt"]);
@@ -1226,13 +1229,105 @@ fn a_click_that_brings_the_focus_to_a_waiting_name_s_pane_does_not_give_the_name
     // As when its row was out of view while the focus went to the other pane.
     w.app.tabs.pane_mut().renaming.as_mut().unwrap().covered = true;
     w.press(NONE, Key::F6);
-    assert_eq!(both_typed(&w)[0], Some("half.txt"));
+    let field = w.app.ctx.read_response(rename::id(w.app.tabs.shown().panes[0].id())).unwrap().rect;
+    // A double click, and then one more.
     let beside = w.app.panes[0].center() + vec2(0.0, 150.0);
-    w.click_at(beside, PointerButton::Primary, NONE);
+    for _ in 0..3 {
+        w.button(beside, PointerButton::Primary, true, NONE);
+        w.button(beside, PointerButton::Primary, false, NONE);
+        w.draw(Vec::new(), NONE);
+    }
+    w.time += 1.0;
     ends(&mut w);
     assert_eq!((w.app.tabs.shown().focused, both_typed(&w)[0], w.home.join("a.txt").is_file()), (0, Some("half.txt"), true));
-    // It has the keyboard then, and the next click elsewhere leaves it like any other.
-    w.type_text("-way");
+    // A click in it gives it the keyboard, and then a click elsewhere the item its name.
+    w.click_at(field.left_center() + vec2(60.0, 0.0), PointerButton::Primary, NONE);
+    w.press(NONE, Key::End);
+    w.type_text("!");
+    assert_eq!(both_typed(&w)[0], Some("half.txt!"));
     w.click_at(beside, PointerButton::Primary, NONE);
-    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("half-way.txt").is_file());
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("half.txt!").is_file());
+}
+
+#[test]
+fn what_takes_the_keyboard_from_a_name_does_not_give_it() {
+    let mut w = Window::new("taken-away", &[]);
+    fs::write(w.home.join("b.txt"), "").unwrap();
+    until(&mut w, "b.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    w.run(Cmd::Split);
+    let untouched = |w: &mut Window, what: &str| {
+        ends(w);
+        w.draw(Vec::new(), NONE);
+        assert_eq!((both_typed(w)[0], w.home.join("a.txt").is_file(), w.app.undo.len()), (Some("half.txt"), true, 0), "{what}");
+    };
+    let begin = |w: &mut Window| {
+        w.app.tabs.shown_mut().panes[0].renaming = None;
+        if w.app.tabs.shown().focused == 1 {
+            w.run(Cmd::OtherPane);
+        }
+        select(w, &["a.txt"]);
+        w.press(NONE, Key::F2);
+        w.type_text("half");
+    };
+    // New folder makes none, and says why; the field goes on.
+    begin(&mut w);
+    w.press(CTRL_SHIFT, Key::N);
+    assert_eq!(said(&w), TYPED);
+    untouched(&mut w, "Ctrl+Shift+N");
+    assert!(!w.home.join("New folder").exists());
+    w.type_text("-");
+    assert_eq!(typed(&w), Some("half-.txt"));
+    w.press(NONE, Key::Backspace);
+    // Nor New file from the menu, nor F2 on another item.
+    w.run(Cmd::NewFile(None));
+    select(&mut w, &["b.txt"]);
+    w.press(NONE, Key::F2);
+    assert_eq!(said(&w), TYPED);
+    untouched(&mut w, "F2 on another");
+
+    for (what, mods, key) in [("F6", NONE, Key::F6), ("Ctrl+L", CTRL, Key::L), ("Ctrl+I", CTRL, Key::I)] {
+        begin(&mut w);
+        w.press(mods, key);
+        untouched(&mut w, what);
+        // It waits for a click in it: what is typed is not its, and Escape is not either.
+        w.type_text("b");
+        w.press(NONE, Key::Escape);
+        untouched(&mut w, what);
+        w.press(NONE, Key::Escape);
+    }
+    // Another window gets the keyboard.
+    begin(&mut w);
+    w.draw(vec![Event::WindowFocused(false)], NONE);
+    w.draw(vec![Event::WindowFocused(true)], NONE);
+    untouched(&mut w, "another window");
+
+    // With nothing typed the field is simply another's.
+    begin(&mut w);
+    w.press(NONE, Key::Escape);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    select(&mut w, &["b.txt"]);
+    w.press(NONE, Key::F2);
+    assert_eq!(typed(&w), Some("b.txt"));
+    w.press(CTRL_SHIFT, Key::N);
+    until(&mut w, "the folder is in rename", |app| app.tabs.pane().renaming.is_some_and_path("New folder"));
+    assert_eq!(w.app.undo.len(), 1);
+    // Another folder: the name is given up.
+    w.type_text("half");
+    w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
+    w.run(Cmd::Back);
+    assert!(w.app.tabs.pane().renaming.is_none() && w.home.join("New folder").is_dir());
+}
+
+#[test]
+fn a_command_does_not_write_a_half_typed_bookmark_s_name() {
+    let mut w = Window::new("mark-command", &["sub"]);
+    w.press(CTRL, Key::D);
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    w.run(Cmd::RenameBookmark(w.home.join("sub")));
+    w.draw(Vec::new(), NONE);
+    w.type_text("half");
+    w.press(CTRL_SHIFT, Key::N);
+    ends(&mut w);
+    assert_eq!((w.bookmarks().as_str(), w.app.sidebar.renaming.is_some()), ("~/sub\n", true));
 }

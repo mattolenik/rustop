@@ -98,6 +98,10 @@ impl App {
         // Nothing of the sheet before it is this one's: it is another to egui, and the button that Tab reached
         // there does not have the keyboard here, where Enter is the outlined one's again.
         if let Some(widget) = self.ctx.memory(|m| m.focused()) {
+            // A name's field has it again when the sheet is gone.
+            for pane in self.tabs.panes_mut().filter(|pane| super::rename::id(pane.id()) == widget) {
+                pane.renaming.iter_mut().for_each(|renaming| renaming.covered = true);
+            }
             self.ctx.memory_mut(|m| m.surrender_focus(widget));
         }
         self.sheet_opened = (self.sheet_opened.0 + 1, self.ctx.input(|i| i.time));
