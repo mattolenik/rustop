@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use rustop_common::pipe::{read_capped, write_timed};
-use wayland_client::backend::{Backend, ObjectId};
+use wayland_client::backend::{Backend, ObjectId, WaylandError};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 pub use wayland_client::protocol::wl_data_device_manager::DndAction;
 use wayland_client::protocol::{
@@ -75,16 +75,60 @@ impl Drop {
     pub fn told(self) -> DndAction {
         if self == Drop::Move { DndAction::Move } else { DndAction::Copy }
     }
+}
 
-    /// This, or what the source allows in its place; None if it allows nothing.
-    pub fn within(self, actions: DndAction) -> Option<Drop> {
-        if actions.contains(self.told()) {
-            Some(self)
-        } else if actions.contains(DndAction::Copy) {
-            Some(Drop::Copy)
-        } else {
-            actions.contains(DndAction::Move).then_some(Drop::Move)
-        }
+/// What becomes of a drop into a folder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Decision {
+    Do(Drop),
+    /// A copy where a move is the rule: no key could be seen, and the source has no way of being asked.
+    CopyUnseen,
+    /// The user is asked, in a menu where it was let go.
+    Ask,
+    /// Nothing, and why if that is worth saying.
+    Refuse(Option<&'static str>),
+}
+
+/// What a drop does: by the keys held as it is let go, which are None where they cannot be known (the window does not
+/// have the keyboard); by whether it stays on its file system; and within what its source allows. Nothing is ever moved
+/// without the keys being known, unless the source allows nothing else; and what a key asks for is not done another way.
+pub fn decide(keys: Option<(bool, bool)>, same_fs: bool, actions: DndAction) -> Decision {
+    let (copy, moved, ask) = (actions.contains(DndAction::Copy), actions.contains(DndAction::Move), actions.contains(DndAction::Ask));
+    match keys {
+        Some((ctrl, shift)) if ctrl || shift => match action(same_fs, ctrl, shift) {
+            wanted if actions.contains(wanted.told()) => Decision::Do(wanted),
+            _ if moved => Decision::Refuse(Some("These can only be moved")),
+            _ if copy => Decision::Refuse(Some("These can only be copied")),
+            _ => Decision::Refuse(None),
+        },
+        // No key is held, or none could be seen: the rule, or what the source allows in its place.
+        _ => match (action(same_fs, false, false), copy, moved) {
+            (_, false, false) => Decision::Refuse(None),
+            (Drop::Move, true, true) if keys.is_none() => if ask { Decision::Ask } else { Decision::CopyUnseen },
+            (Drop::Move, _, true) | (_, false, true) => Decision::Do(Drop::Move),
+            (_, true, _) => Decision::Do(Drop::Copy),
+        },
+    }
+}
+
+/// What is sent for a drop whose files were read, once the window says what it did with them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Finish {
+    /// `set_actions` with it, then `finish`: what was agreed on was to ask, and this is the answer.
+    Chosen(DndAction),
+    /// `finish`: what was agreed on was done.
+    Done,
+    /// Only `destroy`: nothing was done, or not what was agreed on, which can no longer be changed. To the source it is
+    /// as if the drop was not taken, so it deletes nothing of its own for a move that was none.
+    NotTaken,
+}
+
+/// By what was agreed on as it was let go, what the source allows, and what was done.
+fn finishing(agreed: DndAction, allowed: DndAction, done: Option<DndAction>) -> Finish {
+    match done.filter(|done| (*done == DndAction::Copy || *done == DndAction::Move) && allowed.contains(*done)) {
+        Some(done) if agreed == DndAction::Ask => Finish::Chosen(done),
+        Some(done) if agreed == done => Finish::Done,
+        _ => Finish::NotTaken,
     }
 }
 
@@ -148,9 +192,12 @@ pub enum Event {
     /// Which files the drag over the window has: a moment after it entered, once its source has said.
     Files(Vec<PathBuf>),
     Left,
-    /// It was let go over the window, with the keys held as they arrive right after that.
-    Dropped { id: DropId, pos: egui::Pos2, paths: Vec<PathBuf>, own: bool, ctrl: bool, shift: bool, actions: DndAction },
-    /// Our own drag is over, taken or not.
+    /// It was let go over the window, there: said at once, before its files and the keys are known.
+    LetGo { pos: egui::Pos2, own: bool },
+    /// What was let go: its files, and the keys held (Ctrl, Shift) as they arrive right after that. None if they do not:
+    /// the window does not have the keyboard.
+    Dropped { id: DropId, pos: egui::Pos2, paths: Vec<PathBuf>, keys: Option<(bool, bool)>, actions: DndAction },
+    /// Our own drag is no longer in flight: it was let go somewhere, or given up.
     Ended,
 }
 
@@ -226,8 +273,8 @@ impl Dnd {
             Event::Over { pos, .. } => (self.moved, self.gone) = (Some(*pos), false),
             Event::Left => (self.moved, self.gone) = (None, true),
             // (Let go over the window, the pointer is still there, and the compositor says so itself.)
-            Event::Dropped { .. } => self.moved = None,
-            Event::Files(_) | Event::Ended => {}
+            Event::LetGo { .. } => self.moved = None,
+            Event::Files(_) | Event::Dropped { .. } | Event::Ended => {}
         }
         self.events.push_back(event);
     }
@@ -327,6 +374,8 @@ struct Incoming {
     accepted: bool,
     /// Its files, once they are read.
     paths: Option<Vec<PathBuf>>,
+    /// It is the drag this window started.
+    own: bool,
 }
 
 /// A drop whose files were read, until the window says what it did with them.
@@ -345,8 +394,8 @@ struct Shared {
     wl: Option<Wl>,
     /// The last press on the window, until a drag is started from it.
     press: Option<u32>,
-    /// Our own drag while it is in flight.
-    source: Option<WlDataSource>,
+    /// A drag of our own is in flight: from its start until it is let go or given up.
+    dragging: bool,
     incoming: Option<Incoming>,
     parked: Vec<Parked>,
     drops: u64,
@@ -360,19 +409,19 @@ impl Live {
     fn start(&self, paths: &[PathBuf], ctrl: bool, shift: bool) -> bool {
         let mut sh = lock(&self.shared);
         // One at a time; and a press starts one drag.
-        if sh.source.is_some() {
+        if sh.dragging {
             return false;
         }
         let Some(serial) = sh.press.take() else { return false };
         let Some(wl) = &sh.wl else { return false };
-        let source = wl.manager.create_data_source(&wl.qh, Source { paths: paths.to_vec(), ended: AtomicBool::new(false) });
+        let source = wl.manager.create_data_source(&wl.qh, Source { paths: paths.to_vec(), flying: AtomicBool::new(true), ended: AtomicBool::new(false) });
         OFFERED.iter().for_each(|mime| source.offer((*mime).into()));
         // Once: a second time is a protocol error.
         source.set_actions(offered(ctrl, shift));
         // No icon: sway shows none without a surface of its own.
         wl.device.start_drag(Some(&source), &wl.surface, None, serial);
         let _ = wl.conn.flush();
-        sh.source = Some(source);
+        sh.dragging = true;
         true
     }
 
@@ -402,27 +451,25 @@ impl Live {
         let Some(at) = sh.parked.iter().position(|parked| parked.id == id.0) else { return };
         let parked = sh.parked.remove(at);
         let Some(wl) = &sh.wl else { return };
-        match action.filter(|a| (*a == DndAction::Copy || *a == DndAction::Move) && parked.actions.contains(*a)) {
-            // It was left open: now it is said, and only then may the offer be finished.
-            Some(action) if parked.action == DndAction::Ask => {
+        match finishing(parked.action, parked.actions, action) {
+            Finish::Chosen(action) => {
                 parked.offer.set_actions(action, action);
                 parked.offer.finish();
             }
-            Some(action) if parked.action == action => parked.offer.finish(),
-            // Nothing was done, or not what was agreed on, which can no longer be changed: to the source it is as if
-            // the drop was not taken, so it deletes nothing of its own for a move that was none.
-            _ => {}
+            Finish::Done => parked.offer.finish(),
+            Finish::NotTaken => {}
         }
         parked.offer.destroy();
         let _ = wl.conn.flush();
     }
 }
 
-/// The modifiers the keyboard last told of, and how often it told.
+/// The modifiers the keyboard last told of, how often it told, and whether the window has it.
 #[derive(Default)]
 struct Keys {
     held: AtomicU32,
     told: AtomicU32,
+    ours: AtomicBool,
 }
 
 struct State {
@@ -466,11 +513,14 @@ fn run(conn: Connection, mut state: State, woken: std::io::PipeReader) {
     let Ok((globals, mut queue)) = registry_queue_init::<State>(&conn) else { return };
     let qh = queue.handle();
     // shortcut: the first seat only, bound once; a second seat or a replaced one is not followed.
-    let (Ok(seat), Ok(manager)) = (globals.bind::<WlSeat, _, _>(&qh, 3..=7, ()), globals.bind::<WlDataDeviceManager, _, _>(&qh, 3..=3, ())) else { return };
+    // (A seat is released from its version 5 on.)
+    let (Ok(seat), Ok(manager)) = (globals.bind::<WlSeat, _, _>(&qh, 5..=7, ()), globals.bind::<WlDataDeviceManager, _, _>(&qh, 3..=3, ())) else { return };
     let device = manager.get_data_device(&seat, &qh, ());
     lock(&state.shared).wl = Some(Wl { conn: conn.clone(), qh: qh.clone(), manager, device: device.clone(), surface: state.surface.clone() });
     loop {
-        if queue.dispatch_pending(&mut state).is_err() || queue.flush().is_err() {
+        // (A socket that is full for the moment is no end of the connection: what is left goes out with the next flush.)
+        let full = |e: &WaylandError| matches!(e, WaylandError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+        if queue.dispatch_pending(&mut state).is_err() || queue.flush().is_err_and(|e| !full(&e)) {
             break;
         }
         // libwayland reads once every thread that prepared has come to read, so winit and we never lose events to each other.
@@ -528,6 +578,7 @@ impl Dispatch<WlSeat, ()> for State {
                 keyboard.release();
                 state.keyboard = None;
                 state.keys.held.store(0, Ordering::SeqCst);
+                state.keys.ours.store(false, Ordering::SeqCst);
             }
             _ => {}
         }
@@ -555,8 +606,12 @@ impl Dispatch<WlKeyboard, ()> for State {
                 state.keys.held.store(mods_depressed, Ordering::SeqCst);
                 state.keys.told.fetch_add(1, Ordering::SeqCst);
             }
+            wl_keyboard::Event::Enter { surface, .. } => state.keys.ours.store(surface == state.surface, Ordering::SeqCst),
             // Another window's keys are not ours to know.
-            wl_keyboard::Event::Leave { .. } => state.keys.held.store(0, Ordering::SeqCst),
+            wl_keyboard::Event::Leave { .. } => {
+                state.keys.held.store(0, Ordering::SeqCst);
+                state.keys.ours.store(false, Ordering::SeqCst);
+            }
             _ => {}
         }
     }
@@ -589,16 +644,17 @@ impl Dispatch<WlDataOffer, Mutex<Offered>> for State {
 impl Dispatch<WlDataDevice, ()> for State {
     fn event(state: &mut State, _: &WlDataDevice, event: wl_data_device::Event, _: &(), conn: &Connection, _: &QueueHandle<State>) {
         let mut sh = lock(&state.shared);
-        let own = sh.source.is_some();
         match event {
             wl_data_device::Event::Enter { serial, surface, x, y, id } => {
+                let own = sh.dragging;
                 let Some(offer) = id else { return };
                 // (A client can have other surfaces; this one has none.)
                 if surface != state.surface {
                     return offer.destroy();
                 }
                 let (mime, actions) = match offer.data::<Mutex<Offered>>().map(lock) {
-                    Some(said) => (READ.into_iter().find(|mime| said.mimes.iter().any(|offered| offered == mime)), said.actions.unwrap_or(DndAction::empty())),
+                    // (A source that does not say what it allows is one from before that could be said: its files are copied.)
+                    Some(said) => (READ.into_iter().find(|mime| said.mimes.iter().any(|offered| offered == mime)), said.actions.unwrap_or(DndAction::Copy)),
                     None => (None, DndAction::empty()),
                 };
                 let pos = state.points(x, y);
@@ -606,7 +662,7 @@ impl Dispatch<WlDataDevice, ()> for State {
                 // from, and its source is to hear what will be done while that can still be agreed on.
                 let reads = mime.and_then(|mime| Some((mime, state.receive(&offer, mime, conn)?)));
                 // Nothing is answered yet: the window says what a drop would do where it is, and until then it is not taken.
-                if let Some(stale) = sh.incoming.replace(Incoming { offer, serial, pos, mime, actions, accepted: false, paths: None }) {
+                if let Some(stale) = sh.incoming.replace(Incoming { offer, serial, pos, mime, actions, accepted: false, paths: None, own }) {
                     stale.offer.destroy();
                 }
                 drop(sh);
@@ -629,7 +685,7 @@ impl Dispatch<WlDataDevice, ()> for State {
                 let pos = state.points(x, y);
                 let Some(inc) = &mut sh.incoming else { return };
                 inc.pos = pos;
-                let over = Event::Over { pos, own, files: inc.mime.is_some(), actions: inc.actions };
+                let over = Event::Over { pos, own: inc.own, files: inc.mime.is_some(), actions: inc.actions };
                 drop(sh);
                 state.emit(over);
             }
@@ -650,19 +706,22 @@ impl Dispatch<WlDataDevice, ()> for State {
                     inc.offer.destroy();
                     return state.emit(Event::Left);
                 };
+                // Where it was let go is said at once: what is under that place may change before the rest is known.
+                state.emit(Event::LetGo { pos: inc.pos, own: inc.own });
                 // Read now if it was let go before its files were.
                 let known = inc.paths.take();
                 let reads = if known.is_none() { state.receive(&inc.offer, mime, conn) } else { None };
-                let (shared, tx, ctx, conn, keys) = (state.shared.clone(), state.tx.clone(), state.ctx.clone(), conn.clone(), state.keys.clone());
-                let told = keys.told.load(Ordering::SeqCst);
+                let (shared, tx, ctx, keys) = (state.shared.clone(), state.tx.clone(), state.ctx.clone(), state.keys.clone());
+                let (told, ours) = (keys.told.load(Ordering::SeqCst), keys.ours.load(Ordering::SeqCst));
                 std::thread::spawn(move || {
                     let dropped = Instant::now();
                     let paths = known.or_else(|| reads.map(|from| read(from, mime))).unwrap_or_default();
-                    // The keys held come with the focus that sway gives anew when a drag ends, if this window has it.
-                    while keys.told.load(Ordering::SeqCst) == told && dropped.elapsed() < KEYS {
+                    // The keys held come with the focus that sway gives anew when a drag ends, to the window that has
+                    // the keyboard: another never hears of them.
+                    while ours && keys.told.load(Ordering::SeqCst) == told && dropped.elapsed() < KEYS {
                         std::thread::sleep(Duration::from_millis(5));
                     }
-                    let held = keys.held.load(Ordering::SeqCst);
+                    let held = (keys.told.load(Ordering::SeqCst) != told).then(|| keys.held.load(Ordering::SeqCst));
                     let mut sh = lock(&shared);
                     // The window is gone, and the connection may be.
                     if sh.wl.is_none() {
@@ -670,13 +729,14 @@ impl Dispatch<WlDataDevice, ()> for State {
                     }
                     let event = if paths.is_empty() {
                         inc.offer.destroy();
-                        let _ = conn.flush();
+                        sh.wl.iter().for_each(|wl| drop(wl.conn.flush()));
                         Event::Left
                     } else {
                         sh.drops += 1;
                         let id = sh.drops;
+                        let keys = held.map(|held| (held & CTRL != 0, held & SHIFT != 0));
                         sh.parked.push(Parked { id, offer: inc.offer, action, actions: inc.actions });
-                        Event::Dropped { id: DropId(id), pos: inc.pos, paths, own, ctrl: held & CTRL != 0, shift: held & SHIFT != 0, actions: inc.actions }
+                        Event::Dropped { id: DropId(id), pos: inc.pos, paths, keys, actions: inc.actions }
                     };
                     drop(sh);
                     let _ = tx.send(event);
@@ -697,10 +757,21 @@ impl Dispatch<WlDataDevice, ()> for State {
     ]);
 }
 
-/// A drag of ours: its files, and whether it has ended.
+/// A drag of ours: its files, whether it is still in flight, and whether its source has been destroyed.
 struct Source {
     paths: Vec<PathBuf>,
+    flying: AtomicBool,
     ended: AtomicBool,
+}
+
+impl Source {
+    /// It is no longer in flight, if it was: another can begin, and what comes over the window is no longer it.
+    fn landed(&self, state: &State) {
+        if self.flying.swap(false, Ordering::SeqCst) {
+            lock(&state.shared).dragging = false;
+            state.emit(Event::Ended);
+        }
+    }
 }
 
 impl Dispatch<WlDataSource, Source> for State {
@@ -715,14 +786,17 @@ impl Dispatch<WlDataSource, Source> for State {
                     }
                 });
             }
-            // wlroots sends `cancelled` after `dnd_finished`: the first of them ends the drag, and nothing is sent after it.
+            // Let go over something that takes it: whoever that is may take its time to finish, and may still ask
+            // for the files, so the source lives on; the drag is over.
+            wl_data_source::Event::DndDropPerformed => data.landed(state),
+            // wlroots sends `cancelled` after `dnd_finished`: the first of them is the source's end, and nothing is
+            // sent after it.
             wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled => {
                 if data.ended.swap(true, Ordering::SeqCst) {
                     return;
                 }
                 source.destroy();
-                lock(&state.shared).source = None;
-                state.emit(Event::Ended);
+                data.landed(state);
             }
             _ => {}
         }
@@ -752,19 +826,86 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_does_only_what_its_source_allows() {
+    fn what_becomes_of_a_drop() {
+        use Decision::{Ask, CopyUnseen, Do, Refuse};
         let (copy, moved, ask) = (DndAction::Copy, DndAction::Move, DndAction::Ask);
-        assert_eq!([Drop::Copy, Drop::Move, Drop::Link].map(|drop| drop.told()), [copy, moved, copy]);
-        for drop in [Drop::Copy, Drop::Move, Drop::Link] {
-            assert_eq!(drop.within(copy | moved | ask), Some(drop));
-            assert_eq!(drop.within(DndAction::empty()), None);
-            assert_eq!(drop.within(ask), None, "asking is no answer");
+        let all = copy | moved | ask;
+        const NONE: Option<(bool, bool)> = Some((false, false));
+        const CTRL: Option<(bool, bool)> = Some((true, false));
+        const SHIFT: Option<(bool, bool)> = Some((false, true));
+        const BOTH: Option<(bool, bool)> = Some((true, true));
+        const UNSEEN: Option<(bool, bool)> = None;
+        let only_copied = Refuse(Some("These can only be copied"));
+        let only_moved = Refuse(Some("These can only be moved"));
+        for (keys, same_fs, actions, becomes) in [
+            // The keys are known and the source allows all: the rule, or what the keys say.
+            (NONE, true, all, Do(Drop::Move)),
+            (NONE, false, all, Do(Drop::Copy)),
+            (CTRL, true, all, Do(Drop::Copy)),
+            (SHIFT, false, all, Do(Drop::Move)),
+            (BOTH, true, all, Do(Drop::Link)),
+            // With no key held, what the source allows stands in for the rule: it was narrowed by a key as it began.
+            (NONE, true, copy, Do(Drop::Copy)),
+            (NONE, false, moved, Do(Drop::Move)),
+            (NONE, true, copy | moved, Do(Drop::Move)),
+            // What a key asks for and the source does not allow is not done another way.
+            (CTRL, true, moved, only_moved),
+            (BOTH, false, moved | ask, only_moved),
+            (SHIFT, true, copy, only_copied),
+            (SHIFT, false, copy | ask, only_copied),
+            (CTRL, false, copy, Do(Drop::Copy)),
+            (SHIFT, true, moved, Do(Drop::Move)),
+            (BOTH, true, copy, Do(Drop::Link)),
+            // The keys could not be seen: where the rule is a move the user is asked, if the source can be; else it is
+            // a copy, which loses nothing.
+            (UNSEEN, true, all, Ask),
+            (UNSEEN, true, copy | moved, CopyUnseen),
+            // Where the rule is a copy anyway, or the source allows one thing only, there is nothing to ask.
+            (UNSEEN, false, all, Do(Drop::Copy)),
+            (UNSEEN, false, copy | moved, Do(Drop::Copy)),
+            (UNSEEN, true, copy, Do(Drop::Copy)),
+            (UNSEEN, true, copy | ask, Do(Drop::Copy)),
+            (UNSEEN, true, moved, Do(Drop::Move)),
+            (UNSEEN, true, moved | ask, Do(Drop::Move)),
+            (UNSEEN, false, moved, Do(Drop::Move)),
+            // A source that allows nothing, or only to be asked.
+            (NONE, true, DndAction::empty(), Refuse(None)),
+            (CTRL, true, ask, Refuse(None)),
+            (UNSEEN, true, ask, Refuse(None)),
+        ] {
+            assert_eq!(decide(keys, same_fs, actions), becomes, "keys {keys:?}, same file system: {same_fs}, allowed {actions:?}");
         }
-        // A source that only lets its files be copied does not have them moved away, and the other way round.
-        assert_eq!([Drop::Copy, Drop::Move, Drop::Link].map(|drop| drop.within(copy)), [Some(Drop::Copy), Some(Drop::Copy), Some(Drop::Link)]);
-        assert_eq!([Drop::Copy, Drop::Move, Drop::Link].map(|drop| drop.within(moved)), [Some(Drop::Move); 3]);
+        assert_eq!([Drop::Copy, Drop::Move, Drop::Link].map(|drop| drop.told()), [copy, moved, copy]);
         // What a drag of ours allows: the keys held as it starts.
-        assert_eq!([offered(false, false), offered(true, false), offered(false, true), offered(true, true)], [copy | moved | ask, copy, moved, copy]);
+        assert_eq!([offered(false, false), offered(true, false), offered(false, true), offered(true, true)], [all, copy, moved, copy]);
+    }
+
+    #[test]
+    fn what_a_drop_s_source_is_told() {
+        let (copy, moved, ask, none) = (DndAction::Copy, DndAction::Move, DndAction::Ask, DndAction::empty());
+        let all = copy | moved | ask;
+        for (agreed, allowed, done, sent) in [
+            // What was agreed on was done.
+            (copy, all, Some(copy), Finish::Done),
+            (moved, copy | moved, Some(moved), Finish::Done),
+            // It was left open: the answer is said first.
+            (ask, all, Some(copy), Finish::Chosen(copy)),
+            (ask, all, Some(moved), Finish::Chosen(moved)),
+            // Nothing was done; or something else than agreed on, which is never passed off as that.
+            (moved, all, None, Finish::NotTaken),
+            (ask, all, None, Finish::NotTaken),
+            (moved, copy | moved, Some(copy), Finish::NotTaken),
+            (copy, copy | moved, Some(moved), Finish::NotTaken),
+            // What would be a protocol error is not sent: an action the source does not have, none, two, or "ask" itself.
+            (ask, copy | ask, Some(moved), Finish::NotTaken),
+            (ask, all, Some(ask), Finish::NotTaken),
+            (ask, all, Some(copy | moved), Finish::NotTaken),
+            (copy, all, Some(none), Finish::NotTaken),
+            (none, all, Some(copy), Finish::NotTaken),
+            (none, all, Some(none), Finish::NotTaken),
+        ] {
+            assert_eq!(finishing(agreed, allowed, done), sent, "agreed {agreed:?}, allowed {allowed:?}, done {done:?}");
+        }
     }
 
     #[test]

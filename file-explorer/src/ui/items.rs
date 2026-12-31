@@ -147,8 +147,11 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         // A drag that begins on an item is the item's and no band; nothing is made of it yet.
         let response = ui.interact(d.hit, id(area.id, e), Sense::CLICK | Sense::DRAG);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pane.is_selected(d.index), &d.label));
+        // What is dragged takes nothing, on all of its row: under it is the view, which takes a copy.
+        if dragged.contains(&e.path) {
+            super::drag::offer(ui.ctx(), d.rect.intersect(ui.clip_rect()), || Some(Target::Dragged));
         // (A folder that lies in the Trash takes nothing: the Trash does.)
-        if e.kind == Kind::Folder && *pane.place() != Place::Trash {
+        } else if e.kind == Kind::Folder && *pane.place() != Place::Trash {
             super::drag::offer(ui.ctx(), response.interact_rect, || Some(Target::Item(pane.id(), e.path.clone())));
         }
         pane.pressed |= on(&response);

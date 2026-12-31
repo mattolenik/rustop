@@ -11,10 +11,10 @@ use rustop_common::cur;
 
 use super::act::counted;
 use super::jobs::shown;
-use super::sheets::{Confirm, Then};
+use super::menu::{self, MenuItem, item};
 use super::{App, title};
 use crate::cmd::Cmd;
-use crate::dnd::{self, Dnd, DndAction, Drop, DropId, Event};
+use crate::dnd::{self, Decision, Dnd, DndAction, Drop, DropId, Event};
 use crate::ops::{self, Op};
 use crate::place::Place;
 use crate::worker::{Edit, Landing, Req};
@@ -39,6 +39,8 @@ pub enum Target {
     Tab(usize, Option<PathBuf>),
     /// A pane's or a column's view, wherever no folder is under the pointer: the folder shown.
     Pane(PathBuf),
+    /// One of the things dragged, which takes nothing: its row lies over the view, which would take a copy of it.
+    Dragged,
 }
 
 impl Target {
@@ -47,7 +49,7 @@ impl Target {
         match self {
             Target::Item(_, folder) | Target::Crumb(folder) | Target::Place(folder) | Target::Pane(folder) => Some(folder),
             Target::Tab(_, folder) => folder.as_deref(),
-            Target::Trash | Target::Bookmarks => None,
+            Target::Trash | Target::Bookmarks | Target::Dragged => None,
         }
     }
 }
@@ -55,17 +57,21 @@ impl Target {
 /// What a drop does.
 #[derive(Clone, Debug, PartialEq)]
 enum Does {
-    Into(Drop, PathBuf),
+    /// With the flag it is a copy where a move is the rule: the keys held could not be seen.
+    Into(Drop, PathBuf, bool),
+    /// Into the folder, as a menu is answered when it is let go.
+    Ask(PathBuf),
     Trash,
     Bookmark,
 }
 
 impl Does {
-    /// What the source is told of it. A bookmark leaves the folder where it is, as a copy does.
+    /// What the source is told of it. A bookmark leaves the folder where it is, as a copy does. What is to be asked is
+    /// answered with "ask", which `Dnd::accept` does wherever the source has it.
     fn told(&self) -> DndAction {
         match self {
-            Does::Into(drop, _) => drop.told(),
-            Does::Trash => DndAction::Move,
+            Does::Into(drop, ..) => drop.told(),
+            Does::Trash | Does::Ask(_) => DndAction::Move,
             Does::Bookmark => DndAction::Copy,
         }
     }
@@ -75,18 +81,19 @@ impl Does {
         let what = counted(paths);
         let name = |folder: &Path| title(&Place::Folder(folder.into()), home);
         match self {
-            Does::Into(Drop::Copy, to) => format!("Copying {what} to “{}”", name(to)),
-            Does::Into(Drop::Move, to) => format!("Moving {what} to “{}”", name(to)),
-            Does::Into(Drop::Link, to) => format!("Linking {what} in “{}”", name(to)),
+            Does::Into(Drop::Copy, to, _) => format!("Copying {what} to “{}”", name(to)),
+            Does::Into(Drop::Move, to, _) => format!("Moving {what} to “{}”", name(to)),
+            Does::Into(Drop::Link, to, _) => format!("Linking {what} in “{}”", name(to)),
+            Does::Ask(to) => format!("Dropping {what} into “{}”…", name(to)),
             Does::Trash => format!("Moving {what} to Trash"),
             Does::Bookmark => format!("Adding {what} to Bookmarks"),
         }
     }
 }
 
-/// What a drop of `paths` on a target does, with these keys held, from a source that allows `actions`; or why it
-/// does nothing, where that is worth saying.
-fn judge(target: &Target, paths: &[PathBuf], from_trash: bool, (ctrl, shift): (bool, bool), actions: DndAction, met: Landing) -> Result<Does, Option<String>> {
+/// What a drop of `paths` on a target does, from a source that allows `actions`; or why it does nothing, where that is
+/// worth saying. `keys` are Ctrl and Shift as it is let go: None if they cannot be known.
+fn judge(target: &Target, paths: &[PathBuf], from_trash: bool, keys: Option<(bool, bool)>, actions: DndAction, met: Landing) -> Result<Does, Option<String>> {
     let to = match target {
         // What is there already is not moved there; and to the source it is a move.
         Target::Trash => return if actions.contains(DndAction::Move) && !from_trash { Ok(Does::Trash) } else { Err(None) },
@@ -100,14 +107,17 @@ fn judge(target: &Target, paths: &[PathBuf], from_trash: bool, (ctrl, shift): (b
     if !met.writable {
         return Err(Some(format!("Nothing can be put into “{}”: it can't be written to", shown(to))));
     }
-    // What is in the Trash is only ever moved out of it.
-    let wanted = if from_trash { Drop::Move } else { dnd::action(met.same_fs, ctrl, shift) };
-    let drop = wanted.within(actions).ok_or(None)?;
-    // It is there already.
-    if drop == Drop::Move && paths.iter().all(|path| path.parent() == Some(to)) {
-        return Err(None);
+    // What is in the Trash is only ever moved out of it, and its drag allows nothing else.
+    let decision = if from_trash { Decision::Do(Drop::Move) } else { dnd::decide(keys, met.same_fs, actions) };
+    // Where the things are already, a move does nothing: none is made, and none is asked about or made up for by copies.
+    let there = paths.iter().all(|path| path.parent() == Some(to));
+    match decision {
+        Decision::Refuse(why) => Err(why.map(Into::into)),
+        Decision::Do(Drop::Move) | Decision::Ask | Decision::CopyUnseen if there => Err(None),
+        Decision::Do(how) => Ok(Does::Into(how, to.to_owned(), false)),
+        Decision::CopyUnseen => Ok(Does::Into(Drop::Copy, to.to_owned(), true)),
+        Decision::Ask => Ok(Does::Ask(to.to_owned())),
     }
-    Ok(Does::Into(drop, to.to_owned()))
 }
 
 /// The folder that all of these are in: the first one's, unless another is elsewhere, as what a search found can be.
@@ -116,9 +126,9 @@ fn folder_of(paths: &[PathBuf]) -> Option<PathBuf> {
     paths.iter().all(|path| path.parent() == Some(folder)).then(|| folder.to_owned())
 }
 
-/// A drag that began in this window.
+/// A drag that began in this window, while it is in flight.
 struct Own {
-    paths: Vec<PathBuf>,
+    paths: Arc<[PathBuf]>,
     /// The keys held as it began: none is seen again until it is let go.
     keys: (bool, bool),
     from_trash: bool,
@@ -131,17 +141,32 @@ struct Over {
     files: bool,
     actions: DndAction,
     /// Which files it has, once its source has said.
-    paths: Option<Vec<PathBuf>>,
+    paths: Option<Arc<[PathBuf]>>,
 }
 
-/// What was let go over the window, until it is known what it meets where it landed.
+/// Where a drag was let go, as the window was then: its files and the keys come a moment later.
+struct LetGo {
+    target: Option<Target>,
+    from_trash: bool,
+}
+
+/// What was let go over the window, until it is known what becomes of it.
 struct Dropped {
     id: DropId,
     target: Target,
+    pos: Pos2,
     paths: Vec<PathBuf>,
     from_trash: bool,
-    keys: (bool, bool),
+    keys: Option<(bool, bool)>,
     actions: DndAction,
+}
+
+/// A drop whose menu is open.
+struct Asking {
+    let_go: Dropped,
+    to: PathBuf,
+    /// It is to be opened.
+    new: bool,
 }
 
 #[derive(Default)]
@@ -156,7 +181,10 @@ pub struct Drags {
     held: Option<(Target, Option<f64>)>,
     /// What a drop from one folder into another meets, as far as the worker has said, for as long as the drag lasts.
     landings: HashMap<(Option<PathBuf>, PathBuf), Option<Landing>>,
+    let_go: Option<LetGo>,
+    /// A drop that waits for the worker to say what it meets.
     waiting: Option<Dropped>,
+    asking: Option<Asking>,
     /// What the status row says while a drag is held over something.
     pub says: Option<String>,
 }
@@ -206,7 +234,8 @@ pub fn offer(ctx: &egui::Context, rect: Rect, target: impl FnOnce() -> Option<Ta
     }
 }
 
-/// The items that are being dragged out of this window: for the views, which draw them faint.
+/// The items that are being dragged, out of this window or over it: for the views, which draw them faint and have
+/// them take nothing.
 pub fn dragged(ctx: &egui::Context) -> Arc<HashSet<PathBuf>> {
     ctx.data(|d| d.get_temp(dragged_id())).unwrap_or_default()
 }
@@ -229,35 +258,56 @@ impl App {
         }
         let keys = if from_trash { (false, true) } else { self.ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift)) };
         if self.drags.dnd.as_mut().is_some_and(|dnd| dnd.start(&paths, keys.0, keys.1)) {
-            self.ctx.data_mut(|d| d.insert_temp(dragged_id(), Arc::new(paths.iter().cloned().collect::<HashSet<_>>())));
-            self.drags.own = Some(Own { paths, keys, from_trash });
+            self.drags.own = Some(Own { paths: paths.into(), keys, from_trash });
+            self.show_dragged();
             self.ctx.request_repaint();
         }
+    }
+
+    /// Tells the views which items are dragged: our own while that drag is in flight, else those over the window.
+    fn show_dragged(&self) {
+        let drags = &self.drags;
+        let paths = drags.own.as_ref().map(|own| &own.paths).or(drags.over.as_ref().and_then(|over| over.paths.as_ref()));
+        self.ctx.data_mut(|d| match paths {
+            Some(paths) => drop(d.insert_temp(dragged_id(), Arc::new(paths.iter().cloned().collect::<HashSet<_>>()))),
+            None => drop(d.remove_temp::<Arc<HashSet<PathBuf>>>(dragged_id())),
+        });
     }
 
     /// Once a frame, before anything is drawn: what the compositor said of drags since the last.
     pub(super) fn drags_begin(&mut self) {
         while let Some(event) = self.drags.dnd.as_mut().and_then(Dnd::poll) {
             match event {
+                // (Where it goes says nothing new of which files it has.)
                 Event::Over { pos, own, files, actions } => {
                     let paths = self.drags.over.take().and_then(|over| over.paths);
                     self.drags.over = Some(Over { pos, own, files, actions, paths });
+                    continue;
                 }
                 Event::Files(paths) => {
                     if let Some(over) = &mut self.drags.over {
-                        over.paths = Some(paths);
+                        over.paths = Some(paths.into());
                     }
                 }
                 Event::Left => self.drag_left(),
-                Event::Dropped { id, pos, paths, own, ctrl, shift, actions } => {
-                    self.dropped(id, pos, paths, own, (ctrl, shift), actions);
-                    self.drag_left();
+                // What it was let go over is settled now: the window may change under that place before the files and
+                // the keys are there, and nothing opens any more for being held.
+                Event::LetGo { pos, own } => {
+                    let from_trash = own && self.drags.own.as_ref().is_some_and(|own| own.from_trash);
+                    self.drags.let_go = Some(LetGo { target: self.target_at(pos), from_trash });
+                    let drags = &mut self.drags;
+                    (drags.over, drags.answered, drags.held, drags.says) = (None, None, None, None);
                 }
-                Event::Ended => {
-                    self.drags.own = None;
-                    self.ctx.data_mut(|d| d.remove_temp::<Arc<HashSet<PathBuf>>>(dragged_id()));
+                Event::Dropped { id, pos, paths, keys, actions } => {
+                    self.dropped(id, pos, paths, keys, actions);
+                    // (Unless another drag has come over the window meanwhile, whose own they are now.)
+                    if self.drags.over.is_none() {
+                        self.drags.landings.clear();
+                    }
                 }
+                Event::Ended => self.drags.own = None,
             }
+            self.show_dragged();
         }
         // The views say where their targets are only while there is a drag to drop on them.
         self.ctx.data_mut(|d| match self.drags.over {
@@ -268,7 +318,7 @@ impl App {
 
     fn drag_left(&mut self) {
         let drags = &mut self.drags;
-        (drags.over, drags.answered, drags.held, drags.says) = (None, None, None, None);
+        (drags.over, drags.answered, drags.held, drags.says, drags.let_go) = (None, None, None, None, None);
         drags.landings.clear();
     }
 
@@ -306,15 +356,32 @@ impl App {
         }
     }
 
+    /// What the status row says of the drag, from the next frame on.
+    fn says(&mut self, says: Option<String>) {
+        if says != self.drags.says {
+            self.drags.says = says;
+            self.ctx.request_repaint(); // the status row was drawn before
+        }
+    }
+
     /// Once a frame, when it is drawn: what a drop would do where the drag is now is said to the compositor and in the
     /// status row, and its target is outlined. Held over a folder or a tab for a moment, the drag opens it.
     pub(super) fn drags_end(&mut self) {
-        let Some(Over { pos, own, files, actions, paths: theirs }) = &self.drags.over else { return };
-        let (pos, own, files, actions, theirs) = (*pos, *own, *files, *actions, theirs.clone());
-        let theirs_unknown = theirs.is_none();
+        let Some(over) = &self.drags.over else { return };
+        let (pos, files, actions) = (over.pos, over.files, over.actions);
+        let ours = self.drags.own.as_ref().filter(|_| over.own);
+        // Whether it is known yet which files they are.
+        let known = ours.is_some() || over.paths.is_some();
+        let (paths, from_trash, keys) = match ours {
+            Some(own) => (own.paths.clone(), own.from_trash, Some(own.keys)),
+            // Another program's: no key is seen while it is held, and whether any will be when it is let go is
+            // whether this window has the keyboard, which does not change while a drag lasts.
+            None => (over.paths.clone().unwrap_or_default(), false, self.ctx.input(|i| i.focused).then_some((false, false))),
+        };
         let spot = self.spot_at(pos).filter(|_| files);
         let hold = spot.as_ref().map(|(_, target)| target).filter(|target| match target {
-            Target::Item(..) => true,
+            // Not one that is dragged, or in one: it would be gone into with the things that came out of it.
+            Target::Item(_, folder) => !paths.iter().any(|path| folder.starts_with(path)),
             Target::Tab(i, _) => *i != self.tabs.active(),
             _ => false,
         });
@@ -335,22 +402,17 @@ impl App {
             (None, _) => self.drags.held = None,
         }
 
-        let ours = self.drags.own.as_ref().filter(|_| own);
-        let (paths, from_trash, keys) = match (ours, theirs) {
-            (Some(own), _) => (own.paths.clone(), own.from_trash, own.keys),
-            (None, Some(theirs)) => (theirs, false, (false, false)),
-            (None, None) => (Vec::new(), false, (false, false)),
-        };
         let verdict = match &spot {
             None => Err(None),
             // For a moment it is not known which files another program drags, and then what they would meet in a
-            // folder: until it is, what was answered before stands. A drop in that moment waits for the worker.
-            Some(_) if paths.is_empty() && theirs_unknown => return,
+            // folder: until it is, what was answered before stands, and nothing is said. A drop in that moment waits
+            // for the worker.
+            Some(_) if !known => return self.says(None),
             Some((_, target)) => {
                 let met = match target.folder().map(Path::to_owned) {
                     Some(to) => match self.landing(folder_of(&paths), &to) {
                         Some(met) => met,
-                        None => return,
+                        None => return self.says(None),
                     },
                     None => Landing { same_fs: false, writable: true },
                 };
@@ -364,14 +426,10 @@ impl App {
                 dnd.accept(answer);
             }
         }
-        let says = match &verdict {
+        self.says(match &verdict {
             Ok(does) => Some(does.says(&paths, &self.roots.home)),
             Err(why) => why.clone(),
-        };
-        if says != self.drags.says {
-            self.drags.says = says;
-            self.ctx.request_repaint(); // the status row was drawn before
-        }
+        });
         if let (Ok(_), Some((rect, _))) = (verdict, spot) {
             // Over what the window drew, and under its menus and sheets.
             let over_all = self.ctx.layer_painter(egui::LayerId::background());
@@ -395,12 +453,12 @@ impl App {
         self.ctx.request_repaint();
     }
 
-    /// Something was let go over the window.
-    fn dropped(&mut self, id: DropId, pos: Pos2, paths: Vec<PathBuf>, own: bool, keys: (bool, bool), actions: DndAction) {
-        let Some(target) = self.target_at(pos) else { return self.finish_drop(id, None) };
-        let from_trash = own && self.drags.own.as_ref().is_some_and(|own| own.from_trash);
+    /// What was let go over the window is there, with its files and the keys.
+    fn dropped(&mut self, id: DropId, pos: Pos2, paths: Vec<PathBuf>, keys: Option<(bool, bool)>, actions: DndAction) {
+        // It goes to what it was let go over then, whatever is at that place now.
+        let Some(LetGo { target: Some(target), from_trash }) = self.drags.let_go.take() else { return self.finish_drop(id, None) };
         let to = target.folder().map(Path::to_owned);
-        let let_go = Dropped { id, target, paths, from_trash, keys, actions };
+        let let_go = Dropped { id, target, pos, paths, from_trash, keys, actions };
         match to {
             None => self.land(let_go, Landing { same_fs: false, writable: true }),
             Some(to) => match self.landing(folder_of(&let_go.paths), &to) {
@@ -416,33 +474,79 @@ impl App {
         }
     }
 
-    /// Does what a drop is for, as a job like any command's, and says so to its source.
+    /// What a drop is for, now that it is known what it meets: done, asked about in a menu, or refused.
     fn land(&mut self, let_go: Dropped, met: Landing) {
-        let Dropped { id, target, paths, from_trash, keys, actions } = let_go;
-        let does = match judge(&target, &paths, from_trash, keys, actions, met) {
-            Ok(does) => does,
+        match judge(&let_go.target, &let_go.paths, let_go.from_trash, let_go.keys, let_go.actions, met) {
             Err(why) => {
-                self.finish_drop(id, None);
-                return why.into_iter().for_each(|why| self.say(why));
+                self.finish_drop(let_go.id, None);
+                why.into_iter().for_each(|why| self.say(why));
             }
-        };
-        self.finish_drop(id, Some(does.told()));
-        match does {
-            Does::Into(how, to) => {
+            Ok(Does::Ask(to)) => {
+                // One menu at a time.
+                if let Some(earlier) = self.drags.asking.replace(Asking { let_go, to, new: true }) {
+                    self.finish_drop(earlier.let_go.id, None);
+                }
+                self.ctx.request_repaint();
+            }
+            Ok(does) => self.carry_out(let_go.id, does, let_go.paths),
+        }
+    }
+
+    /// Does it as a job like any command's. Its source hears that it was taken only if a job has begun: not while the
+    /// Trash still asks first, nor when the window is closing and starts none.
+    fn carry_out(&mut self, id: DropId, does: Does, paths: Vec<PathBuf>) {
+        let told = does.told();
+        let job = match does {
+            Does::Into(how, to, unseen) => {
                 let pairs = ops::into(&paths, &to);
-                self.start(match how {
+                let job = self.start(match how {
                     Drop::Copy => Op::Copy(pairs),
                     Drop::Move => Op::Move(pairs),
                     Drop::Link => Op::Link(pairs),
                 });
+                // Why it is no move is said with what was done.
+                if let Some(row) = self.jobs.iter_mut().find(|row| unseen && row.job.id == job) {
+                    row.past += ", not moved: the keys held could not be seen";
+                }
+                job
             }
-            // Asked first if the command is.
-            Does::Trash if self.settings.confirm_trash => {
-                let title = format!("Move {} to Trash?", counted(&paths));
-                self.confirm(Confirm { title, detail: "", no: "Cancel", yes: "Move to Trash", enter_is_yes: true, then: Then::Start(Op::Trash(paths)) });
+            Does::Trash => self.trash_these(paths),
+            Does::Bookmark => {
+                self.ask(Req::Bookmarks(Edit::AddFolders(paths)));
+                return self.finish_drop(id, Some(told));
             }
-            Does::Trash => drop(self.start(Op::Trash(paths))),
-            Does::Bookmark => self.ask(Req::Bookmarks(Edit::AddFolders(paths))),
+            Does::Ask(_) => 0,
+        };
+        self.finish_drop(id, (job != 0).then_some(told));
+    }
+
+    /// The menu of a drop that asks what to do, where it was let go. (It is only asked where the source allows both a
+    /// move and a copy: so all three are always there.)
+    pub(super) fn drop_menu(&mut self, ui: &egui::Ui, cmds: &mut Vec<Cmd>) {
+        let Some(asking) = &mut self.drags.asking else { return };
+        let id = Id::unique("file-explorer drop menu");
+        let open = std::mem::take(&mut asking.new).then_some(egui::SetOpenCommand::Bool(true));
+        let does = |label: &str, how: Drop| item(label, Cmd::DropAs(Some(how)));
+        let items = [does("Move here", Drop::Move), does("Copy here", Drop::Copy), does("Link here", Drop::Link), MenuItem::Separator, item("Cancel", Cmd::DropAs(None))];
+        let before = cmds.len();
+        egui::Popup::new(id, ui.ctx().clone(), asking.let_go.pos, ui.layer_id())
+            .kind(egui::PopupKind::Menu)
+            .layout(egui::Layout::top_down_justified(egui::Align::Min))
+            .style(egui::containers::menu::menu_style)
+            .open_memory(open)
+            .show(|ui| menu::show(ui, &items, cmds));
+        // Closed without an answer, by Escape or a click elsewhere: given up.
+        if cmds.len() == before && !egui::Popup::is_id_open(ui.ctx(), id) {
+            cmds.push(Cmd::DropAs(None));
+        }
+    }
+
+    /// The menu's answer.
+    pub(super) fn drop_as(&mut self, how: Option<Drop>) {
+        let Some(Asking { let_go, to, .. }) = self.drags.asking.take() else { return };
+        match how {
+            Some(how) => self.carry_out(let_go.id, Does::Into(how, to, false), let_go.paths),
+            None => self.finish_drop(let_go.id, None),
         }
     }
 
@@ -460,14 +564,16 @@ mod tests {
     const ALL: DndAction = DndAction::all();
     const HERE: Landing = Landing { same_fs: true, writable: true };
     const AWAY: Landing = Landing { same_fs: false, writable: true };
-    const NO_KEYS: (bool, bool) = (false, false);
+    const NO_KEYS: Option<(bool, bool)> = Some((false, false));
+    const CTRL: Option<(bool, bool)> = Some((true, false));
+    const UNSEEN: Option<(bool, bool)> = None;
 
     fn paths(all: &[&str]) -> Vec<PathBuf> {
         all.iter().map(PathBuf::from).collect()
     }
 
     fn into(drop: Drop, to: &str) -> Result<Does, Option<String>> {
-        Ok(Does::Into(drop, to.into()))
+        Ok(Does::Into(drop, to.into(), false))
     }
 
     #[test]
@@ -480,20 +586,32 @@ mod tests {
             assert_eq!(on(target, NO_KEYS, ALL, AWAY), into(Drop::Copy, "/b"));
         }
         let pane = || Target::Pane("/b".into());
-        assert_eq!(on(pane(), (true, false), ALL, HERE), into(Drop::Copy, "/b"));
-        assert_eq!(on(pane(), (false, true), ALL, AWAY), into(Drop::Move, "/b"));
-        assert_eq!(on(pane(), (true, true), ALL, HERE), into(Drop::Link, "/b"));
-        // Only what the source allows: its files are not moved away if it said they are to be copied.
+        assert_eq!(on(pane(), CTRL, ALL, HERE), into(Drop::Copy, "/b"));
+        assert_eq!(on(pane(), Some((false, true)), ALL, AWAY), into(Drop::Move, "/b"));
+        assert_eq!(on(pane(), Some((true, true)), ALL, HERE), into(Drop::Link, "/b"));
+        // Only what the source allows: its files are not moved away if it said they are to be copied, and what a
+        // key asks for is not done another way, which is said.
         assert_eq!(on(pane(), NO_KEYS, DndAction::Copy, HERE), into(Drop::Copy, "/b"));
-        assert_eq!(on(pane(), (true, false), DndAction::Move, HERE), into(Drop::Move, "/b"));
+        assert_eq!(on(pane(), CTRL, DndAction::Move, HERE), Err(Some("These can only be moved".into())));
         assert_eq!(on(pane(), NO_KEYS, DndAction::empty(), HERE), Err(None));
+        // The keys could not be seen: a menu asks where the source can be asked, else it is a copy and says so.
+        assert_eq!(on(pane(), UNSEEN, ALL, HERE), Ok(Does::Ask("/b".into())));
+        assert_eq!(on(pane(), UNSEEN, DndAction::Copy | DndAction::Move, HERE), Ok(Does::Into(Drop::Copy, "/b".into(), true)));
+        assert_eq!(on(pane(), UNSEEN, ALL, AWAY), into(Drop::Copy, "/b"));
 
-        // Where they are already a move does nothing, and a copy makes copies.
-        assert_eq!(on(Target::Pane("/a".into()), NO_KEYS, ALL, HERE), Err(None));
-        assert_eq!(on(Target::Pane("/a".into()), (true, false), ALL, HERE), into(Drop::Copy, "/a"));
+        // Where they are already a move does nothing, and none is asked about or made up for; a copy on its empty
+        // space makes copies.
+        for (keys, actions) in [(NO_KEYS, ALL), (UNSEEN, ALL), (UNSEEN, DndAction::Copy | DndAction::Move)] {
+            assert_eq!(on(Target::Pane("/a".into()), keys, actions, HERE), Err(None), "{keys:?} {actions:?}");
+        }
+        assert_eq!(on(Target::Pane("/a".into()), CTRL, ALL, HERE), into(Drop::Copy, "/a"));
+        // The rows of the things dragged take nothing, whatever the keys.
+        for keys in [NO_KEYS, CTRL, Some((true, true)), UNSEEN] {
+            assert_eq!(on(Target::Dragged, keys, ALL, HERE), Err(None));
+        }
         // Not into a folder that is dragged, nor into one inside it; a name that only begins like it is another.
         for inside in ["/a/d", "/a/d/deep/er"] {
-            assert_eq!(on(Target::Item(1, inside.into()), (true, false), ALL, HERE), Err(None), "{inside}");
+            assert_eq!(on(Target::Item(1, inside.into()), CTRL, ALL, HERE), Err(None), "{inside}");
         }
         assert_eq!(on(Target::Item(1, "/a/dd".into()), NO_KEYS, ALL, HERE), into(Drop::Move, "/a/dd"));
         // Where nothing can be written, which is said.
@@ -502,29 +620,33 @@ mod tests {
         // A tab that shows no folder takes nothing.
         assert_eq!(on(Target::Tab(1, None), NO_KEYS, ALL, HERE), Err(None));
 
-        // The Trash takes what may be moved, whatever keys are held; the bookmarks take anything.
-        assert_eq!(on(Target::Trash, (true, true), ALL, AWAY), Ok(Does::Trash));
+        // The Trash takes what may be moved, whatever keys are held or seen; the bookmarks take anything.
+        assert_eq!(on(Target::Trash, Some((true, true)), ALL, AWAY), Ok(Does::Trash));
+        assert_eq!(on(Target::Trash, UNSEEN, ALL, HERE), Ok(Does::Trash));
         assert_eq!(on(Target::Trash, NO_KEYS, DndAction::Copy, HERE), Err(None));
         assert_eq!(on(Target::Bookmarks, NO_KEYS, DndAction::Copy, HERE), Ok(Does::Bookmark));
 
         // Out of the Trash things are moved, whatever the keys and the disk; and not into it again.
         let trashed = paths(&["/t/files/f"]);
-        assert_eq!(judge(&pane(), &trashed, true, (true, false), ALL, AWAY), into(Drop::Move, "/b"));
+        for keys in [CTRL, NO_KEYS, UNSEEN] {
+            assert_eq!(judge(&pane(), &trashed, true, keys, DndAction::Move, AWAY), into(Drop::Move, "/b"));
+        }
         assert_eq!(judge(&Target::Trash, &trashed, true, NO_KEYS, ALL, HERE), Err(None));
-
     }
 
     #[test]
     fn what_is_told_and_said() {
         let home = Path::new("/home/me");
         let said = |does: Does, dragged: &[&str]| does.says(&paths(dragged), home);
-        assert_eq!(said(Does::Into(Drop::Move, "/b".into()), &["/a/f", "/a/g", "/a/h"]), "Moving 3 items to “b”");
-        assert_eq!(said(Does::Into(Drop::Copy, "/home/me".into()), &["/a/f"]), "Copying “f” to “Home”");
-        assert_eq!(said(Does::Into(Drop::Link, "/b".into()), &["/a/f"]), "Linking “f” in “b”");
+        let into = |drop: Drop, to: &str| Does::Into(drop, to.into(), false);
+        assert_eq!(said(into(Drop::Move, "/b"), &["/a/f", "/a/g", "/a/h"]), "Moving 3 items to “b”");
+        assert_eq!(said(into(Drop::Copy, "/home/me"), &["/a/f"]), "Copying “f” to “Home”");
+        assert_eq!(said(into(Drop::Link, "/b"), &["/a/f"]), "Linking “f” in “b”");
+        assert_eq!(said(Does::Ask("/b".into()), &["/a/f", "/a/g"]), "Dropping 2 items into “b”…");
         assert_eq!(said(Does::Trash, &["/a/f", "/a/g"]), "Moving 2 items to Trash");
         assert_eq!(said(Does::Bookmark, &["/a/d"]), "Adding “d” to Bookmarks");
-        let told = [Does::Into(Drop::Copy, "/b".into()), Does::Into(Drop::Move, "/b".into()), Does::Into(Drop::Link, "/b".into()), Does::Trash, Does::Bookmark].map(|does| does.told());
-        assert_eq!(told, [DndAction::Copy, DndAction::Move, DndAction::Copy, DndAction::Move, DndAction::Copy]);
+        let told = [into(Drop::Copy, "/b"), into(Drop::Move, "/b"), into(Drop::Link, "/b"), Does::Ask("/b".into()), Does::Trash, Does::Bookmark].map(|does| does.told());
+        assert_eq!(told, [DndAction::Copy, DndAction::Move, DndAction::Copy, DndAction::Move, DndAction::Move, DndAction::Copy]);
     }
 
     #[test]

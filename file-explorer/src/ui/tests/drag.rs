@@ -42,9 +42,15 @@ fn over(w: &mut Window, at: egui::Pos2, own: bool, actions: DndAction) {
     }
 }
 
-/// It is let go there, and what that starts has ended.
-fn let_go(w: &mut Window, id: u64, at: egui::Pos2, paths: &[PathBuf], own: bool, (ctrl, shift): (bool, bool), actions: DndAction) {
-    hears(w, Heard::Dropped { id: DropId(id), pos: at, paths: paths.to_vec(), own, ctrl, shift, actions });
+/// What the compositor says a moment after a drag was let go: its files, and the keys if this window has the keyboard.
+fn dropped(id: u64, at: egui::Pos2, paths: &[PathBuf], keys: Option<(bool, bool)>, actions: DndAction) -> Heard {
+    Heard::Dropped { id: DropId(id), pos: at, paths: paths.to_vec(), keys, actions }
+}
+
+/// It is let go there with these keys held, and what that starts has ended.
+fn let_go(w: &mut Window, id: u64, at: egui::Pos2, paths: &[PathBuf], own: bool, keys: (bool, bool), actions: DndAction) {
+    hears(w, Heard::LetGo { pos: at, own });
+    hears(w, dropped(id, at, paths, Some(keys), actions));
     ends(w);
 }
 
@@ -279,7 +285,8 @@ fn what_takes_no_drop_is_refused() {
     select(&mut w, &["b.txt"]);
     w.run(Cmd::Delete);
     asks(&mut w);
-    hears(&mut w, Heard::Dropped { id: DropId(5), pos: sub, paths: vec![home.join("a.txt")], own: false, ctrl: false, shift: false, actions: all() });
+    hears(&mut w, Heard::LetGo { pos: sub, own: false });
+    hears(&mut w, dropped(5, sub, &[home.join("a.txt")], Some((false, false)), all()));
     assert_eq!(told(&mut w).pop(), Some(Told::Finish(DropId(5), None)));
     assert!(home.join("a.txt").exists() && w.app.sheet.is_some());
 }
@@ -303,7 +310,8 @@ fn a_drop_on_the_trash_and_on_the_bookmarks() {
     // Asked first where the command is.
     w.app.settings.confirm_trash = true;
     over(&mut w, trash, false, all());
-    hears(&mut w, Heard::Dropped { id: DropId(2), pos: trash, paths: vec![home.join("b.txt")], own: false, ctrl: false, shift: false, actions: all() });
+    hears(&mut w, Heard::LetGo { pos: trash, own: false });
+    hears(&mut w, dropped(2, trash, &[home.join("b.txt")], Some((false, false)), all()));
     asks(&mut w);
     assert!(home.join("b.txt").exists());
     w.press(NONE, Key::Enter);
@@ -317,7 +325,8 @@ fn a_drop_on_the_trash_and_on_the_bookmarks() {
     let heading = w.find("Bookmarks").expect("no heading to drop on").center();
     over(&mut w, heading, false, all());
     assert_eq!(held(&mut w), (Some("Adding “x” to Bookmarks".into()), Some(Told::Accept(Some(DndAction::Copy)))));
-    hears(&mut w, Heard::Dropped { id: DropId(3), pos: heading, paths: vec![home.join("sub"), home.join("b.txt"), home.join("other")], own: false, ctrl: false, shift: false, actions: all() });
+    hears(&mut w, Heard::LetGo { pos: heading, own: false });
+    hears(&mut w, dropped(3, heading, &[home.join("sub"), home.join("b.txt"), home.join("other")], Some((false, false)), all()));
     w.wait(|app| app.sidebar.listed.bookmarks.len() == 2);
     assert_eq!((w.bookmarks(), told(&mut w).pop()), ("~/sub\n~/other\n".into(), Some(Told::Finish(DropId(3), Some(DndAction::Copy)))));
 }
@@ -341,9 +350,9 @@ fn held_over_a_folder_or_a_tab_it_opens() {
     over(&mut w, sub + vec2(2.0, 1.0), false, all());
     wait(&mut w, 0.5);
     assert_eq!(w.shown(), at("sub", &[]));
-    // What is under it now is its own: `deep`, or the folder shown, and only a folder opens.
+    // What is under it now is a file of that folder: only a folder opens.
     wait(&mut w, 2.0);
-    assert!(matches!(w.shown().0.as_str(), "sub" | "sub/deep"));
+    assert_eq!(w.shown(), at("sub", &[]), "a file is under it there");
 
     // A tab that is not shown is; the one shown stays.
     let tab = w.find("other").unwrap().center();
@@ -401,7 +410,8 @@ fn another_program_s_drop_is_done_by_the_same_rules_and_what_it_made_is_selected
     fs::write(theirs.join("w.txt"), "w").unwrap();
     let empty = space(&w, 0);
     hears(&mut w, Heard::Over { pos: empty, own: false, files: true, actions: all() });
-    w.app.drags.dnd.as_mut().unwrap().feed(Heard::Dropped { id: DropId(7), pos: empty, paths: vec![theirs.join("w.txt")], own: false, ctrl: false, shift: false, actions: all() });
+    w.app.drags.dnd.as_mut().unwrap().feed(Heard::LetGo { pos: empty, own: false });
+    w.app.drags.dnd.as_mut().unwrap().feed(dropped(7, empty, &[theirs.join("w.txt")], Some((false, false)), all()));
     w.draw(Vec::new(), NONE);
     assert_eq!((told(&mut w), w.app.running()), (vec![], 0), "it waits for the worker");
     w.wait(|app| app.drags.settled());
@@ -425,4 +435,251 @@ fn another_program_s_drop_is_done_by_the_same_rules_and_what_it_made_is_selected
     assert_eq!(told(&mut w).pop(), Some(Told::Finish(DropId(8), Some(DndAction::Copy))));
     let other = w.app.tabs.other().unwrap();
     assert_eq!(other.selected_paths(), [home.join("sub/z.txt")]);
+}
+
+#[test]
+fn a_drop_goes_where_it_was_let_go_whatever_is_there_a_moment_later() {
+    let mut w = window("drag-let-go");
+    let home = w.home.clone();
+    let theirs = home.parent().unwrap().join("theirs");
+    fs::create_dir(&theirs).unwrap();
+    fs::write(theirs.join("x.txt"), "x").unwrap();
+    let sub = item(&mut w, "sub").center();
+    // Held over a folder, and let go before it has opened: its files and the keys come a moment later.
+    hears(&mut w, Heard::Over { pos: sub, own: false, files: true, actions: all() });
+    hears(&mut w, Heard::Files(vec![theirs.join("x.txt")]));
+    assert_eq!(held(&mut w).0.as_deref(), Some("Moving “x.txt” to “sub”"));
+    hears(&mut w, Heard::LetGo { pos: sub, own: false });
+    assert_eq!((w.app.drags.says.clone(), w.app.target_at(sub)), (None, None), "it is no longer held there");
+    // Meanwhile nothing opens for having been held, however long that takes.
+    w.time += 0.8;
+    w.draw(Vec::new(), NONE);
+    w.settle();
+    assert_eq!(w.shown(), at("", &[]));
+    // And should the window show something else at that place by then, it still goes where it was let go.
+    w.run(Cmd::Go(Place::Folder(home.join("sub"))));
+    let there_now = item(&mut w, "deep").center();
+    assert!((there_now - sub).length() < 30.0, "`deep` is about where `sub` was");
+    hears(&mut w, dropped(1, sub, &[theirs.join("x.txt")], Some((false, false)), all()));
+    ends(&mut w);
+    assert!(home.join("sub/x.txt").exists() && !home.join("sub/deep/x.txt").exists() && !theirs.join("x.txt").exists());
+    assert_eq!(told(&mut w).pop(), Some(Told::Finish(DropId(1), Some(DndAction::Move))));
+}
+
+#[test]
+fn nothing_opens_for_being_dragged_and_held_over_itself() {
+    let mut w = window("drag-hold-own");
+    let home = w.home.clone();
+    let hold = |w: &mut Window| {
+        for _ in 0..3 {
+            w.time += 0.4;
+            w.draw(Vec::new(), NONE);
+            w.settle();
+        }
+        w.draw(Vec::new(), NONE);
+    };
+    // A drag begins on the item's own name: resting there, the folder is not gone into with itself in hand.
+    let sub = item(&mut w, "sub").center();
+    w.app.run(Cmd::Drag(vec![home.join("sub")], false));
+    over(&mut w, sub, true, all());
+    assert_eq!(w.app.target_at(sub), Some(Target::Dragged));
+    hold(&mut w);
+    assert_eq!((w.shown(), held(&mut w).1), (at("", &[]), Some(Told::Accept(None))));
+    hears(&mut w, Heard::Ended);
+    hears(&mut w, Heard::Left);
+
+    // Nor is a folder inside the one dragged, which another pane shows.
+    w.run(Cmd::Split);
+    w.run(Cmd::OtherPane);
+    w.run(Cmd::Go(Place::Folder(home.join("sub"))));
+    let deep = item(&mut w, "deep").center();
+    w.app.run(Cmd::Drag(vec![home.join("sub")], false));
+    over(&mut w, deep, true, all());
+    hold(&mut w);
+    assert_eq!((w.shown(), held(&mut w).1), (at("sub", &[]), Some(Told::Accept(None))));
+    hears(&mut w, Heard::Ended);
+    hears(&mut w, Heard::Left);
+    w.run(Cmd::Back);
+    w.run(Cmd::Split);
+
+    // One that only cannot be written to does open: what is in it may take the drop.
+    fs::create_dir(home.join("other/inner")).unwrap();
+    fs::set_permissions(home.join("other"), std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+    let other = item(&mut w, "other").center();
+    w.app.run(Cmd::Drag(vec![home.join("a.txt")], false));
+    over(&mut w, other, true, all());
+    assert!(held(&mut w).0.is_some_and(|why| why.contains("can't be written to")));
+    hold(&mut w);
+    assert_eq!(w.shown(), at("other", &[]));
+    fs::set_permissions(home.join("other"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn the_dragged_items_own_rows_take_nothing_not_even_a_copy() {
+    let mut w = window("drag-wobble");
+    let home = w.home.clone();
+    let names = |w: &Window| fs::read_dir(&w.home).unwrap().count();
+    let before = names(&w);
+    // Ctrl and a click whose press wobbles: to the window a drag that allows copies, let go where it began.
+    let a = item(&mut w, "a.txt").center();
+    w.button(a, PointerButton::Primary, true, CTRL);
+    w.draw(vec![Event::PointerMoved(a + vec2(4.0, 0.0))], CTRL);
+    w.draw(vec![Event::PointerMoved(a + vec2(7.0, 0.0))], CTRL);
+    assert_eq!(told(&mut w), [Told::Start(vec![home.join("a.txt")], true, false)]);
+    over(&mut w, a + vec2(7.0, 0.0), true, DndAction::Copy);
+    assert_eq!(held(&mut w), (None, Some(Told::Accept(None))));
+    // (The compositor lets nothing be dropped that was refused; if it did, nothing would be made of it.)
+    let_go(&mut w, 1, a + vec2(7.0, 0.0), &[home.join("a.txt")], true, (true, false), DndAction::Copy);
+    assert_eq!((told(&mut w).pop(), names(&w), w.app.running()), (Some(Told::Finish(DropId(1), None)), before, 0));
+    hears(&mut w, Heard::Ended);
+    // The same for the files of another window that shows this folder: on the row nothing, on the empty space copies.
+    hears(&mut w, Heard::Over { pos: a, own: false, files: true, actions: DndAction::Copy });
+    hears(&mut w, Heard::Files(vec![home.join("a.txt")]));
+    assert_eq!(held(&mut w), (None, Some(Told::Accept(None))));
+    assert!(crate::ui::drag::dragged(&w.app.ctx).contains(&home.join("a.txt")), "faint here too");
+    let empty = space(&w, 0);
+    hears(&mut w, Heard::Over { pos: empty, own: false, files: true, actions: DndAction::Copy });
+    assert_eq!(held(&mut w), (Some("Copying “a.txt” to “Home”".into()), Some(Told::Accept(Some(DndAction::Copy)))));
+    hears(&mut w, Heard::Left);
+    assert!(crate::ui::drag::dragged(&w.app.ctx).is_empty());
+}
+
+/// A window that does not have the keyboard, with `theirs/x.txt` beside its home held over its empty space by a
+/// source that allows `actions`, and let go there: the keys held are not known.
+fn unseen(tag: &str, actions: DndAction) -> (Window, PathBuf) {
+    let mut w = window(tag);
+    let theirs = w.home.parent().unwrap().join("theirs");
+    fs::create_dir(&theirs).unwrap();
+    fs::write(theirs.join("x.txt"), "x").unwrap();
+    w.draw(vec![Event::WindowFocused(false)], NONE);
+    let empty = space(&w, 0);
+    hears(&mut w, Heard::Over { pos: empty, own: false, files: true, actions });
+    hears(&mut w, Heard::Files(vec![theirs.join("x.txt")]));
+    (w, theirs)
+}
+
+#[test]
+fn a_drop_whose_keys_cannot_be_seen_asks_in_a_menu_before_it_moves_anything() {
+    let outcome = |w: &Window, theirs: &Path| (theirs.join("x.txt").exists(), w.home.join("x.txt").is_file(), w.home.join("x.txt").is_symlink());
+    for (choice, done, told_last, there) in [
+        ("Move here", "Moved x.txt", Some(DndAction::Move), (false, true, false)),
+        ("Copy here", "Copied x.txt", Some(DndAction::Copy), (true, true, false)),
+        ("Link here", "Linked x.txt", Some(DndAction::Copy), (true, true, true)),
+        ("Cancel", "", None, (true, false, false)),
+        ("Escape", "", None, (true, false, false)),
+        ("elsewhere", "", None, (true, false, false)),
+    ] {
+        let (mut w, theirs) = unseen(&format!("drag-menu-{}", choice.replace(' ', "-")), all());
+        // Held: it will be asked, which the source hears as a move that "ask" stands in for.
+        assert_eq!(held(&mut w), (Some("Dropping “x.txt” into “Home”…".into()), Some(Told::Accept(Some(DndAction::Move)))));
+        let empty = space(&w, 0);
+        hears(&mut w, Heard::LetGo { pos: empty, own: false });
+        hears(&mut w, dropped(3, empty, &[theirs.join("x.txt")], None, all()));
+        // Nothing is done, and its source is told nothing, until the menu is answered.
+        assert_eq!((w.menu_open(), told(&mut w), w.app.running(), outcome(&w, &theirs)), (true, vec![], 0, (true, false, false)), "{choice}");
+        let labels: Vec<&str> = ["Move here", "Copy here", "Link here", "Cancel"].into_iter().filter(|label| w.labels.iter().any(|(name, _)| name == label)).collect();
+        assert_eq!(labels.len(), 4, "{:?}", w.labels);
+        match choice {
+            "Escape" => w.press(NONE, Key::Escape),
+            "elsewhere" => w.click("Back (Alt+Left)", PointerButton::Primary, NONE),
+            choice => w.click(choice, PointerButton::Primary, NONE),
+        }
+        ends(&mut w);
+        assert_eq!((w.menu_open(), told(&mut w), outcome(&w, &theirs)), (false, vec![Told::Finish(DropId(3), told_last)], there), "{choice}");
+        assert_eq!(said(&w).unwrap_or(""), done, "{choice}");
+    }
+}
+
+#[test]
+fn a_drop_whose_keys_cannot_be_seen_and_whose_source_cannot_be_asked_is_a_copy() {
+    // As GTK's and Qt's sources: a move and a copy, and no asking.
+    let (mut w, theirs) = unseen("drag-unseen-copy", DndAction::Copy | DndAction::Move);
+    assert_eq!(held(&mut w), (Some("Copying “x.txt” to “Home”".into()), Some(Told::Accept(Some(DndAction::Copy)))));
+    let empty = space(&w, 0);
+    let_go_unseen(&mut w, 1, empty, &[theirs.join("x.txt")], DndAction::Copy | DndAction::Move);
+    assert!(theirs.join("x.txt").exists() && w.home.join("x.txt").exists() && !w.menu_open());
+    assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(1), Some(DndAction::Copy))), Some("Copied x.txt, not moved: the keys held could not be seen")));
+
+    // Where its source narrowed it as it began there is nothing to ask: Shift there is a move here, Ctrl a copy.
+    for (actions, moved) in [(DndAction::Move, true), (DndAction::Copy, false)] {
+        let (mut w, theirs) = unseen(&format!("drag-unseen-{moved}"), actions);
+        let empty = space(&w, 0);
+        let_go_unseen(&mut w, 2, empty, &[theirs.join("x.txt")], actions);
+        assert_eq!((theirs.join("x.txt").exists(), w.home.join("x.txt").exists(), w.menu_open()), (!moved, true, false));
+        assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(2), Some(actions))), Some(if moved { "Moved x.txt" } else { "Copied x.txt" })));
+    }
+    // And the window that has the keyboard asks nothing: the keys say it.
+    let mut w = window("drag-seen");
+    let empty = space(&w, 0);
+    let theirs = w.home.parent().unwrap().join("theirs");
+    fs::create_dir(&theirs).unwrap();
+    fs::write(theirs.join("x.txt"), "x").unwrap();
+    hears(&mut w, Heard::Over { pos: empty, own: false, files: true, actions: all() });
+    hears(&mut w, Heard::Files(vec![theirs.join("x.txt")]));
+    let_go(&mut w, 3, empty, &[theirs.join("x.txt")], false, (false, false), all());
+    assert_eq!((theirs.join("x.txt").exists(), w.menu_open(), told(&mut w).pop()), (false, false, Some(Told::Finish(DropId(3), Some(DndAction::Move)))));
+}
+
+/// Let go over a window that hears of no key.
+fn let_go_unseen(w: &mut Window, id: u64, at: egui::Pos2, paths: &[PathBuf], actions: DndAction) {
+    hears(w, Heard::LetGo { pos: at, own: false });
+    hears(w, dropped(id, at, paths, None, actions));
+    ends(w);
+}
+
+#[test]
+fn a_source_hears_that_its_drop_was_taken_only_once_a_job_has_begun() {
+    let mut w = window("drag-finish");
+    let home = w.home.clone();
+    let (sub, trash) = (item(&mut w, "sub").center(), w.find("Trash").unwrap().center());
+    // The Trash asks first: until it is answered nothing was taken, and Cancel leaves it so.
+    w.app.settings.confirm_trash = true;
+    over(&mut w, trash, false, all());
+    hears(&mut w, Heard::LetGo { pos: trash, own: false });
+    hears(&mut w, dropped(1, trash, &[home.join("a.txt")], Some((false, false)), all()));
+    assert_eq!(told(&mut w).pop(), Some(Told::Finish(DropId(1), None)));
+    asks(&mut w);
+    w.press(NONE, Key::Escape);
+    assert!(home.join("a.txt").exists() && w.app.sheet.is_none());
+    // The window is closing and starts no job.
+    w.app.closing = true;
+    over(&mut w, sub, false, all());
+    hears(&mut w, Heard::LetGo { pos: sub, own: false });
+    hears(&mut w, dropped(2, sub, &[home.join("a.txt")], Some((false, false)), all()));
+    assert_eq!((told(&mut w).pop(), w.app.running(), home.join("a.txt").exists()), (Some(Told::Finish(DropId(2), None)), 0, true));
+    w.app.closing = false;
+
+    // What is dropped is gone by the time it comes: the job says so, as of anything it cannot do.
+    over(&mut w, sub, false, all());
+    hears(&mut w, Heard::LetGo { pos: sub, own: false });
+    hears(&mut w, dropped(3, sub, &[home.join("gone.txt"), home.join("b.txt")], Some((false, false)), all()));
+    assert_eq!(told(&mut w).pop(), Some(Told::Finish(DropId(3), Some(DndAction::Move))));
+    asks(&mut w);
+    assert!(matches!(&w.app.sheet, Some(sheets::Sheet::Asked(_))), "the job asks about what failed");
+}
+
+#[test]
+fn another_program_s_drag_after_ours_is_judged_as_its_own() {
+    let mut w = window("drag-after-ours");
+    let home = w.home.clone();
+    let theirs = home.parent().unwrap().join("theirs");
+    fs::create_dir(&theirs).unwrap();
+    fs::write(theirs.join("x.txt"), "x").unwrap();
+    // Ours was one out of the Trash, which only ever moves, and was let go over another program, which has not
+    // finished with it.
+    w.app.run(Cmd::Drag(vec![home.join("a.txt")], true));
+    assert_eq!(told(&mut w), [Told::Start(vec![home.join("a.txt")], false, true)]);
+    hears(&mut w, Heard::Ended);
+    assert!(crate::ui::drag::dragged(&w.app.ctx).is_empty());
+    // Theirs is held with Ctrl: its own files, copied.
+    let sub = item(&mut w, "sub").center();
+    hears(&mut w, Heard::Over { pos: sub, own: false, files: true, actions: all() });
+    hears(&mut w, Heard::Files(vec![theirs.join("x.txt")]));
+    assert_eq!(held(&mut w).0.as_deref(), Some("Moving “x.txt” to “sub”"));
+    let_go(&mut w, 1, sub, &[theirs.join("x.txt")], false, (true, false), all());
+    assert!(theirs.join("x.txt").exists() && home.join("sub/x.txt").exists() && home.join("a.txt").exists());
+    assert_eq!(told(&mut w).pop(), Some(Told::Finish(DropId(1), Some(DndAction::Copy))));
+    // And a drag of ours begins while that one is not ended for its source.
+    w.app.run(Cmd::Drag(vec![home.join("b.txt")], false));
+    assert_eq!(told(&mut w), [Told::Start(vec![home.join("b.txt")], false, false)]);
 }

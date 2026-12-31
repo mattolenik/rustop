@@ -74,16 +74,22 @@ impl App {
 
     pub(super) fn trash(&mut self) {
         let paths = self.selected_outside_trash();
+        self.trash_these(paths);
+    }
+
+    /// Moves these to the Trash, having asked first where that is set. The answer is the job's id: 0 if there is none
+    /// yet, or none at all.
+    pub(super) fn trash_these(&mut self, paths: Vec<PathBuf>) -> u64 {
         if paths.is_empty() {
-            return;
+            return 0;
         }
         let title = format!("Move {} to Trash?", counted(&paths));
         let op = Op::Trash(paths);
         if self.settings.confirm_trash {
             self.confirm(Confirm { title, detail: "", no: "Cancel", yes: "Move to Trash", enter_is_yes: true, then: Then::Start(op) });
-        } else {
-            self.start(op);
+            return 0;
         }
+        self.start(op)
     }
 
     /// For good, which is always asked first; and Enter gives it up, since it cannot be taken back.

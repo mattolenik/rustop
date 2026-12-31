@@ -416,6 +416,7 @@ impl App {
             Cmd::Print => self.print(),
             Cmd::OpenInNewWindow => {}
             Cmd::Drag(paths, from_trash) => self.drag(paths, from_trash),
+            Cmd::DropAs(how) => self.drop_as(how),
         }
     }
 
@@ -1057,6 +1058,7 @@ impl App {
         }
         // Over everything, and after the view, which asks for it.
         items::menu(ui, |ui, on_item| menu::show(ui, &menu::context(self, on_item), &mut cmds));
+        self.drop_menu(ui, &mut cmds);
         if !cmds.is_empty() {
             ui.ctx().request_repaint(); // what they change was drawn before
         }

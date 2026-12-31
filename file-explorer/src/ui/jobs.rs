@@ -47,7 +47,7 @@ pub struct Row {
     pub(super) job: Job,
     whose: Whose,
     /// What is said of it once it is done: "Copied 3 items".
-    past: String,
+    pub(super) past: String,
     /// It moves things to the Trash, which an undo says if it could not.
     trashes: bool,
     /// It puts things at a place, so with nothing there it did nothing.

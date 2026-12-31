@@ -234,6 +234,8 @@ pub struct Requests {
     previews: Sender<Req>,
     /// Another program may take its time to hand over what it copied.
     clipboard: Sender<Req>,
+    /// What a drag is held over waits for no preview.
+    landings: Sender<Req>,
 }
 
 impl Requests {
@@ -241,8 +243,9 @@ impl Requests {
         let to = match &req {
             Req::Count(..) | Req::Uncount(_) => &self.counts,
             Req::Describe(_) | Req::Icon(..) => &self.types,
-            // (The second asks the disk about a folder that may be on a mount that hangs.)
-            Req::Preview(_) | Req::Landing(..) => &self.previews,
+            Req::Preview(_) => &self.previews,
+            // (It asks the disk about a folder that may be on a mount that hangs.)
+            Req::Landing(..) => &self.landings,
             Req::Clipboard | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_) => &self.clipboard,
             _ => &self.first,
         };
@@ -266,7 +269,7 @@ pub(crate) fn start(ctx: egui::Context, roots: Roots, answer: fn(Req, &Roots) ->
         std::thread::spawn(move || serve(&ctx, &waiting, &replies, |req| answer(req, &roots)));
         requests
     };
-    (Requests { first: thread(), counts: thread(), types: thread(), previews: thread(), clipboard: thread() }, replies)
+    (Requests { first: thread(), counts: thread(), types: thread(), previews: thread(), clipboard: thread(), landings: thread() }, replies)
 }
 
 /// Answers until the window is gone.
