@@ -1,0 +1,482 @@
+//! Walking a folder for names, or for text in files. It runs on threads of its own.
+//! Both look at the same files, whatever a `.gitignore` says. Text in a binary file is not found: `rg`
+//! gives up on a file as it meets a NUL in it.
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{BufRead, BufReader, ErrorKind};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use crate::entry::{self, Entry};
+use crate::order;
+
+const MAX: usize = if cfg!(test) { 50 } else { 10_000 };
+const BATCH: usize = 200;
+/// What was found is handed over this often, if there is anything and no batch got full before.
+const EVERY: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+struct Shared {
+    stop: AtomicBool,
+    /// `rg`, while it runs.
+    child: Mutex<Option<Child>>,
+}
+
+impl Shared {
+    fn child(&self) -> MutexGuard<'_, Option<Child>> {
+        self.child.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    fn end(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(child) = &mut *self.child() {
+            let _ = child.kill();
+        }
+    }
+}
+
+/// A running search. Dropped, it stops.
+pub struct Search(Arc<Shared>);
+
+impl Search {
+    /// Nothing more is handed over, and `done` is called.
+    pub fn stop(&self) {
+        self.0.end();
+    }
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Looks under `root` for names that pass `text` as the filter does, or for files with `text` in them. Links are
+/// never followed; hidden names are passed over unless `hidden`. `done` comes once, last, with what there is to
+/// say: why it failed, or that there is more.
+pub fn start(root: PathBuf, text: String, contents: bool, hidden: bool, found: impl Fn(Vec<Entry>) + Send + 'static, done: impl Fn(Option<String>) + Send + 'static) -> Search {
+    let shared = Arc::new(Shared::default());
+    let (send, entries) = sync_channel(BATCH);
+    let looking = shared.clone();
+    std::thread::spawn(move || {
+        let looked = if contents { in_files(&root, rg(&root, &text, hidden), &looking, &send) } else { in_names(&root, &text, hidden, &looking, &send) };
+        if let Err(why) = looked {
+            let _ = send.send(Err(why));
+        }
+    });
+    let search = Search(shared.clone());
+    std::thread::spawn(move || {
+        let (mut batch, mut total, mut due) = (Vec::new(), 0, Instant::now() + EVERY);
+        let say = loop {
+            match entries.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(Ok(_)) if total == MAX => break Some("more than 10 000 were found, and only the first are shown".into()),
+                Ok(Ok(entry)) => {
+                    total += 1;
+                    batch.push(entry);
+                }
+                Ok(Err(why)) => break Some(why),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break None,
+            }
+            if shared.stopped() {
+                break None;
+            }
+            if batch.len() == BATCH || Instant::now() >= due {
+                if !batch.is_empty() {
+                    found(std::mem::take(&mut batch));
+                }
+                due = Instant::now() + EVERY;
+            }
+        };
+        if shared.stopped() {
+            return done(None);
+        }
+        if !batch.is_empty() {
+            found(batch);
+        }
+        shared.end();
+        done(say);
+    });
+    search
+}
+
+type Found = SyncSender<Result<Entry, String>>;
+
+/// Hands over what is at the path, if it is still there. False when nobody wants more.
+fn hand_over(path: &Path, found: &Found) -> bool {
+    entry::read(path).map_or(true, |entry| found.send(Ok(entry)).is_ok())
+}
+
+/// The nearest first: every name of a folder before those in the folders in it.
+fn in_names(root: &Path, text: &str, hidden: bool, shared: &Shared, found: &Found) -> Result<(), String> {
+    let mut items = fs::read_dir(root).map_err(|e| e.to_string())?;
+    let mut folders = VecDeque::new();
+    loop {
+        for item in items.flatten() {
+            if shared.stopped() {
+                return Ok(());
+            }
+            let name = item.file_name();
+            if !hidden && name.as_bytes().starts_with(b".") {
+                continue;
+            }
+            if order::passes(text, &name) && !hand_over(&item.path(), found) {
+                return Ok(());
+            }
+            // Of a link it is the link's own type.
+            if item.file_type().is_ok_and(|t| t.is_dir()) {
+                folders.push_back(item.path());
+            }
+        }
+        items = loop {
+            let Some(next) = folders.pop_front() else { return Ok(()) };
+            // One that cannot be read is passed over.
+            if let Ok(items) = fs::read_dir(next) {
+                break items;
+            }
+        };
+    }
+}
+
+/// Prints each file with a match as its path, a NUL, `1` and a newline. The count is for the newline, at which `rg`
+/// hands over what it has: with `-l --null` it would keep names back until it has 1 KB of them.
+fn rg(root: &Path, text: &str, hidden: bool) -> Command {
+    let mut rg = Command::new("rg");
+    rg.args(["-c", "-m1", "--null", "--line-buffered", "--no-ignore", "-F", "-i"]).args(hidden.then_some("--hidden")).args(["--", text]).arg(root);
+    // The user's own defaults could change what is printed.
+    rg.env_remove("RIPGREP_CONFIG_PATH").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    rg
+}
+
+fn in_files(root: &Path, mut rg: Command, shared: &Shared, found: &Found) -> Result<(), String> {
+    fs::read_dir(root).map_err(|e| e.to_string())?;
+    let (paths, errors) = {
+        let mut held = shared.child();
+        if shared.stopped() {
+            return Ok(());
+        }
+        let started = rg.spawn();
+        let child = held.insert(started.map_err(|e| if e.kind() == ErrorKind::NotFound { "rg is not installed".into() } else { format!("rg: {e}") })?);
+        (child.stdout.take(), child.stderr.take())
+    };
+    // The first line says why; the rest is read too, or `rg` would wait for it to be.
+    let why = std::thread::spawn(move || {
+        let (mut errors, mut first) = (BufReader::new(errors?), Vec::new());
+        let _ = errors.read_until(b'\n', &mut first);
+        let _ = std::io::copy(&mut errors, &mut std::io::sink());
+        Some(String::from_utf8_lossy(&first).trim().to_owned()).filter(|first| !first.is_empty())
+    });
+    let (mut any, mut whole) = (false, false);
+    let mut out = paths.map(BufReader::new);
+    while let Some(out) = &mut out {
+        let (mut path, mut count) = (Vec::new(), Vec::new());
+        // Up to the NUL first: a name can have a newline.
+        let read = out.read_until(0, &mut path).and_then(|_| out.read_until(b'\n', &mut count));
+        if read.is_err() || path.pop() != Some(0) {
+            whole = true;
+            break;
+        }
+        if shared.stopped() || !hand_over(&PathBuf::from(OsString::from_vec(path)), found) {
+            break;
+        }
+        any = true;
+    }
+    let child = shared.child().take();
+    let Some(mut child) = child else { return Ok(()) };
+    if !whole {
+        let _ = child.kill(); // nobody wants more
+    }
+    let failed = child.wait().is_ok_and(|status| status.code() == Some(2));
+    // It fails too where one folder of many cannot be read: said only when there is nothing else to show.
+    match why.join().ok().flatten() {
+        Some(why) if failed && !any && !shared.stopped() => Err(why),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::fs::symlink;
+    use std::sync::mpsc::{Receiver, channel};
+
+    /// An empty folder, removed on drop.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            let dir = std::env::temp_dir().join(format!("file-explorer-search-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Dir(dir)
+        }
+
+        fn file(&self, name: impl AsRef<Path>, text: &str) -> PathBuf {
+            let path = self.0.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A batch, or what `done` said.
+    type Heard = Result<Vec<Entry>, Option<String>>;
+
+    fn begin(root: &Path, text: &str, contents: bool, hidden: bool) -> (Search, Receiver<Heard>) {
+        let (found, heard) = channel();
+        let done = found.clone();
+        let found = move |batch| drop(found.send(Ok(batch)));
+        (start(root.into(), text.into(), contents, hidden, found, move |say| drop(done.send(Err(say)))), heard)
+    }
+
+    /// Everything until it is done, and what it said then.
+    fn end(heard: &Receiver<Heard>) -> (Vec<Entry>, Option<String>) {
+        let mut all = Vec::new();
+        loop {
+            match heard.recv_timeout(Duration::from_secs(20)).expect("the search did not end") {
+                Ok(batch) => {
+                    assert!(!batch.is_empty() && batch.len() <= BATCH);
+                    all.extend(batch);
+                }
+                Err(say) => return (all, say),
+            }
+        }
+    }
+
+    /// The paths found, from `root`, in order.
+    fn paths(root: &Path, text: &str, contents: bool, hidden: bool) -> Vec<PathBuf> {
+        let (_search, heard) = begin(root, text, contents, hidden);
+        let (all, say) = end(&heard);
+        assert_eq!(say, None);
+        let mut paths: Vec<_> = all.iter().map(|e| e.path.strip_prefix(root).unwrap().to_owned()).collect();
+        paths.sort();
+        paths
+    }
+
+    fn is(found: Vec<PathBuf>, expected: &[&str]) {
+        assert_eq!(found, expected.iter().map(PathBuf::from).collect::<Vec<_>>());
+    }
+
+    fn no_rg() -> bool {
+        let missing = Command::new("rg").arg("--version").output().is_err();
+        if missing {
+            eprintln!("skipped: rg is not installed");
+        }
+        missing
+    }
+
+    #[test]
+    fn finds_names_under_the_root() {
+        let t = Dir::new("names");
+        for name in ["Report.txt", "sub/deep/my report", "reports/other", "sub/no"] {
+            t.file(name, "");
+        }
+        is(paths(&t.0, "report", false, false), &["Report.txt", "reports", "sub/deep/my report"]);
+        is(paths(&t.0, "*.TXT", false, false), &["Report.txt"]);
+        is(paths(&t.0, "nothing", false, false), &[]);
+        let odd = OsStr::from_bytes(b"-\xff\n%report");
+        t.file(Path::new("odd").join(odd), "");
+        assert_eq!(paths(&t.0, "%rep", false, false), [Path::new("odd").join(odd)]);
+        let (_search, heard) = begin(&t.0.join("gone"), "a", false, false);
+        assert!(end(&heard).1.unwrap().contains("No such file"));
+    }
+
+    #[test]
+    fn does_not_follow_links_or_loops() {
+        let t = Dir::new("links");
+        t.file("a/x", "text");
+        symlink(&t.0, t.0.join("a/x-root")).unwrap();
+        symlink("x-loop", t.0.join("x-loop")).unwrap();
+        is(paths(&t.0, "x", false, false), &["a/x", "a/x-root", "x-loop"]);
+        if !no_rg() {
+            is(paths(&t.0, "text", true, false), &["a/x"]);
+        }
+    }
+
+    #[test]
+    fn skips_hidden_folders_unless_asked() {
+        let t = Dir::new("hidden");
+        for name in [".config/x", "a/.x", "a/x"] {
+            t.file(name, "text");
+        }
+        for (text, contents) in [("x", false), ("text", true)] {
+            if contents && no_rg() {
+                return;
+            }
+            is(paths(&t.0, text, contents, false), &["a/x"]);
+            is(paths(&t.0, text, contents, true), &[".config/x", "a/.x", "a/x"]);
+        }
+    }
+
+    #[test]
+    fn finds_text_in_files() {
+        if no_rg() {
+            return;
+        }
+        let t = Dir::new("contents");
+        t.file("a", "one\nThe Needle.*\n");
+        t.file("needle.*", "nothing");
+        let odd = OsStr::from_bytes(b"-\xff\n%");
+        t.file(odd, "needle.*");
+        // As it is written, not as a pattern.
+        assert_eq!(paths(&t.0, "needle.*", true, false), [Path::new(odd), Path::new("a")]);
+        is(paths(&t.0, "--files", true, false), &[]);
+    }
+
+    #[test]
+    fn an_ignore_file_hides_nothing() {
+        let t = Dir::new("ignore");
+        fs::create_dir_all(t.0.join(".git")).unwrap();
+        for name in [".gitignore", ".ignore", ".rgignore"] {
+            t.file(name, "*.log\nbuild/\n");
+        }
+        t.file("x.log", "text");
+        t.file("build/x", "text");
+        is(paths(&t.0, "x", false, false), &["build/x", "x.log"]);
+        if !no_rg() {
+            is(paths(&t.0, "text", true, false), &["build/x", "x.log"]);
+        }
+    }
+
+    #[test]
+    fn a_find_comes_while_rg_still_looks() {
+        if no_rg() {
+            return;
+        }
+        let t = Dir::new("stream");
+        let (tree, slow) = (t.0.join("tree"), t.0.join("slow"));
+        let file = t.file("tree/a", "text");
+        let c = std::ffi::CString::new(slow.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a C string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        // A pipe that nobody writes to: this `rg` cannot end.
+        let mut rg = rg(&tree, "text", false);
+        rg.arg(&slow);
+        let shared = Arc::new(Shared::default());
+        let (send, entries) = sync_channel(BATCH);
+        let looking = shared.clone();
+        let looked = std::thread::spawn(move || in_files(&tree, rg, &looking, &send));
+        let first = entries.recv_timeout(Duration::from_secs(20));
+        assert!(!looked.is_finished());
+        shared.end();
+        assert_eq!(looked.join().unwrap(), Ok(()));
+        assert_eq!(first.expect("it was kept back").unwrap().path, file);
+    }
+
+    #[test]
+    fn stops() {
+        let t = Dir::new("stop-walk");
+        for i in 0..200 {
+            t.file(format!("{}/x{i}", i % 10), "");
+        }
+        let search = Search(Arc::default());
+        let (send, entries) = sync_channel(1);
+        let (root, looking) = (t.0.clone(), search.0.clone());
+        let looked = std::thread::spawn(move || in_names(&root, "x", false, &looking, &send));
+        // It is among them, and gets no further than the full channel lets it.
+        entries.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+        search.stop();
+        // One was in the channel, and one waited to get in.
+        let more = entries.iter().count();
+        assert!(more <= 2, "{more} more came");
+        assert_eq!(looked.join().unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn why_rg_failed_is_said_when_nothing_was_found() {
+        if no_rg() {
+            return;
+        }
+        let t = Dir::new("rg-fails");
+        t.file("a", "text");
+        let said = |text: &str| {
+            let (_search, heard) = begin(&t.0, text, true, false);
+            let (all, say) = end(&heard);
+            (all.len(), say)
+        };
+        let (found, say) = said("a\nb");
+        assert!(found == 0 && say.as_ref().is_some_and(|say| say.contains("not allowed")), "{say:?}");
+        assert_eq!(said("nothing"), (0, None));
+        // SAFETY: only reads the process's own id.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root reads everything
+        }
+        let closed = t.file("closed/b", "text").parent().unwrap().to_owned();
+        let mode = |mode| fs::set_permissions(&closed, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        mode(0);
+        let results = (said("text"), said("nothing"));
+        mode(0o700);
+        assert_eq!(results.0, (1, None));
+        assert!(results.1.0 == 0 && results.1.1.as_ref().is_some_and(|say| say.contains("closed")), "{results:?}");
+    }
+
+    #[test]
+    fn a_stopped_search_says_done() {
+        let t = Dir::new("stop");
+        for folder in 0..200 {
+            for file in 0..50 {
+                t.file(format!("{folder}/{file}"), "");
+            }
+        }
+        // One result while the walk goes on: the last batch is not waited for.
+        t.file("first", "");
+        let (search, heard) = begin(&t.0, "first", false, false);
+        search.stop();
+        let begun = Instant::now();
+        let said = loop {
+            match heard.recv_timeout(Duration::from_secs(1)).expect("done, at once") {
+                Ok(_) => {} // it was under way
+                Err(say) => break say,
+            }
+        };
+        assert!(said.is_none() && begun.elapsed() < Duration::from_secs(1));
+        // Both ends are gone: nothing can come any more.
+        assert!(heard.recv_timeout(Duration::from_secs(5)).is_err_and(|e| e == RecvTimeoutError::Disconnected));
+    }
+
+    #[test]
+    fn stopping_ends_rg() {
+        // It stands in for `rg` with a lot to read.
+        let mut slow = Command::new("sleep").arg("1000").stdout(Stdio::piped()).spawn().unwrap();
+        let shared = Arc::new(Shared::default());
+        let mut out = slow.stdout.take().unwrap();
+        *shared.child() = Some(slow);
+        drop(Search(shared.clone()));
+        assert_eq!(std::io::Read::read(&mut out, &mut [0]).unwrap(), 0);
+        let ended = shared.child().take().unwrap().wait().unwrap();
+        assert!(!ended.success());
+    }
+
+    #[test]
+    fn caps_at_ten_thousand() {
+        let t = Dir::new("cap");
+        for i in 0..MAX {
+            t.file(format!("x{i}"), "");
+        }
+        // As many as are shown is not too many.
+        assert_eq!(paths(&t.0, "x", false, false).len(), MAX);
+        t.file("x-more", "");
+        let (_search, heard) = begin(&t.0, "x", false, false);
+        let (all, say) = end(&heard);
+        assert_eq!(all.len(), MAX);
+        assert!(say.unwrap().starts_with("more than 10 000"));
+    }
+}

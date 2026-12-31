@@ -21,6 +21,9 @@ pub mod lock;
 pub mod natural;
 pub mod palette;
 /// Not re-exported from the root, like `bt`.
+#[cfg(feature = "portal")]
+pub mod portal;
+/// Not re-exported from the root, like `bt`.
 pub mod power;
 pub mod run;
 pub mod scheme;

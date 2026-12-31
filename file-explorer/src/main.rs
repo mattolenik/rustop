@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+mod apps;
+#[allow(dead_code)]
+mod archive;
 mod args;
 #[allow(dead_code)]
 mod clipboard;
@@ -6,6 +10,10 @@ mod cmd;
 #[allow(dead_code)]
 mod entry;
 mod mime;
+#[allow(dead_code)]
+mod fm1;
+#[allow(dead_code)]
+mod ipc;
 #[allow(dead_code)]
 mod names;
 #[allow(dead_code)]
@@ -20,11 +28,19 @@ mod settings;
 mod tabs;
 mod thumbs;
 #[allow(dead_code)]
+mod portal;
+#[allow(dead_code)]
+mod recent;
+#[allow(dead_code)]
 mod rename;
+#[allow(dead_code)]
+mod search;
 #[allow(dead_code)]
 mod trash;
 mod ui;
 mod watch;
+#[allow(dead_code)]
+mod volumes;
 mod worker;
 
 /// An app only: no popup, no sway rule, so it tiles like any window.

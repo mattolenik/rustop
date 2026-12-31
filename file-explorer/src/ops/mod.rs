@@ -1,7 +1,8 @@
-//! What is done to files: copy, move, link, trash, restore, delete and new items. An operation runs as a job
+//! What is done to files: copy, move, link, trash, restore, delete, new items, archives and permissions. An operation runs as a job
 //! on a thread of its own, says how far it is, asks about what is in the way and what fails, can be paused
 //! and cancelled, and answers with the operation that undoes it. No egui: the window draws what a `Job` says.
 
+mod child;
 mod copy;
 mod run;
 #[cfg(test)]
@@ -30,6 +31,13 @@ pub enum Op {
     EmptyTrash,
     NewFolder(PathBuf),
     NewFile { path: PathBuf, template: Option<PathBuf> },
+    /// Things of one folder into a new archive, whose name says the format.
+    Compress { sources: Vec<PathBuf>, archive: PathBuf },
+    /// `own_folder`: what is in it goes into a new folder named after it, unless that is one thing. Else it goes
+    /// straight into `into`, and what is in the way is asked about.
+    Extract { archive: PathBuf, into: PathBuf, own_folder: bool },
+    /// The permission bits each gets, `0o7777` at the most.
+    Chmod(Vec<(PathBuf, u32)>),
 }
 
 /// Each source under its own name in `folder`.
@@ -60,6 +68,9 @@ impl Op {
             Op::Delete(paths) => format!("Deleting {}", what(paths.iter())),
             Op::EmptyTrash => "Emptying Trash".into(),
             Op::NewFolder(path) | Op::NewFile { path, .. } => format!("Making {}", what([path].into_iter())),
+            Op::Compress { sources, .. } => format!("Compressing {}", what(sources.iter())),
+            Op::Extract { archive, .. } => format!("Extracting {}", what([archive].into_iter())),
+            Op::Chmod(modes) => format!("Changing the permissions of {}", what(modes.iter().map(|(path, _)| path))),
         }
     }
 }

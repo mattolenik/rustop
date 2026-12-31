@@ -16,7 +16,7 @@ use crate::{names, trash};
 const PIECE: u64 = 8 << 20;
 
 /// A name beside `to` for what is not whole yet: `.<name>.<random>.part`, the name cut so that it fits.
-fn part(to: &Path) -> PathBuf {
+pub fn part(to: &Path) -> PathBuf {
     // The standard library's one source of random numbers.
     let random = RandomState::new().build_hasher().finish() as u32;
     let mut name = OsString::from(".");

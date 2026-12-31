@@ -16,6 +16,8 @@ pub const KDE_CUT: &str = "application/x-kde-cutselection";
 
 /// How long another program gets to hand over what it copied.
 const LIMIT: Duration = Duration::from_secs(2);
+/// How many bytes of it are taken.
+const MOST: u64 = 64 << 20;
 
 /// The files in every form, each with its MIME type.
 pub fn encode(paths: &[PathBuf], cut: bool) -> Vec<(&'static str, Vec<u8>)> {
@@ -53,6 +55,13 @@ fn files(list: &[u8]) -> Option<Vec<PathBuf>> {
     (!paths.is_empty()).then_some(paths)
 }
 
+/// All of it; None if it is more than `MOST`, since a list cut short would end in the path of another file.
+fn capped(from: impl Read) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    from.take(MOST + 1).read_to_end(&mut data).ok()?;
+    (data.len() as u64 <= MOST).then_some(data)
+}
+
 /// Runs it on a thread of its own. None if that takes too long or panics.
 fn limited<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (done, result) = channel();
@@ -79,11 +88,7 @@ pub fn get() -> Option<(Vec<PathBuf>, bool)> {
     use paste::{ClipboardType::Regular, MimeType::Specific, Seat::Unspecified};
     limited(|| {
         let types = paste::get_mime_types_ordered(Regular, Unspecified).ok()?;
-        let read = |mime: &str| {
-            let mut data = Vec::new();
-            paste::get_contents(Regular, Unspecified, Specific(mime)).ok()?.0.read_to_end(&mut data).ok()?;
-            Some(data)
-        };
+        let read = |mime: &str| capped(paste::get_contents(Regular, Unspecified, Specific(mime)).ok()?.0);
         decode(&read, &types)
     })?
 }
@@ -166,6 +171,12 @@ mod tests {
         assert_eq!(decoded(&[(URI_LIST, b"https://a/b\r\n"), (GNOME, b"cut\n"), (KDE_CUT, b"1")]), None);
         // Offered, but it could not be read.
         assert_eq!(decode(&|_| None, &[GNOME.into(), URI_LIST.into()]), None);
+    }
+
+    #[test]
+    fn a_stream_without_an_end_is_not_read() {
+        assert_eq!(capped(std::io::repeat(b'x')), None);
+        assert_eq!(capped(std::io::repeat(b'x').take(MOST)).map(|data| data.len() as u64), Some(MOST));
     }
 
     /// Only in a shell that `dev/offscreen.sh` set up: it writes to the clipboard.

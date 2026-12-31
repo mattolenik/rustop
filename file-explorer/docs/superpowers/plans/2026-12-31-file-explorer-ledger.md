@@ -292,3 +292,105 @@ Limits
 Measured off screen, release build, 2 000 JPEGs of 1000 × 750: 114 MB RSS after scrolling through all of them at 64 px, 115 MB after scrolling most of them at 256 px, also 5120 px wide; 0.0 % idle. (The textures, 96 MiB at most, are the graphics driver's and may not be counted in RSS.)
 
 Not checked: a real network mount (a test has the mount table's text); a PDF's thumbnail (no thumbnailer for it is installed here, so it has its icon); the office, exe and glycin thumbnailers; a thumbnailer that runs into the time limit; a screen scaled other than 1; KDE reading our thumbnails.
+## Task 13, the modules
+
+`rustop_common::portal`, `apps.rs` and `portal.rs`, without a command, menu or worker request that uses them yet.
+
+Decisions beyond the plan
+- **The feature is `portal = ["dep:zbus", "dialogs"]`**: the chooser reads its answer with `dialog::files::places::from_uri`. Both programs that use it have `dialogs` already.
+- `request` is generic over the arguments' type, with serde's trait taken from `zbus::export`, so there is no new dependency. `limit` is for the answer only; the call itself has 25 s on a connection from `portal::session()`, which is public for this. A bus that goes away is now an error, no longer a cancelled dialog.
+- file-preview's `chooser.rs` is gone: what was left was one call, which `ui.rs` makes.
+- The tests' private bus is one file, `rustop-common/tests/bus/mod.rs`, which file-explorer's tests include by its path.
+- **`icons::app_dirs` now has every folder of `$XDG_DATA_DIRS`** (it was woodhouse's, moved): `gio mime` also names Flatpak's applications, which the two folders it had did not hold. The bar, the notifications, the volume panel and the dialogs so find those entries too.
+- **One connection for all of file-explorer's portals**, made and registered at the first use: the portal knows a program by its connection. `register()` only does that early; nothing needs to call it. `choose_folder` has a connection of its own, not registered.
+- A portal's answer 1 (cancelled) is `Ok`; 2 is an error's text.
+- `print` opens the file to read, since it is read from that descriptor; the others only name it (`O_PATH`).
+- `gio launch FILE -- PATHS` is right as long as the paths are absolute (read in glib 2.90.2's `goption.c`): before one that starts with `-` the `--` would itself be passed on as a file.
+- `launch` waits for `gio`, 5 s at the most, and says that the application could not be started, not why: an error stream kept for the reason would be inherited by the application.
+- The terminal: the setting is used also when it is not installed, so that it is said; a `$TERMINAL` that is not installed is passed over.
+- The clipboard takes 64 MiB of a type at the most, and **more is refused, not cut**: a cut list would end in the path of another file.
+- The temporary name of a folder in a ring of renames keeps its dots: `photos.2024 2`. `order` looks on the disk for whether it is a folder.
+
+For the window's part: all of these block (`choose_folder`, `open_with_chooser`, `email` and `print` until the person answers), so each needs a thread of its own, not the worker's. `email` does not refuse a folder. The errors are plain texts: whether to fall back to `gio open` is best told by whether there is a session bus.
+
+Limits
+- `shortcut:` a desktop entry in a folder below `applications` (Wine's) is not found by its id.
+- `shortcut:` the terminal's command is split at spaces, without quotes.
+- `shortcut:` a portal that dies with its dialog open leaves the caller's thread waiting; one that is restarted no longer knows the program's name.
+- `shortcut:` a request that runs into its `limit` keeps a thread as long as its connection.
+- "Other…" does not ask for `writable`, so a Flatpak application chosen there may get the file read-only.
+
+Not checked: the real portal, a real `gio launch`, `gio mime <type> <app>` or terminal (none was started, on purpose); a terminal that keeps one process for all its windows may open in another folder than asked.
+
+## Tasks 15 and 17, the modules
+
+`search.rs`, `recent.rs`, `archive.rs`, and `Op::Compress`, `Op::Extract`, `Op::Chmod` (`ops/run.rs`, `ops/child.rs`), without a command, sheet or view that uses them yet.
+
+Decisions beyond the plan: search and recent
+- **Without `hidden`, hidden files are passed over too**, not only what is in hidden folders: `rg` does the same. Only a dot makes a name hidden here, not a folder's `.hidden` file; each `Entry` still says so in `hidden`.
+- The nearest first: all names of a folder before those in the folders in it. A folder that cannot be read is passed over; the root itself is an error in `done`. A search goes into what is mounted under the root (a search from `/` finds what is in `/home`), so from `/` also into `/proc` and `/sys`.
+- `done` comes once and last, also after `stop`, then with `None`. It says "more than 10 000" only when there is one more. A batch on its way as `stop` is called can still arrive: the window should drop what is not of its present search.
+- **The command is `rg -c -m1 --null --line-buffered --no-ignore -F -i [--hidden] -- <text> <root>`**, not the plan's `rg -l --null -F -i`. Each find is the path, a NUL, `1` and a newline, and comes as soon as its file matches; with `-l --null` there is no newline, and `rg` keeps names back until it has 1 KB of them. No ignore file applies (`--no-ignore`), and `--hidden` is there only when hidden files are shown, so names and contents are looked for in the same files. The user's `RIPGREP_CONFIG_PATH` is not read. Binary files are not searched: `rg` gives up on one as it meets a NUL. What `rg` says when it fails is in `done`, but only when nothing was found: it also fails where one folder of many cannot be read.
+- `recent::parse` leaves out an entry without a readable time. `markup::decode` in rustop-common is public for its entities.
+
+Decisions beyond the plan: archives
+- **The name's ending decides the format, in letters of any size**, and one that is not in `archive::FORMATS` is refused with the formats named: `bsdtar -a` knows small letters only, and silently makes a plain tar for `.ZIP` or `.txt`. The sheet can offer `FORMATS`. `names::split` takes `.TAR.GZ` for one extension too.
+- **A name that starts with `-` or `@` is packed as `./name`**: also after `--`, `bsdtar` takes `-C` for its option and `@x` for an archive whose contents to add.
+- **Both work in a hidden folder `.<name>.<random>.part`** beside where the result goes, and what is whole is then moved from it by the engine's own Move. So a cancelled or failed one leaves nothing, a taken name is asked about like any other, and nothing is overwritten unasked. An archive that fails anywhere gives nothing at all: `Question::Failed` with `bsdtar`'s last error line, where Retry starts over and Skip gives up on it. `bsdtar` leaves wrong contents under the right names when it fails, so what came out is not offered.
+- **`own_folder: true` looks at what came out, not at a listing**: one item goes into `into` by itself, else the folder is named after the archive; both get a free name (`a 2`). It reads the archive once, and any name works, so the plan's `list` and `single_top` do not exist: **`own_folder` is how the window asks for either behaviour**. `false` puts everything straight into `into` and asks about what is in the way.
+- **Nothing gets outside**: `-P` is never given. Without it `bsdtar` refuses `..` and names by way of a link that the archive made, and takes the `/` off absolute names. There is no flag for it: it is the default, and the test has all three. The first two fail the whole archive.
+- **Cancel kills `bsdtar` with its session; Pause stops it (`SIGSTOP`)** within 20 ms, and it goes on with `SIGCONT`.
+- **Progress is in bytes**: what the process has read (`/proc/<pid>/io`), of the archive's size or of the sources' together; `files_total` stays None meanwhile. No `-v`, whose lines run together with the errors. While the result is moved to its place, at the end, the numbers start again from nothing.
+- A password is not asked for (`bsdtar` would, in the terminal the program was started from): it is a failure that says so.
+- What `bsdtar` warned of and yet succeeded (a pipe in a zip, a name a 7z cannot hold) is in `skipped`, in both directions.
+- Compress refuses items of several folders, and fails if something is mounted in one of them.
+- `bsdtar` runs in `C.UTF-8`, so names do not hang on the user's locale. A zip with a name that is not UTF-8 is packed in `C`, which takes bytes as they are; its other names are then not marked as UTF-8. A zip that marks such a name as UTF-8 cannot be unpacked.
+- An unpacked folder at the top that its owner may not write to becomes writable to them, or it could not be moved.
+- `child::run` is only for `bsdtar`. `trash::no_mounts` takes a `go_on` like `delete`; `copy::part` is shared within `ops`.
+
+Decisions beyond the plan: permissions
+- A link is skipped with a reason, without a question; the call itself (`AT_SYMLINK_NOFOLLOW`) does not follow one put there meanwhile. The inverse has the last first.
+
+The two fixes: `portal::bus` makes a new connection when the bus has closed the one it kept (asked before use, with zbus's `is_closed`, so not even one request fails); `apps::launch` looks for `<id>.desktop` itself in each application folder, capitals and all.
+
+Limits
+- `shortcut:` the names to compress are arguments, 2 MB together.
+- A 7z with a name that is not UTF-8 holds it changed, and says so in `skipped`.
+- A link in an archive cannot be unpacked onto FAT, and then the whole archive is not.
+- Extract does not look at how much room the contents need before it starts.
+
+Not checked: rar, iso and lzip archives; an archive in several parts; an old zip from Windows with names in a code page; a disk that fills up while unpacking.
+
+## Tasks 16, 18 and 19, the modules
+
+`volumes.rs`, `ipc.rs`, `fm1.rs`, and in `portal.rs` `inhibit`, `notify`, `worth_notifying`, `transfer_key`, `transfer_files`, without anything in the window that uses them yet.
+
+Decisions beyond the plan: volumes
+- **`Act::Eject` takes the whole drive only if the drive can be ejected or turned off, everything mounted on it is under `/run/media`, `/media` or `/mnt`, and nothing on it is a member of an LVM or RAID** (`IdUsage` raid, or an `IdType` ending in `_member`: their devices name no drive, so the system could be on them). Active swap, and a btrfs with the `IdUUID` of one the system uses, count as in use too: UDisks2 gives the mount points to one of a btrfs's devices only. Else it unmounts, and locks, this one volume: ⏏ on a data partition of a fixed disk would otherwise also unmount that disk's other partitions.
+- **For the window: a volume with `in_use_by_system` gets no ⏏.** It is mounted somewhere else than in those three places (`/`, `/home`, but also a disk of the user's own at `/srv`, `~/disk` or at `/mnt` itself, which the picker does not list either), or the system uses it some other way, and `act` refuses `Unmount` and `Eject` of it. `places::is_removable` in rustop-common is that rule, shared with the picker's devices.
+- **For the window: `ejectable` is not just the drive's word.** It is false too when the drive is in use by the system and this volume has nothing to unmount or lock, and `act` answers `Eject` with an error then. So ⏏ is for `(mount.is_some() || ejectable) && !in_use_by_system`.
+- **For the window: `act` answers with a `Done`**, not the plan's `Option<PathBuf>`: `Mounted(path)`, `Unlocked` (nothing in it to mount), `Unmounted`, `Ejected`. Only `Ejected` may be shown as "safe to remove": after an `Eject` that could not take the whole drive it is `Unmounted`.
+- Not seen: a btrfs of the user's own over two sticks, mounted under `/run/media`. The stick UDisks2 names no mount point for looks unmounted, and ⏏ on it asks UDisks2 to eject it.
+- No `PowerOff` if another drive has the same `SiblingId`: it would turn off a card reader's other slots too.
+- `Act::Unlock` also mounts what is inside and says where. `Done::Unlocked` if that has no file system UDisks2 can mount within 3 s (LVM, say).
+- `act` asks UDisks2 anew for what there is and plans its calls from that (`plan`, pure): what is mounted or unlocked already is no error, and its mount point is the answer. It stops at the first call that fails, so nothing is ejected that is still in use. A failed `PowerOff` after an `Eject` that worked is not an error.
+- An unlocked device's `drive`, `ejectable` and `can_power_off` are those of the encrypted partition's drive; it names none itself. `mount` is the first of its mount points. The order is by device name.
+- A device with a partition table is left out also when it has a file system itself (an installer's stick); its partitions are listed.
+- `watch` calls `changed` once as it begins to listen too, so nothing is missed between a first `snapshot` and then. One stick gives several calls: the window has to coalesce.
+- `Act` has no `Debug`, since it can hold a password. An empty password means to UDisks2 "the one in the system's configuration": the sheet should not send one.
+- The limit is 25 s to look and 10 min to act (writing out a slow stick, polkit's question).
+
+Decisions beyond the plan: hand-over and FileManager1
+- `encode` gives the line without its newline; `send` adds it. `Open` without paths is a line too: only "come forward".
+- `send` tries for 2 s while nobody listens, since the first process has the lock a moment before it listens. A line with one bad URI is dropped whole, as is one that ends without a newline. The paths must be absolute.
+- The listener hears a launch for 2 s in all and takes 8 MiB from it; `send` refuses a longer request.
+- FileManager1: URIs that are not local files are left out, and a call with none left asks for nothing. The names are asked for without queueing, so a file manager that had the name first and ends does not leave it to this one.
+
+Decisions beyond the plan: the portal
+- `Inhibited` closes its request without waiting for an answer, so the window's thread may drop it; `inhibit`, `notify` and the transfers block.
+- The rule for a notification is `worth_notifying(took, focused)`: more than 10 s, and not focused.
+- `transfer_key` uses the one kept connection: the portal ends a transfer when its connection closes. It fails as a whole if one file cannot be opened, a broken link among them, and stops the transfer then. A link is followed.
+- `transfer_files` takes zeros and newlines off the key's end: GTK may send the zero.
+- The tests' bus is declared once, as `portal::bus`.
+
+Not checked: **no `Mount`, `Unmount`, `Unlock`, `Lock`, `Eject` or `PowerOff` was ever called**; only their plan is tested, and the calls were read against the introspection. The real `snapshot` was read once (`real_volumes`, ignored by default). No real portal, session bus or FileManager1. In the Rustop session `Inhibit` goes to the GTK backend (`wm`'s portal configuration): whether that holds off sleep under sway is to be tried there.

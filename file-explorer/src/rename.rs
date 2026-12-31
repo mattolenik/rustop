@@ -122,10 +122,11 @@ pub fn order(mut pairs: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
     ordered
 }
 
-/// `a 2.txt` for `a.txt`, or the next that is free and that nothing is to get.
+/// `a 2.txt` for `a.txt`, `a.b 2` for a folder `a.b`, or the next that is free and that nothing is to get.
 fn temporary(path: &Path, targets: &HashSet<PathBuf>) -> PathBuf {
     let folder = path.parent().unwrap_or(path);
-    let candidates = || (2..).map(|n| names::both(path.file_name().unwrap_or_default(), n, false)).filter(|name| !targets.contains(&folder.join(name)));
+    let is_folder = path.symlink_metadata().is_ok_and(|m| m.is_dir());
+    let candidates = || (2..).map(|n| names::both(path.file_name().unwrap_or_default(), n, is_folder)).filter(|name| !targets.contains(&folder.join(name)));
     names::free(folder, |n| candidates().nth(n as usize - 1).unwrap_or_default())
 }
 
@@ -242,6 +243,18 @@ mod tests {
         for (from, _) in named.iter().filter(|(from, _)| *from != "in") {
             assert_eq!(fs::read_to_string(dir.join(from)).unwrap(), *from);
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_in_a_ring_has_no_extension() {
+        let dir = std::env::temp_dir().join(format!("file-explorer-rename-ring-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for name in ["photos.2024", "photos.2025"] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        let ordered = order(pairs(&dir, &[("photos.2024", "photos.2025"), ("photos.2025", "photos.2024")]));
+        assert_eq!(ordered[0].1, dir.join("photos.2024 2"));
         fs::remove_dir_all(&dir).unwrap();
     }
 
