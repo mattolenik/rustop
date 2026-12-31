@@ -121,7 +121,7 @@ program behind it is installed.
 | themed | `gsettings`, `swaymsg` (for the window settings); for [other apps](#other-apps-follow) also `systemctl`, `sha1sum`, `plasma-apply-colorscheme` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
 | rustop-dialog | `xdg-open`, for a link in a dialog's text; the real `zenity`, `qarma` or `kdialog`, if installed, for [what it hands over](#rustop-dialog) | The notification daemon on D-Bus, for the notification modes. For the [portal steps](#install): the session D-Bus and xdg-desktop-portal, with its gtk backend for the rest |
 | file-preview | `swaymsg` (a second launch has sway bring the open window forward) | For the folder chooser: the session D-Bus and xdg-desktop-portal with a file-chooser backend ([rustop-dialog](#rustop-dialog)'s after the [portal steps](#install), or gtk's) |
-| file-explorer | `gio` (applications for a type, starting them), `bsdtar` (archives), the thumbnailers in `/usr/share/thumbnailers`, a terminal; `rg`, optional, to search in files | UDisks2 on the system bus, for volumes; without it only what is mounted is listed. The session D-Bus: it owns `org.freedesktop.FileManager1`, and asks xdg-desktop-portal for the folder chooser and "Open with" ([rustop-dialog](#rustop-dialog)'s after the [portal steps](#install)), e-mail, print, holding off sleep and notifications. sway IPC, to come forward. The shared MIME database, GTK's bookmarks and the shared thumbnail cache |
+| file-explorer | `gio` (applications for a type, starting them), `bsdtar` (archives), the installed thumbnailers (`thumbnailers/` in the data folders), `fc-match` (fontconfig: the fonts for names in other scripts), a terminal; `rg`, optional, to search in files | UDisks2 on the system bus, for volumes; without it only what is mounted is listed. The session D-Bus: it owns `org.freedesktop.FileManager1`, and asks xdg-desktop-portal for the folder chooser and "Open with" ([rustop-dialog](#rustop-dialog)'s after the [portal steps](#install)), e-mail, print, holding off sleep and notifications. sway IPC, to come forward. The shared MIME database, GTK's bookmarks and the shared thumbnail cache |
 | wm ([the Rustop session](#the-rustop-session)) | `ghostty`, `swaymsg`, `swaynag`, `jq`, `pactl`, `wpctl`, `playerctl`, `brightnessctl`, `sunsetr`, `systemctl`; for screenshots `grim`, `slurp`, `wl-copy`, `notify-send`, `xdg-open`; `soteria` for password prompts | swayfx; xdg-desktop-portal with its gtk and wlr backends |
 
 Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
@@ -1442,7 +1442,7 @@ Super+Shift+F opens it, and so does "Show in folder" of other programs. A later 
 brings that forward; Ctrl+N opens another window.
 
 - **Views.** Icons with thumbnails, a list whose columns you choose, and columns side by side. The preview pane (F11) and
-  Quick Look (Space) show a file without opening it.
+  Quick Look (Space) show a file without opening it. Names in any script are drawn, with the system's fonts.
 - **Finding.** Type a name's first letters to go to it, Ctrl+I to filter the folder, Ctrl+F to search it and those in it, in
   the files' text too if `rg` is installed. Recent lists the files used last.
 - **Opening.** A file opens with its type's default application. **Open with ▸** has the others, and Properties changes the

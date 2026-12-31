@@ -31,15 +31,17 @@ says so. At most 20 folders are opened at once. `--service` is how D-Bus starts 
 
 - **Tabs** have a row once there are two. The middle button or × closes one, + opens the folder shown again, and
   dragging puts them in another order.
-- **The toolbar**: Back, Forward (hold either, or right-click it, for the history), Up, the location, the three views,
-  Search, and **⋯** with everything that has no button.
+- **The toolbar**: Back, Forward (hold either, or right-click it, for the history), Up, the location, the three views
+  (the button of the one shown is filled), Search, and **⋯** with everything that has no button.
 - **The location** is a row of buttons, one a folder. The arrow after each lists the folders in it. A click beside them,
-  Ctrl+L, or typing `/` or `~` turns it into a path field, where Tab completes.
+  Ctrl+L, or typing `/` or `~` turns it into a path field, where Tab completes. After a click or Ctrl+L the whole path
+  is selected, written from `~` on, so that what you type takes its place.
 - **The sidebar** (F9): your folders, Recent and the Trash; the bookmarks, which are GTK's and so shared with
   [rustop-dialog](../dialog/README.md)'s file picker and other programs; and the [devices](#devices). Drag its edge to
-  make it wider. Right-click a bookmark to rename or remove it, drag it to move it.
+  make it wider. A right click on a place or a bookmark has **Open in new tab** (a folder of yours also **Open in new
+  window**); a bookmark's menu renames or removes it too, and the Trash's has **Empty Trash**. Drag a bookmark to move it.
 - **Split view** (F3) puts two folders side by side. The toolbar and the keys act on the one with the focus, whose name
-  is in the accent; F6 or a click changes that. F3 again closes the other one.
+  is in the accent over a line of it; F6 or a click changes that. F3 again closes the other one.
 - **The preview pane** (F11) shows the selected file large, or the start of a text, with its facts.
 - **The jobs' strip** has a row for each copy, move or other operation that takes longer than a moment.
 - **The status row** counts what is shown and selected, says what just happened, with **Undo** beside it, and has the
@@ -58,10 +60,15 @@ width. The search field folds to its icon, and the list drops columns from the r
 
 Names are in natural order (`img2` before `img10`), folders first unless the settings say otherwise. **Group by** in the
 menus puts headings between kinds, dates or sizes. Ctrl+H shows hidden files: those whose name starts with a dot, and
-those that the folder's `.hidden` file names. A folder's size is the number of items in it.
+those that the folder's `.hidden` file names. A folder's size is the number of items in it. An empty folder says so in
+the middle of the view.
+
+Names in a script that the house font lacks (Japanese, Arabic, Hebrew, Thai and others) are drawn with the system's
+fonts, in the order fontconfig gives for `sans`; a font's file is read only once a name needs it.
 
 A folder is read again by itself when something in it changes. One with more than 5 000 entries is put in another order
-in the background; the status row says "Sorting…" and the old order stays until then.
+in the background; the status row says "Sorting…" and the old order stays until then. Two panes can show such a folder
+in two orders: read again, each keeps what it showed until its own order is ready.
 
 **Thumbnails** of pictures are made here, and those of other types by the installed thumbnailers
 (`thumbnailers/` in `~/.local/share`, `/usr/share` and the other folders of `XDG_DATA_DIRS`). They are kept in the cache that all programs share. Files over 100 MB (a setting) and files
@@ -124,27 +131,43 @@ next item, Enter opens it, Space or Escape closes.
 In a text field the keys that edit text are the field's (Ctrl+A, C, X, V, Z, the arrows, Delete and so on). In a sheet,
 Enter presses the outlined button, which is never one that cannot be taken back, and Escape gives up.
 
+Keys are done in the order they were pressed, however fast they come: ↓ and then Delete trashes what the arrow chose,
+and what is typed right after F2, New folder or New file goes into the name, also while the folder is still being
+made. A click in between drops the keys that were waiting for a name.
+
 ## The menus
+
+Every entry that has a key says it at its right. A menu that the window is too low for scrolls: its edge fades, with
+an arrow, where there is more.
 
 A right click on an item selects it and has what applies to all that is selected:
 
-- **Open**, **Open with ▸** (the applications for it, and **Other…**), in a new tab, a new window or the other pane;
-  **Open containing folder** in a search and in Recent; Quick Look.
+- **Open**, **Open with ▸** (the applications for it, and **Other…**); for a folder **Open in new tab**, **Open in new
+  window**, **Open in the other pane** and **Add to bookmarks**; **Open containing folder** in a search and in Recent;
+  **Quick Look**.
 - **Cut, Copy, Paste, Copy path.**
 - **Copy to…, Move to…**, copy or move to the other pane, **E-mail…**, **Print…** (one PDF).
-- **Rename**, **New folder with selection**, **Duplicate**, **Make link**, **Compress…**, and for archives
+- **Rename**, **Duplicate**, **Make link**, **Compress…**, **New folder with selection**, and for archives
   **Extract here** and **Extract to…**.
-- **Move to Trash**, **Delete…**.
-- **Add to bookmarks**, **Properties**.
+- **Move to Trash**, **Delete…**; in the Trash **Restore** and **Delete…**.
+- **Properties**.
 
 An empty spot has New folder, **New file ▸** (an empty one, or a copy of a file of your Templates folder), Paste, Select
-all, **Select matching…**, Sort by, Group by, **Open terminal here** and Properties. In the list an empty spot is
-anything beside the icon and the name.
+all, **Select matching…**, **Sort by ▸**, **Group by ▸**, **Open terminal here** and Properties; in the Trash also
+**Empty Trash**.
+
+In the list a click anywhere in a row selects it, and two open it. Beside the icon and the name the row is still an
+empty spot for the rest: a drag from there is the rectangle's, and a right click has the folder's menu.
+
+**⋯** in the toolbar, in this order: New tab, New window; New folder, New file ▸; Undo, Redo; **Select ▸** (All, Invert,
+Matching…); **Sort by ▸**, **Group by ▸**, Show hidden files, Filter…, Reload; **Show ▸** (Sidebar, Preview pane, Split
+view); Add to bookmarks; Settings….
 
 ## Opening files
 
 A file opens at once with its type's default application. Several selected files are opened together, each application
-getting its own; more than ten are asked about first. The desktop's "Open with" dialog comes for **Other…** and for a
+getting its own; more than ten are asked about first. Several selected folders open in tabs, the first of them shown,
+twenty at the most; files selected with them open as well. The desktop's "Open with" dialog comes for **Other…** and for a
 type that has no default. Properties shows what a type **opens with**, and **Change…** makes another application the
 default. A type goes by the file's name, and by its first bytes where the name says nothing.
 
@@ -164,8 +187,9 @@ while you are in another window sends a notification. Closing the window while s
 - **Two things of one name in one job** (from two folders of a search, two trashed versions of a file, names that differ
   only in their capitals on FAT) are both kept, the second as `name 2.ext`, and nothing is asked: an answer "for all the
   rest" was about what was there before. The status row says how many were "kept under another name".
-- **An error** (no permission, a full disk) asks for Retry, Skip or Cancel. What was left out is listed in the job's row
-  until you dismiss it.
+- **An error** (no permission, a full disk) asks for Retry, Skip or Cancel, and names what failed: the thing itself,
+  or the folder it was to go into ("“backup” can't be written to: read-only file system"). What was left out is listed
+  in the job's row until you dismiss it.
 - **What is mounted in a folder** is not copied with it, and a folder with something mounted in it is not deleted.
 - Links are copied as links. Times and permissions are kept. Pipes, sockets and devices are left out and named.
 
@@ -217,8 +241,8 @@ for a file on another file system, so other file managers see the same Trash. Wh
 whether to delete instead.
 
 The Trash in the sidebar lists all of them, the last deleted first, with where each thing was. **Restore** puts it back
-there, and asks if the name is taken by now. **Delete** and **Empty Trash** are for good; Empty Trash deletes exactly
-what was counted when it asked. Each of them, and Undo of a trashing, acts on the very thing that was listed: if that
+there, and asks if the name is taken by now. **Delete** and **Empty Trash** (over the list, and in the menu of the Trash
+in the sidebar) are for good; Empty Trash deletes exactly what was counted when it asked. Each of them, and Undo of a trashing, acts on the very thing that was listed: if that
 is gone by then (emptied, or restored by another program) it says "it is no longer in the Trash", and leaves alone
 whatever has got its name there since. Things whose record is lost cannot be restored: the strip counts them, and Empty Trash
 deletes them too.
@@ -231,7 +255,8 @@ into.
 **Search** (Ctrl+F) looks for names under the folder shown and lists them as they are found, the nearest first; when it
 ends they are put in order. **Contents**, beside the field, adds the files that have the text in them (it needs `rg`). Hidden files
 are looked at only while they are shown. It stops at 10 000. Escape goes back to the folder. From Recent and the Trash it
-searches Home.
+searches Home. Folders and files that could not be read are counted in the status row ("2 folders and 1 file could not
+be read"), and under "No names or files contain …" when nothing was found.
 
 **Recent** has the last 200 files that your programs say they used (`recently-used.xbel`), the last used first. It is only
 read: opening a file here does not add it, the application does.
@@ -241,8 +266,9 @@ read: opening a file here does not add it, the application does.
 The system's own disk is first, and has no ⏏. Then come the volumes that UDisks2 knows, removable ones first, also the computer's own
 that the system does not use, and what else is mounted. The line under a name is the space used. A click on a volume
 that is not mounted mounts and shows it; a locked one asks for its password. ⏏ unmounts it, and lets go of the drive if
-that can be ejected: only when the status row says "is safe to remove" is it. Without UDisks2 only what is mounted is
-listed.
+that can be ejected: only when the status row says "is safe to remove" is it. A part of a btrfs volume that is mounted
+through another device is not ejected by itself: the status row says which volume to eject first. Without UDisks2 only
+what is mounted is listed.
 
 ## Settings
 
@@ -279,6 +305,7 @@ stays and can be deleted.
 | Files for sandboxed (Flatpak) programs | The portal's FileTransfer, in drags |
 | Volumes | UDisks2 on the system bus |
 | Archives, contents, thumbnails | `bsdtar`, `rg` (optional), the installed thumbnailers |
+| Names in other scripts | fontconfig's `fc-match`, asked once for the fonts and their order |
 
 It needs none of them to start; what is missing is said when you ask for it. It owns `org.freedesktop.FileManager1`, by which
 browsers and others show a file in its folder, and installs a service file so that D-Bus starts it for that.
@@ -355,6 +382,8 @@ Known, and small enough to live with (each is a `shortcut:` comment in the code)
 - Several archives are unpacked all at once, and about 30 000 items are the most that can be compressed together.
 - The Trash of a btrfs subvolume that is not mounted by itself is not found: you are asked about deleting. A folder of the
   Trash that you reach through a link is not known to be the Trash's. A drag out of another window's Trash is refused.
+  Dragged out of the Trash into a program that takes more than ten seconds to move it away, a thing leaves its record
+  behind: it is counted as one that can't be restored until Empty Trash.
 - Before Linux 5.8 a folder mounted a second time is not noticed.
 
 *What the window knows*
@@ -365,17 +394,27 @@ Known, and small enough to live with (each is a `shortcut:` comment in the code)
   results.
 - The rubber band in the icon view, made smaller again, keeps items that have scrolled away.
 - Special folder icons go by the English names (`Downloads`).
-- On a mount that hangs, some things wait for as long as it does: the next items in Quick Look until it is opened again,
-  the counts of other folders, Recent if a file on it was used. What is on other disks is listed as ever.
+- On a mount that hangs, a folder says "This folder does not answer" after ten seconds (one that was listed stays, and
+  the status row says it may be old), Recent does the same if a file on it was used, and a drop into such a folder is
+  given up after five. What is on other disks is listed as ever. Some things share a thread with what waits there, and
+  wait as long: the item counts of other folders, the next items in Quick Look until it is opened again, the Trash's
+  count and Empty Trash if a volume's Trash is there, the bookmarks and templates, and what search results and Recent
+  hear of later jobs. Sixteen such folders asked for at once keep the next from being read.
+- Keys that come before a folder just opened is listed choose nothing in it. Text pasted into a name's field comes when
+  the clipboard's owner hands it over: behind what was typed meanwhile, and not at all if Enter or Tab ended the field
+  first.
+- An emoji that only a colour font has (🎉) is a box. The first time in a session, names in other scripts are boxes
+  for the moment until fontconfig has answered.
+- In a name's field in a column beside the focused one, the first click only gives it the keyboard.
 
 *Other programs*
 
 - An application whose entry is in a folder below `applications`
-  (Wine's) is not offered. The terminal's command is split at spaces, without quotes. In a name's field in a column
-  beside the focused one, the first click only gives it the keyboard.
+  (Wine's) is not offered. The terminal's command is split at spaces, without quotes.
 - A portal that was restarted no longer knows the program's name.
 - Thumbnailers run as they are installed, without a sandbox, as KDE's do: one is trusted with the files it is given.
-- `bsdtar` is ended with the program; a program that it starts itself for a rare kind of compression is not.
+- `bsdtar`, `rg` and a thumbnailer are ended with the program, also when that is killed; a program that `bsdtar` starts
+  itself for a rare kind of compression is not.
 - Paste into a Flatpak program that cannot see the folder does not work; a drag does. A program that never hands over
   what it copied keeps one thread until it ends.
 - Properties asked of tens of thousands of files goes on looking for their application after it is closed.

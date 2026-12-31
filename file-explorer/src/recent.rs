@@ -13,7 +13,7 @@ use crate::entry::{self, Entry};
 const MAX: usize = 200;
 
 /// The files used last of those that this `recently-used.xbel` names and that are still there, each with when that was. It blocks.
-// shortcut: a file on a mount that hangs holds up every listing, on the worker's one thread; read these on a thread of their own if that is met.
+// shortcut: a file on a mount that hangs holds up Recent (and nothing else: `worker::Apart`), which then says that it does not answer; look at each file with a limit if that is met.
 pub fn list(xbel: &Path) -> Result<Vec<Entry>, String> {
     let text = match std::fs::read(xbel) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()), // nothing was opened yet
