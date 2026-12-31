@@ -394,3 +394,44 @@ Decisions beyond the plan: the portal
 - The tests' bus is declared once, as `portal::bus`.
 
 Not checked: **no `Mount`, `Unmount`, `Unlock`, `Lock`, `Eject` or `PowerOff` was ever called**; only their plan is tested, and the calls were read against the introspection. The real `snapshot` was read once (`real_volumes`, ignored by default). No real portal, session bus or FileManager1. In the Rustop session `Inhibit` goes to the GTK backend (`wm`'s portal configuration): whether that holds off sleep under sway is to be tried there.
+
+## Task 9: The operations in the window
+
+Decisions
+- **Where the state is.** `App::{jobs, undo, redo}`; the name being changed is the pane's (`Pane::renaming`, as `filtering` is), so every view gets it with the pane and no view's signature changed.
+- **A job has a row only after 300 ms**, or once it is paused or has ended with something to say: a rename would make the strip flash.
+- **Repaints.** The engine now wakes the window for progress at most every 250 ms (it was 100), and a clock of 250 ms covers a job that reports nothing, so a running job draws about four frames a second. None while every job is paused or waits for an answer. The shared bar pulses at its own rate while a running job's total is not counted yet; it stands still while the job waits.
+- **A job's end.** What it made is selected in every pane, of any tab, that shows its folder. The panes of the tab shown are read again at once, without waiting for the watcher. Its inverse goes on the other stack; an undo that could do nothing is not kept, since the next Ctrl+Z should reach the operation before it.
+- **What is said.** `Op::past` ("Copied 3 items", the count being what was asked for, not what got there), with "Undo: " or "Redo: " before it, " · 2 replaced, which Undo does not bring back", " · 1 left out". A job that put nothing anywhere because the user skipped it says nothing. A rename that failed says so at its field, not in the strip.
+- **Undo and Redo run one at a time**: while one runs, the key says "Still busy with the last one". An undo's `NoTrash` is answered Skip for all by the window, the status row says "Undo could not move “x” to Trash: its file system has no Trash", and the row stays in the strip like any job with something left out.
+- **Sheets** are `egui::Modal`: it dims, and takes the pointer and Tab from what is under it. What it does not do is done here: `App::keys` does nothing under a sheet, the views get no keys, a widget under it that has the keyboard loses it each frame (the path field asks for it by itself), and a held press on Back or Forward opens no history. A click beside the sheet does nothing: only its buttons, Escape (the first button, which gives up: for a job's question that is Cancel, the job's) and Enter.
+- **Enter** is the outlined button unless Tab reached another: Skip for a conflict and for what has no Trash, Retry for a failure, Delete and Move to Trash in their confirmations (Shift+Delete then Enter, as in Explorer and Dolphin), Keep working when closing. Tab goes through a sheet's buttons from the right, as in rustop-dialog (`button_row`).
+- **One sheet at a time**: a job that asks waits behind a confirmation; the question about closing takes a job's question's place, which comes back with Keep working.
+- **Closing.** A close asked of the window while jobs run is refused (`CancelClose`) and asked about. "Stop them and close" cancels each job and closes when all have ended; a second close request meanwhile closes at once, so a job that hangs on a dead mount cannot keep the window.
+- **New folder, New file**: the name is the first that nothing *listed* has, hidden ones too (`Pane::has_name`), not asked of the disk on the UI's thread. Taken after all, the job refuses and says so. A template's copy is named after the template (`Letter 2.txt`).
+- **Renaming.** A name is checked against the listing, too; one taken since then is the job's conflict to ask about. A name left as it is shown is left alone, also one that is no text, of which the field has only a likeness. "The next item" is the one after it in the order as it was when Tab was pressed; the list may be in another order once the name is changed. The field is left, and the name changed, by a click anywhere else, by the other pane getting the focus, by a sheet, and by scrolling it out of view; not by another window getting the keyboard. With a name that cannot be, the field keeps the keyboard and is brought back into view.
+- **Templates** are read as any menu opens: 50 at the most, by name, hidden ones not, a link to a file is one. `XDG_TEMPLATES_DIR` being home itself means there are none.
+- **Menus.** The new entries are at the end of each menu (the empty space's New folder after Sort by), to keep the merge with the column view small: whoever orders the menus should put New folder first, as the spec has it. Rename is greyed with several selected. In the Trash none of the commands does anything: what is there is restored or deleted there (Task 12).
+
+Interfaces beyond the plan, or changed
+- **`items::Drawn` has `name: Rect`**, where a rename's field goes: **the column view has to set it** (it does not build without). A name in the middle of its item (the grid) is typed in the middle.
+- `Cmd::Renamed(isize)`: the field was left (0), or Tab (1) or Shift+Tab (-1) was pressed in it. It gives its pane no focus.
+- `App::start(op) -> u64` (the job's id), `App::running()`, `App::confirm(Confirm { title, detail, no, yes, enter_is_yes, then })` with `Then::{Start(Op), Close}`: Empty Trash and "open more than ten" can use it with a `Then` of their own. `App::trash` makes the `trash::Roots` of each job; the tests' `Window` has a Trash of its own there, with an empty mount table.
+- `ops`: `Op::past()`; **`Job::answer` takes the question away at once**, so `Job::question()` is None from the answer on.
+- `worker`: `Req::{Templates, Sides(from, to)}`, `Reply::{Templates, Sides}`, `Side { folder, size, modified }`.
+- `Pane::{renaming, has_name}`, `pane::Renaming`. `jobs::shown(path)`: a name on one line.
+- `rustop-common`: `places::user_dir(home, text, key)`, which `places` now uses.
+- The window's tests of this task are in `ui/tests/ops.rs`, a child of `ui/tests.rs`; `until(w, what, met)` there draws frames until something holds.
+- For Task 19: nothing holds off sleep or notifies yet. `App::begin` and `App::finished` are where a job starts and ends.
+
+Limits
+- `shortcut:` F2 with several selected does nothing (Task 11).
+- The spec's "· Undo" in the status row is not there: Undo is the key and the ⋯ menu.
+- The bar goes by bytes where there are any: a tree of three large files and 150 000 small ones is full after the three. In a row too narrow for all of it the file's name goes first, then the end is cut.
+- A field keeps Tab only from the frame after it got the keyboard (egui): a new field asks for that frame at once.
+- A job's question that comes while a name is being typed changes the name as a click elsewhere would.
+- A job started while "Stop them and close" waits for the others is not stopped with them: the window then closes when it ends, too.
+
+Looked at off screen (release build, Gruvbox dark and Solarized light, floating 900×560, 700×500 and 520×360, tiled 5120 wide): New folder into rename, typing, Tab to the next item; rename in the list and under an icon, with a name that is taken; Duplicate; the item's menu, alone and split; Delete's sheet; Trash, Undo, Redo; a copy of 2.1 GB in three files and 150 000 small ones between two folders (the strip with count, name, speed and time; Pause, 0.0 % CPU while paused, Resume; Cancel half-way with no `.part` left); a folder onto its half copy (the merge sheet, then a file's with both sizes and dates and the newer marked, "For all the rest" with Replace); a file that cannot be read (the failure sheet, Skip, the row that stays with three lines left out, Dismiss); sway's close while a job is paused (the sheet, Stop them and close, nothing half left).
+
+Not checked: a copy on a real disk (the scratch folder is in memory, where 2 GB take under a second; on btrfs a copy is a clone); what has no Trash, on screen (a test has it, with `/dev/shm`); the bar pulsing (the count was done before the row appeared); more jobs at once than fit the strip; a screen scaled other than 1; a touch screen.
