@@ -672,9 +672,14 @@ impl Pane {
         self.unanswered.unwrap_or(self.asked).elapsed()
     }
 
+    /// Whether an answer about the place is still to come.
+    pub fn asks(&self) -> bool {
+        self.loading && !self.searching() || self.unanswered.is_some()
+    }
+
     /// Whether the place was asked for so long ago that it seems to give no answer at all.
     pub fn silent(&self) -> bool {
-        (self.loading && !self.searching() || self.unanswered.is_some()) && self.waited() >= crate::ui::SILENT
+        self.asks() && self.waited() >= crate::ui::SILENT
     }
 
     pub fn error(&self) -> Option<&str> {

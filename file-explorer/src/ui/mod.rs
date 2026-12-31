@@ -1141,6 +1141,7 @@ impl App {
     /// One frame: the worker's answers, the keys, and the window drawn.
     fn frame(&mut self, ui: &mut egui::Ui) {
         own_colours(ui);
+        self.keys_drawn();
         // Bookmarks, mounts and the clipboard may have changed while the user was elsewhere.
         if ui.input(|i| i.events.contains(&Event::WindowFocused(true))) {
             self.ask(Req::Sidebar);
@@ -1243,7 +1244,8 @@ impl App {
         self.remember();
         self.leave_given_names();
         // Until it can be said that one does not answer.
-        if let Some(left) = self.tabs.shown().panes.iter().flat_map(Pane::all).filter_map(|pane| SILENT.checked_sub(pane.unanswered?.elapsed())).min() {
+        let silent = self.tabs.shown().panes.iter().flat_map(Pane::all).filter(|pane| pane.asks()).filter_map(|pane| SILENT.checked_sub(pane.waited()));
+        if let Some(left) = silent.chain(self.name_due()).min() {
             self.ctx.request_repaint_after(left);
         }
         self.names_frame_ends();

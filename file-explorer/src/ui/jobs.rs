@@ -58,6 +58,8 @@ pub struct Row {
     makes: bool,
     /// What it makes is put into rename: New folder and New file.
     pub(super) rename: bool,
+    /// The folder it makes that in.
+    pub(super) makes_in: Option<PathBuf>,
     pub(super) started: Instant,
     /// When it had how many bytes, over the last three seconds.
     samples: VecDeque<(Instant, u64)>,
@@ -134,11 +136,12 @@ impl App {
             Op::Copy(pairs) | Op::Move(pairs) | Op::Link(pairs) => pairs.first().filter(|(from, to)| from.parent() != to.parent()).and_then(|(_, to)| to.parent()).map(shown),
             _ => None,
         };
+        let makes_in = if let Op::NewFolder(path) | Op::NewFile { path, .. } = &op { path.parent().map(Path::to_owned) } else { None };
         let ctx = self.ctx.clone();
         // The trashes are looked up for each job: what is mounted changes.
         let job = ops::start(op, Env { trash: trash::Roots::of(&self.roots) }, move || ctx.request_repaint());
         let id = job.id;
-        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None, into, choice: last_choice() });
+        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, makes_in, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None, into, choice: last_choice() });
         id
     }
 

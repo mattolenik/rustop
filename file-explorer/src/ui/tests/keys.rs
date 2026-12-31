@@ -253,3 +253,123 @@ fn every_key_does_together_with_others_what_it_does_alone() {
         }
     });
 }
+
+#[test]
+fn keys_that_come_as_the_window_is_hidden_are_done_in_their_order() {
+    let mut w = window("hidden-keys");
+    // As eframe does for a window that is not seen: the hook, no frame, and what it left comes again before what is new.
+    let mut input = egui::RawInput { events: vec![Event::ModifiersChanged(NONE), key(Key::ArrowDown, NONE), key(Key::Delete, NONE)], ..Default::default() };
+    let ctx = w.app.ctx.clone();
+    for _ in 0..3 {
+        eframe::App::raw_input_hook(&mut w.app, &ctx, &mut input);
+    }
+    assert_eq!(input.events.len(), 2);
+    burst(&mut w, input.events.split_off(1));
+    ends(&mut w);
+    assert_eq!(w.names(), ["sub", "a.txt", "c.txt"]);
+}
+
+/// Each of these in a frame of its own.
+fn typed_slowly(w: &mut Window, events: Vec<Event>) {
+    events.into_iter().for_each(|event| w.draw(vec![event], NONE));
+}
+
+#[test]
+fn keys_for_a_name_that_never_comes_are_no_commands() {
+    // It could not be made.
+    let mut w = window("no-folder");
+    let mode = |w: &Window, mode| fs::set_permissions(&w.home, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    mode(&w, 0o555);
+    burst(&mut w, vec![key(Key::N, CTRL_SHIFT), text("s"), key(Key::Enter, NONE)]);
+    until(&mut w, "it has failed", |app| app.running() == 0 || app.sheet.is_some());
+    mode(&w, 0o755);
+    if w.app.sheet.is_some() {
+        w.time += 1.0;
+        w.draw(Vec::new(), NONE);
+        w.press(NONE, Key::Escape);
+    }
+    ends(&mut w);
+    assert_eq!(w.shown().0, "", "`sub` was not opened");
+    assert!(w.app.keys.for_name.is_empty());
+
+    // It was made, and is not listed in time.
+    let mut w = window("unlisted-folder");
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), |req, roots| if matches!(req, Req::List(..)) { hangs(Req::Locate("/hangs".into()), roots) } else { worker::answer(req, roots) });
+    w.app.run(Cmd::NewFolder);
+    until(&mut w, "it is made", |app| app.to_rename.is_some());
+    typed_slowly(&mut w, vec![text("a"), key(Key::Delete, NONE)]);
+    assert_eq!(w.app.keys.for_name.len(), 2);
+    let made = &mut w.app.to_rename.as_mut().unwrap().1;
+    *made = made.checked_sub(Duration::from_secs(3)).unwrap();
+    for _ in 0..5 {
+        w.draw(Vec::new(), NONE);
+    }
+    assert!(w.app.to_rename.is_none() && w.app.keys.for_name.is_empty());
+    assert!(w.home.join("a.txt").exists() && w.app.running() == 0);
+}
+
+/// As `window`, where New folder has begun in Home and does not end: a copy that is paused stands in for it.
+fn slow_make(tag: &str) -> Window {
+    let mut w = window(tag);
+    fs::create_dir(w.home.join("sub/many")).unwrap();
+    for n in 0..500 {
+        fs::write(w.home.join(format!("sub/many/{n}")), "").unwrap();
+    }
+    w.app.start(crate::ops::Op::Copy(vec![(w.home.join("sub/many"), w.home.join("sub/deep/many"))]));
+    let home = w.home.clone();
+    let row = w.app.jobs.last_mut().unwrap();
+    row.job.set_paused(true);
+    (row.rename, row.makes_in) = (true, Some(home));
+    w.draw(Vec::new(), NONE);
+    assert_eq!(w.app.running(), 1);
+    w
+}
+
+#[test]
+fn a_job_that_hangs_does_not_keep_the_keyboard() {
+    // The keys wait only where the folder is shown that the thing is made in.
+    let mut w = slow_make("hang-elsewhere");
+    w.app.tabs.open(Place::Folder(w.home.join("sub")));
+    w.app.turned();
+    w.settle();
+    w.draw(Vec::new(), NONE);
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(w.shown(), at("sub", &["deep"]));
+
+    // Escape and Ctrl+Q are never held, and what was typed before them is given up with them.
+    let mut w = slow_make("hang-escape");
+    typed_slowly(&mut w, vec![text("s"), key(Key::Delete, NONE)]);
+    assert_eq!(w.shown(), at("", &["a.txt"]));
+    w.draw(vec![key(Key::Escape, NONE)], NONE);
+    assert_eq!((w.shown(), w.app.keys.for_name.is_empty()), (at("", &[]), true));
+    w.draw(vec![key(Key::Q, CTRL)], CTRL);
+    w.draw(Vec::new(), NONE);
+    assert!(w.app.sheet.is_some(), "it asks whether to stop the job");
+
+    // After a while it is said, what was typed is dropped, and the keys are commands again. So it is with a rename.
+    for mut w in [slow_make("hang-long"), slow_rename("hang-rename")] {
+        typed_slowly(&mut w, vec![text("s"), key(Key::Delete, NONE)]);
+        assert_eq!((w.app.keys.for_name.len(), said(&w)), (2, ""));
+        let since = w.app.keys.since.as_mut().unwrap();
+        *since = since.checked_sub(Duration::from_secs(10)).unwrap();
+        w.draw(Vec::new(), NONE);
+        w.draw(Vec::new(), NONE);
+        assert_eq!((w.shown(), said(&w)), (at("", &["a.txt"]), "“Home” does not answer: what was typed is dropped"));
+        w.draw(vec![key(Key::ArrowDown, NONE)], NONE);
+        assert_eq!(w.shown(), at("", &["b.txt"]));
+    }
+}
+
+#[test]
+fn a_key_before_a_press_in_one_frame_is_not_done_to_what_was_pressed() {
+    let mut w = slow_rename("press-batch");
+    let c = w.labels.iter().find(|(name, _)| name.starts_with("c.txt")).unwrap().1;
+    let at_c = egui::pos2(c.left() + 40.0, c.center().y);
+    let button = |pressed| Event::PointerButton { pos: at_c, button: PointerButton::Primary, pressed, modifiers: NONE };
+    w.draw(vec![key(Key::Delete, NONE), Event::PointerMoved(at_c), button(true), button(false)], NONE);
+    w.draw(Vec::new(), NONE);
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    burst(&mut w, Vec::new());
+    ends(&mut w);
+    assert_eq!((w.shown(), w.names().len()), (at("", &["c.txt"]), 4));
+}
