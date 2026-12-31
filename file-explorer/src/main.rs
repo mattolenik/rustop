@@ -1,3 +1,5 @@
+#[allow(dead_code)]
+mod apps;
 mod args;
 #[allow(dead_code)]
 mod clipboard;
@@ -15,6 +17,8 @@ mod order;
 mod pane;
 #[allow(dead_code)]
 mod place;
+#[allow(dead_code)]
+mod portal;
 #[allow(dead_code)]
 mod rename;
 #[allow(dead_code)]

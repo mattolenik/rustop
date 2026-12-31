@@ -163,3 +163,33 @@ Limits
 - `clashes` does not see that `é` can be written in two ways (one letter, or a letter and an accent); nor does Replace.
 
 Not checked: pasting into and from Dolphin, Nautilus or Thunar (only `wl-copy` and `wl-paste`, off screen); an XWayland program.
+
+## Task 13, the modules
+
+`rustop_common::portal`, `apps.rs` and `portal.rs`, without a command, menu or worker request that uses them yet.
+
+Decisions beyond the plan
+- **The feature is `portal = ["dep:zbus", "dialogs"]`**: the chooser reads its answer with `dialog::files::places::from_uri`. Both programs that use it have `dialogs` already.
+- `request` is generic over the arguments' type, with serde's trait taken from `zbus::export`, so there is no new dependency. `limit` is for the answer only; the call itself has 25 s on a connection from `portal::session()`, which is public for this. A bus that goes away is now an error, no longer a cancelled dialog.
+- file-preview's `chooser.rs` is gone: what was left was one call, which `ui.rs` makes.
+- The tests' private bus is one file, `rustop-common/tests/bus/mod.rs`, which file-explorer's tests include by its path.
+- **`icons::app_dirs` now has every folder of `$XDG_DATA_DIRS`** (it was woodhouse's, moved): `gio mime` also names Flatpak's applications, which the two folders it had did not hold. The bar, the notifications, the volume panel and the dialogs so find those entries too.
+- **One connection for all of file-explorer's portals**, made and registered at the first use: the portal knows a program by its connection. `register()` only does that early; nothing needs to call it. `choose_folder` has a connection of its own, not registered.
+- A portal's answer 1 (cancelled) is `Ok`; 2 is an error's text.
+- `print` opens the file to read, since it is read from that descriptor; the others only name it (`O_PATH`).
+- `gio launch FILE -- PATHS` is right as long as the paths are absolute (read in glib 2.90.2's `goption.c`): before one that starts with `-` the `--` would itself be passed on as a file.
+- `launch` waits for `gio`, 5 s at the most, and says that the application could not be started, not why: an error stream kept for the reason would be inherited by the application.
+- The terminal: the setting is used also when it is not installed, so that it is said; a `$TERMINAL` that is not installed is passed over.
+- The clipboard takes 64 MiB of a type at the most, and **more is refused, not cut**: a cut list would end in the path of another file.
+- The temporary name of a folder in a ring of renames keeps its dots: `photos.2024 2`. `order` looks on the disk for whether it is a folder.
+
+For the window's part: all of these block (`choose_folder`, `open_with_chooser`, `email` and `print` until the person answers), so each needs a thread of its own, not the worker's. `email` does not refuse a folder. The errors are plain texts: whether to fall back to `gio open` is best told by whether there is a session bus.
+
+Limits
+- `shortcut:` a desktop entry in a folder below `applications` (Wine's) is not found by its id.
+- `shortcut:` the terminal's command is split at spaces, without quotes.
+- `shortcut:` a portal that dies with its dialog open leaves the caller's thread waiting; one that is restarted no longer knows the program's name.
+- `shortcut:` a request that runs into its `limit` keeps a thread as long as its connection.
+- "Other…" does not ask for `writable`, so a Flatpak application chosen there may get the file read-only.
+
+Not checked: the real portal, a real `gio launch`, `gio mime <type> <app>` or terminal (none was started, on purpose); a terminal that keeps one process for all its windows may open in another folder than asked.
