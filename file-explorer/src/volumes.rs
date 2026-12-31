@@ -17,6 +17,7 @@ const BLOCK: &str = "org.freedesktop.UDisks2.Block";
 const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
 const ENCRYPTED: &str = "org.freedesktop.UDisks2.Encrypted";
 const FILESYSTEM: &str = "org.freedesktop.UDisks2.Filesystem";
+const SWAP: &str = "org.freedesktop.UDisks2.Swapspace";
 const TABLE: &str = "org.freedesktop.UDisks2.PartitionTable";
 
 /// How long UDisks2 may take to say what there is.
@@ -36,6 +37,7 @@ pub struct Volume {
     pub locked: bool,
     /// Part of the computer, as opposed to plugged in.
     pub system: bool,
+    /// Its drive can eject, and `Act::Eject` has something to do: false if the volume is not mounted and the drive is in use.
     pub ejectable: bool,
     pub can_power_off: bool,
     /// Mounted somewhere else than where a person's volumes go, say. `act` refuses to unmount or eject it, so it gets no ⏏.
@@ -91,12 +93,23 @@ fn drive<'a>(objects: &'a Objects, id: &str) -> Option<&'a str> {
     Some(text(backing.unwrap_or(block), "Drive")).filter(|path| path.len() > 1)
 }
 
-/// Whether the system may be running from it: it is mounted where the system's parts are, or is a member of an LVM or a
-/// RAID, whose own devices name neither it nor its drive.
+/// Where it is mounted other than where a person's volumes go.
+fn system_mount(objects: &Objects, id: &str) -> Option<PathBuf> {
+    mounts(objects, id).into_iter().find(|at| !is_removable(at))
+}
+
+/// Whether the system may be running from it: it is mounted where the system's parts are, swapped to, or a member of an
+/// LVM or a RAID, whose own devices name neither it nor its drive; or another device of the same btrfs is so.
 fn in_use_by_system(objects: &Objects, id: &str) -> bool {
-    let block = objects.get(id).and_then(|object| object.get(BLOCK));
-    let member = block.is_some_and(|block| text(block, "IdUsage") == "raid" || text(block, "IdType").ends_with("_member"));
-    member || mounts(objects, id).iter().any(|at| !is_removable(at))
+    let block = |id: &str| objects.get(id).and_then(|object| object.get(BLOCK));
+    let used = |id: &str| {
+        let member = block(id).is_some_and(|block| text(block, "IdUsage") == "raid" || text(block, "IdType").ends_with("_member"));
+        let swap = objects.get(id).and_then(|object| object.get(SWAP)).is_some_and(|swap| flag(swap, "Active"));
+        member || swap || system_mount(objects, id).is_some()
+    };
+    // UDisks2 gives a btrfs's mount points to one of its devices only.
+    let btrfs = |id: &str| block(id).filter(|block| text(block, "IdType") == "btrfs").map(|block| text(block, "IdUUID")).filter(|uuid| !uuid.is_empty());
+    used(id) || btrfs(id).is_some_and(|uuid| objects.keys().any(|other| btrfs(other) == Some(uuid) && used(other)))
 }
 
 /// Whether the drive is one of several in a device, as a card reader's slots are.
@@ -108,6 +121,7 @@ fn has_siblings(objects: &Objects, drive: &str) -> bool {
 
 /// What can be opened, mounted or not, in the order of the devices' names.
 pub fn volumes(objects: &Objects) -> Vec<Volume> {
+    let can_eject = |volume: &Volume| volume.ejectable && plan(objects, volume, &Act::Eject).is_ok();
     let volume = |(id, object): (&String, &HashMap<String, Properties>)| {
         let block = object.get(BLOCK)?;
         let locked = match text(block, "IdUsage") {
@@ -123,7 +137,7 @@ pub fn volumes(objects: &Objects) -> Vec<Volume> {
         let named = [text(block, "HintName"), text(block, "IdLabel")].into_iter().find(|name| !name.is_empty());
         let drive = drive(objects, id);
         let can = |what| drive.and_then(|drive| objects.get(drive)?.get(DRIVE)).is_some_and(|drive| flag(drive, what));
-        Some(Volume {
+        let volume = Volume {
             id: id.clone(),
             name: named.map_or_else(|| format!("{} volume", bytes_text(size)), str::to_owned),
             device: path(property(block, "Device").unwrap_or_default()).to_string_lossy().into_owned(),
@@ -135,7 +149,8 @@ pub fn volumes(objects: &Objects) -> Vec<Volume> {
             can_power_off: can("CanPowerOff"),
             in_use_by_system: in_use_by_system(objects, id),
             drive: drive.map(str::to_owned),
-        })
+        };
+        Some(Volume { ejectable: can_eject(&volume), ..volume })
     };
     let mut found: Vec<_> = objects.iter().filter_map(volume).collect();
     found.sort_by(|a, b| rustop_common::natural(&a.device, &b.device));
@@ -153,6 +168,18 @@ pub enum Act {
     Eject,
 }
 
+/// How an `Act` ended.
+#[derive(Debug, PartialEq)]
+pub enum Done {
+    Mounted(PathBuf),
+    /// With nothing in it that UDisks2 can mount.
+    Unlocked,
+    /// The volume alone: its drive may still be in use, and is not to be pulled out for this.
+    Unmounted,
+    /// The whole drive: safe to remove.
+    Ejected,
+}
+
 /// An object's path, and the interface and method to call on it.
 type Call = (String, &'static str, &'static str);
 
@@ -162,8 +189,13 @@ fn plan(objects: &Objects, volume: &Volume, act: &Act) -> Result<Vec<Call>, Stri
     let unmount = |id: &String| vec![(id.clone(), FILESYSTEM, "Unmount"); mounts(objects, id).len()];
     // The volume, and what it is in or what is in it.
     let own = |other: &str| other == id || cleartext(objects, other) == Some(id) || cleartext(objects, id) == Some(other);
-    if matches!(act, Act::Unmount | Act::Eject) && objects.keys().any(|other| own(other) && in_use_by_system(objects, other)) {
-        return Err(format!("{} is in use by the system", volume.name));
+    if matches!(act, Act::Unmount | Act::Eject)
+        && let Some(used) = objects.keys().find(|other| own(other) && in_use_by_system(objects, other))
+    {
+        return Err(match system_mount(objects, used) {
+            Some(at) => format!("{} is mounted at {}, outside /run/media, /media and /mnt: unmount it where it was mounted", volume.name, at.display()),
+            None => format!("{} is in use by the system", volume.name),
+        });
     }
     Ok(match act {
         Act::Mount if mounts(objects, id).is_empty() => vec![(id.clone(), FILESYSTEM, "Mount")],
@@ -172,20 +204,31 @@ fn plan(objects: &Objects, volume: &Volume, act: &Act) -> Result<Vec<Call>, Stri
         Act::Unmount => unmount(id),
         Act::Eject => {
             let on_drive = |other: &str| volume.drive.is_some() && drive(objects, other) == volume.drive.as_deref();
+            // Of the drive as it is now: `volume.ejectable` says whether there is something to eject.
+            let ejectable = volume.drive.as_ref().and_then(|drive| objects.get(drive)?.get(DRIVE)).is_some_and(|drive| flag(drive, "Ejectable"));
             // Turning off one slot of a card reader turns off the reader.
             let power_off = volume.can_power_off && !volume.drive.as_ref().is_some_and(|drive| has_siblings(objects, drive));
-            let whole = (volume.ejectable || power_off) && !objects.keys().any(|other| on_drive(other) && in_use_by_system(objects, other));
+            let able = ejectable || power_off;
+            let whole = able && !objects.keys().any(|other| on_drive(other) && in_use_by_system(objects, other));
             let mut blocks: Vec<_> = objects.keys().filter(|other| own(other) || whole && on_drive(other)).collect();
             blocks.sort();
             let mut calls: Vec<_> = blocks.iter().flat_map(|id| unmount(id)).collect();
             calls.extend(blocks.iter().filter(|id| cleartext(objects, id).is_some()).map(|id| (id.to_string(), ENCRYPTED, "Lock")));
             if let Some(drive) = volume.drive.as_ref().filter(|_| whole) {
-                calls.extend(volume.ejectable.then(|| (drive.clone(), DRIVE, "Eject")));
+                calls.extend(ejectable.then(|| (drive.clone(), DRIVE, "Eject")));
                 calls.extend(power_off.then(|| (drive.clone(), DRIVE, "PowerOff")));
+            }
+            if able && !whole && calls.is_empty() {
+                return Err(format!("{} cannot be ejected: something else on its drive is in use", volume.name));
             }
             calls
         }
     })
+}
+
+/// What an unmount or an eject comes to, by the calls it made.
+fn ended(calls: &[Call]) -> Done {
+    if calls.iter().any(|(_, interface, _)| *interface == DRIVE) { Done::Ejected } else { Done::Unmounted }
 }
 
 fn system(limit: Duration) -> Result<Connection, String> {
@@ -207,24 +250,25 @@ fn objects(bus: &Connection) -> Result<Objects, String> {
     Ok(objects.into_iter().map(|(path, object)| (path.to_string(), object)).collect())
 }
 
-/// Does it, and says where the volume is mounted then. Blocks, also while polkit asks the person for a password: on a
+/// Does it. Blocks, also while polkit asks the person for a password: on a
 /// thread of its own.
-pub fn act(volume: &Volume, act: Act) -> Result<Option<PathBuf>, String> {
+pub fn act(volume: &Volume, act: Act) -> Result<Done, String> {
     act_on(&system(WORK)?, volume, act)
 }
 
-fn act_on(bus: &Connection, volume: &Volume, act: Act) -> Result<Option<PathBuf>, String> {
+fn act_on(bus: &Connection, volume: &Volume, act: Act) -> Result<Done, String> {
     let before = objects(bus)?;
     if !before.contains_key(&volume.id) {
         return Err(format!("{} is no longer there", volume.name));
     }
     let mut answer = None;
     let mut ejected = false;
-    for (path, interface, method) in plan(&before, volume, &act)? {
+    let calls = plan(&before, volume, &act)?;
+    for &(ref path, interface, method) in &calls {
         let options = HashMap::<&str, Value>::new();
         let result = match &act {
-            Act::Unlock(password) => bus.call_method(Some(NAME), path, Some(interface), method, &(password, options)),
-            _ => bus.call_method(Some(NAME), path, Some(interface), method, &(options,)),
+            Act::Unlock(password) => bus.call_method(Some(NAME), path.as_str(), Some(interface), method, &(password, options)),
+            _ => bus.call_method(Some(NAME), path.as_str(), Some(interface), method, &(options,)),
         };
         match result {
             Ok(message) => answer = Some(message),
@@ -237,10 +281,10 @@ fn act_on(bus: &Connection, volume: &Volume, act: Act) -> Result<Option<PathBuf>
         ejected |= method == "Eject";
     }
     match act {
-        Act::Unmount | Act::Eject => Ok(None),
+        Act::Unmount | Act::Eject => Ok(ended(&calls)),
         Act::Mount => match answer {
-            Some(answer) => answer.body().deserialize::<String>().map(|at| Some(at.into())).map_err(|e| e.to_string()),
-            None => Ok(mounts(&before, &volume.id).into_iter().next()),
+            Some(answer) => answer.body().deserialize::<String>().map(|at| Done::Mounted(at.into())).map_err(|e| e.to_string()),
+            None => mounts(&before, &volume.id).into_iter().next().map(Done::Mounted).ok_or_else(|| format!("{} is not mounted", volume.name)),
         },
         Act::Unlock(_) => {
             let id = match answer {
@@ -257,8 +301,7 @@ fn act_on(bus: &Connection, volume: &Volume, act: Act) -> Result<Option<PathBuf>
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            // Unlocked, with something in it that cannot be mounted.
-            Ok(None)
+            Ok(Done::Unlocked)
         }
     }
 }
@@ -536,7 +579,7 @@ mod tests {
             // The second is what a window has that has not heard yet that it was unlocked.
             for volume in [root, before] {
                 for act in [Act::Unmount, Act::Eject] {
-                    assert!(plan(&made.0, &volume, &act).unwrap_err().contains("system"));
+                    assert!(plan(&made.0, &volume, &act).unwrap_err().contains("mounted at /, outside"));
                 }
             }
         }
@@ -562,6 +605,72 @@ mod tests {
             assert_eq!(kind(stick().encrypted("sdb3", STICK, Some("dm_2d1")), "dm_2d1", usage, member).plan("sdb2", Act::Eject), alone, "{member}, encrypted");
         }
         assert_eq!(stick().plan("sdb2", Act::Eject).len(), 3);
+    }
+
+    fn kind(made: Made, name: &str, kind: &'static str, uuid: &'static str) -> Made {
+        made.set(&block(name), BLOCK, vec![("IdType", kind.into()), ("IdUUID", uuid.into())])
+    }
+
+    #[test]
+    fn a_drive_the_system_swaps_to_is_not_taken_whole() {
+        for (active, last) in [(true, "sdb1 Filesystem.Unmount"), (false, "Stick Drive.PowerOff")] {
+            let made = Made::default().drive(STICK, true, true).block("sdb1", STICK, "filesystem", "").filesystem("sdb1", &["/run/media/m/a"]);
+            let plain = made.block("sdb2", STICK, "other", "").set(&block("sdb2"), SWAP, vec![("Active", active.into())]);
+            assert_eq!(plain.plan("sdb1", Act::Eject).last().unwrap(), last);
+            // Encrypted, as an installer sets it up.
+            let made = plain.set(&block("sdb2"), SWAP, vec![("Active", false.into())]).encrypted("sdb3", STICK, Some("dm_2d1"));
+            let made = made.block("dm_2d1", "/", "other", "").set(&block("dm_2d1"), BLOCK, vec![("CryptoBackingDevice", at(&block("sdb3")))]);
+            assert_eq!(made.set(&block("dm_2d1"), SWAP, vec![("Active", active.into())]).plan("sdb1", Act::Eject).last().unwrap(), last);
+        }
+    }
+
+    #[test]
+    fn the_other_device_of_a_btrfs_in_use_is_in_use() {
+        // UDisks2 has the mount points at one of them only.
+        let made = |mount: &str, uuid: &'static str| {
+            let made = Made::default().drive(STICK, true, true).block("sda1", DISK, "filesystem", "").filesystem("sda1", &[mount]).block("sdb1", STICK, "filesystem", "").filesystem("sdb1", &[]);
+            kind(kind(made, "sda1", "btrfs", uuid), "sdb1", "btrfs", "one")
+        };
+        let used = made("/", "one");
+        let member = used.volume("sdb1");
+        assert!(member.in_use_by_system && !member.ejectable);
+        assert!(plan(&used.0, &member, &Act::Eject).unwrap_err().contains("in use by the system"));
+        for free in [made("/", "two"), made("/run/media/m/a", "one"), kind(kind(made("/", ""), "sdb1", "btrfs", ""), "sda1", "btrfs", ""), kind(kind(made("/", "one"), "sdb1", "vfat", "one"), "sda1", "vfat", "one")] {
+            assert!(!free.volume("sdb1").in_use_by_system && free.volume("sdb1").ejectable);
+        }
+    }
+
+    #[test]
+    fn only_what_can_be_ejected_says_so() {
+        // The system is on the stick's other partition.
+        let made = || Made::default().drive(STICK, true, true).block("sdb1", STICK, "filesystem", "").filesystem("sdb1", &["/"]).block("sdb2", STICK, "filesystem", "").filesystem("sdb2", &[]);
+        let idle = made();
+        assert!(!idle.volume("sdb1").ejectable && !idle.volume("sdb2").ejectable);
+        assert!(plan(&idle.0, &idle.volume("sdb2"), &Act::Eject).unwrap_err().contains("drive"));
+        // One that is mounted can be let go of, and no more than that is claimed.
+        let mounted = made().filesystem("sdb2", &["/run/media/m/a"]);
+        assert!(mounted.volume("sdb2").ejectable);
+        assert_eq!(ended(&plan(&mounted.0, &mounted.volume("sdb2"), &Act::Eject).unwrap()), Done::Unmounted);
+        // Unlocked and not mounted, it can still be locked.
+        let unlocked = made().encrypted("sdb3", STICK, Some("dm_2d1")).filesystem("dm_2d1", &[]);
+        assert!(unlocked.volume("dm_2d1").ejectable);
+        assert_eq!(unlocked.plan("dm_2d1", Act::Eject), ["sdb3 Encrypted.Lock"]);
+        // Without the system on it, the whole stick goes, mounted or not.
+        for mounts in [&[][..], &["/run/media/m/a"]] {
+            let free = made().filesystem("sdb1", &[]).filesystem("sdb2", mounts);
+            assert!(free.volume("sdb2").ejectable);
+            assert_eq!(ended(&plan(&free.0, &free.volume("sdb2"), &Act::Eject).unwrap()), Done::Ejected);
+            assert_eq!(ended(&plan(&free.0, &free.volume("sdb2"), &Act::Unmount).unwrap()), Done::Unmounted);
+        }
+    }
+
+    #[test]
+    fn a_volume_mounted_elsewhere_says_where() {
+        for mount in ["/srv/data", "/home/m/disk", "/mnt"] {
+            let made = Made::default().block("sdb1", "/", "filesystem", "Data").filesystem("sdb1", &[mount]);
+            let expected = format!("Data is mounted at {mount}, outside /run/media, /media and /mnt: unmount it where it was mounted");
+            assert_eq!(plan(&made.0, &made.volume("sdb1"), &Act::Eject), Err(expected));
+        }
     }
 
     #[test]
