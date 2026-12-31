@@ -1008,9 +1008,15 @@ fn a_name_that_waits_in_the_columns_does_not_have_all_that_is_listed_looked_thro
     let mut w = in_columns("columns-cost");
     type_name(&mut w, "f.txt", "half");
     w.draw(Vec::new(), NONE);
-    let before = pane::LOOKED_AT.get();
-    w.draw(Vec::new(), NONE);
-    assert_eq!((pane::LOOKED_AT.get() - before, column_name(&w).map(|(name, _)| name)), (0, Some("half.txt".into())));
+    // The least of three frames. A listing that comes in one of them is looked through once, for a name that goes with
+    // it (`App::receive`), and that is not the frame's: the watcher's can come late, of what `in_columns` wrote.
+    let looked = |w: &mut Window| {
+        let before = pane::LOOKED_AT.get();
+        w.draw(Vec::new(), NONE);
+        pane::LOOKED_AT.get() - before
+    };
+    let least = (0..3).map(|_| looked(&mut w)).min();
+    assert_eq!((least, column_name(&w).map(|(name, _)| name)), (Some(0), Some("half.txt".into())));
 }
 
 #[test]
