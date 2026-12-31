@@ -8,7 +8,7 @@ use rustop_common::cur;
 use rustop_common::dialog::files::part;
 use rustop_common::dialog::list::{cell, row_height};
 
-use super::items::{self, Area, Drawn};
+use super::items::{self, Drawn};
 use super::list::{GAP, ICONS, PAD};
 use super::preview::Preview;
 use super::rename;
@@ -175,35 +175,17 @@ fn show(ui: &mut egui::Ui, pane: &mut Pane, id: Id, middle: f32, keys: bool, own
     let t = cur();
     let side = ICONS[pane.zoom.min(ZOOMS - 1)];
     let height = row_height(ui).max(side + 4.0);
-    let space = ui.max_rect();
-    let to = std::mem::replace(&mut pane.scroll, Scroll::Stay);
-    let mut area = ScrollArea::vertical().id_salt(id).auto_shrink(false);
-    if to == Scroll::Top {
-        area = area.vertical_scroll_offset(0.0);
-    }
-    let rows = area.show_rows(ui, height, pane.rows().len(), |ui, range| {
-        let all = ui.max_rect();
-        let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(all.width(), height));
-        if to == Scroll::Focus
-            && let Some(n) = pane.focused().and_then(|i| pane.rows().iter().position(|row| *row == Row::Item(i)))
-        {
-            ui.scroll_to_rect_animation(Rect::from_x_y_ranges(middle..=middle, rect(n).y_range()), None, egui::style::ScrollAnimation::none());
+    items::rows(ui, ScrollArea::vertical().id_salt(id), id, height, pane, keys, Some(middle), |ui, rect, pane, line| match line {
+        Row::Header(title) => {
+            cell(ui, rect.shrink2(vec2(PAD, 0.0)), title, t.dim, false);
+            None
         }
-        let mut drawn = Vec::new();
-        for n in range.clone() {
-            match &pane.rows()[n] {
-                Row::Header(title) => drop(cell(ui, rect(n).shrink2(vec2(PAD, 0.0)), title, t.dim, false)),
-                Row::Item(i) => {
-                    let e = &pane.entries()[*i];
-                    let (hit, name) = row(ui, rect(n), side, items::id(id, e), e, pane.is_selected(*i), own, icons);
-                    drawn.push(Drawn { index: *i, rect: rect(n), hit, label: e.name.to_string_lossy().into_owned(), name });
-                }
-            }
+        Row::Item(i) => {
+            let e = &pane.entries()[*i];
+            let (hit, name) = row(ui, rect, side, items::id(id, e), e, pane.is_selected(*i), own, icons);
+            Some(Drawn { index: *i, rect, hit, label: e.name.to_string_lossy().into_owned(), name })
         }
-        let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize, keys };
-        items::interact(ui, &area, &drawn, pane)
-    });
-    rows.inner
+    })
 }
 
 /// Paints one entry in `rect`. The answer is what selects it: a folder's whole row, which leads on, and

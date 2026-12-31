@@ -89,6 +89,30 @@ fn menu_id() -> Id {
     Id::unique("file-explorer context menu")
 }
 
+/// Draws a view with one item a line, each `height` high: `draw` paints a row that is in view in its place, and answers
+/// what it drew unless that is a heading. It scrolls as `Pane::scroll` says, and only downwards where `across` says what
+/// is in view of a view that is scrolled sideways itself; then it does what is asked of the items (`interact`).
+#[allow(clippy::too_many_arguments)]
+pub fn rows(ui: &mut egui::Ui, area: egui::ScrollArea, id: Id, height: f32, pane: &mut Pane, keys: bool, across: Option<f32>, mut draw: impl FnMut(&mut egui::Ui, Rect, &Pane, &Row) -> Option<Drawn>) -> Vec<Cmd> {
+    let space = ui.available_rect_before_wrap();
+    let to = std::mem::replace(&mut pane.scroll, Scroll::Stay);
+    let area = if to == Scroll::Top { area.vertical_scroll_offset(0.0) } else { area };
+    let rows = area.auto_shrink(false).show_rows(ui, height, pane.rows().len(), |ui, range| {
+        let all = ui.max_rect();
+        let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(all.width(), height));
+        if to == Scroll::Focus
+            && let Some(n) = pane.focused().and_then(|i| pane.rows().iter().position(|row| *row == Row::Item(i)))
+        {
+            let row = across.map_or(rect(n), |x| Rect::from_x_y_ranges(x..=x, rect(n).y_range()));
+            ui.scroll_to_rect_animation(row, None, egui::style::ScrollAnimation::none());
+        }
+        let drawn: Vec<Drawn> = range.clone().filter_map(|n| draw(ui, rect(n), pane, &pane.rows()[n])).collect();
+        let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize, keys };
+        interact(ui, &area, &drawn, pane)
+    });
+    rows.inner
+}
+
 /// Does to the pane what the pointer and the keys ask of the items drawn, and answers what is for
 /// the window to do. `Pane::scroll` is set when the focused item is to be brought into view. Call it
 /// inside the view's scroll area, after painting: the band scrolls that.
@@ -210,7 +234,10 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
 
     if let Some(text) = nothing(pane) {
         let size = egui::TextStyle::Body.resolve(ui.style()).size;
-        rustop_common::clipped(ui, pos2(corner.x, corner.y + size / 2.0), area.rect.right() - corner.x - 8.0, &text, size, t.dim);
+        // And what there is to say of a search that found nothing: that some folders could not be read.
+        for (n, line) in [Some(text.as_str()), pane.remark()].into_iter().flatten().enumerate() {
+            rustop_common::clipped(ui, pos2(corner.x, corner.y + size / 2.0 + n as f32 * (size + 8.0)), area.rect.right() - corner.x - 8.0, line, size, t.dim);
+        }
     }
     if changed {
         ui.ctx().request_repaint();
@@ -226,7 +253,7 @@ fn nothing(pane: &Pane) -> Option<String> {
     match pane.place() {
         _ if !pane.filter().is_empty() => Some(format!("No names contain “{}”", pane.filter())),
         Place::Search { text, contents: false, .. } => Some(format!("No names contain “{text}”")),
-        Place::Search { text, .. } => Some(format!("No names or files contain “{text}”")),
+        Place::Search { text, .. } => Some(format!("No files contain “{text}”")),
         Place::Recent => Some("No recent files".into()),
         // (There may be broken things in it, which the strip over it tells of.)
         Place::Trash => Some("Nothing to restore".into()),
@@ -719,6 +746,13 @@ mod tests {
         // The pointer is not the keyboard: a click there still selects.
         v.click(name(2), PointerButton::Primary, NONE);
         assert_eq!(v.selected(), [2]);
+    }
+
+    #[test]
+    fn a_search_that_could_not_read_everything_has_still_ended() {
+        let mut pane = Pane::new(Place::Search { root: "/d".into(), text: "zzz".into(), contents: true });
+        pane.ended(Ok(Some("2 folders could not be read".into())));
+        assert_eq!((nothing(&pane).as_deref(), pane.remark(), pane.error()), (Some("No files contain “zzz”"), Some("2 folders could not be read"), None));
     }
 
     #[test]

@@ -8,14 +8,14 @@ use rustop_common::cur;
 use rustop_common::dialog::files::{bytes_text, date_text, items_text, unix_seconds};
 use rustop_common::dialog::list::{cell, header, row_height};
 
-use super::items::{self, Area, Drawn};
+use super::items::{self, Drawn};
 use super::menu::{self, MenuItem};
 use super::textures::Icons;
 use crate::cmd::Cmd;
 use crate::entry::{self, Entry, Kind};
 use crate::mime;
 use crate::order::SortKey;
-use crate::pane::{Pane, Row, Scroll, ZOOMS};
+use crate::pane::{Pane, Row, ZOOMS};
 use crate::place::Place;
 
 /// Left and right of a row's cells, and between them.
@@ -198,47 +198,29 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
     let height = row_height(ui).max(side + 4.0);
     let now = unix_seconds(SystemTime::now());
     let id = ui.scope_id().with("items");
-    let space = ui.available_rect_before_wrap();
-    let to = std::mem::replace(&mut pane.scroll, Scroll::Stay);
-    let mut seen = Seen::default();
-    let mut area = ScrollArea::vertical().auto_shrink(false);
-    if to == Scroll::Top {
-        area = area.vertical_scroll_offset(0.0);
-    }
-    area.show_rows(ui, height, pane.rows().len(), |ui, range| {
-        let all = ui.max_rect();
-        let layout = Layout::new(all.width(), saved, pane.place(), most);
+    let (mut seen, mut layout) = (Seen::default(), None);
+    let asked = items::rows(ui, ScrollArea::vertical(), id, height, pane, keys, None, |ui, rect, pane, line| {
+        let layout = layout.get_or_insert_with(|| Layout::new(rect.width(), saved, pane.place(), most));
         let has = |title: &str| layout.columns.iter().any(|(c, _)| c.title == title);
-        let (sizes, kinds) = (has("Size"), has("Kind"));
-        let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(all.width(), height));
-        if to == Scroll::Focus
-            && let Some(n) = pane.focused().and_then(|i| pane.rows().iter().position(|row| *row == Row::Item(i)))
-        {
-            ui.scroll_to_rect_animation(rect(n), None, egui::style::ScrollAnimation::none());
-        }
-        let mut drawn = Vec::new();
-        for n in range.clone() {
-            let i = match &pane.rows()[n] {
-                Row::Header(title) => {
-                    cell(ui, rect(n).shrink2(vec2(PAD, 0.0)), title, t.dim, false);
-                    continue;
-                }
-                Row::Item(i) => *i,
-            };
-            let e = &pane.entries()[i];
-            if e.kind == Kind::Folder {
-                seen.folders.extend(sizes.then(|| e.path.clone()));
-            } else if kinds {
-                seen.types.push(mime::of(e));
+        let i = match line {
+            Row::Header(title) => {
+                cell(ui, rect.shrink2(vec2(PAD, 0.0)), title, t.dim, false);
+                return None;
             }
-            let texts: Vec<String> = layout.columns.iter().map(|(column, _)| text(column, e, pane, now)).collect();
-            let (hit, name) = row(ui, rect(n), side, items::id(id, e), e, pane.is_selected(i), &layout, &texts, icons);
-            let label = std::iter::once(e.name.to_string_lossy().into_owned()).chain(texts).collect::<Vec<_>>().join(", ");
-            drawn.push(Drawn { index: i, rect: rect(n), hit, label, name });
+            Row::Item(i) => *i,
+        };
+        let e = &pane.entries()[i];
+        if e.kind == Kind::Folder {
+            seen.folders.extend(has("Size").then(|| e.path.clone()));
+        } else if has("Kind") {
+            seen.types.push(mime::of(e));
         }
-        let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize, keys };
-        cmds.extend(items::interact(ui, &area, &drawn, pane));
+        let texts: Vec<String> = layout.columns.iter().map(|(column, _)| text(column, e, pane, now)).collect();
+        let (hit, name) = row(ui, rect, side, items::id(id, e), e, pane.is_selected(i), layout, &texts, icons);
+        let label = std::iter::once(e.name.to_string_lossy().into_owned()).chain(texts).collect::<Vec<_>>().join(", ");
+        Some(Drawn { index: i, rect, hit, label, name })
     });
+    cmds.extend(asked);
     seen
 }
 

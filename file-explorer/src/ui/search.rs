@@ -13,6 +13,7 @@ use crate::apps;
 use crate::cmd::Cmd;
 use crate::entry::Entry;
 use crate::pane::Pane;
+use crate::search::Ended;
 use crate::place::Place;
 
 /// With less room than this at the toolbar's right the field is only its icon, until it is asked for.
@@ -23,7 +24,7 @@ const PAUSE: f64 = 0.25;
 
 enum Heard {
     Found(Vec<Entry>),
-    Done(Option<String>),
+    Done(Ended),
 }
 
 /// What the searches of all panes send, each with its number.

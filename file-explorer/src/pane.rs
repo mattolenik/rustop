@@ -13,7 +13,7 @@ use crate::entry::{Entry, Kind};
 use crate::mime;
 use crate::order::{self, GroupBy, KindOf, Order, Ordered, Sort, SortKey};
 use crate::place::Place;
-use crate::search::Search;
+use crate::search::{Ended, Search};
 use crate::settings::FolderView;
 
 /// How many places the history holds.
@@ -765,10 +765,15 @@ impl Pane {
         }
     }
 
-    /// The search has ended: what it found is put in order, once. `say` is why it failed, or that there is more.
-    pub fn ended(&mut self, say: Option<String>) {
+    /// The search has ended: what it found is put in order, once. A failure is only a remark where something was found
+    /// all the same.
+    pub fn ended(&mut self, how: Ended) {
         self.loading = false;
-        if self.entries.is_empty() && self.rest.is_empty() { self.error = say } else { self.remark = say }
+        match how {
+            Err(why) if self.entries.is_empty() && self.rest.is_empty() => self.error = Some(why),
+            Err(why) => self.remark = Some(why),
+            Ok(remark) => self.remark = remark,
+        }
         self.arrange(None, Put::InOrder);
         self.select_pending();
         if self.focus.is_some() {
@@ -1883,7 +1888,7 @@ mod tests {
         };
         p.keep_ordered(&done);
         assert!(!p.sorting(), "not while it is still looking");
-        p.ended(None);
+        p.ended(Ok(None));
         p.scroll = Scroll::Stay; // drawn
         p.keep_ordered(&done);
         wake.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -1925,7 +1930,7 @@ mod tests {
         p.set_filter("x");
         p.found(files(&["y", "x4"]));
         assert_eq!(shown(&p), ["x2", "x9", "x3.txt", "x1.txt", "x4"]);
-        p.ended(Some("more".into()));
+        p.ended(Ok(Some("more".into())));
         assert_eq!((shown(&p), p.selected(), p.remark(), p.error()), (vec!["x2", "x9", "x4", "x3.txt", "x1.txt"], vec![1], Some("more"), None));
         assert_eq!(p.rows().len(), 8);
         p.set_filter("");
@@ -1933,7 +1938,7 @@ mod tests {
         // With nothing found, what it says is why.
         p.again(place);
         assert_eq!((p.entries().len(), p.remark(), p.searching(), p.history().0.len()), (0, None, true, 1));
-        p.ended(Some("rg is not installed".into()));
+        p.ended(Err("rg is not installed".into()));
         assert_eq!((p.error(), p.remark(), p.searching()), (Some("rg is not installed"), None, false));
     }
 
@@ -2254,7 +2259,7 @@ mod tests {
         let bare = |name: &str| Entry::bare(at(name), Kind::File);
         let mut p = Pane::new(Place::Search { root: "/d".into(), text: "x".into(), contents: false });
         p.found(vec![bare("x"), bare("x/old-x"), bare("x/new-x")]);
-        p.ended(None);
+        p.ended(Ok(None));
         assert!(p.became(&[(at("x"), None)]).is_empty() && p.entries().is_empty());
         // Another folder of that name: whether what was in the old one is in it is not known.
         assert_eq!(p.became(&[(at("x"), Some(bare("x")))]), [at("x/new-x"), at("x/old-x")]);
@@ -2272,7 +2277,7 @@ mod tests {
         p.set_kind(order::by_extension); // a description came
         p.found(files(&["x4.txt"]));
         assert_eq!(p.rows(), [0, 1, 2, 3, 4].map(Row::Item));
-        p.ended(None);
+        p.ended(Ok(None));
         assert_eq!(p.rows().iter().filter(|row| matches!(row, Row::Header(_))).count(), 3);
     }
 
@@ -2281,7 +2286,7 @@ mod tests {
         let mut p = Pane::new(Place::Search { root: "/d".into(), text: "f".into(), contents: false });
         p.set_group(GroupBy::Kind);
         p.found((0..=HUGE).map(|i| Entry::bare(format!("/d/f{i}.{}", if i % 2 == 0 { "rs" } else { "txt" }).into(), Kind::File)).collect());
-        p.ended(None);
+        p.ended(Ok(None));
         // Before the thread has them in order one of them gets another name.
         assert!(p.became(&[("/d/f0.rs".into(), Some(Entry::bare("/d/g.rs".into(), Kind::File)))]).is_empty());
         assert_eq!(p.rows().len(), HUGE + 1);

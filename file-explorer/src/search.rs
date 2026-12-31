@@ -27,7 +27,41 @@ struct Shared {
     stop: AtomicBool,
     /// `rg`, while it runs.
     child: Mutex<Option<Child>>,
+    /// What `rg` could not read.
+    unread: Mutex<Unread>,
 }
+
+/// So many folders and files could not be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Unread {
+    folders: usize,
+    files: usize,
+}
+
+impl Unread {
+    /// Takes note of a line that `rg` says of something under `root`; false if it is about something else.
+    fn heard(&mut self, line: &str, root: &str) -> bool {
+        let Some((path, why)) = line.strip_prefix("rg: ").filter(|rest| rest.starts_with(root)).and_then(|rest| rest.rsplit_once(": ")) else { return false };
+        if !why.contains("(os error ") {
+            return false;
+        }
+        // (One that has gone since it was found is not missed.)
+        if !why.contains("(os error 2)") {
+            // (A name that is no text is another in what `rg` says: a folder, which is what mostly cannot be read.)
+            if fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) { self.files += 1 } else { self.folders += 1 }
+        }
+        true
+    }
+
+    fn said(self) -> Option<String> {
+        let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
+        let what: Vec<String> = [count(self.folders, "folder"), count(self.files, "file")].into_iter().flatten().collect();
+        (!what.is_empty()).then(|| format!("{} could not be read", what.join(" and ")))
+    }
+}
+
+/// How a search ended: with what there is to say of what it found, if anything, or why it could not be made at all.
+pub type Ended = Result<Option<String>, String>;
 
 impl Shared {
     fn child(&self) -> MutexGuard<'_, Option<Child>> {
@@ -58,8 +92,8 @@ impl Drop for Search {
 
 /// Looks under `root` for names that pass `text` as the filter does and, with `contents`, for files with `text` in
 /// them too; what is both comes once. Links are never followed; hidden names are passed over unless `hidden`. `done`
-/// comes once, last, with what there is to say: why either of the two failed, or else that there is more.
-pub fn start(root: PathBuf, text: String, contents: bool, hidden: bool, found: impl Fn(Vec<Entry>) + Send + 'static, done: impl Fn(Option<String>) + Send + 'static) -> Search {
+/// comes once, last: with why either of the two failed, or else with whether there is more and what could not be read.
+pub fn start(root: PathBuf, text: String, contents: bool, hidden: bool, found: impl Fn(Vec<Entry>) + Send + 'static, done: impl Fn(Ended) + Send + 'static) -> Search {
     let shared = Arc::new(Shared::default());
     let (send, entries) = sync_channel(BATCH);
     for contents in std::iter::once(false).chain(contents.then_some(true)) {
@@ -100,13 +134,17 @@ pub fn start(root: PathBuf, text: String, contents: bool, hidden: bool, found: i
             }
         };
         if shared.stopped() {
-            return done(None);
+            return done(Ok(None));
         }
         if !batch.is_empty() {
             found(batch);
         }
         shared.end();
-        done(failed.or(more));
+        done(failed.map_or_else(|| {
+            let unread = shared.unread.lock().unwrap_or_else(PoisonError::into_inner).said();
+            let said: Vec<String> = more.into_iter().chain(unread).collect();
+            Ok((!said.is_empty()).then(|| said.join(" · ")))
+        }, Err));
     });
     search
 }
@@ -170,12 +208,18 @@ fn in_files(root: &Path, mut rg: Command, shared: &Shared, found: &Found) -> Res
         let child = held.insert(started.map_err(|e| if e.kind() == ErrorKind::NotFound { "rg is not installed".into() } else { format!("rg: {e}") })?);
         (child.stdout.take(), child.stderr.take())
     };
-    // The first line says why; the rest is read too, or `rg` would wait for it to be.
+    // The first line that is not about something it could not read says why it failed. All are read, or `rg` would wait
+    // for it to be done.
+    let under = root.to_string_lossy().into_owned();
     let why = std::thread::spawn(move || {
-        let (mut errors, mut first) = (BufReader::new(errors?), Vec::new());
-        let _ = errors.read_until(b'\n', &mut first);
-        let _ = std::io::copy(&mut errors, &mut std::io::sink());
-        Some(String::from_utf8_lossy(&first).trim().to_owned()).filter(|first| !first.is_empty())
+        let (mut unread, mut why) = (Unread::default(), None);
+        for line in BufReader::new(errors?).split(b'\n').map_while(Result::ok) {
+            let line = String::from_utf8_lossy(&line).trim().to_owned();
+            if !unread.heard(&line, &under) && !line.is_empty() {
+                why.get_or_insert(line);
+            }
+        }
+        Some((unread, why))
     });
     let (mut any, mut whole) = (false, false);
     let mut out = paths.map(BufReader::new);
@@ -198,9 +242,11 @@ fn in_files(root: &Path, mut rg: Command, shared: &Shared, found: &Found) -> Res
         let _ = child.kill(); // nobody wants more
     }
     let failed = child.wait().is_ok_and(|status| status.code() == Some(2));
-    // It fails too where one folder of many cannot be read: said only when there is nothing else to show.
-    match why.join().ok().flatten() {
-        Some(why) if failed && !any && !shared.stopped() => Err(why),
+    let Some((unread, why)) = why.join().ok().flatten().filter(|_| !shared.stopped()) else { return Ok(()) };
+    *shared.unread.lock().unwrap_or_else(PoisonError::into_inner) = unread;
+    // It ends so too where one folder of many cannot be read, which is no failure.
+    match why {
+        Some(why) if failed && !any && unread == Unread::default() => Err(why),
         _ => Ok(()),
     }
 }
@@ -238,7 +284,7 @@ mod tests {
     }
 
     /// A batch, or what `done` said.
-    type Heard = Result<Vec<Entry>, Option<String>>;
+    type Heard = Result<Vec<Entry>, Ended>;
 
     fn begin(root: &Path, text: &str, contents: bool, hidden: bool) -> (Search, Receiver<Heard>) {
         let (found, heard) = channel();
@@ -248,7 +294,7 @@ mod tests {
     }
 
     /// Everything until it is done, and what it said then.
-    fn end(heard: &Receiver<Heard>) -> (Vec<Entry>, Option<String>) {
+    fn end(heard: &Receiver<Heard>) -> (Vec<Entry>, Ended) {
         let mut all = Vec::new();
         loop {
             match heard.recv_timeout(Duration::from_secs(20)).expect("the search did not end") {
@@ -265,7 +311,7 @@ mod tests {
     fn paths(root: &Path, text: &str, contents: bool, hidden: bool) -> Vec<PathBuf> {
         let (_search, heard) = begin(root, text, contents, hidden);
         let (all, say) = end(&heard);
-        assert_eq!(say, None);
+        assert_eq!(say, Ok(None));
         let mut paths: Vec<_> = all.iter().map(|e| e.path.strip_prefix(root).unwrap().to_owned()).collect();
         paths.sort();
         paths
@@ -296,7 +342,7 @@ mod tests {
         t.file(Path::new("odd").join(odd), "");
         assert_eq!(paths(&t.0, "%rep", false, false), [Path::new("odd").join(odd)]);
         let (_search, heard) = begin(&t.0.join("gone"), "a", false, false);
-        assert!(end(&heard).1.unwrap().contains("No such file"));
+        assert!(end(&heard).1.unwrap_err().contains("No such file"));
     }
 
     #[test]
@@ -357,10 +403,10 @@ mod tests {
         t.file("a\nb", "");
         let (_search, heard) = begin(&t.0, "a\nb", true, false);
         let (all, say) = end(&heard);
-        assert!(all.len() == 1 && say.as_ref().is_some_and(|say| say.contains("not allowed")), "{say:?}");
+        assert!(all.len() == 1 && say.as_ref().is_err_and(|say| say.contains("not allowed")), "{say:?}");
         // A folder that is not there fails both, and is said once.
         let (_search, heard) = begin(&t.0.join("gone"), "plan", true, false);
-        assert!(end(&heard).1.unwrap().contains("No such file"));
+        assert!(end(&heard).1.unwrap_err().contains("No such file"));
     }
 
     #[test]
@@ -435,8 +481,8 @@ mod tests {
             (all.len(), say)
         };
         let (found, say) = said("a\nb");
-        assert!(found == 0 && say.as_ref().is_some_and(|say| say.contains("not allowed")), "{say:?}");
-        assert_eq!(said("nothing"), (0, None));
+        assert!(found == 0 && say.as_ref().is_err_and(|say| say.contains("not allowed")), "{say:?}");
+        assert_eq!(said("nothing"), (0, Ok(None)));
         // SAFETY: only reads the process's own id.
         if unsafe { libc::geteuid() } == 0 {
             return; // root reads everything
@@ -446,8 +492,30 @@ mod tests {
         mode(0);
         let results = (said("text"), said("nothing"));
         mode(0o700);
-        assert_eq!(results.0, (1, None));
-        assert!(results.1.0 == 0 && results.1.1.as_ref().is_some_and(|say| say.contains("closed")), "{results:?}");
+        let unread = || Ok(Some("1 folder could not be read".to_string()));
+        assert_eq!(results, ((1, unread()), (0, unread())), "it is still a search that has ended");
+    }
+
+    #[test]
+    fn what_rg_could_not_read_is_counted_and_is_no_failure() {
+        let t = Dir::new("rg-standin");
+        t.file("closed/x", "");
+        t.file("secret", "");
+        let ends = |says: &str| {
+            let mut rg = Command::new("sh");
+            rg.args(["-c", "printf '%s' \"$1\" >&2; exit 2", "rg", says]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let (shared, (send, _entries)) = (Shared::default(), sync_channel(BATCH));
+            let ended = in_files(&t.0, rg, &shared, &send);
+            (ended, shared.unread.lock().unwrap().said())
+        };
+        let denied = |name: &str| format!("rg: {}: Permission denied (os error 13)\n", t.0.join(name).display());
+        assert_eq!(ends(&denied("closed")), (Ok(()), Some("1 folder could not be read".into())));
+        assert_eq!(ends(&[denied("closed"), denied("secret"), denied("other: one")].concat()), (Ok(()), Some("2 folders and 1 file could not be read".into())));
+        // Gone meanwhile.
+        let gone = format!("rg: {0}: IO error for operation on {0}: No such file or directory (os error 2)\n", t.0.join("gone").display());
+        assert_eq!(ends(&[denied("closed"), gone].concat()).1.unwrap(), "1 folder could not be read");
+        // It could not run at all.
+        assert_eq!(ends("rg: the literal \"\\n\" is not allowed\n\nConsider\n"), (Err("rg: the literal \"\\n\" is not allowed".into()), None));
     }
 
     #[test]
@@ -469,7 +537,7 @@ mod tests {
                 Err(say) => break say,
             }
         };
-        assert!(said.is_none() && begun.elapsed() < Duration::from_secs(1));
+        assert!(said == Ok(None) && begun.elapsed() < Duration::from_secs(1));
         // Both ends are gone: nothing can come any more.
         assert!(heard.recv_timeout(Duration::from_secs(5)).is_err_and(|e| e == RecvTimeoutError::Disconnected));
     }
@@ -499,6 +567,6 @@ mod tests {
         let (_search, heard) = begin(&t.0, "x", false, false);
         let (all, say) = end(&heard);
         assert_eq!(all.len(), MAX);
-        assert!(say.unwrap().starts_with("more than 10 000"));
+        assert!(say.unwrap().unwrap().starts_with("more than 10 000"));
     }
 }
