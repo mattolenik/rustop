@@ -9,16 +9,16 @@ use std::sync::{Arc, Mutex};
 const SHIFT: Modifiers = Modifiers::SHIFT;
 
 /// Notes what is asked, and answers with `answer`; a dialog stays open for as long as `person` is locked.
-struct Standin {
-    asked: Arc<Mutex<Vec<Ask>>>,
-    answer: Arc<Mutex<Result<Option<PathBuf>, String>>>,
+pub(super) struct Standin {
+    pub(super) asked: Arc<Mutex<Vec<Ask>>>,
+    pub(super) answer: Arc<Mutex<Result<Option<PathBuf>, String>>>,
     person: Arc<Mutex<()>>,
     /// Whether the person cancels the choice of an application.
     cancels: Arc<Mutex<bool>>,
 }
 
 impl Standin {
-    fn new(w: &mut Window) -> Standin {
+    pub(super) fn new(w: &mut Window) -> Standin {
         let standin = Standin { asked: Default::default(), answer: Arc::new(Mutex::new(Ok(None))), person: Default::default(), cancels: Default::default() };
         let (asked, answer, person, cancels) = (standin.asked.clone(), standin.answer.clone(), standin.person.clone(), standin.cancels.clone());
         let ask = move |ask: Ask| {
@@ -46,7 +46,7 @@ impl Standin {
     }
 
     /// Waits until so many things were asked, and forgets them.
-    fn asked(&self, w: &mut Window, n: usize) -> Vec<Ask> {
+    pub(super) fn asked(&self, w: &mut Window, n: usize) -> Vec<Ask> {
         until(w, &format!("{n} asked"), |_| self.asked.lock().unwrap().len() >= n);
         self.none(w);
         let mut asked = std::mem::take(&mut *self.asked.lock().unwrap());
@@ -56,7 +56,7 @@ impl Standin {
     }
 
     /// A moment in which something more would have been asked.
-    fn none(&self, w: &mut Window) {
+    pub(super) fn none(&self, w: &mut Window) {
         let before = self.asked.lock().unwrap().len();
         std::thread::sleep(Duration::from_millis(60));
         w.draw(Vec::new(), NONE);
@@ -278,6 +278,42 @@ fn in_the_trash_what_opens_is_refused_and_what_copies_out_is_not() {
     assert_eq!(desktop.asked(&mut w, 1), [Ask::Folder("Copy “f.txt” to".into(), Some(inside.clone()))]);
     until(&mut w, "it is copied too", |app| app.running() == 0 && app.roots.home.join("out/f.txt").is_file());
     assert!(inside.join("f.txt").is_file());
+}
+
+#[test]
+fn archives_are_extracted_into_a_folder_that_is_chosen() {
+    let (mut w, desktop) = window("open-extract", &[]);
+    let packed = |archive: &str, files: &[&str]| std::process::Command::new("bsdtar").arg("-cf").arg(w.home.join(archive)).arg("-C").arg(&w.home).args(files).status().is_ok_and(|status| status.success());
+    if !packed("one.tar", &["a.txt"]) || !packed("two.tar", &["sub/f.txt"]) {
+        return eprintln!("bsdtar is missing: nothing is unpacked");
+    }
+    fs::create_dir(w.home.join("out")).unwrap();
+    until(&mut w, "they are listed", |app| app.tabs.pane().lists(&app.roots.home.join("two.tar")));
+    let offered = |w: &Window| menu::context(&w.app, true).iter().any(|item| matches!(item, menu::MenuItem::Cmd { cmd: Cmd::ExtractTo, .. }));
+    // Only where all that is selected is archives.
+    select(&mut w, &["one.tar", "a.txt"]);
+    assert!(!offered(&w));
+    w.run(Cmd::ExtractTo);
+    desktop.none(&mut w);
+    select(&mut w, &["one.tar", "two.tar"]);
+    assert!(offered(&w));
+    // Cancelled, nothing is unpacked. One dialog for a folder at a time, as for Copy to….
+    let person = desktop.person.clone();
+    let deciding = person.lock().unwrap();
+    w.run(Cmd::ExtractTo);
+    let asked = Ask::Folder("Extract 2 items to".into(), Some(w.home.clone()));
+    assert_eq!(desktop.asked(&mut w, 1), std::slice::from_ref(&asked));
+    w.run(Cmd::CopyTo);
+    until(&mut w, "it is said", |app| app.said.as_ref().is_some_and(|(said, _)| said == "A dialog for that is open already"));
+    drop(deciding);
+    until(&mut w, "it is closed", |app| app.opening.idle());
+    assert_eq!(w.app.jobs.len(), 0);
+    // Chosen: each straight into it, with no folder of its own.
+    *desktop.answer.lock().unwrap() = Ok(Some(w.home.join("out")));
+    w.run(Cmd::ExtractTo);
+    assert_eq!(desktop.asked(&mut w, 1), [asked]);
+    until(&mut w, "both are unpacked", |app| app.running() == 0 && app.roots.home.join("out/a.txt").is_file() && app.roots.home.join("out/sub/f.txt").is_file());
+    assert!(!w.home.join("out/one").exists() && !w.home.join("one").exists());
 }
 
 /// Whether the selection's menu has Open with ▸.

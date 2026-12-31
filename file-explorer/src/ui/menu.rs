@@ -136,8 +136,9 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
         }
         let packs = app.packs.unwrap_or_else(|| app.packs());
         change.push(item_if(packs.one_folder, "Compress…", Cmd::Compress));
-        // shortcut: no "Extract to…", which needs the portal's folder chooser in the window (Task 13); it goes after this one once that is merged.
-        change.extend(packs.archives.then(|| item("Extract here", Cmd::ExtractHere)));
+        if packs.archives {
+            change.extend([item("Extract here", Cmd::ExtractHere), item("Extract to…", Cmd::ExtractTo)]);
+        }
         change.extend([item("Copy to…", Cmd::CopyTo), item("Move to…", Cmd::MoveTo)]);
         if other {
             change.extend([item("Copy to the other pane", Cmd::CopyToOther), item("Move to the other pane", Cmd::MoveToOther)]);

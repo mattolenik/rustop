@@ -120,6 +120,16 @@ impl App {
             }
         }
     }
+
+    /// Unpacks each straight into a folder that the desktop's dialog asks for: what is in the way there is asked about.
+    pub(in super::super) fn extract_to(&mut self) {
+        let archives = if self.packs().archives { self.tabs.pane().selected_paths() } else { Vec::new() };
+        if archives.is_empty() {
+            return;
+        }
+        let title = format!("Extract {} to", super::super::act::counted(&archives));
+        self.choose_folder(title, move |folder| archives.into_iter().map(|archive| Op::Extract { archive, into: folder.to_owned(), own_folder: false }).collect());
+    }
 }
 
 #[cfg(test)]

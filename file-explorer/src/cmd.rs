@@ -160,6 +160,8 @@ pub enum Cmd {
     Drag(Vec<PathBuf>, bool),
     /// What the menu of a drop was answered: None gives the drop up.
     DropAs(Option<crate::dnd::Drop>),
+    /// Unpacks the archives selected into a folder that the desktop's dialog asks for.
+    ExtractTo,
 }
 
 /// The command a key sends, if any.

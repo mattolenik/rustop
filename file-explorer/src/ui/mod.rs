@@ -483,6 +483,7 @@ impl App {
             Cmd::OpenInNewWindow => {}
             Cmd::Drag(paths, from_trash) => self.drag(paths, from_trash),
             Cmd::DropAs(how) => self.drop_as(how),
+            Cmd::ExtractTo => self.extract_to(),
         }
     }
 

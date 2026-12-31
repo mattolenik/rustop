@@ -80,7 +80,7 @@ impl App {
             Cmd::Trash | Cmd::Delete if listing => self.delete_trashed(),
             // To another place than it was in: that is what Restore is for.
             Cmd::MoveTo if listing => self.say("Use Restore to move it out of the Trash".into()),
-            Cmd::NewFolder | Cmd::NewFile(_) | Cmd::NewFolderWithSelection | Cmd::Rename | Cmd::Duplicate | Cmd::MakeLink | Cmd::MoveToOther | Cmd::MoveTo | Cmd::Cut | Cmd::Paste | Cmd::Trash | Cmd::Delete | Cmd::Compress | Cmd::ExtractHere => {
+            Cmd::NewFolder | Cmd::NewFile(_) | Cmd::NewFolderWithSelection | Cmd::Rename | Cmd::Duplicate | Cmd::MakeLink | Cmd::MoveToOther | Cmd::MoveTo | Cmd::Cut | Cmd::Paste | Cmd::Trash | Cmd::Delete | Cmd::Compress | Cmd::ExtractHere | Cmd::ExtractTo => {
                 self.say("What is in the Trash can't be changed: restore it first".into());
             }
             Cmd::Bookmark => self.say("What is in the Trash can't be a bookmark".into()),
