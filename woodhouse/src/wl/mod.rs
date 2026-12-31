@@ -562,7 +562,7 @@ impl App {
                 Ok(c) => c,
                 Err(e) => return eprintln!("woodhouse: wl-paste: {e}"),
             };
-            let out = child.stdout.take().and_then(|o| clip::read_capped(o.into(), crate::clipboard::MAX_TEXT));
+            let out = child.stdout.take().and_then(|o| rustop_common::pipe::read_capped(o.into(), crate::clipboard::MAX_TEXT, clip::READ_TIMEOUT_MS));
             if out.is_none() {
                 drop(child.kill()); // over the cap or stalled
             }
