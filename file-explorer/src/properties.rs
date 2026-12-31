@@ -217,11 +217,13 @@ mod tests {
         symlink("script", at("link")).unwrap();
         symlink("nowhere", at("broken")).unwrap();
         let script = read(&[at("script")]);
-        assert_eq!((script.mime.as_str(), script.entries[0].mode & 0o7777, script.target, script.lost), ("application/x-shellscript", 0o751, None, 0));
+        assert_eq!((script.mime.as_str(), script.entries[0].mode & 0o7777, script.target, script.lost), ("text/x-shellscript", 0o751, None, 0));
+        // By the name the MIME database has for it, so that it is said in words wherever there is a database.
+        assert!(mime::describe("text/x-shellscript").is_none_or(|words| script.kind == words), "{}", script.kind);
         assert_eq!(read(&[at("a.txt")]).mime, "text/plain", "its name tells");
         // A link: its target's mode, and its own nowhere.
         let link = read(&[at("link")]);
-        assert_eq!((link.mime.as_str(), link.target.map(|(mode, ..)| mode & 0o7777), link.kind.starts_with("Link to ")), ("application/x-shellscript", Some(0o751), true));
+        assert_eq!((link.mime.as_str(), link.target.map(|(mode, ..)| mode & 0o7777), link.kind.starts_with("Link to ")), ("text/x-shellscript", Some(0o751), true));
         let broken = read(&[at("broken")]);
         assert_eq!((broken.kind.as_str(), broken.target), ("Broken link", None));
         let gone = read(&[at("missing"), at("script")]);

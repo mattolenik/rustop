@@ -51,7 +51,7 @@ fn what_is_known_of_a_file_a_folder_a_link_and_several() {
     // Its name tells nothing, what is in it does.
     select(&mut w, &["script"]);
     properties(&mut w);
-    assert_eq!(["Type", "Location", "Size"].map(|name| line(&w.app, name)), [Some("application/x-shellscript".into()), Some(sub.clone()), Some("10 B".into())]);
+    assert_eq!(["Type", "Location", "Size"].map(|name| line(&w.app, name)), [Some("text/x-shellscript".into()), Some(sub.clone()), Some("10 B".into())]);
     assert!(line(&w.app, "Modified").is_some() && line(&w.app, "Points to").is_none());
     // Nothing is to be applied, so Enter closes it; the view under it does nothing with the key.
     w.press(NONE, Key::Enter);

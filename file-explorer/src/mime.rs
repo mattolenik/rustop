@@ -124,7 +124,8 @@ impl Db {
 /// The type of a file by its first bytes: a few signatures, else text or not.
 pub fn sniff(head: &[u8]) -> &'static str {
     const SIGNATURES: [(&[u8], &str); 8] = [
-        (b"#!", "application/x-shellscript"),
+        // (As the MIME database calls it; `application/x-shellscript` is only another name of it there.)
+        (b"#!", "text/x-shellscript"),
         (b"\x7fELF", "application/x-executable"),
         (b"%PDF-", "application/pdf"),
         (b"PK\x03\x04", "application/zip"),
@@ -276,7 +277,7 @@ mod tests {
     #[test]
     fn sniffs() {
         for (head, want) in [
-            (&b"#!/bin/sh\n"[..], "application/x-shellscript"),
+            (&b"#!/bin/sh\n"[..], "text/x-shellscript"),
             (b"\x7fELF\x02\x01", "application/x-executable"),
             (b"%PDF-1.7", "application/pdf"),
             (b"PK\x03\x04\x14\0", "application/zip"),
@@ -298,7 +299,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("folder.txt")).unwrap();
         // The name first, whatever is in it; without one that tells, the first bytes; a link by what it leads to.
-        for (name, head, want) in [("a.txt", &b"%PDF-"[..], "text/plain"), ("bytes", b"%PDF-1.7", "application/pdf"), ("script", b"#!/bin/sh", "application/x-shellscript"), ("empty", b"", "text/plain"), ("other", b"a\0b", UNKNOWN)] {
+        for (name, head, want) in [("a.txt", &b"%PDF-"[..], "text/plain"), ("bytes", b"%PDF-1.7", "application/pdf"), ("script", b"#!/bin/sh", "text/x-shellscript"), ("empty", b"", "text/plain"), ("other", b"a\0b", UNKNOWN)] {
             std::fs::write(dir.join(name), head).unwrap();
             assert_eq!(to_open(&dir.join(name)).as_deref(), Ok(want), "{name}");
         }

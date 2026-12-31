@@ -242,7 +242,7 @@ pub fn text(path: &Path, mime: &str, most: u64) -> Option<String> {
     let mut head = Vec::new();
     std::fs::File::open(path).and_then(|file| file.take(most).read_to_end(&mut head)).ok()?;
     let text = match mime::sniff(&head[..head.len().min(START as usize)]) {
-        "text/plain" | "application/x-shellscript" => true,
+        "text/plain" | "text/x-shellscript" => true,
         // By its name a video (`.ts`) can be a text.
         "application/octet-stream" => mime.starts_with("text/") && !head.contains(&0),
         _ => false,
