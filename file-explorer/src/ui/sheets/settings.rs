@@ -42,7 +42,6 @@ pub fn show(ui: &mut egui::Ui, of: &mut Settings, to: &mut Chosen, error: Option
             }
         }
         choice(ui, "A new window shows", &mut to.restore_session, &[("Home", false), ("Last tabs", true)]);
-        // shortcut: nothing goes by it until the views do (`items::set_single_click`, with the opening of files).
         switch(ui, "Open with one click", &mut to.single_click);
         ui.add_space(GAP);
         switch(ui, "Folders first", &mut to.folders_first);

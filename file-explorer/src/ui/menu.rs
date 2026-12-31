@@ -106,8 +106,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     if !app.shut() {
         open.push(open_with(app));
     }
-    open.push(item_if(folder, "Open in new tab", Cmd::OpenInNewTab));
-    // shortcut: no "Open in new window" yet: `Cmd::OpenInNewWindow` goes here once it asks for `Req::NewWindow` of the folder.
+    open.extend([item_if(folder, "Open in new tab", Cmd::OpenInNewTab), item_if(folder, "Open in new window", Cmd::OpenInNewWindow)]);
     if app.tabs.other().is_some() {
         open.push(item_if(folder, "Open in the other pane", Cmd::OpenInOther));
     }

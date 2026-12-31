@@ -153,8 +153,7 @@ pub enum Cmd {
     Email,
     /// The one selected PDF.
     Print,
-    /// The selected folder. Does nothing until Task 19, which sends it.
-    #[allow(dead_code)]
+    /// The selected folder, in another window of the program.
     OpenInNewWindow,
     /// These items are dragged out of their view, which is the Trash's if the flag says so.
     Drag(Vec<PathBuf>, bool),

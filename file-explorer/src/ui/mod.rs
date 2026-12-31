@@ -480,7 +480,11 @@ impl App {
             Cmd::MoveTo => self.send_to("Move", Op::Move),
             Cmd::Email => self.email(),
             Cmd::Print => self.print(),
-            Cmd::OpenInNewWindow => {}
+            Cmd::OpenInNewWindow => {
+                if let Some(folder) = self.chosen_folder() {
+                    self.ask(Req::NewWindow(Some(folder)));
+                }
+            }
             Cmd::Drag(paths, from_trash) => self.drag(paths, from_trash),
             Cmd::DropAs(how) => self.drop_as(how),
             Cmd::ExtractTo => self.extract_to(),

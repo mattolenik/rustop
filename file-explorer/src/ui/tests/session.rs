@@ -434,6 +434,72 @@ fn each_setting_holds_at_once_and_is_saved() {
 }
 
 #[test]
+fn one_click_and_the_terminal_are_as_the_settings_say_at_once() {
+    let mut w = Window::new("settings-open", &[]);
+    w.size = vec2(900.0, 700.0);
+    let desktop = super::open::Standin::new(&mut w);
+    use crate::ui::open::Ask;
+    w.draw(Vec::new(), NONE);
+    let file = w.labels.iter().find(|(label, _)| label.starts_with("a.txt, ")).map(|(_, row)| row.center()).unwrap();
+    // As it is at first: a click selects, and the terminal is the first one found.
+    w.click_at(file, PointerButton::Primary, NONE);
+    desktop.none(&mut w);
+    w.press(Modifiers::SHIFT, Key::F4);
+    assert_eq!(desktop.asked(&mut w, 1), [Ask::Terminal(w.home.clone(), String::new())]);
+    // Changed in the sheet, both hold for the pane that is open, with nothing started anew.
+    w.press(CTRL, Key::Comma);
+    asks(&mut w);
+    set(&mut w, "Open with one click", 10.0);
+    w.app.ask(Req::HoldText("foot -e fish".into()));
+    set(&mut w, "Terminal", 60.0);
+    w.press(CTRL, Key::V);
+    until(&mut w, "it is pasted", |app| app.settings.terminal == "foot -e fish");
+    w.press(NONE, Key::Escape);
+    assert!(w.app.sheet.is_none() && w.app.settings.single_click);
+    w.app.tabs.pane_mut().select_none();
+    w.click_at(file, PointerButton::Primary, NONE);
+    assert_eq!(desktop.asked(&mut w, 1), [Ask::Launch("edit".into(), vec![w.home.join("a.txt")])]);
+    w.press(Modifiers::SHIFT, Key::F4);
+    assert_eq!(desktop.asked(&mut w, 1), [Ask::Terminal(w.home.clone(), "foot -e fish".into())]);
+    saved(&mut w, |settings| settings.single_click && settings.terminal == "foot -e fish");
+}
+
+#[test]
+fn a_folder_opens_in_a_window_of_its_own() {
+    // In place of the worker's own answer, which starts the program: where the window would be.
+    fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
+        match req {
+            Req::NewWindow(place) => vec![Reply::Failed(format!("a window at {place:?}"))],
+            req => worker::answer(req, roots),
+        }
+    }
+    let mut w = Window::new("new-window", &[]);
+    let home = w.home.clone();
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), answer);
+    let entry = |w: &Window| menu::context(&w.app, true).into_iter().find_map(|item| if let menu::MenuItem::Cmd { cmd: Cmd::OpenInNewWindow, enabled, .. } = item { Some(enabled) } else { None });
+    let window = |w: &mut Window, at: Option<PathBuf>| {
+        let want = format!("a window at {at:?}");
+        until(w, &want, |app| app.said.as_ref().is_some_and(|(said, _)| *said == want));
+        w.app.said = None;
+    };
+    select(&mut w, &["sub"]);
+    assert_eq!(entry(&w), Some(true));
+    w.run(Cmd::OpenInNewWindow);
+    window(&mut w, Some(home.join("sub")));
+    // As Ctrl+N does for the folder shown. Of a file there is no window.
+    w.press(CTRL, Key::N);
+    window(&mut w, Some(home.clone()));
+    select(&mut w, &["a.txt"]);
+    assert_eq!(entry(&w), Some(false));
+    w.run(Cmd::OpenInNewWindow);
+    for _ in 0..5 {
+        w.draw(Vec::new(), NONE);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(w.app.said, None);
+}
+
+#[test]
 fn thumbnails_are_made_once_they_are_wanted() {
     let mut w = Window::new("thumbs-setting", &[]);
     w.app.choose(Settings { thumbnails: false, ..w.app.settings.clone() });
