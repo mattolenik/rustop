@@ -234,8 +234,9 @@ impl App {
         }
         // What is under it has no keyboard either: egui lets Tab reach nothing there, but a field that asks
         // for the keyboard by itself would get it.
+        // (A menu that is open over a sheet is the sheet's own: none stays open when a sheet comes.)
         let layer = egui::LayerId::new(egui::Order::Foreground, id);
-        if let Some(under) = ctx.memory(|m| m.focused()).filter(|widget| ctx.read_response(*widget).is_none_or(|r| r.layer_id != layer)) {
+        if let Some(under) = ctx.memory(|m| m.focused()).filter(|widget| !egui::Popup::is_any_open(ctx) && ctx.read_response(*widget).is_none_or(|r| r.layer_id != layer)) {
             ctx.memory_mut(|m| m.surrender_focus(under));
         }
         let most = if matches!(sheet, Sheet::RenameMany(_)) { rename_many::WIDTH } else { WIDTH };
@@ -319,6 +320,9 @@ impl App {
                     ui.set_width(width);
                     properties::show(ui, &mut of, &mut self.icons, ready)
                 });
+                if let Some((mime, app)) = of.picked() {
+                    self.set_default(mime, app);
+                }
                 match answered.inner {
                     Some(true) => self.apply(&of),
                     Some(false) => {}

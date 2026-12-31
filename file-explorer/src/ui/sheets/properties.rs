@@ -10,9 +10,12 @@ use rustop_common::dialog::frame::Icon;
 use rustop_common::dialog::progress;
 
 use super::super::App;
+use super::super::menu::{self, MenuItem};
+use super::super::open::{self, OpensWith};
 use super::super::quicklook::sum_lines;
 use super::super::textures::Icons;
 use super::Sheet;
+use crate::cmd::Cmd;
 use crate::entry::{self, Entry, Kind};
 use crate::look::Sum;
 use crate::names::one_line;
@@ -28,6 +31,8 @@ const NAMES: f32 = 96.0;
 const REST: f32 = 110.0;
 /// How far an arrow scrolls.
 const STEP: f32 = 48.0;
+/// The line of the application that files of the type open with.
+const OPENS: &str = "Opens with";
 
 pub struct Properties {
     /// How many it was opened for, which is what Apply changes and no others.
@@ -41,6 +46,9 @@ pub struct Properties {
     sum: Option<Sum>,
     clicked: Boxes,
     all: All,
+    /// What they open with, if they are of one type and that is known; and what Change… picked for it.
+    pub(in super::super) opens: Option<OpensWith>,
+    picked: Option<String>,
 }
 
 /// What all of them come to, worked out when they are read and not in every frame: they can be very many.
@@ -107,7 +115,7 @@ impl Properties {
         let count = listed.len();
         let facts = Facts::listed(listed);
         let all = All::of(&facts, trashed);
-        Properties { count, trashed, reader, facts, read: false, sum: None, clicked: Boxes::default(), all }
+        Properties { count, trashed, reader, facts, read: false, sum: None, clicked: Boxes::default(), all, opens: None, picked: None }
     }
 
     fn hear(&mut self) {
@@ -143,9 +151,11 @@ impl Properties {
         let place_name = if entries.first().is_some_and(|e| e.origin.is_some()) { "Was in" } else { "Location" };
         let mut lines = Vec::new();
         let mut line = |name, text: Option<String>| lines.extend(text.map(|text| (name, text)));
+        let opens = self.opens.as_ref().map(|with| if with.default { with.apps[0].name.clone() } else { "No application chosen".into() });
         if self.count > 1 {
             line(place_name, self.all.place.clone());
             line("Size", Some(sum(&Sum::default())));
+            line(OPENS, opens);
             return lines;
         }
         let [e] = &entries[..] else { return lines };
@@ -165,8 +175,13 @@ impl Properties {
         line("Created", date(e.created));
         line("Modified", date(e.modified));
         line("Accessed", date(e.accessed));
-        // shortcut: no line "Opens with" with its Change…, which needs the choosing of applications (Task 13); it goes here once that is merged.
+        line(OPENS, opens);
         lines
+    }
+
+    /// The type and the application that Change… picked for it, once.
+    pub(super) fn picked(&mut self) -> Option<(String, String)> {
+        Some((self.opens.as_ref()?.mime.clone(), self.picked.take()?))
     }
 }
 
@@ -175,9 +190,11 @@ pub fn show(ui: &mut egui::Ui, of: &mut Properties, icons: &mut Icons, ready: bo
     of.hear();
     let t = cur();
     let most = (ui.ctx().content_rect().height() - REST).max(60.0);
+    // While Change…'s menu is open the keys are its own: the arrows go through it, and Escape closes it and no more.
+    let menu = egui::Popup::is_any_open(ui.ctx());
     ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
         // The arrows scroll it, unless Tab has reached a box.
-        if ui.memory(|m| m.focused().is_none()) {
+        if !menu && ui.memory(|m| m.focused().is_none()) {
             for (key, by) in [(Key::ArrowUp, STEP), (Key::ArrowDown, -STEP)] {
                 if super::pressed(ui, key) {
                     ui.scroll_with_delta(vec2(0.0, by));
@@ -187,7 +204,11 @@ pub fn show(ui: &mut egui::Ui, of: &mut Properties, icons: &mut Icons, ready: bo
         head(ui, of, icons);
         for (name, text) in of.lines() {
             line(ui, name, |ui| {
-                ui.add(Label::new(RichText::new(text).color(t.text)).wrap());
+                if name == OPENS {
+                    opens(ui, of, &text, ready);
+                } else {
+                    ui.add(Label::new(RichText::new(text).color(t.text)).wrap());
+                }
             });
         }
         if let Some(volume) = &of.facts.volume {
@@ -200,6 +221,7 @@ pub fn show(ui: &mut egui::Ui, of: &mut Properties, icons: &mut Icons, ready: bo
         permissions(ui, of, ready);
     });
     let changed = of.changed();
+    let ready = ready && !menu;
     let pressed = match of.all.fixed.is_some() || of.all.permissions.is_none() {
         true => super::buttons(ui, &["Close"], 0, ready),
         // Enter closes it while there is nothing to apply.
@@ -234,6 +256,25 @@ fn line(ui: &mut egui::Ui, name: &str, what: impl FnOnce(&mut egui::Ui)) {
             ui.colored_label(cur().dim, name);
         });
         ui.vertical(what);
+    });
+}
+
+/// The application's icon and name, and Change…, whose menu has the type's applications: the one picked is its default
+/// from then on.
+fn opens(ui: &mut egui::Ui, of: &mut Properties, name: &str, ready: bool) {
+    let Some(with) = &of.opens else { return };
+    ui.horizontal(|ui| {
+        if let Some(icon) = with.apps.first().filter(|_| with.default).and_then(|app| app.icon.as_ref()) {
+            ui.image(egui::load::SizedTexture::new(icon.id(), Vec2::splat(open::ICON)));
+        }
+        ui.label(RichText::new(name).color(cur().text));
+        // As the applications of Open with ▸ are drawn; here the command only says which one was picked.
+        let items: Vec<MenuItem> = with.apps.iter().map(|app| MenuItem::App { name: app.name.clone(), icon: app.icon.as_ref().map(|icon| icon.id()), cmd: Cmd::OpenWith(app.id.clone()) }).collect();
+        let mut picked = Vec::new();
+        ui.menu_button("Change…", |ui| menu::scrolled(ui, |ui| menu::show(ui, &items, &mut picked)));
+        if let (Some(Cmd::OpenWith(app)), true) = (picked.pop(), ready) {
+            of.picked = Some(app);
+        }
     });
 }
 
@@ -326,8 +367,13 @@ impl App {
     pub(in super::super) fn properties_of(&mut self, things: Vec<Entry>) {
         let trashed = |e: &Entry| e.path.parent().is_some_and(|folder| self.is_trashed(&Place::Folder(folder.into())));
         let trashed = self.in_trash() || things.iter().any(trashed);
+        // (Not of what is in the Trash, where nothing is opened or changed.)
+        let files: Vec<PathBuf> = things.iter().filter(|_| !trashed).map(|e| e.path.clone()).collect();
         let sheet = Properties::new(things, trashed, &self.ctx);
         self.open(Sheet::Properties(sheet));
+        if !files.is_empty() {
+            self.look_up_opens_with(files);
+        }
     }
 
     /// Apply was pressed.

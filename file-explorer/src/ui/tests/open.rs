@@ -22,7 +22,7 @@ impl Standin {
         let standin = Standin { asked: Default::default(), answer: Arc::new(Mutex::new(Ok(None))), person: Default::default(), cancels: Default::default() };
         let (asked, answer, person, cancels) = (standin.asked.clone(), standin.answer.clone(), standin.person.clone(), standin.cancels.clone());
         let ask = move |ask: Ask| {
-            let dialog = !matches!(ask, Ask::Launch(..) | Ask::Terminal(..));
+            let dialog = !matches!(ask, Ask::Launch(..) | Ask::Terminal(..) | Ask::SetDefault(..));
             let chosen = if let Ask::Choose(file) = &ask { Some(file.clone()) } else { None };
             asked.lock().unwrap().push(ask);
             if dialog {

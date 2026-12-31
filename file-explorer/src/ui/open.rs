@@ -12,7 +12,7 @@ use eframe::egui::{self, TextureHandle, TextureOptions};
 use rustop_common::icons;
 
 use super::act::counted;
-use super::sheets::{Confirm, Then};
+use super::sheets::{Confirm, Sheet, Then};
 use super::{App, FAILED};
 use crate::apps::{self, Apps};
 use crate::entry::Kind;
@@ -50,6 +50,8 @@ pub enum Ask {
     Folder(String, Option<PathBuf>),
     Email(Vec<PathBuf>),
     Print(PathBuf),
+    /// Make an application, a desktop id, the one that files of a type open with.
+    SetDefault(String, String),
 }
 
 type Answer = Result<Option<PathBuf>, String>;
@@ -79,6 +81,7 @@ fn ask(ask: Ask) -> Answer {
         Ask::Folder(title, start) => return rustop_common::portal::choose_folder(&title, start.as_deref()),
         Ask::Email(files) => portal::email(&files),
         Ask::Print(file) => portal::print(&file),
+        Ask::SetDefault(mime, app) => apps::set_default(&mime, &app),
     }
     .map(|()| None)
 }
@@ -99,6 +102,15 @@ pub struct Choice {
     pub icon: Option<TextureHandle>,
 }
 
+/// What files of one type open with: for Properties.
+pub struct OpensWith {
+    pub mime: String,
+    /// The first of `apps` is the type's default.
+    pub default: bool,
+    /// Never none.
+    pub apps: Vec<Choice>,
+}
+
 /// What is started once a folder is chosen for it.
 type Into = Box<dyn FnOnce(&Path) -> Vec<Op> + Send>;
 
@@ -112,6 +124,8 @@ enum Told {
     Into(Into, PathBuf),
     /// For the menu with this number.
     Offered(u64, Vec<Choice>),
+    /// For the sheet with this number.
+    OpensWith(u64, Option<OpensWith>),
 }
 
 pub struct Opening {
@@ -200,6 +214,11 @@ pub(super) fn choices(desktop: &Desktop, ctx: &egui::Context, files: &[PathBuf],
         }
         common = Some(ids);
     }
+    Some(named(desktop, ctx, common.unwrap_or_default()))
+}
+
+/// These applications with their names and icons, without those whose entry is not found.
+fn named(desktop: &Desktop, ctx: &egui::Context, ids: Vec<String>) -> Vec<Choice> {
     let (roots, themes, px) = (icons::icon_roots(), crate::worker::themes(rustop_common::cur().dark), (ICON * ctx.pixels_per_point()).round() as u32);
     // As the worker's icons: one that makes the decoder panic is only not shown.
     let icon = |name: &str| std::panic::catch_unwind(|| icons::load(&icons::find_app_icon(name, &roots, &themes, px)?, px)).ok().flatten();
@@ -208,7 +227,21 @@ pub(super) fn choices(desktop: &Desktop, ctx: &egui::Context, files: &[PathBuf],
         let image = icon_name.and_then(|name| icon(&name));
         Some(Choice { icon: image.map(|image| ctx.load_texture(&id, image, TextureOptions::LINEAR)), id, name })
     };
-    Some(common.unwrap_or_default().into_iter().filter_map(choice).collect())
+    ids.into_iter().filter_map(choice).collect()
+}
+
+/// The one type of all these files, by which they open: None if they are of several, or one cannot be opened at all.
+fn one_type(files: &[PathBuf]) -> Option<String> {
+    let mime = mime::to_open(files.first()?).ok()?;
+    files[1..].iter().all(|file| mime::to_open(file).as_ref() == Ok(&mime)).then_some(mime)
+}
+
+/// The applications for a type, its default first: None if there is none at all.
+fn opens_with(desktop: &Desktop, ctx: &egui::Context, mime: String) -> Option<OpensWith> {
+    let apps = (desktop.apps_for)(&mime);
+    let listed = named(desktop, ctx, apps.default.iter().cloned().chain(apps.others).collect());
+    let default = listed.first().is_some_and(|first| Some(&first.id) == apps.default.as_ref());
+    (!listed.is_empty()).then_some(OpensWith { mime, default, apps: listed })
 }
 
 impl App {
@@ -252,6 +285,11 @@ impl App {
                 }
                 Told::Offered(menu, choices) if menu == self.opening.menu.load(Ordering::Relaxed) => self.opening.offered = Some(choices),
                 Told::Offered(..) => {}
+                Told::OpensWith(sheet, found) => {
+                    if let (Some(Sheet::Properties(of)), true) = (&mut self.sheet, sheet == self.sheet_opened.0) {
+                        of.opens = found;
+                    }
+                }
             }
         }
     }
@@ -339,6 +377,22 @@ impl App {
                 }
             });
         }
+    }
+
+    /// Finds out what these open with, for the Properties sheet that was opened last.
+    // shortcut: it looks at every file also after the sheet is closed; have it hear of that if tens of thousands are ever asked about.
+    pub(super) fn look_up_opens_with(&mut self, files: Vec<PathBuf>) {
+        let (sheet, ctx) = (self.sheet_opened.0, self.ctx.clone());
+        self.aside(move |desktop, tell| tell(Told::OpensWith(sheet, one_type(&files).and_then(|mime| opens_with(desktop, &ctx, mime)))));
+    }
+
+    /// Makes an application the one that a type opens with, and tells the sheet what the type opens with then.
+    pub(super) fn set_default(&mut self, mime: String, app: String) {
+        let (sheet, ctx) = (self.sheet_opened.0, self.ctx.clone());
+        self.aside(move |desktop, tell| match (desktop.ask)(Ask::SetDefault(mime.clone(), app)) {
+            Ok(_) => tell(Told::OpensWith(sheet, opens_with(desktop, &ctx, mime))),
+            Err(e) => tell(Told::Failed(e)),
+        });
     }
 
     /// In the folder shown, or the one searched.

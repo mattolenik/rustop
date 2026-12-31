@@ -272,3 +272,60 @@ fn what_is_in_several_folders_is_not_compressed_together() {
     properties(&mut w);
     assert_eq!(line(&w.app, "Location").as_deref(), Some("Several folders"));
 }
+
+#[test]
+fn what_a_type_opens_with_is_said_and_changed() {
+    use crate::ui::open::Ask;
+    let mut w = Window::new("properties-opens", &[]);
+    for file in ["b.txt", "c.pdf"] {
+        fs::write(w.home.join(file), "").unwrap();
+    }
+    lists(&mut w, &["sub", "a.txt", "b.txt", "c.pdf"]);
+    let desktop = super::open::Standin::new(&mut w);
+    let opens = |w: &mut Window, names: &[&str]| {
+        select(w, names);
+        properties(w);
+        // (What the thread says comes a moment after the facts.)
+        std::thread::sleep(Duration::from_millis(60));
+        w.draw(Vec::new(), NONE);
+        line(&w.app, "Opens with")
+    };
+    // The default of the one type, of one file and of several; of two types, and of a type that nothing opens, no line.
+    assert_eq!(opens(&mut w, &["a.txt"]).as_deref(), Some("The editor"));
+    w.press(NONE, Key::Escape);
+    assert_eq!(opens(&mut w, &["a.txt", "b.txt"]).as_deref(), Some("The editor"));
+    w.press(NONE, Key::Escape);
+    assert_eq!(opens(&mut w, &["a.txt", "c.pdf"]), None);
+    w.press(NONE, Key::Escape);
+    assert_eq!(opens(&mut w, &["sub"]), None);
+    w.press(NONE, Key::Escape);
+
+    // Change… lists the type's applications that are there; Escape closes its menu, and the sheet stays.
+    assert_eq!(opens(&mut w, &["a.txt"]).as_deref(), Some("The editor"));
+    w.click("Change…", PointerButton::Primary, NONE);
+    assert!(w.find("The viewor").is_some() && w.find("The goneor").is_none(), "{:?}", w.labels);
+    w.press(NONE, Key::Escape);
+    assert!(w.find("The viewor").is_none() && w.app.sheet.is_some());
+    // The one picked is made the default, by the desktop and not on this thread; the sheet stays, with what it is told then.
+    w.click("Change…", PointerButton::Primary, NONE);
+    w.click("The viewor", PointerButton::Primary, NONE);
+    assert_eq!(desktop.asked(&mut w, 1), [Ask::SetDefault("text/plain".into(), "view".into())]);
+    assert!(w.app.sheet.is_some() && w.find("The viewor").is_none());
+    // If that fails it is said, and the line is as it was.
+    *desktop.answer.lock().unwrap() = Err("gio could not write mimeapps.list".into());
+    w.click("Change…", PointerButton::Primary, NONE);
+    w.click("The viewor", PointerButton::Primary, NONE);
+    desktop.asked(&mut w, 1);
+    until(&mut w, "it is said", |app| app.said.as_ref().is_some_and(|(said, _)| said == "gio could not write mimeapps.list"));
+    assert_eq!(line(&w.app, "Opens with").as_deref(), Some("The editor"));
+    w.press(NONE, Key::Escape);
+    assert!(w.app.sheet.is_none());
+
+    // Of what is in the Trash nothing is said: it is not opened there.
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::Delete);
+    ends(&mut w);
+    w.run(Cmd::Go(Place::Trash));
+    assert_eq!(opens(&mut w, &["a.txt"]), None);
+    desktop.none(&mut w);
+}
