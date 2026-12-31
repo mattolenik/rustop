@@ -168,7 +168,8 @@ Each program's `install` target builds its release binaries with the versions in
 `~/.local/bin`. `make install` inside a project folder does the same for that project. To
 install somewhere else, set `PREFIX`: `make install PREFIX=$HOME/opt` puts the programs in
 `~/opt/bin` and the rest (the colour schemes, the session's config, the launcher entries of file-preview and file-explorer, file-explorer's D-Bus service)
-under `~/opt/share`; the session's portal file still goes to `~/.config`. The bar and the sway setup
+under `~/opt/share`; the session's portal file still goes to `~/.config`, and file-explorer's
+`rustop-mimeapps.list`, which makes it the session's program for folders, is written there only by an install into `~/.local`. The bar and the sway setup
 below expect `~/.local/bin`, and the programs look for the schemes only in
 `~/.local/share/rustop/themes/` (or under `XDG_DATA_HOME`) and `~/.config/rustop/themes/`.
 

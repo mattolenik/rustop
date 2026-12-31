@@ -64,7 +64,7 @@ A folder is read again by itself when something in it changes. One with more tha
 in the background; the status row says "Sorting…" and the old order stays until then.
 
 **Thumbnails** of pictures are made here, and those of other types by the installed thumbnailers
-(`/usr/share/thumbnailers`). They are kept in the cache that all programs share. Files over 100 MB (a setting) and files
+(`thumbnailers/` in `~/.local/share`, `/usr/share` and the other folders of `XDG_DATA_DIRS`). They are kept in the cache that all programs share. Files over 100 MB (a setting) and files
 on network mounts get none.
 
 **Quick Look** (Space) covers the window with the selected item: a picture at the window's size, the first 256 kB of a
@@ -155,11 +155,15 @@ time left, **Pause** and **Cancel**. While one runs, sleep is held off, and one 
 while you are in another window sends a notification. Closing the window while something runs asks first.
 
 - **Nothing half done.** A file is copied under a temporary name and gets its own once it is whole. Across file systems
-  a move removes each original only after its copy is whole. Cancelled, what was done stays and nothing half is left.
+  a move removes each original only after its copy is whole, and not at all if it was saved again while it was copied:
+  that one stays where it was, and is listed. Cancelled, what was done stays and nothing half is left.
 - **A name that is taken** stops the job with a question that shows both sides and which is newer: **Replace**,
   **Skip**, **Keep both** (`name 2.ext`), or Cancel; for two folders **Merge**. "For all the rest" answers for the
   others of the same kind: merging folders does not allow replacing files. A folder never replaces a file, nor a file a
   folder.
+- **Two things of one name in one job** (from two folders of a search, two trashed versions of a file, names that differ
+  only in their capitals on FAT) are both kept, the second as `name 2.ext`, and nothing is asked: an answer "for all the
+  rest" was about what was there before. The status row says how many were "kept under another name".
 - **An error** (no permission, a full disk) asks for Retry, Skip or Cancel. What was left out is listed in the job's row
   until you dismiss it.
 - **What is mounted in a folder** is not copied with it, and a folder with something mounted in it is not deleted.
@@ -176,7 +180,9 @@ goes on to the next item, and a click elsewhere while you type. Escape leaves it
 
 **Renaming several** (F2 with more than one selected): replace text, add text before or after, or a new name with a
 number. Every old and new name is shown, and clashes are marked before anything happens. If it has to stop half-way it
-says where, and leaves no file under a temporary name.
+says where: the items renamed by then keep their new names, and Undo takes them back. No file is left under a temporary
+name, with one exception: if names that were being swapped cannot be put back either, one file stays under its
+temporary name, and the status row says what it was called and what it is called now.
 
 **Cut, copy and paste** work with Dolphin, Nautilus, Thunar and other programs through the system clipboard. Cut items
 are faint until they are moved. Paste goes into the folder shown, or into the one selected folder. What was copied here
@@ -212,7 +218,9 @@ whether to delete instead.
 
 The Trash in the sidebar lists all of them, the last deleted first, with where each thing was. **Restore** puts it back
 there, and asks if the name is taken by now. **Delete** and **Empty Trash** are for good; Empty Trash deletes exactly
-what was counted when it asked. Things whose record is lost cannot be restored: the strip counts them, and Empty Trash
+what was counted when it asked. Each of them, and Undo of a trashing, acts on the very thing that was listed: if that
+is gone by then (emptied, or restored by another program) it says "it is no longer in the Trash", and leaves alone
+whatever has got its name there since. Things whose record is lost cannot be restored: the strip counts them, and Empty Trash
 deletes them too.
 
 What is in the Trash is not opened or changed where it is: restore it, or copy it out. A trashed folder can be looked
@@ -254,7 +262,7 @@ emptying the Trash, and the terminal's command. With none set the terminal is `$
 | `~/.cache/thumbnails/` | The shared thumbnails |
 | `~/.local/share/Trash/`; `.Trash/<uid>` or `.Trash-<uid>` at the top of other volumes | The Trash |
 | `~/.config/mimeapps.list` | By `gio mime`, when you change what a type opens with |
-| `~/.local/share/recently-used.xbel`, `~/.config/user-dirs.dirs`, `/usr/share/mime/` | Only read |
+| `~/.local/share/recently-used.xbel`, `~/.config/user-dirs.dirs`, `mime/` and `thumbnailers/` in the data folders | Only read |
 | `$XDG_RUNTIME_DIR/file-explorer.lock`, `file-explorer.sock` | One window, and the paths of later launches |
 
 A file being copied is `.<name>.<random>.part` in its destination until it is whole; if the program is killed, that file
@@ -277,7 +285,9 @@ browsers and others show a file in its folder, and installs a service file so th
 
 `make install` also makes it the program for folders in the Rustop session, with
 `inode/directory=me.olenik.file-explorer.desktop` in `~/.config/rustop-mimeapps.list`. If that file is there already it
-is left alone, and the line to add is printed.
+is left alone, and the line to add is printed; an install into another `PREFIX` than `~/.local` writes nothing there
+and prints the line too. The launcher entry itself names no type: with one, every other session would take Files for
+folders from the install on.
 
 ## What is yours to do
 
@@ -314,12 +324,23 @@ Known, and small enough to live with (each is a `shortcut:` comment in the code)
 *Files and operations*
 
 - Extended attributes and ACLs are not copied, and holes in a file are filled where the file system cannot share blocks.
-  A copy belongs to you.
+  A copy belongs to you, and is setuid or setgid only if the original was yours.
+- Permissions that are changed on a folder while it is still being copied are replaced by the original's when its copy
+  ends.
+- A file that is saved again in the instant between the last look at it and its removal, in a move to another file
+  system, is still lost: nothing removes a file only if it is unchanged.
+- A copy goes as deep as a path of 4096 bytes reaches, and says where it stopped. Deleting goes 20 000 folders deep, and
+  needs one open file for each on the way down: deeper, or past the limit of open files, it says so and deletes nothing.
 - A power cut in the moment after a move to another file system can lose the new name of the last file.
 - On FAT and exFAT a name cannot be changed only from small letters to capitals. Where a file system cannot rename
   without replacing (NFS, some FUSE), a file that another program puts there in that same moment can be lost.
-- A merge or copy goes by path: a folder that is swapped for another while a question stands open has the other's things
-  copied or moved.
+- A merge or copy goes by path: a folder that is swapped for another, or for a link, while a question stands open has
+  the other's things copied or moved.
+- What the program was writing when it was killed stays under its temporary name (`.<name>.<random>.part` beside a copy,
+  the like beside a settings file) and is never cleared; it can be deleted. A thumbnailer's file is cleared after an hour.
+- A trashed thing is known by its record's file and the time that was written: one deleted and another written in its
+  place within a few milliseconds would be taken for the same. Between the look at the record and what is then done by
+  its name there is an instant in which another program can change it.
 - A name that is not valid text can be used like any other, but editing it, or copying its path, makes the unreadable
   letters `�`.
 - An undo that is cancelled part-way cannot be gone on with, except one of a rename.
@@ -344,8 +365,9 @@ Known, and small enough to live with (each is a `shortcut:` comment in the code)
 - Several selected folders are not opened at once. An application whose entry is in a folder below `applications`
   (Wine's) is not offered. The terminal's command is split at spaces, without quotes. In a name's field in a column
   beside the focused one, the first click only gives it the keyboard.
-- If a portal dies with its dialog open, that kind of dialog does not come again until the window is closed; one that was
-  restarted no longer knows the program's name.
+- A portal that was restarted no longer knows the program's name.
+- Thumbnailers run as they are installed, without a sandbox, as KDE's do: one is trusted with the files it is given.
+- `bsdtar` is ended with the program; a program that it starts itself for a rare kind of compression is not.
 - Paste into a Flatpak program that cannot see the folder does not work; a drag does. A program that never hands over
   what it copied keeps one thread until it ends.
 - Properties asked of tens of thousands of files goes on looking for their application after it is closed.
@@ -356,7 +378,7 @@ Known, and small enough to live with (each is a `shortcut:` comment in the code)
 
 ## Size and speed
 
-Measured on this machine, off screen: see the last section of
+Measured on this machine, off screen: see the section "Task 20: Sizes, speed, memory, the manual" of
 [the ledger](docs/superpowers/plans/2026-12-31-file-explorer-ledger.md). Bounds: 96 MiB of thumbnails, 100 places of history a
 tab, 50 undos, 10 closed tabs, 10 000 found files. Idle it uses no CPU.
 

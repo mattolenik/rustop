@@ -20,7 +20,7 @@ Interfaces beyond the plan
 - `rustop_common::dialog::files::{local_time, unix_seconds}` are public now, for the date groups. Task 7 was to publish `local_time`.
 
 Limits
-- `shortcut:` a pane sorts on the caller's thread. 200 000 files, release build: a listing 340 ms, a filter's letter 40 ms, grouping by kind 470 ms. If the worker calls `order::sort` with the pane's sort before it answers, the pane's own pass over a list by name has little left to do.
+- `shortcut:` a pane sorts on the caller's thread. 200 000 files, release build: a listing 340 ms, a filter's letter 40 ms, grouping by kind 470 ms. If the worker calls `order::sort` with the pane's sort before it answers, the pane's own pass over a list by name has little left to do. (since changed: Task 20 has the worker put a listing in the pane's order, and a folder of more than 5 000 in another order on a thread of its own.)
 - A reload drops the folders' counts (`items`) until they are counted again.
 - `selected()` walks every entry (28 ms with 200 000 selected): keep its answer for a frame rather than call it per row.
 
@@ -55,7 +55,7 @@ Interfaces beyond the plan, or changed
 - `main.rs` still has `#[allow(dead_code)]` on all four model modules: each has parts nothing calls yet (`entry::read`; sort keys and groups; the pane's selection, filter and type-ahead; the places that are not folders).
 
 Limits
-- `shortcut:` only the first path of a launch; every view is the list; Open goes into one folder and does nothing for files; one window, by the template's lock.
+- `shortcut:` only the first path of a launch; every view is the list; Open goes into one folder and does nothing for files; one window, by the template's lock. (since changed: every path of a launch is shown, there are three views, files open with their applications, and a launch can have a window of its own.)
 - The status row calls `Pane::selected()` once a frame, which walks every entry whenever something is selected.
 - Measured off screen, release build: 95 MB at Home, 176 MB with 203 000 entries, 447 MB with a million; 0.0 % idle; a million files took long enough to see "Reading this folder…".
 - The row under a pointer that does not move keeps its old hover fill for a frame after the entries change.
@@ -302,7 +302,7 @@ Decisions beyond the plan
 - file-preview's `chooser.rs` is gone: what was left was one call, which `ui.rs` makes.
 - The tests' private bus is one file, `rustop-common/tests/bus/mod.rs`, which file-explorer's tests include by its path.
 - **`icons::app_dirs` now has every folder of `$XDG_DATA_DIRS`** (it was woodhouse's, moved): `gio mime` also names Flatpak's applications, which the two folders it had did not hold. The bar, the notifications, the volume panel and the dialogs so find those entries too.
-- **One connection for all of file-explorer's portals**, made and registered at the first use: the portal knows a program by its connection. `register()` only does that early; nothing needs to call it. `choose_folder` has a connection of its own, not registered.
+- **One connection for all of file-explorer's portals**, made and registered at the first use: the portal knows a program by its connection. `register()` only does that early; nothing needs to call it. `choose_folder` has a connection of its own, not registered. (since changed: review round 1 has `main` call `register()` when the program starts, on a thread, as the design's portals table has it; a connection that is made anew later is still registered at its first use.)
 - A portal's answer 1 (cancelled) is `Ok`; 2 is an error's text.
 - `print` opens the file to read, since it is read from that descriptor; the others only name it (`O_PATH`).
 - `gio launch FILE -- PATHS` is right as long as the paths are absolute (read in glib 2.90.2's `goption.c`): before one that starts with `-` the `--` would itself be passed on as a file.
@@ -499,7 +499,7 @@ For the merge
 - `App::space_left` takes its room off the status row before `status::show` is called, which is unchanged.
 
 Limits
-- `shortcut:` a locked volume only says "is locked"; the unlock sheet belongs in `App::open_volume`.
+- `shortcut:` a locked volume only says "is locked"; the unlock sheet belongs in `App::open_volume`. (since changed: a locked volume asks for its password in a sheet.)
 - A mount UDisks2 does not know (sshfs, NFS) appears and goes only when the window gets the focus.
 - A volume mounted elsewhere (`/srv`, `~/disk`) is `in_use_by_system`, so it is not listed, and a pane on it stays on the empty folder when it is unmounted.
 - Closing the window while it ejects: the call that runs is finished by UDisks2, those after it (eject, power off) are not made.
@@ -551,7 +551,7 @@ Interfaces beyond the plan, or changed
 - For Task 19: nothing holds off sleep or notifies yet. `App::begin` and `App::finished` are where a job starts and ends.
 
 Limits
-- `shortcut:` F2 with several selected does nothing (Task 11).
+- `shortcut:` F2 with several selected does nothing (Task 11). (since changed: Task 11 made it the sheet that renames several.)
 - `shortcut:` an undo or redo cancelled part-way: what it had done can be done again, and what was left of it is forgotten; the status row says so ("Undo was cancelled part-way: what is left can no longer be undone").
 - `shortcut:` a name that is no text is renamed as the text the field shows: where part of it is kept, the bytes shown as � become that character.
 - An undo that is refused every time (its files are gone, say) stays on top of its stack.
@@ -774,7 +774,7 @@ Interfaces
 - **`rustop_common::write_atomic`** has a number of its own in each call's temporary name (`file.<pid>.<n>.tmp`). That a loser no longer removes the winner's temporary file was not enough: each call also removes what is at that name before it makes its own, so two threads could take each other's half-written file away.
 
 Limits
-- **Not there yet: "Extract to…" and Properties' "Opens with" with Change…**: they need the folder chooser and the choosing of applications from the other line of work. A `shortcut:` comment stands where each goes (`ui/menu.rs`, `ui/sheets/properties.rs`).
+- **Not there yet: "Extract to…" and Properties' "Opens with" with Change…**: they need the folder chooser and the choosing of applications from the other line of work. A `shortcut:` comment stands where each goes (`ui/menu.rs`, `ui/sheets/properties.rs`). (since changed: both are there since the last merge: "Extract to…" asks the folder chooser, and Properties shows what a type opens with and has Change….)
 - `shortcut:` several archives are unpacked all at once.
 - `mime::sniff` calls a script `application/x-shellscript`, which the MIME database here calls `text/x-shellscript`: a script without an extension shows the bare type and has no description. The other line of work has tests with that name, so it is to be changed after the merge.
 - Permissions applied to a folder that is still being copied are replaced by the original's when its copy ends.
@@ -820,8 +820,8 @@ Interfaces
 - The two temporary names in `thumbs.rs` have a number each.
 
 For the merge with the other line of work
-- `Cmd::OpenInNewWindow` is to ask for `Req::NewWindow(Some(folder))`; a `shortcut:` comment in `ui/menu.rs` says where its entry goes.
-- **"Open with one click" and "Terminal" are saved, and do nothing until then**: what reads them is on that side.
+- `Cmd::OpenInNewWindow` is to ask for `Req::NewWindow(Some(folder))`; a `shortcut:` comment in `ui/menu.rs` says where its entry goes. (since changed: "Open in new window" is in an item's menu, and asks for it.)
+- **"Open with one click" and "Terminal" are saved, and do nothing until then**: what reads them is on that side. (since changed: both do what they say since the last merge.)
 
 For the manual
 - The program reads its table of mounts from the file `$FILE_EXPLORER_MOUNTS` names, if that is set (`/dev/null`: no mounts).
@@ -1067,3 +1067,45 @@ Limits
 - Two panes at one huge folder in two orders: one of them shows it unordered for a moment after each reading.
 
 Not checked: a cold disk; the textures' memory, which is the graphics driver's and not in these numbers; the wait of the preview's icon on a mount that hangs, on screen (a test has it).
+
+## Review round 1: the user's data and the shared library
+
+What a review of the whole program found in the operations, the Trash and `rustop-common`, and what was decided. The other half of the round (the window's own files) has a section of its own.
+
+The user's data
+- **A-1, A-6: a job never replaces, merges into or goes into what it placed itself.** One place each in `ops/run.rs`: `Run::own` has the device and inode of everything the job put where the user's things go (so it is the file system that says whether two names are one thing: no lowercase guess, and FAT's `README`/`readme` are met as they are), `Run::made` those of the folders it made. Something of `own` in the way gets the newcomer a second name (`names::both`) without a question, whatever was answered "for all the rest", and `Done::kept` counts them: the status row says "N kept under another name". A folder of `made` met as a source is left out and said. What a later Replace puts at a path that is in `fresh` takes that entry out, so Undo puts no wrong file back. Renaming several (`stops`) is as it was: a taken name ends it.
+- **A-2: a trashed item is its record, not its name.** `trash::Item::record` is the device, inode and time of writing (to the nanosecond) of its `.trashinfo`, from the listing (through `Entry::record`) or from `put`. `Held::of` is where every act on an item begins, and answers `None` when that is no longer the item's record or there is no such trash: Restore, Undo of a trashing and a drag out of the Trash then say "it is no longer in the Trash" (`trash::GONE`) and ask nothing; Delete for good says it too; Empty Trash says nothing, since what came since is to stay. `trash::remove` answers whether it removed. `Record` (for another program's drag) has the same three-part identity. Empty Trash does not clear undo entries: they say so when they are run.
+- **A-3:** in a move to another file system the original is removed only if its device, inode, size and time are those read before the copy; else it stays and is listed ("it changed while it was copied").
+- **A-4:** a job's thread has 64 MiB of stack (`ops::STACK`); `trash::walk` goes 20 000 folders deep and then fails with an error (`DEEPEST`). The other descents are loops already (`look::sum`, `copy::count`, `trash::disk_size`, the search). A copy is bounded by the 4096 bytes of a path.
+- **A-5:** `trash::no_mounts` is stepped like the rest (Pause, Cancel), and passes over a folder that may not be read; so does Compress's look, where `bsdtar` then says what it could not read.
+- **A-7:** `copy::mode`: setuid and setgid are kept only on a copy of the user's own file.
+- **A-8:** the file system a move goes to is that of the nearest folder that is there.
+- **A-9:** where a job is is reported before anything is done there (so the tests' `until` now also looks every 20 ms: the first report takes the window's wake for a quarter of a second); `bsdtar`, and every command of `rustop_common::run` (the thumbnailers), is killed by the system when the thread that runs it is gone (`PR_SET_PDEATHSIG`); `directorysizes` has a lock for each trash and is rewritten once after many items are deleted (`trash::forget_sizes`, which drops every line of a folder that is gone); a record is synced before its file is moved; Trash, Delete and Move leave out what lies in another of their sources (`run::outermost`: in the engine, so every caller has it); `Roots::uid` is gone.
+- **C-5:** sums of sizes saturate (`look::sum`, `copy::count`, a job's bytes, Compress's, `trash::disk_size`).
+
+The shared library
+- **C-1:** `icons::load` gives usvg a resolver that reads no path an `<image href>` names; `data:` pictures are drawn. It reads only a plain file of at most 64 MiB (`icons::LARGEST`, which `dialog::picture` now takes from there). Looked for the same elsewhere: usvg reads files nowhere else (no external `<use>`, no fonts without the `text` feature); a desktop file's `Icon=` path is the case the size limit is for; the text preview, the type by first bytes, `.hidden` and the Trash's records all check for a plain file first; archives are not looked into.
+- **C-6:** `places::NETWORK` has smb3, fuse.rclone, davfs, 9p and ceph too. In the picker's and the explorer's sidebar such a mount is a device wherever it is mounted.
+- **C-7:** `portal::request` ends with "the portal went away" when the portal's name loses its owner; `icons::data_dirs` serves thumbnailers and the types' database; a thumbnailer's temporary file older than an hour is cleared when a window's thumbnail thread starts (there is no other cleaning of the cache).
+- **D-4:** the picker's typed path uses `find_as(.., broken: false)`; `find` keeps the explorer's answer.
+- **D-5:** `in_data_dirs` always has `/usr/share/<sub>`.
+- **D-7:** a thumbnailer is installed if `apps::installed` says so (the execute bit).
+
+Outside the program
+- **D-1:** the launcher entry has no `MimeType`. **D-6:** `make install` writes `rustop-mimeapps.list` only where there is none and `PREFIX` is `~/.local`.
+- **D-2:** `trash::restore` is gone; its tests run `Op::Restore` (a helper in the Trash's tests answers every question with Skip). The one about folders left behind now fails its restore with a pipe that is to be copied to another file system.
+- **D-3:** `allow(dead_code)` stays only on `pane` and `volumes`, for the window's fixes. `portal::register` is called by `main` on a thread.
+- **D-8:** one test folder type (`crate::tests::Dir`) for `look`, `thumbs` and `properties`; `parse_passwd` is private; `wayland-client`'s `system` in place of the `wayland-backend` line.
+- **T20-6:** a fresh build of the crate and its example, by `cargo test -p file-explorer` and by `make test`, prints no warning; nothing was changed for it.
+
+Touched in the window's files, each because a type or a result of this side's changed: `entry.rs` (the field `Entry::record` and its `None` in `bare`), `ui/drag.rs` (`record: None` in a test's `Item`), `ui/jobs.rs` (the three lines that say `Done::kept`).
+
+Limits that remain (each also in the manual, or a `shortcut:`)
+- Between the look at a record, or at a moved file, and what is then done by its name there is an instant in which another program can change it.
+- Two records written to one reused inode within one tick of the clock are taken for one.
+- Deleting needs an open file for each folder on the way down, so the limit of open files (often 1024) ends it before 20 000 does, with an error.
+- A program that `bsdtar` starts itself is not killed with it; `rg` (in `search.rs`) has no such signal yet.
+- A PNG named by a desktop file's `Icon=` is decoded at whatever size it claims.
+- Undo entries of what Empty Trash removed stay, and say "it is no longer in the Trash" when run.
+
+Not checked: FAT and exFAT themselves (the test folds names on a tmpfs, in a mount namespace); a power cut; drag and drop off screen after the `wayland-client` change (the feature set is the same, and the drag tests pass); the manual's lines about what the other half of this round changes.
