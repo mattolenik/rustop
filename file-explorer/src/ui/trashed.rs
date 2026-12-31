@@ -50,19 +50,37 @@ impl App {
         self.is_trashed(pane.place()) || pane.place().folder().is_none() && pane.selected().into_iter().any(inside)
     }
 
+    /// Whether files are not opened where they lie: what a trash lists, and what a search found in one. In a trashed
+    /// folder that is looked into they open as anywhere.
+    pub(super) fn shut(&self) -> bool {
+        self.in_trash() && self.tabs.pane().place().folder().is_none()
+    }
+
+    /// Says so of so many files, if they are `shut`; then the answer is true.
+    pub(super) fn kept_shut(&mut self, files: usize) -> bool {
+        if files == 0 || !self.shut() {
+            return false;
+        }
+        self.say(if files == 1 { "Restore it to open it" } else { "Restore them to open them" }.into());
+        true
+    }
+
     /// What a command does in the Trash where that is not what it does elsewhere. False if it is the same.
     pub(super) fn run_in_trash(&mut self, cmd: &Cmd) -> bool {
         if !self.in_trash() {
             return false;
         }
+        let listing = *self.tabs.pane().place() == Place::Trash;
         match cmd {
-            Cmd::Open if self.chosen_folder().is_none() => match self.tabs.pane().selected().len() {
-                0 => {}
-                1 => self.say("Restore it to open it".into()),
-                _ => self.say("Restore them to open them".into()),
-            },
-            Cmd::Trash | Cmd::Delete if *self.tabs.pane().place() == Place::Trash => self.delete_trashed(),
-            Cmd::NewFolder | Cmd::NewFile(_) | Cmd::NewFolderWithSelection | Cmd::Rename | Cmd::Duplicate | Cmd::MakeLink | Cmd::MoveToOther | Cmd::Cut | Cmd::Paste | Cmd::Trash | Cmd::Delete | Cmd::Compress | Cmd::ExtractHere => {
+            // (Open itself is `open_entries`'s to refuse, to which Quick Look's Enter comes too. A drag out of the
+            // listing is a restore, and out of a trashed folder a copy: `App::drag`. Copy to… copies out.)
+            Cmd::OpenWith(_) | Cmd::OpenWithOther | Cmd::Email | Cmd::Print => return self.kept_shut(self.tabs.pane().selected().len()),
+            Cmd::OpenTerminal if self.is_trashed(self.tabs.pane().place()) => self.say("A terminal is not opened in the Trash".into()),
+            Cmd::OpenTerminal => return false,
+            Cmd::Trash | Cmd::Delete if listing => self.delete_trashed(),
+            // To another place than it was in: that is what Restore is for.
+            Cmd::MoveTo if listing => self.say("Use Restore to move it out of the Trash".into()),
+            Cmd::NewFolder | Cmd::NewFile(_) | Cmd::NewFolderWithSelection | Cmd::Rename | Cmd::Duplicate | Cmd::MakeLink | Cmd::MoveToOther | Cmd::MoveTo | Cmd::Cut | Cmd::Paste | Cmd::Trash | Cmd::Delete | Cmd::Compress | Cmd::ExtractHere => {
                 self.say("What is in the Trash can't be changed: restore it first".into());
             }
             Cmd::Bookmark => self.say("What is in the Trash can't be a bookmark".into()),

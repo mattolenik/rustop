@@ -103,7 +103,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     // Of several, the files.
     let files = pane.selected().iter().any(|&i| pane.entries()[i].kind != Kind::Folder);
     let mut open = vec![item_if(folder || files, "Open", Cmd::Open)];
-    if *pane.place() != Place::Trash {
+    if !app.shut() {
         open.push(open_with(app));
     }
     open.push(item_if(folder, "Open in new tab", Cmd::OpenInNewTab));
@@ -125,6 +125,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
             change.push(item("Restore", Cmd::Restore));
             remove.push(item("Delete…", Cmd::Delete));
         }
+        change.push(item("Copy to…", Cmd::CopyTo));
         change.extend(other.then(|| item("Copy to the other pane", Cmd::CopyToOther)));
     } else {
         clip = vec![item("Cut", Cmd::Cut), item("Copy", Cmd::Copy), item_if(app.can_paste(), "Paste", Cmd::Paste), item("Copy path", Cmd::CopyPath)];

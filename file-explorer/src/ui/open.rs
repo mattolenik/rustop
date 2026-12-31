@@ -3,7 +3,7 @@
 //! for a person, and an application that does not start for seconds.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -17,7 +17,7 @@ use super::{App, FAILED};
 use crate::apps::{self, Apps};
 use crate::entry::Kind;
 use crate::mime;
-use crate::ops::{self, Op};
+use crate::ops::Op;
 use crate::place::Place;
 use crate::portal;
 
@@ -99,14 +99,17 @@ pub struct Choice {
     pub icon: Option<TextureHandle>,
 }
 
+/// What is started once a folder is chosen for it.
+type Into = Box<dyn FnOnce(&Path) -> Vec<Op> + Send>;
+
 /// What the threads have to say.
 enum Told {
     Failed(String),
     /// No application is known for these.
     Undecided(Vec<PathBuf>),
     Closed(Dialog),
-    /// These go into the folder that was chosen.
-    Into(fn(Vec<(PathBuf, PathBuf)>) -> Op, Vec<PathBuf>, PathBuf),
+    /// A folder was chosen: what is to be done with it.
+    Into(Into, PathBuf),
     /// For the menu with this number.
     Offered(u64, Vec<Choice>),
 }
@@ -209,12 +212,6 @@ pub(super) fn choices(desktop: &Desktop, ctx: &egui::Context, files: &[PathBuf],
 }
 
 impl App {
-    /// What is selected, or none of it in the Trash: what is there is deleted or restored there.
-    fn selected_outside_trash(&self) -> Vec<PathBuf> {
-        let pane = self.tabs.pane();
-        if *pane.place() == Place::Trash { Vec::new() } else { pane.selected_paths() }
-    }
-
     /// Has it done on a thread of its own, which tells what comes of it.
     fn aside(&self, work: impl FnOnce(&Desktop, &dyn Fn(Told)) + Send + 'static) {
         let (ctx, desktop, tell) = (self.ctx.clone(), self.opening.desktop.clone(), self.opening.tell.clone());
@@ -248,7 +245,11 @@ impl App {
                 }
                 Told::Undecided(files) => self.choose_app(files),
                 Told::Closed(which) => drop(self.opening.open.remove(&which)),
-                Told::Into(op, paths, folder) => drop(self.start(op(ops::into(&paths, &folder)))),
+                Told::Into(ops, folder) => {
+                    for op in ops(&folder) {
+                        self.start(op);
+                    }
+                }
                 Told::Offered(menu, choices) if menu == self.opening.menu.load(Ordering::Relaxed) => self.opening.offered = Some(choices),
                 Told::Offered(..) => {}
             }
@@ -264,9 +265,11 @@ impl App {
         {
             return self.go(Place::Folder(entries[*i].path.clone()));
         }
-        if *self.tabs.pane().place() == Place::Trash && !which.is_empty() {
-            return self.say("Restore it to open it".into());
+        // Not what the Trash lists.
+        if self.kept_shut(which.len()) {
+            return;
         }
+        let entries = self.tabs.pane().entries();
         let files: Vec<PathBuf> = which.iter().map(|&i| &entries[i]).filter(|e| e.kind != Kind::Folder).map(|e| e.path.clone()).collect();
         match (files.is_empty(), which.is_empty()) {
             (false, _) => self.open_files(files, How::Default),
@@ -316,7 +319,7 @@ impl App {
 
     /// What is selected, with this application, or with one that the person chooses.
     pub(super) fn open_with(&mut self, app: Option<String>) {
-        let files = self.selected_outside_trash();
+        let files = self.tabs.pane().selected_paths();
         if !files.is_empty() {
             self.open_files(files, app.map_or(How::Choose, How::With));
         }
@@ -326,7 +329,9 @@ impl App {
     pub(super) fn offer_apps(&mut self) {
         let menu = self.opening.menu.fetch_add(1, Ordering::Relaxed) + 1;
         self.opening.offered = None;
-        let (now, files, ctx) = (self.opening.menu.clone(), self.selected_outside_trash(), self.ctx.clone());
+        // (What is not opened where it lies has no such menu.)
+        let files = if self.shut() { Vec::new() } else { self.tabs.pane().selected_paths() };
+        let (now, ctx) = (self.opening.menu.clone(), self.ctx.clone());
         if !files.is_empty() {
             self.aside(move |desktop, tell| {
                 if let Some(choices) = choices(desktop, &ctx, &files, || now.load(Ordering::Relaxed) == menu) {
@@ -349,14 +354,21 @@ impl App {
 
     /// What is selected now, copied or moved into a folder that the person chooses. `verb`: "Copy" or "Move".
     pub(super) fn send_to(&mut self, verb: &str, op: fn(Vec<(PathBuf, PathBuf)>) -> Op) {
-        let paths = self.selected_outside_trash();
+        let pane = self.tabs.pane();
+        // Each by the name shown: in the Trash the file's own can be another.
+        let (paths, names): (Vec<PathBuf>, Vec<PathBuf>) = pane.selected().into_iter().map(|i| &pane.entries()[i]).map(|e| (e.path.clone(), PathBuf::from(&e.name))).unzip();
         if paths.is_empty() {
             return;
         }
-        let title = format!("{verb} {} to", counted(&paths));
+        let title = format!("{verb} {} to", counted(&names));
+        self.choose_folder(title, move |folder| vec![op(paths.into_iter().zip(names).map(|(path, name)| (path, folder.join(name))).collect())]);
+    }
+
+    /// Asks for a folder in the desktop's dialog, which begins in the folder shown or searched; `ops` are then started.
+    pub(super) fn choose_folder(&mut self, title: String, ops: impl FnOnce(&Path) -> Vec<Op> + Send + 'static) {
         let start = self.tabs.pane().place().base().map(ToOwned::to_owned);
         self.dialog(Dialog::Folder, move |desktop, tell| match (desktop.ask)(Ask::Folder(title, start)) {
-            Ok(Some(folder)) => tell(Told::Into(op, paths, folder)),
+            Ok(Some(folder)) => tell(Told::Into(Box::new(ops), folder)),
             Ok(None) => {}
             Err(e) => tell(Told::Failed(e)),
         });

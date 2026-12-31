@@ -210,6 +210,82 @@ fn a_file_in_the_trash_is_not_opened_and_a_folder_is_looked_into() {
 }
 
 #[test]
+fn in_the_trash_what_opens_is_refused_and_what_copies_out_is_not() {
+    use super::trashed::{held, trash_folder, trashed};
+    // Two of one name, so that the second has another in the Trash; and a folder.
+    let mut w = trashed("open-gate", &["a.txt", "sub"]);
+    fs::write(w.home.join("a.txt"), "second").unwrap();
+    trash::put(&w.home.join("a.txt"), &trash::Roots::of(&w.app.roots), std::time::SystemTime::now()).unwrap();
+    until(&mut w, "all are listed", |app| app.tabs.pane().entries().len() == 3);
+    let desktop = Standin::new(&mut w);
+    let second = w.app.tabs.pane().entries().iter().position(|e| e.path.ends_with("a 2.txt")).unwrap();
+    let refused = |w: &mut Window, cmd: Cmd, why: &str| {
+        w.app.said = None;
+        w.run(cmd.clone());
+        assert_eq!((said(w), w.app.jobs.len()), (why, 0), "{cmd:?}");
+    };
+    w.app.tabs.pane_mut().click(second, Default::default());
+    for cmd in [Cmd::OpenWith("edit".into()), Cmd::OpenWithOther, Cmd::Email, Cmd::Print] {
+        refused(&mut w, cmd, "Restore it to open it");
+    }
+    refused(&mut w, Cmd::MoveTo, "Use Restore to move it out of the Trash");
+    refused(&mut w, Cmd::OpenTerminal, "A terminal is not opened in the Trash");
+    // A double click, and Enter in Quick Look.
+    let row = row(&mut w, "a.txt");
+    for _ in 0..2 {
+        w.button(row, PointerButton::Primary, true, NONE);
+        w.button(row, PointerButton::Primary, false, NONE);
+    }
+    assert_eq!(said(&w), "Restore it to open it");
+    w.app.said = None;
+    w.app.tabs.pane_mut().click(second, Default::default());
+    w.press(NONE, Key::Space);
+    w.draw(Vec::new(), NONE);
+    assert!(w.app.quick.is_some());
+    w.press(NONE, Key::Enter);
+    assert_eq!((said(&w), w.app.quick.is_none()), ("Restore it to open it", true));
+    desktop.none(&mut w);
+    // Its menu has no Open with, and looks for no applications.
+    w.app.offer_apps();
+    desktop.none(&mut w);
+    assert!(!offered_at_all(&w));
+
+    // Copy to… copies out, under the name it had; the Trash keeps what it has.
+    fs::create_dir(w.home.join("out")).unwrap();
+    *desktop.answer.lock().unwrap() = Ok(Some(w.home.join("out")));
+    w.app.tabs.pane_mut().click(second, Default::default());
+    w.run(Cmd::CopyTo);
+    assert_eq!(desktop.asked(&mut w, 1), [Ask::Folder("Copy “a.txt” to".into(), None)]);
+    until(&mut w, "it is copied", |app| app.running() == 0 && app.roots.home.join("out/a.txt").is_file());
+    assert_eq!((fs::read_to_string(w.home.join("out/a.txt")).unwrap(), held(&w)), ("second".into(), (3, 3)));
+
+    // In a trashed folder that is looked into, files open as anywhere; nothing is moved out of it, and no terminal opens.
+    select(&mut w, &["sub"]);
+    w.press(NONE, Key::Enter);
+    let inside = trash_folder(&w).join("files/sub");
+    assert_eq!(w.app.tabs.pane().place(), &Place::Folder(inside.clone()));
+    select(&mut w, &["f.txt"]);
+    w.press(NONE, Key::Enter);
+    assert_eq!(desktop.asked(&mut w, 1), [Ask::Launch("edit".into(), vec![inside.join("f.txt")])]);
+    w.run(Cmd::OpenWith("view".into()));
+    assert_eq!(desktop.asked(&mut w, 1), [Ask::Launch("view".into(), vec![inside.join("f.txt")])]);
+    w.run(Cmd::Email);
+    assert_eq!(desktop.asked(&mut w, 1), [Ask::Email(vec![inside.join("f.txt")])]);
+    until(&mut w, "the dialog is closed", |app| app.opening.idle());
+    refused(&mut w, Cmd::MoveTo, "What is in the Trash can't be changed: restore it first");
+    refused(&mut w, Cmd::OpenTerminal, "A terminal is not opened in the Trash");
+    w.run(Cmd::CopyTo);
+    assert_eq!(desktop.asked(&mut w, 1), [Ask::Folder("Copy “f.txt” to".into(), Some(inside.clone()))]);
+    until(&mut w, "it is copied too", |app| app.running() == 0 && app.roots.home.join("out/f.txt").is_file());
+    assert!(inside.join("f.txt").is_file());
+}
+
+/// Whether the selection's menu has Open with ▸.
+fn offered_at_all(w: &Window) -> bool {
+    menu::context(&w.app, true).iter().any(|item| matches!(item, menu::MenuItem::Sub(label, _) if label == "Open with"))
+}
+
+#[test]
 fn looking_for_applications_stops_with_its_menu_and_once_there_can_be_none() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static ASKED: AtomicUsize = AtomicUsize::new(0);

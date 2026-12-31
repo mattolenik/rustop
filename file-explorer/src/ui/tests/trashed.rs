@@ -21,18 +21,18 @@ fn question(w: &Window) -> String {
     }
 }
 
-fn trash_folder(w: &Window) -> PathBuf {
+pub(super) fn trash_folder(w: &Window) -> PathBuf {
     w.home.parent().unwrap().join("Trash")
 }
 
 /// How many names the Trash's `files` and `info` have.
-fn held(w: &Window) -> (usize, usize) {
+pub(super) fn held(w: &Window) -> (usize, usize) {
     let count = |sub: &str| fs::read_dir(trash_folder(w).join(sub)).into_iter().flatten().count();
     (count("files"), count("info"))
 }
 
 /// Trashes these as another program would, each so many seconds after the one before, and shows the Trash.
-fn trashed(tag: &str, paths: &[&str]) -> Window {
+pub(super) fn trashed(tag: &str, paths: &[&str]) -> Window {
     let mut w = Window::new(tag, &[]);
     let roots = trash::Roots::of(&w.app.roots);
     assert_eq!(roots.home, trash_folder(&w));
@@ -170,7 +170,7 @@ fn what_is_in_the_trash_is_not_changed() {
     let main = |w: &Window| labels(&menu::main(&w.app)).contains(&"New folder".to_string());
     assert!(!main(&w));
     select(&mut w, &["a.txt"]);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab (off)", "Quick Look", "-", "Copy", "Copy path", "-", "Restore", "-", "Delete…", "-", "Properties"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab (off)", "Quick Look", "-", "Copy", "Copy path", "-", "Restore", "Copy to…", "-", "Delete…", "-", "Properties"]);
     w.press(NONE, Key::Enter);
     assert_eq!(said(&w), "Restore it to open it");
     let refused = [Cmd::NewFolder, Cmd::NewFile(None), Cmd::NewFolderWithSelection, Cmd::Rename, Cmd::Duplicate, Cmd::MakeLink, Cmd::MoveToOther, Cmd::Cut, Cmd::Paste, Cmd::Compress, Cmd::ExtractHere];
@@ -196,7 +196,7 @@ fn what_is_in_the_trash_is_not_changed() {
     assert_eq!((said(&w), w.bookmarks()), ("What is in the Trash can't be a bookmark", String::new()));
     assert_eq!(labels(&menu::context(&w.app, false)), [&sort[..], &["-", "Properties"]].concat());
     select(&mut w, &["f.txt"]);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸", "Open in new tab (off)", "Quick Look", "-", "Copy", "Copy path", "-", "Properties"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸", "Open in new tab (off)", "Quick Look", "-", "Copy", "Copy path", "-", "Copy to…", "-", "Properties"]);
     refuses(&mut w, &refused);
     refuses(&mut w, &[Cmd::Trash, Cmd::Delete]);
     assert!(w.app.jobs.is_empty() && trash_folder(&w).join("files/sub/f.txt").is_file());
