@@ -3,13 +3,18 @@
 
 mod columns;
 mod devices;
+mod act;
+mod clip;
 mod grid;
 mod items;
+mod jobs;
 mod list;
 mod menu;
 mod preview;
 mod quicklook;
 mod search;
+mod rename;
+mod sheets;
 mod sidebar;
 mod status;
 mod tabs;
@@ -30,12 +35,15 @@ use crate::args::Launch;
 use crate::cmd::{self, Cmd};
 use crate::entry::{Entry, Kind};
 use crate::mime;
+use crate::names;
+use crate::ops::Op;
 use crate::order::{Sort, SortKey};
 use crate::pane::{self, Pane, Scroll, View};
 use crate::place::Place;
 use crate::settings::{self, Saver, Settings, State};
 use crate::tabs::Tabs;
 use crate::thumbs::Thumbs;
+use crate::trash;
 use crate::watch::Watcher;
 use crate::worker::{self, Edit, Found, Reply, Req, Requests};
 
@@ -99,6 +107,32 @@ pub struct App {
     devices: devices::Devices,
     /// How long the status row says what it says now.
     news: Duration,
+    /// The operations that run, and those that ended with something to say.
+    jobs: Vec<jobs::Row>,
+    /// What undoes the last operations, the latest last, and what does those undone again.
+    undo: Vec<Op>,
+    redo: Vec<Op>,
+    /// Where the trashes are, looked up for each job. Tests have their own.
+    trash: Box<dyn Fn() -> trash::Roots>,
+    /// What is asked over the window.
+    sheet: Option<sheets::Sheet>,
+    /// The jobs are being stopped, and the window closes once they have ended.
+    closing: bool,
+    /// What a job made a moment ago, to be put into rename once it is listed.
+    to_rename: Option<(PathBuf, Instant)>,
+    /// The files New file offers, and whether a menu was open in the frame before: they are read as one opens.
+    templates: Vec<PathBuf>,
+    menus: bool,
+    /// Which sheet this is, counted, and when it came, by egui's clock: each is another to egui, and none is
+    /// answered in its first moment.
+    sheet_opened: (u64, f64),
+    /// What the status row says is of something Undo takes back: it ends in a button for that.
+    offers_undo: bool,
+    /// There are files on the clipboard, as far as is known.
+    pasteable: bool,
+    /// How often a text was asked for to paste into a field, and the one that is under way.
+    texts_asked: u64,
+    field_paste: Option<clip::FieldPaste>,
 }
 
 /// Of a pane.
@@ -129,6 +163,8 @@ impl App {
     fn with(ctx: egui::Context, roots: Roots, cache: PathBuf, launch: Launch) -> App {
         // Ctrl with +, − and 0 are the icons' size, not egui's zoom of the whole window.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        // The only text to mark is a field's: with none focused Ctrl+C is the files'.
+        ctx.all_styles_mut(|style| style.interaction.selectable_labels = false);
         let settings = Settings::load(&roots.config);
         let state = State::load(&roots.state);
         let (requests, replies) = worker::spawn(ctx.clone(), roots.clone());
@@ -173,7 +209,7 @@ impl App {
         let devices = devices::Devices::new(&ctx);
         let saver = Saver::new(roots.state.clone());
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), trash: Box::new(trash::Roots::system), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None };
         app.ask(Req::Sidebar); // first: a folder can take long
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
@@ -318,6 +354,8 @@ impl App {
             }
             Cmd::RenameBookmark(folder) => self.sidebar.rename(&self.ctx, folder),
             Cmd::EditBookmarks(edit) => self.ask(Req::Bookmarks(edit)),
+            // Not while jobs run, unless they are to be stopped.
+            Cmd::Quit if self.running() > 0 => self.stop_first(),
             Cmd::Quit => self.ctx.send_viewport_cmd(ViewportCommand::Close),
             // shortcut: does nothing yet: the sheet that asks for the pattern is Task 11.
             Cmd::SelectMatching => {}
@@ -350,6 +388,22 @@ impl App {
             Cmd::OpenContaining => self.open_containing(),
             Cmd::OpenVolume { id, tab } => self.open_volume(&id, tab),
             Cmd::Eject(id) => self.eject(&id),
+            Cmd::NewFolder => self.make(|n| names::fresh("New folder", n), Op::NewFolder),
+            Cmd::NewFile(template) => self.new_file(template),
+            Cmd::Rename => self.rename(),
+            Cmd::Renamed(pane, step) => self.renamed(pane, step),
+            Cmd::Duplicate => self.beside(Op::Copy),
+            Cmd::MakeLink => self.beside(Op::Link),
+            Cmd::Trash => self.trash(),
+            Cmd::Delete => self.delete(),
+            Cmd::Undo => self.undo(),
+            Cmd::Redo => self.redo(),
+            Cmd::CopyToOther => self.across(Op::Copy),
+            Cmd::MoveToOther => self.across(Op::Move),
+            Cmd::Cut => self.hold(true),
+            Cmd::Copy => self.hold(false),
+            Cmd::Paste => self.paste(),
+            Cmd::CopyPath => self.copy_path(),
         }
     }
 
@@ -360,6 +414,10 @@ impl App {
         }
         // The search field if it is being typed in; then the filter; then the search.
         let typing = self.field.close(&self.ctx);
+        // A name being changed in place stays as it was.
+        if !typing && self.tabs.pane_mut().renaming.take().is_some() {
+            return;
+        }
         let pane = self.tabs.pane_mut();
         if pane.filtering && !typing {
             pane.filtering = false;
@@ -396,6 +454,7 @@ impl App {
 
     /// For the status row, while it is news.
     fn say(&mut self, what: String) {
+        self.offers_undo = false;
         (self.said, self.news) = (Some((what, Instant::now())), NEWS);
     }
 
@@ -601,6 +660,11 @@ impl App {
                 Reply::Previewed(path, facts) => self.preview.found(&path, facts),
                 Reply::Sidebar(listed) => self.sidebar_read(listed),
                 Reply::Failed(error) => self.say(error),
+                Reply::Templates(files) => self.templates = files,
+                Reply::Sides(from, to, sides) => self.sided(&from, &to, sides),
+                Reply::Clipboard(held) => self.held(&held),
+                Reply::Text(nth, text) => self.text_came(nth, text),
+                Reply::Pasted(chosen, shown, held, there) => self.pasted(chosen, shown, held, there),
             }
         }
         self.searched();
@@ -635,8 +699,9 @@ impl App {
 
     /// Does what the keys and the mouse's side buttons pressed since the last frame ask for.
     fn keys(&mut self) {
-        // An open menu takes the keys, Escape too.
-        if egui::Popup::is_any_open(&self.ctx) {
+        self.field_clip();
+        // An open menu takes the keys, Escape too; and so does a sheet, under which nothing does anything.
+        if egui::Popup::is_any_open(&self.ctx) || self.sheet.is_some() {
             return;
         }
         // A text field being typed in has keys of its own; a button reached with Tab only those that press it.
@@ -690,7 +755,8 @@ impl App {
             (field, rect) = rect.split_top_bottom_at_y((rect.top() + toolbar::HEIGHT + 2.0 * PAD).min(rect.bottom()));
             part(ui, "filter", field.shrink2(vec2(MARGIN, PAD)), |ui| self.filter_field(ui, i));
         }
-        part(ui, "view", rect.shrink2(vec2(INSET, 0.0)), |ui| self.view(ui, i, focused, cmds));
+        let keys = focused && self.sheet.is_none();
+        part(ui, "view", rect.shrink2(vec2(INSET, 0.0)), |ui| self.view(ui, i, keys, cmds));
     }
 
     /// The entries, or why there are none.
@@ -751,8 +817,9 @@ impl App {
             let mut asked = Vec::new();
             let id = self.tabs.shown().panes[i].id();
             part(ui, &format!("pane {id}"), rect, |ui| self.pane(ui, i, &mut asked));
-            // Without a press in it: a header pressed with Enter, say.
-            if !asked.is_empty() {
+            // Without a press in it: a header pressed with Enter, say. Not for a name's field that was left: that
+            // was for something elsewhere.
+            if asked.iter().any(|cmd| !matches!(cmd, Cmd::Renamed(..))) {
                 self.focus_pane(i);
             }
             cmds.extend(asked);
@@ -884,11 +951,13 @@ impl eframe::App for App {
 impl App {
     /// One frame: the worker's answers, the keys, and the window drawn.
     fn frame(&mut self, ui: &mut egui::Ui) {
-        // Bookmarks and mounts may have changed while the user was elsewhere.
+        // Bookmarks, mounts and the clipboard may have changed while the user was elsewhere.
         if ui.input(|i| i.events.contains(&Event::WindowFocused(true))) {
             self.ask(Req::Sidebar);
+            self.ask(Req::Clipboard);
         }
         self.receive();
+        self.jobs_frame(ui);
         if self.quick.is_none() {
             self.focus_pressed();
             self.keys();
@@ -916,6 +985,8 @@ impl App {
             }
             let (top, rest) = all.split_top_bottom_at_y(all.top() + toolbar::HEIGHT + 2.0 * PAD);
             let (middle, bottom) = rest.split_top_bottom_at_y((rest.bottom() - status::HEIGHT).max(rest.top()));
+            // The jobs' strip, between the view and the status row, while there are any.
+            let (middle, strip) = middle.split_top_bottom_at_y(middle.bottom() - jobs::height(&self.jobs, middle.height() / 2.0));
             part(ui, "toolbar", top.shrink2(vec2(MARGIN, PAD)), |ui| toolbar::show(ui, self.tabs.pane(), &self.roots.home, &mut self.location, &mut self.inside, &more, &mut self.field, &mut cmds));
             let area = self.side(ui, middle, &mut cmds);
             // Before the panes, so that its thumbnail is the first to be made.
@@ -923,8 +994,13 @@ impl App {
             self.panes(ui, area, &mut cmds);
             ui.painter().hline(all.x_range(), middle.top(), line);
             ui.painter().hline(all.x_range(), middle.bottom(), line);
+            if strip.height() > 0.0 {
+                part(ui, "jobs", strip, |ui| jobs::show(ui, &mut self.jobs));
+                ui.painter().hline(all.x_range(), strip.bottom(), line);
+            }
             let bottom = self.space_left(ui, bottom);
-            part(ui, "status", bottom, |ui| status::show(ui, self.tabs.pane(), self.said.as_ref().map(|(what, _)| what.as_str())));
+            let said = self.said.as_ref().map(|(what, _)| what.as_str());
+            part(ui, "status", bottom, |ui| status::show(ui, self.tabs.pane(), said, self.offers_undo, &mut cmds));
         });
         // While a button has the keyboard the arrows are still the view's, and Escape is a command:
         // egui would move the focus to the next button with the one and drop it with the other,
@@ -941,6 +1017,7 @@ impl App {
             ui.ctx().request_repaint(); // what they change was drawn before
         }
         cmds.into_iter().for_each(|cmd| self.run(cmd));
+        self.sheet(ui);
         self.drawn();
     }
 

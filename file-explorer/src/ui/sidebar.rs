@@ -28,6 +28,8 @@ pub struct Renaming {
     /// Its name when that began, and as typed so far.
     was: String,
     name: String,
+    /// A sheet lies over the field: it is left alone, and has the keyboard again when the sheet is gone.
+    covered: bool,
 }
 
 fn field_id() -> Id {
@@ -43,7 +45,7 @@ impl Sidebar {
         state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(mark.name.chars().count()))));
         state.store(ctx, field_id());
         ctx.memory_mut(|m| m.request_focus(field_id()));
-        self.renaming = Some(Renaming { path, was: mark.name.clone(), name: mark.name.clone() });
+        self.renaming = Some(Renaming { path, was: mark.name.clone(), name: mark.name.clone(), covered: false });
     }
 }
 
@@ -89,7 +91,7 @@ pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Pla
             let mut dragged = None;
             for (i, p) in bookmarks.iter().enumerate() {
                 if let Some(renaming) = bar.renaming.as_mut().filter(|renaming| renaming.path == p.path) {
-                    let (rect, typed) = name_field(ui, &mut renaming.name);
+                    let (rect, typed) = name_field(ui, renaming);
                     rows.push(rect);
                     if typed {
                         // Left as it was, it is not written: the name shown may be the folder's own.
@@ -212,14 +214,21 @@ fn go(row: &egui::Response, place: Place, cmds: &mut Vec<Cmd>) {
 }
 
 /// The name of a bookmark as a text field in its row, and whether it was left, with Enter or for
-/// something else. (Escape takes the field away before it is drawn.)
-fn name_field(ui: &mut egui::Ui, name: &mut String) -> (Rect, bool) {
+/// something else: not under a sheet, which takes the keyboard. (Escape takes the field away before it is drawn.)
+fn name_field(ui: &mut egui::Ui, renaming: &mut Renaming) -> (Rect, bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, row_height(ui)), Sense::hover());
     let mut left = false;
     ui.scope(|ui| {
         frame::outline(ui);
-        let field = egui::TextEdit::singleline(name).id(field_id()).margin(vec2(7.0, 3.0)).align(egui::Align2::LEFT_CENTER);
-        left = ui.put(rect, field).lost_focus();
+        let field = egui::TextEdit::singleline(&mut renaming.name).id(field_id()).margin(vec2(7.0, 3.0)).align(egui::Align2::LEFT_CENTER);
+        let field = ui.put(rect, field);
+        if super::sheets::over(ui.ctx()) {
+            renaming.covered = true;
+        } else if std::mem::take(&mut renaming.covered) {
+            field.request_focus();
+        } else {
+            left = field.lost_focus();
+        }
     });
     (rect, left)
 }

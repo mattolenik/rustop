@@ -170,8 +170,8 @@ fn show(ui: &mut egui::Ui, pane: &mut Pane, id: Id, middle: f32, keys: bool, own
                 Row::Header(title) => drop(cell(ui, rect(n).shrink2(vec2(PAD, 0.0)), title, t.dim, false)),
                 Row::Item(i) => {
                     let e = &pane.entries()[*i];
-                    let hit = row(ui, rect(n), side, items::id(id, e), e, pane.is_selected(*i), own, icons);
-                    drawn.push(Drawn { index: *i, rect: rect(n), hit, label: e.name.to_string_lossy().into_owned() });
+                    let (hit, name) = row(ui, rect(n), side, items::id(id, e), e, pane.is_selected(*i), own, icons);
+                    drawn.push(Drawn { index: *i, rect: rect(n), hit, label: e.name.to_string_lossy().into_owned(), name });
                 }
             }
         }
@@ -182,9 +182,9 @@ fn show(ui: &mut egui::Ui, pane: &mut Pane, id: Id, middle: f32, keys: bool, own
 }
 
 /// Paints one entry in `rect`. The answer is what selects it: a folder's whole row, which leads on, and
-/// of a file the icon and the name.
+/// of a file the icon and the name; and all the room the name has.
 #[allow(clippy::too_many_arguments)]
-fn row(ui: &egui::Ui, rect: Rect, side: f32, id: Id, e: &Entry, selected: bool, own: bool, icons: &mut Icons) -> Rect {
+fn row(ui: &egui::Ui, rect: Rect, side: f32, id: Id, e: &Entry, selected: bool, own: bool, icons: &mut Icons) -> (Rect, Rect) {
     let t = cur();
     let before = ui.ctx().read_response(id);
     let hovered = before.as_ref().is_some_and(|r| r.hovered());
@@ -205,8 +205,8 @@ fn row(ui: &egui::Ui, rect: Rect, side: f32, id: Id, e: &Entry, selected: bool, 
         response.on_hover_text(&*name);
     }
     if !folder {
-        return Rect::from_x_y_ranges(square.left()..=drawn.right(), rect.y_range());
+        return (Rect::from_x_y_ranges(square.left()..=drawn.right(), rect.y_range()), room);
     }
     ui.painter().line(vec![mark + vec2(-2.0, -4.0), mark + vec2(2.0, 0.0), mark + vec2(-2.0, 4.0)], Stroke::new(1.5, t.on(fill, t.dim)));
-    rect
+    (rect, room)
 }

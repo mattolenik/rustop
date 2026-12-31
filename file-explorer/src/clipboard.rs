@@ -70,8 +70,21 @@ fn limited<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Opti
     result.recv_timeout(LIMIT).ok()
 }
 
+const SILENT: &str = "The clipboard doesn't answer";
+
+/// Those of the files that are still at their place; all of them if the disk takes too long to say.
+pub fn still_there(paths: &[PathBuf]) -> Vec<PathBuf> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let mut all = paths.to_vec();
+    let there = limited(move || {
+        all.retain(|path| !path.symlink_metadata().is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory)));
+        all
+    });
+    there.unwrap_or_else(|| paths.to_vec())
+}
+
 fn offer(work: impl FnOnce() -> Result<(), copy::Error> + Send + 'static) -> Result<(), String> {
-    limited(work).ok_or("The clipboard doesn't answer")?.map_err(|e| e.to_string())
+    limited(work).ok_or(SILENT)?.map_err(|e| e.to_string())
 }
 
 /// Puts files on the clipboard. They are on it until something else is, or this program ends.
@@ -83,14 +96,22 @@ pub fn set(paths: &[PathBuf], cut: bool) -> Result<(), String> {
     offer(move || options.copy_multi(sources))
 }
 
-/// The files on the clipboard, and whether they were cut. None too if it cannot be read.
-pub fn get() -> Option<(Vec<PathBuf>, bool)> {
+/// The files on the clipboard, and whether they were cut. An error if whoever filled it doesn't answer.
+pub fn get() -> Result<Option<(Vec<PathBuf>, bool)>, String> {
     use paste::{ClipboardType::Regular, MimeType::Specific, Seat::Unspecified};
     limited(|| {
         let types = paste::get_mime_types_ordered(Regular, Unspecified).ok()?;
         let read = |mime: &str| capped(paste::get_contents(Regular, Unspecified, Specific(mime)).ok()?.0);
         decode(&read, &types)
-    })?
+    })
+    .ok_or_else(|| SILENT.into())
+}
+
+/// The text on the clipboard. None too if it cannot be read.
+pub fn get_text() -> Option<String> {
+    use paste::{ClipboardType::Regular, MimeType::Text, Seat::Unspecified};
+    let data = limited(|| capped(paste::get_contents(Regular, Unspecified, Text).ok()?.0))??;
+    Some(String::from_utf8_lossy(&data).into_owned())
 }
 
 pub fn set_text(text: &str) -> Result<(), String> {
@@ -102,6 +123,53 @@ pub fn set_text(text: &str) -> Result<(), String> {
 pub fn clear() {
     // Failing, it leaves what was there: nothing to tell the user.
     let _ = offer(|| copy::clear(copy::ClipboardType::Regular, copy::Seat::All));
+}
+
+/// Stands in for the clipboard in the window's tests: one for each thread, so one for each window.
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    thread_local!(static HELD: RefCell<Option<(Vec<PathBuf>, bool)>> = const { RefCell::new(None) });
+    thread_local!(static TEXT: RefCell<Option<String>> = const { RefCell::new(None) });
+    /// Every text that any window put on its own.
+    pub static TEXTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// The program that put the text `FROZEN` there hands it over only once this is false.
+    pub static IS_FROZEN: AtomicBool = AtomicBool::new(true);
+    pub const FROZEN: &str = "of a frozen program";
+
+    pub fn get_text() -> Option<String> {
+        let text = TEXT.with_borrow(Clone::clone);
+        while text.as_deref() == Some(FROZEN) && IS_FROZEN.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        text
+    }
+
+    pub fn set(paths: &[PathBuf], cut: bool) -> Result<(), String> {
+        HELD.set(Some((paths.to_vec(), cut)));
+        Ok(())
+    }
+
+    pub fn get() -> Result<Option<(Vec<PathBuf>, bool)>, String> {
+        // Held by a program that is frozen.
+        let held = HELD.with_borrow(Clone::clone);
+        if held.as_ref().is_some_and(|(paths, _)| paths[0].ends_with(FROZEN)) { Err(SILENT.into()) } else { Ok(held) }
+    }
+
+    pub fn set_text(text: &str) -> Result<(), String> {
+        HELD.set(None);
+        TEXT.set(Some(text.into()));
+        TEXTS.lock().unwrap().push(text.into());
+        Ok(())
+    }
+
+    pub fn clear() {
+        HELD.set(None);
+    }
 }
 
 #[cfg(test)]
@@ -191,8 +259,8 @@ mod tests {
         let paths = vec!["/a b".into(), odd()];
         for cut in [true, false] {
             set(&paths, cut).unwrap();
-            assert_eq!(get(), Some((paths.clone(), cut)));
-            assert_eq!(get(), Some((paths.clone(), cut)), "pasted a second time");
+            assert_eq!(get(), Ok(Some((paths.clone(), cut))));
+            assert_eq!(get(), Ok(Some((paths.clone(), cut))), "pasted a second time");
         }
         let listed = paste("--list-types");
         let mut types: Vec<&str> = listed.lines().collect();
@@ -200,24 +268,25 @@ mod tests {
         assert_eq!(types, [KDE_CUT, "text/plain", "text/plain;charset=utf-8", URI_LIST, GNOME]);
 
         set_text("/é\n/b").unwrap();
-        assert_eq!((paste("--no-newline"), get()), ("/é\n/b".into(), None));
+        assert_eq!((paste("--no-newline"), get(), get_text()), ("/é\n/b".into(), Ok(None), Some("/é\n/b".into())));
         set(&paths, true).unwrap();
         clear();
-        assert_eq!((paste("--list-types"), get()), (String::new(), None));
+        assert_eq!((paste("--list-types"), get(), get_text()), (String::new(), Ok(None), None));
 
         // Another program's files, and then that program frozen.
         let mut other = std::process::Command::new("wl-copy").args(["--foreground", "--type", URI_LIST, "file:///other"]).spawn().unwrap();
         let read = (0..100).find_map(|_| {
             std::thread::sleep(Duration::from_millis(20));
-            get()
+            get().ok().flatten()
         });
         // SAFETY: the test's own child, which has not been waited for.
         unsafe { libc::kill(other.id() as i32, libc::SIGSTOP) };
         let start = std::time::Instant::now();
         let frozen = get();
+        let frozen_text = get_text();
         other.kill().unwrap();
         other.wait().unwrap();
-        assert_eq!((read, frozen), (Some((vec!["/other".into()], false)), None));
-        assert!(start.elapsed() < LIMIT * 2);
+        assert_eq!((read, frozen, frozen_text), (Some((vec!["/other".into()], false)), Err(SILENT.into()), None));
+        assert!(start.elapsed() < LIMIT * 3);
     }
 }

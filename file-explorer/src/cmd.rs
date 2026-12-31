@@ -95,6 +95,34 @@ pub enum Cmd {
     OpenVolume { id: String, tab: bool },
     /// Unmounts it, and lets go of its whole drive if that can be.
     Eject(String),
+    /// Made at once in the folder shown, and put into rename.
+    NewFolder,
+    /// As a copy of this template, or empty.
+    NewFile(Option<PathBuf>),
+    /// The one selected item's name becomes a text field.
+    Rename,
+    /// What was typed there, in the pane with this id, is to be its name; then the same for the item so many further on, unless 0: Tab is 1.
+    Renamed(u64, isize),
+    /// A copy of each selected item, beside it.
+    Duplicate,
+    /// A link to each selected item, beside it.
+    MakeLink,
+    /// What is selected, to the Trash.
+    Trash,
+    /// For good, once it is asked.
+    Delete,
+    Undo,
+    Redo,
+    /// What is selected, into the folder of the pane without the focus.
+    CopyToOther,
+    MoveToOther,
+    /// What is selected, onto the clipboard.
+    Cut,
+    Copy,
+    /// Into the one folder selected, or the one shown.
+    Paste,
+    /// The paths of what is selected, as text.
+    CopyPath,
 }
 
 /// The command a key sends, if any.
@@ -141,6 +169,17 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (PLAIN, Key::Escape) => Cmd::Escape,
         (PLAIN, Key::Space) => Cmd::QuickLook,
         (CTRL, Key::F) => Cmd::Search,
+        (CTRL_SHIFT, Key::N) => Cmd::NewFolder,
+        (PLAIN, Key::F2) => Cmd::Rename,
+        (CTRL_SHIFT, Key::D) => Cmd::Duplicate,
+        (PLAIN, Key::Delete) => Cmd::Trash,
+        (SHIFT, Key::Delete) => Cmd::Delete,
+        (CTRL, Key::Z) => Cmd::Undo,
+        (CTRL_SHIFT, Key::Z) | (CTRL, Key::Y) => Cmd::Redo,
+        (CTRL_SHIFT, Key::C) => Cmd::CopyPath,
+        (CTRL, Key::X) | (PLAIN, Key::Cut) => Cmd::Cut,
+        (CTRL, Key::C) | (PLAIN, Key::Copy) => Cmd::Copy,
+        (CTRL, Key::V) | (PLAIN, Key::Paste) => Cmd::Paste,
         _ => return None,
     })
 }
@@ -211,6 +250,17 @@ mod tests {
             (Key::F11, NONE, false, false),
             (Key::P, ALT, false, false),
             (Key::F, CTRL, false, false), // the search, from any field
+            (Key::Delete, NONE, true, false), // a character in a field, and else to the Trash
+            (Key::Delete, Modifiers::SHIFT, true, false),
+            (Key::Z, CTRL, true, false), // what was typed, and else what was done to files
+            (Key::Y, CTRL, true, false),
+            (Key::N, CTRL | Modifiers::SHIFT, false, false),
+            (Key::D, CTRL | Modifiers::SHIFT, false, false),
+            (Key::C, CTRL | Modifiers::SHIFT, true, false),
+            (Key::X, CTRL, true, false), // a field's text, and else files
+            (Key::C, CTRL, true, false),
+            (Key::V, CTRL, true, false),
+            (Key::Paste, NONE, true, false),
         ] {
             assert_eq!((for_widget(key, mods, true), for_widget(key, mods, false)), (field, button), "{key:?} {mods:?}");
         }
@@ -262,6 +312,21 @@ mod tests {
             (Key::Escape, NONE, Cmd::Escape),
             (Key::Space, NONE, Cmd::QuickLook),
             (Key::F, CTRL, Cmd::Search),
+            (Key::N, CTRL | Modifiers::SHIFT, Cmd::NewFolder),
+            (Key::F2, NONE, Cmd::Rename),
+            (Key::D, CTRL | Modifiers::SHIFT, Cmd::Duplicate),
+            (Key::Delete, NONE, Cmd::Trash),
+            (Key::Delete, Modifiers::SHIFT, Cmd::Delete),
+            (Key::Z, CTRL, Cmd::Undo),
+            (Key::Z, CTRL | Modifiers::SHIFT, Cmd::Redo),
+            (Key::Y, CTRL, Cmd::Redo),
+            (Key::C, CTRL | Modifiers::SHIFT, Cmd::CopyPath),
+            (Key::X, CTRL, Cmd::Cut),
+            (Key::C, CTRL, Cmd::Copy),
+            (Key::V, CTRL, Cmd::Paste),
+            (Key::Cut, NONE, Cmd::Cut),
+            (Key::Copy, NONE, Cmd::Copy),
+            (Key::Paste, NONE, Cmd::Paste),
         ] {
             assert_eq!(for_key(key, mods), Some(cmd), "{key:?} {mods:?}");
         }

@@ -54,24 +54,36 @@ fn what<'a>(mut paths: impl ExactSizeIterator<Item = &'a PathBuf>) -> String {
 }
 
 impl Op {
+    /// What it does, as it is done and once it is, and to what: ("Copying", "Copied", "3 items").
+    fn words(&self) -> (&'static str, &'static str, String) {
+        match self {
+            Op::Copy(pairs) => ("Copying", "Copied", what(pairs.iter().map(|(from, _)| from))),
+            Op::Move(pairs) => match &pairs[..] {
+                [(from, to)] if from.parent() == to.parent() => ("Renaming", "Renamed", what([from].into_iter())),
+                _ => ("Moving", "Moved", what(pairs.iter().map(|(from, _)| from))),
+            },
+            Op::Link(pairs) => ("Linking", "Linked", what(pairs.iter().map(|(from, _)| from))),
+            Op::Trash(paths) => ("Moving", "Moved", format!("{} to Trash", what(paths.iter()))),
+            Op::Restore(items) => ("Restoring", "Restored", what(items.iter().map(|item| &item.original))),
+            Op::Delete(paths) => ("Deleting", "Deleted", what(paths.iter())),
+            Op::EmptyTrash => ("Emptying", "Emptied", "Trash".into()),
+            Op::NewFolder(path) | Op::NewFile { path, .. } => ("Making", "Made", what([path].into_iter())),
+            Op::Compress { sources, .. } => ("Compressing", "Compressed", what(sources.iter())),
+            Op::Extract { archive, .. } => ("Extracting", "Extracted", what([archive].into_iter())),
+            Op::Chmod(modes) => ("Changing the permissions of", "Changed the permissions of", what(modes.iter().map(|(path, _)| path))),
+        }
+    }
+
     /// What a job of it is called: "Copying 3 items", "Moving a.txt".
     pub fn title(&self) -> String {
-        match self {
-            Op::Copy(pairs) => format!("Copying {}", what(pairs.iter().map(|(from, _)| from))),
-            Op::Move(pairs) => match &pairs[..] {
-                [(from, to)] if from.parent() == to.parent() => format!("Renaming {}", what([from].into_iter())),
-                _ => format!("Moving {}", what(pairs.iter().map(|(from, _)| from))),
-            },
-            Op::Link(pairs) => format!("Linking {}", what(pairs.iter().map(|(from, _)| from))),
-            Op::Trash(paths) => format!("Moving {} to Trash", what(paths.iter())),
-            Op::Restore(items) => format!("Restoring {}", what(items.iter().map(|item| &item.original))),
-            Op::Delete(paths) => format!("Deleting {}", what(paths.iter())),
-            Op::EmptyTrash => "Emptying Trash".into(),
-            Op::NewFolder(path) | Op::NewFile { path, .. } => format!("Making {}", what([path].into_iter())),
-            Op::Compress { sources, .. } => format!("Compressing {}", what(sources.iter())),
-            Op::Extract { archive, .. } => format!("Extracting {}", what([archive].into_iter())),
-            Op::Chmod(modes) => format!("Changing the permissions of {}", what(modes.iter().map(|(path, _)| path))),
-        }
+        let (doing, _, what) = self.words();
+        format!("{doing} {what}")
+    }
+
+    /// What is said of it once it is done: "Copied 3 items".
+    pub fn past(&self) -> String {
+        let (_, did, what) = self.words();
+        format!("{did} {what}")
     }
 }
 
@@ -88,7 +100,10 @@ pub struct Progress {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Question {
     /// Something is at `to`. `merge`: both are folders, and Replace means "put what is in it into the other".
-    Conflict { from: PathBuf, to: PathBuf, merge: bool },
+    /// `mixed`: one is a folder and the other is not, so Replace cannot be: answered with it, the thing is left out.
+    /// An answer "for all the rest" is for the rest of its own kind: one for merging never replaces a file, and
+    /// one for files never merges folders.
+    Conflict { from: PathBuf, to: PathBuf, merge: bool, mixed: bool },
     /// Retry, Skip or Cancel.
     Failed { path: PathBuf, error: String },
     /// Its file system has no Trash: Delete (for good), Skip or Cancel.
@@ -171,8 +186,8 @@ impl Control for Shared {
     fn progress(&self, p: &Progress) {
         let mut state = self.state();
         state.progress = p.clone();
-        // A job of many small files reports each: the window need not draw for every one.
-        if state.woke.is_none_or(|at| at.elapsed() >= Duration::from_millis(100)) {
+        // A job of many small files reports each: the window need not draw for every one, only four times a second.
+        if state.woke.is_none_or(|at| at.elapsed() >= Duration::from_millis(250)) {
             state.woke = Some(Instant::now());
             drop(state);
             (self.wake)();
@@ -232,8 +247,9 @@ impl Job {
         self.shared.state().question.clone()
     }
 
+    /// With its answer the question is no longer one: the window does not ask it twice.
     pub fn answer(&self, a: Answer, for_all: bool) {
-        self.shared.set(|state| state.answer = Some((a, for_all)));
+        self.shared.set(|state| (state.question, state.answer) = (None, Some((a, for_all))));
     }
 
     pub fn paused(&self) -> bool {

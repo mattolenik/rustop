@@ -135,7 +135,7 @@ fn chmod(path: &Path, mode: u32) {
 }
 
 fn conflict(from: &Path, to: &Path, merge: bool) -> Question {
-    Question::Conflict { from: from.into(), to: to.into(), merge }
+    Question::Conflict { from: from.into(), to: to.into(), merge, mixed: false }
 }
 
 /// A folder on another file system than the temp folder's, or None, having said so.
@@ -260,6 +260,30 @@ fn folders_merge_and_ask_inside() {
 }
 
 #[test]
+fn for_all_the_rest_is_for_the_rest_of_its_own_kind() {
+    let t = Dir::new("kinds");
+    let (from, to) = (t.folder("src/d"), t.folder("dst/d"));
+    for file in ["d/x", "d/e/y", "a"] {
+        t.file(format!("src/{file}"), "new");
+        t.file(format!("dst/{file}"), "old");
+    }
+    let old = |t: &Dir| ["d/x", "d/e/y", "a"].map(|file| text(&t.path("dst").join(file)) == "old");
+    // "Merge, for all the rest" merges the folder in it too, and replaces no file: the first of those is asked about.
+    let (done, asked) = t.asked(Op::Copy(vec![(from.clone(), to.clone())]), &[(Replace, true), (Skip, true)]);
+    assert!(matches!(&asked[..], [Question::Conflict { merge: true, .. }, Question::Conflict { merge: false, .. }]), "{asked:?}");
+    assert_eq!((asked[0].clone(), old(&t), done.replaced), (conflict(&from, &to, true), [true; 3], 0));
+    // "Replace, for all the rest" of a file merges no folder: that is asked about, and skipped here with what is in it.
+    let pairs = vec![(t.path("src/a"), t.path("dst/a")), (from.clone(), to.clone())];
+    let (done, asked) = t.asked(Op::Copy(pairs.clone()), &[(Replace, true), (Skip, false)]);
+    assert_eq!(asked, [conflict(&pairs[0].0, &pairs[0].1, false), conflict(&from, &to, true)]);
+    assert_eq!((old(&t), done.replaced), ([true, true, false], 1));
+    // Merged by an answer of its own, the files in it are the files' answer's.
+    let (done, asked) = t.asked(Op::Copy(pairs), &[(Replace, true), (Replace, false), (Replace, false)]);
+    assert!(matches!(&asked[..], [_, Question::Conflict { merge: true, .. }, Question::Conflict { merge: true, .. }]), "{asked:?}");
+    assert_eq!((old(&t), done.replaced), ([false; 3], 3));
+}
+
+#[test]
 fn a_merged_move_goes_back() {
     let t = Dir::new("merge-move");
     let (from, to) = (t.folder("src/d"), t.folder("dst/d"));
@@ -307,9 +331,12 @@ fn a_file_and_a_folder_do_not_replace_each_other() {
     t.file("dst/a/kept", "kept");
     for (from, to) in [(&file, &folder), (&folder, &file)] {
         let (done, asked) = t.asked(Op::Copy(vec![(from.clone(), to.clone())]), &[(Replace, false)]);
-        assert_eq!(asked, [conflict(from, to, false)]);
+        assert_eq!(asked, [Question::Conflict { from: from.clone(), to: to.clone(), merge: false, mixed: true }]);
         assert_eq!((done.skipped.len(), done.replaced, done.made.len()), (1, 0, 0));
     }
+    // A link to a folder can take a file's place: that is one rename.
+    let (_, asked) = t.asked(Op::Link(vec![(folder.clone(), file.clone())]), &[(Skip, false)]);
+    assert_eq!(asked, [conflict(&folder, &file, false)]);
     assert_eq!((text(&file), text(&folder.join("kept"))), ("file".into(), "kept".into()));
 }
 
@@ -812,6 +839,10 @@ fn titles() {
     assert_eq!(Op::Compress { sources: paths(&["/a/x", "/a/y"]), archive: "/a/z.zip".into() }.title(), "Compressing 2 items");
     assert_eq!(Op::Extract { archive: "/a/z.zip".into(), into: "/a".into(), own_folder: true }.title(), "Extracting z.zip");
     assert_eq!(Op::Chmod(vec![("/a/x".into(), 0o644)]).title(), "Changing the permissions of x");
+    // And what is said of each once it is done.
+    assert_eq!(Op::Move(vec![("/a/x".into(), "/a/y".into())]).past(), "Renamed x");
+    assert_eq!(Op::Trash(paths(&["/a/x", "/a/y"])).past(), "Moved 2 items to Trash");
+    assert_eq!(Op::EmptyTrash.past(), "Emptied Trash");
     assert_eq!(into(&paths(&["/a/x", "/"]), "/b".as_ref()), [("/a/x".into(), "/b/x".into())]);
 }
 

@@ -2,12 +2,14 @@
 //! threads of its own, so that a listing never does: a folder on a mount that hangs may take for
 //! ever to count.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::Read;
 use std::mem::discriminant;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::SystemTime;
 
 use eframe::egui;
 use rustop_common::icons;
@@ -20,6 +22,12 @@ use crate::order::{self, Sort, SortKey};
 use crate::place::{Place, nearest_existing};
 use crate::recent;
 use crate::volumes;
+use crate::clipboard::still_there;
+#[cfg(not(test))]
+use crate::clipboard as board;
+// A test never touches the clipboard of the session it runs in.
+#[cfg(test)]
+use crate::clipboard::fake as board;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Req {
@@ -45,7 +53,25 @@ pub enum Req {
     Preview(PathBuf),
     Sidebar,
     Bookmarks(Edit),
+    /// The files New file offers: those of the XDG Templates folder.
+    Templates,
+    /// The two things of a conflict, as its sheet shows them.
+    Sides(PathBuf, PathBuf),
+    /// What is on the clipboard.
+    Clipboard,
+    /// Put these files there, cut or copied.
+    Hold(Vec<PathBuf>, bool),
+    HoldText(String),
+    /// What is on it, to be pasted into the one folder or the other.
+    Paste(Option<PathBuf>, Option<PathBuf>),
+    /// These were cut, and a job that was to move them has ended: only those still in their place stay on it.
+    Release(Vec<PathBuf>),
+    /// The text on it, for a text field: so numbered in the answer.
+    Text(u64),
 }
+
+/// The files on the clipboard, if there are any, and whether they were cut.
+pub type Held = Option<(Vec<PathBuf>, bool)>;
 
 /// What an icon is known by: the first of its names, its pixels a side, and whether it is for a dark scheme.
 pub type IconKey = (String, u32, bool);
@@ -83,8 +109,38 @@ pub enum Reply {
     Folders(PathBuf, Result<Vec<Entry>, String>),
     Previewed(PathBuf, Facts),
     Sidebar(Sidebar),
-    /// The bookmarks could not be changed.
+    /// The bookmarks or the clipboard could not be changed.
     Failed(String),
+    Templates(Vec<PathBuf>),
+    /// For the two paths asked about: what is there now, the link and not what it leads to. None: it cannot be read.
+    Sides(PathBuf, PathBuf, [Option<Side>; 2]),
+    Clipboard(Held),
+    /// What is on the clipboard, or that it doesn't answer; and which of those files still exist.
+    Pasted(Option<PathBuf>, Option<PathBuf>, Result<Held, String>, Vec<PathBuf>),
+    Text(u64, Option<String>),
+}
+
+/// One of the two things of a conflict.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Side {
+    pub folder: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+}
+
+/// So many templates at the most: they are a menu.
+const TEMPLATES: usize = 50;
+
+/// The regular files of the XDG Templates folder that are not hidden, by name. A link to a file is one.
+fn templates(roots: &Roots) -> Vec<PathBuf> {
+    let named = std::fs::read(roots.config.join("user-dirs.dirs")).unwrap_or_default();
+    let Some(folder) = places::user_dir(&roots.home, &String::from_utf8_lossy(&named), "TEMPLATES") else { return Vec::new() };
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path());
+    let shown = |path: &PathBuf| path.file_name().is_some_and(|name| !name.as_bytes().starts_with(b".")) && path.metadata().is_ok_and(|m| m.is_file());
+    let mut files: Vec<PathBuf> = files.filter(shown).collect();
+    files.sort_by(|a, b| rustop_common::natural(&a.to_string_lossy(), &b.to_string_lossy()));
+    files.truncate(TEMPLATES);
+    files
 }
 
 /// Of a file: how it begins, if it is text, and a picture's size. Of a folder: how many entries it
@@ -148,6 +204,8 @@ pub struct Requests {
     counts: Sender<Req>,
     types: Sender<Req>,
     previews: Sender<Req>,
+    /// Another program may take its time to hand over what it copied.
+    clipboard: Sender<Req>,
 }
 
 impl Requests {
@@ -156,6 +214,7 @@ impl Requests {
             Req::Count(..) | Req::Uncount(_) => &self.counts,
             Req::Describe(_) | Req::Icon(..) => &self.types,
             Req::Preview(_) => &self.previews,
+            Req::Clipboard | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_) => &self.clipboard,
             _ => &self.first,
         };
         if let Req::List(pane, _) = &req {
@@ -178,7 +237,7 @@ pub(crate) fn start(ctx: egui::Context, roots: Roots, answer: fn(Req, &Roots) ->
         std::thread::spawn(move || serve(&ctx, &waiting, &replies, |req| answer(req, &roots)));
         requests
     };
-    (Requests { first: thread(), counts: thread(), types: thread(), previews: thread() }, replies)
+    (Requests { first: thread(), counts: thread(), types: thread(), previews: thread(), clipboard: thread() }, replies)
 }
 
 /// Answers until the window is gone.
@@ -207,6 +266,8 @@ fn themes(dark: bool) -> [&'static str; 3] {
 }
 
 pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
+    // One that does not answer has no files, as far as is known.
+    let held = || Reply::Clipboard(board::get().unwrap_or_default());
     let located = |text: &str, from: &Path| find(text, from, &roots.home, false).map(|found| (found.folder, found.name));
     match req {
         Req::List(_, place) => {
@@ -275,6 +336,44 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
             };
             done.err().map(Reply::Failed).into_iter().chain([Reply::Sidebar(sidebar(roots))]).collect()
         }
+        Req::Templates => vec![Reply::Templates(templates(roots))],
+        Req::Sides(from, to) => {
+            let side = |path: &Path| path.symlink_metadata().ok().map(|m| Side { folder: m.is_dir(), size: m.len(), modified: m.modified().ok() });
+            let sides = [side(&from), side(&to)];
+            vec![Reply::Sides(from, to, sides)]
+        }
+        Req::Clipboard => vec![held()],
+        Req::Hold(paths, cut) => match board::set(&paths, cut) {
+            Ok(()) => vec![Reply::Clipboard(Some((paths, cut)))],
+            Err(e) => vec![Reply::Failed(e), held()],
+        },
+        Req::HoldText(text) => {
+            let failed = board::set_text(&text).err().map(Reply::Failed);
+            failed.into_iter().chain([held()]).collect()
+        }
+        Req::Text(nth) => vec![Reply::Text(nth, board::get_text())],
+        Req::Paste(chosen, shown) => {
+            let held = board::get();
+            let there = held.iter().flatten().flat_map(|(paths, _)| still_there(paths)).collect();
+            vec![Reply::Pasted(chosen, shown, held, there)]
+        }
+        Req::Release(paths) => {
+            let moved: HashSet<PathBuf> = paths.into_iter().collect();
+            // Not if something else was put there meanwhile.
+            let mut failed = None;
+            if let Ok(Some((held, true))) = board::get()
+                && held.iter().all(|path| moved.contains(path))
+            {
+                // By the disk, not by what the job says: a folder merged or cancelled half-way is still there.
+                let left = still_there(&held);
+                if left.is_empty() {
+                    board::clear();
+                } else if left.len() < held.len() {
+                    failed = board::set(&left, true).err().map(Reply::Failed);
+                }
+            }
+            failed.into_iter().chain([held()]).collect()
+        }
     }
 }
 
@@ -299,7 +398,7 @@ impl Queue {
             Req::Count(pane, dirs) => self.counts.extend(dirs.into_iter().map(|dir| (pane, dir))),
             req => {
                 // Of these the last asked for counts; the others are each done.
-                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..)) {
+                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..) | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_)) {
                     self.first.retain(|other| discriminant(other) != discriminant(&req));
                 }
                 self.first.push_back(req);
@@ -465,6 +564,30 @@ mod tests {
         assert_eq!(edit(Edit::Move("/gone".into(), 0)), "z x Why");
         assert_eq!(edit(Edit::Remove("/x".into())), "z Why");
         assert_eq!(std::fs::read_to_string(dir.join("config/gtk-3.0/bookmarks")).unwrap(), "file:///z\nfile:///y Why\n");
+
+        // Templates: the files of the folder that `user-dirs.dirs` names, and none while it names none.
+        let templates = || match ask(Req::Templates) {
+            Reply::Templates(files) => files.iter().map(|file| file.strip_prefix(&dir).unwrap().display().to_string()).collect::<Vec<_>>(),
+            _ => panic!("no templates"),
+        };
+        assert!(templates().is_empty());
+        std::fs::create_dir_all(dir.join("Templates/a folder")).unwrap();
+        for name in ["Text 10.txt", "Text 9.txt", ".hidden", "\u{ff}.odt"] {
+            std::fs::write(dir.join("Templates").join(name), "").unwrap();
+        }
+        std::os::unix::fs::symlink("Text 9.txt", dir.join("Templates/link")).unwrap();
+        std::os::unix::fs::symlink("nowhere", dir.join("Templates/broken")).unwrap();
+        std::fs::write(dir.join("config/user-dirs.dirs"), "XDG_TEMPLATES_DIR=\"$HOME/Templates\"\n").unwrap();
+        assert_eq!(templates(), ["Templates/link", "Templates/Text 9.txt", "Templates/Text 10.txt", "Templates/\u{ff}.odt"]);
+        // Home itself is how the file says that there is no such folder.
+        std::fs::write(dir.join("config/user-dirs.dirs"), "XDG_TEMPLATES_DIR=\"$HOME/\"\n").unwrap();
+        assert!(templates().is_empty());
+
+        // The two sides of a conflict: a link is itself, and what is not there is None.
+        let Reply::Sides(from, to, [Some(link), None]) = ask(Req::Sides(dir.join("Templates/link"), dir.join("missing"))) else { panic!("no sides") };
+        assert_eq!((from, to, link.folder, link.size), (dir.join("Templates/link"), dir.join("missing"), false, 10));
+        let Reply::Sides(_, _, [Some(folder), Some(file)]) = ask(Req::Sides(dir.join("sub"), dir.join("script"))) else { panic!("no sides") };
+        assert_eq!((folder.folder, file.folder, file.size, file.modified.is_some()), (true, false, 9, true));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

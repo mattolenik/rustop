@@ -16,20 +16,23 @@ fn named(path: PathBuf) -> Place {
     Place { name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), path }
 }
 
+/// One of the XDG user folders (`key`: `DOWNLOAD`, `TEMPLATES`, …) as `user_dirs` names it (the text of
+/// ~/.config/user-dirs.dirs), if it is there. Home itself is none: that is how the file says "there is no such folder".
+pub fn user_dir(home: &Path, user_dirs: &str, key: &str) -> Option<PathBuf> {
+    let value = user_dirs.lines().rev().find_map(|line| line.trim().strip_prefix("XDG_")?.strip_prefix(key)?.strip_prefix("_DIR="))?;
+    let value = value.strip_prefix('"')?.strip_suffix('"')?;
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.strip_prefix('/').unwrap_or(rest)),
+        None => Some(PathBuf::from(value)).filter(|p| p.is_absolute())?,
+    };
+    (path != home && path.is_dir()).then_some(path)
+}
+
 /// Home, then the XDG user folders that exist, from `user_dirs` (the text of ~/.config/user-dirs.dirs).
 pub fn places(home: &Path, user_dirs: &str) -> Vec<Place> {
-    let folder = |key: &str| {
-        let value = user_dirs.lines().rev().find_map(|line| line.trim().strip_prefix("XDG_")?.strip_prefix(key)?.strip_prefix("_DIR="))?;
-        let value = value.strip_prefix('"')?.strip_suffix('"')?;
-        let path = match value.strip_prefix("$HOME") {
-            Some(rest) => home.join(rest.strip_prefix('/').unwrap_or(rest)),
-            None => Some(PathBuf::from(value)).filter(|p| p.is_absolute())?,
-        };
-        (path != home && path.is_dir()).then(|| named(path))
-    };
     let first = Place { name: "Home".into(), path: home.into() };
     let folders = ["DESKTOP", "DOCUMENTS", "DOWNLOAD", "MUSIC", "PICTURES", "VIDEOS"];
-    std::iter::once(first).chain(folders.into_iter().filter_map(folder)).collect()
+    std::iter::once(first).chain(folders.into_iter().filter_map(|key| user_dir(home, user_dirs, key)).map(named)).collect()
 }
 
 /// A bookmark line's folder and label; None for what is not a local folder.

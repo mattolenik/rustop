@@ -5,6 +5,9 @@ use eframe::egui::{Key, Modifiers};
 use std::ffi::OsString;
 use std::fs;
 
+mod clip;
+mod ops;
+
 /// A window without a screen, in a home of its own with `sub/` (`deep/`, `f.txt`, `.dot`) and
 /// `a.txt`; in `sub/deep/`, `listed`, which its `.hidden` file names, and `broken`, a link to nowhere.
 struct Window {
@@ -14,6 +17,8 @@ struct Window {
     size: egui::Vec2,
     /// What the last frame asked of the window itself.
     asked: Vec<ViewportCommand>,
+    /// The text that the last frame put on the clipboard: a field's.
+    copied: Option<String>,
     /// What a screen reader was told of in it: what it is called, and where it is.
     labels: Vec<(String, Rect)>,
     // After `app`, which writes its state when it goes.
@@ -48,9 +53,13 @@ impl Window {
         let home = dir.join("home");
         let launch = crate::args::parse(args.iter().map(OsString::from), &home);
         let roots = Roots { home: home.clone(), config: dir.join("config"), state: dir.join("state") };
-        let app = App::with(egui::Context::default(), roots, dir.join("cache"), launch);
+        let mut app = App::with(egui::Context::default(), roots, dir.join("cache"), launch);
         app.ctx.enable_accesskit();
-        let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), asked: Vec::new(), labels: Vec::new(), _dir: Dir(dir) };
+        // A Trash of its own, and for whatever file system the files are on: never the real one, nor one at a mount's top.
+        let trash = dir.join("Trash");
+        // SAFETY: only reads the process's own id.
+        app.trash = Box::new(move || trash::Roots { home: trash.clone(), mountinfo: String::new(), uid: unsafe { libc::geteuid() } });
+        let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), asked: Vec::new(), copied: None, labels: Vec::new(), _dir: Dir(dir) };
         window.settle();
         window
     }
@@ -86,9 +95,11 @@ impl Window {
         let (ctx, app) = (self.app.ctx.clone(), &mut self.app);
         let mut out = ctx.run_ui(input, |ui| app.frame(ui));
         out.textures_delta.clear(); // epaint insists they are handled
+        self.copied = out.platform_output.commands.iter().find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None });
         let nodes = out.platform_output.accesskit_update.map(|update| update.nodes).unwrap_or_default();
         let label = |node: &egui::accesskit::Node| {
             let b = node.bounds()?;
+            // A text's words are its value.
             Some((node.label().or(node.value())?.to_owned(), Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32))))
         };
         self.labels = nodes.iter().filter_map(|(_, node)| label(node)).collect();
@@ -108,6 +119,12 @@ impl Window {
     fn find(&mut self, label: &str) -> Option<Rect> {
         self.draw(Vec::new(), Modifiers::NONE);
         self.labels.iter().find(|(name, _)| name == label).map(|(_, rect)| *rect)
+    }
+
+    /// Where all that is called so is.
+    fn labels_named(&mut self, label: &str) -> Vec<Rect> {
+        self.draw(Vec::new(), Modifiers::NONE);
+        self.labels.iter().filter(|(name, _)| name == label).map(|(_, rect)| *rect).collect()
     }
 
     fn button(&mut self, at: egui::Pos2, button: PointerButton, pressed: bool, modifiers: Modifiers) {
@@ -413,17 +430,24 @@ fn the_menus() {
         items.iter().map(label).collect()
     };
     let mut w = Window::new("menus", &[]);
-    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸ 4", "Group by ▸ 4"]);
+    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸ 4", "Group by ▸ 4", "-", "New folder", "New file ▸ 1", "-", "Paste (off)"]);
     w.app.tabs.pane_mut().click(0, Default::default());
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab", "-", "Add to bookmarks", "Quick Look"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab", "-", "Add to bookmarks", "Quick Look", "-", "Rename", "Duplicate", "Make link", "-", "Move to Trash", "Delete…", "-", "Cut", "Copy", "Paste (off)", "Copy path"]);
     w.app.tabs.pane_mut().click(1, Default::default()); // a file
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look", "-", "Rename", "Duplicate", "Make link", "-", "Move to Trash", "Delete…", "-", "Cut", "Copy", "Paste (off)", "Copy path"]);
     w.run(Cmd::Split);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open in the other pane (off)", "Quick Look"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open in the other pane (off)", "Quick Look", "-", "Rename", "Duplicate", "Make link", "Copy to the other pane", "Move to the other pane", "-", "Move to Trash", "Delete…", "-", "Cut", "Copy", "Paste (off)", "Copy path"]);
+    // Several are not renamed in place, and nothing is made where there is no folder.
+    w.app.tabs.pane_mut().click(0, crate::pane::Mods { ctrl: true, shift: false });
+    assert!(labels(&menu::context(&w.app, true)).contains(&"Rename (off)".to_string()));
+    w.run(Cmd::Go(Place::Recent));
+    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸ 5", "Group by ▸ 4"]);
+    w.run(Cmd::Back);
+    w.app.tabs.pane_mut().click(1, Default::default());
     w.run(Cmd::Split);
     w.run(Cmd::ToggleHidden);
     w.run(Cmd::SortBy(crate::order::SortKey::Size));
-    assert_eq!(labels(&menu::main(&w.app)), ["Sort by ▸ 4", "Show hidden files ✓", "Filter…", "-", "New tab", "Split view ·", "Sidebar ✓", "Preview pane ·", "Add to bookmarks", "-", "Select all", "Invert selection", "Select matching… (off)", "-", "Reload", "-", "Group by ▸ 4", "Search…"]);
+    assert_eq!(labels(&menu::main(&w.app)), ["Sort by ▸ 4", "Show hidden files ✓", "Filter…", "-", "New tab", "Split view ·", "Sidebar ✓", "Preview pane ·", "Add to bookmarks", "-", "Select all", "Invert selection", "Select matching… (off)", "-", "Reload", "-", "Group by ▸ 4", "Search…", "-", "New folder", "New file ▸ 1", "-", "Undo (off)", "Redo (off)"]);
     let menu::MenuItem::Sub(_, by) = &menu::main(&w.app)[0] else { panic!("no Sort by") };
     assert_eq!(labels(by), ["Name ·", "Size ✓", "Modified ·", "Kind ·"]);
 

@@ -3,7 +3,6 @@ mod apps;
 #[allow(dead_code)]
 mod archive;
 mod args;
-#[allow(dead_code)]
 mod clipboard;
 mod cmd;
 // The model has more than the window uses yet: the tasks to come use the rest.
@@ -15,7 +14,6 @@ mod fm1;
 #[allow(dead_code)]
 mod ipc;
 mod look;
-#[allow(dead_code)]
 mod names;
 #[allow(dead_code)]
 mod ops;
@@ -63,6 +61,8 @@ fn main() -> eframe::Result {
             // Its size while it floats.
             .with_inner_size([ui::WIDTH, ui::HEIGHT])
             .with_min_inner_size(ui::MIN),
+        // egui would read the clipboard on the window's thread, which then waits for whoever filled it: `App::field_clip`.
+        clipboard_shortcuts: false,
         ..Default::default()
     };
     eframe::run_native("Files", options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, launch)))))

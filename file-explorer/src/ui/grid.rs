@@ -123,7 +123,8 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
                 if !whole && let Some(response) = before {
                     response.on_hover_text(&*name);
                 }
-                drawn.push(Drawn { index: i, rect: tile, hit: square.union(words), label: name.into_owned() });
+                let line = Rect::from_min_size(pos2(tile.left() + PAD, at.y), vec2(tile.width() - 2.0 * PAD, text));
+                drawn.push(Drawn { index: i, rect: tile, hit: square.union(words), label: name.into_owned(), name: line });
             }
         }
         let page = (space.height() / height) as usize * columns;
