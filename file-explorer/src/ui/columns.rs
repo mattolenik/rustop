@@ -46,11 +46,13 @@ impl App {
     pub(super) fn columns(&mut self, ui: &mut egui::Ui, i: usize, focused: bool, cmds: &mut Vec<Cmd>) {
         let t = cur();
         // Of one that is starting it is not known yet what it shows. A column that goes takes a name that waits in it
-        // with it: that is going to another folder.
-        let wanted = self.or_say_not_given(|app| {
+        // with it: that is going to another folder. (Only then is that looked for: it goes through all that is listed.)
+        let look = |app: &mut App| {
             let pane = &mut app.tabs.shown_mut().panes[i];
             if pane.starting { Vec::new() } else { pane.wanted(&app.roots.home) }
-        });
+        };
+        let drops = self.tabs.shown().panes[i].drops_a_column(&self.roots.home);
+        let wanted = if drops { self.or_say_not_given(look) } else { look(self) };
         if !wanted.is_empty() {
             let order = self.tabs.shown().panes[i].order();
             wanted.into_iter().for_each(|(id, place)| self.requests.send(Req::List(id, place, order)));

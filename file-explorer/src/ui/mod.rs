@@ -349,12 +349,12 @@ impl App {
             Cmd::ToggleColumn(title) => list::toggle(&mut self.state.columns, title),
             Cmd::Open => self.open_entries(&self.tabs.pane().selected()),
             Cmd::OpenInNewTab => {
-                if let Some(folder) = self.chosen_folder() {
+                if let Some(folder) = self.tabs.pane().chosen_folder().map(Path::to_owned) {
                     self.run(Cmd::OpenTab(Place::Folder(folder)));
                 }
             }
             Cmd::OpenInOther => {
-                let folder = self.chosen_folder();
+                let folder = self.tabs.pane().chosen_folder().map(Path::to_owned);
                 let focused = self.tabs.shown().focused;
                 let other = self.tabs.shown_mut().panes.iter_mut().enumerate().find(|(i, _)| *i != focused);
                 if let (Some(folder), Some((_, pane))) = (folder, other) {
@@ -409,7 +409,7 @@ impl App {
             Cmd::ToggleSidebar => self.state.sidebar = !self.state.sidebar,
             Cmd::TogglePreview => self.state.preview = !self.state.preview,
             Cmd::Bookmark => {
-                let folder = self.chosen_folder().or_else(|| self.tabs.pane().place().folder().map(Path::to_owned));
+                let folder = self.tabs.pane().chosen_folder().map(Path::to_owned).or_else(|| self.tabs.pane().place().folder().map(Path::to_owned));
                 if let Some(folder) = folder {
                     self.ask(Req::Bookmarks(Edit::Add(folder)));
                 }
@@ -484,7 +484,7 @@ impl App {
             Cmd::Email => self.email(),
             Cmd::Print => self.print(),
             Cmd::OpenInNewWindow => {
-                if let Some(folder) = self.chosen_folder() {
+                if let Some(folder) = self.tabs.pane().chosen_folder().map(Path::to_owned) {
                     self.ask(Req::NewWindow(Some(folder)));
                 }
             }
@@ -524,15 +524,6 @@ impl App {
         let pane = self.tabs.pane_mut();
         pane.set_zoom(to(pane.zoom));
         self.keep_view();
-    }
-
-    /// The folder that is all there is selected.
-    fn chosen_folder(&self) -> Option<PathBuf> {
-        let pane = self.tabs.pane();
-        match pane.selected()[..] {
-            [i] => Some(&pane.entries()[i]).filter(|e| e.kind == Kind::Folder).map(|e| e.path.clone()),
-            _ => None,
-        }
     }
 
     /// For the status row, while it is news.
@@ -741,8 +732,8 @@ impl App {
         let mut described = false;
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
-                Reply::Listed(place, result, ordered) => self.listed(&place, result, ordered),
-                // (By these a pane leaves its folder, as by a command.)
+                // (By these a pane leaves its folder, as by a command, or loses an item.)
+                Reply::Listed(place, result, ordered) => self.or_say_not_given(|app| app.listed(&place, result, ordered)),
                 Reply::Gone(place, error, nearest) => self.or_say_not_given(|app| app.gone(place, error, nearest)),
                 Reply::Counted(dir, items) => {
                     self.tabs.panes_mut().filter(|pane| pane.counting.contains(&dir)).for_each(|pane| pane.counted(&dir, items));
@@ -773,7 +764,10 @@ impl App {
                 Reply::Text(nth, text) => self.text_came(nth, text),
                 Reply::Pasted(chosen, shown, held, there) => self.pasted(chosen, shown, held, there),
                 Reply::Became(changes) => {
-                    self.tabs.panes_mut().for_each(|pane| pane.became(&changes));
+                    let unseen: HashSet<PathBuf> = self.or_say_not_given(|app| app.tabs.panes_mut().flat_map(|pane| pane.became(&changes)).collect());
+                    if !unseen.is_empty() {
+                        self.ask(Req::Became(unseen.into_iter().map(|path| (path, None)).collect()));
+                    }
                     self.describe_kinds();
                 }
                 Reply::Names(sheet, found) => self.names_looked_at(sheet, found),

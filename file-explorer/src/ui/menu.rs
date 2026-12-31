@@ -105,7 +105,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
         return parts(vec![new_items(app), paste, empty, vec![item("Select all", Cmd::SelectAll), item("Select matching…", Cmd::SelectMatching)], vec![sort_by(app), group_by(app)], terminal, properties]);
     }
     let then = |applies: bool, label: &str, cmd: Cmd| applies.then(|| item(label, cmd));
-    let folder = app.chosen_folder().is_some();
+    let folder = app.tabs.pane().chosen_folder().is_some();
     // Of several, the files are opened.
     let files = pane.selected().iter().any(|&i| pane.entries()[i].kind != Kind::Folder);
     // Not what the Trash lists: that is restored first.
@@ -167,7 +167,7 @@ pub fn main(app: &App) -> Vec<MenuItem> {
         vec![sort_by(app), group_by(app), switch(pane.hidden(), "Show hidden files", Cmd::ToggleHidden), item("Filter…", Cmd::Filter)],
         vec![switch(app.state.sidebar, "Sidebar", Cmd::ToggleSidebar), switch(app.state.preview, "Preview pane", Cmd::TogglePreview)],
         // The one selected, or the one shown, if that is a folder.
-        vec![item_if((app.chosen_folder().is_some() || pane.place().folder().is_some()) && !app.in_trash(), "Add to bookmarks", Cmd::Bookmark)],
+        vec![item_if((app.tabs.pane().chosen_folder().is_some() || pane.place().folder().is_some()) && !app.in_trash(), "Add to bookmarks", Cmd::Bookmark)],
         vec![item("Settings…", Cmd::Settings)],
     ])
 }

@@ -13,6 +13,7 @@ use rustop_common::{MARGIN, cur};
 use super::App;
 use super::sheets::{Confirm, Then};
 use crate::names;
+use crate::pane::last_choice;
 use crate::ops::{self, Answer, Done, Env, Job, Op, Progress, Question};
 use crate::place::Place;
 use crate::portal::worth_notifying;
@@ -77,6 +78,8 @@ pub struct Row {
     filled: Option<PathBuf>,
     /// The name of the folder it puts things into, for the notification.
     into: Option<String>,
+    /// The last choice that was made in a pane as it began: what it makes is selected only where none was since.
+    choice: u64,
 }
 
 struct Ended {
@@ -130,7 +133,7 @@ impl App {
         // The trashes are looked up for each job: what is mounted changes.
         let job = ops::start(op, Env { trash: trash::Roots::of(&self.roots) }, move || ctx.request_repaint());
         let id = job.id;
-        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None, into });
+        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None, into, choice: last_choice() });
         id
     }
 
@@ -245,14 +248,16 @@ impl App {
     fn finished(&mut self, id: u64, mut done: Done, focused: bool) {
         let Some(i) = self.jobs.iter().position(|row| row.job.id == id) else { return };
         // What it made is selected in every pane that shows the folder it is in, in a column of one too: beside the
-        // column with the focus it is what has the focus there, for when that is gone into.
+        // column with the focus it is what has the focus there, for when that is gone into. Not where the user has
+        // chosen something since the job began: the next key is for that.
         let mut folders: Vec<&Path> = done.made.iter().filter_map(|path| path.parent()).collect();
         folders.dedup();
         // Not under Quick Look, which shows what is selected, and is to go on showing that.
         let looked_into = self.quick.as_ref().map(|_| self.tabs.pane().id());
+        let since = self.jobs[i].choice;
         for pane in self.tabs.panes_mut().filter(|pane| Some(pane.id()) != looked_into) {
             for folder in &folders {
-                if let Some(column) = pane.column(&Place::Folder(folder.to_path_buf())) {
+                if let Some(column) = pane.column(&Place::Folder(folder.to_path_buf())).filter(|column| column.choice() <= since) {
                     let here: Vec<PathBuf> = done.made.iter().filter(|path| path.parent() == Some(folder)).cloned().collect();
                     column.select_paths(&here);
                 }

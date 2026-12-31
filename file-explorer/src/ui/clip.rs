@@ -95,7 +95,7 @@ impl App {
 
     /// Where Paste puts things: into the one folder selected, and into the folder shown.
     fn paste_into(&self) -> (Option<PathBuf>, Option<PathBuf>) {
-        (self.chosen_folder(), self.tabs.pane().place().folder().map(Into::into))
+        (self.tabs.pane().chosen_folder().map(Into::into), self.tabs.pane().place().folder().map(Into::into))
     }
 
     pub(super) fn can_paste(&self) -> bool {

@@ -2,8 +2,6 @@
 //! hands over what it drew. Clicks, the rubber band, the keys that move and select, typing a name,
 //! and where the context menu opens.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
 use std::time::Instant;
 
 use eframe::egui::{self, Event, Id, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
@@ -54,16 +52,12 @@ pub fn id(area: Id, e: &Entry) -> Id {
 }
 
 /// A rubber band being drawn.
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default)]
 struct Band {
     /// Where it began, from the area's origin.
     from: Vec2,
     /// With Ctrl: beside what was selected.
     add: bool,
-    /// What it covers, by path: a reload may move every index, and what is scrolled out of view
-    /// is no longer among the drawn.
-    // shortcut: an item out of view is as it was when last drawn, so a band made narrower (in a grid) keeps the ones scrolled away; ask the view for every item's rect if that is felt.
-    covered: HashSet<PathBuf>,
 }
 
 /// Where the context menu is, and whether it is the selection's or the folder's.
@@ -248,28 +242,15 @@ fn band(ui: &egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane, space: &eg
     if space.drag_started_by(PointerButton::Primary)
         && let Some(from) = ui.input(|i| i.pointer.press_origin())
     {
-        ui.data_mut(|d| d.insert_temp(id, Band { from: from - area.origin, add, covered: HashSet::new() }));
-        pane.band(&[], add);
-        changed = true;
+        ui.data_mut(|d| d.insert_temp(id, Band { from: from - area.origin, add }));
+        changed = pane.band([], add);
     }
     if space.dragged_by(PointerButton::Primary)
         && let Some(to) = space.interact_pointer_pos()
-        && let Some(mut band) = ui.data_mut(|d| d.remove_temp::<Band>(id))
+        && let Some(band) = ui.data(|d| d.get_temp::<Band>(id))
     {
         let rect = Rect::from_two_pos(area.origin + band.from, to);
-        let hits = band_hits(rect, drawn);
-        let mut same = true;
-        for d in drawn {
-            let Some(e) = pane.entries().get(d.index) else { continue };
-            same &= if hits.contains(&d.index) { !band.covered.insert(e.path.clone()) } else { !band.covered.remove(&e.path) };
-        }
-        if !same {
-            // Those out of view as well, unless there are none.
-            let all = |pane: &Pane| (0..pane.entries().len()).filter(|&i| band.covered.contains(&pane.entries()[i].path)).collect();
-            let covered = if band.covered.len() == hits.len() { hits } else { all(pane) };
-            pane.band(&covered, band.add);
-            changed = true;
-        }
+        changed |= pane.band(drawn.iter().map(|d| (d.index, d.rect.intersects(rect))), band.add);
         let t = cur();
         ui.painter().rect(rect, 2.0, t.accent.gamma_multiply(0.15), Stroke::new(1.0, t.accent), StrokeKind::Inside);
         // Held at the top or the bottom, or beyond: the view scrolls, faster the further out.
@@ -279,18 +260,12 @@ fn band(ui: &egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane, space: &eg
             ui.scroll_with_delta_animation(vec2(0.0, -step), egui::style::ScrollAnimation::none());
             ui.ctx().request_repaint();
         }
-        ui.data_mut(|d| d.insert_temp(id, band));
     }
     if space.drag_stopped() {
         pane.band_end();
         ui.data_mut(|d| d.remove_temp::<Band>(id));
     }
     changed
-}
-
-/// The items of `drawn` that a band covers any part of.
-fn band_hits(band: Rect, drawn: &[Drawn]) -> Vec<usize> {
-    drawn.iter().filter(|d| d.rect.intersects(band)).map(|d| d.index).collect()
 }
 
 /// The keys that move the focus and select, and typing a name. True if any did something.
@@ -408,15 +383,12 @@ pub fn menu(ui: &egui::Ui, content: impl FnOnce(&mut egui::Ui, bool)) {
 mod tests {
     use super::*;
     use eframe::egui::Modifiers;
+    use std::path::PathBuf;
 
     const NONE: Modifiers = Modifiers::NONE;
     // As winit sends Ctrl on Linux.
     const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
     const SHIFT: Modifiers = Modifiers::SHIFT;
-
-    fn drawn(index: usize, rect: Rect) -> Drawn {
-        Drawn { index, rect, hit: rect, label: String::new(), name: rect }
-    }
 
     /// A view without a screen: files `f0` to `f9` in rows 20 high and 300 wide from the top left
     /// of a window of 400 × 300, of which the first 100 are the name. Row 3 is at y 60 to 80.
@@ -747,19 +719,6 @@ mod tests {
         // The pointer is not the keyboard: a click there still selects.
         v.click(name(2), PointerButton::Primary, NONE);
         assert_eq!(v.selected(), [2]);
-    }
-
-    #[test]
-    fn band_hits() {
-        // Rows of 20, and one beside them.
-        let row = |n: usize| drawn(n + 10, Rect::from_min_size(pos2(0.0, n as f32 * 20.0), vec2(300.0, 20.0)));
-        let rows = [row(0), row(1), row(2), drawn(3, Rect::from_min_size(pos2(400.0, 0.0), vec2(50.0, 50.0)))];
-        let band = |x: f32, y: f32, to_x: f32, to_y: f32| super::band_hits(Rect::from_two_pos(pos2(x, y), pos2(to_x, to_y)), &rows);
-        assert_eq!(band(250.0, 5.0, 280.0, 25.0), [10, 11]);
-        assert_eq!(band(280.0, 25.0, 250.0, 5.0), [10, 11], "drawn upwards");
-        assert!(band(310.0, 0.0, 390.0, 60.0).is_empty(), "between them");
-        assert_eq!(band(290.0, 45.0, 410.0, 100.0), [12, 3]);
-        assert_eq!(band(-50.0, -50.0, 500.0, 500.0), [10, 11, 12, 3]);
     }
 
     #[test]

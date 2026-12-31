@@ -974,3 +974,41 @@ fn a_name_in_recent_follows_the_rule_and_is_taken_by_its_whole_path() {
     until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("sub/a.txt").is_file());
     assert!(*w.app.tabs.pane().place() == Place::Recent && w.home.join("a.txt").is_file() && w.app.undo.len() == 1);
 }
+
+#[test]
+fn what_was_in_a_folder_does_not_come_back_with_another_of_its_name() {
+    let mut w = Window::new("ghosts", &[]);
+    fs::create_dir(w.home.join("x")).unwrap();
+    fs::write(w.home.join("x/old-x"), "").unwrap();
+    fs::create_dir(w.home.join("sub/x")).unwrap(); // empty
+    look_for(&mut w, "x");
+    let there = |app: &App, path: &str| paths(app).iter().any(|listed| listed == path);
+    assert!(there(&w.app, "x/old-x"));
+    let x = w.home.join("x");
+    w.app.start(Op::Trash(vec![x.clone()]));
+    until(&mut w, "it is gone", |app| app.running() == 0 && !there(app, "x") && !there(app, "x/old-x"));
+    w.app.start(Op::Move(vec![(w.home.join("sub/x"), x)]));
+    until(&mut w, "the other is there", |app| app.running() == 0 && there(app, "x"));
+    until(&mut w, "what was in the old one is not", |app| !there(app, "x/old-x"));
+}
+
+#[test]
+fn a_file_that_another_program_removes_says_what_was_not_renamed() {
+    let mut w = Window::new("removed-name", &[]);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    fs::remove_file(w.home.join("a.txt")).unwrap();
+    until(&mut w, "it is gone", |app| app.tabs.pane().entries().len() == 1);
+    assert_eq!((said(&w), w.app.tabs.pane().renaming.is_none()), (Some("a.txt was not renamed"), true));
+}
+
+#[test]
+fn a_name_that_waits_in_the_columns_does_not_have_all_that_is_listed_looked_through_each_frame() {
+    let mut w = in_columns("columns-cost");
+    type_name(&mut w, "f.txt", "half");
+    w.draw(Vec::new(), NONE);
+    let before = pane::LOOKED_AT.get();
+    w.draw(Vec::new(), NONE);
+    assert_eq!((pane::LOOKED_AT.get() - before, column_name(&w).map(|(name, _)| name)), (0, Some("half.txt".into())));
+}

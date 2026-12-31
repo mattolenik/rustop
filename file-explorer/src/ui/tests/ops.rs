@@ -1675,3 +1675,25 @@ fn a_new_name_s_field_has_nothing_of_the_one_before_to_undo() {
     w.press(CTRL, Key::Z);
     assert_eq!(typed(&w), Some("b.txt"));
 }
+
+#[test]
+fn a_job_s_end_selects_nothing_where_the_user_has_chosen_since() {
+    let mut w = Window::new("chosen-since", &[]);
+    for name in ["mine.txt", "other.txt"] {
+        fs::write(w.home.join(name), "").unwrap();
+    }
+    lists(&mut w, &["sub", "a.txt", "mine.txt", "other.txt"]);
+    let all = ["sub", "a.txt", "mine.txt", "other.txt", "other copy.txt"];
+    select(&mut w, &["other.txt"]);
+    w.app.run(Cmd::Duplicate);
+    select(&mut w, &["mine.txt"]); // while it runs
+    until(&mut w, "it has ended", |app| app.running() == 0 && listed(app).len() == all.len());
+    assert_eq!(w.shown(), at("", &["mine.txt"]));
+    w.press(NONE, Key::Delete);
+    ends(&mut w);
+    assert!(!w.home.join("mine.txt").exists() && w.names().len() == 4);
+    // With nothing chosen since, what it made is what the next key is for.
+    select(&mut w, &["a.txt"]);
+    w.app.run(Cmd::Duplicate);
+    until(&mut w, "it is selected", |app| app.running() == 0 && app.tabs.pane().selected_paths() == [app.roots.home.join("a copy.txt")]);
+}
