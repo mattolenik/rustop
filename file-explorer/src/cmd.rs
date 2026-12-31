@@ -32,6 +32,8 @@ pub enum Cmd {
     ToggleHidden,
     /// By this key, or the other way round if it is the key already.
     SortBy(SortKey),
+    /// Shows a column of the list, by its title, or no longer.
+    ToggleColumn(&'static str),
     /// What is selected.
     Open,
     /// The selected folder, in a tab of its own.

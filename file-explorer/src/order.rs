@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use rustop_common::dialog::files::{local_time, matches, unix_seconds};
 use rustop_common::natural;
 
-use crate::entry::{Entry, Kind};
+use crate::entry::{self, Entry, Kind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SortKey {
@@ -20,6 +20,8 @@ pub enum SortKey {
     /// The folder it is in; in the Trash, the one it was in.
     Location,
     Deleted,
+    Permissions,
+    Owner,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,8 +42,10 @@ pub enum GroupBy {
 /// What kind of thing an entry is, in words.
 pub type KindOf = fn(&Entry) -> String;
 
+/// By the name's extension: what `mime::kind` says too where the type is not known.
 pub fn by_extension(e: &Entry) -> String {
-    match (e.kind, Path::new(&e.name).extension()) {
+    // A name that ends in a dot has an empty one, which is none.
+    match (e.kind, Path::new(&e.name).extension().filter(|ext| !ext.is_empty())) {
         (Kind::Folder, _) => "Folder".into(),
         (Kind::Special, _) => "Special file".into(),
         (Kind::File, Some(ext)) => format!("{} file", ext.to_string_lossy().to_uppercase()),
@@ -62,6 +66,8 @@ pub fn sort(entries: &mut [Entry], by: Sort, kind: KindOf) {
         SortKey::Created => by_key(entries, by.descending, |e| e.created),
         SortKey::Deleted => by_key(entries, by.descending, |e| e.deleted),
         SortKey::Kind => by_key(entries, by.descending, |e| kind(e).to_lowercase()),
+        SortKey::Permissions => by_key(entries, by.descending, |e| e.mode & 0o7777),
+        SortKey::Owner => by_key(entries, by.descending, |e| entry::owner(e.uid)),
         SortKey::Location => by_key(entries, by.descending, |e| e.origin.as_ref().unwrap_or(&e.path).parent().map(Path::to_owned)),
     }
     if by.folders_first {
@@ -150,7 +156,7 @@ mod tests {
     #[test]
     fn folders_first_for_every_key_and_direction() {
         use SortKey::*;
-        for key in [Name, Size, Modified, Created, Kind, Location, Deleted] {
+        for key in [Name, Size, Modified, Created, Kind, Location, Deleted, Permissions, Owner] {
             for descending in [false, true] {
                 let names = sorted(vec![file("a", 0), folder("m"), file("z", 9), folder("b")], key, descending, true);
                 assert!(names[..2].contains(&"m".into()) && names[..2].contains(&"b".into()), "{key:?} {descending} {names:?}");
@@ -174,6 +180,12 @@ mod tests {
         // A folder's size is a count that comes later: folders stay in the order of their names.
         let folders = vec![Entry { size: 9, ..folder("a") }, Entry { size: 1, ..folder("b") }];
         assert_eq!(sorted(folders, SortKey::Size, false, true), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_dot_at_the_end_is_no_extension() {
+        let kinds = ["a.", "a", ".x", "a.tar.gz"].map(|name| by_extension(&file(name, 0)));
+        assert_eq!(kinds, ["File", "File", "File", "GZ file"]);
     }
 
     #[test]

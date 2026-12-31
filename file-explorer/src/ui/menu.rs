@@ -27,7 +27,7 @@ fn item_if(enabled: bool, label: &str, cmd: Cmd) -> MenuItem {
     MenuItem::Cmd { label: label.into(), cmd, enabled, on: None }
 }
 
-fn switch(on: bool, label: &str, cmd: Cmd) -> MenuItem {
+pub fn switch(on: bool, label: &str, cmd: Cmd) -> MenuItem {
     MenuItem::Cmd { label: label.into(), cmd, enabled: true, on: Some(on) }
 }
 

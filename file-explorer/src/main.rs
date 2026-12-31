@@ -5,6 +5,7 @@ mod cmd;
 // The model has more than the window uses yet: the tasks to come use the rest.
 #[allow(dead_code)]
 mod entry;
+mod mime;
 #[allow(dead_code)]
 mod names;
 #[allow(dead_code)]

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::entry::Entry;
+use crate::mime;
 use crate::order::{self, GroupBy, KindOf, Sort, SortKey};
 use crate::place::Place;
 
@@ -133,7 +134,8 @@ pub struct Pane {
 impl Pane {
     #[cfg(test)]
     pub fn new(place: Place) -> Pane {
-        Pane::with(place, Look::default())
+        // Not the types' descriptions: what has been read of them is the same for all tests.
+        Pane { kind: order::by_extension, ..Pane::with(place, Look::default()) }
     }
 
     pub fn with(place: Place, look: Look) -> Pane {
@@ -159,7 +161,7 @@ impl Pane {
             counts: HashMap::new(),
             sort: Sort { key: SortKey::Name, descending: false, folders_first: look.folders_first },
             group: GroupBy::None,
-            kind: order::by_extension,
+            kind: mime::kind,
             hidden: look.hidden,
             filter: String::new(),
             selected: HashSet::new(),
@@ -358,6 +360,11 @@ impl Pane {
     pub fn set_filter(&mut self, text: &str) {
         self.filter = text.into();
         self.arrange(None, false);
+    }
+
+    /// Whether the order goes by the kinds, so that it changes with what they are called.
+    pub fn by_kind(&self) -> bool {
+        self.sort.key == SortKey::Kind || self.group == GroupBy::Kind
     }
 
     pub fn set_kind(&mut self, kind: KindOf) {
@@ -1052,6 +1059,11 @@ mod tests {
         timed("filter off", &mut p, &mut |p| p.set_filter(""));
         timed("by size", &mut p, &mut |p| p.set_sort(Sort { key: order::SortKey::Size, ..p.sort() }));
         timed("filter by size", &mut p, &mut |p| p.set_filter("99"));
+        timed("group by the types' names", &mut p, &mut |p| {
+            p.set_kind(mime::kind);
+            p.set_group(GroupBy::Kind);
+        });
+        p.set_kind(order::by_extension);
         timed("group", &mut p, &mut |p| p.set_group(GroupBy::Kind));
         p.set_filter("");
         timed("select all", &mut p, &mut |p| p.select_all());

@@ -1,4 +1,6 @@
-//! The one thread that reads the disk for the window, so that the UI never waits.
+//! The threads that read the disk for the window, so that the UI never waits. What can wait has
+//! threads of its own, so that a listing never does: a folder on a mount that hangs may take for
+//! ever to count.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -7,9 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui;
+use rustop_common::icons;
 use rustop_common::dialog::files::{Model, Roots, Sidebar, bookmark, edit_bookmarks, find, places, sidebar};
 
 use crate::entry::{self, Entry, Kind};
+use crate::mime;
 use crate::order::{self, Sort, SortKey};
 use crate::place::{Place, nearest_existing};
 
@@ -19,6 +23,12 @@ pub enum Req {
     List(u64, Place),
     /// How many entries each of these folders has, which came into a pane's view since its last `List`.
     Count(u64, Vec<PathBuf>),
+    /// A pane is listed again: what was still to be counted for it no longer is. `Requests` sends it.
+    Uncount(u64),
+    /// What a MIME type is called.
+    Describe(String),
+    /// The first of these icons that a theme has.
+    Icon(IconKey, Vec<String>),
     /// Complete a typed path.
     Complete(String),
     /// Where a typed path leads from `from`.
@@ -30,6 +40,9 @@ pub enum Req {
     Sidebar,
     Bookmarks(Edit),
 }
+
+/// What an icon is known by: the first of its names, its pixels a side, and whether it is for a dark scheme.
+pub type IconKey = (String, u32, bool);
 
 /// A change of GTK's bookmarks, which the picker shares.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +64,10 @@ pub enum Reply {
     Gone(Place, String, PathBuf),
     /// One for each folder that could be counted.
     Counted(PathBuf, u64),
+    /// What a MIME type is called, if that is known.
+    Described(String, String),
+    /// None: no theme has it.
+    Icon(IconKey, Option<egui::ColorImage>),
     /// For the text that was asked about: what it completed to, and the candidates.
     Completed(String, String, Vec<String>),
     /// For the text that was asked about.
@@ -63,45 +80,96 @@ pub enum Reply {
     Failed(String),
 }
 
-pub fn spawn(ctx: egui::Context, roots: Roots) -> (Sender<Req>, Receiver<Reply>) {
-    let (req_tx, req_rx) = channel::<Req>();
-    let (reply_tx, reply_rx) = channel();
-    std::thread::spawn(move || {
-        let mut queue = Queue::default();
-        loop {
-            // One at a time, so that what is asked meanwhile can come first, or in its place.
-            req_rx.try_iter().for_each(|req| queue.add(req));
-            let Some(req) = queue.next() else {
-                let Ok(req) = req_rx.recv() else { return };
-                queue.add(req);
-                continue;
-            };
-            for reply in answer(req, &roots) {
-                // Nobody takes it once the window is gone.
-                if reply_tx.send(reply).is_err() {
-                    return;
-                }
-                ctx.request_repaint();
-            }
+/// The way to the threads.
+#[derive(Clone)]
+pub struct Requests {
+    /// What the user waits for.
+    first: Sender<Req>,
+    counts: Sender<Req>,
+    types: Sender<Req>,
+}
+
+impl Requests {
+    pub fn send(&self, req: Req) {
+        let to = match &req {
+            Req::Count(..) | Req::Uncount(_) => &self.counts,
+            Req::Describe(_) | Req::Icon(..) => &self.types,
+            _ => &self.first,
+        };
+        if let Req::List(pane, _) = &req {
+            self.send(Req::Uncount(*pane));
         }
-    });
-    (req_tx, reply_rx)
+        // The threads end only with the window.
+        let _ = to.send(req);
+    }
+}
+
+pub fn spawn(ctx: egui::Context, roots: Roots) -> (Requests, Receiver<Reply>) {
+    start(ctx, roots, answer)
+}
+
+fn start(ctx: egui::Context, roots: Roots, answer: fn(Req, &Roots) -> Vec<Reply>) -> (Requests, Receiver<Reply>) {
+    let (reply_tx, replies) = channel();
+    let thread = || {
+        let (requests, waiting) = channel();
+        let (ctx, roots, replies) = (ctx.clone(), roots.clone(), reply_tx.clone());
+        std::thread::spawn(move || serve(&ctx, &waiting, &replies, |req| answer(req, &roots)));
+        requests
+    };
+    (Requests { first: thread(), counts: thread(), types: thread() }, replies)
+}
+
+/// Answers until the window is gone.
+fn serve(ctx: &egui::Context, requests: &Receiver<Req>, replies: &Sender<Reply>, answer: impl Fn(Req) -> Vec<Reply>) {
+    let mut queue = Queue::default();
+    loop {
+        // One at a time, so that what is asked meanwhile can come first, or in its place.
+        requests.try_iter().for_each(|req| queue.add(req));
+        let Some(req) = queue.next() else {
+            let Ok(req) = requests.recv() else { return };
+            queue.add(req);
+            continue;
+        };
+        for reply in answer(req) {
+            if replies.send(reply).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Breeze's set for the scheme, and what other programs bring.
+fn themes(dark: bool) -> [&'static str; 3] {
+    if dark { ["breeze-dark", "breeze", "hicolor"] } else { ["breeze", "breeze-dark", "hicolor"] }
 }
 
 fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
     let located = |text: &str, from: &Path| find(text, from, &roots.home, false).map(|found| (found.folder, found.name));
     match req {
-        Req::List(_, place) => vec![match &place {
-            Place::Folder(dir) => match entry::list(dir) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let nearest = nearest_existing(dir);
-                    Reply::Gone(place, e.to_string(), nearest)
-                }
-                result => Reply::Listed(place, result.map_err(|e| e.to_string())),
-            },
-            _ => Reply::Listed(place, Err("not built yet".into())),
-        }],
+        Req::List(_, place) => {
+            mime::Db::system(); // read here, before the window asks what type an entry is
+            vec![match &place {
+                Place::Folder(dir) => match entry::list(dir) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        let nearest = nearest_existing(dir);
+                        Reply::Gone(place, e.to_string(), nearest)
+                    }
+                    result => Reply::Listed(place, result.map_err(|e| e.to_string())),
+                },
+                _ => Reply::Listed(place, Err("not built yet".into())),
+            }]
+        }
         Req::Count(_, dirs) => dirs.into_iter().filter_map(|dir| entry::count(&dir).map(|items| Reply::Counted(dir, items))).collect(),
+        Req::Uncount(_) => Vec::new(),
+        Req::Describe(mime) => mime::describe(&mime).map(|text| Reply::Described(mime, text)).into_iter().collect(),
+        Req::Icon(key, names) => {
+            let (px, dark) = (key.1, key.2);
+            let roots = icons::icon_roots();
+            let load = || names.iter().find_map(|name| icons::load(&icons::find_icon(name, &roots, &themes(dark), px)?, px));
+            // An icon that makes the decoder panic must not cost the others theirs.
+            vec![Reply::Icon(key, std::panic::catch_unwind(load).unwrap_or_default())]
+        }
         Req::Complete(text) => {
             let (full, candidates) = Model::complete(&text, &roots.home);
             vec![Reply::Completed(text, full, candidates)]
@@ -156,13 +224,13 @@ impl Queue {
         match req {
             Req::List(pane, place) => {
                 self.lists.retain(|(p, _)| *p != pane);
-                self.counts.retain(|(p, _)| *p != pane); // they were another listing's
                 self.lists.push_back((pane, place));
             }
+            Req::Uncount(pane) => self.counts.retain(|(p, _)| *p != pane), // they were another listing's
             Req::Count(pane, dirs) => self.counts.extend(dirs.into_iter().map(|dir| (pane, dir))),
             req => {
                 // Of these the last asked for counts; the others are each done.
-                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_)) {
+                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..)) {
                     self.first.retain(|other| discriminant(other) != discriminant(&req));
                 }
                 self.first.push_back(req);
@@ -199,15 +267,43 @@ mod tests {
             reqs.into_iter().for_each(|req| queue.add(req));
             std::iter::from_fn(|| queue.next()).collect::<Vec<_>>()
         };
-        // The last listing of a pane counts, and the counts asked for after it.
-        let burst = vec![list(1, "/a"), count(1, "/a/x"), complete("/a"), find("a"), list(1, "/b"), find("b"), complete("/b"), count(1, "/b/x"), count(1, "/b/y")];
-        assert_eq!(done(burst), [find("b"), complete("/b"), list(1, "/b"), count(1, "/b/x"), count(1, "/b/y")]);
+        // The last listing of a pane counts.
+        let burst = vec![list(1, "/a"), complete("/a"), find("a"), list(1, "/b"), find("b"), complete("/b")];
+        assert_eq!(done(burst), [find("b"), complete("/b"), list(1, "/b")]);
         // Another pane's are its own, but two that show one folder need it listed once.
-        let burst = vec![list(1, "/a"), list(2, "/b"), count(2, "/b/x"), list(1, "/c"), list(3, "/b")];
-        assert_eq!(done(burst), [list(2, "/b"), list(1, "/c"), count(2, "/b/x")]);
+        assert_eq!(done(vec![list(1, "/a"), list(2, "/b"), list(1, "/c"), list(3, "/b")]), [list(2, "/b"), list(1, "/c")]);
+        // Of the counts, those asked for since the pane was listed last.
+        let burst = vec![count(1, "/a/x"), count(2, "/c/x"), Req::Uncount(1), count(1, "/b/x"), count(1, "/b/y")];
+        assert_eq!(done(burst), [count(2, "/c/x"), count(1, "/b/x"), count(1, "/b/y")]);
+        // Every type and icon.
+        let types = vec![Req::Describe("a/b".into()), Req::Describe("a/c".into()), Req::Icon(("x".into(), 16, true), vec![]), Req::Icon(("y".into(), 16, true), vec![])];
+        assert_eq!(done(types.clone()), types);
         // Every change is made, and every path given at launch looked at.
         let burst = vec![add("/a"), Req::Sidebar, Req::Locate("/p".into()), add("/b"), Req::Locate("/q".into()), Req::Sidebar];
         assert_eq!(done(burst), [add("/a"), Req::Locate("/p".into()), add("/b"), Req::Locate("/q".into()), Req::Sidebar]);
+    }
+
+    #[test]
+    fn a_listing_waits_for_no_count_and_no_type() {
+        // As a folder on a mount that hangs: the count never ends, and nor does what is asked after it.
+        fn hangs(req: Req, _: &Roots) -> Vec<Reply> {
+            match req {
+                Req::List(_, place) => vec![Reply::Listed(place, Ok(Vec::new()))],
+                Req::Uncount(_) => Vec::new(),
+                _ => loop {
+                    std::thread::park();
+                },
+            }
+        }
+        let (requests, replies) = start(egui::Context::default(), Roots { home: "/".into(), config: "/".into(), state: "/".into() }, hangs);
+        requests.send(Req::Count(1, vec!["/hangs".into()]));
+        requests.send(Req::Describe("a/b".into()));
+        std::thread::sleep(Duration::from_millis(50)); // both have begun
+        for place in [Place::Folder("/a".into()), Place::Folder("/b".into())] {
+            requests.send(Req::List(1, place.clone()));
+            let Ok(Reply::Listed(listed, _)) = replies.recv_timeout(Duration::from_secs(10)) else { panic!("the listing waits") };
+            assert_eq!(listed, place);
+        }
     }
 
     #[test]
@@ -219,7 +315,7 @@ mod tests {
         std::fs::write(dir.join("a"), "").unwrap();
         let (requests, replies) = spawn(egui::Context::default(), Roots { home: dir.clone(), config: dir.join("config"), state: dir.join("state") });
         let ask = |req| {
-            requests.send(req).unwrap();
+            requests.send(req);
             replies.recv_timeout(Duration::from_secs(10)).unwrap()
         };
 
@@ -236,6 +332,15 @@ mod tests {
         // What cannot be counted is left out.
         let Reply::Counted(counted, items) = ask(Req::Count(1, vec![dir.join("a"), dir.join("sub")])) else { panic!("no count") };
         assert_eq!((counted, items), (dir.join("sub"), 2));
+
+        // An icon that no theme has is answered too, so that it is asked for once.
+        let key = ("no-such-icon".to_string(), 16, true);
+        let Reply::Icon(asked, None) = ask(Req::Icon(key.clone(), vec!["no-such-icon".into()])) else { panic!("an icon") };
+        assert_eq!(asked, key);
+        std::fs::write(dir.join("i.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><rect width=\"8\" height=\"8\"/></svg>").unwrap();
+        let names = vec!["no-such-icon".into(), dir.join("i.svg").display().to_string()];
+        let Reply::Icon(_, Some(image)) = ask(Req::Icon(key, names)) else { panic!("no icon") };
+        assert_eq!(image.resolution(), [16, 16]);
 
         let text = format!("{}/s", dir.display());
         let Reply::Completed(asked, full, candidates) = ask(Req::Complete(text.clone())) else { panic!("no completion") };

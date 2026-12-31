@@ -1,17 +1,19 @@
 //! The window: the tabs, the toolbar, the sidebar and the panes, and the status row; what the
 //! worker answers, and what each command does.
 
+mod grid;
 mod items;
 mod list;
 mod menu;
 mod sidebar;
 mod status;
 mod tabs;
+mod textures;
 mod toolbar;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, PointerButton, Rect, Sense, Stroke, ViewportCommand, pos2, vec2};
@@ -22,13 +24,14 @@ use rustop_common::{MARGIN, cur};
 use crate::args::Launch;
 use crate::cmd::{self, Cmd};
 use crate::entry::{Entry, Kind};
+use crate::mime;
 use crate::order::Sort;
-use crate::pane::{self, Pane, Scroll};
+use crate::pane::{self, Pane, Scroll, View};
 use crate::place::Place;
 use crate::settings::{self, Saver, Settings, State};
 use crate::tabs::Tabs;
 use crate::watch::Watcher;
-use crate::worker::{self, Edit, Found, Reply, Req};
+use crate::worker::{self, Edit, Found, Reply, Req, Requests};
 
 /// The window's size while it floats, and the least it can have then; tiled, sway decides.
 pub const WIDTH: f32 = 1100.0;
@@ -47,6 +50,8 @@ const HEADER: f32 = 25.0;
 const SLOW: Duration = Duration::from_millis(300);
 /// How long the status row says what just happened.
 const NEWS: Duration = Duration::from_secs(2);
+/// So many points on a touchpad are one icon size.
+const PINCH: f32 = 60.0;
 
 pub struct App {
     ctx: egui::Context,
@@ -55,8 +60,13 @@ pub struct App {
     tabs: Tabs,
     /// Where the panes of the active tab were drawn last.
     panes: Vec<Rect>,
-    requests: Sender<Req>,
+    requests: Requests,
     replies: Receiver<Reply>,
+    icons: textures::Icons,
+    /// The types whose descriptions were asked for.
+    described: HashSet<String>,
+    /// How far Ctrl and the wheel have turned towards the next icon size, in steps of it.
+    wheel: f32,
     /// The location of the pane with the focus, while it is a text field.
     location: Option<PathField>,
     /// What a crumb's menu shows.
@@ -136,7 +146,7 @@ impl App {
         tabs.activate(0);
 
         let saver = Saver::new(roots.state.clone());
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), requests, replies, location: None, inside: None, sidebar: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons: textures::Icons::new(requests.clone()), requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed };
         app.ask(Req::Sidebar); // first: a folder can take long
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
@@ -170,19 +180,28 @@ impl App {
             }
             Cmd::Complete(text) => self.ask(Req::Complete(text)),
             Cmd::ListFolders(folder) => self.ask(Req::Folders(folder)),
-            Cmd::SetView(view) => self.tabs.pane_mut().view = view,
+            Cmd::SetView(view) => {
+                let pane = self.tabs.pane_mut();
+                if pane.view != view {
+                    pane.view = view;
+                    pane.scroll = if pane.focused().is_some() { Scroll::Focus } else { Scroll::Top };
+                }
+            }
             Cmd::ZoomIn => self.zoom(|zoom| (zoom + 1).min(pane::ZOOMS - 1)),
             Cmd::ZoomOut => self.zoom(|zoom| zoom.saturating_sub(1)),
             Cmd::ZoomReset => self.zoom(|_| pane::ZOOM),
             Cmd::ToggleHidden => {
                 let pane = self.tabs.pane_mut();
                 pane.set_hidden(!pane.hidden());
+                self.describe_kinds();
             }
             Cmd::SortBy(key) => {
                 let pane = self.tabs.pane_mut();
                 let sort = pane.sort();
                 pane.set_sort(Sort { key, descending: sort.key == key && !sort.descending, ..sort });
+                self.describe_kinds();
             }
+            Cmd::ToggleColumn(title) => list::toggle(&mut self.state.columns, title),
             // shortcut: only into one folder; opening files is Task 13.
             Cmd::Open => {
                 if let Some(folder) = self.chosen_folder() {
@@ -309,8 +328,25 @@ impl App {
     }
 
     fn ask(&self, req: Req) {
-        // The thread ends only with the window.
-        let _ = self.requests.send(req);
+        self.requests.send(req);
+    }
+
+    /// Has the worker read what these types are called, each once.
+    fn describe(&mut self, types: impl IntoIterator<Item = String>) {
+        for mime in types {
+            if !self.described.contains(&mime) {
+                self.described.insert(mime.clone());
+                self.ask(Req::Describe(mime));
+            }
+        }
+    }
+
+    /// The types of all that is listed where the order goes by what they are called: described only
+    /// as they come into view, they would move what is in view.
+    fn describe_kinds(&mut self) {
+        let sorted = self.tabs.panes_mut().filter(|pane| pane.by_kind());
+        let types: HashSet<String> = sorted.flat_map(|pane| pane.entries().iter().map(mime::of).collect::<Vec<_>>()).collect();
+        self.describe(types);
     }
 
     fn go(&mut self, place: Place) {
@@ -359,8 +395,7 @@ impl App {
         // Of one that is starting it is not known yet what it shows.
         for pane in panes.iter_mut().filter(|pane| !pane.starting && which(pane)) {
             pane.asked = Instant::now();
-            // The thread ends only with the window.
-            let _ = self.requests.send(Req::List(pane.id(), pane.place().clone()));
+            self.requests.send(Req::List(pane.id(), pane.place().clone()));
         }
     }
 
@@ -372,6 +407,7 @@ impl App {
         if let Some(pane) = last {
             pane.loaded(place, result);
         }
+        self.describe_kinds();
     }
 
     /// The folder asked for is not there. A pane that showed it had it go away under it, and goes to
@@ -436,6 +472,7 @@ impl App {
 
     /// Takes the worker's answers.
     fn receive(&mut self) {
+        let mut described = false;
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
                 Reply::Listed(place, result) => self.listed(&place, result),
@@ -443,6 +480,11 @@ impl App {
                 Reply::Counted(dir, items) => {
                     self.tabs.panes_mut().filter(|pane| pane.counting.contains(&dir)).for_each(|pane| pane.counted(&dir, items));
                 }
+                Reply::Described(mime, text) => {
+                    mime::described(mime, text);
+                    described = true;
+                }
+                Reply::Icon(key, image) => self.icons.loaded(&self.ctx, &key, image),
                 Reply::Completed(text, full, candidates) => {
                     if let Some(path) = &mut self.location {
                         path.completed(&self.ctx, &text, full, candidates);
@@ -458,6 +500,10 @@ impl App {
                 Reply::Sidebar(listed) => self.sidebar.listed = listed,
                 Reply::Failed(error) => self.say(error),
             }
+        }
+        // What is in the order of the kinds is put in order again, once for all of them.
+        if described {
+            self.tabs.panes_mut().filter(|pane| pane.by_kind()).for_each(|pane| pane.set_kind(mime::kind));
         }
         // Folders shown have changed: they are read again, each once for all that was reported.
         let changed: HashSet<PathBuf> = self.changed.try_iter().collect();
@@ -556,13 +602,32 @@ impl App {
                 None => return note(ui, "Reading this folder…", t.dim),
             }
         }
-        // shortcut: every view is the list, until the icons of Task 5 and the columns of Task 14.
-        let folders = list::show(ui, pane, focused, cmds);
-        let new: Vec<PathBuf> = folders.into_iter().filter(|dir| pane.counting.insert(dir.clone())).collect();
+        // Ctrl and the wheel, over this pane. egui makes a zoom of them, and scrolls nothing.
+        if ui.rect_contains_pointer(ui.max_rect()) {
+            let steps = |event: &Event| match event {
+                Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.ctrl => match unit {
+                    egui::MouseWheelUnit::Point => delta.y / PINCH,
+                    _ => delta.y,
+                },
+                _ => 0.0,
+            };
+            self.wheel += ui.input(|i| i.events.iter().map(steps).sum::<f32>());
+            let whole = self.wheel.trunc();
+            self.wheel -= whole;
+            let zoom = if whole > 0.0 { Cmd::ZoomIn } else { Cmd::ZoomOut };
+            cmds.extend(std::iter::repeat_n(zoom, whole.abs() as usize));
+        }
+        // shortcut: the columns are drawn as the list, until that view is built.
+        if pane.view == View::Icons {
+            return grid::show(ui, pane, focused, &mut self.icons, cmds);
+        }
+        let seen = list::show(ui, pane, focused, &mut self.state.columns, &mut self.icons, cmds);
+        let new: Vec<PathBuf> = seen.folders.into_iter().filter(|dir| pane.counting.insert(dir.clone())).collect();
         if !new.is_empty() {
             let id = pane.id();
             self.ask(Req::Count(id, new));
         }
+        self.describe(seen.types);
     }
 
     /// The field over the view: only the names that contain what is in it are listed.
@@ -624,7 +689,7 @@ impl App {
             self.state.sidebar_width = (at.x - area.left()).round().clamp(*settings::SIDEBAR.start(), *settings::SIDEBAR.end());
         }
         let (bar, rest) = area.split_left_right_at_x(area.left() + self.state.sidebar_width);
-        part(ui, "sidebar", Rect::from_x_y_ranges(bar.left() + INSET..=bar.right() - 3.0, bar.y_range()), |ui| sidebar::show(ui, &mut self.sidebar, self.tabs.pane().place(), cmds));
+        part(ui, "sidebar", Rect::from_x_y_ranges(bar.left() + INSET..=bar.right() - 3.0, bar.y_range()), |ui| sidebar::show(ui, &mut self.sidebar, self.tabs.pane().place(), &mut self.icons, cmds));
         let t = cur();
         let ink = if grip.hovered() || grip.dragged() { t.accent } else { t.surface };
         ui.painter().vline(bar.right(), area.y_range(), Stroke::new(1.0, ink));

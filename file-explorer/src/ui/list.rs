@@ -3,63 +3,198 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use eframe::egui::{self, Rect, ScrollArea, Stroke, pos2, vec2};
+use eframe::egui::{self, Rect, ScrollArea, Sense, Stroke, pos2, vec2};
 use rustop_common::cur;
-use rustop_common::dialog::files::{bytes_text, date_text, icon, items_text, unix_seconds};
+use rustop_common::dialog::files::{bytes_text, date_text, items_text, unix_seconds};
 use rustop_common::dialog::list::{cell, header, row_height};
 
 use super::items::{self, Area, Drawn};
+use super::menu::{self, MenuItem};
+use super::textures::{self, Icons};
 use crate::cmd::Cmd;
-use crate::entry::{Entry, Kind};
+use crate::entry::{self, Entry, Kind};
+use crate::mime;
 use crate::order::SortKey;
-use crate::pane::{Pane, Row, Scroll};
+use crate::pane::{Pane, Row, Scroll, ZOOMS};
+use crate::place::Place;
 
 /// Left and right of a row's cells, and between them.
 const PAD: f32 = 8.0;
 const BETWEEN: f32 = 12.0;
-/// The name's cell has what the others leave, within these: in a window too narrow the last cells
-/// are cut off, and in a wide one they stay near the names.
-const NAME: std::ops::RangeInclusive<f32> = 150.0..=560.0;
-/// Room for `200000 items`.
-const SIZE: f32 = 86.0;
-const MODIFIED: f32 = 104.0;
-const KIND: f32 = 110.0;
+/// The name's cell has what the others leave, but no less than this, and no more than it is given:
+/// in a wide window the others stay near the names.
+const NAME: &str = "Name";
+const NAME_LEAST: f32 = 150.0;
+const NAME_WIDTH: f32 = 560.0;
+/// How narrow and how wide a column can be made.
+const WIDTHS: std::ops::RangeInclusive<f32> = 40.0..=1000.0;
+/// The icons' sides, for each zoom: those that Breeze draws, but for one.
+const ICONS: [f32; ZOOMS] = [16.0, 22.0, 24.0, 28.0, 32.0];
+/// Between an icon and the name.
+const GAP: f32 = 8.0;
 
-const COLUMNS: [(&str, SortKey, bool); 4] = [("Name", SortKey::Name, false), ("Size", SortKey::Size, true), ("Modified", SortKey::Modified, false), ("Kind", SortKey::Kind, false)];
+/// A column beside the name's.
+struct Column {
+    title: &'static str,
+    key: SortKey,
+    /// At first, until it is dragged.
+    width: f32,
+    when: When,
+}
 
-/// The cells of a row: name, size, modified and kind.
-fn columns(row: Rect) -> [Rect; 4] {
-    let name = (row.width() - 2.0 * PAD - SIZE - MODIFIED - KIND - 3.0 * BETWEEN).clamp(*NAME.start(), *NAME.end());
-    let mut left = row.left() + PAD;
-    [name, SIZE, MODIFIED, KIND].map(|width| {
-        let cell = Rect::from_x_y_ranges(left..=left + width, row.y_range());
-        left += width + BETWEEN;
-        cell
-    })
+#[derive(PartialEq)]
+enum When {
+    /// Unless it is taken away.
+    AtFirst,
+    Chosen,
+    /// By itself: among files of many folders, and in the Trash.
+    Gathered,
+    Trashed,
+}
+
+/// From left to right: where there is no room for all, the last go first.
+const COLUMNS: [Column; 9] = [
+    Column { title: "Location", key: SortKey::Location, width: 220.0, when: When::Gathered },
+    Column { title: "From", key: SortKey::Location, width: 220.0, when: When::Trashed },
+    Column { title: "Deleted", key: SortKey::Deleted, width: 104.0, when: When::Trashed },
+    // Room for `200000 items`.
+    Column { title: "Size", key: SortKey::Size, width: 86.0, when: When::AtFirst },
+    Column { title: "Modified", key: SortKey::Modified, width: 104.0, when: When::AtFirst },
+    Column { title: "Kind", key: SortKey::Kind, width: 150.0, when: When::AtFirst },
+    Column { title: "Created", key: SortKey::Created, width: 104.0, when: When::Chosen },
+    Column { title: "Permissions", key: SortKey::Permissions, width: 84.0, when: When::Chosen },
+    Column { title: "Owner", key: SortKey::Owner, width: 80.0, when: When::Chosen },
+];
+
+/// The columns shown and their widths, as `State::columns` has them: the name is always one of
+/// them, so without it nothing was ever chosen.
+type Saved = Vec<(String, f32)>;
+
+fn width_of(saved: &Saved, title: &str) -> Option<f32> {
+    saved.iter().find(|(name, _)| name == title).map(|(_, width)| width.clamp(*WIDTHS.start(), *WIDTHS.end()))
+}
+
+fn set_width(saved: &mut Saved, title: &str, width: f32) {
+    if width_of(saved, NAME).is_none() {
+        *saved = COLUMNS.iter().filter(|c| c.when == When::AtFirst).map(|c| (c.title.into(), c.width)).collect();
+        saved.insert(0, (NAME.into(), NAME_WIDTH));
+    }
+    match saved.iter_mut().find(|(name, _)| name == title) {
+        Some((_, to)) => *to = width,
+        None => saved.push((title.into(), width)),
+    }
+}
+
+/// Shows a column, or no longer.
+pub fn toggle(saved: &mut Saved, title: &str) {
+    let on = shown(saved, &Place::Folder("/".into())).iter().any(|(c, _)| c.title == title);
+    let width = COLUMNS.iter().find(|c| c.title == title).map_or(NAME_WIDTH, |c| c.width);
+    set_width(saved, title, width);
+    if on {
+        saved.retain(|(name, _)| name != title);
+    }
+}
+
+/// The columns of a place, whether there is room for them or not.
+fn shown(saved: &Saved, place: &Place) -> Vec<(&'static Column, f32)> {
+    let chosen = width_of(saved, NAME).is_some();
+    let on = |c: &Column| match c.when {
+        When::AtFirst if !chosen => true,
+        When::AtFirst | When::Chosen => chosen && width_of(saved, c.title).is_some(),
+        When::Gathered => matches!(place, Place::Search { .. } | Place::Recent),
+        When::Trashed => *place == Place::Trash,
+    };
+    COLUMNS.iter().filter(|c| on(c)).map(|c| (c, width_of(saved, c.title).unwrap_or(c.width))).collect()
+}
+
+/// How a row is divided: the name's width, the columns there is room for, and what is left at the right.
+struct Layout {
+    name: f32,
+    columns: Vec<(&'static Column, f32)>,
+    spare: f32,
+}
+
+impl Layout {
+    fn new(row: f32, saved: &Saved, place: &Place) -> Layout {
+        let mut room = row - 2.0 * PAD - NAME_LEAST;
+        let mut columns = shown(saved, place);
+        let fit = columns.iter().take_while(|(_, width)| {
+            room -= width + BETWEEN;
+            room >= 0.0
+        });
+        columns.truncate(fit.count());
+        let left = row - 2.0 * PAD - columns.iter().map(|(_, width)| width + BETWEEN).sum::<f32>();
+        let name = left.min(width_of(saved, NAME).unwrap_or(NAME_WIDTH).max(NAME_LEAST)).max(0.0);
+        Layout { name, columns, spare: left - name }
+    }
+
+    /// The name's cell, and the others'.
+    fn cells(&self, row: Rect) -> Vec<Rect> {
+        let mut left = row.left() + PAD;
+        let widths = std::iter::once(self.name).chain(self.columns.iter().map(|(_, width)| *width));
+        widths
+            .map(|width| {
+                let cell = Rect::from_x_y_ranges(left..=left + width, row.y_range());
+                left += width + BETWEEN;
+                cell
+            })
+            .collect()
+    }
+
+    /// The divider after the cell `n` is dragged by so much. With room to spare the column before it
+    /// changes, and moves those after it. Without, they are all at the right end, and the column
+    /// after it changes, at the cost of the name: either way the divider stays under the pointer.
+    fn drag(&self, saved: &mut Saved, n: usize, by: f32) {
+        let least = *WIDTHS.start();
+        match self.columns.get(n) {
+            Some((column, width)) if self.spare <= 0.0 => {
+                let by = by.max(NAME_LEAST - self.name).min(width - least);
+                set_width(saved, column.title, width - by);
+                if n == 0 {
+                    set_width(saved, NAME, self.name + by);
+                }
+            }
+            _ if n == 0 => set_width(saved, NAME, (self.name + by.min(self.spare)).max(NAME_LEAST)),
+            _ => {
+                let (column, width) = &self.columns[n - 1];
+                set_width(saved, column.title, (width + by.min(self.spare)).max(least));
+            }
+        }
+    }
+}
+
+/// What a view showed that the worker is to find out more about: folders to count, and types to describe.
+#[derive(Default)]
+pub struct Seen {
+    pub folders: Vec<PathBuf>,
+    pub types: Vec<String>,
 }
 
 /// Draws the entries under their headers, and scrolls as `Pane::scroll` says; `keys`: the pane has the
-/// keyboard. What is done to them is
-/// `items::interact`'s; whatever is for the window to do goes to `cmds`. The answer is the folders
-/// in view, which are the ones to count.
-pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, cmds: &mut Vec<Cmd>) -> Vec<PathBuf> {
+/// keyboard; `saved` is what columns there are. What is done to the entries is
+/// `items::interact`'s; whatever is for the window to do goes to `cmds`.
+pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, icons: &mut Icons, cmds: &mut Vec<Cmd>) -> Seen {
     ui.spacing_mut().item_spacing.y = 0.0;
-    headers(ui, pane, cmds);
+    headers(ui, pane, saved, cmds);
     ui.add_space(3.0);
 
     let t = cur();
-    let height = row_height(ui);
+    let side = ICONS[pane.zoom.min(ZOOMS - 1)];
+    let height = row_height(ui).max(side + 4.0);
     let now = unix_seconds(SystemTime::now());
     let id = ui.scope_id().with("items");
     let space = ui.available_rect_before_wrap();
     let to = std::mem::replace(&mut pane.scroll, Scroll::Stay);
-    let mut folders = Vec::new();
+    let mut seen = Seen::default();
     let mut area = ScrollArea::vertical().auto_shrink(false);
     if to == Scroll::Top {
         area = area.vertical_scroll_offset(0.0);
     }
     area.show_rows(ui, height, pane.rows().len(), |ui, range| {
         let all = ui.max_rect();
+        let layout = Layout::new(all.width(), saved, pane.place());
+        let has = |title: &str| layout.columns.iter().any(|(c, _)| c.title == title);
+        let (sizes, kinds) = (has("Size"), has("Kind"));
         let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(all.width(), height));
         if to == Scroll::Focus
             && let Some(n) = pane.focused().and_then(|i| pane.rows().iter().position(|row| *row == Row::Item(i)))
@@ -76,43 +211,98 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, cmds: &mut Vec<Cmd>)
                 Row::Item(i) => *i,
             };
             let e = &pane.entries()[i];
-            let size = match e.kind {
-                Kind::Folder => pane.items(&e.path).map(items_text).unwrap_or_default(),
-                Kind::File => bytes_text(e.size),
-                Kind::Special => String::new(),
-            };
             if e.kind == Kind::Folder {
-                folders.push(e.path.clone());
+                seen.folders.extend(sizes.then(|| e.path.clone()));
+            } else if kinds {
+                seen.types.push(mime::of(e));
             }
-            let date = e.modified.map(|at| date_text(unix_seconds(at), now)).unwrap_or_default();
-            let kind = pane.kind(e);
-            let hit = row(ui, rect(n), items::id(id, e), e, pane.is_selected(i), [&size, &date, &kind]);
-            drawn.push(Drawn { index: i, rect: rect(n), hit, label: format!("{}, {size}, {date}, {kind}", e.name.to_string_lossy()) });
+            let texts: Vec<String> = layout.columns.iter().map(|(column, _)| text(column, e, pane, now)).collect();
+            let hit = row(ui, rect(n), side, items::id(id, e), e, pane.is_selected(i), &layout, &texts, icons);
+            let label = std::iter::once(e.name.to_string_lossy().into_owned()).chain(texts).collect::<Vec<_>>().join(", ");
+            drawn.push(Drawn { index: i, rect: rect(n), hit, label });
         }
         let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize, keys };
         cmds.extend(items::interact(ui, &area, &drawn, pane));
     });
-    folders
+    seen
 }
 
-fn headers(ui: &mut egui::Ui, pane: &Pane, cmds: &mut Vec<Cmd>) {
+/// What an entry has in a column.
+fn text(column: &Column, e: &Entry, pane: &Pane, now: i64) -> String {
+    let date = |at: Option<SystemTime>| at.map(|at| date_text(unix_seconds(at), now)).unwrap_or_default();
+    match column.key {
+        SortKey::Size => match e.kind {
+            Kind::Folder => pane.items(&e.path).map(items_text).unwrap_or_default(),
+            Kind::File => bytes_text(e.size),
+            Kind::Special => String::new(),
+        },
+        SortKey::Modified => date(e.modified),
+        SortKey::Created => date(e.created),
+        SortKey::Deleted => date(e.deleted),
+        SortKey::Kind => pane.kind(e),
+        // Without a mode its facts could not be read, and then it is not known whose it is either.
+        SortKey::Permissions | SortKey::Owner if e.mode == 0 => String::new(),
+        SortKey::Permissions => entry::permissions(e.mode),
+        SortKey::Owner => entry::owner(e.uid),
+        SortKey::Location => e.origin.as_ref().unwrap_or(&e.path).parent().map(|folder| folder.display().to_string()).unwrap_or_default(),
+        SortKey::Name => String::new(),
+    }
+}
+
+fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, cmds: &mut Vec<Cmd>) {
+    let t = cur();
     let sort = pane.sort();
     ui.scope(|ui| {
         ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(11.5));
         let (_, row) = ui.allocate_space(vec2(ui.available_width(), row_height(ui)));
-        for ((name, key, at_right), rect) in COLUMNS.into_iter().zip(columns(row)) {
+        // Beside the headers too a right click has the menu of columns.
+        let mut all = ui.interact(row, ui.scope_id().with("headers"), Sense::CLICK);
+        let layout = Layout::new(row.width(), saved, pane.place());
+        let cells = layout.cells(row);
+        let titles = std::iter::once((NAME, SortKey::Name)).chain(layout.columns.iter().map(|(c, _)| (c.title, c.key)));
+        for ((name, key), rect) in titles.zip(&cells) {
             let sorted = (sort.key == key).then_some(sort.descending);
-            if header(ui, ui.scope_id().with(name), rect, name, sorted, at_right) {
+            let id = ui.scope_id().with(name);
+            if header(ui, id, *rect, name, sorted, key == SortKey::Size) {
                 cmds.push(Cmd::SortBy(key));
             }
+            all = ui.ctx().read_response(id).into_iter().fold(all, |all, one| all | one);
         }
-        ui.painter().hline(row.x_range(), row.bottom(), Stroke::new(1.0, cur().surface));
+        for (n, cell) in cells.iter().enumerate() {
+            // At the right end there is nothing to drag the last one into.
+            if n == layout.columns.len() && layout.spare <= 0.0 {
+                continue;
+            }
+            let x = cell.right() + BETWEEN / 2.0;
+            let grip = ui.interact(Rect::from_x_y_ranges(x - 4.0..=x + 4.0, row.y_range()), ui.scope_id().with(("divider", n)), Sense::DRAG);
+            if let Some(at) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
+                layout.drag(saved, n, at.x - x);
+            }
+            let ink = if grip.hovered() || grip.dragged() { t.accent } else { t.surface };
+            ui.painter().vline(x, row.shrink2(vec2(0.0, 5.0)).y_range(), Stroke::new(1.0, ink));
+            grip.on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
+        }
+        ui.painter().hline(row.x_range(), row.bottom(), Stroke::new(1.0, t.surface));
+        egui::Popup::context_menu(&all).show(|ui| {
+            // The text here is as in every other menu.
+            ui.reset_style();
+            egui::containers::menu::menu_style(ui.style_mut());
+            menu::show(ui, &choices(saved), cmds);
+        });
     });
+}
+
+/// The columns to choose from.
+fn choices(saved: &Saved) -> Vec<MenuItem> {
+    let on = shown(saved, &Place::Folder("/".into()));
+    let free = COLUMNS.iter().filter(|c| matches!(c.when, When::AtFirst | When::Chosen));
+    free.map(|c| menu::switch(on.iter().any(|(other, _)| other.title == c.title), c.title, Cmd::ToggleColumn(c.title))).collect()
 }
 
 /// Paints one entry in `rect`, with the texts of its other cells. The answer is what selects it:
 /// only the icon and the name, the rest of a row is empty space.
-fn row(ui: &egui::Ui, rect: Rect, id: egui::Id, e: &Entry, selected: bool, [size, date, kind]: [&str; 3]) -> Rect {
+#[allow(clippy::too_many_arguments)]
+fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: bool, layout: &Layout, texts: &[String], icons: &mut Icons) -> Rect {
     let t = cur();
     // How wide the name is, is known once it is laid out, so the row is filled as the pointer was
     // in the frame before.
@@ -124,15 +314,101 @@ fn row(ui: &egui::Ui, rect: Rect, id: egui::Id, e: &Entry, selected: bool, [size
     }
     let folder = e.kind == Kind::Folder;
     let name = e.name.to_string_lossy();
-    let [first, second, third, fourth] = columns(rect);
+    let cells = layout.cells(rect);
+    let first = cells[0];
     let ink = if folder { t.accent } else if selected { t.text } else { t.subtle };
-    let text = icon(ui.painter(), first, folder, t.on(fill, ink));
-    let (drawn, elided) = cell(ui, text, &name, t.on(fill, t.text), false);
-    cell(ui, second, size, t.on(fill, t.subtle), true);
-    cell(ui, third, date, t.on(fill, t.subtle), false);
-    cell(ui, fourth, kind, t.on(fill, t.subtle), false);
+    let square = Rect::from_min_size(pos2(first.left(), first.center().y - side / 2.0), vec2(side, side));
+    icons.paint(ui, &textures::of(e), square, folder, t.on(fill, ink));
+    let (drawn, elided) = cell(ui, first.with_min_x((square.right() + GAP).min(first.right())), &name, t.on(fill, t.text), false);
+    for (((column, _), text), rect) in layout.columns.iter().zip(texts).zip(&cells[1..]) {
+        cell(ui, *rect, text, t.on(fill, t.subtle), column.key == SortKey::Size);
+    }
     if elided && let Some(response) = before {
         response.on_hover_text(name);
     }
     Rect::from_x_y_ranges(first.left()..=drawn.right(), rect.y_range())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder() -> Place {
+        Place::Folder("/d".into())
+    }
+
+    fn titles(columns: &[(&Column, f32)]) -> String {
+        columns.iter().map(|(c, _)| c.title).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn which_columns_a_place_has() {
+        let mut saved = Saved::new();
+        assert_eq!(titles(&shown(&saved, &folder())), "Size Modified Kind");
+        assert_eq!(titles(&shown(&saved, &Place::Trash)), "From Deleted Size Modified Kind");
+        let search = Place::Search { root: "/".into(), text: "x".into(), contents: false };
+        assert_eq!([titles(&shown(&saved, &Place::Recent)), titles(&shown(&saved, &search))], ["Location Size Modified Kind"; 2]);
+        toggle(&mut saved, "Owner");
+        toggle(&mut saved, "Created");
+        toggle(&mut saved, "Size");
+        assert_eq!(titles(&shown(&saved, &folder())), "Modified Kind Created Owner");
+        for title in ["Modified", "Kind", "Created", "Owner"] {
+            toggle(&mut saved, title);
+        }
+        assert_eq!((titles(&shown(&saved, &folder())), saved.len()), (String::new(), 1), "none at all is a choice too");
+        toggle(&mut saved, "Size");
+        assert_eq!(titles(&shown(&saved, &folder())), "Size");
+        // What another version wrote, or nonsense, is nothing chosen.
+        assert_eq!(titles(&shown(&vec![("Colour".into(), 80.0)], &folder())), "Size Modified Kind");
+    }
+
+    #[test]
+    fn columns_without_room_go_from_the_right() {
+        let at = |width: f32| {
+            let layout = Layout::new(width, &Saved::new(), &folder());
+            let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 20.0));
+            assert!(layout.cells(row).iter().all(|cell| cell.right() <= width - PAD + 0.01), "{width}: none is cut");
+            (titles(&layout.columns), layout.name)
+        };
+        // 16 at the edges, 150 for the name, and 98, 116 and 162 for the others.
+        assert_eq!(at(542.0), ("Size Modified Kind".into(), 150.0));
+        assert_eq!(at(541.0), ("Size Modified".into(), 311.0));
+        assert_eq!(at(379.0), ("Size".into(), 265.0));
+        assert_eq!(at(263.0), ("".into(), 247.0));
+        assert_eq!(at(100.0), ("".into(), 84.0));
+        assert_eq!(at(2000.0), ("Size Modified Kind".into(), 560.0));
+    }
+
+    #[test]
+    fn a_divider_stays_under_the_pointer() {
+        for (row, name) in [(700.0, "no room to spare"), (1400.0, "room to spare")] {
+            let edges = |saved: &Saved| Layout::new(row, saved, &folder()).cells(Rect::from_min_size(pos2(0.0, 0.0), vec2(row, 20.0))).iter().map(|c| c.right()).collect::<Vec<_>>();
+            for n in 0..3 {
+                for by in [-20.0, 15.0] {
+                    let mut saved = Saved::new();
+                    let before = edges(&saved);
+                    Layout::new(row, &saved, &folder()).drag(&mut saved, n, by);
+                    let after = edges(&saved);
+                    assert!((after[n] - before[n] - by).abs() < 0.01, "{name}, {n} by {by}: {before:?} {after:?}");
+                }
+            }
+        }
+        // Not under 40, and the name not under its least.
+        let mut saved = Saved::new();
+        for _ in 0..3 {
+            Layout::new(700.0, &saved, &folder()).drag(&mut saved, 1, 500.0);
+        }
+        assert_eq!(width_of(&saved, "Modified"), Some(40.0));
+        for _ in 0..3 {
+            Layout::new(700.0, &saved, &folder()).drag(&mut saved, 1, -5000.0);
+        }
+        let layout = Layout::new(700.0, &saved, &folder());
+        assert_eq!((layout.name, titles(&layout.columns)), (NAME_LEAST, "Size Modified Kind".into()));
+        // The last one only where there is room.
+        let mut saved = Saved::new();
+        Layout::new(1400.0, &saved, &folder()).drag(&mut saved, 3, 5000.0);
+        assert_eq!(Layout::new(1400.0, &saved, &folder()).spare, 0.0);
+        Layout::new(1400.0, &Saved::new(), &folder()).drag(&mut saved, 3, -5000.0);
+        assert_eq!(width_of(&saved, "Kind"), Some(40.0));
+    }
 }

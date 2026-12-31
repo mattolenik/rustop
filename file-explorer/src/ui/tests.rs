@@ -858,14 +858,14 @@ fn the_pane_s_focus_follows_the_keyboard() {
     assert_eq!(w.app.tabs.shown().focused, 1);
     assert!(w.app.tabs.shown().panes.iter().all(|pane| !pane.sort().descending));
 
-    // In a window so narrow that headers of the left pane are cut off, they are still its own.
+    // In a window so narrow that the left pane has only the name's header, Tab goes on into the right one.
     w.size.x = 520.0;
     w.draw(Vec::new(), NONE);
     w.press(NONE, Key::F6);
     tab_to(&mut w, NONE, left);
-    for _ in 0..4 {
+    for pane in [0, 1] {
         w.press(NONE, Key::Tab);
-        assert_eq!(w.app.tabs.shown().focused, 0, "{:?}", focused(&w));
+        assert_eq!(w.app.tabs.shown().focused, pane, "{:?}", focused(&w));
     }
 }
 
@@ -889,4 +889,151 @@ fn a_bookmark_s_name_left_as_it_was_is_not_written() {
         w.wait(|app| !app.sidebar.listed.bookmarks.is_empty());
         assert_eq!(w.bookmarks(), "~/sub\n");
     }
+}
+
+/// The headers of the list, from the left; of two panes, both panes'.
+fn headers(w: &mut Window) -> Vec<String> {
+    w.draw(Vec::new(), NONE);
+    let titles = ["Name", "Size", "Modified", "Kind", "Created", "Permissions", "Owner"];
+    w.labels.iter().map(|(name, _)| name.clone()).filter(|name| titles.contains(&name.as_str())).collect()
+}
+
+#[test]
+fn the_columns_are_chosen_and_dragged_and_remembered() {
+    let mut w = Window::new("columns", &["sub"]);
+    assert_eq!(headers(&mut w), ["Name", "Size", "Modified", "Kind"]);
+    assert!(w.app.state.columns.is_empty(), "nothing was chosen yet");
+    w.click("Size", PointerButton::Secondary, NONE);
+    assert!(w.menu_open());
+    w.click("Owner", PointerButton::Primary, NONE);
+    assert_eq!((headers(&mut w), w.menu_open()), (vec!["Name".into(), "Size".into(), "Modified".into(), "Kind".into(), "Owner".into()], false));
+    // Beside the headers too.
+    let kind = w.find("Kind").unwrap();
+    w.click_at(pos2(890.0, kind.center().y), PointerButton::Secondary, NONE);
+    let item = w.labels.iter().filter(|(name, _)| name == "Kind").map(|(_, rect)| rect.center()).max_by_key(|at| at.y as i32).unwrap();
+    w.click_at(item, PointerButton::Primary, NONE);
+    assert_eq!(headers(&mut w), ["Name", "Size", "Modified", "Owner"]);
+    // No click on a divider or with the other button sorts.
+    assert_eq!(w.app.tabs.pane().sort().key, crate::order::SortKey::Name);
+
+    // The divider between Name and Size goes with the pointer.
+    let size = w.find("Size").unwrap();
+    let from = pos2(size.left() - 6.0, size.center().y);
+    w.button(from, PointerButton::Primary, true, NONE);
+    for by in [-20.0, -30.0] {
+        w.draw(vec![Event::PointerMoved(from + vec2(by, 0.0))], NONE);
+    }
+    w.button(from + vec2(-30.0, 0.0), PointerButton::Primary, false, NONE);
+    assert_eq!(w.find("Size").unwrap().left(), size.left() - 30.0);
+    let saved = w.app.state.columns.clone();
+    assert_eq!(saved.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Name", "Size", "Modified", "Owner"]);
+    let Window { app, _dir, .. } = w;
+    drop(app); // writes the state
+    let dir = _dir.0.clone();
+    std::mem::forget(_dir);
+    let mut w = Window::open(dir, &["sub"]);
+    assert_eq!((headers(&mut w), &w.app.state.columns), (vec!["Name".into(), "Size".into(), "Modified".into(), "Owner".into()], &saved));
+}
+
+#[test]
+fn columns_without_room_are_dropped_not_cut() {
+    let mut w = Window::new("narrow", &["sub"]);
+    w.press(NONE, Key::F9);
+    w.press(NONE, Key::F3);
+    for (width, each) in [(1200.0, &["Name", "Size", "Modified", "Kind"][..]), (900.0, &["Name", "Size", "Modified"]), (690.0, &["Name", "Size"]), (520.0, &["Name"]), (1200.0, &["Name", "Size", "Modified", "Kind"])] {
+        w.size.x = width;
+        assert_eq!(headers(&mut w), [each, each].concat(), "{width}");
+        let panes = w.app.panes.clone();
+        let cut = w.labels.iter().filter(|(name, _)| each.contains(&name.as_str())).find(|(_, rect)| !panes.iter().any(|pane| pane.contains_rect(*rect)));
+        assert_eq!(cut, None, "{width}");
+    }
+}
+
+#[test]
+fn kinds_are_described_and_then_sorted_by() {
+    let Some(text) = mime::describe("text/plain") else { return }; // no database on this system
+    let mut w = Window::new("kinds", &["sub"]);
+    fs::write(w.home.join("sub/z.no-such-type"), "").unwrap();
+    w.wait(|app| app.tabs.pane().entries().len() == 3);
+    w.run(Cmd::SortBy(crate::order::SortKey::Kind));
+    let kind = |app: &App, name: &str| app.tabs.pane().entries().iter().find(|e| e.name == name).map(|e| app.tabs.pane().kind(e)).unwrap();
+    w.wait(|app| kind(app, "f.txt") == text);
+    assert_eq!(kind(&w.app, "z.no-such-type"), "NO-SUCH-TYPE file");
+    let kinds: Vec<String> = w.app.tabs.pane().entries().iter().skip(1).map(|e| w.app.tabs.pane().kind(e).to_lowercase()).collect();
+    assert!(kinds.is_sorted(), "{kinds:?}");
+    w.find("Kind");
+    assert!(w.labels.iter().any(|(label, _)| label.starts_with("f.txt, ") && label.ends_with(&text)), "{:?}", w.labels);
+}
+
+#[test]
+fn the_icon_view() {
+    let mut w = Window::new("grid", &["sub"]);
+    for i in 0..60 {
+        fs::write(w.home.join(format!("sub/file {i}")), "").unwrap();
+    }
+    w.wait(|app| app.tabs.pane().entries().len() == 62);
+    w.press(NONE, Key::F9);
+    w.press(CTRL, Key::Num1);
+    assert_eq!((w.app.tabs.pane().view, w.find("Size")), (View::Icons, None));
+    let row = |w: &mut Window, y: f32| w.labels.iter().filter(|(name, rect)| (name.starts_with("file ") || name == "deep" || name == "f.txt") && rect.top() == y).count();
+    let top = w.find("deep").unwrap().top();
+    let columns = row(&mut w, top);
+    assert!((5..12).contains(&columns), "{columns}");
+    assert!(w.labels.len() < 60, "only what is in view is laid out");
+
+    // The items are the list's: a click, the arrows by a cell and by a row, a double click, the menu.
+    w.click("f.txt", PointerButton::Primary, NONE);
+    assert_eq!(w.shown(), at("sub", &["f.txt"]));
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(w.app.tabs.pane().selected(), [1 + columns]);
+    w.press(NONE, Key::ArrowLeft);
+    assert_eq!(w.app.tabs.pane().selected(), [columns]);
+    w.press(NONE, Key::End);
+    w.draw(Vec::new(), NONE); // egui scrolls in the frame after the next
+    assert!(w.find("file 59").is_some() && w.labels.iter().all(|(name, _)| name != "deep"), "scrolled to the focus");
+    // Scrolled halfway, what is at the top stays there at another size, from the first frame on.
+    let notch = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, 9.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: NONE };
+    w.draw(vec![Event::PointerMoved(w.app.panes[0].center()), notch], NONE);
+    (0..20).for_each(|_| w.draw(Vec::new(), NONE));
+    let top_line = |w: &Window| {
+        let files: Vec<_> = w.labels.iter().filter(|(name, _)| name.starts_with("file ")).collect();
+        files.iter().filter(|(_, rect)| rect.top() == files[0].1.top()).map(|(name, _)| name.clone()).collect::<Vec<_>>()
+    };
+    let first = top_line(&w)[0].clone();
+    assert!(w.labels.iter().all(|(name, _)| name != "deep" && name != "file 59"), "{first}");
+    for key in [Key::Plus, Key::Plus, Key::Minus, Key::Minus] {
+        w.draw(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: CTRL }], CTRL);
+        assert!(top_line(&w).contains(&first), "{first}: {:?}", top_line(&w));
+    }
+    w.press(NONE, Key::End);
+    w.draw(Vec::new(), NONE);
+    // Another size, or the list, still has it in view.
+    w.press(CTRL, Key::Plus);
+    w.press(CTRL, Key::Num2);
+    assert!(w.find("Size").is_some());
+    assert!(w.labels.iter().any(|(name, _)| name.starts_with("file 59, ")));
+    w.press(CTRL, Key::Num1);
+    w.press(NONE, Key::Home);
+    w.draw(Vec::new(), NONE);
+    w.click("deep", PointerButton::Secondary, NONE);
+    assert!(w.menu_open());
+    w.press(NONE, Key::Escape);
+
+    // Ctrl and the wheel, a step a notch, and little by little on a touchpad; within the sizes there are.
+    let wheel = |w: &mut Window, unit, y: f32, modifiers| {
+        let at = w.app.panes[0].center();
+        let turn = Event::MouseWheel { unit, delta: vec2(0.0, y), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers };
+        w.draw(vec![Event::PointerMoved(at), turn], modifiers);
+        w.app.tabs.pane().zoom
+    };
+    use egui::MouseWheelUnit::{Line, Point};
+    w.press(CTRL, Key::Num0);
+    assert_eq!([wheel(&mut w, Line, 1.0, CTRL), wheel(&mut w, Line, 1.0, NONE), wheel(&mut w, Line, -1.0, CTRL)], [2, 2, 1]);
+    assert_eq!([wheel(&mut w, Point, 40.0, CTRL), wheel(&mut w, Point, 40.0, CTRL)], [1, 2]);
+    assert_eq!([wheel(&mut w, Line, 9.0, CTRL), wheel(&mut w, Line, -9.0, CTRL)], [4, 0]);
+    // The toolbar's buttons.
+    w.click("List (Ctrl+2)", PointerButton::Primary, NONE);
+    assert_eq!(w.app.tabs.pane().view, View::List);
+    w.click("Icons (Ctrl+1)", PointerButton::Primary, NONE);
+    assert_eq!(w.app.tabs.pane().view, View::Icons);
 }

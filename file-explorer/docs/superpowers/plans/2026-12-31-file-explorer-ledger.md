@@ -230,3 +230,34 @@ Limits
 - `clashes` does not see that `é` can be written in two ways (one letter, or a letter and an accent); nor does Replace.
 
 Not checked: pasting into and from Dolphin, Nautilus or Thunar (only `wl-copy` and `wl-paste`, off screen); an XWayland program.
+
+## Task 5: Types and their icons; the icon view
+
+Decisions
+- **Three threads, one queue each** (`worker::Requests::send` says which): what the user waits for (listings, paths, bookmarks, the sidebar), the folder counts, and the types (descriptions and icons). A count that hangs on a dead mount holds up only other counts. `Req::List` also sends `Req::Uncount(pane)` to the counts, which drops what was still to count.
+- **The MIME database and `/etc/passwd` are read on the worker**, before the first listing is answered: the window then only looks them up.
+- **Kind** is the type's description, the bare MIME type for the moment until it is read, and `order::by_extension` where the database knows no type ("LOCK file", not "Unknown"). A link is "Link to …", one that leads nowhere "Broken link". The descriptions are kept in a static in `mime.rs`, since a `KindOf` is given only the entry.
+- Descriptions are asked for as types come into view, but **for the whole listing where the order goes by kind** (`App::describe_kinds`), or rows would move while scrolling. Whoever adds Group by must call it after `set_group`, as `SortBy` does. When descriptions arrive those panes are put in order again, once for all that came together.
+- **Columns.** `State::columns` is empty until something is chosen; from then on it always has `Name`, whose width is the most the name takes. Location, From and Deleted come from the place, stand next to the name so that they are dropped last, and have a line there only once they were dragged. Those without room are dropped from the right, and are neither counted nor described for.
+- **Dividers** stay under the pointer: with room to spare a divider changes the column before it, and without (the columns stand at the right end) the one after it, at the cost of the name. The columns are one set for all panes and tabs.
+- Permissions and Owner can be sorted by: two more `SortKey`s.
+- **The list's icons** are 16, 22, 24, 28, 32 px: the sizes Breeze draws (28 is scaled), and 22 at the default zoom. Under 32 Breeze's are line drawings.
+- **The grid.** A cell is a tile (what the band takes) with the icon and the name in it (what a click takes). A name of more than two lines loses its middle, keeps the extension and two letters before it, and is broken anywhere so that both lines are full. What is first in view stays so when the zoom or the window's width changes. Folders' counts are not shown there.
+- Ctrl and the wheel act on the pane under the pointer, which gets the focus; a notch is a step, on a touchpad 60 points are.
+- The toolbar has buttons for Icons and List. The third comes with the column view, which is still drawn as the list.
+
+Interfaces beyond the plan, or changed
+- `worker::spawn` answers `Requests` (cloneable) in place of a `Sender`. `Req::{Describe, Icon, Uncount}`, `Reply::{Described, Icon}`, `worker::IconKey`.
+- `textures::Icons::{new(requests), get, loaded, paint}`; `paint` draws the icon or, without one, the picker's shape. `textures::of(entry)` names an entry's icon.
+- `grid::show(ui, pane, keys, icons, cmds)`; `list::show(ui, pane, keys, columns, icons, cmds) -> Seen { folders, types }`; `sidebar::show` takes the icons. `Cmd::ToggleColumn(title)`. `Pane::by_kind`. `entry::{owner, permissions}`. `mime::{describe, described}`.
+- `rustop-common`: `users::Users` (moved from activity-monitor), `dialog::files::icon_in` (the picker's shape at any size); `place_row` has a last argument, room for an icon before the name.
+
+Limits
+- `shortcut:` a home folder's own icon goes by its English name (`Downloads`), not by `user-dirs.dirs`.
+- A type goes by the name alone, and of two types with equal claims the database's first counts: `*.ts` is a Qt translation there, not TypeScript. A link goes by its own name, not its target's.
+- Until an icon is loaded, for a moment after a start or a change of zoom or scheme, the painted shape stands in for it.
+- Bringing the focus into view takes egui two frames, in the list as in the grid.
+
+Measured off screen, release build: 100 MB with 2 000 files after all five zooms and scrolling, 107 MB with the window 5120 px wide; 0.0 % idle. 200 000 entries grouped by the types' names: 1.0 s on the UI's thread, twice what the extensions take (Task 1's limit).
+
+Not checked: Location, From and Deleted on screen (no such place is built yet; a test has them); a touchpad; a screen scaled other than 1; a mount that hangs (a test stands in for it).

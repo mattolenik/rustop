@@ -1,7 +1,8 @@
 //! The eframe application: header with system activity, process tree below.
 
 use crate::kill::{self, LiveSignaller};
-use crate::procs::{ProcKey, ProcSampler, Process, Users};
+use crate::procs::{ProcKey, ProcSampler, Process};
+use rustop_common::users::Users;
 use crate::sysinfo::{History, SystemSampler, SystemSnapshot};
 use crate::tree::{Tree, build_tree};
 use crate::view::{Row, SortKey, SortSpec, ViewState, first_match, order_map, visible_rows};

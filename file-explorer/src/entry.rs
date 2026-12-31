@@ -7,7 +7,10 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::SystemTime;
+
+use rustop_common::users::Users;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -81,6 +84,7 @@ impl Entry {
 /// The entries of `dir`, in no order; its sub-folders are not read.
 pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
     let found = fs::read_dir(dir)?;
+    users(); // read here, before anybody asks whose an entry is
     let hidden = hidden_names(dir);
     let mut entries = Vec::new();
     for item in found {
@@ -98,6 +102,27 @@ pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
 /// One entry, as `list` has it.
 pub fn read(path: &Path) -> io::Result<Entry> {
     entry(path.into(), &path.parent().map(hidden_names).unwrap_or_default())
+}
+
+fn users() -> &'static Users {
+    static USERS: OnceLock<Users> = OnceLock::new();
+    USERS.get_or_init(Users::load)
+}
+
+/// The name of a user, or the number if there is none.
+pub fn owner(uid: u32) -> String {
+    users().name(uid)
+}
+
+/// As `ls` writes them: `rwxr-xr-x`.
+pub fn permissions(mode: u32) -> String {
+    let mut text: Vec<char> = (0..9).map(|i| if mode & 0o400 >> i != 0 { ['r', 'w', 'x'][i % 3] } else { '-' }).collect();
+    for (bit, at, with_x, without) in [(0o4000, 2, 's', 'S'), (0o2000, 5, 's', 'S'), (0o1000, 8, 't', 'T')] {
+        if mode & bit != 0 {
+            text[at] = if text[at] == 'x' { with_x } else { without };
+        }
+    }
+    text.into_iter().collect()
 }
 
 /// How many entries a folder has.
@@ -163,6 +188,14 @@ mod tests {
         let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
         // SAFETY: a C string that outlives the call.
         assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+
+    #[test]
+    fn permissions_as_ls_has_them() {
+        for (mode, want) in [(0o100644, "rw-r--r--"), (0o040755, "rwxr-xr-x"), (0o104755, "rwsr-xr-x"), (0o102640, "rw-r-S---"), (0o041777, "rwxrwxrwt"), (0, "---------")] {
+            assert_eq!(permissions(mode), want, "{mode:o}");
+        }
+        assert_eq!(owner(0), "root");
     }
 
     #[test]

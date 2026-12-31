@@ -25,7 +25,7 @@ impl Picker {
             for (title, places) in sections.into_iter().filter(|(_, places)| !places.is_empty()) {
                 section_title(ui, title);
                 for place in places {
-                    let response = place_row(ui, &place.name, at == Some(n), Sense::click());
+                    let response = place_row(ui, &place.name, at == Some(n), Sense::click(), 0.0);
                     n += 1;
                     if title == "Bookmarks" {
                         response.context_menu(|ui| {
@@ -61,8 +61,8 @@ pub fn section_title(ui: &mut egui::Ui, title: &str) {
     ui.add_space(3.0);
 }
 
-/// A line of the sidebar; `here`: it is the place shown.
-pub fn place_row(ui: &mut egui::Ui, name: &str, here: bool, sense: Sense) -> egui::Response {
+/// A line of the sidebar; `here`: it is the place shown. `indent` is room before the name, for an icon of the caller's.
+pub fn place_row(ui: &mut egui::Ui, name: &str, here: bool, sense: Sense, indent: f32) -> egui::Response {
     // Beside the line and the scroll bar.
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, rows::height(ui)), sense);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, here, name));
@@ -70,6 +70,6 @@ pub fn place_row(ui: &mut egui::Ui, name: &str, here: bool, sense: Sense) -> egu
     let fill = if here { t.raised } else if response.hovered() || response.has_focus() { t.surface } else { t.bg };
     ui.painter().rect_filled(rect, 5.0, fill);
     let ink = t.on(fill, if here { t.accent } else { t.text });
-    let (_, elided) = list::cell(ui, rect.shrink2(vec2(8.0, 0.0)), name, ink, false);
+    let (_, elided) = list::cell(ui, rect.shrink2(vec2(8.0, 0.0)).with_min_x(rect.left() + 8.0 + indent), name, ink, false);
     if elided { response.on_hover_text(name) } else { response }
 }

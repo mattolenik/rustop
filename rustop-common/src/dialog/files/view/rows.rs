@@ -35,15 +35,20 @@ fn columns(row: Rect) -> [Rect; 3] {
 
 /// A folder's or a file's painted shape at the left of `name`; what is left of it for the name.
 pub fn icon(p: &Painter, name: Rect, dir: bool, ink: Color32) -> Rect {
-    let at = name.left_center() + vec2(0.0, -7.0);
-    let shape = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(at + vec2(x, y), vec2(w, h));
-    if dir {
-        p.rect_filled(shape(1.0, 2.5, 6.0, 4.0), 1.0, ink);
-        p.rect_filled(shape(1.0, 4.5, 14.0, 8.5), 1.0, ink);
-    } else {
-        p.rect_stroke(shape(2.5, 1.0, 11.0, 12.0), 1.5, Stroke::new(1.2, ink), StrokeKind::Middle);
-    }
+    icon_in(p, Rect::from_min_size(name.left_center() - vec2(0.0, ICON / 2.0), vec2(ICON, ICON)), dir, ink);
     name.with_min_x((name.left() + ICON + GAP).min(name.right()))
+}
+
+/// The same shape as large as `square`.
+pub fn icon_in(p: &Painter, square: Rect, dir: bool, ink: Color32) {
+    let k = square.width() / ICON;
+    let shape = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(square.min + k * vec2(x, y), k * vec2(w, h));
+    if dir {
+        p.rect_filled(shape(1.0, 3.5, 6.0, 4.0), k, ink);
+        p.rect_filled(shape(1.0, 5.5, 14.0, 8.5), k, ink);
+    } else {
+        p.rect_stroke(shape(2.5, 2.0, 11.0, 12.0), 1.5 * k, Stroke::new(1.2 * k, ink), StrokeKind::Middle);
+    }
 }
 
 impl Picker {

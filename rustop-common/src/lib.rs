@@ -29,6 +29,7 @@ pub mod sway;
 pub mod sway_settings;
 pub mod state;
 pub mod theme;
+pub mod users;
 pub mod visuals;
 /// Not re-exported from the root, like `bt`.
 pub mod windows;

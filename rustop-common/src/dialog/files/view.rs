@@ -6,7 +6,7 @@ mod rows;
 mod sidebar;
 mod toolbar;
 
-pub use rows::icon;
+pub use rows::{icon, icon_in};
 pub use sidebar::{nearest, place_row, section_title};
 pub use toolbar::{arrow, crumbs};
 

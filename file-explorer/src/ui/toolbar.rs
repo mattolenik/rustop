@@ -11,7 +11,7 @@ use super::menu::{self, MenuItem};
 use super::title;
 use crate::cmd::Cmd;
 use crate::entry::Entry;
-use crate::pane::Pane;
+use crate::pane::{Pane, View};
 use crate::place::Place;
 
 pub const HEIGHT: f32 = frame::BUTTON_HEIGHT;
@@ -50,9 +50,34 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let button = ui.add(egui::Button::new("⋯").min_size(vec2(HEIGHT, HEIGHT))).on_hover_text("More");
             egui::Popup::menu(&button).show(|ui| menu::show(ui, more, cmds));
+            views(ui, pane.view, cmds);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| self::location(ui, pane, home, location, inside, cmds));
         });
     });
+}
+
+/// A button for each view, from the right; the one shown is in the accent.
+// shortcut: none for the columns, which are drawn as the list until that view is built.
+fn views(ui: &mut egui::Ui, view: View, cmds: &mut Vec<Cmd>) {
+    let lines: [&[(f32, f32)]; 3] = [&[(-6.0, -4.5), (6.0, -4.5)], &[(-6.0, 0.0), (6.0, 0.0)], &[(-6.0, 4.5), (6.0, 4.5)]];
+    let square = |x: f32, y: f32| [(x, y), (x + 4.5, y), (x + 4.5, y + 4.5), (x, y + 4.5), (x, y)];
+    let squares = [square(-5.5, -5.5), square(1.0, -5.5), square(-5.5, 1.0), square(1.0, 1.0)];
+    let squares = squares.each_ref().map(|square| &square[..]);
+    for (to, tip, glyph) in [(View::List, "List (Ctrl+2)", &lines[..]), (View::Icons, "Icons (Ctrl+1)", &squares[..])] {
+        ui.scope(|ui| {
+            // Until there is a view of columns, what is drawn for them is the list.
+            if (view == View::Icons) == (to == View::Icons) {
+                let t = rustop_common::cur();
+                let widgets = &mut ui.visuals_mut().widgets;
+                for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+                    state.fg_stroke.color = t.on(state.weak_bg_fill, t.accent);
+                }
+            }
+            if arrow(ui, tip, true, glyph).clicked() {
+                cmds.push(Cmd::SetView(to));
+            }
+        });
+    }
 }
 
 /// The way to the place as buttons, or the path being typed.
