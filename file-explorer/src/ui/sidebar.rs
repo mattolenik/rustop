@@ -8,6 +8,7 @@ use rustop_common::dialog::files::{self, bytes_text, nearest, section_title};
 use rustop_common::dialog::list::row_height;
 
 use super::devices::{Device, Devices};
+use super::drag::{self, Target};
 use super::menu::{self, item};
 use super::rename::{self, At, Does};
 use super::textures::{self, Icons};
@@ -73,14 +74,27 @@ pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Pla
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical().auto_shrink(false).min_scrolled_height(0.0).show(ui, |ui| {
         section_title(ui, "Places");
+        // Things can be dropped on every entry that is a folder, and on the Trash.
+        let takes = |row: &egui::Response, target: &dyn Fn() -> Target| drag::offer(&row.ctx, row.interact_rect, || Some(target()));
         for p in places {
-            go(&place_row(ui, icons, &textures::folder_icon(&p.path), &p.name, here(p), Sense::click()), folder(p), cmds);
+            let row = place_row(ui, icons, &textures::folder_icon(&p.path), &p.name, here(p), Sense::click());
+            takes(&row, &|| Target::Place(p.path.clone()));
+            go(&row, folder(p), cmds);
         }
         for (p, icon) in [(Place::Recent, "folder-recent"), (Place::Trash, "user-trash")] {
-            go(&place_row(ui, icons, &[icon.into()], &p.title(), *place == p, Sense::click()), p, cmds);
+            let row = place_row(ui, icons, &[icon.into()], &p.title(), *place == p, Sense::click());
+            if p == Place::Trash {
+                takes(&row, &|| Target::Trash);
+            }
+            go(&row, p, cmds);
         }
-        if !bookmarks.is_empty() {
+        // A folder dropped on the heading is bookmarked: so it is there for the first one, too.
+        if !bookmarks.is_empty() || drag::active(ui.ctx()) {
+            let top = ui.cursor().top();
             section_title(ui, "Bookmarks");
+            // As wide as the rows under it, and without the space over it.
+            let heading = Rect::from_x_y_ranges(ui.max_rect().left()..=ui.max_rect().right() - 8.0, top + 6.0..=ui.cursor().top());
+            drag::offer(ui.ctx(), heading.intersect(ui.clip_rect()), || Some(Target::Bookmarks));
             let mut rows = Vec::new();
             let mut dragged = None;
             for (i, p) in bookmarks.iter().enumerate() {
@@ -104,6 +118,7 @@ pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Pla
                 }
                 let row = ui.push_id(i, |ui| place_row(ui, icons, &textures::folder_icon(&p.path), &p.name, here(p), Sense::click_and_drag())).inner;
                 rows.push(row.rect);
+                takes(&row, &|| Target::Place(p.path.clone()));
                 if row.dragged_by(PointerButton::Primary) || row.drag_stopped_by(PointerButton::Primary) {
                     dragged = Some((i, row.drag_stopped()));
                 }
@@ -159,7 +174,10 @@ fn device_row(ui: &mut egui::Ui, icons: &mut Icons, devices: &Devices, device: &
     match (&device.mounted, volume) {
         // Reading from it now could keep it from being ejected.
         _ if busy => {}
-        (Some(at), _) => go(&row, Place::Folder(at.path.clone()), cmds),
+        (Some(at), _) => {
+            drag::offer(&row.ctx, row.interact_rect, || Some(Target::Place(at.path.clone())));
+            go(&row, Place::Folder(at.path.clone()), cmds);
+        }
         (None, Some(volume)) => cmds.extend(opened(&row).map(|tab| Cmd::OpenVolume { id: volume.id.clone(), tab })),
         (None, None) => {}
     }

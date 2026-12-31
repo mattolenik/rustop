@@ -21,6 +21,7 @@ mod tabs;
 mod textures;
 mod toolbar;
 mod open;
+mod drag;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -136,6 +137,8 @@ pub struct App {
     field_paste: Option<clip::FieldPaste>,
     /// The applications, the terminal and the desktop's dialogs.
     opening: open::Opening,
+    /// What is dragged out of the window and over it.
+    drags: drag::Drags,
 }
 
 /// Of a pane.
@@ -160,6 +163,7 @@ impl App {
         let mut app = App::with(cc.egui_ctx.clone(), roots, rustop_common::cache_dir(), launch);
         app.devices.start(); // not in `with`: a test never gets near the computer's own
         app.opening.start(); // nor starts an application
+        app.drags.dnd = crate::dnd::Dnd::new(cc); // nor has a compositor
         app
     }
 
@@ -213,7 +217,7 @@ impl App {
         let devices = devices::Devices::new(&ctx);
         let saver = Saver::new(roots.state.clone());
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), trash: Box::new(trash::Roots::system), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, opening: open::Opening::new() };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), trash: Box::new(trash::Roots::system), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, opening: open::Opening::new(), drags: Default::default() };
         app.ask(Req::Sidebar); // first: a folder can take long
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
@@ -411,6 +415,7 @@ impl App {
             Cmd::Email => self.email(),
             Cmd::Print => self.print(),
             Cmd::OpenInNewWindow => {}
+            Cmd::Drag(paths, from_trash) => self.drag(paths, from_trash),
         }
     }
 
@@ -683,6 +688,7 @@ impl App {
                     self.tabs.panes_mut().for_each(|pane| pane.became(&changes));
                     self.describe_kinds();
                 }
+                Reply::Landing(from, to, met) => self.landed(from, to, met),
             }
         }
         self.searched();
@@ -962,6 +968,10 @@ impl eframe::App for App {
     // egui otherwise grows the font atlas up to the GPU max (16384 under glow).
     fn raw_input_hook(&mut self, _: &egui::Context, i: &mut egui::RawInput) {
         i.max_texture_side = Some(2048);
+        // A drag's own news of the pointer, which winit has none of.
+        if let Some(dnd) = &mut self.drags.dnd {
+            dnd.raw_input(i);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -978,6 +988,7 @@ impl App {
             self.ask(Req::Clipboard);
         }
         self.receive();
+        self.drags_begin();
         self.jobs_frame(ui);
         items::set_single_click(ui.ctx(), self.settings.single_click);
         let mut cmds = Vec::new();
@@ -1028,7 +1039,9 @@ impl App {
             }
             let bottom = self.space_left(ui, bottom);
             let said = self.said.as_ref().map(|(what, _)| what.as_str());
-            part(ui, "status", bottom, |ui| status::show(ui, self.tabs.pane(), said, self.offers_undo, &mut cmds));
+            // What a drag held over the window would do comes before the news.
+            let (said, undo) = self.drags.says.as_deref().map_or((said, self.offers_undo), |says| (Some(says), false));
+            part(ui, "status", bottom, |ui| status::show(ui, self.tabs.pane(), said, undo, &mut cmds));
         });
         // While a button has the keyboard the arrows are still the view's, and Escape is a command:
         // egui would move the focus to the next button with the one and drop it with the other,
@@ -1059,6 +1072,7 @@ impl App {
 
     /// The frame is drawn.
     fn drawn(&mut self) {
+        self.drags_end();
         self.icons.thumbs.frame_done();
         self.remember();
         self.names_frame_ends();

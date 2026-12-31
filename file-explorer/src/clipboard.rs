@@ -88,6 +88,9 @@ fn offer(work: impl FnOnce() -> Result<(), copy::Error> + Send + 'static) -> Res
 }
 
 /// Puts files on the clipboard. They are on it until something else is, or this program ends.
+// shortcut: without the portal's key (`application/vnd.portal.filetransfer`), which a drag offers: wl-clipboard-rs
+// wants every type's bytes as the copy is made, and a key made then is a transfer begun for each copy, pasted or
+// not. Offer it once the clipboard is this program's own `wl_data_source`, which is asked as something pastes.
 pub fn set(paths: &[PathBuf], cut: bool) -> Result<(), String> {
     let sources = encode(paths, cut).into_iter().map(|(mime, data)| copy::MimeSource { source: copy::Source::Bytes(data.into()), mime_type: copy::MimeType::Specific(mime.into()) }).collect();
     let mut options = copy::Options::new();

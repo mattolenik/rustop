@@ -106,7 +106,7 @@ impl Picker {
     /// The folder shown as buttons, or the path being typed.
     fn location(&mut self, ui: &mut egui::Ui) {
         let Some(path) = &mut self.path else {
-            if let Some(folder) = crumbs(ui, &parts(self.model.folder(), &self.roots.home), None) {
+            if let Some(folder) = crumbs(ui, &parts(self.model.folder(), &self.roots.home), None, &mut |_, _| {}) {
                 self.go(folder);
             }
             return;
@@ -213,8 +213,9 @@ type Opens<'a> = &'a mut dyn FnMut(&egui::Response, &Path);
 
 /// The folders to a place as buttons, the last ones that fit, and `…` for the one before them.
 /// The path of the one clicked. With `opens` the arrows between them are buttons: it is called with
-/// each one's response and the folder it stands behind, to show what is in that folder.
-pub fn crumbs(ui: &mut egui::Ui, parts: &[Place], mut opens: Option<Opens>) -> Option<PathBuf> {
+/// each one's response and the folder it stands behind, to show what is in that folder. `each` is called with
+/// every button's response and its folder, for what else is done with one.
+pub fn crumbs(ui: &mut egui::Ui, parts: &[Place], mut opens: Option<Opens>, each: &mut dyn FnMut(&egui::Response, &Path)) -> Option<PathBuf> {
     let arrow = if opens.is_some() { ARROW_BUTTON } else { ARROW };
     ui.spacing_mut().item_spacing.x = CRUMB_GAP;
     ui.spacing_mut().button_padding = vec2(8.0, 4.0);
@@ -234,7 +235,9 @@ pub fn crumbs(ui: &mut egui::Ui, parts: &[Place], mut opens: Option<Opens>) -> O
         let name = if i < first { "…" } else { &place.name };
         let ink = if last { t.on(t.surface, t.text) } else { t.subtle };
         let button = Button::new(RichText::new(name).color(ink)).frame_when_inactive(last).min_size(vec2(0.0, HEIGHT)).truncate();
-        if ui.add(button).clicked() {
+        let button = ui.add(button);
+        each(&button, &place.path);
+        if button.clicked() {
             clicked = Some(place.path.clone());
         }
         if !last {

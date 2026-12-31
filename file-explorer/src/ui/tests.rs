@@ -7,6 +7,7 @@ use std::fs;
 
 mod clip;
 mod ops;
+mod drag;
 
 /// A window without a screen, in a home of its own with `sub/` (`deep/`, `f.txt`, `.dot`) and
 /// `a.txt`; in `sub/deep/`, `listed`, which its `.hidden` file names, and `broken`, a link to nowhere.
@@ -97,6 +98,8 @@ impl Window {
         self.focused = events.iter().filter_map(focus).next_back().unwrap_or(self.focused);
         let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), focused: self.focused, events, ..Default::default() };
         let (ctx, app) = (self.app.ctx.clone(), &mut self.app);
+        let mut input = input;
+        eframe::App::raw_input_hook(app, &ctx, &mut input); // a drag's release, and where it is
         let mut out = ctx.run_ui(input, |ui| app.frame(ui));
         out.textures_delta.clear(); // epaint insists they are handled
         self.copied = out.platform_output.commands.iter().find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None });

@@ -140,6 +140,8 @@ pub enum Cmd {
     /// The selected folder. Does nothing until Task 19, which sends it.
     #[allow(dead_code)]
     OpenInNewWindow,
+    /// These items are dragged out of their view, which is the Trash's if the flag says so.
+    Drag(Vec<PathBuf>, bool),
 }
 
 /// The command a key sends, if any.

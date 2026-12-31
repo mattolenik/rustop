@@ -39,6 +39,7 @@ mod watch;
 #[allow(dead_code)]
 mod volumes;
 mod worker;
+mod dnd;
 
 /// An app only: no popup, no sway rule, so it tiles like any window.
 const APP_ID: &str = "me.olenik.app.file-explorer";
