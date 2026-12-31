@@ -23,8 +23,12 @@ pub struct Drawn {
     pub index: usize,
     /// All of it: what a rubber band takes it by.
     pub rect: Rect,
-    /// What selects it when clicked: in the list, the icon and the name only.
+    /// What is the item itself: the icon and the name. A press there that moves drags it, and the other button
+    /// has its menu.
     pub hit: Rect,
+    /// A click anywhere in `rect` selects it, as one on `hit` does: the list's rows. A press beside `hit` that moves
+    /// is still a rubber band, and the other button there has the folder's menu.
+    pub whole: bool,
     /// What a screen reader says of it: all that the view shows.
     pub label: String,
     /// Where its name is: a text field goes there while it is renamed.
@@ -148,7 +152,13 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
     let side = ui.input(|i| i.pointer.button_down(PointerButton::Extra1) || i.pointer.button_down(PointerButton::Extra2));
     let on = |r: &egui::Response| !side && (r.is_pointer_button_down_on() || r.clicked() || r.secondary_clicked() || r.middle_clicked());
     pane.pressed = on(&space);
-    if space.clicked() && !mods.ctrl {
+    let single = ui.data(|d| d.get_temp(single_click_id())).unwrap_or(false);
+    // Beside the name of a row that is selected as a whole, a click is one on the row.
+    let beside = space.interact_pointer_pos().filter(|_| space.clicked()).and_then(|at| drawn.iter().find(|d| d.whole && d.rect.contains(at)));
+    if let Some(d) = beside {
+        cmds.extend(click(pane, d.index, &space, mods, single));
+        changed = true;
+    } else if space.clicked() && !mods.ctrl {
         pane.select_none();
         changed = true;
     }
@@ -158,7 +168,6 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         (menu, changed) = (Some(false), true);
     }
     changed |= band(ui, area, drawn, pane, &space, mods.ctrl);
-    let single = ui.data(|d| d.get_temp(single_click_id())).unwrap_or(false);
 
     for d in drawn {
         let Some(e) = pane.entries().get(d.index) else { continue };
@@ -182,14 +191,7 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
             cmds.push(Cmd::Drag(pane.selected_paths(), *pane.place() == Place::Trash));
         }
         if response.clicked() {
-            // To egui two quick clicks on one spot are a double click, whatever has moved there in between.
-            let again = pane.focused() == Some(d.index) && pane.is_selected(d.index);
-            pane.click(d.index, mods);
-            // The second of two quick clicks opens nothing more, whatever the first has put there.
-            let opens = if single { !response.double_clicked() && !response.triple_clicked() } else { response.double_clicked() && again };
-            if opens && !mods.ctrl && !mods.shift {
-                cmds.push(Cmd::Open);
-            }
+            cmds.extend(click(pane, d.index, &response, mods, single));
             changed = true;
         }
         // The folder alone, whatever is selected, which stays so.
@@ -243,6 +245,16 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         ui.ctx().request_repaint();
     }
     cmds
+}
+
+/// A click on an item: it is selected as the keys held say, and opened by the second of two, or by one if that is set.
+fn click(pane: &mut Pane, index: usize, response: &egui::Response, mods: Mods, single: bool) -> Option<Cmd> {
+    // To egui two quick clicks on one spot are a double click, whatever has moved there in between.
+    let again = pane.focused() == Some(index) && pane.is_selected(index);
+    pane.click(index, mods);
+    // The second of two quick clicks opens nothing more, whatever the first has put there.
+    let opens = if single { !response.double_clicked() && !response.triple_clicked() } else { response.double_clicked() && again };
+    (opens && !mods.ctrl && !mods.shift).then_some(Cmd::Open)
 }
 
 /// Said in an empty view, where it is not the folder that is empty.
@@ -432,6 +444,8 @@ mod tests {
         button: bool,
         /// The view's pane has the focus.
         keys: bool,
+        /// The rows are selected as a whole, as the list's.
+        whole: bool,
     }
 
     /// The name of row `n`, and the empty space to its right.
@@ -448,7 +462,7 @@ mod tests {
             let place = Place::Folder("/d".into());
             let mut pane = Pane::new(place.clone());
             pane.loaded(&place, Ok((0..10).map(|i| Entry::bare(format!("/d/f{i}").into(), Kind::File)).collect()));
-            let mut view = View { ctx: egui::Context::default(), pane, cmds: Vec::new(), time: 0.0, menu: None, field: false, button: false, keys: true };
+            let mut view = View { ctx: egui::Context::default(), pane, cmds: Vec::new(), time: 0.0, menu: None, field: false, button: false, keys: true, whole: false };
             view.frame(Vec::new(), NONE); // egui finds what is under the pointer among what the frame before drew
             view
         }
@@ -468,7 +482,7 @@ mod tests {
                     ui.put(Rect::from_min_size(pos2(0.0, 250.0), vec2(100.0, 20.0)), egui::Button::new("")).request_focus();
                 }
                 let area = Area { id: Id::unique("test view"), rect: screen.with_max_y(240.0), origin: Pos2::ZERO, columns: 1, page: 4, keys: view.keys };
-                let rows: Vec<Drawn> = (0..view.pane.entries().len()).map(|i| Drawn { index: i, rect: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(300.0, 20.0)), hit: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(100.0, 20.0)), label: String::new(), name: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(100.0, 20.0)) }).collect();
+                let rows: Vec<Drawn> = (0..view.pane.entries().len()).map(|i| Drawn { index: i, rect: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(300.0, 20.0)), hit: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(100.0, 20.0)), whole: view.whole, label: String::new(), name: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(100.0, 20.0)) }).collect();
                 let cmds = interact(ui, &area, &rows, &mut view.pane);
                 view.cmds.extend(cmds);
                 view.menu = None;
@@ -533,6 +547,60 @@ mod tests {
         assert_eq!(v.selected(), [1, 2, 4, 5]);
         v.click(beside(2), PointerButton::Primary, NONE);
         assert_eq!((v.selected(), &v.cmds), (vec![], &vec![]));
+    }
+
+    #[test]
+    fn a_row_of_the_list_is_selected_by_a_click_anywhere_in_it() {
+        let mut v = View::new();
+        v.whole = true;
+        v.click(beside(1), PointerButton::Primary, NONE);
+        assert_eq!(v.selected(), [1]);
+        v.click(beside(3), PointerButton::Primary, CTRL);
+        v.click(beside(5), PointerButton::Primary, SHIFT);
+        assert_eq!(v.selected(), [3, 4, 5], "with Ctrl and Shift as on the name");
+        v.click(beside(4), PointerButton::Primary, CTRL);
+        assert_eq!((v.selected(), &v.cmds), (vec![3, 5], &vec![]));
+        // Two clicks there open it; not with a key held.
+        v.time += 1.0;
+        v.click(beside(2), PointerButton::Primary, NONE);
+        assert!(v.cmds.is_empty());
+        v.click(beside(2), PointerButton::Primary, NONE);
+        assert_eq!((v.selected(), std::mem::take(&mut v.cmds)), (vec![2], vec![Cmd::Open]));
+        v.time += 1.0;
+        v.click(beside(6), PointerButton::Primary, CTRL);
+        v.click(beside(6), PointerButton::Primary, CTRL);
+        assert_eq!((v.selected(), &v.cmds), (vec![2], &vec![]));
+        // Under the rows and right of them is still empty space.
+        v.click(pos2(350.0, 50.0), PointerButton::Primary, CTRL);
+        assert_eq!(v.selected(), [2]);
+        v.click(pos2(50.0, 220.0), PointerButton::Primary, NONE);
+        assert_eq!(v.selected(), []);
+
+        // A press beside the name that moves is a rubber band, and selects nothing by itself; one on the name drags the item.
+        v.time += 1.0;
+        v.click(beside(8), PointerButton::Primary, NONE);
+        v.button(beside(1), PointerButton::Primary, true, NONE);
+        assert_eq!(v.selected(), [8], "the press alone does nothing");
+        v.drag(beside(1), &[pos2(150.0, 70.0)], NONE);
+        v.release(pos2(150.0, 70.0));
+        assert_eq!((v.selected(), &v.cmds), (vec![1, 2, 3], &vec![]));
+        v.drag(name(5), &[name(9)], NONE);
+        v.release(name(9));
+        assert_eq!((v.selected(), std::mem::take(&mut v.cmds)), (vec![5], vec![Cmd::Drag(vec!["/d/f5".into()], false)]));
+
+        // The other button: the item's menu on its name, the folder's beside it, where nothing is selected then.
+        v.click(name(3), PointerButton::Secondary, NONE);
+        v.frame(Vec::new(), NONE);
+        assert_eq!((v.selected(), v.menu), (vec![3], Some(true)));
+        v.click(beside(3), PointerButton::Secondary, NONE);
+        v.frame(Vec::new(), NONE);
+        assert_eq!((v.selected(), v.menu), (vec![], Some(false)));
+        v.key(NONE, Key::Escape);
+        // With one click to open, one beside the name opens too.
+        set_single_click(&v.ctx, true);
+        v.time += 1.0;
+        v.click(beside(7), PointerButton::Primary, NONE);
+        assert_eq!((v.selected(), &v.cmds), (vec![7], &vec![Cmd::Open]));
     }
 
     #[test]

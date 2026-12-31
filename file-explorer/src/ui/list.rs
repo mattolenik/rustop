@@ -199,6 +199,9 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
     let now = unix_seconds(SystemTime::now());
     let id = ui.scope_id().with("items");
     let (mut seen, mut layout) = (Seen::default(), None);
+    // Where the pointer is over the rows or the space beside their names, as the frame before knew it: a row is
+    // one thing to click, and lights up as one.
+    let pointer = ui.ctx().read_response(id).filter(|space| space.hovered()).and_then(|_| ui.input(|i| i.pointer.hover_pos()));
     let asked = items::rows(ui, ScrollArea::vertical(), id, height, pane, keys, None, |ui, rect, pane, line| {
         let layout = layout.get_or_insert_with(|| Layout::new(rect.width(), saved, pane.place(), most));
         let has = |title: &str| layout.columns.iter().any(|(c, _)| c.title == title);
@@ -216,9 +219,10 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
             seen.types.push(mime::of(e));
         }
         let texts: Vec<String> = layout.columns.iter().map(|(column, _)| text(column, e, pane, now)).collect();
-        let (hit, name) = row(ui, rect, side, items::id(id, e), e, pane.is_selected(i), layout, &texts, icons);
+        let over = pointer.is_some_and(|at| rect.contains(at));
+        let (hit, name) = row(ui, rect, side, items::id(id, e), e, pane.is_selected(i), over, layout, &texts, icons);
         let label = std::iter::once(e.name.to_string_lossy().into_owned()).chain(texts).collect::<Vec<_>>().join(", ");
-        Some(Drawn { index: i, rect, hit, label, name })
+        Some(Drawn { index: i, rect, hit, whole: true, label, name })
     });
     cmds.extend(asked);
     seen
@@ -329,15 +333,15 @@ fn choices(saved: &Saved) -> Vec<MenuItem> {
     free.map(|c| menu::switch(on.iter().any(|(other, _)| other.title == c.title), c.title, Cmd::ToggleColumn(c.title))).collect()
 }
 
-/// Paints one entry in `rect`, with the texts of its other cells. The answer is what selects it:
-/// only the icon and the name, the rest of a row is empty space; and all the room the name has.
+/// Paints one entry in `rect`, with the texts of its other cells; `over`: the pointer is beside its name. The answer
+/// is what the item itself is, the icon and the name, which is what is dragged; and all the room the name has.
 #[allow(clippy::too_many_arguments)]
-fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: bool, layout: &Layout, texts: &[String], icons: &mut Icons) -> (Rect, Rect) {
+fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: bool, over: bool, layout: &Layout, texts: &[String], icons: &mut Icons) -> (Rect, Rect) {
     let t = cur();
     // How wide the name is, is known once it is laid out, so the row is filled as the pointer was
     // in the frame before.
     let before = ui.ctx().read_response(id);
-    let hovered = before.as_ref().is_some_and(|r| r.hovered());
+    let hovered = over || before.as_ref().is_some_and(|r| r.hovered());
     let fill = if selected { t.raised } else if hovered { t.surface } else { t.bg };
     if fill != t.bg {
         ui.painter().rect_filled(rect, 5.0, fill);

@@ -14,6 +14,7 @@ mod properties;
 mod session;
 mod drag;
 mod keys;
+mod looks;
 
 /// A window without a screen, in a home of its own with `sub/` (`deep/`, `f.txt`, `.dot`) and
 /// `a.txt`; in `sub/deep/`, `listed`, which its `.hidden` file names, and `broken`, a link to nowhere.

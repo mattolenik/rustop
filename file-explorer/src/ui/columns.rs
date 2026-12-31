@@ -183,7 +183,7 @@ fn show(ui: &mut egui::Ui, pane: &mut Pane, id: Id, middle: f32, keys: bool, own
         Row::Item(i) => {
             let e = &pane.entries()[*i];
             let (hit, name) = row(ui, rect, side, items::id(id, e), e, pane.is_selected(*i), own, icons);
-            Some(Drawn { index: *i, rect, hit, label: e.name.to_string_lossy().into_owned(), name })
+            Some(Drawn { index: *i, rect, hit, whole: false, label: e.name.to_string_lossy().into_owned(), name })
         }
     })
 }
