@@ -1,7 +1,7 @@
 //! The folders programs keep their files in, by the XDG rules: a variable that is unset or
 //! not an absolute path counts as unset. And writing a file there safely.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 fn env_dir(var: &str) -> Option<PathBuf> {
@@ -43,14 +43,18 @@ pub fn cache_dir() -> PathBuf {
 }
 
 /// Replaces `path` by writing a temporary file beside it and renaming that, so a reader
-/// never sees half a file; creates the folder if needed.
+/// never sees half a file; creates the folder if needed. A link at `path` is itself replaced by
+/// the file, and one at the temporary name too: nothing is ever written through a link.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut temp = path.as_os_str().to_owned();
     temp.push(format!(".{}.tmp", std::process::id()));
-    let done = std::fs::write(&temp, contents).and_then(|()| std::fs::rename(&temp, path));
+    // What is there already is a killed program's, or somebody's link to a file they want written over.
+    _ = std::fs::remove_file(&temp);
+    let new = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp);
+    let done = new.and_then(|mut file| file.write_all(contents.as_ref())).and_then(|()| std::fs::rename(&temp, path));
     if done.is_err() {
         _ = std::fs::remove_file(&temp);
     }
@@ -60,6 +64,29 @@ pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_atomic_writes_through_no_link() {
+        let dir = std::env::temp_dir().join(format!("rustop-common-dirs-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, outside) = (dir.join("file"), dir.join("outside"));
+        let temp = dir.join(format!("file.{}.tmp", std::process::id()));
+        std::fs::write(&outside, "kept").unwrap();
+        // At the temporary name, and at the file's own, which is replaced.
+        for link in [&temp, &path] {
+            std::os::unix::fs::symlink(&outside, link).unwrap();
+            write_atomic(&path, "new").unwrap();
+            assert_eq!((std::fs::read_to_string(&outside).unwrap(), std::fs::read_to_string(&path).unwrap()), ("kept".into(), "new".into()));
+            assert!(path.symlink_metadata().unwrap().is_file() && temp.symlink_metadata().is_err());
+            std::fs::remove_file(&path).unwrap();
+        }
+        // What a program that was killed left there is in nobody's way.
+        std::fs::write(&temp, "half of it, and longer").unwrap();
+        write_atomic(&path, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn write_atomic_replaces_and_leaves_no_temp_file() {
