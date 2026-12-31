@@ -135,7 +135,8 @@ pub struct Opening {
     pub(super) desktop: Desktop,
     tell: Sender<Told>,
     told: Receiver<Told>,
-    // shortcut: a portal that dies with its dialog open never answers, and that kind of dialog is then not opened again by this window; have `portal::request` watch the portal's name if it happens.
+    /// The kinds of dialog that are open: one of a kind at a time. (A portal that goes away with its dialog open ends the
+    /// wait, `rustop_common::portal::request`, so its kind is let go.)
     open: HashSet<Dialog>,
     /// The applications for what the menu is of, None until they are known; and which menu that is, counted: the
     /// threads look at it too, and one that looks for an earlier menu's stops.

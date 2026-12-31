@@ -316,7 +316,7 @@ For the window's part: all of these block (`choose_folder`, `open_with_chooser`,
 Limits
 - `shortcut:` a desktop entry in a folder below `applications` (Wine's) is not found by its id.
 - `shortcut:` the terminal's command is split at spaces, without quotes.
-- `shortcut:` a portal that dies with its dialog open leaves the caller's thread waiting; one that is restarted no longer knows the program's name.
+- `shortcut:` a portal that dies with its dialog open leaves the caller's thread waiting; one that is restarted no longer knows the program's name. (since changed: review round 1 made the wait end when the portal goes away or is replaced; the second half stands.)
 - `shortcut:` a request that runs into its `limit` keeps a thread as long as its connection.
 - "Other…" does not ask for `writable`, so a Flatpak application chosen there may get the file read-only.
 
@@ -864,7 +864,7 @@ Interfaces beyond the plan, or changed
 - `apps::{open, look_up}`, `mime::to_open`, `sheets::Then::Open(files, how)`, `portal::open_with_chooser` answers whether one was chosen (false: cancelled), `App::open_entries(&[usize])`, `MenuItem::App`, `items::{set_single_click, menu_opens}`, `worker::themes` is `pub(crate)`.
 
 Limits
-- `shortcut:` a portal that dies with its dialog open never answers, and that kind of dialog is not opened again by this window.
+- `shortcut:` a portal that dies with its dialog open never answers, and that kind of dialog is not opened again by this window. (since changed: review round 1 made the wait end, which lets the kind go; the comment is gone since the round's merge.)
 - `shortcut:` of several selected, folders are not opened (each in a tab, say).
 - Nothing is said while an application starts. No activation token is passed on, so sway decides whether its window gets the focus.
 
