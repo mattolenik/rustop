@@ -523,7 +523,7 @@ fn what_fails_is_asked_about_and_what_is_left_out_stays_in_the_strip() {
     w.app.run(Cmd::Go(Place::Folder(w.home.join("sub/deep"))));
     w.app.start(Op::Copy(vec![(w.home.join("sub"), w.home.join("sub/deep/sub"))]));
     ends(&mut w);
-    assert_eq!((w.app.jobs.len(), said(&w)), (2, "sub can't be copied into itself"));
+    assert_eq!((w.app.jobs.len(), said(&w)), (2, "“sub” can't be copied into itself"));
 }
 
 #[test]

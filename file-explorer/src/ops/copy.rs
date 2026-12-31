@@ -24,10 +24,40 @@ pub fn part(to: &Path) -> PathBuf {
     to.with_file_name(name)
 }
 
+/// An error of the place something goes to, not of the thing itself: its folder can't be written to, or is full.
+/// It says what the system said, and is of its kind.
+#[derive(Debug)]
+struct There(io::Error);
+
+impl std::fmt::Display for There {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for There {}
+
+/// Marks an error as one of the place something goes to.
+pub fn there(e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), There(e))
+}
+
+/// Whether what failed was writing where something goes to: a job then asks about that folder, not about the thing.
+pub fn is_there(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<There>())
+}
+
+/// Whether the user may put things into a folder, as the system says now.
+pub fn writable(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: the path ends in a zero.
+    std::ffi::CString::new(folder.as_os_str().as_bytes()).is_ok_and(|folder| unsafe { libc::access(folder.as_ptr(), libc::W_OK | libc::X_OK) == 0 })
+}
+
 /// Gives what is whole its name: over what is there only if `over`, else `ErrorKind::AlreadyExists`.
 fn finish(part: &Path, to: &Path, over: bool) -> io::Result<()> {
     let named = if over { fs::rename(part, to) } else { trash::rename_new(part, to) };
-    named.inspect_err(|_| drop(fs::remove_file(part)))
+    named.inspect_err(|_| drop(fs::remove_file(part))).map_err(there)
 }
 
 /// Why something that is no file, folder or link is not copied.
@@ -71,18 +101,18 @@ pub fn file(from: &Path, to: &Path, over: bool, sync: bool, piece: &mut dyn FnMu
         let part = part(to);
         match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            copy => break (part, copy?),
+            copy => break (part, copy.map_err(there)?),
         }
     };
     let whole = fill(&source, &copy, meta.len(), piece).and_then(|()| {
         keep(&copy, &meta);
         if sync {
-            copy.sync_all()?;
+            copy.sync_all().map_err(there)?;
         }
         // A network file system may say only now that the disk is full: dropping the file would not hear it.
         // SAFETY: the file is given up to this call, which is the one that closes it.
         if unsafe { libc::close(copy.into_raw_fd()) } != 0 {
-            return Err(io::Error::last_os_error());
+            return Err(there(io::Error::last_os_error()));
         }
         Ok(())
     });
@@ -93,7 +123,7 @@ pub fn file(from: &Path, to: &Path, over: bool, sync: bool, piece: &mut dyn FnMu
     finish(&part, to, over)
 }
 
-fn fill(source: &fs::File, copy: &fs::File, len: u64, piece: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+pub(super) fn fill(source: &fs::File, copy: &fs::File, len: u64, piece: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
     let stopped = || Err(io::ErrorKind::Interrupted.into());
     // btrfs and XFS share the blocks: the whole file at once.
     // SAFETY: two open files, and a request that takes the second's number.
@@ -102,7 +132,9 @@ fn fill(source: &fs::File, copy: &fs::File, len: u64, piece: &mut dyn FnMut(u64)
     }
     loop {
         // In the kernel where it can (`copy_file_range`), else read and written: `io::copy` tries them in that order.
-        let bytes = io::copy(&mut source.take(PIECE), &mut &*copy)?;
+        // It does not say which of the two failed: these are said of writing only.
+        let full = |e: &io::Error| matches!(e.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded | io::ErrorKind::FileTooLarge | io::ErrorKind::ReadOnlyFilesystem);
+        let bytes = io::copy(&mut source.take(PIECE), &mut &*copy).map_err(|e| if full(&e) { there(e) } else { e })?;
         if bytes == 0 {
             return Ok(());
         }
@@ -115,10 +147,10 @@ fn fill(source: &fs::File, copy: &fs::File, len: u64, piece: &mut dyn FnMut(u64)
 /// A link at `to` that leads to `target`: over what is there only if `over`, else `ErrorKind::AlreadyExists`.
 pub fn link(target: &Path, to: &Path, over: bool) -> io::Result<()> {
     if !over {
-        return symlink(target, to);
+        return symlink(target, to).map_err(there);
     }
     let part = part(to);
-    symlink(target, &part)?;
+    symlink(target, &part).map_err(there)?;
     finish(&part, to, true)
 }
 

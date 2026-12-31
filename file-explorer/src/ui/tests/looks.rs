@@ -115,7 +115,7 @@ fn what_went_wrong_is_said_by_name_and_without_the_system_s_number() {
     assert!(says(&w, "“deep” can't be read: permission denied"), "{:?}", w.labels);
     fs::set_permissions(&deep, fs::Permissions::from_mode(0o755)).unwrap();
 
-    // A job that stops: what the system said, and the path from Home on. Left out, it is listed by its name.
+    // A job that stops at a folder it can't write to: that folder's name and what the system said, and the path from Home on. Left out, the thing is listed by its name.
     w.run(Cmd::Go(Place::Folder(w.home.clone())));
     w.run(Cmd::OtherPane);
     w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
@@ -126,7 +126,7 @@ fn what_went_wrong_is_said_by_name_and_without_the_system_s_number() {
     asks(&mut w);
     w.draw(Vec::new(), NONE);
     // (From Home on, which is the computer's own here: `list::folder_text` has a test of its own.)
-    assert!(says(&w, "Copying “a.txt” stopped at “a.txt”") && says(&w, "Permission denied") && !w.labels.iter().any(|(label, _)| label.contains("os error")), "{:?}", w.labels);
+    assert!(says(&w, "Copying “a.txt” stopped at “a.txt”") && says(&w, "“sub” can't be written to: permission denied") && !w.labels.iter().any(|(label, _)| label.contains("os error")), "{:?}", w.labels);
     w.click("Skip", PointerButton::Primary, NONE);
     ends(&mut w);
     fs::set_permissions(w.home.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();

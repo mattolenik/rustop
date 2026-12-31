@@ -259,11 +259,22 @@ impl Run<'_> {
 
     /// Asks about what failed. True to try again; skipped, it is on the list.
     fn failed(&mut self, path: &Path, error: &io::Error) -> bool {
-        match self.ask(Question::Failed { path: path.into(), error: error.to_string() }) {
+        self.failed_at(path, path, error.to_string())
+    }
+
+    /// The same of something that could not be put at `to` because the folder there can't be written to: the question
+    /// is about that place and names the folder, and what is left out is the thing.
+    fn failed_there(&mut self, from: &Path, to: &Path, error: &io::Error) -> bool {
+        let folder = to.parent().unwrap_or(to);
+        self.failed_at(to, from, format!("“{}” can't be written to: {}", shown(folder), names::reason(&error.to_string())))
+    }
+
+    fn failed_at(&mut self, path: &Path, left_out: &Path, error: String) -> bool {
+        match self.ask(Question::Failed { path: path.into(), error: error.clone() }) {
             Answer::Retry => true,
             Answer::Cancel => false,
             _ => {
-                self.skip(path, error.to_string());
+                self.skip(left_out, error);
                 false
             }
         }
@@ -283,7 +294,7 @@ impl Run<'_> {
                 *to = from.clone(); // told apart by this below
             } else if how != How::Link && from.symlink_metadata().is_ok_and(within) {
                 let verb = if how == How::Copy { "copied" } else { "moved" };
-                self.done.refused = Some(format!("{} can't be {verb} into itself", from.file_name().unwrap_or_default().to_string_lossy()));
+                self.done.refused = Some(format!("“{}” can't be {verb} into itself", shown(from)));
                 return;
             }
         }
@@ -502,7 +513,8 @@ impl Run<'_> {
                     return None;
                 }
                 Err(e) => {
-                    if !self.failed(from, &e) {
+                    let again = if copy::is_there(&e) { self.failed_there(from, &to, &e) } else { self.failed(from, &e) };
+                    if !again {
                         return None;
                     }
                 }
@@ -540,6 +552,8 @@ impl Run<'_> {
                         self.held_still()?;
                         return self.copy(from, meta, to, over);
                     }
+                    // A rename fails alike for the folder it takes from and the one it puts into: the system is asked which.
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied && to.parent().is_some_and(|folder| !copy::writable(folder)) => return Err(copy::there(e)),
                     renamed => renamed?,
                 }
             }
@@ -603,7 +617,7 @@ impl Run<'_> {
     fn folder(&mut self, from: &Path, meta: &fs::Metadata, to: &Path) -> io::Result<()> {
         // Read before anything is made: one that cannot be read leaves nothing to try again over.
         let (names, mount) = (copy::names_in(from)?, trash::mount_at(from)?);
-        fs::DirBuilder::new().mode(0o700).create(to)?;
+        fs::DirBuilder::new().mode(0o700).create(to).map_err(copy::there)?;
         self.made.extend(to.symlink_metadata().map(|at| id(&at)));
         self.placed(from, to, false);
         self.inside += 1;
@@ -700,7 +714,7 @@ impl Run<'_> {
                 self.done.made.push(path.into());
                 self.done.inverse = Some(Op::Trash(vec![path.into()]));
             }
-            Err(e) => self.done.refused = Some(format!("{} can't be made: {e}", path.display())),
+            Err(e) => self.done.refused = Some(format!("“{}” can't be made: {}", shown(path), names::reason(&e.to_string()))),
         }
     }
 
@@ -725,7 +739,7 @@ impl Run<'_> {
     fn compress(&mut self, sources: &[PathBuf], to: &Path) {
         let name = to.file_name().unwrap_or_default();
         let Some(format) = archive::format(name) else {
-            self.done.refused = Some(format!("{} can't be made: its name must end in {}", name.display(), archive::FORMATS.join(", ")));
+            self.done.refused = Some(format!("“{}” can't be made: its name must end in {}", names::one_line(name), archive::FORMATS.join(", ")));
             return;
         };
         if archive::compress(sources, to).is_none() {

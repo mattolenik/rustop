@@ -865,7 +865,8 @@ fn real_mounts() {
     let four = t.file("four", &"x".repeat(4 << 20));
     let (done, asked) = t.asked(Op::Copy(into(std::slice::from_ref(&four), &full)), &[(Skip, false)]);
     let [Question::Failed { path, error }] = &asked[..] else { panic!("{asked:?}") };
-    assert!(path == &four && error.contains("No space"), "{error}");
+    // (Asked about the place that is full, by the folder's name.)
+    assert!(path == &full.join("four") && error == "“full” can't be written to: no space left on device", "{path:?}: {error}");
     assert_eq!((names(&full), done.skipped.len(), done.made.len()), (vec![], 1, 0));
     // And a move there leaves the file where it was.
     let (done, _) = t.asked(Op::Move(into(std::slice::from_ref(&four), &full)), &[(Skip, false)]);
@@ -2003,6 +2004,43 @@ impl<F: Fn()> Control for Meanwhile<F> {
     fn wait_if_paused(&self) -> bool {
         true
     }
+}
+
+#[test]
+fn what_cannot_be_written_to_is_asked_about_by_its_own_name() {
+    // SAFETY: only reads the process's own id.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root writes everywhere");
+        return;
+    }
+    let t = Dir::new("failed-there");
+    let (a, sub, link, backup) = (t.file("a.txt", "a"), t.folder("sub"), t.path("link"), t.folder("backup"));
+    symlink("a.txt", &link).unwrap();
+    chmod(&backup, 0o555);
+    // A file, a folder and a link, copied, and a file moved within one file system: the question is about the place, with
+    // the folder's name in a sentence of its own, and what is left out is the thing.
+    let why = "“backup” can't be written to: permission denied";
+    for (op, from) in [(Op::Copy(into(std::slice::from_ref(&a), &backup)), &a), (Op::Copy(into(std::slice::from_ref(&sub), &backup)), &sub), (Op::Copy(into(std::slice::from_ref(&link), &backup)), &link), (Op::Move(into(std::slice::from_ref(&a), &backup)), &a)] {
+        let (done, asked) = t.asked(op, &[(Skip, false)]);
+        let to = backup.join(from.file_name().unwrap());
+        assert!(matches!(&asked[..], [Question::Failed { path, error }] if *path == to && error == why), "{from:?}: {asked:?}");
+        assert_eq!((done.skipped, there(from)), (vec![(from.clone(), why.to_string())], true), "{from:?}");
+    }
+    // What cannot be read is still asked about itself, as the system says it.
+    chmod(&backup, 0o755);
+    chmod(&a, 0);
+    let (_, asked) = t.asked(Op::Copy(into(std::slice::from_ref(&a), &backup)), &[(Skip, false)]);
+    assert!(matches!(&asked[..], [Question::Failed { path, error }] if *path == a && error == "Permission denied (os error 13)"), "{asked:?}");
+    // A move out of a folder that nothing can be taken from: that is not the place it goes to.
+    chmod(&a, 0o644);
+    let held = t.file("held/b", "b");
+    chmod(&t.path("held"), 0o555);
+    let (_, asked) = t.asked(Op::Move(into(std::slice::from_ref(&held), &backup)), &[(Skip, false)]);
+    assert!(matches!(&asked[..], [Question::Failed { path, error }] if *path == held && error == "Permission denied (os error 13)"), "{asked:?}");
+    // And a disk that is full is the place's, though the system says it of the file.
+    let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let failed = copy::fill(&fs::File::open(&a).unwrap(), &full, 1, &mut |_| true).unwrap_err();
+    assert!(copy::is_there(&failed) && failed.kind() == std::io::ErrorKind::StorageFull, "{failed:?}");
 }
 
 /// Does something once, at the so-manieth wait at which the job says it is at a thing called `a`; answers Replace.
