@@ -16,12 +16,18 @@ use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions, loa
 use rustop_common::dialog::files::places::{NETWORK, mounts};
 use rustop_common::dialog::picture;
 
-use crate::volumes;
+use rustop_common::icons;
+
 use crate::entry::{Entry, Kind};
 use crate::settings::Settings;
+use crate::{apps, volumes};
 
 /// How long a thumbnailer may take.
 const LIMIT: Duration = Duration::from_secs(10);
+/// What the file that a thumbnailer is to write is called, before a number and `.png`; and how old one is that was
+/// left behind: its window was closed, or the program killed, while the thumbnailer ran.
+const TEMP: &str = ".rustop-file-explorer-";
+const LEFT_BEHIND: Duration = Duration::from_secs(3600);
 /// The most bytes that the textures take, and what one counts for beyond its pixels: a file
 /// without a thumbnail is remembered too.
 const MOST: usize = 96 << 20;
@@ -229,17 +235,19 @@ pub fn command(t: &Thumbnailer, input: &Path, output: &Path, px: u32) -> Vec<OsS
     words(&t.exec).into_iter().map(fill).collect()
 }
 
-/// Whether a thumbnailer's program is there.
+/// Whether a thumbnailer's program is there, and may be run.
 fn installed(t: &Thumbnailer) -> bool {
-    let Some(program) = t.try_exec.clone().or_else(|| words(&t.exec).into_iter().next()) else { return false };
-    // A name with a slash is joined as it is.
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|folder| folder.join(&program).is_file())
+    t.try_exec.clone().or_else(|| words(&t.exec).into_iter().next()).is_some_and(|program| apps::installed(&program))
 }
 
-/// Those installed, the user's own first.
+/// Those installed, the user's own first: in every folder that programs put their data in, Flatpak's and Nix's too.
 fn thumbnailers() -> Vec<Thumbnailer> {
+    thumbnailers_in(&icons::data_dirs("thumbnailers"))
+}
+
+fn thumbnailers_in(folders: &[PathBuf]) -> Vec<Thumbnailer> {
     let mut found = Vec::new();
-    for folder in [rustop_common::data_dir().join("thumbnailers"), "/usr/share/thumbnailers".into()] {
+    for folder in folders {
         let mut files: Vec<PathBuf> = fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path()).collect();
         files.retain(|file| file.extension().is_some_and(|e| e == "thumbnailer"));
         files.sort();
@@ -326,11 +334,24 @@ impl Maker {
     fn run(&self, by: &Thumbnailer, input: &Path, px: u32, load: impl Fn(&Path) -> Option<ColorImage>) -> Option<ColorImage> {
         let folder = self.cache.join("thumbnails");
         make_folder(&folder).ok()?;
-        let output = folder.join(format!(".rustop-file-explorer-{}.png", unique()));
+        let output = folder.join(format!("{TEMP}{}.png", unique()));
         let done = rustop_common::run(&command(by, input, &output, px), LIMIT);
         let image = done.ok().and_then(|_| load(&output));
         let _ = fs::remove_file(&output);
         image
+    }
+}
+
+/// Takes away the files that thumbnailers were to write for a window of this program that is long gone: plain files of
+/// that name (`TEMP`) in the cache's folder, as of `now`.
+fn clear_left_behind(folder: &Path, now: SystemTime) {
+    for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let ours = name.as_bytes().starts_with(TEMP.as_bytes()) && name.as_bytes().ends_with(b".png");
+        let old = |facts: fs::Metadata| facts.is_file() && facts.modified().is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > LEFT_BEHIND));
+        if ours && file.metadata().is_ok_and(old) {
+            let _ = fs::remove_file(file.path());
+        }
     }
 }
 
@@ -409,7 +430,10 @@ impl Thumbs {
         let shared = Shared::default();
         if settings.thumbnails {
             let (shared, ctx, limit) = (shared.clone(), ctx.clone(), settings.thumbnail_limit_mb.saturating_mul(1_000_000));
-            std::thread::spawn(move || serve(&shared, &ctx, &Maker { cache, limit, thumbnailers: thumbnailers() }));
+            std::thread::spawn(move || {
+                clear_left_behind(&cache.join("thumbnails"), SystemTime::now());
+                serve(&shared, &ctx, &Maker { cache, limit, thumbnailers: thumbnailers() })
+            });
         }
         Thumbs { ctx, on: settings.thumbnails, shared, wanted: Vec::new(), known: HashMap::new(), most: MOST }
     }
@@ -482,27 +506,15 @@ impl Drop for Thumbs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::Dir;
     use crate::entry::Kind;
     use egui::Color32;
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::PermissionsExt;
 
-    /// An empty folder, removed on drop.
-    struct Dir(PathBuf);
-
-    impl Dir {
-        fn new(tag: &str) -> Dir {
-            let dir = std::env::temp_dir().join(format!("file-explorer-thumbs-{tag}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Dir(dir)
-        }
-    }
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    /// A folder of this module's tests.
+    fn dir(tag: &str) -> Dir {
+        Dir::new(&format!("thumbs-{tag}"))
     }
 
     fn meta(uri: &str) -> Meta {
@@ -527,7 +539,7 @@ mod tests {
 
     #[test]
     fn a_round_trip_through_the_cache() {
-        let t = Dir::new("round");
+        let t = dir("round");
         let file = cache_file(&t.0, "file:///x", Size::Large);
         let mut image = ColorImage::filled([5, 3], Color32::from_rgb(200, 100, 50));
         image.pixels_mut()[4] = Color32::TRANSPARENT;
@@ -543,7 +555,7 @@ mod tests {
 
     #[test]
     fn the_fields_of_other_programs() {
-        let t = Dir::new("fields");
+        let t = dir("fields");
         let file = t.0.join("x.png");
         type Add = fn(&mut png::Encoder<'_, fs::File>, &str, &str);
         let kinds: [Add; 3] = [
@@ -579,7 +591,7 @@ mod tests {
 
     #[test]
     fn a_png_without_fields_is_no_thumbnail() {
-        let t = Dir::new("plain");
+        let t = dir("plain");
         let file = t.0.join("x.png");
         let mut png = png::Encoder::new(fs::File::create(&file).unwrap(), 1, 1);
         png.set_color(png::ColorType::Rgb);
@@ -631,7 +643,7 @@ mod tests {
 
     #[test]
     fn a_picture_is_made_once_and_then_read() {
-        let t = Dir::new("made");
+        let t = dir("made");
         let maker = Maker { cache: t.0.join("cache"), limit: 1 << 20, thumbnailers: Vec::new() };
         let odd = t.0.join(OsString::from_vec(b"-\xff\n%.png".to_vec()));
         picture(&odd, 400, Color32::RED);
@@ -657,7 +669,7 @@ mod tests {
 
     #[test]
     fn a_thumbnailer_runs_once_whether_it_fails_or_not() {
-        let t = Dir::new("runs");
+        let t = dir("runs");
         picture(&t.0.join("made.png"), 300, Color32::GREEN);
         let script = |name: &str, last: &str| {
             let path = t.0.join(name);
@@ -690,11 +702,51 @@ mod tests {
         assert_eq!(ran(), "128\n128\n128\n");
         let left = fs::read_dir(t.0.join("cache/thumbnails")).unwrap().filter(|e| e.as_ref().unwrap().file_type().unwrap().is_file()).count();
         assert_eq!(left, 0, "no temporary file is left");
+        // A program that may not be run is not there, as one that is missing is not.
+        assert!(installed(&maker.thumbnailers[1]) && !installed(&maker.thumbnailers[0]));
+        fs::set_permissions(t.0.join("good"), fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!installed(&maker.thumbnailers[1]));
+    }
+
+    #[test]
+    fn thumbnailers_are_found_in_every_folder_the_first_s_first() {
+        let t = dir("folders");
+        let entry = |folder: &str, name: &str, mime: &str| {
+            fs::create_dir_all(t.0.join(folder)).unwrap();
+            fs::write(t.0.join(folder).join(name), format!("[Thumbnailer Entry]\nExec=x %i %o\nMimeType={mime};\n")).unwrap();
+        };
+        entry("own", "b.thumbnailer", "x/own-b");
+        entry("own", "a.thumbnailer", "x/own-a");
+        entry("own", "not-one.desktop", "x/other");
+        entry("flatpak", "a.thumbnailer", "x/flatpak");
+        entry("usr", "a.thumbnailer", "x/usr");
+        let found = thumbnailers_in(&["own", "missing", "flatpak", "usr"].map(|folder| t.0.join(folder)));
+        assert_eq!(found.iter().map(|t| t.mimes.join(" ")).collect::<Vec<_>>(), ["x/own-a", "x/own-b", "x/flatpak", "x/usr"]);
+    }
+
+    #[test]
+    fn what_a_thumbnailer_left_behind_long_ago_is_cleared() {
+        let t = dir("left");
+        let now = SystemTime::now();
+        let file = |name: &str, age: u64| {
+            fs::write(t.0.join(name), "").unwrap();
+            fs::File::options().write(true).open(t.0.join(name)).unwrap().set_modified(now - Duration::from_secs(age)).unwrap();
+        };
+        // Its own of two hours ago goes; one that may still be written, another program's, and a thumbnail stay.
+        file(".rustop-file-explorer-1-2.png", 7200);
+        file(".rustop-file-explorer-3-4.png", 60);
+        file(".other-1.png", 7200);
+        file("0123.png", 7200);
+        fs::create_dir(t.0.join(".rustop-file-explorer-5.png")).unwrap();
+        clear_left_behind(&t.0, now);
+        let mut left: Vec<_> = fs::read_dir(&t.0).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, [".other-1.png", ".rustop-file-explorer-3-4.png", ".rustop-file-explorer-5.png", "0123.png"]);
     }
 
     #[test]
     fn two_thumbnailers_at_once_do_not_mix_their_pictures() {
-        let t = Dir::new("both");
+        let t = dir("both");
         // Each writes its own file's picture, and takes a moment before it is read.
         let path = t.0.join("slow");
         fs::write(&path, "#!/bin/sh\ncp \"$1\" \"$2\"\nsleep 0.2\n").unwrap();
@@ -723,7 +775,7 @@ mod tests {
 
     #[test]
     fn what_is_in_view_is_made_and_the_least_recent_goes() {
-        let t = Dir::new("view");
+        let t = dir("view");
         let entry = |name: &str| {
             picture(&t.0.join(name), 256, Color32::RED);
             crate::entry::read(&t.0.join(name)).unwrap()
@@ -772,7 +824,7 @@ mod tests {
 
     #[test]
     fn what_left_the_view_leaves_the_queue() {
-        let t = Dir::new("queue");
+        let t = dir("queue");
         let entries: Vec<Entry> = (0..3).map(|n| Entry::bare(t.0.join(format!("{n}.png")), Kind::File)).collect();
         let ctx = egui::Context::default();
         let mut thumbs = Thumbs::new(ctx, t.0.join("cache"), &Settings::default());

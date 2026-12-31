@@ -31,9 +31,9 @@ pub struct Db {
     generic: HashMap<String, String>,
 }
 
-/// The user's folder of the database first, then the system's.
-fn folders() -> [PathBuf; 2] {
-    [rustop_common::data_dir().join("mime"), "/usr/share/mime".into()]
+/// The user's folder of the database first, then the system's: every one that programs put their types in.
+fn folders() -> Vec<PathBuf> {
+    rustop_common::icons::data_dirs("mime")
 }
 
 impl Db {
@@ -71,7 +71,7 @@ impl Db {
     pub fn system() -> &'static Db {
         static DB: OnceLock<Db> = OnceLock::new();
         DB.get_or_init(|| {
-            let read = |name: &str| folders().map(|folder| std::fs::read(folder.join(name)).map(|text| String::from_utf8_lossy(&text).into_owned()).unwrap_or_default()).join("\n");
+            let read = |name: &str| folders().iter().map(|folder| std::fs::read(folder.join(name)).map(|text| String::from_utf8_lossy(&text).into_owned()).unwrap_or_default()).collect::<Vec<_>>().join("\n");
             Db::parse(&read("globs2"), &read("generic-icons"))
         })
     }

@@ -189,24 +189,13 @@ pub fn sum(things: &[PathBuf], go_on: &dyn Fn() -> bool, say: &mut dyn FnMut(&Su
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::Dir;
     use crate::trash::tests::{mount, namespace, unmount};
     use std::os::unix::fs::symlink;
 
-    struct Dir(PathBuf);
-
-    impl Dir {
-        fn new(tag: &str) -> Dir {
-            let dir = std::env::temp_dir().join(format!("file-explorer-look-{tag}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Dir(dir)
-        }
-    }
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    /// A folder of this module's tests.
+    fn dir(tag: &str) -> Dir {
+        Dir::new(&format!("look-{tag}"))
     }
 
     fn summed(folder: &Path) -> Sum {
@@ -232,7 +221,7 @@ mod tests {
 
     #[test]
     fn a_folder_is_summed_without_following_links() {
-        let dir = Dir::new("sum");
+        let dir = dir("sum");
         let a = tree(&dir.0);
         assert_eq!(summed(&a), Sum { items: Some(3), all: 6, bytes: 10 + 5 + 2 + 4, left_out: 0, done: true });
         assert_eq!(summed(&dir.0.join("missing")), Sum { left_out: 1, done: true, ..Sum::default() });
@@ -250,7 +239,7 @@ mod tests {
 
     #[test]
     fn files_larger_than_any_number_holds_together_are_summed_to_the_largest() {
-        let dir = Dir::new("huge");
+        let dir = dir("huge");
         // Three that take no room and are nearly 8 EiB each, where the file system has files that large.
         let huge = (0..3).all(|n| fs::File::create(dir.0.join(n.to_string())).and_then(|file| file.set_len((1 << 63) - (1 << 20))).is_ok());
         if !huge {
@@ -265,7 +254,7 @@ mod tests {
         if !namespace("look::tests::a_folder_is_summed_without_another_mount_in_it") {
             return;
         }
-        let dir = Dir::new("mount");
+        let dir = dir("mount");
         let a = tree(&dir.0);
         let on = a.join("deep/on");
         fs::create_dir(&on).unwrap();
@@ -279,7 +268,7 @@ mod tests {
 
     #[test]
     fn what_there_is_to_see_of_a_file() {
-        let dir = Dir::new("files");
+        let dir = dir("files");
         let looker = Looker::new(&egui::Context::default());
         let ask = |name: &str, mime: &str| looker.ask(Ask { path: dir.0.join(name), mime: mime.into(), folder: false, room: Vec2::new(100.0, 50.0) });
         let found = || {

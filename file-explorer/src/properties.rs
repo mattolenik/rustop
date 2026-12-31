@@ -171,26 +171,15 @@ pub fn clicked_bits(clicked: &Boxes) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::Dir;
     use crate::trash::tests::{mount, namespace, unmount};
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::PathBuf;
     use std::time::Duration;
 
-    struct Dir(PathBuf);
-
-    impl Dir {
-        fn new(tag: &str) -> Dir {
-            let dir = std::env::temp_dir().join(format!("file-explorer-properties-{tag}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Dir(dir)
-        }
-    }
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    /// A folder of this module's tests.
+    fn dir(tag: &str) -> Dir {
+        Dir::new(&format!("properties-{tag}"))
     }
 
     fn read(paths: &[PathBuf]) -> Facts {
@@ -209,7 +198,7 @@ mod tests {
 
     #[test]
     fn what_there_is_to_say_of_one() {
-        let dir = Dir::new("one");
+        let dir = dir("one");
         let at = |name: &str| dir.0.join(name);
         fs::write(at("script"), "#!/bin/sh\n").unwrap();
         fs::set_permissions(at("script"), fs::Permissions::from_mode(0o751)).unwrap();
@@ -241,7 +230,7 @@ mod tests {
         if !namespace("properties::tests::a_mount_point_is_a_volume") {
             return;
         }
-        let dir = Dir::new("mount");
+        let dir = dir("mount");
         let on = dir.0.join("on it");
         fs::create_dir_all(on.join("sub")).unwrap();
         assert_eq!(volume(&on, ""), None);
@@ -259,7 +248,7 @@ mod tests {
 
     #[test]
     fn the_thread_ends_when_nobody_wants_it() {
-        let dir = Dir::new("thread");
+        let dir = dir("thread");
         for i in 0..50 {
             fs::write(dir.0.join(format!("{i}")), "12345").unwrap();
         }

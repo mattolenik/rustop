@@ -208,14 +208,19 @@ fn in_data_dirs(own: PathBuf, system: Option<String>, sub: &str) -> Vec<PathBuf>
     dirs
 }
 
+/// The folders that `sub` is looked for in: the user's own first, then the system's.
+pub fn data_dirs(sub: &str) -> Vec<PathBuf> {
+    in_data_dirs(crate::data_dir(), std::env::var("XDG_DATA_DIRS").ok(), sub)
+}
+
 /// Where desktop files live.
 pub fn app_dirs() -> Vec<PathBuf> {
-    in_data_dirs(crate::data_dir(), std::env::var("XDG_DATA_DIRS").ok(), "applications")
+    data_dirs("applications")
 }
 
 /// Where icon themes live.
 pub fn icon_roots() -> Vec<PathBuf> {
-    in_data_dirs(crate::data_dir(), std::env::var("XDG_DATA_DIRS").ok(), "icons")
+    data_dirs("icons")
 }
 
 #[cfg(test)]

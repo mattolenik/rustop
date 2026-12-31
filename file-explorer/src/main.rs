@@ -156,9 +156,27 @@ fn main() -> eframe::Result {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    /// An empty folder of a test's own, removed on drop. `tag` is the test's, with its module's name in it: no two at once have one.
+    pub(crate) struct Dir(pub std::path::PathBuf);
+
+    impl Dir {
+        pub(crate) fn new(tag: &str) -> Dir {
+            let dir = std::env::temp_dir().join(format!("file-explorer-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Dir(dir)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     /// What a launch with these arguments comes to where another process has the lock, for so many tries.
     fn comes_to(args: &[&str], held_for: usize, send: impl FnOnce(&Request) -> std::io::Result<()>) -> &'static str {
