@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-pub fn parse_passwd(s: &str) -> HashMap<u32, String> {
+fn parse_passwd(s: &str) -> HashMap<u32, String> {
     s.lines()
         .filter_map(|l| {
             let mut f = l.split(':');
