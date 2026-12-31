@@ -148,3 +148,51 @@ fn the_folders_heading_and_a_search_s_name() {
     w.run(Cmd::SearchFor { pane: pane.id(), from: pane.place().clone(), text: "zzz".into(), contents: false });
     assert_eq!(title(w.app.tabs.pane().place(), &w.home), "“zzz” in Home");
 }
+
+#[test]
+fn many_tabs_keep_a_width_and_the_one_shown_is_in_view() {
+    let mut w = Window::new("looks-tabs", &[]);
+    w.size = vec2(700.0, 500.0);
+    for _ in 0..11 {
+        w.run(Cmd::NewTab);
+    }
+    let tabs = |w: &mut Window| w.labels_named("Home").into_iter().filter(|rect| rect.top() < 36.0 && rect.height() > 20.0).collect::<Vec<_>>();
+    w.draw(Vec::new(), NONE); // the strip is scrolled as it is drawn
+    let new_tab = w.find("New tab (Ctrl+T)").unwrap();
+    // Twelve do not fit: each is as wide as eight letters of its name need, and the strip is scrolled to the last, which
+    // is shown.
+    let all = tabs(&mut w);
+    assert!(all.len() >= 5 && all.iter().all(|tab| tab.width() >= 108.0), "{all:?}");
+    let last = all.iter().map(|tab| tab.right()).fold(f32::MIN, f32::max);
+    assert!(last <= new_tab.left() && last > new_tab.left() - 20.0, "{all:?} {new_tab:?}");
+    // The first, shown again, is all in view again.
+    w.run(Cmd::Tab(0));
+    for _ in 0..3 {
+        w.draw(Vec::new(), NONE); // (each frame asks for the next until it is there)
+    }
+    let first = tabs(&mut w).into_iter().map(|tab| tab.left()).fold(f32::MAX, f32::min);
+    assert!((0.0..20.0).contains(&first), "{first}");
+}
+
+#[test]
+fn the_places_have_menus() {
+    let mut w = Window::new("looks-places", &["sub"]);
+    // In the sidebar: the toolbar's crumbs have the same names.
+    let place = |w: &mut Window, name: &str| w.labels_named(name).into_iter().find(|rect| rect.left() < 20.0).unwrap().center();
+    let home = place(&mut w, "Home");
+    w.click_at(home, PointerButton::Secondary, NONE);
+    assert!(w.menu_open() && w.find("Open in new window").is_some());
+    w.click("Open in new tab", PointerButton::Primary, NONE);
+    assert_eq!((w.tabs(), w.menu_open()), ("sub [Home]".into(), false));
+    // The Trash's: it is emptied from there, once there is something in it.
+    let trash = place(&mut w, "Trash");
+    w.click_at(trash, PointerButton::Secondary, NONE);
+    assert!(w.find("Open in new tab").is_some() && w.find("Open in new window").is_none() && w.find("Empty Trash").is_some());
+    w.click("Empty Trash", PointerButton::Primary, NONE);
+    assert!(w.app.sheet.is_none() && w.app.running() == 0, "greyed out: nothing is asked or done");
+    w.press(NONE, Key::Escape);
+    let recent = place(&mut w, "Recent");
+    w.click_at(recent, PointerButton::Secondary, NONE);
+    w.click("Open in new tab", PointerButton::Primary, NONE);
+    assert_eq!(w.tabs(), "sub Home [Recent]");
+}

@@ -155,6 +155,8 @@ pub enum Cmd {
     Print,
     /// The selected folder, in another window of the program.
     OpenInNewWindow,
+    /// This folder, in another window of the program.
+    OpenWindow(PathBuf),
     /// These items are dragged out of their view, which is the Trash's if the flag says so.
     Drag(Vec<PathBuf>, bool),
     /// What the menu of a drop was answered: None gives the drop up.

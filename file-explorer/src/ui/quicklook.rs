@@ -209,14 +209,18 @@ impl App {
             Some(Look::Text(text, _)) => {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let font = FontId::monospace(13.0);
-                let (height, letter) = ui.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, '0')));
+                let letter = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+                // As high as a line is drawn, which is in whole pixels: the font's own height is a fraction less.
+                let height = ui.painter().layout_no_wrap("0".into(), font.clone(), t.text).size().y;
                 let rows = rows(text, ((ui.available_width() - MARGIN) / letter) as usize);
-                ScrollArea::vertical().id_salt(&e.path).auto_shrink(false).show_rows(ui, height, rows.len(), |ui, range| {
+                // Whole lines only: the last is not cut off at the window's edge, nor by a key that scrolls.
+                let whole = |points: f32| (points / height).trunc() * height;
+                ScrollArea::vertical().id_salt(&e.path).auto_shrink(false).max_height(whole(ui.available_height())).show_rows(ui, height, rows.len(), |ui, range| {
                     for row in &rows[range] {
                         ui.add(Label::new(RichText::new(&text[row.clone()]).font(font.clone()).color(t.text)).extend());
                     }
                     if scroll != 0.0 {
-                        ui.scroll_with_delta_animation(vec2(0.0, scroll.clamp(-1e7, 1e7)), egui::style::ScrollAnimation::none());
+                        ui.scroll_with_delta_animation(vec2(0.0, whole(scroll.clamp(-1e7, 1e7))), egui::style::ScrollAnimation::none());
                     }
                 });
             }
@@ -226,12 +230,14 @@ impl App {
                     facts(ui, &e, &name, &lines, why.as_deref(), &mut self.icons);
                 }
             }
+            // Its icon from the first frame, in place of an empty window: the picture or the text takes its place.
             None => {
                 let waited = quick.asked.as_ref().map_or(Duration::ZERO, |(.., since)| since.elapsed());
                 match SLOW.checked_sub(waited) {
                     Some(left) => ui.ctx().request_repaint_after(left),
-                    None => drop(ui.centered_and_justified(|ui| ui.colored_label(t.dim, "Reading…"))),
+                    None => drop(ui.painter().text(body.center_bottom(), egui::Align2::CENTER_BOTTOM, "Reading…", FontId::proportional(12.0), t.dim)),
                 }
+                facts(ui, &e, &name, &lines, None, &mut self.icons);
             }
         });
         if close {

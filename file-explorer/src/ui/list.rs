@@ -198,7 +198,6 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
     let most = headers(ui, pane, saved, longest, cmds);
     ui.add_space(3.0);
 
-    let t = cur();
     let height = row_height(ui).max(side + 4.0);
     let now = unix_seconds(SystemTime::now());
     let id = ui.scope_id().with("items");
@@ -211,7 +210,7 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
         let has = |title: &str| layout.columns.iter().any(|(c, _)| c.title == title);
         let i = match line {
             Row::Header(title) => {
-                cell(ui, rect.shrink2(vec2(PAD, 0.0)), title, t.dim, false);
+                items::heading(ui, rect.shrink2(vec2(PAD, 0.0)), title);
                 return None;
             }
             Row::Item(i) => *i,
@@ -332,11 +331,12 @@ fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, longest: f32, cmds
             grip.on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
         }
         ui.painter().hline(row.x_range(), row.bottom(), Stroke::new(1.0, t.surface));
-        egui::Popup::context_menu(&all).show(|ui| {
+        // It stays open while columns are ticked, one after the other.
+        egui::Popup::context_menu(&all).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             // The text here is as in every other menu.
             ui.reset_style();
             egui::containers::menu::menu_style(ui.style_mut());
-            menu::show(ui, &choices(saved), cmds);
+            menu::show_kept(ui, &choices(saved), cmds);
         });
     });
     ui.data_mut(|d| match now {

@@ -1,7 +1,7 @@
 //! The pane at the right: what is selected, large, and its facts; with nothing selected the folder's.
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use eframe::egui::{self, FontId, Label, RichText, ScrollArea, vec2};
 use rustop_common::cur;
@@ -16,8 +16,6 @@ use crate::worker::Facts;
 pub const NARROW: f32 = 900.0;
 /// The icon's side, where there is no picture.
 const ICON: f32 = 96.0;
-/// For so long the icon waits for the worker to say whether there is a text to show in its place.
-const WAIT: Duration = Duration::from_millis(300);
 /// How much of the pane's height is for the picture or the text.
 const UPPER: f32 = 0.55;
 
@@ -32,8 +30,11 @@ pub struct Preview {
     /// The path, and the listing it was asked with: a folder that is read again has its facts read again.
     asked: Option<(PathBuf, Instant)>,
     facts: Option<Facts>,
-    /// When that path was first asked about.
-    since: Option<Instant>,
+}
+
+/// Whether a file of this type has a size in pixels that the worker reads.
+fn is_picture(mime: &str) -> bool {
+    mime.starts_with("image/") && mime != "image/svg+xml"
 }
 
 /// The one entry that is selected. `selected` is everywhere `Pane::selected`, which is asked once a frame.
@@ -61,15 +62,10 @@ impl Preview {
             return None;
         }
         if self.asked.as_ref().is_none_or(|(was, _)| was != path) {
-            (self.facts, self.since) = (None, Some(Instant::now()));
+            self.facts = None;
         }
         self.asked = Some((path.into(), pane.asked));
         Some(path.into())
-    }
-
-    /// How much longer the icon is to wait. (On a mount that hangs the worker never answers.)
-    fn waits(&self) -> Option<Duration> {
-        WAIT.checked_sub(self.since?.elapsed()).filter(|_| self.facts.is_none())
     }
 
     /// The worker's answer; dropped if something else is shown by now.
@@ -99,7 +95,9 @@ impl Preview {
         let now = unix_seconds(SystemTime::now());
         let date = |what: &str, at: Option<SystemTime>| at.map(|at| format!("{what} {}", date_text(unix_seconds(at), now)));
         let mut lines = vec![std::iter::once(pane.kind(e)).chain(size).collect::<Vec<_>>().join(" · ")];
-        lines.extend(facts.and_then(|f| f.pixels).map(|[w, h]| format!("{w} × {h} pixels")));
+        // A picture's line has its place before the worker has said how large it is: those under it stay where they are.
+        let unknown = || (facts.is_none() && self.asked.is_some() && is_picture(&crate::mime::of(e))).then(|| " ".into());
+        lines.extend(facts.and_then(|f| f.pixels).map(|[w, h]| format!("{w} × {h} pixels")).or_else(unknown));
         lines.extend(date("Modified", e.modified));
         lines.extend(date("Created", e.created));
         lines.extend(e.link.as_ref().map(|to| format!("Points to {}", to.display())));
@@ -111,10 +109,9 @@ impl Preview {
         let t = cur();
         let most = vec2(ui.available_width(), (ui.available_height() * UPPER).min(ui.available_width()));
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if selected.len() < 2 {
-                self.picture(ui, pane, chosen(pane, selected), most, icons);
-                ui.add_space(10.0);
-            }
+            // Of several the first's: what is said under it stays where it is as more are selected.
+            self.picture(ui, pane, selected.first().map(|&i| &pane.entries()[i]), most, icons);
+            ui.add_space(10.0);
             let (name, lines) = self.lines(pane, selected, title);
             ui.add(Label::new(RichText::new(name).color(t.text)).wrap());
             ui.add_space(2.0);
@@ -138,8 +135,7 @@ impl Preview {
         let square = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(ICON.min(rect.size().min_elem())));
         match chosen {
             Some(e) if icons.thumbnail(ui, e, rect) => {}
-            // Not at once: a text may come in its place.
-            Some(_) if let Some(left) = self.waits() => ui.ctx().request_repaint_after(left),
+            // (At once, though the picture or a text may yet come in its place: an empty space would flicker more.)
             Some(e) => icons.paint(ui, &textures::of(e), square, e.kind == Kind::Folder, if e.kind == Kind::Folder { t.accent } else { t.subtle }),
             None => icons.paint(ui, &pane.place().folder().map_or_else(|| vec!["folder".into()], textures::folder_icon), square, true, t.accent),
         }
@@ -153,22 +149,26 @@ mod tests {
     use crate::place::Place;
 
     #[test]
-    fn the_icon_waits_a_moment_for_the_worker_and_not_for_ever() {
+    fn a_picture_s_lines_do_not_move_when_its_size_is_known() {
         let place = Place::Folder("/d".into());
         let mut pane = Pane::new(place.clone());
-        pane.loaded(&place, Ok(["a", "b"].map(|name| Entry::bare(format!("/d/{name}").into(), Kind::File)).to_vec()));
-        pane.click(0, Mods::default());
+        pane.loaded(&place, Ok(["a.jpg", "b.txt", "c.svg"].map(|name| Entry::bare(format!("/d/{name}").into(), Kind::File)).to_vec()));
         let mut preview = Preview::default();
-        assert_eq!(preview.follow(&pane, &pane.selected()), Some("/d/a".into()));
-        assert!(preview.waits().is_some());
-        // No answer comes, as on a mount that hangs; the folder being read again does not begin the wait anew.
-        preview.since = preview.since.and_then(|since| since.checked_sub(WAIT));
-        pane.asked = Instant::now();
-        assert!(preview.follow(&pane, &pane.selected()).is_some() && preview.waits().is_none());
-        // Another file has a wait of its own, which its answer ends.
-        pane.click(1, Mods::default());
-        assert!(preview.follow(&pane, &pane.selected()).is_some() && preview.waits().is_some());
-        preview.found(&"/d/b".into(), Facts::default());
-        assert!(preview.waits().is_none());
+        // What the pane says of the entry `i` once it is selected and asked about.
+        fn lines(preview: &mut Preview, pane: &mut Pane, i: usize) -> Vec<String> {
+            pane.click(i, Mods::default());
+            preview.follow(pane, &pane.selected());
+            preview.lines(pane, &pane.selected(), "d").1
+        }
+        // The line is there, empty, until the worker has answered.
+        let waiting = lines(&mut preview, &mut pane, 0);
+        assert_eq!((waiting.len(), waiting[1].as_str()), (2, " "));
+        preview.found(&"/d/a.jpg".into(), Facts { pixels: Some([640, 480]), ..Facts::default() });
+        let known = preview.lines(&pane, &pane.selected(), "d").1;
+        assert_eq!((known.len(), known[1].as_str()), (2, "640 × 480 pixels"));
+        // What has no such size has no such line, before or after; nor has what was never asked about (Quick Look's).
+        assert_eq!((lines(&mut preview, &mut pane, 1).len(), lines(&mut preview, &mut pane, 2).len()), (1, 1));
+        pane.click(0, Mods::default());
+        assert_eq!(Preview::default().lines(&pane, &pane.selected(), "d").1.len(), 1);
     }
 }

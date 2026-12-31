@@ -574,9 +574,7 @@ impl Row {
                         response.on_hover_text(path.display().to_string());
                     }
                 });
-                // There are more of them than the lines shown.
-                let (above, below) = (out.state.clamped_offset().y, out.content_size.y - out.inner_rect.height() - out.state.clamped_offset().y);
-                super::menu::more(ui, out.inner_rect, above > 1.0, below > 1.0);
+                super::menu::more(ui, &out); // there are more of them than the lines shown
             });
             ui.advance_cursor_after_rect(rect.with_max_y(rect.bottom() + self.height() - ROW));
         }

@@ -162,8 +162,7 @@ impl Properties {
             return lines;
         }
         let [e] = &entries[..] else { return lines };
-        let now = unix_seconds(SystemTime::now());
-        let date = |at: Option<SystemTime>| at.map(|at| date_text(unix_seconds(at), now));
+        let date = |at: Option<SystemTime>| at.map(|at| full_date(unix_seconds(at)));
         line("Type", (!e.broken && e.kind != Kind::Special).then(|| mime.clone()));
         line(place_name, self.all.place.clone());
         line("Deleted", date(e.deleted));
@@ -195,7 +194,7 @@ pub fn show(ui: &mut egui::Ui, of: &mut Properties, icons: &mut Icons, ready: bo
     let most = (ui.ctx().content_rect().height() - REST).max(60.0);
     // While Change…'s menu is open the keys are its own: the arrows go through it, and Escape closes it and no more.
     let menu = egui::Popup::is_any_open(ui.ctx());
-    ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
+    let scrolled = ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
         // The arrows scroll it, unless Tab has reached a box.
         if !menu && ui.memory(|m| m.focused().is_none()) {
             for (key, by) in [(Key::ArrowUp, STEP), (Key::ArrowDown, -STEP)] {
@@ -212,6 +211,10 @@ pub fn show(ui: &mut egui::Ui, of: &mut Properties, icons: &mut Icons, ready: bo
                     if let Some(why) = &of.unset {
                         super::note(ui, why, t.error);
                     }
+                } else if name == "Location" || name == "Was in" {
+                    // A path goes on in the next line after a folder's name, not in the middle of one.
+                    let fits = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), egui::TextStyle::Body.resolve(ui.style()), t.text).size().x <= ui.available_width();
+                    ui.add(Label::new(RichText::new(at_slashes(&text, fits)).color(t.text)).wrap());
                 } else {
                     ui.add(Label::new(RichText::new(text).color(t.text)).wrap());
                 }
@@ -226,6 +229,7 @@ pub fn show(ui: &mut egui::Ui, of: &mut Properties, icons: &mut Icons, ready: bo
         }
         permissions(ui, of, ready);
     });
+    menu::more(ui, &scrolled);
     let changed = of.changed();
     let ready = ready && !menu;
     let pressed = match of.all.fixed.is_some() || of.all.permissions.is_none() {
@@ -234,6 +238,24 @@ pub fn show(ui: &mut egui::Ui, of: &mut Properties, icons: &mut Icons, ready: bo
         false => super::buttons_if(ui, &["Close", "Apply"], &[true, changed], usize::from(changed), ready),
     };
     pressed.map(|pressed| pressed == 1)
+}
+
+/// A date with its year and its time, whenever it was: `Dec 27 2024 14:02`.
+fn full_date(time: i64) -> String {
+    // (`date_text` has the year of what is long ago, and the time of what is not.)
+    let (day, recent) = (date_text(time, time.saturating_add(800 * 24 * 3600)), date_text(time, time));
+    format!("{day} {}", recent.rsplit(' ').next().unwrap_or_default())
+}
+
+/// A path with a new line before a folder's name wherever the line so far and that name would not `fit` together.
+fn at_slashes(path: &str, fits: impl Fn(&str) -> bool) -> String {
+    let mut lines = vec![String::new()];
+    for (n, name) in path.split('/').enumerate() {
+        let part = if n == 0 { name.to_owned() } else { format!("/{name}") };
+        let last = lines.len() - 1;
+        if lines[last].is_empty() || fits(&format!("{}{part}", lines[last])) { lines[last].push_str(&part) } else { lines.push(part) }
+    }
+    lines.join("\n")
 }
 
 /// What it is, large.
@@ -249,8 +271,8 @@ fn head(ui: &mut egui::Ui, of: &Properties, icons: &mut Icons) {
                 ui.add(Label::new(RichText::new(&of.facts.kind).color(t.subtle)).wrap());
             });
         })),
-        _ if of.count == 1 => super::head(ui, Icon::Error, "Properties"),
-        _ => super::head(ui, Icon::Info, &items_text(of.count as u64)),
+        _ if of.count == 1 => super::head(ui, Some(Icon::Error), "Properties"),
+        _ => super::head(ui, None, &items_text(of.count as u64)),
     }
     ui.add_space(6.0);
 }
@@ -390,5 +412,33 @@ impl App {
         if !changes.is_empty() {
             self.start(Op::Chmod(changes));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_date_has_its_year_and_its_time() {
+        // Local noon of 2024-12-27, and of yesterday.
+        // SAFETY: all zeros is a `tm`; `mktime` reads and fixes up the one it is given.
+        let noon = unsafe {
+            let mut tm: libc::tm = std::mem::zeroed();
+            (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_isdst) = (124, 11, 27, 14, 2, -1);
+            libc::mktime(&mut tm)
+        };
+        assert_eq!(full_date(noon), "Dec 27 2024 14:02");
+        let yesterday = full_date(unix_seconds(SystemTime::now()) - 24 * 3600);
+        assert_eq!(yesterday.split(' ').count(), 4, "{yesterday}");
+    }
+
+    #[test]
+    fn a_path_is_broken_at_its_slashes() {
+        let broken = |path: &str, most: usize| at_slashes(path, |text| text.chars().count() <= most);
+        assert_eq!(broken("/run/user/1000/file-explorer-test/home/Documents", 30), "/run/user/1000\n/file-explorer-test/home\n/Documents");
+        assert_eq!(broken("/home/me", 30), "/home/me");
+        assert_eq!(broken("/a/a name that is longer than a line/b", 10), "/a\n/a name that is longer than a line\n/b", "a long name has a line of its own");
+        assert_eq!((broken("/", 3), broken("", 3), broken("relative/path", 9)), ("/".into(), String::new(), "relative\n/path".into()));
     }
 }

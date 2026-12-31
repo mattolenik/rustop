@@ -236,10 +236,15 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
     cmds.extend(super::rename::field(ui, drawn, pane, area.keys));
 
     if let Some(text) = nothing(pane) {
-        let size = egui::TextStyle::Body.resolve(ui.style()).size;
-        // And what there is to say of a search that found nothing: that some folders could not be read.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        // In the middle of the view; and under it what there is to say of a search that found nothing: that some
+        // folders could not be read.
         for (n, line) in [Some(text.as_str()), pane.remark()].into_iter().flatten().enumerate() {
-            rustop_common::clipped(ui, pos2(corner.x, corner.y + size / 2.0 + n as f32 * (size + 8.0)), area.rect.right() - corner.x - 8.0, line, size, t.dim);
+            let mut job = egui::text::LayoutJob::simple_singleline(line.to_owned(), font.clone(), t.dim);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(area.rect.width() - 16.0);
+            let words = ui.fonts_mut(|f| f.layout_job(job));
+            let at = area.rect.center() + vec2(-words.size().x / 2.0, n as f32 * (font.size + 8.0) - words.size().y / 2.0);
+            ui.painter().galley(at, words, t.dim);
         }
     }
     if changed {
@@ -254,6 +259,13 @@ fn faint(t: &rustop_common::Palette) -> f32 {
     [0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2].into_iter().find(readable).unwrap_or(0.15)
 }
 
+/// A group's heading in its row: quieter than the names under it, lower in the row than they are, and over a line.
+pub fn heading(ui: &egui::Ui, rect: Rect, title: &str) {
+    let t = cur();
+    rustop_common::dialog::list::cell(ui, rect.with_min_y(rect.top() + 5.0), title, t.subtle, false);
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, t.surface));
+}
+
 /// A click on an item: it is selected as the keys held say, and opened by the second of two, or by one if that is set.
 fn click(pane: &mut Pane, index: usize, response: &egui::Response, mods: Mods, single: bool) -> Option<Cmd> {
     // To egui two quick clicks on one spot are a double click, whatever has moved there in between.
@@ -264,9 +276,9 @@ fn click(pane: &mut Pane, index: usize, response: &egui::Response, mods: Mods, s
     (opens && !mods.ctrl && !mods.shift).then_some(Cmd::Open)
 }
 
-/// Said in an empty view, where it is not the folder that is empty.
+/// Said in an empty view: why there is nothing in it.
 fn nothing(pane: &Pane) -> Option<String> {
-    if !pane.entries().is_empty() || pane.loading() {
+    if !pane.entries().is_empty() || pane.loading() || pane.error().is_some() {
         return None;
     }
     match pane.place() {
@@ -276,7 +288,7 @@ fn nothing(pane: &Pane) -> Option<String> {
         Place::Recent => Some("No recent files".into()),
         // (There may be broken things in it, which the strip over it tells of.)
         Place::Trash => Some("Nothing to restore".into()),
-        _ => None,
+        Place::Folder(_) => Some("Empty folder".into()),
     }
 }
 
@@ -828,6 +840,28 @@ mod tests {
         let mut pane = Pane::new(Place::Search { root: "/d".into(), text: "zzz".into(), contents: true });
         pane.ended(Ok(Some("2 folders could not be read".into())));
         assert_eq!((nothing(&pane).as_deref(), pane.remark(), pane.error()), (Some("No names or files contain “zzz”"), Some("2 folders could not be read"), None));
+    }
+
+    #[test]
+    fn an_empty_view_says_why() {
+        let place = Place::Folder("/d".into());
+        let mut pane = Pane::new(place.clone());
+        assert_eq!(nothing(&pane), None, "not while it is read");
+        pane.loaded(&place, Ok(Vec::new()));
+        assert_eq!(nothing(&pane).as_deref(), Some("Empty folder"));
+        pane.loaded(&place, Ok(vec![Entry::bare("/d/a".into(), Kind::File)]));
+        assert_eq!(nothing(&pane), None);
+        pane.set_filter("zz");
+        assert_eq!(nothing(&pane).as_deref(), Some("No names contain “zz”"));
+        pane.set_filter("");
+        pane.loaded(&place, Err("No".into()));
+        assert_eq!(nothing(&pane), None, "the error is said in its place");
+        for (place, want) in [(Place::Recent, "No recent files"), (Place::Trash, "Nothing to restore"), (Place::Search { root: "/d".into(), text: "x".into(), contents: false }, "No names contain “x”")] {
+            let mut pane = Pane::new(place.clone());
+            pane.loaded(&place, Ok(Vec::new()));
+            pane.ended(Ok(None));
+            assert_eq!(nothing(&pane).as_deref(), Some(want));
+        }
     }
 
     #[test]

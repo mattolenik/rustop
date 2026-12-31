@@ -82,7 +82,9 @@ impl App {
         // The last in view, but not at the cost of the one with the focus. Under a pointer that may
         // click there again nothing moves, and what went at the right leaves its space.
         let wait = (laid.pressed + double - now).max(0.0);
-        let to = (width - view.width()).min(own as f32 * WIDTH).max(0.0);
+        // At a column's edge: a sliver of the one before would show only the ends of its names.
+        let to = ((width - view.width()).max(0.0) / WIDTH).ceil().min(own as f32) * WIDTH;
+        width = width.max(to + view.width());
         // Not further than egui knows it can be, from the frame before: it would spring back. (Within a point: it rounds.)
         if laid.due && !held && wait == 0.0 && to <= laid.most + 1.0 {
             area = area.horizontal_scroll_offset(to);
@@ -172,12 +174,11 @@ fn show(ui: &mut egui::Ui, pane: &mut Pane, id: Id, middle: f32, keys: bool, own
         return Vec::new();
     }
     ui.spacing_mut().item_spacing.y = 0.0;
-    let t = cur();
     let side = ICONS[pane.zoom.min(ZOOMS - 1)];
     let height = row_height(ui).max(side + 4.0);
     items::rows(ui, ScrollArea::vertical().id_salt(id), id, height, pane, keys, Some(middle), |ui, rect, pane, line| match line {
         Row::Header(title) => {
-            cell(ui, rect.shrink2(vec2(PAD, 0.0)), title, t.dim, false);
+            items::heading(ui, rect.shrink2(vec2(PAD, 0.0)), title);
             None
         }
         Row::Item(i) => {

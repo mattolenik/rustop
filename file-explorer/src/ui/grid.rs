@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align, Color32, Galley, Rect, ScrollArea, pos2, vec2};
 use rustop_common::cur;
-use rustop_common::dialog::list::{cell, row_height};
+use rustop_common::dialog::list::row_height;
 
 use super::items::{self, Area, Drawn};
 use super::textures::Icons;
@@ -103,7 +103,7 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
         for line in lines[from..].iter().take_while(|line| line.top < viewport.bottom()) {
             let row = rect(line);
             if let Some(title) = &line.title {
-                cell(ui, row.shrink2(vec2(MARGIN + PAD, 0.0)), title, t.dim, false);
+                items::heading(ui, row.shrink2(vec2(MARGIN + PAD, 0.0)), title);
             }
             for (n, i) in line.items.clone().enumerate() {
                 let e = &pane.entries()[i];

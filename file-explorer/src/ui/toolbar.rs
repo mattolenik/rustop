@@ -174,7 +174,7 @@ fn folders(ui: &mut egui::Ui, inside: &FoldersIn, hidden: bool, room: f32, cmds:
     let all = shown.len() as f32 * (height + ui.spacing().item_spacing.y);
     egui::ScrollArea::vertical().max_height(most).min_scrolled_height(all.min(most)).show_rows(ui, height, shown.len(), |ui, range| {
         for e in &shown[range] {
-            if entry(ui, &e.name.to_string_lossy()).clicked() {
+            if entry(ui, &e.name.to_string_lossy(), None).clicked() {
                 cmds.push(Cmd::Go(Place::Folder(e.path.clone())));
                 ui.close(); // chosen with Enter it stays open otherwise
             }
@@ -187,18 +187,31 @@ fn folders(ui: &mut egui::Ui, inside: &FoldersIn, hidden: bool, room: f32, cmds:
 fn history(ui: &egui::Ui, button: &egui::Response, places: &[&Place], step: isize, home: &Path, cmds: &mut Vec<Cmd>) {
     let open = (button.secondary_clicked() || held(ui, button)).then_some(egui::SetOpenCommand::Bool(true));
     egui::Popup::menu(button).open_memory(open).show(|ui| {
-        for (n, place) in places.iter().rev().take(MOST).enumerate() {
-            if entry(ui, &title(place, home)).clicked() {
+        let shown: Vec<(&Place, String)> = places.iter().rev().take(MOST).map(|place| (*place, title(place, home))).collect();
+        for (n, (place, name)) in shown.iter().enumerate() {
+            // Of two that are called the same, each says where it is.
+            let twice = shown.iter().filter(|(_, other)| other == name).count() > 1;
+            // (Home is the one that there is.)
+            let within = place.folder().filter(|folder| twice && *folder != home).and_then(Path::parent).map(|folder| super::list::folder_text(folder, home));
+            if entry(ui, name, within.as_deref()).clicked() {
                 cmds.push(Cmd::Jump(step * (n as isize + 1)));
             }
         }
     });
 }
 
-/// A place in a history's menu: its name on one line, whatever is in it, cut off with … where it is too long.
-fn entry(ui: &mut egui::Ui, name: &str) -> egui::Response {
+/// A place in a history's menu: its name on one line, whatever is in it, cut off with … where it is too long; and after
+/// it, fainter, the folder it is `within`, where that is to be said.
+fn entry(ui: &mut egui::Ui, name: &str, within: Option<&str>) -> egui::Response {
     ui.set_max_width(WIDEST);
-    let line: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let t = rustop_common::cur();
+    let one_line = |text: &str| text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut line = egui::text::LayoutJob::default();
+    line.append(&one_line(name), 0.0, egui::TextFormat::simple(font.clone(), t.text));
+    if let Some(within) = within {
+        line.append(&one_line(within), 10.0, egui::TextFormat::simple(font, t.on(t.raised, t.dim)));
+    }
     ui.add(egui::Button::new(line).truncate())
 }
 
@@ -228,10 +241,13 @@ mod tests {
     fn a_history_entry_is_one_short_line() {
         let ctx = egui::Context::default();
         let draw = |ui: &mut egui::Ui| {
-            let plain = entry(ui, "Documents").rect;
+            let plain = entry(ui, "Documents", None).rect;
             // 255 bytes, and a newline in it.
-            let long = entry(ui, &format!("{}\nsecond line", "long name ".repeat(24))).rect;
+            let long = entry(ui, &format!("{}\nsecond line", "long name ".repeat(24)), None).rect;
             assert!(long.width() > plain.width() && long.width() <= WIDEST && long.height() == plain.height(), "{plain:?} {long:?}");
+            // With where it is: wider, and still one line.
+            let placed = entry(ui, "Documents", Some("~/work")).rect;
+            assert!(placed.width() > plain.width() && placed.height() == plain.height(), "{plain:?} {placed:?}");
         };
         ctx.run_ui(Default::default(), draw).textures_delta.clear(); // epaint insists they are handled
     }

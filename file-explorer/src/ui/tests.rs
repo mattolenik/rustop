@@ -978,12 +978,20 @@ fn the_columns_are_chosen_and_dragged_and_remembered() {
     w.click("Size", PointerButton::Secondary, NONE);
     assert!(w.menu_open());
     w.click("Owner", PointerButton::Primary, NONE);
+    // The menu stays for the next one, which is ticked in it too; Escape closes it.
+    let in_menu = |w: &mut Window, title: &str| w.labels_named(title).into_iter().map(|rect| rect.center()).max_by_key(|at| at.y as i32).unwrap();
+    assert!(w.menu_open() && w.labels_named("Owner").len() == 2, "{:?}", w.labels);
+    let created = in_menu(&mut w, "Created");
+    w.click_at(created, PointerButton::Primary, NONE);
+    w.click_at(created, PointerButton::Primary, NONE);
+    w.press(NONE, Key::Escape);
     assert_eq!((headers(&mut w), w.menu_open()), (vec!["Name".into(), "Size".into(), "Modified".into(), "Kind".into(), "Owner".into()], false));
     // Beside the headers too.
     let kind = w.find("Kind").unwrap();
     w.click_at(pos2(890.0, kind.center().y), PointerButton::Secondary, NONE);
-    let item = w.labels.iter().filter(|(name, _)| name == "Kind").map(|(_, rect)| rect.center()).max_by_key(|at| at.y as i32).unwrap();
+    let item = in_menu(&mut w, "Kind");
     w.click_at(item, PointerButton::Primary, NONE);
+    w.press(NONE, Key::Escape);
     assert_eq!(headers(&mut w), ["Name", "Size", "Modified", "Owner"]);
     // No click on a divider or with the other button sorts.
     assert_eq!(w.app.tabs.pane().sort().key, crate::order::SortKey::Name);
@@ -1357,8 +1365,13 @@ fn columns_stay_under_the_pointer_and_then_show_the_last() {
     columns(&mut w);
     assert_eq!(item(&mut w, "2").map(|now| now.left()), Some(two.left() - 220.0));
     assert!(item(&mut w, "end").unwrap().left() < 620.0);
-    // A press far to the left, where the columns at its right go: it stays where it is.
+    // A press far to the left, where the columns at its right go: it stays where it is. (In a window with room for
+    // three: they begin at a column's edge, so in a narrower one the two at the right are all there is.)
+    w.size.x = 700.0;
+    w.time += 1.0;
+    columns(&mut w);
     let deep = item(&mut w, "1").unwrap();
+    assert!(deep.left() < 20.0, "no sliver of a column at the left: {deep:?}");
     w.button(deep.center(), PointerButton::Primary, true, NONE);
     w.draw(Vec::new(), NONE);
     assert_eq!(item(&mut w, "1"), Some(deep));

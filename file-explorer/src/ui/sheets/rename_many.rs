@@ -5,7 +5,6 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use eframe::egui::{self, Sense, pos2, vec2};
-use rustop_common::dialog::frame::Icon;
 use rustop_common::{clipped, cur};
 
 use super::super::App;
@@ -130,7 +129,7 @@ impl RenameMany {
 
 /// Some(true): they are to be renamed; Some(false): it is given up. Nothing is an answer until the sheet is `ready`.
 pub fn show(ui: &mut egui::Ui, many: &mut RenameMany, ready: bool) -> Option<bool> {
-    super::head(ui, Icon::Question, &format!("Rename {} items", many.items.len()));
+    super::head(ui, None, &format!("Rename {} items", many.items.len()));
     let entered = ui.add_enabled_ui(!many.waiting, |ui| fields(ui, many)).inner;
     ui.add_space(8.0);
     let changed = many.refresh();

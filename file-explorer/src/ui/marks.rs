@@ -42,11 +42,16 @@ pub fn paint(p: &Painter, r: Rect, mark: Mark, one: bool, fill: Color32) {
     }
 }
 
+/// How wide a mark with this label is.
+pub fn width(ui: &egui::Ui, label: &str) -> f32 {
+    SIDE + GAP + ui.painter().layout_no_wrap(label.into(), egui::TextStyle::Body.resolve(ui.style()), cur().text).size().x
+}
+
 /// A mark with its label after it. A click, or Space while it has the keyboard, is the answer's `clicked`.
 pub fn labelled(ui: &mut egui::Ui, mark: Mark, one: bool, label: &str) -> Response {
     let t = cur();
     let galley = ui.painter().layout_no_wrap(label.into(), egui::TextStyle::Body.resolve(ui.style()), t.text);
-    let size = vec2(SIDE + GAP + galley.size().x, galley.size().y.max(ui.spacing().interact_size.y));
+    let size = vec2(width(ui, label), galley.size().y.max(ui.spacing().interact_size.y));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let role = if one { egui::Role::RadioButton } else { egui::Role::CheckBox };
     response.widget_info(|| egui::WidgetInfo::selected(role, ui.is_enabled(), mark == Mark::On, label));

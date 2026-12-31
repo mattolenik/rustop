@@ -30,7 +30,7 @@ pub fn item(label: &str, cmd: Cmd) -> MenuItem {
     MenuItem::Cmd { label: label.into(), cmd, enabled: true, on: None, one: false }
 }
 
-fn item_if(enabled: bool, label: &str, cmd: Cmd) -> MenuItem {
+pub fn item_if(enabled: bool, label: &str, cmd: Cmd) -> MenuItem {
     MenuItem::Cmd { label: label.into(), cmd, enabled, on: None, one: false }
 }
 
@@ -190,15 +190,16 @@ pub fn scrolled(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
 /// The same for a menu that hangs from its button: within the `room` under that.
 pub fn scrolled_in(ui: &mut egui::Ui, room: f32, content: impl FnOnce(&mut egui::Ui)) {
     let out = egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, content);
-    let (above, below) = (out.state.clamped_offset().y, out.content_size.y - out.inner_rect.height() - out.state.clamped_offset().y);
-    more(ui, out.inner_rect, above > 1.0, below > 1.0);
+    more(ui, &out);
 }
 
-/// Says that there is more of what is scrolled in `rect` over it or under it: its edge fades, with an arrow in it.
-pub fn more(ui: &egui::Ui, rect: egui::Rect, above: bool, below: bool) {
+/// Says that there is more of what was scrolled up and down over it or under it: its edge fades, with an arrow in it.
+pub fn more<R>(ui: &egui::Ui, scrolled: &egui::scroll_area::ScrollAreaOutput<R>) {
     const FADE: f32 = 16.0;
-    let t = cur();
-    for (cut, edge, to) in [(above, rect.top(), 1.0), (below, rect.bottom(), -1.0)] {
+    let (t, rect) = (cur(), scrolled.inner_rect);
+    let above = scrolled.state.clamped_offset().y;
+    let below = scrolled.content_size.y - rect.height() - above;
+    for (cut, edge, to) in [(above > 1.0, rect.top(), 1.0), (below > 1.0, rect.bottom(), -1.0)] {
         if !cut {
             continue;
         }
@@ -218,6 +219,16 @@ pub fn more(ui: &egui::Ui, rect: egui::Rect, above: bool, below: bool) {
 /// Draws a menu's items; the commands of those clicked go to `cmds`. An entry says the key that sends its command,
 /// and where any has a mark all begin after its place.
 pub fn show(ui: &mut egui::Ui, items: &[MenuItem], cmds: &mut Vec<Cmd>) {
+    draw(ui, items, cmds, true);
+}
+
+/// The same for a menu of switches that are flipped one after the other: it stays open. (Its popup is to close only by
+/// a click outside it: `PopupCloseBehavior::CloseOnClickOutside`.)
+pub fn show_kept(ui: &mut egui::Ui, items: &[MenuItem], cmds: &mut Vec<Cmd>) {
+    draw(ui, items, cmds, false);
+}
+
+fn draw(ui: &mut egui::Ui, items: &[MenuItem], cmds: &mut Vec<Cmd>, close: bool) {
     let t = cur();
     let marked = items.iter().any(|item| matches!(item, MenuItem::Cmd { on: Some(_), .. }));
     let place = IdSalt::new("mark");
@@ -257,7 +268,7 @@ pub fn show(ui: &mut egui::Ui, items: &[MenuItem], cmds: &mut Vec<Cmd>) {
                 ui.separator();
                 continue;
             }
-            MenuItem::Sub(label, items) => (ui.menu_button(begun(label), |ui| scrolled(ui, |ui| show(ui, items, cmds))).response, None),
+            MenuItem::Sub(label, items) => (ui.menu_button(begun(label), |ui| scrolled(ui, |ui| draw(ui, items, cmds, close))).response, None),
         };
         // Reached with an arrow, in a menu that is scrolled.
         if response.gained_focus() {
@@ -265,7 +276,9 @@ pub fn show(ui: &mut egui::Ui, items: &[MenuItem], cmds: &mut Vec<Cmd>) {
         }
         if let Some(cmd) = cmd.filter(|_| response.clicked()) {
             cmds.push(cmd.clone());
-            ui.close(); // chosen with Enter it stays open otherwise
+            if close {
+                ui.close(); // chosen with Enter it stays open otherwise
+            }
         }
     }
 }

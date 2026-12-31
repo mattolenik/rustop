@@ -2,7 +2,6 @@
 
 use eframe::egui::{self, Key, RichText, ScrollArea, Stroke, StrokeKind, vec2};
 use rustop_common::cur;
-use rustop_common::dialog::frame::Icon;
 
 use super::super::App;
 use super::super::grid::SIZES;
@@ -10,8 +9,9 @@ use super::Sheet;
 use crate::pane::View;
 use crate::settings::Settings as Chosen;
 
-/// The names of the settings, before what each is.
-const NAMES: f32 = 210.0;
+/// The names of the settings, before what each is, and the least between the two: a longer name is on two lines.
+const NAMES: f32 = 222.0;
+const BETWEEN: f32 = 12.0;
 /// What the sheet has over and under what scrolls, with the space around it.
 const REST: f32 = 150.0;
 /// How far an arrow scrolls.
@@ -29,10 +29,10 @@ pub struct Settings {
 /// Changes `to` as the user does; true once it is closed. Nothing is changed until the sheet is `ready`. `error` is why
 /// they could not be saved.
 pub fn show(ui: &mut egui::Ui, of: &mut Settings, to: &mut Chosen, error: Option<&str>, ready: bool) -> bool {
-    super::head(ui, Icon::Info, "Settings");
+    super::head(ui, None, "Settings");
     let was = (to.clone(), of.limit.clone());
     let most = (ui.ctx().content_rect().height() - REST).max(60.0);
-    ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
+    let scrolled = ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
         // The arrows scroll it, unless something in it has the keyboard.
         if ui.memory(|m| m.focused().is_none()) {
             for (key, by) in [(Key::ArrowUp, STEP), (Key::ArrowDown, -STEP)] {
@@ -70,6 +70,7 @@ pub fn show(ui: &mut egui::Ui, of: &mut Settings, to: &mut Chosen, error: Option
             field(ui, name, &mut to.terminal, "The first one found");
         });
     });
+    super::super::menu::more(ui, &scrolled);
     if let Some(error) = error {
         super::note(ui, &format!("The settings can't be saved: {error}"), cur().error);
     }
@@ -84,9 +85,12 @@ fn row(ui: &mut egui::Ui, name: &str, what: impl FnOnce(&mut egui::Ui, egui::Id)
     ui.horizontal(|ui| {
         ui.set_min_height(ROW);
         let left = ui.cursor().left();
-        let name = ui.label(RichText::new(name).color(cur().text)).id;
+        let name = ui.scope(|ui| {
+            ui.set_max_width(NAMES - BETWEEN);
+            ui.add(egui::Label::new(RichText::new(name).color(cur().text)).wrap()).id
+        });
         ui.add_space(left + NAMES - ui.cursor().left());
-        what(ui, name);
+        what(ui, name.inner);
     });
 }
 
