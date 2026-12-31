@@ -40,6 +40,58 @@ pub enum GroupBy {
     Size,
 }
 
+/// All that a pane asks of an order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Order {
+    pub sort: Sort,
+    pub group: GroupBy,
+}
+
+impl Order {
+    /// Whether it goes by the kinds, so that it changes with what they are called.
+    pub fn by_kind(self) -> bool {
+        self.sort.key == SortKey::Kind || self.group == GroupBy::Kind
+    }
+}
+
+/// How entries were put in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ordered {
+    /// None: they are in none.
+    pub by: Option<Order>,
+    /// When: the groups go by it until the next time. By a later day's they would be in another order.
+    pub at: SystemTime,
+    /// The headings, each with the place of the first entry under it.
+    pub heads: Vec<(usize, String)>,
+}
+
+/// Puts entries in an order, and says where the headings go.
+pub fn arrange(entries: &mut [Entry], by: Order, kind: KindOf) -> Ordered {
+    let at = SystemTime::now();
+    sort(entries, by.sort, kind);
+    if by.group != GroupBy::None {
+        entries.sort_by_cached_key(|e| group(e, by.group, at, kind));
+    }
+    Ordered { by: Some(by), at, heads: heads(entries, by.group, at, kind) }
+}
+
+/// The headings of entries that are in order: one wherever the group is another than before.
+pub fn heads(entries: &[Entry], by: GroupBy, at: SystemTime, kind: KindOf) -> Vec<(usize, String)> {
+    let mut heads = Vec::new();
+    if by == GroupBy::None {
+        return heads;
+    }
+    let mut last = None;
+    for (i, e) in entries.iter().enumerate() {
+        let now = group(e, by, at, kind);
+        if last.as_ref() != Some(&now) {
+            heads.push((i, now.1.clone()));
+            last = Some(now);
+        }
+    }
+    heads
+}
+
 /// What kind of thing an entry is, in words.
 pub type KindOf = fn(&Entry) -> String;
 
@@ -129,7 +181,10 @@ fn day(date: libc::tm) -> i64 {
 
 /// Whether a name contains the text, in any case; with `*` or `?`, whether it matches the pattern.
 pub fn passes(filter: &str, name: &OsStr) -> bool {
-    if filter.contains(['*', '?']) {
+    // (Every name of a huge folder is asked about.)
+    if filter.is_empty() {
+        true
+    } else if filter.contains(['*', '?']) {
         matches(&[filter.into()], name)
     } else {
         name.to_string_lossy().to_lowercase().contains(&filter.to_lowercase())

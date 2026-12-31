@@ -52,7 +52,8 @@ impl App {
             if pane.starting { Vec::new() } else { pane.wanted(&app.roots.home) }
         });
         if !wanted.is_empty() {
-            wanted.into_iter().for_each(|(id, place)| self.requests.send(Req::List(id, place)));
+            let order = self.tabs.shown().panes[i].order();
+            wanted.into_iter().for_each(|(id, place)| self.requests.send(Req::List(id, place, order)));
             self.watch();
         }
         let preview_shown = self.preview_shown();

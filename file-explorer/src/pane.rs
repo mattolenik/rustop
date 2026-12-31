@@ -1,14 +1,17 @@
 //! A pane's state: where it is and was, what it lists, what is selected.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::entry::{Entry, Kind};
 use crate::mime;
-use crate::order::{self, GroupBy, KindOf, Sort, SortKey};
+use crate::order::{self, GroupBy, KindOf, Order, Ordered, Sort, SortKey};
 use crate::place::Place;
 use crate::search::Search;
 use crate::settings::FolderView;
@@ -23,6 +26,9 @@ pub const ZOOM: usize = 1;
 /// How many selected entries a place left keeps, to be selected again when it is come back to:
 /// more are forgotten, or a hundred places could each keep a huge folder's names.
 const KEPT: usize = 10_000;
+
+/// More entries than this are put in order on a thread: the window would stand still for it.
+const HUGE: usize = 5_000;
 
 /// How long typed letters add up to a name.
 const TYPING: Duration = Duration::from_secs(1);
@@ -79,6 +85,47 @@ struct Left {
     focus: Option<PathBuf>,
 }
 
+/// The selected paths, those not shown too, and which of the entries shown they are. That is asked for several times
+/// a frame, and goes through all of a huge folder: it is worked out once, and again after either has changed.
+#[derive(Default)]
+struct Selected {
+    paths: HashSet<PathBuf>,
+    shown: OnceCell<Shown>,
+}
+
+/// The selected entries that are shown.
+#[derive(Default)]
+struct Shown {
+    indices: Vec<usize>,
+    /// The bytes of the files among them; None if there is no file.
+    files: Option<u64>,
+}
+
+impl Deref for Selected {
+    type Target = HashSet<PathBuf>;
+
+    fn deref(&self) -> &HashSet<PathBuf> {
+        &self.paths
+    }
+}
+
+impl DerefMut for Selected {
+    fn deref_mut(&mut self) -> &mut HashSet<PathBuf> {
+        self.shown.take();
+        &mut self.paths
+    }
+}
+
+/// How the entries shown are put in place.
+enum Put {
+    /// They are in order already.
+    AsTheyAre,
+    /// So they were put in order.
+    So(Ordered),
+    /// In the pane's order: now, or by a thread if there are too many.
+    InOrder,
+}
+
 pub struct Pane {
     pub view: View,
     /// Which of the five icon sizes, from the smallest.
@@ -108,6 +155,10 @@ pub struct Pane {
     /// The hidden and filtered-out ones, each with its place among all.
     rest: Vec<(usize, Entry)>,
     rows: Vec<Row>,
+    /// The order that all of them are in, which is another than the pane's while a thread is at that.
+    ordered: Ordered,
+    /// From the thread that puts them in the pane's order. Dropped with the entries it was given.
+    sorting: Option<Receiver<(Vec<Entry>, Ordered)>>,
     /// How many entries each counted folder has, by its path: a reload keeps them, another place does not.
     counts: HashMap<PathBuf, u64>,
     sort: Sort,
@@ -116,7 +167,7 @@ pub struct Pane {
     hidden: bool,
     filter: String,
     /// By path, and also of entries not shown: they count again when they are.
-    selected: HashSet<PathBuf>,
+    selected: Selected,
     focus: Option<usize>,
     /// Where a range starts.
     anchor: Option<usize>,
@@ -143,8 +194,6 @@ pub struct Pane {
     remark: Option<String>,
     /// While a place that is no folder is shown, which has a view and an order of its own: those of the folders.
     of_folders: Option<(View, Sort)>,
-    /// When the entries were put in order last. The groups go by it until the next time: by a later day's they would be in another order.
-    ordered: SystemTime,
     /// The name of one entry is a text field.
     pub renaming: Option<Renaming>,
     /// In a place that nothing watches: what a job took away of the entries, each with where it stood among them and
@@ -187,6 +236,24 @@ impl Renaming {
     }
 }
 
+/// Frees the entries of a huge folder, on a thread: that takes a moment, and the allocator keeps what they took, a
+/// hundred megabytes and more, unless it is told to give it back to the system.
+fn give_back(entries: Vec<Entry>, rest: Vec<(usize, Entry)>) {
+    std::thread::spawn(move || {
+        drop((entries, rest));
+        // SAFETY: it takes no pointer, and may be called from any thread.
+        unsafe { libc::malloc_trim(0) }
+    });
+}
+
+/// Puts entries in an order, and reads first what their types are called if it goes by that. It blocks: for a thread.
+pub fn put_in_order(entries: &mut [Entry], by: Order, kind: KindOf) -> Ordered {
+    if by.by_kind() {
+        mime::learn(entries);
+    }
+    order::arrange(entries, by, kind)
+}
+
 impl Pane {
     #[cfg(test)]
     pub fn new(place: Place) -> Pane {
@@ -214,13 +281,15 @@ impl Pane {
             ranks: Vec::new(),
             rest: Vec::new(),
             rows: Vec::new(),
+            ordered: Ordered { by: None, at: SystemTime::now(), heads: Vec::new() },
+            sorting: None,
             counts: HashMap::new(),
             sort: Sort { key: SortKey::Name, descending: false, folders_first: look.folders_first },
             group: GroupBy::None,
             kind: mime::kind,
             hidden: look.hidden,
             filter: String::new(),
-            selected: HashSet::new(),
+            selected: Selected::default(),
             focus: None,
             anchor: None,
             band: None,
@@ -235,7 +304,6 @@ impl Pane {
             search: None,
             remark: None,
             of_folders: None,
-            ordered: SystemTime::now(),
             renaming: None,
             taken: Vec::new(),
             fresh: true,
@@ -430,7 +498,7 @@ impl Pane {
         if self.selected.len() != 1 {
             return None;
         }
-        let i = self.focus.filter(|&i| self.is_selected(i)).or_else(|| (0..self.entries.len()).find(|&i| self.is_selected(i)))?;
+        let i = *self.selection().indices.first()?;
         Some(&self.entries[i]).filter(|e| e.kind == Kind::Folder).map(|e| e.path.as_path())
     }
 
@@ -499,7 +567,7 @@ impl Pane {
         self.counting.clear(); // a search is not `loaded`, which does it for a folder
         self.select_none();
         (self.focus, self.anchor) = (None, None);
-        self.arrange(Some(Vec::new()), false);
+        self.arrange(Some(Vec::new()), Put::AsTheyAre);
     }
 
     pub fn loading(&self) -> bool {
@@ -510,11 +578,17 @@ impl Pane {
         self.error.as_deref()
     }
 
-    /// The listing of `place`, the first or a later one; dropped if another place is shown by now.
+    /// The listing of `place`, in no order.
     pub fn loaded(&mut self, place: &Place, result: Result<Vec<Entry>, String>) {
+        self.listed(place, result, None);
+    }
+
+    /// The listing of `place`, the first or a later one, and how it was put in order, if it was; dropped if another
+    /// place is shown by now.
+    pub fn listed(&mut self, place: &Place, result: Result<Vec<Entry>, String>, ordered: Option<Ordered>) {
         if *place != self.place {
             if let Some(other) = self.others.iter_mut().find(|other| other.place == *place) {
-                other.loaded(place, result);
+                other.listed(place, result, ordered);
             }
             return;
         }
@@ -532,15 +606,17 @@ impl Pane {
             }
         };
         if !self.selected.is_empty() || !self.counts.is_empty() || self.band.is_some() {
-            let there: HashSet<&Path> = entries.iter().map(|e| e.path.as_path()).collect();
-            self.selected.retain(|path| there.contains(path.as_path()));
-            self.counts.retain(|path, _| there.contains(path.as_path()));
+            // (By their bytes: a path is slow to compare.)
+            let there: HashSet<&OsStr> = entries.iter().map(|e| e.path.as_os_str()).collect();
+            self.selected.retain(|path| there.contains(path.as_os_str()));
+            self.counts.retain(|path, _| there.contains(path.as_os_str()));
             // What was selected when a rubber band began, too: the band puts it back.
             if let Some(before) = &mut self.band {
-                before.retain(|path| there.contains(path.as_path()));
+                before.retain(|path| there.contains(path.as_os_str()));
             }
         }
-        self.arrange(Some(entries), true);
+        let put = ordered.filter(|ordered| ordered.by == Some(self.order())).map_or(Put::InOrder, Put::So);
+        self.arrange(Some(entries), put);
         self.select_pending();
         if first && self.focus.is_some() {
             self.scroll = Scroll::Focus;
@@ -559,6 +635,8 @@ impl Pane {
 
     /// More that the search has found. Until it ends they are in the order they come, without headings.
     pub fn found(&mut self, new: Vec<Entry>) {
+        self.ordered.by = None;
+        self.selected.shown.take();
         for e in new {
             let rank = self.entries.len() + self.rest.len();
             if self.passes(&e) {
@@ -575,7 +653,7 @@ impl Pane {
     pub fn ended(&mut self, say: Option<String>) {
         self.loading = false;
         if self.entries.is_empty() && self.rest.is_empty() { self.error = say } else { self.remark = say }
-        self.arrange(None, true);
+        self.arrange(None, Put::InOrder);
         self.select_pending();
         if self.focus.is_some() {
             self.scroll = Scroll::Focus;
@@ -651,7 +729,7 @@ impl Pane {
             let mut seen = HashSet::new();
             kept.retain(|e| seen.insert(e.path.clone()));
         }
-        self.arrange(Some(kept), false);
+        self.arrange(Some(kept), Put::AsTheyAre);
     }
 
     /// A listed folder was counted: it has so many entries.
@@ -686,7 +764,7 @@ impl Pane {
     pub fn set_sort(&mut self, by: Sort) {
         self.others.iter_mut().for_each(|other| other.set_sort(by));
         self.sort = by;
-        self.arrange(None, true);
+        self.arrange(None, Put::InOrder);
     }
 
     /// Folders before files, or among them. Recent and the Trash have an order of their own, which stays.
@@ -742,7 +820,7 @@ impl Pane {
     pub fn set_group(&mut self, by: GroupBy) {
         self.others.iter_mut().for_each(|other| other.set_group(by));
         self.group = by;
-        self.arrange(None, true);
+        self.arrange(None, Put::InOrder);
     }
 
     /// Whether hidden files are shown.
@@ -756,7 +834,7 @@ impl Pane {
             other.select_wanted(); // where it leads to may have been hidden
         }
         self.hidden = show;
-        self.arrange(None, false);
+        self.arrange(None, Put::AsTheyAre);
     }
 
     pub fn filter(&self) -> &str {
@@ -765,18 +843,61 @@ impl Pane {
 
     pub fn set_filter(&mut self, text: &str) {
         self.filter = text.into();
-        self.arrange(None, false);
+        self.arrange(None, Put::AsTheyAre);
     }
 
-    /// Whether the order goes by the kinds, so that it changes with what they are called.
+    /// The order that is asked of the entries.
+    pub fn order(&self) -> Order {
+        Order { sort: self.sort, group: self.group }
+    }
+
+    /// Whether the order goes by the kinds and changes here with what they are called. (Before a thread puts entries
+    /// in order it reads what their types are called.)
     pub fn by_kind(&self) -> bool {
-        self.sort.key == SortKey::Kind || self.group == GroupBy::Kind
+        self.order().by_kind() && !self.huge()
+    }
+
+    /// Whether there are too many entries to be put in order while the window waits.
+    fn huge(&self) -> bool {
+        self.entries.len() + self.rest.len() > HUGE
+    }
+
+    /// Whether the entries are still being put in the order asked for.
+    pub fn sorting(&self) -> bool {
+        self.sorting.is_some()
+    }
+
+    /// Has a thread put the entries in the pane's order if they are not, and takes what it has done; so do the columns
+    /// beside it. To be called again when the thread calls `wake`.
+    pub fn keep_ordered(&mut self, wake: &(impl Fn() + Clone + Send + 'static)) {
+        self.others.iter_mut().for_each(|other| other.keep_ordered(wake));
+        match self.sorting.as_ref().map(Receiver::try_recv) {
+            Some(Ok((entries, ordered))) => self.arrange(Some(entries), Put::So(ordered)),
+            Some(Err(TryRecvError::Empty)) => return, // another order asked for meanwhile is the next one's
+            // It panicked: left as they are, they are at least shown.
+            Some(Err(TryRecvError::Disconnected)) => (self.sorting, self.ordered.by) = (None, Some(self.order())),
+            None => {}
+        }
+        // (What a search finds is put in order once it ends.)
+        if self.loading || self.ordered.by == Some(self.order()) {
+            return;
+        }
+        let mut entries: Vec<Entry> = self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).cloned().collect();
+        let (done, sorting) = channel();
+        let (order, kind, wake) = (self.order(), self.kind, wake.clone());
+        self.sorting = Some(sorting);
+        std::thread::spawn(move || {
+            let ordered = put_in_order(&mut entries, order, kind);
+            if done.send((entries, ordered)).is_ok() {
+                wake();
+            }
+        });
     }
 
     pub fn set_kind(&mut self, kind: KindOf) {
         self.others.iter_mut().for_each(|other| other.set_kind(kind));
         self.kind = kind;
-        self.arrange(None, true);
+        self.arrange(None, Put::InOrder);
     }
 
     fn passes(&self, e: &Entry) -> bool {
@@ -785,26 +906,44 @@ impl Pane {
 
     /// Lists these entries, or again the ones there are, with the focus and the anchor on the
     /// entries they were on. If the focused one is not in a new listing the focus stays where it
-    /// was in the list, so that the keys go on from there. Without `sort` they are in order already.
-    // shortcut: sorts on the caller's thread, for as long as the `huge` test prints; sort in the worker first if that is felt.
-    fn arrange(&mut self, new: Option<Vec<Entry>>, sort: bool) {
+    /// was in the list, so that the keys go on from there.
+    fn arrange(&mut self, new: Option<Vec<Entry>>, put: Put) {
         let path = |i: Option<usize>| Some(self.entries.get(i?)?.path.clone());
         let (focus, anchor) = (path(self.focus), path(self.anchor));
         // Only where the entry is gone: one that is hidden or filtered out has no place to keep.
         let place = self.focus.filter(|_| new.is_some());
+        let other = new.is_some();
+        if other {
+            self.sorting = None; // of those there were
+        }
 
-        let old = self.ranks.drain(..).zip(self.entries.drain(..)).chain(self.rest.drain(..));
-        let mut all = new.unwrap_or_else(|| {
-            let mut old: Vec<(usize, Entry)> = old.collect();
-            old.sort_by_key(|(rank, _)| *rank);
-            old.into_iter().map(|(_, e)| e).collect()
-        });
-        if sort {
-            self.ordered = SystemTime::now();
-            order::sort(&mut all, self.sort, self.kind);
-            if self.group != GroupBy::None {
-                all.sort_by_cached_key(|e| order::group(e, self.group, self.ordered, self.kind));
+        let huge = self.huge();
+        let (ranks, old, rest) = (std::mem::take(&mut self.ranks), std::mem::take(&mut self.entries), std::mem::take(&mut self.rest));
+        let mut all = match new {
+            Some(new) => {
+                if huge {
+                    give_back(old, rest);
+                }
+                new
             }
+            None => {
+                let mut old: Vec<(usize, Entry)> = ranks.into_iter().zip(old).chain(rest).collect();
+                old.sort_by_key(|(rank, _)| *rank);
+                old.into_iter().map(|(_, e)| e).collect()
+            }
+        };
+        match put {
+            Put::So(ordered) => self.ordered = ordered,
+            Put::InOrder if all.len() <= HUGE => self.ordered = order::arrange(&mut all, self.order(), self.kind),
+            // Until `keep_ordered` has them so, they are listed as they come, or stay in the order they had.
+            Put::InOrder if other || self.ordered.by.is_none() => self.ordered = Ordered { by: None, at: SystemTime::now(), heads: Vec::new() },
+            Put::InOrder => {}
+            // (Those of a search come without headings until it ends.)
+            Put::AsTheyAre if other => {
+                let group = if self.searching() { GroupBy::None } else { self.group };
+                self.ordered.heads = order::heads(&all, group, self.ordered.at, self.kind);
+            }
+            Put::AsTheyAre => {}
         }
         for (rank, e) in all.into_iter().enumerate() {
             if self.passes(&e) {
@@ -816,21 +955,21 @@ impl Pane {
         }
 
         self.rows.clear();
-        let mut last = None;
-        for (i, e) in self.entries.iter().enumerate() {
-            if self.group != GroupBy::None && !self.searching() {
-                let group = Some(order::group(e, self.group, self.ordered, self.kind));
-                if group != last {
-                    self.rows.extend(group.clone().map(|(_, title)| Row::Header(title)));
-                    last = group;
-                }
+        let mut heads = self.ordered.heads.iter().peekable();
+        for (i, rank) in self.ranks.iter().enumerate() {
+            // The last heading at or before it; one with nothing shown under it is passed over.
+            let mut head = None;
+            while let Some((_, title)) = heads.next_if(|(at, _)| at <= rank) {
+                head = Some(title);
             }
+            self.rows.extend(head.map(|title| Row::Header(title.clone())));
             self.rows.push(Row::Item(i));
         }
 
         let find = |path: Option<PathBuf>| path.and_then(|p| self.entries.iter().position(|e| e.path.as_os_str() == p.as_os_str()));
         let last = self.entries.len().checked_sub(1);
         (self.focus, self.anchor) = (find(focus).or(place.min(last)), find(anchor));
+        self.selected.shown.take();
     }
 
     /// Plain: only this one. Ctrl: this one on or off. Shift: from the anchor to this one, with
@@ -900,7 +1039,26 @@ impl Pane {
 
     /// The selected entries that are shown.
     pub fn selected(&self) -> Vec<usize> {
-        (0..self.entries.len()).filter(|&i| self.is_selected(i)).collect()
+        self.selection().indices.clone()
+    }
+
+    /// The bytes of the files among them; None if there are only folders.
+    pub fn selected_bytes(&self) -> Option<u64> {
+        self.selection().files
+    }
+
+    fn selection(&self) -> &Shown {
+        self.selected.shown.get_or_init(|| {
+            // After a plain click or step it is the focused one, and the others need not be looked at.
+            let only = self.focus.filter(|&i| self.selected.len() == 1 && self.is_selected(i));
+            let indices: Vec<usize> = match only {
+                Some(i) => vec![i],
+                None if self.selected.is_empty() => Vec::new(),
+                None => (0..self.entries.len()).filter(|&i| self.is_selected(i)).collect(),
+            };
+            let files = indices.iter().map(|&i| &self.entries[i]).filter(|e| e.kind == Kind::File).fold(None, |sum: Option<u64>, e| Some(sum.unwrap_or(0).saturating_add(e.size)));
+            Shown { indices, files }
+        })
     }
 
     /// Whether more than one is selected, those not shown counted too: quick, for what is drawn every frame.
@@ -939,9 +1097,9 @@ impl Pane {
 
     /// The items a rubber band covers now; `add` keeps what was selected when it began.
     pub fn band(&mut self, hit: &[usize], add: bool) {
-        let before = self.band.take().unwrap_or_else(|| self.selected.clone());
+        let before = self.band.take().unwrap_or_else(|| self.selected.paths.clone());
         self.chosen();
-        self.selected = if add { before.clone() } else { HashSet::new() };
+        *self.selected = if add { before.clone() } else { HashSet::new() };
         self.selected.extend(hit.iter().filter_map(|&i| self.entries.get(i)).map(|e| e.path.clone()));
         self.band = Some(before);
     }
@@ -1006,7 +1164,7 @@ impl Pane {
     fn select_only(&mut self, which: impl Fn(&Entry) -> bool) -> usize {
         self.chosen();
         let found: Vec<usize> = (0..self.entries.len()).filter(|&i| which(&self.entries[i])).collect();
-        self.selected = found.iter().map(|&i| self.entries[i].path.clone()).collect();
+        *self.selected = found.iter().map(|&i| self.entries[i].path.clone()).collect();
         if let Some(&first) = found.first() {
             (self.focus, self.anchor) = (Some(first), Some(first));
         }
@@ -1448,12 +1606,88 @@ mod tests {
         p.set_group(GroupBy::Modified);
         let titles = |p: &Pane| p.rows().iter().filter_map(|row| if let Row::Header(title) = row { Some(title.clone()) } else { None }).collect::<Vec<_>>();
         assert_eq!(titles(&p), ["Today", "Yesterday"]);
-        // As if they had been put in order two days ago, when neither was old.
-        p.ordered -= 2 * day;
+        // After midnight they are still what they were, until the next order.
+        p.ordered.heads[0].1 = "Of the day before".into();
         p.set_filter("");
-        assert_eq!(titles(&p), ["Today"]);
+        assert_eq!(titles(&p), ["Of the day before", "Yesterday"]);
         p.set_group(GroupBy::Modified);
         assert_eq!(titles(&p), ["Today", "Yesterday"]);
+    }
+
+    #[test]
+    fn a_heading_is_there_while_anything_under_it_is() {
+        let mut p = pane(&["a.rs", "b.txt", "c.md"]);
+        p.set_group(GroupBy::Kind);
+        let rows = |p: &Pane| p.rows().iter().map(|row| match row { Row::Header(title) => title.clone(), Row::Item(i) => shown(p)[*i].into() }).collect::<Vec<String>>();
+        assert_eq!(rows(&p), ["MD file", "c.md", "RS file", "a.rs", "TXT file", "b.txt"]);
+        p.set_filter("t");
+        assert_eq!(rows(&p), ["TXT file", "b.txt"]);
+        p.set_filter("");
+        assert_eq!(rows(&p).len(), 6);
+    }
+
+    #[test]
+    fn a_huge_folder_is_put_in_order_by_a_thread() {
+        let entries = |n: usize| (0..n).map(|i| Entry { size: i as u64, ..Entry::bare(format!("/d/f{}", n - i).into(), Kind::File) }).collect::<Vec<_>>();
+        let place = folder("/d");
+        let (called, wake) = channel();
+        let ready = |p: &mut Pane| {
+            let called = called.clone();
+            p.keep_ordered(&move || {
+                let _ = called.send(());
+            });
+            p.sorting()
+        };
+        let in_order = |p: &Pane| p.entries().is_sorted_by_key(|e| e.size) && p.entries().len() == HUGE + 1;
+        let mut p = Pane::new(place.clone());
+        // Listed in its order, as the worker does it, it stays so and needs no thread.
+        let mut listed = entries(HUGE + 1);
+        let ordered = put_in_order(&mut listed, p.order(), p.kind);
+        p.listed(&place, Ok(listed), Some(ordered));
+        assert!(!ready(&mut p) && p.entries()[0].name == "f1");
+        // Another order: until it is there they stay as they were, and what is selected and focused stays so.
+        p.click(0, NONE);
+        let by_size = Sort { key: SortKey::Size, ..p.sort() };
+        p.set_sort(by_size);
+        assert!(ready(&mut p) && p.entries()[0].name == "f1");
+        wake.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(!ready(&mut p) && in_order(&p));
+        assert_eq!((p.selected(), p.focused()), (vec![HUGE], Some(HUGE)));
+        // Listed in an order that is no longer the pane's, or in none.
+        p.listed(&place, Ok(entries(HUGE + 1)), None);
+        assert!(ready(&mut p));
+        // Asked for another one while the thread is at it: that comes next.
+        p.set_sort(Sort { descending: true, ..by_size });
+        p.set_group(GroupBy::Size);
+        wake.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(ready(&mut p) && in_order(&p));
+        wake.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(!ready(&mut p));
+        assert_eq!((p.entries()[0].size, &p.rows()[0]), (0, &Row::Header("Empty".into())));
+        assert_eq!((p.entries()[1].size, &p.rows()[2]), (HUGE as u64, &Row::Header("Small".into())));
+        // Gone elsewhere meanwhile, what the thread has done is for nobody.
+        p.set_sort(by_size);
+        assert!(ready(&mut p));
+        p.go(folder("/e"));
+        assert_eq!((p.sorting(), p.entries().len()), (false, 0));
+    }
+
+    #[test]
+    fn what_is_selected_is_counted_with_its_bytes() {
+        let mut p = pane(&["a/", "b", "c", ".d"]);
+        assert_eq!((p.selected(), p.selected_bytes()), (vec![], None));
+        p.click(0, NONE);
+        assert_eq!((p.selected(), p.selected_bytes()), (vec![0], None), "a folder's are not known");
+        p.select_all();
+        assert_eq!((p.selected(), p.selected_bytes()), (vec![0, 1, 2], Some(0)));
+        // Of the entries as they are now: another listing, an order, the filter and hidden files each change it.
+        p.loaded(&folder("/d"), Ok(files(&["a/", "b", ".d"]).into_iter().map(|e| Entry { size: 7, ..e }).collect()));
+        assert_eq!((p.selected(), p.selected_bytes()), (vec![0, 1], Some(7)));
+        p.set_hidden(true);
+        p.select_all();
+        assert_eq!(p.selected_bytes(), Some(14));
+        p.set_filter("b");
+        assert_eq!((p.selected(), p.selected_bytes()), (vec![0], Some(7)));
     }
 
     #[test]

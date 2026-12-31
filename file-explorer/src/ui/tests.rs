@@ -1083,7 +1083,7 @@ fn the_icon_view() {
 fn a_held_divider_brings_no_column_back() {
     let mut w = Window::new("held", &["sub"]);
     w.press(NONE, Key::F9);
-    w.size.x = 528.0; // 520 for a row, 22 short of Kind
+    w.size.x = 540.0; // 532 for a row, 22 short of Kind
     assert_eq!(headers(&mut w), ["Name", "Size", "Modified"]);
     for (title, back) in [("Size", false), ("Modified", true)] {
         w.app.state.columns.clear();
@@ -1462,7 +1462,7 @@ fn a_zoom_is_for_all_columns() {
 fn a_column_left_before_it_was_read_is_read() {
     // Reads the folder `busy` for as long as `closed` is in it, and nothing else meanwhile.
     fn held(req: Req, roots: &Roots) -> Vec<Reply> {
-        if let Req::List(_, Place::Folder(dir)) = &req
+        if let Req::List(_, Place::Folder(dir), _) = &req
             && dir.ends_with("busy")
         {
             while dir.join("closed").exists() {
@@ -1481,7 +1481,7 @@ fn a_column_left_before_it_was_read_is_read() {
     columns(&mut w);
     for by_key in [false, true] {
         fs::write(busy.join("closed"), "").unwrap();
-        w.app.ask(Req::List(u64::MAX, Place::Folder(busy.clone())));
+        w.app.ask(Req::List(u64::MAX, Place::Folder(busy.clone()), w.app.tabs.pane().order()));
         w.app.run(Cmd::Go(other.clone()));
         w.draw(Vec::new(), NONE);
         if by_key {
@@ -1522,3 +1522,43 @@ mod search;
 mod devices;
 mod merged;
 mod open;
+
+#[test]
+fn a_huge_folder_is_put_in_order_without_the_window() {
+    let mut w = Window::new("huge", &["sub"]);
+    let huge = w.home.join("huge");
+    fs::create_dir(&huge).unwrap();
+    // More than are put in order while the window waits; the last by name is the first by size.
+    for i in 0..5_100 {
+        fs::File::create(huge.join(format!("f{i}"))).unwrap().set_len(6_000 - i).unwrap();
+    }
+    let first = |w: &Window| (w.app.tabs.pane().entries()[0].name.to_str().unwrap().to_owned(), w.app.tabs.pane().sorting());
+    // Listed in its order.
+    w.run(Cmd::Go(Place::Folder(huge.clone())));
+    assert_eq!(first(&w), ("f0".into(), false));
+    w.app.run(Cmd::SortBy(crate::order::SortKey::Size));
+    w.draw(Vec::new(), Modifiers::NONE);
+    w.wait(|app| !app.tabs.pane().sorting());
+    assert_eq!(first(&w), ("f5099".into(), false));
+    // By kind, its types' names are read before.
+    w.app.run(Cmd::GroupBy(GroupBy::Kind));
+    w.draw(Vec::new(), Modifiers::NONE);
+    w.wait(|app| !app.tabs.pane().sorting());
+    assert_eq!(w.app.tabs.pane().rows()[0], pane::Row::Header("File".into()));
+    // It may not be read any more while a thread puts it in order: that is what is shown, and then all of it again.
+    w.app.run(Cmd::SortBy(crate::order::SortKey::Name));
+    w.draw(Vec::new(), Modifiers::NONE);
+    let may = |mode| fs::set_permissions(&huge, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    may(0o000);
+    w.wait(|app| app.tabs.pane().error().is_some());
+    assert_eq!((w.app.tabs.pane().entries().len(), w.app.tabs.pane().sorting()), (0, false));
+    may(0o755);
+    w.wait(|app| app.tabs.pane().error().is_none() && !app.tabs.pane().sorting());
+    assert_eq!((first(&w), w.app.tabs.pane().entries().len()), (("f0".into(), false), 5_100));
+    // It goes away while it is put in order.
+    w.app.run(Cmd::SortBy(crate::order::SortKey::Size));
+    w.draw(Vec::new(), Modifiers::NONE);
+    fs::rename(&huge, w.home.join("moved")).unwrap();
+    w.wait(|app| app.tabs.pane().place().folder() == Some(&app.roots.home) && !app.tabs.pane().loading());
+    assert_eq!((w.app.said.as_ref().map(|(what, _)| what.as_str()), w.app.tabs.pane().sorting()), (Some("huge is gone"), false));
+}

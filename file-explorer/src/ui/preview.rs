@@ -1,13 +1,12 @@
 //! The pane at the right: what is selected, large, and its facts; with nothing selected the folder's.
 
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, FontId, Label, RichText, ScrollArea, vec2};
 use rustop_common::cur;
 use rustop_common::dialog::files::{bytes_text, date_text, items_text, unix_seconds};
 
-use super::status;
 use super::textures::{self, Icons};
 use crate::entry::{Entry, Kind};
 use crate::pane::Pane;
@@ -17,6 +16,8 @@ use crate::worker::Facts;
 pub const NARROW: f32 = 900.0;
 /// The icon's side, where there is no picture.
 const ICON: f32 = 96.0;
+/// For so long the icon waits for the worker to say whether there is a text to show in its place.
+const WAIT: Duration = Duration::from_millis(300);
 /// How much of the pane's height is for the picture or the text.
 const UPPER: f32 = 0.55;
 
@@ -31,6 +32,8 @@ pub struct Preview {
     /// The path, and the listing it was asked with: a folder that is read again has its facts read again.
     asked: Option<(PathBuf, Instant)>,
     facts: Option<Facts>,
+    /// When that path was first asked about.
+    since: Option<Instant>,
 }
 
 /// The one entry that is selected. `selected` is everywhere `Pane::selected`, which is asked once a frame.
@@ -44,7 +47,7 @@ fn chosen<'a>(pane: &'a Pane, selected: &[usize]) -> Option<&'a Entry> {
 impl Preview {
     /// Of a file that nothing more was asked about: its picture or its icon, and what is listed of it.
     pub fn plain() -> Preview {
-        Preview { asked: None, facts: Some(Facts::default()) }
+        Preview { facts: Some(Facts::default()), ..Preview::default() }
     }
 
     /// The path to ask the worker about, if it is another one than before.
@@ -58,10 +61,15 @@ impl Preview {
             return None;
         }
         if self.asked.as_ref().is_none_or(|(was, _)| was != path) {
-            self.facts = None;
+            (self.facts, self.since) = (None, Some(Instant::now()));
         }
         self.asked = Some((path.into(), pane.asked));
         Some(path.into())
+    }
+
+    /// How much longer the icon is to wait. (On a mount that hangs the worker never answers.)
+    fn waits(&self) -> Option<Duration> {
+        WAIT.checked_sub(self.since?.elapsed()).filter(|_| self.facts.is_none())
     }
 
     /// The worker's answer; dropped if something else is shown by now.
@@ -75,7 +83,7 @@ impl Preview {
     pub fn lines(&self, pane: &Pane, selected: &[usize], title: &str) -> (String, Vec<String>) {
         let facts = self.facts.as_ref();
         if selected.len() > 1 {
-            return (items_text(selected.len() as u64), status::files_size(pane, selected).into_iter().collect());
+            return (items_text(selected.len() as u64), pane.selected_bytes().map(bytes_text).into_iter().collect());
         }
         let Some(e) = chosen(pane, selected) else {
             let items = (!pane.loading() && pane.error().is_none()).then(|| items_text(pane.entries().len() as u64));
@@ -130,10 +138,37 @@ impl Preview {
         let square = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(ICON.min(rect.size().min_elem())));
         match chosen {
             Some(e) if icons.thumbnail(ui, e, rect) => {}
-            // Not before it is known that there is no text to show.
-            Some(e) if self.facts.is_some() => icons.paint(ui, &textures::of(e), square, e.kind == Kind::Folder, if e.kind == Kind::Folder { t.accent } else { t.subtle }),
-            Some(_) => {}
+            // Not at once: a text may come in its place.
+            Some(_) if let Some(left) = self.waits() => ui.ctx().request_repaint_after(left),
+            Some(e) => icons.paint(ui, &textures::of(e), square, e.kind == Kind::Folder, if e.kind == Kind::Folder { t.accent } else { t.subtle }),
             None => icons.paint(ui, &pane.place().folder().map_or_else(|| vec!["folder".into()], textures::folder_icon), square, true, t.accent),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pane::Mods;
+    use crate::place::Place;
+
+    #[test]
+    fn the_icon_waits_a_moment_for_the_worker_and_not_for_ever() {
+        let place = Place::Folder("/d".into());
+        let mut pane = Pane::new(place.clone());
+        pane.loaded(&place, Ok(["a", "b"].map(|name| Entry::bare(format!("/d/{name}").into(), Kind::File)).to_vec()));
+        pane.click(0, Mods::default());
+        let mut preview = Preview::default();
+        assert_eq!(preview.follow(&pane, &pane.selected()), Some("/d/a".into()));
+        assert!(preview.waits().is_some());
+        // No answer comes, as on a mount that hangs; the folder being read again does not begin the wait anew.
+        preview.since = preview.since.and_then(|since| since.checked_sub(WAIT));
+        pane.asked = Instant::now();
+        assert!(preview.follow(&pane, &pane.selected()).is_some() && preview.waits().is_none());
+        // Another file has a wait of its own, which its answer ends.
+        pane.click(1, Mods::default());
+        assert!(preview.follow(&pane, &pane.selected()).is_some() && preview.waits().is_some());
+        preview.found(&"/d/b".into(), Facts::default());
+        assert!(preview.waits().is_none());
     }
 }

@@ -43,7 +43,7 @@ use crate::entry::{Entry, Kind};
 use crate::mime;
 use crate::names;
 use crate::ops::Op;
-use crate::order::{GroupBy, Sort, SortKey};
+use crate::order::{GroupBy, Ordered, Sort, SortKey};
 use crate::pane::{self, Pane, Scroll, View};
 use crate::place::Place;
 use crate::request;
@@ -564,8 +564,7 @@ impl App {
     /// The types of all that is listed where the order goes by what they are called: described only
     /// as they come into view, they would move what is in view.
     fn describe_kinds(&mut self) {
-        let sorted = self.tabs.panes_mut().filter(|pane| pane.by_kind());
-        let types: HashSet<String> = sorted.flat_map(|pane| pane.all().flat_map(Pane::entries).map(mime::of).collect::<Vec<_>>()).collect();
+        let types: HashSet<String> = self.tabs.panes_mut().flat_map(|pane| pane.all().filter(|part| part.by_kind()).flat_map(Pane::entries).map(mime::of).collect::<Vec<_>>()).collect();
         self.describe(types);
     }
 
@@ -636,7 +635,7 @@ impl App {
                     self.searches.start(&self.ctx, pane);
                 } else {
                     pane.asked = Instant::now();
-                    self.requests.send(Req::List(pane.id(), pane.place().clone()));
+                    self.requests.send(Req::List(pane.id(), pane.place().clone(), pane.order()));
                 }
             };
             ask(pane);
@@ -653,13 +652,14 @@ impl App {
         self.watcher.set(folders.chain([self.trash_home.join("info")]).collect());
     }
 
-    /// The one place where a listing is handed to the panes that show it, which put it in order here, on the UI's thread.
-    fn listed(&mut self, place: &Place, result: Result<Vec<Entry>, String>) {
+    /// The one place where a listing is handed to the panes that show it. One whose order is another than it was read
+    /// in puts it in that itself.
+    fn listed(&mut self, place: &Place, result: Result<Vec<Entry>, String>, ordered: Option<Ordered>) {
         let mut showing: Vec<&mut Pane> = self.tabs.panes_mut().filter(|pane| !pane.starting && pane.shows(place)).collect();
         let last = showing.pop();
-        showing.into_iter().for_each(|pane| pane.loaded(place, result.clone()));
+        showing.into_iter().for_each(|pane| pane.listed(place, result.clone(), ordered.clone()));
         if let Some(pane) = last {
-            pane.loaded(place, result);
+            pane.listed(place, result, ordered);
         }
         self.names_relisted();
         self.describe_kinds();
@@ -737,7 +737,7 @@ impl App {
         let mut described = false;
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
-                Reply::Listed(place, result) => self.listed(&place, result),
+                Reply::Listed(place, result, ordered) => self.listed(&place, result, ordered),
                 // (By these a pane leaves its folder, as by a command.)
                 Reply::Gone(place, error, nearest) => self.or_say_not_given(|app| app.gone(place, error, nearest)),
                 Reply::Counted(dir, items) => {
@@ -788,6 +788,7 @@ impl App {
         if described {
             self.tabs.panes_mut().filter(|pane| pane.by_kind()).for_each(|pane| pane.set_kind(mime::kind));
         }
+        self.keep_ordered();
         // Folders shown have changed: they are read again, each once for all that was reported.
         let changed: HashSet<PathBuf> = self.changed.try_iter().collect();
         if changed.contains(&self.trash_home.join("info")) {
@@ -796,6 +797,13 @@ impl App {
         if !changed.is_empty() {
             self.list(|pane| pane.place().folder().is_some_and(|folder| changed.contains(folder)));
         }
+    }
+
+    /// Of huge folders, in every tab: one that is in another order than it is to have is put in that by a thread.
+    fn keep_ordered(&mut self) {
+        let ctx = self.ctx.clone();
+        let wake = move || ctx.request_repaint();
+        self.tabs.panes_mut().for_each(|pane| pane.keep_ordered(&wake));
     }
 
     /// A press in a pane gives it the focus before anything is made of the press.
@@ -1192,6 +1200,7 @@ impl App {
         self.icons.thumbs.frame_done();
         self.remember();
         self.names_frame_ends();
+        self.keep_ordered(); // a command of this frame may have asked for another order
         // The field was left in this frame, or the drag ended in it. (While the window closes nothing is shown any more.)
         if !self.session.found.is_empty() && self.sheet.is_none() && !self.types() && !self.drags.busy() && !self.closing {
             self.ctx.request_repaint();

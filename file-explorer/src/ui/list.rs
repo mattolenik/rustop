@@ -62,7 +62,7 @@ const COLUMNS: [Column; 10] = [
     Column { title: "Deleted", key: SortKey::Deleted, width: 104.0, when: When::Trashed },
     Column { title: "Used", key: SortKey::Deleted, width: 104.0, when: When::Used },
     // Room for `200000 items`.
-    Column { title: "Size", key: SortKey::Size, width: 86.0, when: When::AtFirst },
+    Column { title: "Size", key: SortKey::Size, width: 98.0, when: When::AtFirst },
     Column { title: "Modified", key: SortKey::Modified, width: 104.0, when: When::AtFirst },
     Column { title: "Kind", key: SortKey::Kind, width: 150.0, when: When::AtFirst },
     Column { title: "Created", key: SortKey::Created, width: 104.0, when: When::Chosen },
@@ -264,6 +264,16 @@ fn text(column: &Column, e: &Entry, pane: &Pane, now: i64) -> String {
     }
 }
 
+/// A date of `date_text`'s for a column that is too narrow for it, where it would be cut off in its time: today's is the
+/// time, one of this year the day, an older one the month and the year. `today` is `date_text` of now.
+fn short_date(date: &str, today: &str) -> String {
+    match date.rsplit_once(' ') {
+        Some((day, time)) if time.contains(':') => if today.starts_with(day) { time } else { day }.into(),
+        Some((day, year)) => format!("{} {year}", day.split(' ').next().unwrap_or_default()),
+        None => date.into(),
+    }
+}
+
 /// A folder's path as it is typed: what is in the home folder from `~` on.
 fn folder_text(folder: &Path, home: &Path) -> String {
     match folder.strip_prefix(home) {
@@ -360,7 +370,13 @@ fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: 
     let room = first.with_min_x((square.right() + GAP).min(first.right()));
     let (drawn, elided) = cell(ui, room, &name, t.on(fill, t.text), false);
     for (((column, _), text), rect) in layout.columns.iter().zip(texts).zip(&cells[1..]) {
-        cell(ui, *rect, text, t.on(fill, t.subtle), column.key == SortKey::Size);
+        let dated = matches!(column.key, SortKey::Modified | SortKey::Created | SortKey::Deleted);
+        let wide = || ui.painter().layout_no_wrap(text.clone(), egui::TextStyle::Body.resolve(ui.style()), t.text).size().x > rect.width();
+        let short = (dated && wide()).then(|| {
+            let now = unix_seconds(SystemTime::now());
+            short_date(text, &date_text(now, now))
+        });
+        cell(ui, *rect, short.as_ref().unwrap_or(text), t.on(fill, t.subtle), column.key == SortKey::Size);
     }
     if elided && let Some(response) = before {
         response.on_hover_text(name);
@@ -402,6 +418,13 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_column_has_a_shorter_date() {
+        for (date, want) in [("Dec 31 11:57", "11:57"), ("Dec 30 11:57", "Dec 30"), ("Dec 27 2024", "Dec 2024"), ("", "")] {
+            assert_eq!(short_date(date, "Dec 31 14:02"), want);
+        }
+    }
+
+    #[test]
     fn a_location_in_the_home_folder() {
         for (folder, home, want) in [("/h/a b/c", "/h", "~/a b/c"), ("/h", "/h", "~"), ("/hat", "/h", "/hat"), ("/usr", "/", "/usr")] {
             assert_eq!(folder_text(folder.as_ref(), home.as_ref()), want);
@@ -416,11 +439,11 @@ mod tests {
             assert!(layout.cells(row).iter().all(|cell| cell.right() <= width - PAD + 0.01), "{width}: none is cut");
             (titles(&layout.columns), layout.name)
         };
-        // 16 at the edges, 150 for the name, and 98, 116 and 162 for the others.
-        assert_eq!(at(542.0), ("Size Modified Kind".into(), 150.0));
-        assert_eq!(at(541.0), ("Size Modified".into(), 311.0));
-        assert_eq!(at(379.0), ("Size".into(), 265.0));
-        assert_eq!(at(263.0), ("".into(), 247.0));
+        // 16 at the edges, 150 for the name, and 110, 116 and 162 for the others.
+        assert_eq!(at(554.0), ("Size Modified Kind".into(), 150.0));
+        assert_eq!(at(553.0), ("Size Modified".into(), 311.0));
+        assert_eq!(at(391.0), ("Size".into(), 265.0));
+        assert_eq!(at(275.0), ("".into(), 259.0));
         assert_eq!(at(100.0), ("".into(), 84.0));
         assert_eq!(at(2000.0), ("Size Modified Kind".into(), 560.0));
     }
@@ -481,7 +504,7 @@ mod tests {
                     assert_eq!((titles(&after.columns), after.name >= before.name), ("Size Modified".into(), true), "{row}: let go, it is no narrower");
                     assert_eq!(width_of(&saved, "Modified").unwrap_or(104.0), 104.0);
                 } else {
-                    assert_eq!((width_of(&saved, "Size").unwrap_or(86.0), width_of(&saved, "Modified")), (86.0, Some(64.0)), "{row}");
+                    assert_eq!((width_of(&saved, "Size").unwrap_or(98.0), width_of(&saved, "Modified")), (98.0, Some(64.0)), "{row}");
                 }
             }
         }

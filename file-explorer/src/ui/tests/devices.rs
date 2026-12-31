@@ -309,7 +309,7 @@ fn a_mount_that_goes_away_leads_home() {
     assert_eq!((w.tabs().as_str(), said(&w)), ("sub Home [Home]", Some("deep is gone")));
     // A folder on a volume that is there is any folder.
     w.run(Cmd::Go(Place::Folder(deep.join("in"))));
-    w.app.listed(&Place::Folder(deep.join("in")), Ok(vec![]));
+    w.app.listed(&Place::Folder(deep.join("in")), Ok(vec![]), None);
     w.app.gone(Place::Folder(deep.join("in")), "No such file".into(), deep);
     assert_eq!(w.tabs(), "sub Home [deep]");
 }

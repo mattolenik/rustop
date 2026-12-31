@@ -101,6 +101,10 @@ fn come_forward() {
 }
 
 fn main() -> eframe::Result {
+    // Without this glibc raises the size from which it gives memory back at once with everything large that is freed,
+    // and a huge folder's memory stays with the window long after it.
+    // SAFETY: it takes no pointer, and no other thread runs yet.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20) };
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
     let mut launch = args::parse(std::env::args_os().skip(1), &cwd);
 

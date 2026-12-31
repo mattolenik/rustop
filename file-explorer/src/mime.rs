@@ -1,6 +1,6 @@
 //! What type a file is, by its name or its first bytes; the type's icon names and its description.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::Read;
@@ -192,6 +192,18 @@ static DESCRIBED: LazyLock<RwLock<HashMap<String, String>>> = LazyLock::new(Defa
 /// From now on `kind` says this of the type.
 pub fn described(mime: String, text: String) {
     DESCRIBED.write().unwrap_or_else(|e| e.into_inner()).insert(mime, text);
+}
+
+/// Reads the descriptions of these entries' types that are not known yet: before they are put in the order of their
+/// kinds. It blocks: for a thread.
+pub fn learn(entries: &[Entry]) {
+    let types: HashSet<String> = entries.iter().map(of).collect();
+    for mime in types {
+        let known = DESCRIBED.read().unwrap_or_else(|e| e.into_inner()).contains_key(&mime);
+        if let Some(text) = (!known).then(|| describe(&mime)).flatten() {
+            described(mime, text);
+        }
+    }
 }
 
 /// What kind of thing an entry is, in words: its type's description, or the type itself until that

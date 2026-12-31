@@ -21,7 +21,8 @@ use crate::ipc::Request;
 use crate::request;
 use crate::mime;
 use crate::names;
-use crate::order::{self, Sort, SortKey};
+use crate::order::{self, Order, Ordered, Sort, SortKey};
+use crate::pane::put_in_order;
 use crate::place::{Place, nearest_existing};
 use crate::recent;
 use crate::rename;
@@ -36,8 +37,8 @@ use crate::clipboard::fake as board;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Req {
-    /// For a pane, by `Pane::id`: of its listings only the last asked for counts.
-    List(u64, Place),
+    /// For a pane, by `Pane::id`, and in its order: of its listings only the last asked for counts.
+    List(u64, Place, Order),
     /// How many entries each of these folders has, which came into a pane's view since its last `List`.
     Count(u64, Vec<PathBuf>),
     /// A pane is listed again: what was still to be counted for it no longer is. `Requests` sends it.
@@ -117,7 +118,8 @@ pub enum Edit {
 pub type Found = Result<(PathBuf, Option<OsString>), String>;
 
 pub enum Reply {
-    Listed(Place, Result<Vec<Entry>, String>),
+    /// With how they were put in order.
+    Listed(Place, Result<Vec<Entry>, String>, Option<Ordered>),
     /// In place of a listing: the folder is not there. What the system says, and the nearest folder above it that is.
     Gone(Place, String, PathBuf),
     /// One for each folder that could be counted.
@@ -280,7 +282,7 @@ impl Requests {
     pub fn send(&self, req: Req) {
         let to = match &req {
             // A trash on a mount that hangs must not hold up the folders.
-            Req::Count(..) | Req::Uncount(_) | Req::List(_, Place::Trash) | Req::InTrash | Req::ToEmpty => &self.counts,
+            Req::Count(..) | Req::Uncount(_) | Req::List(_, Place::Trash, _) | Req::InTrash | Req::ToEmpty => &self.counts,
             Req::Describe(_) | Req::Icon(..) | Req::NewWindow(_) => &self.types,
             Req::Preview(_) => &self.previews,
             // (It asks the disk about a folder that may be on a mount that hangs.)
@@ -289,7 +291,7 @@ impl Requests {
             Req::Show(_) => &self.others,
             _ => &self.first,
         };
-        if let Req::List(pane, _) = &req {
+        if let Req::List(pane, ..) = &req {
             self.send(Req::Uncount(*pane));
         }
         // The threads end only with the window.
@@ -342,7 +344,11 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
     let held = || Reply::Clipboard(board::get().unwrap_or_default());
     let located = |text: &str, from: &Path| find(text, from, &roots.home, false).map(|found| (found.folder, found.name));
     match req {
-        Req::List(_, place) => {
+        Req::List(_, place, order) => {
+            let listed = |place, mut result: Result<Vec<Entry>, String>| {
+                let ordered = result.as_mut().ok().map(|entries| put_in_order(entries, order, mime::kind));
+                Reply::Listed(place, result, ordered)
+            };
             mime::Db::system(); // read here, before the window asks what type an entry is
             vec![match &place {
                 Place::Folder(dir) => match entry::list(dir) {
@@ -350,14 +356,14 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
                         let nearest = nearest_existing(dir);
                         Reply::Gone(place, e.to_string(), nearest)
                     }
-                    result => Reply::Listed(place, result.map_err(|e| e.to_string())),
+                    result => listed(place, result.map_err(|e| e.to_string())),
                 },
-                Place::Recent => Reply::Listed(place, recent::list(&rustop_common::data_dir().join("recently-used.xbel"))),
+                Place::Recent => listed(place, recent::list(&rustop_common::data_dir().join("recently-used.xbel"))),
                 Place::Trash => {
                     let roots = trash::Roots::of(roots);
                     let items = trash::list(&roots);
                     let all = items.len() + trash::leftovers(&roots, &items).len();
-                    return vec![Reply::InTrash(all), Reply::Listed(place, Ok(items.iter().filter_map(trash::Item::entry).collect()))];
+                    return vec![Reply::InTrash(all), listed(place, Ok(items.iter().filter_map(trash::Item::entry).collect()))];
                 }
                 // It has threads of its own.
                 Place::Search { .. } => return Vec::new(),
@@ -501,16 +507,16 @@ struct Queue {
     /// Before the listings: these are quick.
     first: VecDeque<Req>,
     /// One a pane.
-    lists: VecDeque<(u64, Place)>,
+    lists: VecDeque<(u64, Place, Order)>,
     counts: VecDeque<(u64, PathBuf)>,
 }
 
 impl Queue {
     fn add(&mut self, req: Req) {
         match req {
-            Req::List(pane, place) => {
-                self.lists.retain(|(p, _)| *p != pane);
-                self.lists.push_back((pane, place));
+            Req::List(pane, place, order) => {
+                self.lists.retain(|(p, ..)| *p != pane);
+                self.lists.push_back((pane, place, order));
             }
             Req::Uncount(pane) => self.counts.retain(|(p, _)| *p != pane), // they were another listing's
             Req::Count(pane, dirs) => self.counts.extend(dirs.into_iter().map(|dir| (pane, dir))),
@@ -528,9 +534,9 @@ impl Queue {
         if let Some(req) = self.first.pop_front() {
             return Some(req);
         }
-        if let Some((pane, place)) = self.lists.pop_front() {
-            self.lists.retain(|(_, other)| *other != place); // one listing is for all that show it
-            return Some(Req::List(pane, place));
+        if let Some((pane, place, order)) = self.lists.pop_front() {
+            self.lists.retain(|(_, other, _)| *other != place); // one listing is for all that show it: one with another order puts it in that itself
+            return Some(Req::List(pane, place, order));
         }
         self.counts.pop_front().map(|(pane, dir)| Req::Count(pane, vec![dir]))
     }
@@ -541,9 +547,11 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    const BY_NAME: Order = Order { sort: Sort { key: SortKey::Name, descending: false, folders_first: true }, group: order::GroupBy::None };
+
     #[test]
     fn a_burst_is_done_in_order_and_only_what_is_still_wanted() {
-        let list = |pane, path: &str| Req::List(pane, Place::Folder(path.into()));
+        let list = |pane, path: &str| Req::List(pane, Place::Folder(path.into()), BY_NAME);
         let count = |pane, path: &str| Req::Count(pane, vec![path.into()]);
         let complete = |text: &str| Req::Complete(text.into());
         let find = |text: &str| Req::Find { text: text.into(), from: "/".into() };
@@ -574,7 +582,7 @@ mod tests {
         // As a folder on a mount that hangs: the count never ends, and nor does what is asked after it.
         fn hangs(req: Req, _: &Roots) -> Vec<Reply> {
             match req {
-                Req::List(_, place) => vec![Reply::Listed(place, Ok(Vec::new()))],
+                Req::List(_, place, _) => vec![Reply::Listed(place, Ok(Vec::new()), None)],
                 Req::Uncount(_) => Vec::new(),
                 _ => loop {
                     std::thread::park();
@@ -586,8 +594,8 @@ mod tests {
         requests.send(Req::Describe("a/b".into()));
         std::thread::sleep(Duration::from_millis(50)); // both have begun
         for place in [Place::Folder("/a".into()), Place::Folder("/b".into())] {
-            requests.send(Req::List(1, place.clone()));
-            let Ok(Reply::Listed(listed, _)) = replies.recv_timeout(Duration::from_secs(10)) else { panic!("the listing waits") };
+            requests.send(Req::List(1, place.clone(), BY_NAME));
+            let Ok(Reply::Listed(listed, ..)) = replies.recv_timeout(Duration::from_secs(10)) else { panic!("the listing waits") };
             assert_eq!(listed, place);
         }
     }
@@ -601,8 +609,8 @@ mod tests {
         let trash = trash::Roots::of(&roots);
         assert_eq!(trash.home, dir.join("Trash"), "never the real one");
         let listing = |roots| {
-            let mut replies = answer(Req::List(1, Place::Trash), roots).into_iter();
-            let (Some(Reply::InTrash(all)), Some(Reply::Listed(Place::Trash, Ok(mut entries)))) = (replies.next(), replies.next()) else { panic!("no listing") };
+            let mut replies = answer(Req::List(1, Place::Trash, BY_NAME), roots).into_iter();
+            let (Some(Reply::InTrash(all)), Some(Reply::Listed(Place::Trash, Ok(mut entries), _))) = (replies.next(), replies.next()) else { panic!("no listing") };
             entries.sort_by(|a, b| a.origin.cmp(&b.origin));
             (all, entries)
         };
@@ -638,13 +646,13 @@ mod tests {
             replies.recv_timeout(Duration::from_secs(10)).unwrap()
         };
 
-        let Reply::Listed(place, Ok(mut entries)) = ask(Req::List(1, Place::Folder(dir.clone()))) else { panic!("no listing") };
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
-        assert_eq!((place, entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>()), (Place::Folder(dir.clone()), vec![OsString::from("a"), "sub".into()]));
-        let Reply::Gone(place, _, nearest) = ask(Req::List(1, Place::Folder(dir.join("missing/deeper")))) else { panic!("a listing of nothing") };
+        let Reply::Listed(place, Ok(entries), Some(ordered)) = ask(Req::List(1, Place::Folder(dir.clone()), BY_NAME)) else { panic!("no listing") };
+        assert_eq!((place, entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>()), (Place::Folder(dir.clone()), vec![OsString::from("sub"), "a".into()]));
+        assert_eq!(ordered.by, Some(BY_NAME));
+        let Reply::Gone(place, _, nearest) = ask(Req::List(1, Place::Folder(dir.join("missing/deeper")), BY_NAME)) else { panic!("a listing of nothing") };
         assert_eq!((place, nearest), (Place::Folder(dir.join("missing/deeper")), dir.clone()));
         // A file is no folder, but it is there.
-        let Reply::Listed(Place::Folder(_), Err(_)) = ask(Req::List(1, Place::Folder(dir.join("a")))) else { panic!("a file was listed") };
+        let Reply::Listed(Place::Folder(_), Err(_), None) = ask(Req::List(1, Place::Folder(dir.join("a")), BY_NAME)) else { panic!("a file was listed") };
 
         // What cannot be counted is left out.
         let Reply::Counted(counted, items) = ask(Req::Count(1, vec![dir.join("a"), dir.join("sub")])) else { panic!("no count") };

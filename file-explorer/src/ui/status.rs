@@ -4,17 +4,10 @@ use eframe::egui;
 use rustop_common::dialog::files::{bytes_text, items_text};
 
 use crate::cmd::Cmd;
-use crate::entry::Kind;
 use crate::pane::Pane;
 
 /// The row's height.
 pub const HEIGHT: f32 = 26.0;
-
-/// The size of the files among these entries; None if there are only folders.
-pub fn files_size(pane: &Pane, chosen: &[usize]) -> Option<String> {
-    let files: Vec<u64> = chosen.iter().map(|&i| &pane.entries()[i]).filter(|e| e.kind == Kind::File).map(|e| e.size).collect();
-    (!files.is_empty()).then(|| bytes_text(files.iter().sum()))
-}
 
 /// "24 items", or "24 items · 3 selected, 4.1 MB": the size is the selected files', since what is
 /// in a folder is not known.
@@ -28,11 +21,14 @@ pub fn text(pane: &Pane) -> String {
     } else if let Some(remark) = pane.remark() {
         all = format!("{all} · {remark}");
     }
+    if pane.sorting() {
+        all.push_str(" · Sorting…");
+    }
     let chosen = pane.selected();
     if chosen.is_empty() {
         return all;
     }
-    let size = files_size(pane, &chosen).map(|size| format!(", {size}")).unwrap_or_default();
+    let size = pane.selected_bytes().map(|size| format!(", {}", bytes_text(size))).unwrap_or_default();
     format!("{all} · {} selected{size}", chosen.len())
 }
 
@@ -67,7 +63,7 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, said: Option<&str>, undo: bool, cmds
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entry::Entry;
+    use crate::entry::{Entry, Kind};
     use crate::pane::Mods;
     use crate::place::Place;
 
@@ -90,5 +86,9 @@ mod tests {
         assert_eq!(text(&pane), "1 item");
         pane.loaded(&place, Err("No permission".into()));
         assert_eq!(text(&pane), "");
+        // So many are put in order by a thread, and that is said until what it did is taken.
+        pane.loaded(&place, Ok((0..6000).map(|i| file(&i.to_string(), 0)).collect()));
+        pane.keep_ordered(&|| {});
+        assert_eq!(text(&pane), "6000 items · Sorting…");
     }
 }

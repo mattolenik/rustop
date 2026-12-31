@@ -398,7 +398,8 @@ struct Slot {
 
 impl Slot {
     fn bytes(&self) -> usize {
-        SLOT + self.texture.as_ref().map_or(0, TextureHandle::byte_size)
+        // Its mipmaps, each a quarter of the one before, are a third more, which egui does not count.
+        SLOT + self.texture.as_ref().map_or(0, |texture| texture.byte_size() * 4 / 3)
     }
 }
 
@@ -741,8 +742,8 @@ mod tests {
         };
         until(&mut thumbs, &[&a, &b]);
         assert_eq!(thumbs.get(&a, "image/png", 100).unwrap().size, egui::vec2(128.0, 64.0));
-        // Room for two of them: the one that was drawn longest ago goes.
-        thumbs.most = 2 * (128 * 64 * 4 + SLOT);
+        // Room for two of them, with their mipmaps: the one that was drawn longest ago goes.
+        thumbs.most = 2 * (128 * 64 * 4 * 4 / 3 + SLOT);
         frame(&ctx, &mut thumbs, &[&a]);
         frame(&ctx, &mut thumbs, &[&a]);
         until(&mut thumbs, &[&c]);

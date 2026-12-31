@@ -182,7 +182,7 @@ fn a_search_in_files() {
 /// A worker's answers, with the list of what was used read from `xbel` in the window's home, not from the user's own.
 pub(super) fn recent(req: Req, roots: &Roots) -> Vec<Reply> {
     match req {
-        Req::List(_, Place::Recent) => vec![Reply::Listed(Place::Recent, crate::recent::list(&roots.home.join("xbel")))],
+        Req::List(_, Place::Recent, _) => vec![Reply::Listed(Place::Recent, crate::recent::list(&roots.home.join("xbel")), None)],
         req => worker::answer(req, roots),
     }
 }
@@ -240,7 +240,7 @@ fn groups_have_their_kinds_described() {
 fn a_column_unread_as_another_pane_opens_a_folder_is_read() {
     // As in `a_column_left_before_it_was_read_is_read`.
     fn held(req: Req, roots: &Roots) -> Vec<Reply> {
-        if let Req::List(_, Place::Folder(dir)) = &req
+        if let Req::List(_, Place::Folder(dir), _) = &req
             && dir.ends_with("busy")
         {
             while dir.join("closed").exists() {
@@ -261,7 +261,7 @@ fn a_column_unread_as_another_pane_opens_a_folder_is_read() {
     w.run(Cmd::Go(Place::Folder(w.home.join("sub/deep"))));
     columns(&mut w);
     fs::write(busy.join("closed"), "").unwrap();
-    w.app.ask(Req::List(u64::MAX, Place::Folder(busy.clone())));
+    w.app.ask(Req::List(u64::MAX, Place::Folder(busy.clone()), w.app.tabs.pane().order()));
     w.app.run(Cmd::Go(other.clone()));
     w.draw(Vec::new(), NONE);
     w.app.run(Cmd::OtherPane);
@@ -367,7 +367,7 @@ fn recent_begins_with_the_last_used_and_can_be_had_so_again() {
     };
     assert_eq!((own(&w, "Used"), own(&w, "Deleted")), (None, None));
     w.run(Cmd::Go(Place::Recent));
-    w.app.listed(&Place::Recent, Ok(files));
+    w.app.listed(&Place::Recent, Ok(files), None);
     assert_eq!(w.names(), ["a.txt", "b.txt", "sub"], "a folder is in its place among the files");
     w.app.run(Cmd::SetView(View::Icons));
     w.app.run(Cmd::SortBy(SortKey::Name));
