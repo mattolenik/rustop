@@ -1141,37 +1141,62 @@ fn both_typed(w: &Window) -> [Option<&str>; 2] {
 }
 
 #[test]
-fn a_name_is_given_in_its_own_pane_only() {
-    for key in [Key::Enter, Key::Tab] {
-        let mut w = Window::new(if key == Key::Tab { "own-pane-tab" } else { "own-pane" }, &[]);
-        for i in 10..70 {
-            fs::write(w.home.join(format!("m{i}.txt")), "").unwrap();
-        }
-        until(&mut w, "they are listed", |app| app.tabs.pane().entries().len() == 62);
-        w.run(Cmd::Split);
-        select(&mut w, &["m40.txt"]);
-        w.press(NONE, Key::F2);
-        w.draw(Vec::new(), NONE); // brought into view
-        w.type_text("half");
+fn a_second_name_is_refused_across_panes_and_tabs_and_the_first_is_shown() {
+    let mut w = Window::new("one-name", &[]);
+    for i in 10..70 {
+        fs::write(w.home.join(format!("m{i}.txt")), "").unwrap();
+    }
+    until(&mut w, "they are listed", |app| app.tabs.pane().entries().len() == 62);
+    w.press(CTRL, Key::D); // Home, for the bookmark asked for below
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    w.run(Cmd::Split);
+    select(&mut w, &["m40.txt"]);
+    w.press(NONE, Key::F2);
+    w.draw(Vec::new(), NONE); // brought into view
+    w.type_text("half");
+    let in_view = |w: &mut Window| {
+        w.draw(Vec::new(), NONE);
+        w.labels.iter().any(|(label, _)| label.starts_with("m40.txt, "))
+    };
+    let untouched = |w: &Window| w.home.join("m40.txt").is_file() && w.app.running() == 0 && w.app.undo.is_empty();
+
+    // In the other pane: F2, then a bookmark's name. Neither is begun; the first is in view and has the keyboard.
+    for mark in [false, true] {
         w.app.tabs.pane_mut().scroll = Scroll::Top;
         w.draw(Vec::new(), NONE);
         w.draw(Vec::new(), NONE);
         w.press(NONE, Key::F6);
-        w.app.tabs.shown_mut().panes[0].scroll = Scroll::Focus;
-        w.draw(Vec::new(), NONE);
-        w.draw(Vec::new(), NONE);
-        select(&mut w, &["m20.txt"]);
-        w.press(NONE, Key::F2);
-        w.draw(Vec::new(), NONE);
-        w.type_text("other");
-        assert_eq!(both_typed(&w), [Some("half.txt"), Some("other.txt")]);
-        w.press(NONE, key);
-        ends(&mut w);
-        w.draw(Vec::new(), NONE);
-        assert!(w.home.join("other.txt").is_file() && w.home.join("m40.txt").is_file() && !w.home.join("half.txt").exists(), "{key:?}");
-        let next = (key == Key::Tab).then_some("m21.txt");
-        assert_eq!((both_typed(&w), w.app.undo.len()), ([Some("half.txt"), next], 1), "{key:?}");
+        w.app.said = None;
+        if mark {
+            w.run(Cmd::RenameBookmark(w.home.clone()));
+        } else {
+            select(&mut w, &["m20.txt"]);
+            w.press(NONE, Key::F2);
+        }
+        for _ in 0..4 {
+            w.draw(Vec::new(), NONE); // it scrolls into view
+        }
+        assert_eq!((both_typed(&w), w.app.tabs.shown().focused, said(&w), w.app.sidebar.renaming.is_some()), ([Some("half.txt"), None], 0, TYPED, false), "{mark}");
+        assert!(in_view(&mut w), "{mark}");
+        assert!(untouched(&w), "{mark}");
+        w.type_text("-");
+        assert_eq!(typed(&w), Some("half-.txt"), "{mark}");
+        w.press(NONE, Key::Backspace);
     }
+
+    // In another tab: its own tab is shown again.
+    w.press(CTRL, Key::T);
+    assert_eq!(w.app.tabs.active(), 1);
+    select(&mut w, &["m20.txt"]);
+    w.press(NONE, Key::F2);
+    w.draw(Vec::new(), NONE);
+    assert_eq!((w.app.tabs.active(), w.app.tabs.shown().focused, both_typed(&w), said(&w)), (0, 0, [Some("half.txt"), None], TYPED));
+    assert!(w.app.tabs.tab(1).pane().renaming.is_none() && in_view(&mut w) && untouched(&w));
+    // And Enter gives the name, as the status row says.
+    w.type_text("-");
+    w.press(NONE, Key::Enter);
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("half-.txt").is_file());
+    assert_eq!(w.app.undo.len(), 1);
 }
 
 #[test]
@@ -1191,22 +1216,23 @@ fn a_name_that_failed_or_is_taken_takes_the_keyboard_from_nothing() {
     w.type_text("t");
     assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("f.t", Some("half.txt")));
 
-    // A name that is taken, left for the filter.
+    // A name that is taken, and then the filter.
     let mut w = Window::new("taken-left", &["sub"]);
     fs::write(w.home.join("sub/x.txt"), "").unwrap();
     until(&mut w, "x.txt is listed", |app| app.tabs.pane().entries().len() == 3);
     select(&mut w, &["x.txt"]);
     w.press(NONE, Key::F2);
     w.type_text("f");
+    w.press(NONE, Key::Enter);
     w.press(CTRL, Key::I);
     w.type_text("x");
     assert_eq!((w.app.tabs.pane().filter(), typed(&w), w.app.running()), ("x", Some("f.txt"), 0));
     assert_eq!(w.app.tabs.pane().renaming.as_ref().unwrap().error.as_deref(), Some("“f.txt” is taken"));
 
-    // F2 itself takes it, whoever has it, and so does New folder.
+    // F2 on it takes the keyboard for its field, whoever has it, and what was typed stays; and so does New folder.
     w.press(NONE, Key::F2);
     w.type_text("new");
-    assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("x", Some("new.txt")));
+    assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("x", Some("fnew.txt")));
     w.press(NONE, Key::Escape);
     w.press(NONE, Key::Escape);
     w.press(CTRL, Key::I);
@@ -1217,8 +1243,10 @@ fn a_name_that_failed_or_is_taken_takes_the_keyboard_from_nothing() {
     assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("", Some("made")));
 }
 
+const TYPED: &str = "A name is being typed. Press Enter to give the name, or Escape to leave it";
+
 #[test]
-fn a_click_that_brings_the_focus_to_a_waiting_name_s_pane_does_not_give_the_name() {
+fn clicks_into_a_waiting_name_s_pane_do_not_give_the_name() {
     let mut w = Window::new("waiting-click", &[]);
     w.run(Cmd::Split);
     select(&mut w, &["a.txt"]);
@@ -1227,13 +1255,392 @@ fn a_click_that_brings_the_focus_to_a_waiting_name_s_pane_does_not_give_the_name
     // As when its row was out of view while the focus went to the other pane.
     w.app.tabs.pane_mut().renaming.as_mut().unwrap().covered = true;
     w.press(NONE, Key::F6);
-    assert_eq!(both_typed(&w)[0], Some("half.txt"));
+    let field = w.app.ctx.read_response(rename::id(w.app.tabs.shown().panes[0].id())).unwrap().rect;
+    // A double click, and then one more.
     let beside = w.app.panes[0].center() + vec2(0.0, 150.0);
-    w.click_at(beside, PointerButton::Primary, NONE);
+    for _ in 0..3 {
+        w.button(beside, PointerButton::Primary, true, NONE);
+        w.button(beside, PointerButton::Primary, false, NONE);
+        w.draw(Vec::new(), NONE);
+    }
+    w.time += 1.0;
     ends(&mut w);
     assert_eq!((w.app.tabs.shown().focused, both_typed(&w)[0], w.home.join("a.txt").is_file()), (0, Some("half.txt"), true));
-    // It has the keyboard then, and the next click elsewhere leaves it like any other.
-    w.type_text("-way");
+    // A click in it gives it the keyboard, and then a click elsewhere the item its name.
+    w.click_at(field.left_center() + vec2(60.0, 0.0), PointerButton::Primary, NONE);
+    w.press(NONE, Key::End);
+    w.type_text("!");
+    assert_eq!(both_typed(&w)[0], Some("half.txt!"));
     w.click_at(beside, PointerButton::Primary, NONE);
-    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("half-way.txt").is_file());
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("half.txt!").is_file());
+}
+
+#[test]
+fn what_takes_the_keyboard_from_a_name_does_not_give_it() {
+    let mut w = Window::new("taken-away", &[]);
+    fs::write(w.home.join("b.txt"), "").unwrap();
+    until(&mut w, "b.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    w.run(Cmd::Split);
+    let untouched = |w: &mut Window, what: &str| {
+        ends(w);
+        w.draw(Vec::new(), NONE);
+        assert_eq!((both_typed(w)[0], w.home.join("a.txt").is_file(), w.app.undo.len()), (Some("half.txt"), true, 0), "{what}");
+    };
+    let begin = |w: &mut Window| {
+        w.app.tabs.shown_mut().panes[0].renaming = None;
+        if w.app.tabs.shown().focused == 1 {
+            w.run(Cmd::OtherPane);
+        }
+        select(w, &["a.txt"]);
+        w.press(NONE, Key::F2);
+        w.type_text("half");
+    };
+    // New folder makes none, and says why; the field goes on.
+    begin(&mut w);
+    w.press(CTRL_SHIFT, Key::N);
+    assert_eq!(said(&w), TYPED);
+    untouched(&mut w, "Ctrl+Shift+N");
+    assert!(!w.home.join("New folder").exists());
+    w.type_text("-");
+    assert_eq!(typed(&w), Some("half-.txt"));
+    w.press(NONE, Key::Backspace);
+    // Nor New file from the menu, nor F2 on another item.
+    w.run(Cmd::NewFile(None));
+    select(&mut w, &["b.txt"]);
+    w.press(NONE, Key::F2);
+    assert_eq!(said(&w), TYPED);
+    untouched(&mut w, "F2 on another");
+
+    for (what, mods, key) in [("F6", NONE, Key::F6), ("Ctrl+L", CTRL, Key::L), ("Ctrl+I", CTRL, Key::I)] {
+        begin(&mut w);
+        w.press(mods, key);
+        untouched(&mut w, what);
+        // It waits for a click in it: what is typed is not its, and Escape is not either.
+        w.type_text("b");
+        w.press(NONE, Key::Escape);
+        untouched(&mut w, what);
+        w.press(NONE, Key::Escape);
+    }
+    // Another window gets the keyboard.
+    begin(&mut w);
+    w.draw(vec![Event::WindowFocused(false)], NONE);
+    w.draw(vec![Event::WindowFocused(true)], NONE);
+    untouched(&mut w, "another window");
+
+    // With nothing typed the field is simply another's.
+    begin(&mut w);
+    w.press(NONE, Key::Escape);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    select(&mut w, &["b.txt"]);
+    w.press(NONE, Key::F2);
+    assert_eq!(typed(&w), Some("b.txt"));
+    w.press(CTRL_SHIFT, Key::N);
+    until(&mut w, "the folder is in rename", |app| app.tabs.pane().renaming.is_some_and_path("New folder"));
+    assert_eq!(w.app.undo.len(), 1);
+    // Another folder: the name is given up.
+    w.type_text("half");
+    w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
+    w.run(Cmd::Back);
+    assert!(w.app.tabs.pane().renaming.is_none() && w.home.join("New folder").is_dir());
+}
+
+#[test]
+fn a_command_does_not_write_a_half_typed_bookmark_s_name() {
+    let mut w = Window::new("mark-command", &["sub"]);
+    w.press(CTRL, Key::D);
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    w.run(Cmd::RenameBookmark(w.home.join("sub")));
+    w.draw(Vec::new(), NONE);
+    w.type_text("half");
+    w.press(CTRL_SHIFT, Key::N);
+    ends(&mut w);
+    assert_eq!((w.bookmarks().as_str(), w.app.sidebar.renaming.is_some()), ("~/sub\n", true));
+}
+
+#[test]
+fn a_command_refused_for_a_waiting_name_gives_its_field_the_keyboard() {
+    for (tag, how) in [("in-view", 0), ("scrolled", 1), ("filtered", 2)] {
+        let mut w = Window::new(&format!("refused-{tag}"), &[]);
+        for i in 10..70 {
+            fs::write(w.home.join(format!("m{i}.txt")), "").unwrap();
+        }
+        until(&mut w, "they are listed", |app| app.tabs.pane().entries().len() == 62);
+        w.run(Cmd::Split);
+        select(&mut w, &["m12.txt"]);
+        w.press(NONE, Key::F2);
+        w.draw(Vec::new(), NONE);
+        w.type_text("half");
+        w.press(NONE, Key::F6);
+        w.press(NONE, Key::F6);
+        // It waits: Enter is not its own.
+        assert!(w.app.ctx.memory(|m| m.focused()).is_none(), "{tag}");
+        select(&mut w, &["m60.txt"]);
+        match how {
+            1 => w.app.tabs.pane_mut().scroll = Scroll::Focus,
+            2 => {
+                w.press(CTRL, Key::I);
+                w.type_text("m6");
+            }
+            _ => {}
+        }
+        w.draw(Vec::new(), NONE);
+        w.draw(Vec::new(), NONE);
+        // Refused, and what the status row says is true at once.
+        if how == 1 {
+            w.press(NONE, Key::F2); // on m60.txt
+        } else {
+            w.press(CTRL_SHIFT, Key::N);
+        }
+        assert_eq!((said(&w), typed(&w)), (TYPED, Some("half.txt")), "{tag}");
+        w.draw(Vec::new(), NONE);
+        assert!(w.labels.iter().any(|(label, _)| label.starts_with("m12.txt, ")), "{tag}: in view");
+        w.type_text("-");
+        w.press(NONE, Key::Enter);
+        until(&mut w, "it has the old name's text", |app| app.running() == 0 && app.roots.home.join("half-.txt").is_file());
+        ends(&mut w);
+        assert_eq!((w.app.undo.len(), w.home.join("New folder").exists()), (1, false), "{tag}");
+    }
+}
+
+/// What is typed for the bookmark's name.
+fn mark_typed(w: &Window) -> Option<&str> {
+    w.app.sidebar.renaming.as_ref().map(|name| name.text.as_str())
+}
+
+#[test]
+fn an_item_s_name_is_not_begun_while_a_bookmark_s_is_typed_and_a_sheet_gives_the_keyboard_back_only_to_the_field_that_had_it() {
+    let mut w = Window::new("mark-and-item", &[]);
+    select(&mut w, &["sub"]);
+    w.press(CTRL, Key::D);
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    w.run(Cmd::RenameBookmark(w.home.join("sub")));
+    w.draw(Vec::new(), NONE);
+    w.type_text("mark");
+    // F2 on an item: refused, and the bookmark's field has the keyboard.
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    assert_eq!((typed(&w), said(&w), mark_typed(&w)), (None, TYPED, Some("mark")));
+    w.type_text("Z");
+    assert_eq!(mark_typed(&w), Some("markZ"));
+    // A sheet over it, which is given up: the field had the keyboard, and has it again.
+    let sheet_comes_and_goes = |w: &mut Window| {
+        w.app.run(Cmd::Delete);
+        ready(w);
+        assert!(sheet(w).is_some());
+        w.press(NONE, Key::Escape);
+        w.draw(Vec::new(), NONE);
+        assert!(sheet(w).is_none());
+    };
+    sheet_comes_and_goes(&mut w);
+    w.type_text("!");
+    assert_eq!(mark_typed(&w), Some("markZ!"));
+    // It waits, the filter having been typed into and closed: after a sheet it waits still, and no letter is its own.
+    w.press(CTRL, Key::I);
+    w.press(NONE, Key::Escape);
+    assert!(w.app.ctx.memory(|m| m.focused()).is_none());
+    sheet_comes_and_goes(&mut w);
+    assert!(w.app.ctx.memory(|m| m.focused()).is_none());
+    w.type_text("x");
+    w.press(NONE, Key::Enter);
+    ends(&mut w);
+    assert_eq!((mark_typed(&w), w.bookmarks().as_str(), w.home.join("a.txt").is_file(), w.app.undo.len()), (Some("markZ!"), "~/sub\n", true, 0));
+    // A click in it, and Enter writes it.
+    let field = w.app.ctx.read_response(sidebar::field_id()).unwrap().rect;
+    w.click_at(field.right_center() - vec2(10.0, 0.0), PointerButton::Primary, NONE);
+    w.press(NONE, Key::Enter);
+    w.wait(|app| app.sidebar.listed.bookmarks[0].name == "markZ!");
+}
+
+#[test]
+fn a_held_enter_that_answered_a_sheet_gives_no_name() {
+    let mut w = Window::new("held-enter", &[]);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    w.app.run(Cmd::Delete);
+    ready(&mut w);
+    assert!(sheet(&w).is_some());
+    // Enter goes down, which answers the sheet (No: it deletes for good), and stays down.
+    let enter = |repeat: bool| Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat, modifiers: NONE };
+    w.draw(vec![enter(false)], NONE);
+    for _ in 0..4 {
+        w.draw(vec![enter(true)], NONE);
+        w.draw(Vec::new(), NONE);
+    }
+    ends(&mut w);
+    assert_eq!((sheet(&w), typed(&w), w.home.join("a.txt").is_file(), w.app.undo.len()), (None, Some("half.txt"), true, 0));
+    w.draw(vec![Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: NONE }], NONE);
+    // The field has the keyboard, and Enter pressed anew gives the name.
+    w.type_text("Z");
+    assert_eq!(typed(&w), Some("halfZ.txt"));
+    w.press(NONE, Key::Enter);
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("halfZ.txt").is_file());
+}
+
+/// Down in the open menu until this entry has the keyboard, which Enter then chooses.
+fn down_to(w: &mut Window, entry: &str) {
+    let at = w.find(entry).unwrap_or_else(|| panic!("no {entry} in the menu: {:?}", w.labels));
+    for _ in 0..30 {
+        w.press(NONE, Key::ArrowDown);
+        let focused = w.app.ctx.memory(|m| m.focused()).and_then(|id| w.app.ctx.read_response(id));
+        if focused.is_some_and(|focused| at.contains(focused.rect.center())) {
+            return;
+        }
+    }
+    panic!("Down does not reach {entry}");
+}
+
+#[test]
+fn an_open_menu_has_the_keys_and_none_of_them_gives_the_name() {
+    let mut w = Window::new("menu-keys", &[]);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    w.press(SHIFT, Key::F10);
+    assert!(w.menu_open());
+    let untouched = |w: &mut Window, what: &str| {
+        ends(w);
+        assert_eq!((w.home.join("a.txt").is_file(), w.app.undo.len(), w.tabs().as_str()), (true, 0, "[Home]"), "{what}");
+    };
+    // Ctrl+Tab is no Tab, and the letters are not the field's.
+    w.press(CTRL, Key::Tab);
+    w.type_text("q");
+    untouched(&mut w, "Ctrl+Tab");
+    assert_eq!((w.menu_open(), typed(&w)), (true, Some("half.txt")));
+    // Escape closes it and nothing else; the field has the keyboard again.
+    w.press(NONE, Key::Escape);
+    assert_eq!((w.menu_open(), typed(&w)), (false, Some("half.txt")));
+    w.type_text("Z");
+    assert_eq!(typed(&w), Some("halfZ.txt"));
+    // The arrows and Enter are the menu's: they choose in it (Rename, which is under way), and give no name.
+    w.press(SHIFT, Key::F10);
+    down_to(&mut w, "Rename");
+    w.press(NONE, Key::Enter);
+    untouched(&mut w, "Down, Enter");
+    assert_eq!((w.menu_open(), typed(&w)), (false, Some("halfZ.txt")));
+    w.type_text("!");
+    assert_eq!(typed(&w), Some("halfZ!.txt"));
+    w.press(NONE, Key::Enter);
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("halfZ!.txt").is_file());
+}
+
+#[test]
+fn the_click_that_brings_the_window_back_gives_no_name() {
+    let mut w = Window::new("window-back", &[]);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    let field = w.app.ctx.read_response(rename::id(w.app.tabs.pane().id())).unwrap().rect;
+    let beside = w.app.panes[0].center() + vec2(0.0, 150.0);
+    let press = |pressed: bool| Event::PointerButton { pos: beside, button: PointerButton::Primary, pressed, modifiers: NONE };
+    let untouched = |w: &mut Window, what: &str| {
+        ends(w);
+        assert_eq!((typed(w), w.home.join("a.txt").is_file(), w.app.undo.len()), (Some("half.txt"), true, 0), "{what}");
+    };
+    // A press while another window has the keyboard.
+    w.draw(vec![Event::WindowFocused(false)], NONE);
+    w.draw(vec![Event::PointerMoved(beside), press(true)], NONE);
+    w.draw(vec![press(false)], NONE);
+    untouched(&mut w, "without the keyboard");
+    // The press that brings it back comes in one frame with it.
+    w.time += 1.0;
+    w.draw(vec![Event::WindowFocused(true), Event::PointerMoved(beside), press(true)], NONE);
+    w.draw(vec![press(false)], NONE);
+    untouched(&mut w, "as the keyboard comes back");
+    // A click in the field, and one elsewhere then gives the name as ever.
+    w.time += 1.0;
+    w.click_at(field.left_center() + vec2(60.0, 0.0), PointerButton::Primary, NONE);
+    w.press(NONE, Key::End);
+    w.type_text("!");
+    assert_eq!(typed(&w), Some("half.txt!"));
+    w.click_at(beside, PointerButton::Primary, NONE);
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("half.txt!").is_file());
+}
+
+#[test]
+fn escape_elsewhere_leaves_a_waiting_bookmark_s_name() {
+    let mut w = Window::new("mark-escape", &["sub"]);
+    w.press(CTRL, Key::D);
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    w.run(Cmd::RenameBookmark(w.home.join("sub")));
+    w.draw(Vec::new(), NONE);
+    w.type_text("mark");
+    // The filter is typed into: Escape is the filter's, and then the selection's.
+    w.press(CTRL, Key::I);
+    w.type_text("f");
+    select(&mut w, &["f.txt"]);
+    w.press(NONE, Key::Escape);
+    assert_eq!((w.app.tabs.pane().filtering, mark_typed(&w), w.shown().1), (false, Some("mark"), vec!["f.txt".to_string()]));
+    w.press(NONE, Key::Escape);
+    assert_eq!((mark_typed(&w), w.shown().1), (Some("mark"), Vec::new()));
+    // In its own field, Escape gives the name up.
+    let field = w.app.ctx.read_response(sidebar::field_id()).unwrap().rect;
+    w.click_at(field.right_center() - vec2(10.0, 0.0), PointerButton::Primary, NONE);
+    w.press(NONE, Key::Escape);
+    assert_eq!((mark_typed(&w), w.bookmarks().as_str()), (None, "~/sub\n"));
+}
+
+#[test]
+fn f2_on_the_item_whose_name_waits_keeps_what_was_typed() {
+    let mut w = Window::new("f2-again", &[]);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    // It waits: the filter was typed into, and closed.
+    w.press(CTRL, Key::I);
+    w.press(NONE, Key::Escape);
+    assert!(w.app.ctx.memory(|m| m.focused()).is_none());
+    w.app.said = None;
+    w.press(NONE, Key::F2);
+    assert_eq!((typed(&w), said(&w)), (Some("half.txt"), ""));
+    w.type_text("Z");
+    assert_eq!(typed(&w), Some("halfZ.txt"));
+    // And while it has the keyboard, too.
+    w.press(NONE, Key::F2);
+    w.type_text("!");
+    assert_eq!(typed(&w), Some("halfZ!.txt"));
+}
+
+#[test]
+fn a_bookmark_s_name_out_of_view_waits_as_an_item_s_does() {
+    let mut w = Window::new("mark-out-of-view", &[]);
+    for i in 0..12 {
+        let folder = w.home.join(format!("d{i:02}"));
+        fs::create_dir(&folder).unwrap();
+        w.app.run(Cmd::EditBookmarks(Edit::Add(folder)));
+    }
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 12);
+    w.draw(Vec::new(), NONE);
+    let last = w.home.join("d11");
+    let seen = |w: &mut Window| {
+        w.draw(Vec::new(), NONE);
+        w.app.ctx.read_response(sidebar::field_id()).is_some_and(|field| field.rect.bottom() <= w.size.y && field.rect.top() >= 0.0)
+    };
+    // Begun in a window too low for its row, it is brought into view.
+    w.size.y = 360.0;
+    assert!(w.find("d11").unwrap().top() > w.size.y);
+    w.run(Cmd::RenameBookmark(last.clone()));
+    for _ in 0..6 {
+        w.draw(Vec::new(), NONE); // it scrolls into view
+    }
+    assert!(seen(&mut w));
+    w.type_text("half");
+    assert_eq!(mark_typed(&w), Some("half"));
+    // Scrolled away, Enter writes nothing and brings it back; seen again, Enter writes it.
+    let over = pos2(28.0, 200.0); // the sidebar
+    w.draw(vec![Event::PointerMoved(over), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 300.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: NONE }], NONE);
+    for _ in 0..20 {
+        w.draw(Vec::new(), NONE); // until the wheel has come to rest
+    }
+    assert!(!seen(&mut w));
+    w.press(NONE, Key::Enter);
+    for _ in 0..6 {
+        w.draw(Vec::new(), NONE);
+    }
+    assert!(seen(&mut w));
+    assert_eq!((mark_typed(&w), w.app.sidebar.listed.bookmarks[11].name.as_str()), (Some("half"), "d11"));
+    w.type_text("-way");
+    w.press(NONE, Key::Enter);
+    w.wait(|app| app.sidebar.listed.bookmarks[11].name == "half-way");
 }

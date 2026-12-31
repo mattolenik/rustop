@@ -15,6 +15,8 @@ struct Window {
     home: PathBuf,
     time: f64,
     size: egui::Vec2,
+    /// Whether the window has the keyboard, as egui-winit says with every `WindowFocused`.
+    focused: bool,
     /// What the last frame asked of the window itself.
     asked: Vec<ViewportCommand>,
     /// The text that the last frame put on the clipboard: a field's.
@@ -59,7 +61,7 @@ impl Window {
         let trash = dir.join("Trash");
         // SAFETY: only reads the process's own id.
         app.trash = Box::new(move || trash::Roots { home: trash.clone(), mountinfo: String::new(), uid: unsafe { libc::geteuid() } });
-        let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), asked: Vec::new(), copied: None, labels: Vec::new(), _dir: Dir(dir) };
+        let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), focused: true, asked: Vec::new(), copied: None, labels: Vec::new(), _dir: Dir(dir) };
         window.settle();
         window
     }
@@ -91,7 +93,9 @@ impl Window {
         events.insert(0, Event::ModifiersChanged(modifiers));
         self.time += 0.05;
         let screen = Rect::from_min_size(egui::Pos2::ZERO, self.size);
-        let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+        let focus = |event: &Event| if let Event::WindowFocused(focused) = event { Some(*focused) } else { None };
+        self.focused = events.iter().filter_map(focus).next_back().unwrap_or(self.focused);
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), focused: self.focused, events, ..Default::default() };
         let (ctx, app) = (self.app.ctx.clone(), &mut self.app);
         let mut out = ctx.run_ui(input, |ui| app.frame(ui));
         out.textures_delta.clear(); // epaint insists they are handled

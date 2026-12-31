@@ -151,12 +151,13 @@ pub struct Pane {
     taken: Vec<(usize, Entry, PathBuf)>,
 }
 
-/// A name being changed in place.
+/// A name being changed in place: an item's, or a bookmark's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Renaming {
     /// Whose name.
     pub path: PathBuf,
-    /// As typed so far.
+    /// As it was when this began, and as typed so far.
+    pub was: String,
     pub text: String,
     /// Why it cannot have that name: said under the field, which stays.
     pub error: Option<String>,
@@ -166,9 +167,21 @@ pub struct Renaming {
     pub job: Option<u64>,
     /// The entry whose name is changed next, once this one has its name: Tab.
     pub then: Option<PathBuf>,
-    /// The field is without the keyboard, and not because it was left: it is new, has an error, a sheet lies over it, or
-    /// its entry is out of view. It names nothing, and gets the keyboard once it is seen and nothing else has it.
+    /// The field gets the keyboard by itself once nothing else has it: it is new, has an error, or a sheet, a menu or
+    /// the view's edge came over it as it was typed in. Without this it waits for a click in it.
     pub covered: bool,
+}
+
+impl Renaming {
+    /// `name`: as it is shown.
+    pub fn new(path: PathBuf, name: String) -> Renaming {
+        Renaming { path, text: name.clone(), was: name, error: None, fresh: true, job: None, then: None, covered: false }
+    }
+
+    /// Whether what is typed is another name than it has.
+    pub fn changed(&self) -> bool {
+        self.text != self.was
+    }
 }
 
 impl Pane {

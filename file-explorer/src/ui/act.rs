@@ -25,6 +25,11 @@ impl App {
         let pane = self.tabs.pane();
         // Not in the Trash, in Recent or among what a search found.
         let Some(folder) = pane.place().folder() else { return };
+        let folder = folder.to_owned();
+        if self.name_waits(None) {
+            return;
+        }
+        let pane = self.tabs.pane();
         // By the listing, not the disk: this is the UI's thread. If the name is taken after all, the job says so.
         let Some(path) = (1..).map(|n| folder.join(name(n))).find(|path| !pane.lists(path)) else { return };
         self.elsewhere(); // its name is typed next, whatever has the keyboard now

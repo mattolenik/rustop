@@ -5,13 +5,14 @@ use std::path::PathBuf;
 use eframe::egui::{self, Color32, Id, PointerButton, Rect, Sense, Shape, Stroke, pos2, vec2};
 use rustop_common::cur;
 use rustop_common::dialog::files::{self, bytes_text, nearest, section_title};
-use rustop_common::dialog::frame;
 use rustop_common::dialog::list::row_height;
 
 use super::devices::{Device, Devices};
 use super::menu::{self, item};
+use super::rename::{self, At, Does};
 use super::textures::{self, Icons};
 use crate::cmd::Cmd;
+use crate::pane::Renaming;
 use crate::place::Place;
 use crate::worker::Edit;
 
@@ -19,33 +20,24 @@ use crate::worker::Edit;
 pub struct Sidebar {
     /// As the worker last read them.
     pub listed: files::Sidebar,
+    /// The bookmark whose name is being typed.
     pub renaming: Option<Renaming>,
+    /// Its row is to be brought into view.
+    pub reveal: bool,
 }
 
-/// A bookmark being renamed.
-pub struct Renaming {
-    path: PathBuf,
-    /// Its name when that began, and as typed so far.
-    was: String,
-    name: String,
-    /// A sheet lies over the field: it is left alone, and has the keyboard again when the sheet is gone.
-    covered: bool,
-}
-
-fn field_id() -> Id {
+/// The field of a bookmark's name.
+pub fn field_id() -> Id {
     Id::unique("file-explorer bookmark name")
 }
 
 impl Sidebar {
-    /// Gives a bookmark's name a text field, with the keyboard and all of it selected.
-    pub fn rename(&mut self, ctx: &egui::Context, path: PathBuf) {
-        use egui::text::{CCursor, CCursorRange};
-        let Some(mark) = self.listed.bookmarks.iter().find(|mark| mark.path == path) else { return };
-        let mut state = egui::text_edit::TextEditState::default();
-        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(mark.name.chars().count()))));
-        state.store(ctx, field_id());
-        ctx.memory_mut(|m| m.request_focus(field_id()));
-        self.renaming = Some(Renaming { path, was: mark.name.clone(), name: mark.name.clone(), covered: false });
+    /// Gives a bookmark's name a text field, which is new: it comes into view and gets the keyboard, with all of the
+    /// name selected.
+    pub fn rename(&mut self, path: PathBuf) {
+        let name = self.listed.bookmarks.iter().find(|mark| mark.path == path).map(|mark| mark.name.clone());
+        self.renaming = name.map(|name| Renaming::new(path, name));
+        self.reveal = true;
     }
 }
 
@@ -72,6 +64,8 @@ fn row_with(ui: &mut egui::Ui, icons: &mut Icons, icon: &[String], name: &str, h
 /// `place` is the one shown.
 pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Place, icons: &mut Icons, cmds: &mut Vec<Cmd>) {
     let files::Sidebar { places, bookmarks, .. } = &bar.listed;
+    // A bookmark that is gone has no name to give: its field would wait for ever, unseen.
+    bar.renaming.take_if(|name| !bookmarks.iter().any(|mark| mark.path == name.path));
     let all = || places.iter().chain(bookmarks).chain(devices.listed.iter().filter_map(|device| device.mounted.as_ref()));
     let here = place.folder().and_then(|folder| nearest(all(), folder)).and_then(|i| all().nth(i));
     let here = |p: &files::places::Place| here.is_some_and(|here| std::ptr::eq(here, p));
@@ -90,13 +84,21 @@ pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Pla
             let mut rows = Vec::new();
             let mut dragged = None;
             for (i, p) in bookmarks.iter().enumerate() {
-                if let Some(renaming) = bar.renaming.as_mut().filter(|renaming| renaming.path == p.path) {
-                    let (rect, typed) = name_field(ui, renaming);
-                    rows.push(rect);
-                    if typed {
+                if let Some(name) = bar.renaming.as_mut().filter(|name| name.path == p.path) {
+                    // The field is the one an item's name has (`rename::name_field`); its place, and what the name
+                    // is given to, are the bookmark's own.
+                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, row_height(ui)), Sense::hover());
+                    rows.push(row);
+                    let at = At { rect: ui.is_rect_visible(row).then_some(row), align: egui::Align2::LEFT_CENTER, margin: vec2(7.0, 3.0), fill: ui.visuals().text_edit_bg_color(), select: name.text.chars().count(), focused: true };
+                    let (does, key) = rename::name_field(ui, field_id(), name, at);
+                    if key || std::mem::take(&mut bar.reveal) {
+                        ui.scroll_to_rect(row, None);
+                    }
+                    // Tab gives it too: there is no next one to go on to.
+                    if matches!(does, Does::Commit | Does::GoOn(_)) {
                         // Left as it was, it is not written: the name shown may be the folder's own.
-                        let renamed = bar.renaming.take().filter(|renaming| renaming.name != renaming.was);
-                        cmds.extend(renamed.map(|renaming| Cmd::EditBookmarks(Edit::Rename(renaming.path, renaming.name))));
+                        let renamed = bar.renaming.take().filter(Renaming::changed);
+                        cmds.extend(renamed.map(|name| Cmd::EditBookmarks(Edit::Rename(name.path, name.text))));
                     }
                     continue;
                 }
@@ -211,24 +213,4 @@ fn opened(row: &egui::Response) -> Option<bool> {
 /// A click goes there.
 fn go(row: &egui::Response, place: Place, cmds: &mut Vec<Cmd>) {
     cmds.extend(opened(row).map(|tab| if tab { Cmd::OpenTab(place) } else { Cmd::Go(place) }));
-}
-
-/// The name of a bookmark as a text field in its row, and whether it was left, with Enter or for
-/// something else: not under a sheet, which takes the keyboard. (Escape takes the field away before it is drawn.)
-fn name_field(ui: &mut egui::Ui, renaming: &mut Renaming) -> (Rect, bool) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, row_height(ui)), Sense::hover());
-    let mut left = false;
-    ui.scope(|ui| {
-        frame::outline(ui);
-        let field = egui::TextEdit::singleline(&mut renaming.name).id(field_id()).margin(vec2(7.0, 3.0)).align(egui::Align2::LEFT_CENTER);
-        let field = ui.put(rect, field);
-        if super::sheets::over(ui.ctx()) {
-            renaming.covered = true;
-        } else if std::mem::take(&mut renaming.covered) {
-            field.request_focus();
-        } else {
-            left = field.lost_focus();
-        }
-    });
-    (rect, left)
 }

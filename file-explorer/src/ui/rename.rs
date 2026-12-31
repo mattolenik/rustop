@@ -1,14 +1,15 @@
-//! Renaming in place: a text field over an item's name, in whatever view shows it.
+//! A name typed in place, in the one text field the window has for that: over an item's name, in whatever view shows
+//! it, or over a bookmark's in the sidebar. When what is typed is given, and when the field has the keyboard.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Id, Key, Stroke, StrokeKind, vec2};
+use eframe::egui::{self, Event, Id, Key, Modifiers, Rect, Stroke, StrokeKind, vec2};
 use rustop_common::cur;
 use rustop_common::dialog::frame;
 
 use super::items::Drawn;
-use super::App;
+use super::{App, sidebar};
 use crate::cmd::Cmd;
 use crate::entry::Kind;
 use crate::names;
@@ -19,18 +20,112 @@ use crate::place::Place;
 /// How long what was just made may take to be listed, to be put into rename.
 const LISTED_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// What the status row says when a second name is asked for.
+const TYPED: &str = "A name is being typed. Press Enter to give the name, or Escape to leave it";
+
+/// What may have to do with a name's field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    /// A key went down, or goes on being held (`repeat`).
+    Key { key: Key, repeat: bool, modifiers: Modifiers },
+    /// A button of the mouse went down, in the field or elsewhere.
+    Press { inside: bool },
+}
+
+/// What that does to the name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Does {
+    Nothing,
+    /// Its owner gets it.
+    Commit,
+    /// That, and then the item so many further on is named.
+    GoOn(isize),
+    GiveUp,
+}
+
+/// The one rule of when a name is given: by Enter, by Tab, and by a press elsewhere, each only while the field has the
+/// keyboard. That the keyboard went elsewhere says nothing: without it the field waits, with what is typed.
+pub fn does(input: Input, has_keyboard: bool) -> Does {
+    match input {
+        _ if !has_keyboard => Does::Nothing,
+        Input::Press { inside } => if inside { Does::Nothing } else { Does::Commit },
+        // A key held down is the press it began with, which may have been for something else: a sheet's answer.
+        Input::Key { repeat: true, .. } => Does::Nothing,
+        Input::Key { key: Key::Enter, .. } => Does::Commit,
+        // With Ctrl or Alt, Tab is not the field's.
+        Input::Key { key: Key::Tab, modifiers, .. } if modifiers.is_none() => Does::GoOn(1),
+        Input::Key { key: Key::Tab, modifiers, .. } if modifiers == Modifiers::SHIFT => Does::GoOn(-1),
+        Input::Key { key: Key::Escape, .. } => Does::GiveUp,
+        Input::Key { .. } => Does::Nothing,
+    }
+}
+
+fn keyboard_id() -> Id {
+    Id::unique("file-explorer keyboard as the frame before ended")
+}
+
+/// Notes which widget has the keyboard, last of all in a frame: none, if the window does not have it. In the next
+/// frame a press, a command or egui itself may take it from a field before that is drawn, with the events that were
+/// still the field's.
+fn frame_ends(ctx: &egui::Context) {
+    let focused = ctx.memory(|m| m.focused()).filter(|_| ctx.input(|i| i.focused));
+    ctx.data_mut(|d| d.insert_temp(keyboard_id(), focused));
+}
+
+/// The widget that had the keyboard when this frame's events came.
+fn keyboard_before(ctx: &egui::Context) -> Option<Id> {
+    ctx.data(|d| d.get_temp::<Option<Id>>(keyboard_id())).flatten()
+}
+
+fn pressed_beside(ui: &egui::Ui, field: &egui::Response) -> bool {
+    ui.input(|i| i.events.iter().any(|event| matches!(event, Event::PointerButton { pos, pressed: true, .. } if !field.rect.contains(*pos))))
+}
+
+/// What this frame's events do to the name in a field, in their order. `had`: the field had the keyboard as they came,
+/// which is what a press goes by; `has`: and nothing has taken it since, which is what a key goes by.
+fn events_do(ui: &egui::Ui, field: &egui::Response, had: bool, has: bool) -> Does {
+    ui.input(|i| {
+        let (mut had, mut has) = (had, has);
+        for event in &i.events {
+            let (input, keyboard) = match event {
+                // The window's keyboard went or came: what follows in this frame is not the field's, also the
+                // press that brought the window back.
+                Event::WindowFocused(_) => {
+                    (had, has) = (false, false);
+                    continue;
+                }
+                Event::Key { key, pressed: true, repeat, modifiers, .. } => (Input::Key { key: *key, repeat: *repeat, modifiers: *modifiers }, has),
+                Event::PointerButton { pos, pressed: true, .. } => (Input::Press { inside: field.rect.contains(*pos) }, had),
+                _ => continue,
+            };
+            let does = does(input, keyboard);
+            if does != Does::Nothing {
+                return does;
+            }
+        }
+        Does::Nothing
+    })
+}
+
 /// The field of a pane.
-fn id(pane: u64) -> Id {
+pub fn id(pane: u64) -> Id {
     Id::unique(("file-explorer rename", pane))
 }
 
 /// Gives the name of entry `i` a text field: it alone is selected, and brought into view.
 fn begin(pane: &mut Pane, i: usize) {
     let Some(e) = pane.entries().get(i) else { return };
-    let renaming = Renaming { path: e.path.clone(), text: e.name.to_string_lossy().into_owned(), error: None, fresh: true, job: None, then: None, covered: false };
+    let renaming = Renaming::new(e.path.clone(), e.name.to_string_lossy().into_owned());
     pane.click(i, Mods::default());
     pane.renaming = Some(renaming);
     pane.scroll = Scroll::Focus;
+}
+
+/// Whose name is in a field: an item's, in a pane of a tab, or a bookmark's.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Whose {
+    Item { tab: usize, pane: usize },
+    Bookmark,
 }
 
 impl App {
@@ -40,9 +135,118 @@ impl App {
         let pane = self.tabs.pane();
         // What is in the Trash keeps the name it was deleted under.
         if let (&[i], false) = (&pane.selected()[..], *pane.place() == Place::Trash) {
-            self.elsewhere(); // asked for, it has the keyboard, whatever had it
-            begin(self.tabs.pane_mut(), i);
+            let path = pane.entries()[i].path.clone();
+            let here = Whose::Item { tab: self.tabs.active(), pane: self.tabs.shown().focused };
+            if !self.name_waits(Some((here, &path))) {
+                self.elsewhere(); // asked for, it has the keyboard, whatever had it
+                begin(self.tabs.pane_mut(), i);
+            }
         }
+    }
+
+    /// The name of a bookmark becomes a text field.
+    pub(super) fn rename_bookmark(&mut self, folder: PathBuf) {
+        if !self.name_waits(Some((Whose::Bookmark, &folder))) {
+            self.elsewhere();
+            self.sidebar.rename(folder);
+        }
+    }
+
+    /// The one name that is being typed in the window, if what is typed is another name than its owner has.
+    fn typed(&self) -> Option<(Whose, PathBuf)> {
+        let mark = self.sidebar.renaming.as_ref().filter(|name| name.changed()).map(|name| (Whose::Bookmark, name.path.clone()));
+        // One that a job gives already is typed no more; nor is one whose item has gone.
+        let typed = |pane: &Pane| pane.renaming.as_ref().filter(|name| name.job.is_none() && name.changed() && pane.lists(&name.path)).map(|name| name.path.clone());
+        let panes = |tab: usize| self.tabs.tab(tab).panes.iter().enumerate().find_map(move |(pane, shown)| Some((Whose::Item { tab, pane }, typed(shown)?)));
+        mark.or_else(|| (0..self.tabs.len()).find_map(panes))
+    }
+
+    /// No field is left: one that was left as it was goes when another name is begun.
+    fn no_names(&mut self) {
+        self.tabs.panes_mut().for_each(|pane| pane.renaming = None);
+        self.sidebar.renaming = None;
+    }
+
+    /// Asked before any name is begun, `asked` being whose, if that is there already. One name is typed at a time in the
+    /// whole window: while one is, no other is begun. Its field is shown and has the keyboard instead, in whatever tab
+    /// and pane it is, and the status row says what to do with it, which is then true. False if none is being typed.
+    pub(super) fn name_waits(&mut self, asked: Option<(Whose, &Path)>) -> bool {
+        let Some((whose, path)) = self.typed() else {
+            self.no_names();
+            return false;
+        };
+        if let Whose::Item { tab, pane } = whose {
+            if tab != self.tabs.active() {
+                self.tabs.activate(tab);
+                self.turned();
+            }
+            self.tabs.focus_pane(pane);
+            let place = |pane: &Pane| pane.entries().iter().position(|e| e.path == path);
+            let pane = self.tabs.pane_mut();
+            if place(pane).is_none() {
+                pane.filtering = false;
+                pane.set_filter("");
+            }
+            if place(pane).is_none() {
+                pane.set_hidden(true);
+            }
+            if let Some(i) = place(pane) {
+                pane.click(i, Mods::default());
+            }
+            pane.scroll = Scroll::Focus;
+            self.describe_kinds();
+        }
+        self.elsewhere();
+        let name = match whose {
+            Whose::Item { .. } => &mut self.tabs.pane_mut().renaming,
+            Whose::Bookmark => {
+                self.sidebar.reveal = true;
+                &mut self.sidebar.renaming
+            }
+        };
+        name.iter_mut().for_each(|name| name.covered = true);
+        // Asked for the very name that waits, that is all: it has the keyboard, and what was typed.
+        if asked != Some((whose, &path)) {
+            self.say(TYPED.into());
+        }
+        true
+    }
+
+    /// The name whose field this is, if it is the field of one.
+    fn name_of(&mut self, field: Id) -> Option<&mut Option<Renaming>> {
+        if field == sidebar::field_id() {
+            return Some(&mut self.sidebar.renaming);
+        }
+        self.tabs.panes_mut().find(|pane| id(pane.id()) == field).map(|pane| &mut pane.renaming)
+    }
+
+    /// A sheet or a menu comes over the window and has the keyboard: a name's field that had it takes it back by
+    /// itself once that is gone. True if one had it.
+    pub(super) fn cover_name(&mut self) -> bool {
+        let field = self.ctx.memory(|m| m.focused());
+        let name = field.and_then(|field| self.name_of(field)).and_then(Option::as_mut);
+        name.map(|name| name.covered = true).is_some()
+    }
+
+    /// Last of all in a frame.
+    pub(super) fn names_frame_ends(&mut self) {
+        let menu = egui::Popup::is_any_open(&self.ctx);
+        // The keys are the menu's while it is open: a field would keep the arrows, Enter and the letters from it.
+        if menu && self.cover_name() && let Some(field) = self.ctx.memory(|m| m.focused()) {
+            self.ctx.memory_mut(|m| m.surrender_focus(field));
+        }
+        // Closed, there is a frame at once, in which a field takes the keyboard back before the next key comes.
+        if self.menus && !menu {
+            self.ctx.request_repaint();
+        }
+        frame_ends(&self.ctx);
+    }
+
+    /// Escape: the name being typed is given up, if its field has the keyboard.
+    pub(super) fn give_up_name(&mut self) -> bool {
+        let escape = Input::Key { key: Key::Escape, repeat: false, modifiers: Modifiers::NONE };
+        let Some(name) = keyboard_before(&self.ctx).and_then(|field| self.name_of(field)) else { return false };
+        name.take_if(|_| does(escape, true) == Does::GiveUp).is_some()
     }
 
     /// What was typed is to be the item's name. Then the same begins for the item `step` further on, if
@@ -101,10 +305,14 @@ impl App {
 
     /// What a job just made (New folder, New file) is put into rename as soon as it is listed.
     pub(super) fn rename_made(&mut self) {
-        let Some((path, made)) = &self.to_rename else { return };
-        let pane = self.tabs.pane_mut();
-        if let Some(i) = pane.entries().iter().position(|e| e.path == *path) {
-            begin(pane, i);
+        let Some((path, made)) = self.to_rename.clone() else { return };
+        let pane = self.tabs.pane();
+        if let Some(i) = pane.entries().iter().position(|e| e.path == path) {
+            // Not in place of a name that the user began to type meanwhile, wherever that is.
+            if self.typed().is_none() {
+                self.no_names();
+                begin(self.tabs.pane_mut(), i);
+            }
         } else if pane.place().folder().is_some_and(|folder| path.parent() == Some(folder)) && made.elapsed() < LISTED_WITHIN {
             return; // not listed yet
         }
@@ -120,111 +328,154 @@ fn go_on(pane: &mut Pane, then: Option<PathBuf>) {
     }
 }
 
-/// The field over the name that is being changed, if its item is among `drawn`. The answer is `Renamed`
-/// when it is left: with Enter, with Tab or Shift+Tab, or for anything else, a click elsewhere too; never while
-/// it is out of view. `focused`: the pane has the focus.
-/// (Escape takes the field away before it is drawn.)
+/// The field over the item's name that is being changed, where its item is among `drawn`. The answer is `Renamed`
+/// when `does` says that the item gets the name. `focused`: the pane has the focus.
 pub fn field(ui: &mut egui::Ui, drawn: &[Drawn], pane: &mut Pane, focused: bool) -> Option<Cmd> {
     let path = &pane.renaming.as_ref()?.path;
     let at = drawn.iter().find(|d| pane.entries().get(d.index).is_some_and(|e| e.path == *path));
     // Looked for only when it is not drawn: there can be very many.
-    let listed = if at.is_none() { pane.entries().iter().position(|e| e.path == *path) } else { None };
-    let folder = at.is_some_and(|d| pane.entries()[d.index].kind == Kind::Folder);
-    let field = id(pane.id());
-    let renaming = pane.renaming.as_mut()?;
-    let waits = renaming.job.is_some();
-    let under = super::sheets::over(ui.ctx());
-    let t = cur();
-    // Tab is this field's: it goes on to the next name, and not to the next widget.
-    let keys = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false };
-    let edit = egui::TextEdit::singleline(&mut renaming.text).id(field).event_filter(keys).margin(vec2(4.0, 2.0)).background_color(t.bg);
-    let Some(d) = at else {
-        // A new one is on its way into view; and one being renamed may be listed under its new name already.
-        if waits || renaming.fresh && listed.is_some() {
-            return None;
-        }
-        // Not listed any more, there is nothing to name: `renamed` drops it.
-        let Some(i) = listed else { return Some(Cmd::Renamed(pane.id(), 0)) };
-        // Out of view nothing gives the item its name, whatever moved it there. The field keeps the keyboard, out of
-        // sight, or the next key would be a command to the item; and a key brings it back.
-        renaming.covered = true;
-        let keys = !under && ui.memory(|m| m.has_focus(field)) && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Paste(_))));
-        let nowhere = egui::Rect::from_min_size(ui.clip_rect().min - vec2(0.0, 1000.0), vec2(200.0, 20.0));
-        let response = ui.new_child(egui::UiBuilder::new().max_rect(nowhere)).add(edit);
-        if keys {
-            response.request_focus();
-            pane.click(i, Mods::default());
-            pane.scroll = Scroll::Focus;
-            ui.ctx().request_repaint();
-        }
+    let Some(i) = at.map(|d| d.index).or_else(|| pane.entries().iter().position(|e| e.path == *path)) else {
+        // Gone, there is nothing to name; only filtered out, it waits. One being renamed may be listed under its new
+        // name already.
+        let there = pane.lists(path);
+        pane.renaming.take_if(|name| name.job.is_none() && !there);
         return None;
     };
+    let folder = pane.entries()[i].kind == Kind::Folder;
+    let pane_id = pane.id();
+    let name = pane.renaming.as_mut()?;
+    // All of a folder's name, and a file's up to its extension.
+    let select = match name.fresh {
+        false => 0,
+        true if folder => name.text.chars().count(),
+        true => names::split(&OsString::from(&name.text)).0.to_string_lossy().chars().count(),
+    };
     // Under an icon the name is in the middle of its item, and so is what is typed.
-    let middle = (d.name.center().x - d.rect.center().x).abs() < 1.0;
-    let edit = edit.align(if middle { egui::Align2::CENTER_CENTER } else { egui::Align2::LEFT_CENTER });
-    let rect = d.name.expand2(vec2(4.0, 0.0)).intersect(d.rect.expand(2.0));
-    let response = ui.scope(|ui| {
-        frame::outline(ui);
-        ui.add_enabled_ui(!waits, |ui| ui.put(rect, edit)).inner
-    });
-    let response = response.inner;
-    if std::mem::take(&mut renaming.fresh) {
-        // All of a folder's name, and a file's up to its extension.
-        let name = OsString::from(&renaming.text);
-        let stem = if folder { renaming.text.chars().count() } else { names::split(&name).0.to_string_lossy().chars().count() };
-        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field).unwrap_or_default();
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(stem))));
-        state.store(ui.ctx(), field);
-        renaming.covered = true;
+    let middle = at.is_some_and(|d| (d.name.center().x - d.rect.center().x).abs() < 1.0);
+    let align = if middle { egui::Align2::CENTER_CENTER } else { egui::Align2::LEFT_CENTER };
+    let rect = at.map(|d| d.name.expand2(vec2(4.0, 0.0)).intersect(d.rect.expand(2.0)));
+    let (does, key) = name_field(ui, id(pane_id), name, At { rect, align, margin: vec2(4.0, 2.0), fill: cur().bg, select, focused });
+    if key {
+        pane.click(i, Mods::default());
+        pane.scroll = Scroll::Focus;
     }
-    if response.changed() {
-        renaming.error = None;
+    match does {
+        Does::Commit => Some(Cmd::Renamed(pane_id, 0)),
+        Does::GoOn(step) => Some(Cmd::Renamed(pane_id, step)),
+        // Escape is a command, `App::give_up_name`.
+        Does::Nothing | Does::GiveUp => None,
     }
-    // Under a sheet it is left alone with what is typed so far: the sheet has the keyboard, and that is no
-    // leaving of the field. It has the keyboard again when the sheet is gone.
-    if under {
-        renaming.covered = true;
-        return None;
-    }
-    if let Some(error) = &renaming.error {
-        said_under(ui, &response, error);
-    }
-    if renaming.covered {
-        renaming.covered = !take_keyboard(ui, &response, focused);
-        return None;
-    }
-    if waits {
-        return None;
-    }
-    // Whether it has the keyboard among the window's widgets: while another window has the keyboard, the name stays
-    // as it is being typed.
-    let has_keyboard = ui.memory(|m| m.has_focus(field));
-    if has_keyboard && ui.input(|i| i.key_pressed(Key::Tab)) {
-        return Some(Cmd::Renamed(pane.id(), if ui.input(|i| i.modifiers.shift) { -1 } else { 1 }));
-    }
-    (!has_keyboard).then_some(Cmd::Renamed(pane.id(), 0))
 }
 
-/// The one way a name's field gets the keyboard by itself: new, seen again, or with an error. It takes it from
-/// nothing: another field may be typed into by now, or the other pane be the one with the focus. True if it has it;
-/// else it waits for the keyboard to be free, or for a click in it.
+/// Where a name's field is and how it looks, which is its owner's to say.
+pub struct At {
+    /// Over the name; None while that is out of view.
+    pub rect: Option<Rect>,
+    pub align: egui::Align2,
+    pub margin: egui::Vec2,
+    pub fill: egui::Color32,
+    /// So many letters of a new one are selected, from the first.
+    pub select: usize,
+    /// Its part of the window gets the keys that no widget has: only then does it take the keyboard by itself.
+    pub focused: bool,
+}
+
+/// The one field for a name, whoever's it is. What this frame's events do to the name, by `does`; and whether a key
+/// was pressed in the field while it is out of view, where it is then to be brought back.
+pub fn name_field(ui: &mut egui::Ui, field: Id, name: &mut Renaming, at: At) -> (Does, bool) {
+    const NOTHING: (Does, bool) = (Does::Nothing, false);
+    let (seen, waits) = (at.rect.is_some(), name.job.is_some());
+    // A new one is on its way into view; and one that a job gives already is typed in no more.
+    if !seen && (waits || name.fresh) {
+        return NOTHING;
+    }
+    // It had the keyboard when this frame's events came; and no command among them has taken it since.
+    let had = keyboard_before(ui.ctx()) == Some(field);
+    let has = had && ui.memory(|m| m.has_focus(field));
+    // Tab is this field's: it goes on to the next name, and not to the next widget. And so is Escape: egui would take
+    // the keyboard from the field, also when it only closes a menu. Nor does Enter make it let go: what Enter does is
+    // for `does` to say, and a field that keeps its name keeps the keyboard.
+    let keys = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+    let edit = egui::TextEdit::singleline(&mut name.text).id(field).event_filter(keys).return_key(None).margin(at.margin).background_color(at.fill).align(at.align);
+    let response = match at.rect {
+        Some(rect) => {
+            let scope = ui.scope(|ui| {
+                frame::outline(ui);
+                ui.add_enabled_ui(!waits, |ui| ui.put(rect, edit)).inner
+            });
+            scope.inner
+        }
+        // Out of view it is drawn out of sight, and can so keep the keyboard: or the next key would be a command to
+        // whatever is selected.
+        None => {
+            let nowhere = Rect::from_min_size(ui.clip_rect().min - vec2(0.0, 1000.0), vec2(200.0, 20.0));
+            ui.new_child(egui::UiBuilder::new().max_rect(nowhere)).add(edit)
+        }
+    };
+    if std::mem::take(&mut name.fresh) {
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(at.select))));
+        state.store(ui.ctx(), field);
+        name.covered = true;
+    }
+    if response.changed() {
+        name.error = None;
+    }
+    // Under a sheet it is left alone: the sheet has the keyboard, and the presses.
+    if super::sheets::over(ui.ctx()) {
+        return NOTHING;
+    }
+    if let (Some(error), true) = (&name.error, seen) {
+        said_under(ui, &response, error);
+    }
+    if waits {
+        return NOTHING;
+    }
+    let (pressed, key) = if seen {
+        let does = events_do(ui, &response, had, has);
+        if matches!(does, Does::Commit | Does::GoOn(_)) {
+            return (does, false);
+        }
+        (pressed_beside(ui, &response), false)
+    } else {
+        // Out of view nothing gives the name, whatever moved it there, and a key brings it back. Seen again it has
+        // the keyboard as before, unless a press came.
+        name.covered |= had;
+        let pressed = ui.input(|i| i.pointer.any_pressed());
+        let key = |event: &Event| matches!(event, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_));
+        (pressed, has && !pressed && ui.input(|i| i.events.iter().any(key)))
+    };
+    // Once the user has turned to something else it waits for a click in it.
+    name.covered &= !pressed;
+    if name.covered {
+        name.covered = !take_keyboard(ui, &response, at.focused) || !seen;
+    }
+    if key {
+        ui.ctx().request_repaint(); // where it is brought back
+    }
+    (Does::Nothing, key)
+}
+
+/// The one way a name's field gets the keyboard by itself: new, back in view, from under a sheet or a menu, or with an
+/// error. It takes it from nothing: another field may be typed into by now, or another part of the window be the one
+/// with the focus, or a menu be open, whose keys are its own. True if it has it; else it waits for the keyboard to be
+/// free, or for a click in it.
 fn take_keyboard(ui: &egui::Ui, field: &egui::Response, focused: bool) -> bool {
     match ui.memory(|m| m.focused()) {
         Some(other) => other == field.id,
-        // Not during a click, which may be what gave the pane the focus: let go elsewhere, it would leave the field, and
-        // give a name that nobody was typing. In the frame after it, then.
-        None if focused && ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) => {
+        None if !focused || egui::Popup::is_any_open(ui.ctx()) => false,
+        // Not during a click, at whose end egui takes the keyboard from a field that is elsewhere.
+        None if ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) => {
             ui.ctx().request_repaint();
             false
         }
-        None if focused => {
+        None => {
             field.request_focus();
             // egui lets a field keep Tab only from the frame after the one it got the keyboard in: that one is drawn
             // now, not when the next key comes, which may be Tab.
             ui.ctx().request_repaint();
             true
         }
-        None => false,
     }
 }
 
@@ -244,4 +495,40 @@ fn said_under(ui: &egui::Ui, field: &egui::Response, error: &str) {
     let rect = egui::Rect::from_min_size(at, size);
     painter.rect(rect, 4.0, t.surface, Stroke::new(1.0, t.raised), StrokeKind::Inside);
     painter.galley(rect.min + vec2(6.0, 3.0), galley, t.error);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_given_by_three_events_and_nothing_else() {
+        const NONE: Modifiers = Modifiers::NONE;
+        const SHIFT: Modifiers = Modifiers::SHIFT;
+        // As winit sends Ctrl on Linux.
+        const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        let key = |key, modifiers| Input::Key { key, repeat: false, modifiers };
+        let held = |key| Input::Key { key, repeat: true, modifiers: NONE };
+        for (input, with) in [
+            (key(Key::Enter, NONE), Does::Commit),
+            (key(Key::Tab, NONE), Does::GoOn(1)),
+            (key(Key::Tab, SHIFT), Does::GoOn(-1)),
+            (Input::Press { inside: false }, Does::Commit),
+            (Input::Press { inside: true }, Does::Nothing),
+            (key(Key::Escape, NONE), Does::GiveUp),
+            // A key that is held is no press of it.
+            (held(Key::Enter), Does::Nothing),
+            (held(Key::Tab), Does::Nothing),
+            (held(Key::Escape), Does::Nothing),
+            // With Ctrl or Alt, Tab is not the field's.
+            (key(Key::Tab, CTRL), Does::Nothing),
+            (key(Key::Tab, CTRL | SHIFT), Does::Nothing),
+            (key(Key::Tab, Modifiers::ALT), Does::Nothing),
+            // Nor is any other key a name's.
+            (key(Key::ArrowDown, NONE), Does::Nothing),
+            (key(Key::A, NONE), Does::Nothing),
+        ] {
+            assert_eq!((does(input, true), does(input, false)), (with, Does::Nothing), "{input:?}");
+        }
+    }
 }
