@@ -252,7 +252,8 @@ impl App {
     /// The folder asked for is not there. One that was shown has gone away under the window, which
     /// goes to the nearest above it that is left; one that never was is only a wrong path.
     fn gone(&mut self, place: Place, error: String, nearest: PathBuf) {
-        if place != *self.pane.place() || self.pane.loading() || self.pane.error().is_some() {
+        // (Nor does it go anywhere if the folder is there again by the time it was looked for.)
+        if place != *self.pane.place() || self.pane.loading() || self.pane.error().is_some() || place.folder() == Some(&nearest) {
             return self.listed(&place, Err(error));
         }
         self.go(Place::Folder(nearest));
