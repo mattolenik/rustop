@@ -21,7 +21,8 @@ where files are copied, renamed, found and thrown away, in rustop's look and at 
   its rename flow, its progress and conflict handling; Finder's Quick Look, column view and
   batch rename; Dolphin's split view, tabs, filter bar and undo.
 - Part of the desktop: it answers `org.freedesktop.FileManager1` ("Show in folder"), is offered
-  for `inode/directory`, opens files through the portal, trashes through the portal, shares GTK's
+  for `inode/directory`, uses every XDG portal that does something for a file manager (open,
+  choose, e-mail, print, hand files to sandboxed programs, hold off sleep, notify), shares GTK's
   bookmarks with rustop-dialog's picker, and reads and writes the shared thumbnail cache and the
   Trash folders other programs use.
 - rustop's rules: one view, colours from `rustop_common::cur()`, one worker never blocking the UI,
@@ -94,11 +95,12 @@ inside the window only, through egui, and the README says so.
 | Name in the launcher | Files |
 | App id | `me.olenik.app.file-explorer` (an app only: no popup, no toggle, no sway rule; it tiles) |
 | Size while floating | 1100 × 700, at least 520 × 360 |
-| Key | Super+E... see "Wiring" |
+| Key | Super+Shift+F: see "Wiring" |
 | Launch | `file-explorer [--new-window] [--select] [PATH…]` |
 
 `PATH…` are folders to open, each in a tab; a file opens its folder with the file selected, and
-`--select` does the same for a folder. Without a path: the last session's tabs if that setting is
+`--select` does the same for a folder. `--service` is how D-Bus starts it: no tab of its own, it
+shows what the call that started it asks for (Home if none comes within two seconds). Without a path: the last session's tabs if that setting is
 on, else Home. A second launch hands its paths to the open window as tabs and focuses it;
 `--new-window` opens its own.
 
@@ -125,8 +127,8 @@ on, else Home. A second launch hands its paths to the open window as tabs and fo
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Tabs.** Each tab is a place with its own history, view and selection. The row is hidden with
-  one tab. Middle-click or × closes, + opens the current folder again, dragging reorders, a drag
+- **Tabs.** A tab holds one pane, or two with Split; each pane is a place with its own history,
+  view, sort and selection. The row is hidden with one tab. Middle-click or × closes, + opens the current folder again, dragging reorders, a drag
   of files held over a tab switches to it.
 - **Toolbar.** Back, Forward (a long press or right-click lists the history), Up; the location;
   the three view buttons; Search; a ⋯ menu with everything that has no button (sort, group,
@@ -140,9 +142,11 @@ on, else Home. A second launch hands its paths to the open window as tabs and fo
   right-click menu, reorder by dragging; Devices: mounted and unmounted volumes, a click mounts
   and opens, ⏏ unmounts or ejects, with a thin bar of the space used. Every entry is a drop
   target. Its width is dragged and remembered.
-- **The view**, once, or twice side by side with **Split** (F3). The pane with the focus has the
-  accent on its location; the toolbar and the keys act on it. Copy and Move "to the other pane"
-  are in the context menu.
+- **The view**, once, or twice side by side with **Split** (F3), which opens the second pane at
+  the first one's folder; F3 again closes the pane without the focus. Split belongs to the tab.
+  There is one toolbar: its buttons, its location and the keys act on the pane with the focus
+  (a click or F6 gives it). While split, each pane has a thin header with its folder's name, in
+  the accent on the focused one. Copy and Move "to the other pane" are in the context menu.
 - **Preview pane** (F11): the selected item's picture, text or icon large, and its facts: kind,
   size, dates, where a link points, a picture's size in pixels; for several items their count and
   total size; for none, the folder's.
@@ -171,7 +175,9 @@ after the listing is shown. The view and the sort are one for all folders, or re
 folder (a setting, off at first).
 
 Thumbnails follow the freedesktop thumbnail standard: the shared cache under
-`~/.cache/thumbnails` is read first and written to; pictures are scaled by rustop's own loader,
+`~/.cache/thumbnails` (`normal` 128, `large` 256, `x-large` 512, `xx-large` 1024; named by the
+MD5 of the file's URI as GLib writes it; valid while `Thumb::MTime` equals the file's) is read
+first and written to; pictures are scaled by rustop's own loader,
 and other types (video, PDF, fonts…) by the commands in `/usr/share/thumbnailers/*.thumbnailer`,
 one at a time, each with a time limit; failures are remembered as the standard says. Only for
 what is in view, never for files over a size limit (a setting), never on a network mount.
@@ -193,7 +199,8 @@ jpeg, gif). The portal decides for itself when a file is opened.
   they are found, in the list view with a Location column. A switch adds file contents, through
   `rg` when it is installed. Hidden folders are skipped unless hidden files are shown. A new
   search, Escape or leaving cancels the walk. At most 10 000 results.
-- **Recent**: the files in `recently-used.xbel` that still exist, newest first, 200 at most.
+- **Recent**: the files in `recently-used.xbel` that still exist, newest first, 200 at most. Read
+  only: opening a file here does not add it (the application that opens it does).
 - **Trash**: the home trash and each mounted volume's, with what was deleted when and from where;
   Restore (to the original place; a conflict is asked about), Delete, Empty Trash.
 - The folder shown is watched (inotify) and listed again, at most five times a second, keeping
@@ -212,10 +219,10 @@ with Ctrl they move the focus alone and Space toggles it. Ctrl+A, Ctrl+Shift+A i
 
 | Action | Keys | Notes |
 |---|---|---|
-| Open | Enter | Folders here. Files through the portal (`OpenURI.OpenFile`), which uses the default application. More than ten at once is asked about |
+| Open | Enter | Folders here. Files with the type's default application (`gio mime` names it, `gio launch` starts it, once for all the selected files it is the default of). A type with no default goes to the portal's chooser, as Other… does. More than ten at once is asked about |
 | Open with ▸ | | The applications for the type (`gio mime`), each started with all the selected files (`gio launch`); **Other…** is the portal's chooser (`ask`), which in the session is rustop-dialog's |
 | Open in new tab, in new window, in the other pane | Ctrl+Enter | Folders |
-| Open terminal here | Shift+F4 | The session's terminal (`$TERMINAL`, else the `$term` of the sway config, else `xdg-terminal-exec`), in the folder |
+| Open terminal here | Shift+F4 | In the folder: the setting's command, else `$TERMINAL`, else `xdg-terminal-exec`, else the first installed of ghostty, alacritty, foot, kitty |
 | Cut, Copy, Paste | Ctrl+X, C, V | The system clipboard, in the forms Dolphin, Nautilus and Thunar read and write (`text/uri-list`, `x-special/gnome-copied-files`, `application/x-kde-cutselection`), so files go between them. Cut items are drawn faint. Paste into the folder shown, or into one selected folder |
 | Duplicate | Ctrl+Shift+D | `name copy.ext`, `name copy 2.ext` |
 | Copy to…, Move to… | | The destination is asked of the portal's folder chooser |
@@ -226,7 +233,9 @@ with Ctrl they move the focus alone and Space toggles it. Ctrl+A, Ctrl+Shift+A i
 | New folder with selection | | Makes it and moves the selection in |
 | New file ▸ | | Empty file, and each file of the XDG Templates folder |
 | Make link | | A symlink beside the target, "name link" |
-| Move to Trash | Delete | Through the portal (`Trash.TrashFile`), else `gio trash` |
+| Move to Trash | Delete | By the Trash specification, in the program: the home trash, or the volume's own for a file on another file system. Not the portal's `TrashFile`: see "The desktop around it" |
+| E-mail… | | The portal's `Email.ComposeEmail` with the selected files attached |
+| Print… | | A PDF, through the portal's `Print` |
 | Delete | Shift+Delete | For good, always asked first, with the count |
 | Compress… | | `bsdtar`: zip, tar.zst, tar.gz or 7z by the name given |
 | Extract here, Extract to folder | | `bsdtar`. Into a new folder named after the archive unless it holds a single top item |
@@ -234,7 +243,7 @@ with Ctrl they move the focus alone and Space toggles it. Ctrl+A, Ctrl+Shift+A i
 | Add to bookmarks | Ctrl+D | The folder selected, else the one shown |
 | Properties | Alt+Enter | Below |
 | Quick Look | Space | Below |
-| Undo, Redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Rename, move, copy, link, new folder or file, trash, and each of the sheets. Not delete, not extract. The last fifty, for this window |
+| Undo, Redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Rename, move, copy, link, new folder or file, trash, and each of the sheets. Not delete, not extract. The last fifty, for this window. Undo never deletes: what a copy, a link or New made goes to the Trash (and if it cannot, the undo is refused and says why); a move or rename goes back; a trashed item is restored. A file that Replace overwrote is not brought back: the status line says how many were not |
 
 The **context menu** on a selection has what applies to it; on empty space: New folder, New
 file, Paste, Select all, Sort by, Group by, Open terminal here, Properties. Menu or Shift+F10
@@ -299,15 +308,19 @@ path field, a rename, the filter, the search, the selection) and never closes th
 
 | What | How |
 |---|---|
-| Open a file | `org.freedesktop.portal.OpenURI.OpenFile` with the file's descriptor; `ask` for "Other…". Without a portal: `gio open` |
-| Trash | `org.freedesktop.portal.Trash.TrashFile`; without it `gio trash`. Listing, restoring and emptying read the Trash folders themselves (Trash specification 1.0): the portal has no call for them |
+| Open a file | "Other…", and any type without a default application: `org.freedesktop.portal.OpenURI.OpenFile` with the file's descriptor and `ask`. A plain open does **not** go through the portal: it shows its chooser until one application has been picked three times for a type, which a file manager's double click must not do, so the default is started directly (`gio launch`). Without a portal: `gio open` |
+| Trash | The Trash specification 1.0, in the program: `$XDG_DATA_HOME/Trash`, and on another file system `$topdir/.Trash/$uid` (only where `.Trash` is a real folder with the sticky bit) or `$topdir/.Trash-$uid`; `directorysizes` kept; never a copy across file systems (it says it cannot, and offers Delete). The portal's `Trash.TrashFile` is **not** used: it refuses a descriptor opened without following links, so it trashes a link's target instead of the link; it answers 0 or 1 with no reason; and it cannot list, restore or empty, so the folders are read here anyway |
+| E-mail, print | `org.freedesktop.portal.Email.ComposeEmail` (`attachment_fds`), `org.freedesktop.portal.Print.Print` |
+| Files for sandboxed programs | `org.freedesktop.portal.FileTransfer` on `org.freedesktop.portal.Documents`: a copy or a drag also offers `application/vnd.portal.filetransfer` (and the older `application/vnd.portal.files`), whose key a Flatpak program redeems for the files; received the same way when a source offers nothing else |
+| The portal knowing who asks | `org.freedesktop.host.portal.Registry.Register("me.olenik.file-explorer")` first on the connection; a refusal is ignored |
+| Not there on this desktop | `Wallpaper` (no backend has it), so no "Set as wallpaper" |
 | Choose a folder (Copy to…, Move to…, Extract to…) | `org.freedesktop.portal.FileChooser.OpenFile` with `directory`, on a thread, as file-preview does; that code moves to `rustop-common` for both |
 | Hold off sleep during a job | `org.freedesktop.portal.Inhibit` |
-| Job done | `org.freedesktop.portal.Notification`, else `org.freedesktop.Notifications` |
+| Job done | `org.freedesktop.portal.Notification.AddNotification` |
 | Light or dark, accent | Not asked of the portal: rustop programs read themed's file |
 | "Show in folder" from other programs | The window's process owns `org.freedesktop.FileManager1` (`ShowFolders`, `ShowItems`, `ShowItemProperties`) and a `.service` file in `~/.local/share/dbus-1/services` starts it when nothing does. That folder is searched before `/usr/share`, where Nautilus claims the name |
-| Folders open in it | `MimeType=inode/directory;` in its `.desktop` entry. Making it the default (`xdg-mime default`) is Matt's step, in the README |
-| Volumes | UDisks2 on the system bus: what there is, mount, unmount, eject, power off, and its signals for plugging in. Without it: the mounted ones from `/proc/self/mountinfo`, as the picker |
+| Folders open in it | `MimeType=inode/directory;` in its `.desktop` entry, and for the Rustop session alone `inode/directory=me.olenik.file-explorer.desktop` in `~/.config/rustop-mimeapps.list` (the per-desktop file of the MIME applications specification), which `make install` writes if there is no such file and otherwise prints. Other sessions keep their file manager |
+| Volumes | UDisks2 on the system bus: what there is (not `HintIgnore`, `IdUsage` filesystem or crypto), mount, unmount, unlock with a passphrase asked in a sheet, eject, power off, and its signals for plugging in. Kernel network mounts and the rest come from `/proc/self/mountinfo`, as in the picker, which is also all there is without UDisks2 |
 | Applications for a type, starting one, changing the default | `gio mime`, `gio launch`, through `rustop_common::launch_env` |
 | Clipboard | The Wayland data-control protocol through `wl-clipboard-rs`, which is already in the lock file |
 
