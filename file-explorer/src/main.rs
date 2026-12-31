@@ -14,6 +14,7 @@ mod mime;
 mod fm1;
 #[allow(dead_code)]
 mod ipc;
+mod look;
 #[allow(dead_code)]
 mod names;
 #[allow(dead_code)]

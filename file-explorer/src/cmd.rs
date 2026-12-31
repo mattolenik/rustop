@@ -81,6 +81,8 @@ pub enum Cmd {
     /// Back one level: a bookmark's rename, then the path field, then the filter, then a button that has the keyboard, then
     /// the selection. (An open menu closes itself.)
     Escape,
+    /// Covers the window with what is selected, large.
+    QuickLook,
 }
 
 /// The command a key sends, if any.
@@ -125,6 +127,7 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (CTRL, Key::D) => Cmd::Bookmark,
         (CTRL, Key::Q) => Cmd::Quit,
         (PLAIN, Key::Escape) => Cmd::Escape,
+        (PLAIN, Key::Space) => Cmd::QuickLook,
         _ => return None,
     })
 }
@@ -243,11 +246,12 @@ mod tests {
             (Key::D, CTRL, Cmd::Bookmark),
             (Key::Q, CTRL, Cmd::Quit),
             (Key::Escape, NONE, Cmd::Escape),
+            (Key::Space, NONE, Cmd::QuickLook),
         ] {
             assert_eq!(for_key(key, mods), Some(cmd), "{key:?} {mods:?}");
         }
         // A bare letter is for the view, and a key with other modifiers is another key.
-        for (key, mods) in [(Key::L, NONE), (Key::H, NONE), (Key::ArrowLeft, NONE), (Key::ArrowLeft, CTRL), (Key::L, CTRL | ALT), (Key::Backspace, CTRL), (Key::Enter, ALT), (Key::A, NONE), (Key::I, CTRL | Modifiers::SHIFT), (Key::F10, NONE), (Key::Num0, ALT), (Key::T, NONE), (Key::ArrowDown, NONE), (Key::Space, NONE)] {
+        for (key, mods) in [(Key::L, NONE), (Key::H, NONE), (Key::ArrowLeft, NONE), (Key::ArrowLeft, CTRL), (Key::L, CTRL | ALT), (Key::Backspace, CTRL), (Key::Enter, ALT), (Key::A, NONE), (Key::I, CTRL | Modifiers::SHIFT), (Key::F10, NONE), (Key::Num0, ALT), (Key::T, NONE), (Key::ArrowDown, NONE), (Key::Space, CTRL)] {
             assert_eq!(for_key(key, mods), None, "{key:?} {mods:?}");
         }
     }

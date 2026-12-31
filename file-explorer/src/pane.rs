@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::entry::Entry;
+use crate::entry::{Entry, Kind};
 use crate::mime;
 use crate::order::{self, GroupBy, KindOf, Sort, SortKey};
 use crate::place::Place;
@@ -129,6 +129,12 @@ pub struct Pane {
     to_focus: Option<PathBuf>,
     /// What was typed to find a name, and when last.
     typed: Option<(String, Instant)>,
+    /// The last key that moved the focus was one with Ctrl, which selected nothing: Space is for the selection then.
+    roaming: bool,
+    /// In the view of columns: the others beside this one, in no order, each with an id of its own for the worker.
+    pub others: Vec<Pane>,
+    /// The pointer was pressed on it when it was last drawn.
+    pub pressed: bool,
 }
 
 impl Pane {
@@ -173,6 +179,9 @@ impl Pane {
             reveal: false,
             to_focus: None,
             typed: None,
+            roaming: false,
+            others: Vec::new(),
+            pressed: false,
         }
     }
 
@@ -186,15 +195,156 @@ impl Pane {
 
     /// Shows another place, which is empty until `loaded`.
     pub fn go(&mut self, place: Place) {
+        if self.focus_column(&place) {
+            self.filtering = false;
+            return;
+        }
         if place != self.place {
             let left = self.left();
-            self.back.push((std::mem::replace(&mut self.place, place), left));
-            if self.back.len() > HISTORY {
-                self.back.remove(0);
-            }
-            self.forward.clear();
+            let from = std::mem::replace(&mut self.place, place);
+            self.came_from(from, left);
         }
         self.arrive();
+    }
+
+    /// A step of the history.
+    fn came_from(&mut self, place: Place, left: Left) {
+        self.back.push((place, left));
+        if self.back.len() > HISTORY {
+            self.back.remove(0);
+        }
+        self.forward.clear();
+    }
+
+    /// The places that the view of columns shows, from the left: those above the pane's from a root
+    /// on (`home` if it is under that), its own, and the folder that is all there is selected in it.
+    pub fn columns(&self, home: &Path) -> Vec<Place> {
+        let mut places = match &self.place {
+            Place::Folder(folder) => {
+                let root = if folder.starts_with(home) { home } else { Path::new("/") };
+                let mut way: Vec<Place> = folder.ancestors().take_while(|above| above.starts_with(root)).map(|above| Place::Folder(above.into())).collect();
+                way.reverse();
+                way
+            }
+            place => vec![place.clone()],
+        };
+        places.extend(self.chosen_folder().map(|folder| Place::Folder(folder.into())));
+        places
+    }
+
+    /// The column of a place, if it is there: the pane itself, or one beside it.
+    pub fn column(&mut self, place: &Place) -> Option<&mut Pane> {
+        if *place == self.place { Some(self) } else { self.others.iter_mut().find(|other| other.place == *place) }
+    }
+
+    /// Whether a listing of this place is for it.
+    pub fn shows(&self, place: &Place) -> bool {
+        self.place == *place || self.others.iter().any(|other| other.place == *place)
+    }
+
+    /// The pane, and the columns beside it.
+    pub fn all(&self) -> impl Iterator<Item = &Pane> {
+        std::iter::once(self).chain(&self.others)
+    }
+
+    /// Has the columns that `columns` names beside it, and no others: in another view, none. The
+    /// answer is what is still to be listed of them, and for which `Pane::id`.
+    pub fn wanted(&mut self, home: &Path) -> Vec<(u64, Place)> {
+        if self.view != View::Columns {
+            self.others.clear();
+            return Vec::new();
+        }
+        let places = self.columns(home);
+        let (kept, gone): (Vec<Pane>, Vec<Pane>) = std::mem::take(&mut self.others).into_iter().partition(|other| other.place != self.place && places.contains(&other.place));
+        self.others = kept;
+        // A new one has the id of one that went: of the folders gone through with a held key the worker reads the last.
+        let mut ids = gone.into_iter().map(|other| other.id);
+        let mut wanted = Vec::new();
+        for place in &places {
+            if !self.shows(place) {
+                let look = Look { view: self.view, zoom: self.zoom, hidden: self.hidden, folders_first: true };
+                let mut new = Pane { sort: self.sort, group: self.group, kind: self.kind, ..Pane::with(place.clone(), look) };
+                new.id = ids.next().unwrap_or(new.id);
+                wanted.push((new.id, place.clone()));
+                self.others.push(new);
+            }
+        }
+        let own = places.iter().position(|place| *place == self.place);
+        for other in &mut self.others {
+            let at = places.iter().position(|place| *place == other.place);
+            if at > own {
+                // Its focus stays, for when it is come back to.
+                if !other.selected.is_empty() {
+                    other.select_none();
+                }
+            } else if let Some(next) = at.and_then(|at| places.get(at + 1)?.folder()) {
+                other.lead_to(next);
+            }
+        }
+        wanted
+    }
+
+    /// Selects the one entry that the next column is of, if it is not that already.
+    fn lead_to(&mut self, next: &Path) {
+        let only = |mut paths: std::collections::hash_set::Iter<PathBuf>| paths.len() == 1 && paths.next().is_some_and(|path| path == next);
+        if !only(self.selected.iter()) && self.pending != [next] {
+            self.selected.clear();
+            self.select_paths(&[next.into()]);
+            self.scroll = Scroll::Focus;
+        }
+    }
+
+    /// The pane's place is that of another column now, at once and with all that is listed and
+    /// selected there; what it showed is a column beside it. False if there is no such column.
+    pub fn focus_column(&mut self, place: &Place) -> bool {
+        let Some(n) = self.others.iter().position(|other| other.place == *place) else { return false };
+        let left = self.left();
+        if !self.filter.is_empty() {
+            self.set_filter("");
+        }
+        let mut other = self.others.swap_remove(n);
+        std::mem::swap(self, &mut other);
+        // What is the pane's, whatever it shows. (An empty filter's field stays: without it the rows would move under the pointer.)
+        std::mem::swap(&mut self.id, &mut other.id);
+        std::mem::swap(&mut self.back, &mut other.back);
+        std::mem::swap(&mut self.forward, &mut other.forward);
+        std::mem::swap(&mut self.others, &mut other.others);
+        std::mem::swap(&mut self.filtering, &mut other.filtering);
+        self.came_from(other.place.clone(), left);
+        self.others.push(other);
+        true
+    }
+
+    /// The focus goes to the column at the left; false if there is none.
+    pub fn left_column(&mut self, home: &Path) -> bool {
+        let places = self.columns(home);
+        let left = places.iter().position(|place| *place == self.place).and_then(|own| places.get(own.checked_sub(1)?));
+        let went = left.is_some_and(|left| self.focus_column(left));
+        if went {
+            self.scroll = Scroll::Focus;
+        }
+        went
+    }
+
+    /// The focus goes into the selected folder's column: to what had it there before, or else to the
+    /// first entry. False if no folder is selected.
+    pub fn right_column(&mut self) -> bool {
+        let Some(folder) = self.chosen_folder().map(|folder| Place::Folder(folder.into())) else { return false };
+        let went = self.focus_column(&folder);
+        if went {
+            self.click(self.focus.unwrap_or(0), Mods::default());
+            self.scroll = Scroll::Focus;
+        }
+        went
+    }
+
+    /// The folder that is all there is selected.
+    fn chosen_folder(&self) -> Option<&Path> {
+        if self.selected.len() != 1 {
+            return None;
+        }
+        let i = self.focus.filter(|&i| self.is_selected(i)).or_else(|| (0..self.entries.len()).find(|&i| self.is_selected(i)))?;
+        Some(&self.entries[i]).filter(|e| e.kind == Kind::Folder).map(|e| e.path.as_path())
     }
 
     pub fn back(&mut self) -> bool {
@@ -270,6 +420,9 @@ impl Pane {
     /// The listing of `place`, the first or a later one; dropped if another place is shown by now.
     pub fn loaded(&mut self, place: &Place, result: Result<Vec<Entry>, String>) {
         if *place != self.place {
+            if let Some(other) = self.others.iter_mut().find(|other| other.place == *place) {
+                other.loaded(place, result);
+            }
             return;
         }
         let first = std::mem::take(&mut self.loading);
@@ -330,6 +483,7 @@ impl Pane {
     }
 
     pub fn set_sort(&mut self, by: Sort) {
+        self.others.iter_mut().for_each(|other| other.set_sort(by));
         self.sort = by;
         self.arrange(None, true);
     }
@@ -339,6 +493,7 @@ impl Pane {
     }
 
     pub fn set_group(&mut self, by: GroupBy) {
+        self.others.iter_mut().for_each(|other| other.set_group(by));
         self.group = by;
         self.arrange(None, true);
     }
@@ -349,6 +504,10 @@ impl Pane {
     }
 
     pub fn set_hidden(&mut self, show: bool) {
+        for other in &mut self.others {
+            other.set_hidden(show);
+            other.select_wanted(); // where it leads to may have been hidden
+        }
         self.hidden = show;
         self.arrange(None, false);
     }
@@ -368,6 +527,7 @@ impl Pane {
     }
 
     pub fn set_kind(&mut self, kind: KindOf) {
+        self.others.iter_mut().for_each(|other| other.set_kind(kind));
         self.kind = kind;
         self.arrange(None, true);
     }
@@ -453,7 +613,7 @@ impl Pane {
         let to = self.focus.map_or(by.saturating_sub(1), |i| (i as isize).saturating_add(by));
         let to = (to.max(0) as usize).min(last);
         if mods.ctrl && !mods.shift {
-            self.focus = Some(to);
+            (self.focus, self.roaming) = (Some(to), true);
         } else {
             self.click(to, mods);
         }
@@ -461,8 +621,22 @@ impl Pane {
 
     pub fn toggle_focused(&mut self) {
         if let Some(i) = self.focus {
+            let roaming = self.roaming;
             self.click(i, Mods { ctrl: true, shift: false });
+            self.roaming = roaming; // the next one can be toggled too
         }
+    }
+
+    /// Whether Ctrl and a key moved the focus last, and selected nothing.
+    pub fn roaming(&self) -> bool {
+        self.roaming
+    }
+
+    /// Puts the focus on a selected entry, if it is on none: on the first. False if nothing is selected.
+    pub fn focus_selected(&mut self) -> bool {
+        let focus = self.focus.filter(|&i| self.is_selected(i)).or_else(|| self.selected().first().copied());
+        self.focus = focus.or(self.focus);
+        focus.is_some()
     }
 
     pub fn focused(&self) -> Option<usize> {
@@ -583,7 +757,7 @@ impl Pane {
 
     /// A choice was made: it ends a rubber band, and what was still to be selected no longer is.
     fn chosen(&mut self) {
-        self.band = None;
+        (self.band, self.roaming) = (None, false);
         self.pending.clear();
         (self.found, self.reveal, self.to_focus) = (0, false, None);
     }
@@ -612,7 +786,6 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entry::Kind;
 
     const NONE: Mods = Mods { ctrl: false, shift: false };
     const CTRL: Mods = Mods { ctrl: true, shift: false };
@@ -1040,6 +1213,176 @@ mod tests {
         // A scan of the entries for each one took over five seconds.
         assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
         assert_eq!(p.items(&paths[29_999]), Some(29_999));
+    }
+
+    /// Files and folders of any folder, as `files` has those of `/d`.
+    fn listing(of: &str, names: &[&str]) -> Vec<Entry> {
+        files(names).into_iter().map(|e| Entry::bare(Path::new(of).join(&e.name), e.kind)).collect()
+    }
+
+    /// In the view of columns at `place`, home being `/h`, with every listing that it wants:
+    /// `/h` has `a/`, `z` and `.hid/`, `/h/a` has `b/`, `c/` and `f`, `/h/a/b` has `x` and `y`, and every other folder nothing.
+    fn columns(place: &str) -> Pane {
+        let mut p = Pane::new(folder(place));
+        p.view = View::Columns;
+        fill(&mut p);
+        p
+    }
+
+    fn fill(p: &mut Pane) {
+        let mut wanted = vec![p.place().clone()];
+        while let Some(place) = wanted.pop() {
+            let of = place.folder().unwrap().to_str().unwrap().to_owned();
+            let names: &[&str] = match &*of {
+                "/h" => &["a/", "z", ".hid/"],
+                "/h/a" => &["b/", "c/", "f"],
+                "/h/a/b" => &["x", "y"],
+                _ => &[],
+            };
+            p.loaded(&place, Ok(listing(&of, names)));
+            wanted.extend(p.wanted("/h".as_ref()).into_iter().map(|(_, place)| place));
+        }
+    }
+
+    /// The columns from the left, each with what is selected in it; the one with the focus in brackets.
+    fn row(p: &mut Pane) -> String {
+        let places = p.columns("/h".as_ref());
+        let mut text = |place: &Place| {
+            let on = place == p.place();
+            let c = p.column(place).unwrap();
+            let selected: Vec<_> = c.selected_paths().iter().map(|path| path.file_name().unwrap().to_str().unwrap().to_owned()).collect();
+            let text = format!("{}:{}", place.title(), selected.join("+"));
+            if on { format!("[{text}]") } else { text }
+        };
+        places.iter().map(&mut text).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn the_chain_from_home() {
+        let chain = |place: Place| Pane::new(place).columns("/h".as_ref());
+        assert_eq!(chain(folder("/h/a/b")), ["/h", "/h/a", "/h/a/b"].map(folder));
+        assert_eq!(chain(folder("/h")), [folder("/h")]);
+        assert_eq!(chain(folder("/hat/x")), ["/", "/hat", "/hat/x"].map(folder), "not under home");
+        assert_eq!(chain(folder("/")), [folder("/")]);
+        assert_eq!(chain(Place::Trash), [Place::Trash]);
+        // Each shows where the next one is, and each is asked for once.
+        let mut p = columns("/h/a/b");
+        assert_eq!(row(&mut p), "h:a a:b [b:]");
+        assert!(p.wanted("/h".as_ref()).is_empty());
+        // One that is hidden selects nothing, and is not looked for again every time.
+        let mut p = columns("/h/.hid");
+        assert_eq!(row(&mut p), "h: [.hid:]");
+        // What a pane is set to holds for all its columns.
+        p.set_hidden(true);
+        assert_eq!(p.column(&folder("/h")).unwrap().entries().len(), 3);
+        assert_eq!(row(&mut p), "h:.hid [.hid:]");
+        // In another view there are no others.
+        p.view = View::List;
+        assert!(p.wanted("/h".as_ref()).is_empty() && p.column(&folder("/h")).is_none());
+    }
+
+    #[test]
+    fn selecting_a_folder_adds_its_column() {
+        let mut p = columns("/h/a");
+        p.click(0, NONE);
+        assert_eq!(p.columns("/h".as_ref()), ["/h", "/h/a", "/h/a/b"].map(folder));
+        let first = p.wanted("/h".as_ref());
+        assert_eq!(first.iter().map(|(_, place)| place.clone()).collect::<Vec<_>>(), [folder("/h/a/b")]);
+        // The next one selected takes its place with the worker too: only the last is still wanted.
+        p.click(1, NONE);
+        assert_eq!(p.wanted("/h".as_ref()), [(first[0].0, folder("/h/a/c"))]);
+        p.click(0, CTRL);
+        assert_eq!(p.columns("/h".as_ref()).len(), 2, "two are selected");
+    }
+
+    #[test]
+    fn selecting_a_file_ends_the_chain() {
+        let mut p = columns("/h/a");
+        p.click(0, NONE);
+        fill(&mut p);
+        assert_eq!(row(&mut p), "h:a [a:b] b:");
+        p.click(2, NONE);
+        assert!(p.wanted("/h".as_ref()).is_empty());
+        assert_eq!((row(&mut p), p.column(&folder("/h/a/b")).is_none()), ("h:a [a:f]".into(), true));
+    }
+
+    #[test]
+    fn left_and_right_move_between_columns() {
+        let mut p = columns("/h/a/b");
+        let left = |p: &mut Pane| {
+            let went = p.left_column("/h".as_ref());
+            fill(p);
+            (went, row(p))
+        };
+        p.click(1, NONE);
+        assert_eq!(left(&mut p), (true, "h:a [a:b] b:".into()));
+        assert_eq!(left(&mut p), (true, "[h:a] a:".into()), "a level more is not shown");
+        assert_eq!(left(&mut p), (false, "[h:a] a:".into()), "the first");
+        let right = |p: &mut Pane| {
+            let went = p.right_column();
+            fill(p);
+            (went, row(p))
+        };
+        // Into it, onto its first entry; or onto the one that had the focus there.
+        assert_eq!(right(&mut p), (true, "h:a [a:b] b:".into()));
+        assert_eq!(right(&mut p), (true, "h:a a:b [b:x]".into()));
+        p.click(1, NONE);
+        assert_eq!(left(&mut p).1, "h:a [a:b] b:");
+        assert_eq!(right(&mut p), (true, "h:a a:b [b:y]".into()));
+        assert_eq!(right(&mut p), (false, "h:a a:b [b:y]".into()), "a file");
+        // Every move is a step of the history.
+        assert!(p.back());
+        fill(&mut p);
+        assert_eq!((p.place().clone(), row(&mut p)), (folder("/h/a"), "h:a [a:b] b:".into()));
+    }
+
+    #[test]
+    fn another_column_takes_the_focus_with_all_it_shows() {
+        let mut p = columns("/h/a/b");
+        let id = p.id();
+        p.set_filter("y");
+        assert_eq!(p.column(&folder("/h/a")).unwrap().entries().len(), 3, "the filter is the focused column's");
+        // At once, without a listing.
+        p.column(&folder("/h/a")).unwrap().click(2, NONE);
+        p.focus_column(&folder("/h/a"));
+        assert_eq!((p.id(), p.loading(), shown(&p), p.selected(), p.filter()), (id, false, vec!["b", "c", "f"], vec![2], ""));
+        assert_eq!(p.history().0, [&folder("/h/a/b")]);
+        // Up and a place gone to by name do so too.
+        assert!(p.up());
+        assert_eq!((shown(&p), p.selected(), p.loading()), (vec!["a", "z"], vec![0], false));
+        // An order holds for all.
+        fill(&mut p);
+        p.set_sort(Sort { descending: true, ..p.sort() });
+        assert_eq!(shown(p.column(&folder("/h/a")).unwrap()), ["c", "b", "f"]);
+    }
+
+    #[test]
+    fn only_ctrl_and_an_arrow_leave_space_to_the_selection() {
+        let mut p = pane(&["a", "b", "c"]);
+        assert!(!p.roaming());
+        p.step(1, NONE);
+        assert!(!p.roaming());
+        p.step(1, CTRL);
+        p.toggle_focused();
+        assert!(p.roaming(), "again and again");
+        p.step(1, BOTH);
+        assert!(!p.roaming());
+        p.step(-1, CTRL);
+        p.click(0, NONE);
+        assert!(!p.roaming());
+    }
+
+    #[test]
+    fn what_is_looked_at_is_selected() {
+        let mut p = pane(&["a", "b", "c"]);
+        assert!(!p.focus_selected());
+        p.click(0, NONE);
+        p.click(1, CTRL);
+        assert!(p.focus_selected());
+        assert_eq!(p.focused(), Some(1));
+        p.step(1, CTRL);
+        assert!(p.focus_selected());
+        assert_eq!((p.focused(), p.selected()), (Some(0), vec![0, 1]));
     }
 
     /// How long the window waits for a huge folder: `cargo test --release -p file-explorer huge -- --ignored --nocapture`.

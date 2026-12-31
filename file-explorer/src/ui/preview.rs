@@ -42,6 +42,11 @@ fn chosen<'a>(pane: &'a Pane, selected: &[usize]) -> Option<&'a Entry> {
 }
 
 impl Preview {
+    /// Of a file that nothing more was asked about: its picture or its icon, and what is listed of it.
+    pub fn plain() -> Preview {
+        Preview { asked: None, facts: Some(Facts::default()) }
+    }
+
     /// The path to ask the worker about, if it is another one than before.
     pub fn follow(&mut self, pane: &Pane, selected: &[usize]) -> Option<PathBuf> {
         let path = if selected.len() > 1 { None } else { chosen(pane, selected).map(|e| e.path.as_path()).or(pane.place().folder()) };

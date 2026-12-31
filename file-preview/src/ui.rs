@@ -216,7 +216,7 @@ impl App {
                 }
                 let rect = Rect::from_center_size(area.center() + Vec2::from(self.view.pan), shown);
                 // On whole pixels, so that at 100 % the picture's pixels are the screen's.
-                paint(&ui.painter_at(area), picture, rect.translate(rect.min.round_to_pixels(ppp) - rect.min));
+                picture.tiles.paint(&ui.painter_at(area), rect.translate(rect.min.round_to_pixels(ppp) - rect.min));
             }
             Some(Err(why)) => {
                 ui.put(area, Label::new(RichText::new(why).color(t.error)).wrap());
@@ -358,20 +358,6 @@ impl eframe::App for App {
 /// All of a texture.
 fn whole() -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
-}
-
-/// The picture's tiles, side by side in `rect`.
-fn paint(painter: &egui::Painter, picture: &Picture, rect: Rect) {
-    // An edge is worked out from its pixel alone, so two tiles that share one get the same number.
-    let x = |px: usize| rect.left() + rect.width() * (px as f32 / picture.loaded[0] as f32);
-    let y = |px: usize| rect.top() + rect.height() * (px as f32 / picture.loaded[1] as f32);
-    for tile in &picture.tiles {
-        let [left, top] = tile.at;
-        let to = Rect::from_min_max(pos2(x(left), y(top)), pos2(x(left + tile.size[0]), y(top + tile.size[1])));
-        if to.intersects(painter.clip_rect()) {
-            painter.image(tile.texture.id(), to, whole(), Color32::WHITE);
-        }
-    }
 }
 
 /// The previous or next button: a chevron drawn in its middle, as `rustop_common::back_button`

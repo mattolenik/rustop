@@ -1,11 +1,13 @@
 //! The window: the tabs, the toolbar, the sidebar and the panes, and the status row; what the
 //! worker answers, and what each command does.
 
+mod columns;
 mod grid;
 mod items;
 mod list;
 mod menu;
 mod preview;
+mod quicklook;
 mod sidebar;
 mod status;
 mod tabs;
@@ -84,6 +86,8 @@ pub struct App {
     /// Tells of changes in the folders shown, which are then read again.
     watcher: Watcher,
     changed: Receiver<PathBuf>,
+    /// While it covers the window.
+    quick: Option<quicklook::QuickLook>,
 }
 
 /// Of a pane.
@@ -151,7 +155,7 @@ impl App {
 
         let saver = Saver::new(roots.state.clone());
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None };
         app.ask(Req::Sidebar); // first: a folder can take long
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
@@ -171,7 +175,10 @@ impl App {
                 }
             }
             Cmd::Home => self.go(Place::Folder(self.roots.home.clone())),
-            Cmd::Reload => self.list_focused(),
+            Cmd::Reload => {
+                let ids: Vec<u64> = self.tabs.pane().all().map(Pane::id).collect();
+                self.list(|pane| ids.contains(&pane.id()));
+            }
             Cmd::EditLocation => {
                 // A name that is not UTF-8 can't be typed.
                 let shown = self.tabs.pane().place().folder().and_then(Path::to_str).unwrap_or("/").trim_end_matches('/');
@@ -189,6 +196,7 @@ impl App {
                 let pane = self.tabs.pane_mut();
                 if pane.view != view {
                     pane.view = view;
+                    pane.others.clear(); // the columns, which only that view has
                     pane.scroll = if pane.focused().is_some() { Scroll::Focus } else { Scroll::Top };
                 }
             }
@@ -294,6 +302,11 @@ impl App {
             }
             Cmd::ContextMenu => items::open_menu_at_focus(&self.ctx, self.tabs.pane()),
             Cmd::Escape => self.escape(),
+            Cmd::QuickLook => {
+                if self.tabs.pane_mut().focus_selected() {
+                    self.quick = Some(quicklook::QuickLook::new(&self.ctx));
+                }
+            }
         }
     }
 
@@ -352,7 +365,7 @@ impl App {
     /// as they come into view, they would move what is in view.
     fn describe_kinds(&mut self) {
         let sorted = self.tabs.panes_mut().filter(|pane| pane.by_kind());
-        let types: HashSet<String> = sorted.flat_map(|pane| pane.entries().iter().map(mime::of).collect::<Vec<_>>()).collect();
+        let types: HashSet<String> = sorted.flat_map(|pane| pane.all().flat_map(Pane::entries).map(mime::of).collect::<Vec<_>>()).collect();
         self.describe(types);
     }
 
@@ -397,18 +410,29 @@ impl App {
     /// all that it shows, and no others: a folder that was gone and is there again is another one to
     /// the watcher, which had let go of it.
     fn list(&mut self, which: impl Fn(&Pane) -> bool) {
-        let panes = &mut self.tabs.shown_mut().panes;
-        self.watcher.set(panes.iter().filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect());
+        self.watch();
         // Of one that is starting it is not known yet what it shows.
-        for pane in panes.iter_mut().filter(|pane| !pane.starting && which(pane)) {
-            pane.asked = Instant::now();
-            self.requests.send(Req::List(pane.id(), pane.place().clone()));
+        for pane in self.tabs.shown_mut().panes.iter_mut().filter(|pane| !pane.starting) {
+            let ask = |pane: &mut Pane| {
+                if which(pane) {
+                    pane.asked = Instant::now();
+                    self.requests.send(Req::List(pane.id(), pane.place().clone()));
+                }
+            };
+            ask(pane);
+            pane.others.iter_mut().for_each(ask);
         }
+    }
+
+    /// Watches the folders that the active tab shows, and no others.
+    fn watch(&self) {
+        let shown = self.tabs.shown().panes.iter().flat_map(Pane::all);
+        self.watcher.set(shown.filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect());
     }
 
     /// The one place where a listing is handed to the panes that show it, which put it in order here, on the UI's thread.
     fn listed(&mut self, place: &Place, result: Result<Vec<Entry>, String>) {
-        let mut showing: Vec<&mut Pane> = self.tabs.panes_mut().filter(|pane| !pane.starting && pane.place() == place).collect();
+        let mut showing: Vec<&mut Pane> = self.tabs.panes_mut().filter(|pane| !pane.starting && pane.shows(place)).collect();
         let last = showing.pop();
         showing.into_iter().for_each(|pane| pane.loaded(place, result.clone()));
         if let Some(pane) = last {
@@ -421,7 +445,12 @@ impl App {
     /// the nearest above it that is left; for one that never did it is only a wrong path.
     fn gone(&mut self, place: Place, error: String, nearest: PathBuf) {
         let mut left = false;
-        for pane in self.tabs.panes_mut().filter(|pane| !pane.starting && *pane.place() == place) {
+        for pane in self.tabs.panes_mut().filter(|pane| !pane.starting && pane.shows(&place)) {
+            // A column beside the one with the focus only says so.
+            if *pane.place() != place {
+                pane.loaded(&place, Err(error.clone()));
+                continue;
+            }
             // (Nor does it go anywhere if the folder is there again by the time it was looked for.)
             if pane.loading() || pane.error().is_some() || place.folder() == Some(&nearest) {
                 pane.loaded(&place, Err(error.clone()));
@@ -547,13 +576,15 @@ impl App {
         let held = self.ctx.memory(|m| m.focused().is_some());
         let typing = self.ctx.text_edit_focused();
         let (mut cmds, mut path) = (Vec::new(), None);
+        // After Ctrl with an arrow Space puts the focused item into the selection, and in a name being typed it is a letter.
+        let space = !self.tabs.pane().roaming() && !self.tabs.pane().typing(Instant::now());
         self.ctx.input_mut(|i| {
             cmds.extend(i.pointer.button_pressed(PointerButton::Extra1).then_some(Cmd::Back));
             cmds.extend(i.pointer.button_pressed(PointerButton::Extra2).then_some(Cmd::Forward));
             i.events.retain(|event| match event {
                 Event::Key { key, pressed: true, repeat, modifiers, .. } => {
                     let theirs = held && cmd::for_widget(*key, *modifiers, typing);
-                    let Some(cmd) = cmd::for_key(*key, *modifiers).filter(|_| !theirs) else { return true };
+                    let Some(cmd) = cmd::for_key(*key, *modifiers).filter(|cmd| !theirs && (space || *cmd != Cmd::QuickLook)) else { return true };
                     // Not again while the key is held down.
                     cmds.extend((!repeat).then_some(cmd));
                     // A key that is a command is nothing else: no widget drawn after this sees it.
@@ -597,18 +628,10 @@ impl App {
 
     /// The entries, or why there are none.
     fn view(&mut self, ui: &mut egui::Ui, i: usize, focused: bool, cmds: &mut Vec<Cmd>) {
-        let t = cur();
         let pane = &mut self.tabs.shown_mut().panes[i];
-        if let Some(error) = pane.error() {
-            let place = pane.place();
-            let name = place.folder().map_or_else(|| place.title(), |folder| folder.display().to_string());
-            return note(ui, &format!("{name} can't be shown: {error}"), t.error);
-        }
-        if pane.loading() {
-            match SLOW.checked_sub(pane.asked.elapsed()) {
-                Some(left) => ui.ctx().request_repaint_after(left),
-                None => return note(ui, "Reading this folder…", t.dim),
-            }
+        // Each column says so for itself.
+        if pane.view != View::Columns && unread(ui, pane) {
+            return;
         }
         // Ctrl and the wheel, over this pane. egui makes a zoom of them, and scrolls nothing.
         if ui.rect_contains_pointer(ui.max_rect()) {
@@ -625,9 +648,10 @@ impl App {
             let zoom = if whole > 0.0 { Cmd::ZoomIn } else { Cmd::ZoomOut };
             cmds.extend(std::iter::repeat_n(zoom, whole.abs() as usize));
         }
-        // shortcut: the columns are drawn as the list, until that view is built.
-        if pane.view == View::Icons {
-            return grid::show(ui, pane, focused, &mut self.icons, cmds);
+        match pane.view {
+            View::Icons => return grid::show(ui, pane, focused, &mut self.icons, cmds),
+            View::Columns => return self.columns(ui, i, focused, cmds),
+            View::List => {}
         }
         let seen = list::show(ui, pane, focused, &mut self.state.columns, &mut self.icons, cmds);
         let new: Vec<PathBuf> = seen.folders.into_iter().filter(|dir| pane.counting.insert(dir.clone())).collect();
@@ -706,9 +730,15 @@ impl App {
         rest.with_min_x(rest.left() + 3.0)
     }
 
+    fn preview_shown(&self) -> bool {
+        self.state.preview && self.ctx.content_rect().width() >= preview::NARROW
+    }
+
     /// The preview in the right of `area`, unless it is hidden or the window is too narrow. What is left for the panes.
     fn previewed(&mut self, ui: &mut egui::Ui, area: Rect, window: f32) -> Rect {
-        if !self.state.preview || window < preview::NARROW {
+        let shown = self.preview_shown();
+        // The last column of a selected file has what the preview would have.
+        if !shown && self.tabs.pane().view != View::Columns {
             self.preview = Default::default(); // read anew when it is there again
             return area;
         }
@@ -719,6 +749,9 @@ impl App {
             self.ask(Req::Preview(path));
         }
         self.describe(kind);
+        if !shown {
+            return area;
+        }
         let (rest, side) = area.split_left_right_at_x(area.right() - preview::width(window));
         let pane = self.tabs.pane();
         let title = title(pane.place(), &self.roots.home);
@@ -736,6 +769,27 @@ impl App {
             self.saver.save(self.saved.clone());
         }
     }
+}
+
+/// Says why there are no entries to show, if there is a reason: an error, or a folder that takes long to read.
+fn unread(ui: &mut egui::Ui, pane: &Pane) -> bool {
+    let t = cur();
+    if let Some(error) = pane.error() {
+        let place = pane.place();
+        let name = place.folder().map_or_else(|| place.title(), |folder| folder.display().to_string());
+        note(ui, &format!("{name} can't be shown: {error}"), t.error);
+        return true;
+    }
+    if pane.loading() {
+        match SLOW.checked_sub(pane.asked.elapsed()) {
+            Some(left) => ui.ctx().request_repaint_after(left),
+            None => {
+                note(ui, "Reading this folder…", t.dim);
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// A line in place of the entries.
@@ -766,8 +820,13 @@ impl App {
             self.ask(Req::Sidebar);
         }
         self.receive();
-        self.focus_pressed();
-        self.keys();
+        if self.quick.is_none() {
+            self.focus_pressed();
+            self.keys();
+        }
+        if self.quick.is_some() && self.look(ui) {
+            return self.drawn();
+        }
         let t = cur();
         let mut cmds = Vec::new();
         let more = menu::main(self);
@@ -812,6 +871,11 @@ impl App {
             ui.ctx().request_repaint(); // what they change was drawn before
         }
         cmds.into_iter().for_each(|cmd| self.run(cmd));
+        self.drawn();
+    }
+
+    /// The frame is drawn.
+    fn drawn(&mut self) {
         self.icons.thumbs.frame_done();
         self.remember();
     }

@@ -80,8 +80,14 @@ impl Icons {
     /// Paints an entry's thumbnail in the middle of `room`, in its own shape and no larger than it
     /// is; false if it has none, or none yet.
     pub fn thumbnail(&mut self, ui: &egui::Ui, e: &Entry, room: Rect) -> bool {
+        let px = (room.size().max_elem() * ui.ctx().pixels_per_point()).round() as u32;
+        self.thumbnail_of(ui, e, room, px)
+    }
+
+    /// The same, of the thumbnail for `px` pixels a side.
+    pub fn thumbnail_of(&mut self, ui: &egui::Ui, e: &Entry, room: Rect, px: u32) -> bool {
         let scale = ui.ctx().pixels_per_point();
-        let Some(picture) = self.thumbs.get(e, &mime::of(e), (room.size().max_elem() * scale).round() as u32) else { return false };
+        let Some(picture) = self.thumbs.get(e, &mime::of(e), px) else { return false };
         let rect = Rect::from_center_size(room.center(), fit(picture.size / scale, room.size())).round_to_pixels(scale);
         ui.painter().image(picture.id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         true

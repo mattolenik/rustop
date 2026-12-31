@@ -114,15 +114,20 @@ fn facts(path: &Path) -> Facts {
         let pixels = (mime != "image/svg+xml").then(|| picture::size(path, u32::MAX).ok()).flatten();
         return Facts { pixels: pixels.map(|size| size.map(|side| side.round() as u32)), ..Facts::default() };
     }
+    Facts { text: text(path, mime, START), ..Facts::default() }
+}
+
+/// How a file begins, so many bytes of it, if it is a text; `mime` is its type by its name.
+pub fn text(path: &Path, mime: &str, most: u64) -> Option<String> {
     let mut head = Vec::new();
-    let read = std::fs::File::open(path).and_then(|file| file.take(START).read_to_end(&mut head));
-    let text = match mime::sniff(&head) {
+    std::fs::File::open(path).and_then(|file| file.take(most).read_to_end(&mut head)).ok()?;
+    let text = match mime::sniff(&head[..head.len().min(START as usize)]) {
         "text/plain" | "application/x-shellscript" => true,
         // By its name a video (`.ts`) can be a text.
         "application/octet-stream" => mime.starts_with("text/") && !head.contains(&0),
         _ => false,
     };
-    Facts { text: (read.is_ok() && text).then(|| start_of(&head)), ..Facts::default() }
+    text.then(|| start_of(&head))
 }
 
 /// As it can be drawn: without a letter cut in half at the end, and without control characters.

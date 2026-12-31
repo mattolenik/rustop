@@ -89,7 +89,7 @@ impl Window {
         let nodes = out.platform_output.accesskit_update.map(|update| update.nodes).unwrap_or_default();
         let label = |node: &egui::accesskit::Node| {
             let b = node.bounds()?;
-            Some((node.label()?.to_owned(), Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32))))
+            Some((node.label().or(node.value())?.to_owned(), Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32))))
         };
         self.labels = nodes.iter().filter_map(|(_, node)| label(node)).collect();
         self.labels.sort_by_key(|(_, rect)| (rect.top() as i32, rect.left() as i32));
@@ -415,11 +415,11 @@ fn the_menus() {
     let mut w = Window::new("menus", &[]);
     assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸ 4"]);
     w.app.tabs.pane_mut().click(0, Default::default());
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab", "-", "Add to bookmarks"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab", "-", "Add to bookmarks", "Quick Look"]);
     w.app.tabs.pane_mut().click(1, Default::default()); // a file
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look"]);
     w.run(Cmd::Split);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open in the other pane (off)"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open in the other pane (off)", "Quick Look"]);
     w.run(Cmd::Split);
     w.run(Cmd::ToggleHidden);
     w.run(Cmd::SortBy(crate::order::SortKey::Size));
@@ -1140,4 +1140,264 @@ fn the_preview_follows_the_selection() {
     assert_eq!((view(&mut w), w.app.state.preview), (narrow, false));
     // The thumbnails went to the cache of its own.
     assert!(w.home.parent().unwrap().join("cache/thumbnails/normal").is_dir());
+}
+
+/// In the view of columns, with all of them listed.
+fn columns(w: &mut Window) {
+    for _ in 0..4 {
+        w.draw(Vec::new(), NONE);
+        w.wait(|app| app.tabs.shown().panes.iter().flat_map(Pane::all).all(|pane| !pane.loading()));
+    }
+    w.draw(Vec::new(), NONE);
+}
+
+/// The columns of the pane with the focus, from the left, each with what is selected; its own in brackets.
+fn shown_columns(w: &mut Window) -> String {
+    columns(w);
+    let home = w.home.clone();
+    let pane = w.app.tabs.pane_mut();
+    let places = pane.columns(&home);
+    let mut text = |place: &Place| {
+        let own = place == pane.place();
+        let column = pane.column(place).unwrap();
+        let selected: Vec<String> = column.selected_paths().iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let text = format!("{}:{}", title(place, &home), selected.join("+"));
+        if own { format!("[{text}]") } else { text }
+    };
+    places.iter().map(&mut text).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn the_view_of_columns() {
+    let mut w = Window::new("miller", &["sub/deep"]);
+    w.press(CTRL, Key::Num3);
+    assert_eq!(shown_columns(&mut w), "Home:sub sub:deep [deep:]");
+    assert!(w.find("Size").is_none());
+    // The keys are the focused column's; Left and Right go to the others.
+    w.press(NONE, Key::ArrowLeft);
+    assert_eq!(shown_columns(&mut w), "Home:sub [sub:deep] deep:");
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(shown_columns(&mut w), "Home:sub [sub:f.txt]");
+    w.press(NONE, Key::ArrowUp);
+    columns(&mut w);
+    w.press(NONE, Key::ArrowRight);
+    assert_eq!(shown_columns(&mut w), "Home:sub sub:deep [deep:broken]");
+    w.press(NONE, Key::ArrowRight); // a file
+    assert_eq!(shown_columns(&mut w), "Home:sub sub:deep [deep:broken]");
+    w.press(NONE, Key::Backspace);
+    assert_eq!(shown_columns(&mut w), "Home:sub [sub:deep] deep:", "each is a step of the history");
+    w.type_text("f");
+    assert_eq!(shown_columns(&mut w), "Home:sub [sub:f.txt]");
+    w.press(CTRL, Key::H);
+    assert_eq!(w.names(), ["deep", ".dot", "f.txt"]);
+    w.press(CTRL, Key::H);
+
+    // A click in another column selects there, at once, and that column has the focus.
+    w.click("a.txt", PointerButton::Primary, NONE);
+    assert_eq!(shown_columns(&mut w), "[Home:a.txt]");
+    assert!(w.labels.iter().filter(|(label, _)| label == "a.txt").count() > 1, "and its preview is beside it: {:?}", w.labels);
+    w.click("sub", PointerButton::Primary, NONE);
+    assert_eq!(shown_columns(&mut w), "[Home:sub] sub:");
+    // Into the one at the right too, and all of a folder's row leads on.
+    let row = w.find("deep").unwrap();
+    w.click_at(pos2(row.right() - 20.0, row.center().y), PointerButton::Primary, NONE);
+    assert_eq!(shown_columns(&mut w), "Home:sub [sub:deep] deep:");
+    // The menu of another column is that column's.
+    w.click("a.txt", PointerButton::Secondary, NONE);
+    assert_eq!((w.menu_open(), w.shown()), (true, at("", &["a.txt"])));
+    w.press(NONE, Key::Escape);
+    // Its empty space is that folder, with nothing selected.
+    w.click("sub", PointerButton::Primary, NONE);
+    let empty = w.find("f.txt").unwrap().center() + vec2(0.0, 200.0);
+    w.click_at(empty, PointerButton::Primary, NONE);
+    assert_eq!(shown_columns(&mut w), "Home:sub [sub:]");
+    // The side button is Back there, and nothing else.
+    w.click("sub", PointerButton::Extra1, NONE);
+    assert_eq!(shown_columns(&mut w), "[Home:sub] sub:");
+
+    // The other columns are watched, and read again by Reload.
+    w.press(NONE, Key::ArrowRight);
+    columns(&mut w);
+    std::thread::sleep(Duration::from_millis(200));
+    fs::write(w.home.join("new above"), "").unwrap();
+    let home = Place::Folder(w.home.clone());
+    let count = |app: &App| app.tabs.pane().all().find(|pane| *pane.place() == home).unwrap().entries().len();
+    w.wait(|app| count(app) == 3);
+    let asked = |w: &Window| w.app.tabs.pane().all().map(|pane| pane.asked).min().unwrap();
+    let before = asked(&w);
+    w.press(NONE, Key::F5);
+    assert!(asked(&w) > before);
+    // One that can't be read says so in its place.
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(w.home.join("sub/deep"), fs::Permissions::from_mode(0o000)).unwrap();
+    w.wait(|app| app.tabs.pane().others.iter().any(|pane| pane.error().is_some()));
+    assert_eq!(shown_columns(&mut w), "Home:sub [sub:deep] deep:");
+    fs::set_permissions(w.home.join("sub/deep"), fs::Permissions::from_mode(0o755)).unwrap();
+    w.wait(|app| app.tabs.pane().others.iter().all(|pane| pane.error().is_none()));
+    // A double click goes in.
+    let sub = w.find("sub").unwrap().center();
+    w.time += 1.0;
+    for pressed in [true, false, true, false] {
+        w.button(sub, PointerButton::Primary, pressed, NONE);
+    }
+    assert_eq!(shown_columns(&mut w), "Home:sub [sub:]");
+    w.press(NONE, Key::Backspace);
+    w.time += 1.0;
+    w.click("deep", PointerButton::Primary, NONE);
+    // Another view has one folder, and no others are kept.
+    w.click("List (Ctrl+2)", PointerButton::Primary, NONE);
+    assert!(w.find("Size").is_some() && w.app.tabs.pane().others.is_empty());
+    w.click("Columns (Ctrl+3)", PointerButton::Primary, NONE);
+    assert_eq!(shown_columns(&mut w), "Home:sub [sub:deep] deep:");
+    // The folder goes away with the one it is in: what is left of the way is shown.
+    std::thread::sleep(Duration::from_millis(200));
+    fs::remove_dir_all(w.home.join("sub")).unwrap();
+    w.wait(|app| app.said.is_some());
+    w.wait(|app| app.tabs.pane().entries().iter().all(|e| e.name != "sub"));
+    assert_eq!(shown_columns(&mut w), "[Home:]");
+}
+
+#[test]
+fn columns_stay_under_the_pointer_and_then_show_the_last() {
+    let mut w = Window::new("sideways", &["sub/deep"]);
+    fs::create_dir_all(w.home.join("sub/deep/1/2")).unwrap();
+    fs::write(w.home.join("sub/deep/1/2/end"), "").unwrap();
+    w.press(NONE, Key::F9);
+    w.press(CTRL, Key::Num3);
+    w.size.x = 620.0; // not three columns
+    w.run(Cmd::Go(Place::Folder(w.home.join("sub/deep/1"))));
+    columns(&mut w);
+    // Under the toolbar, whose crumbs have the same names.
+    let item = |w: &mut Window, name: &str| {
+        w.draw(Vec::new(), NONE);
+        w.labels.iter().rfind(|(label, _)| label == name).map(|(_, rect)| *rect)
+    };
+    // `2` is in the last column of four, which is in view.
+    let two = item(&mut w, "2").unwrap();
+    assert!((400.0..620.0).contains(&two.right()), "{two:?}");
+    w.button(two.center(), PointerButton::Primary, true, NONE);
+    w.button(two.center(), PointerButton::Primary, false, NONE);
+    assert_eq!(item(&mut w, "2"), Some(two), "a second click would find it");
+    // As a double click is over the new column is brought into view.
+    w.time += 1.0;
+    columns(&mut w);
+    assert_eq!(item(&mut w, "2").map(|now| now.left()), Some(two.left() - 220.0));
+    assert!(item(&mut w, "end").unwrap().left() < 620.0);
+    // A press far to the left, where the columns at its right go: it stays where it is.
+    let deep = item(&mut w, "1").unwrap();
+    w.button(deep.center(), PointerButton::Primary, true, NONE);
+    w.draw(Vec::new(), NONE);
+    assert_eq!(item(&mut w, "1"), Some(deep));
+    w.button(deep.center(), PointerButton::Primary, false, NONE);
+    assert_eq!(shown_columns(&mut w), "Home:sub sub:deep [deep:1] 1:");
+    // By the keys the one with the focus is always all in view, in a window with room for one.
+    w.size.x = 520.0;
+    w.press(NONE, Key::F3);
+    for (key, name) in [(Key::ArrowRight, "2"), (Key::ArrowLeft, "1"), (Key::ArrowLeft, "deep")] {
+        w.time += 1.0;
+        w.press(NONE, key);
+        columns(&mut w);
+        let pane = w.app.panes[0];
+        // (The other pane has names too.)
+        let at = w.labels.iter().rfind(|(label, rect)| label == name && rect.left() < pane.right()).unwrap().1;
+        assert!(at.left() >= pane.left() && at.right() <= pane.right(), "{name}: {at:?} in {pane:?}");
+    }
+}
+
+#[test]
+fn space_is_quick_look_unless_ctrl_moved_the_focus() {
+    let mut w = Window::new("space", &["sub"]);
+    w.draw(Vec::new(), NONE);
+    w.press(NONE, Key::Space);
+    assert!(w.app.quick.is_none(), "nothing is selected");
+    w.press(NONE, Key::ArrowDown);
+    w.press(NONE, Key::Space);
+    assert_eq!((w.app.quick.is_some(), w.shown()), (true, at("sub", &["deep"])));
+    w.press(NONE, Key::Space);
+    assert!(w.app.quick.is_none());
+    // After Ctrl and an arrow it is the selection's, as often as it is pressed.
+    w.press(CTRL, Key::ArrowDown);
+    w.press(NONE, Key::Space);
+    assert_eq!((w.app.quick.is_none(), w.shown()), (true, at("sub", &["deep", "f.txt"])));
+    w.press(NONE, Key::Space);
+    assert_eq!((w.app.quick.is_none(), w.shown()), (true, at("sub", &["deep"])));
+    // Until the focus is moved with a plain key or a click.
+    w.press(NONE, Key::ArrowDown);
+    w.press(NONE, Key::ArrowUp);
+    w.press(NONE, Key::Space);
+    assert!(w.app.quick.is_some());
+    w.press(NONE, Key::Escape);
+    assert_eq!((w.app.quick.is_none(), w.shown()), (true, at("sub", &["deep"])), "Escape closes it, and nothing more");
+    // Ctrl and Space is the selection's always.
+    w.press(CTRL, Key::Space);
+    assert_eq!((w.app.quick.is_none(), w.shown()), (true, at("sub", &[])));
+    // In a name being typed it is a letter, in a field too, and a button is pressed by it.
+    w.type_text("f");
+    w.press(NONE, Key::Space);
+    assert_eq!((w.app.quick.is_none(), w.shown()), (true, at("sub", &["f.txt"])));
+    w.press(CTRL, Key::I);
+    w.press(NONE, Key::Space);
+    assert!(w.app.quick.is_none());
+    w.press(NONE, Key::Escape);
+    w.press(NONE, Key::Tab);
+    std::thread::sleep(Duration::from_millis(1100)); // the name is over
+    w.press(NONE, Key::Space);
+    assert!(w.app.quick.is_none());
+}
+
+#[test]
+fn quick_look_covers_the_window_and_goes_to_the_neighbours() {
+    use crate::look::Look;
+    let mut w = Window::new("look", &["sub"]);
+    fs::write(w.home.join("sub/f.txt"), "what it says").unwrap();
+    crate::thumbs::write(&w.home.join("sub/p.png"), &egui::ColorImage::filled([300, 200], egui::Color32::RED), &crate::thumbs::Meta { uri: String::new(), mtime: 0, size: None }).unwrap();
+    w.wait(|app| app.tabs.pane().entries().len() == 3 && app.tabs.pane().entries()[1].size == 12);
+    // Until it shows what `is` takes.
+    let look = |w: &mut Window, is: fn(&Look) -> bool| {
+        for _ in 0..1000 {
+            w.draw(Vec::new(), NONE);
+            if w.app.quick.as_ref().and_then(|quick| quick.look()).is_some_and(is) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("it shows something else");
+    };
+    w.app.tabs.pane_mut().click(0, Default::default());
+    w.draw(Vec::new(), NONE);
+    let row = w.labels.iter().find(|(name, _)| name.starts_with("deep, ")).unwrap().1.center();
+    w.click_at(row, PointerButton::Secondary, NONE);
+    w.click("Quick Look", PointerButton::Primary, NONE);
+    look(&mut w, |look| matches!(look, Look::Folder(sum) if sum.done && sum.items == Some(3)));
+    assert!(w.find("Recent").is_none() && w.find("Close").is_some() && w.find("3 items").is_some(), "{:?}", w.labels);
+    w.press(NONE, Key::ArrowLeft); // there is none before the first
+    w.press(NONE, Key::ArrowRight);
+    look(&mut w, |look| matches!(look, Look::Text(text, false) if text == "what it says"));
+    w.press(NONE, Key::ArrowRight);
+    look(&mut w, |look| matches!(look, Look::Picture(size, _) if *size == vec2(300.0, 200.0)));
+    // A file that is written again is read again.
+    fs::write(w.home.join("sub/p.png"), "no picture now").unwrap();
+    w.wait(|app| app.tabs.pane().entries()[2].size == 14);
+    look(&mut w, |look| matches!(look, Look::Nothing(Some(_))));
+    // No other key gets through, and the window under it is not to be clicked.
+    w.press(NONE, Key::Backspace);
+    w.press(CTRL, Key::A);
+    w.press(CTRL, Key::T);
+    w.click_at(pos2(300.0, 100.0), PointerButton::Primary, NONE);
+    assert_eq!((w.app.quick.is_some(), w.tabs(), w.shown()), (true, "[sub]".into(), at("sub", &["p.png"])));
+    w.click("Close", PointerButton::Primary, NONE);
+    assert!(w.app.quick.is_none() && w.find("Recent").is_some());
+    // Enter opens what is shown.
+    w.press(NONE, Key::Home);
+    w.press(NONE, Key::Space);
+    w.press(NONE, Key::Enter);
+    assert_eq!((w.app.quick.is_none(), w.shown()), (true, at("sub/deep", &[])));
+    // It closes when the file goes.
+    w.press(NONE, Key::ArrowDown);
+    w.press(NONE, Key::Space);
+    std::thread::sleep(Duration::from_millis(200));
+    fs::remove_file(w.home.join("sub/deep/broken")).unwrap();
+    w.wait(|app| app.tabs.pane().entries().is_empty());
+    w.draw(Vec::new(), NONE);
+    assert!(w.app.quick.is_none());
 }

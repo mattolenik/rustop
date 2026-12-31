@@ -19,7 +19,7 @@ use crate::pane::{Pane, Row, Scroll, ZOOMS};
 use crate::place::Place;
 
 /// Left and right of a row's cells, and between them.
-const PAD: f32 = 8.0;
+pub const PAD: f32 = 8.0;
 const BETWEEN: f32 = 12.0;
 /// The name's cell has what the others leave, but no less than this, and no more than it is given:
 /// in a wide window the others stay near the names.
@@ -29,9 +29,9 @@ const NAME_WIDTH: f32 = 560.0;
 /// How narrow and how wide a column can be made.
 const WIDTHS: std::ops::RangeInclusive<f32> = 40.0..=1000.0;
 /// The icons' sides, for each zoom: those that Breeze draws, but for one.
-const ICONS: [f32; ZOOMS] = [16.0, 22.0, 24.0, 28.0, 32.0];
+pub const ICONS: [f32; ZOOMS] = [16.0, 22.0, 24.0, 28.0, 32.0];
 /// Between an icon and the name.
-const GAP: f32 = 8.0;
+pub const GAP: f32 = 8.0;
 
 /// A column beside the name's.
 struct Column {

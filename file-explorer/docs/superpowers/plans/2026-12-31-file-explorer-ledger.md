@@ -394,3 +394,41 @@ Decisions beyond the plan: the portal
 - The tests' bus is declared once, as `portal::bus`.
 
 Not checked: **no `Mount`, `Unmount`, `Unlock`, `Lock`, `Eject` or `PowerOff` was ever called**; only their plan is tested, and the calls were read against the introspection. The real `snapshot` was read once (`real_volumes`, ignored by default). No real portal, session bus or FileManager1. In the Rustop session `Inhibit` goes to the GTK backend (`wm`'s portal configuration): whether that holds off sleep under sway is to be tried there.
+
+## Task 14: Columns, and Quick Look
+
+Decisions: the columns
+- **`Pane::place` is the column with the focus.** Its entries, selection, filter, keys, menu, status and crumbs are the pane's, as in every view. The columns beside it are `Pane::others`: each a `Pane` of its own, so that order, groups, hidden files, errors and scrolling work there by the same code. `focus_column(place)` changes the pane's contents with one of them, at once and without a listing; `go` does that by itself when the place is one of the columns.
+- Every change of column is a step of the history (a click in another column, Left, Right). The filter is emptied by it, but its field stays after a click: without it the rows would move under the pointer.
+- The columns are the way from Home (or `/`) to the place, and the selected folder's. After Left that one stays at the right, a level further goes. An ancestor has the next folder of the way selected, more faintly than what is selected in the focused column. Right selects what had the focus there last, else the first entry. One whose next folder is hidden selects nothing.
+- `wanted` is asked once a frame (`App::columns`): it makes the columns missing and drops the others. A new column takes the worker's id of one that went, so of the folders gone through with a held key only the last is read.
+- **A press in another column gives it the focus** after `items::interact` has done there what the press is for: `interact` sets `Pane::pressed`. So a click selects, a right click has the right menu, and a band begins, in one go. The side buttons do not count.
+- **Nothing moves sideways under a pointer that may click again**: the last column is brought into view once a double click is over, and until then what went at the right leaves its space. The focused column is never pushed out for it.
+- A folder's whole row selects it; of a file the icon and the name do, and the rest is empty space for the band.
+- The preview after the last column is 220 to 420 px wide, as there is room, and is not there while the preview pane (F11) is shown. Of the pane without the focus it has the picture or the icon, but no text and no pixels.
+- Reload and coming back to a tab read all columns again; moving about reads only the one gone to. All are watched.
+
+Decisions: Quick Look
+- **Space** (`Cmd::QuickLook`) unless Ctrl and a key moved the focus last (`Pane::roaming`), or a name is being typed; `App::keys` then leaves the key to `interact`, as before. Any plain step, click or other choice ends that. Ctrl+Space always toggles. It is in the context menu too.
+- It is drawn **in place of** the window, so nothing under it gets a click or a key. All keys are its own; of the commands only Ctrl+Q gets through. ← and → move the pane's selection, so several selected become one. ↑ ↓, Page Up and Down, Home and End scroll a text. It closes when the file goes.
+- `look.rs` has a thread that lives as long as Quick Look is open (not one of `worker.rs`: a sum says how far it is, and has to be stopped). Only the last thing asked for counts; the sum looks at that at each file. A picture is loaded at the size it is drawn, and again when the window's size changes.
+- A folder's sum counts a file with several names once, a link as itself, goes into no other mount (by the mount's id, as Task 8), and says how many folders it left out for that or because they can't be read. A link to a folder is not summed.
+- A picture that can't be shown says why, with its icon, or the thumbnailer's picture if there is one.
+- Text is broken into rows here and only those in view are laid out: all 256 kB as one egui label took 60 MB, which the program kept.
+
+Interfaces beyond the plan, or changed
+- In place of `columns() -> Vec<Column>`: `Pane::columns(home) -> Vec<Place>`, `column(place) -> Option<&mut Pane>`; `wanted(&mut self, home) -> Vec<(u64, Place)>`; `focus_column`, `left_column(home)`, `right_column`, `others`, `all`, `shows(place)`; `roaming`, `focus_selected`. **Who changes something for "every pane that shows a place" should ask `shows` or `all`, not compare `place()`.**
+- `App::watch` (split from `list`), `App::drawn` (the end of a frame), `ui::unread` (the error or "Reading…" in place of entries). `worker::text`. `Icons::thumbnail_of`. `Preview::plain`.
+- `rustop-common`: `dialog::picture::Tiles` (a picture of any size as textures, and painting it), moved from file-preview, which uses it from there. The skill's table should name it (Task 20).
+- **For Task 9's merge**: a sheet has to be drawn, and to take its keys, before Quick Look's early return in `App::frame`, or a question asked meanwhile waits unseen until it is closed.
+
+Limits
+- `shortcut:` a file on a mount that hangs keeps Quick Look's thread: nothing more is shown until it is opened again.
+- `shortcut:` a letter outside the font that is as wide as two is told by its code alone, so a row of rare ones may be cut off.
+- What is copied from a text has a newline where a long line was broken.
+- A file's type goes by its name, so a picture without an extension has only its facts.
+- Right on a folder that is still being read goes in and selects nothing.
+
+Measured off screen, release build, 1600 × 1000: 102 MB before; 112 MB after 55 pictures of 1600 × 1200, 114 MB after 55 back, 117 MB after 58 more as fast as the keys go, 109 MB closed. `/usr` (615 603 items) is summed within six seconds. 0.0 % idle, in the columns and in Quick Look.
+
+Not checked: a PDF's page (no thumbnailer for it is here: icon and facts); a touchpad's sideways scrolling; a screen scaled other than 1; a mount that hangs.

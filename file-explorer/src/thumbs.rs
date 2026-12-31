@@ -25,7 +25,7 @@ const LIMIT: Duration = Duration::from_secs(10);
 const MOST: usize = 96 << 20;
 const SLOT: usize = 512;
 /// What the picture loader reads.
-const PICTURES: [&str; 5] = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
+pub const PICTURES: [&str; 5] = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 
 /// A file's URI as GLib writes it, which the thumbnail's name is made of. (`places::to_uri` escapes more.)
 pub fn uri(path: &Path) -> String {

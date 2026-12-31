@@ -51,6 +51,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     if folder {
         items.extend([MenuItem::Separator, item("Add to bookmarks", Cmd::Bookmark)]);
     }
+    items.push(item("Quick Look", Cmd::QuickLook));
     items
 }
 

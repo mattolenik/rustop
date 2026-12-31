@@ -57,16 +57,15 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
 }
 
 /// A button for each view, from the right; the one shown is in the accent.
-// shortcut: none for the columns, which are drawn as the list until that view is built.
 fn views(ui: &mut egui::Ui, view: View, cmds: &mut Vec<Cmd>) {
     let lines: [&[(f32, f32)]; 3] = [&[(-6.0, -4.5), (6.0, -4.5)], &[(-6.0, 0.0), (6.0, 0.0)], &[(-6.0, 4.5), (6.0, 4.5)]];
     let square = |x: f32, y: f32| [(x, y), (x + 4.5, y), (x + 4.5, y + 4.5), (x, y + 4.5), (x, y)];
     let squares = [square(-5.5, -5.5), square(1.0, -5.5), square(-5.5, 1.0), square(1.0, 1.0)];
     let squares = squares.each_ref().map(|square| &square[..]);
-    for (to, tip, glyph) in [(View::List, "List (Ctrl+2)", &lines[..]), (View::Icons, "Icons (Ctrl+1)", &squares[..])] {
+    let columns: [&[(f32, f32)]; 3] = [&[(-5.0, -5.5), (-5.0, 5.5)], &[(0.0, -5.5), (0.0, 5.5)], &[(5.0, -5.5), (5.0, 5.5)]];
+    for (to, tip, glyph) in [(View::Columns, "Columns (Ctrl+3)", &columns[..]), (View::List, "List (Ctrl+2)", &lines[..]), (View::Icons, "Icons (Ctrl+1)", &squares[..])] {
         ui.scope(|ui| {
-            // Until there is a view of columns, what is drawn for them is the list.
-            if (view == View::Icons) == (to == View::Icons) {
+            if view == to {
                 let t = rustop_common::cur();
                 let widgets = &mut ui.visuals_mut().widgets;
                 for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {

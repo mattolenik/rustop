@@ -102,6 +102,10 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
     // The empty space first: the items are over it. Neither is focusable: the arrow keys go
     // through the items, and Tab past them.
     let space = ui.interact(area.rect, area.id, Sense::CLICK | Sense::DRAG);
+    // (The side buttons are Back and Forward, wherever they are pressed.)
+    let side = ui.input(|i| i.pointer.button_down(PointerButton::Extra1) || i.pointer.button_down(PointerButton::Extra2));
+    let on = |r: &egui::Response| !side && (r.is_pointer_button_down_on() || r.clicked() || r.secondary_clicked() || r.middle_clicked());
+    pane.pressed = on(&space);
     if space.clicked() && !mods.ctrl {
         pane.select_none();
         changed = true;
@@ -118,6 +122,7 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         // A drag that begins on an item is the item's and no band; nothing is made of it yet.
         let response = ui.interact(d.hit, id(area.id, e), Sense::CLICK | Sense::DRAG);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pane.is_selected(d.index), &d.label));
+        pane.pressed |= on(&response);
         if response.clicked() {
             // To egui two quick clicks on one spot are a double click, whatever has moved there in between.
             let again = pane.focused() == Some(d.index) && pane.is_selected(d.index);

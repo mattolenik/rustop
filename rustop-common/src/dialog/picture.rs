@@ -1,7 +1,7 @@
 //! Picture files: svg, png, jpg, webp and gif (its first frame).
 
 use crate::icons;
-use egui::{Color32, ColorImage, Vec2};
+use egui::{Color32, ColorImage, Rect, TextureFilter, TextureHandle, TextureOptions, Vec2, pos2};
 use image::{DynamicImage, ImageDecoder, ImageReader, metadata::Orientation};
 use std::path::Path;
 
@@ -47,6 +47,47 @@ pub fn size(path: &Path, max_side: u32) -> Result<[f32; 2], String> {
 /// The size to draw a picture of `size` at: all of it within `most`, and never larger than it is.
 pub fn fit(size: Vec2, most: Vec2) -> Vec2 {
     size * (most / size.max(Vec2::splat(1.0))).min_elem().min(1.0)
+}
+
+/// The windows cap textures at this side for the sake of the font atlas, whose width it also is
+/// (`max_texture_side`): a larger picture is cut into textures of this size, drawn side by side.
+const TILE: usize = 2048;
+
+/// A picture of any size as textures.
+pub struct Tiles {
+    /// In pixels, as is where each tile starts, and its size.
+    size: [usize; 2],
+    tiles: Vec<([usize; 2], [usize; 2], TextureHandle)>,
+}
+
+impl Tiles {
+    /// Slow for a large one: call it on a thread.
+    pub fn new(ctx: &egui::Context, image: &ColorImage) -> Tiles {
+        let all = [image.width(), image.height()];
+        // Mipmaps, so that a large picture fitted into a small window is smooth.
+        let options = TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR };
+        let mut tiles = Vec::new();
+        for y in (0..all[1]).step_by(TILE) {
+            for x in (0..all[0]).step_by(TILE) {
+                let size = [TILE.min(all[0] - x), TILE.min(all[1] - y)];
+                tiles.push(([x, y], size, ctx.load_texture("picture", image.region_by_pixels([x, y], size), options)));
+            }
+        }
+        Tiles { size: all, tiles }
+    }
+
+    /// All of it in `rect`.
+    pub fn paint(&self, painter: &egui::Painter, rect: Rect) {
+        // An edge is worked out from its pixel alone, so two tiles that share one get the same number.
+        let x = |px: usize| rect.left() + rect.width() * (px as f32 / self.size[0] as f32);
+        let y = |px: usize| rect.top() + rect.height() * (px as f32 / self.size[1] as f32);
+        for ([left, top], [width, height], texture) in &self.tiles {
+            let to = Rect::from_min_max(pos2(x(*left), y(*top)), pos2(x(left + width), y(top + height)));
+            if to.intersects(painter.clip_rect()) {
+                painter.image(texture.id(), to, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+        }
+    }
 }
 
 /// As `icons::load` tells them apart.
