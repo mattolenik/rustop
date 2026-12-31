@@ -6,6 +6,8 @@ mod entry;
 #[allow(dead_code)]
 mod names;
 #[allow(dead_code)]
+mod ops;
+#[allow(dead_code)]
 mod order;
 #[allow(dead_code)]
 mod pane;
