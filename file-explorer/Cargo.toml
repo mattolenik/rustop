@@ -13,6 +13,8 @@ wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 raw-window-handle = "0.6"
 libc = "0.2"
+# Files on the clipboard: egui's own holds only text.
+wl-clipboard-rs = "0.9"
 
 [dev-dependencies]
 # examples/drive.rs: the virtual pointer and keyboard that tests on the off-screen sway are driven with.

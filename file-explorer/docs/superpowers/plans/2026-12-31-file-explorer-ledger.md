@@ -137,3 +137,29 @@ Limits
 - Moving a tree with a pipe or device in it to another file system leaves those in the source (they are not made anew).
 
 Not checked: an error that a file system reports only at `close` or `fsync` (NFS, sshfs: none here to test with); FAT, NFS, XFS or a real removable volume; a copy of several GB with Pause on screen (Task 9 draws it); the read-and-write fallback for a kernel that refuses `copy_file_range` (it is the standard library's `io::copy`). Checked beyond the tests: all of them with the temp folder on btrfs, where files are cloned; there, a tree with a subvolume in it copied whole, the subvolume moved out, and all of it deleted; 508 real files copied and compared with `diff -r`; 64 MiB copied in 8 pieces with 13 read and 9 write calls, so in the kernel.
+
+## Tasks 10 and 11, the modules
+
+`clipboard.rs` and `rename.rs` without their windows: no command, menu or sheet uses them yet.
+
+Decisions beyond the plan: the clipboard
+- **The plain text has the names' own bytes**, no newline at the end (pasted into a terminal it runs nothing). A path that is not UTF-8 is then not valid as `text/plain;charset=utf-8`, which a strict program may refuse; the URIs carry it whole. `set_text` takes text, so Copy path of such a name can only be lossy.
+- **Exactly the five types are offered.** `wl-clipboard-rs` would add `STRING`, `UTF8_STRING` and `TEXT` holding the first text type, which is the list of URIs. `set_text` offers all its text types.
+- **`x-special/gnome-copied-files` that says neither cut nor copy, or has no local file, is passed over** for `text/uri-list`.
+- **Everything runs on a thread of its own with 2 seconds at the most** (`limited`), so a program that is frozen, no display, or a panic in the library ends as `None` or an error's text. Checked with a stopped `wl-copy`.
+- `clear` empties the clipboard whoever filled it: after a pasted cut, the caller should make sure that it still holds that cut.
+
+Decisions beyond the plan: renaming
+- `case: true` tells capitals from small letters. Without it any script's letters are compared, not only ASCII.
+- **A name that gets too long is not cut**: `clashes` says so. A number that passes the end of `u64` repeats and is a clash. An empty `name` in Number gives `009.jpg`, without a space before it.
+- Clashes go by the whole path, so items of several folders (search results) can be renamed together. Both of two that become one name are marked, also one of them that keeps its name.
+- **`order` puts what is in a folder before the folder**, and leaves out what does not change. A ring goes through `names::both` (`a 2.txt`), a name that is neither on the disk nor any item's new one: if a job stops halfway the file is still seen, under a name that says where it is from. `order` looks at the disk for it: not on the UI thread.
+- For Task 11's sheet: with a ring, `Op::Move` has one pair more than there are items, so its title and progress count one more and `Done::made` also has the temporary path, where nothing is by then. A `there` for `clashes` should use `symlink_metadata`, to see broken links.
+
+Limits
+- What was copied is served by this process: it goes from the clipboard when the program ends, unless a clipboard manager keeps it.
+- `shortcut:` a program that never hands over its files keeps one thread for each `get` until it ends.
+- A name that only changes the case of its letters is marked as a clash on a file system where both are one name (FAT, exFAT).
+- `clashes` does not see that `é` can be written in two ways (one letter, or a letter and an accent); nor does Replace.
+
+Not checked: pasting into and from Dolphin, Nautilus or Thunar (only `wl-copy` and `wl-paste`, off screen); an XWayland program.

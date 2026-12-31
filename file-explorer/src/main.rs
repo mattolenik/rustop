@@ -1,4 +1,6 @@
 mod args;
+#[allow(dead_code)]
+mod clipboard;
 mod cmd;
 // The model has more than the window uses yet: the tasks to come use the rest.
 #[allow(dead_code)]
@@ -13,6 +15,8 @@ mod order;
 mod pane;
 #[allow(dead_code)]
 mod place;
+#[allow(dead_code)]
+mod rename;
 #[allow(dead_code)]
 mod trash;
 mod ui;
