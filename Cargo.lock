@@ -1374,7 +1374,6 @@ dependencies = [
  "png 0.18.1",
  "raw-window-handle",
  "rustop-common",
- "wayland-backend",
  "wayland-client",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
