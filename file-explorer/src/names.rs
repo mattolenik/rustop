@@ -82,6 +82,33 @@ pub fn one_line(name: &OsStr) -> String {
     name.to_string_lossy().chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
+/// What the system or a command said went wrong, without the number that the system puts after it: "Permission denied
+/// (os error 13)" is "Permission denied". Everything that is shown of an error goes through here.
+pub fn plain(error: &str) -> String {
+    let mut plain = String::new();
+    let mut rest = error;
+    while let Some(at) = rest.find(" (os error ") {
+        let after = &rest[at + 11..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        // (Anything else in brackets is the command's own, and stays.)
+        let number = digits > 0 && after[digits..].starts_with(')');
+        plain.push_str(&rest[..if number { at } else { at + 11 }]);
+        rest = &after[if number { digits + 1 } else { 0 }..];
+    }
+    plain + rest
+}
+
+/// The same as a sentence goes on with it after a colon: "“locked” can't be read: permission denied".
+pub fn reason(error: &str) -> String {
+    let plain = plain(error);
+    let mut letters = plain.chars();
+    match (letters.next(), letters.next()) {
+        // (Not what begins with a name in capitals.)
+        (Some(first), Some(second)) if first.is_uppercase() && (second.is_lowercase() || second == ' ') => first.to_lowercase().chain([second]).chain(letters).collect(),
+        _ => plain,
+    }
+}
+
 /// Why nothing can have this name.
 pub fn problem(name: &OsStr) -> Option<&'static str> {
     let bytes = name.as_bytes();
@@ -152,6 +179,21 @@ mod tests {
         std::os::unix::fs::symlink("gone", dir.join("a copy 2.txt")).unwrap();
         assert_eq!(free(), dir.join("a copy 3.txt"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_error_is_said_without_its_number() {
+        for (error, want, after_a_colon) in [
+            ("Permission denied (os error 13)", "Permission denied", "permission denied"),
+            ("rg: /a/b: Permission denied (os error 13)\nrg: /c: No such file (os error 2)", "rg: /a/b: Permission denied\nrg: /c: No such file", "rg: /a/b: Permission denied\nrg: /c: No such file"),
+            ("UDisks2 says no", "UDisks2 says no", "UDisks2 says no"),
+            ("I/O error (os error 5)", "I/O error", "I/O error"),
+            ("A name (os error x) stays (os error 12", "A name (os error x) stays (os error 12", "a name (os error x) stays (os error 12"),
+            ("Ünlesbar (os error 1)", "Ünlesbar", "ünlesbar"),
+            ("", "", ""),
+        ] {
+            assert_eq!((plain(error).as_str(), reason(error).as_str()), (want, after_a_colon));
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@ use rustop_common::dialog::files::{bytes_text, date_text, unix_seconds};
 use rustop_common::dialog::frame::Icon;
 
 use super::super::jobs::shown;
+use crate::names;
 use crate::ops::{Answer, Question};
 use crate::worker::Side;
 
@@ -51,7 +52,7 @@ pub fn show(ui: &mut egui::Ui, asked: &mut Asked, ready: bool) -> Option<(Answer
             super::head(ui, Icon::Question, &title);
             sides(ui, asked.sides);
             if *merge {
-                super::note(ui, "Both are folders. Merged, what is in the one goes into the other, and what is in both is asked about.", t.subtle);
+                super::note(ui, "Both are folders. Merging puts the contents of one folder into the other; files with the same name are asked about.", t.subtle);
                 (&["Cancel", "Keep both", "Skip", "Merge"], &[Answer::Cancel, Answer::KeepBoth, Answer::Skip, Answer::Replace], 2)
             } else if *mixed {
                 // Replace is not offered: the job would only leave the thing out.
@@ -63,8 +64,8 @@ pub fn show(ui: &mut egui::Ui, asked: &mut Asked, ready: bool) -> Option<(Answer
         }
         Question::Failed { path, error } => {
             super::head(ui, Icon::Error, &title);
-            super::note(ui, error, t.error);
-            super::note(ui, &path.display().to_string(), t.dim);
+            super::note(ui, &names::plain(error), t.error);
+            super::note(ui, &crate::ui::list::folder_text(path, &rustop_common::home_dir()), t.dim);
             (&["Cancel", "Skip", "Retry"], &[Answer::Cancel, Answer::Skip, Answer::Retry], 2)
         }
         Question::NoTrash { .. } => {

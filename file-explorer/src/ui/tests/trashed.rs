@@ -123,7 +123,7 @@ fn deleting_there_is_for_good_and_asked_first() {
     w.click("Delete", PointerButton::Primary, NONE);
     lists(&mut w, &["sub", "a.txt"]);
     // The record went with it, and there is no undo.
-    assert_eq!((held(&w), said(&w), w.app.undo.len()), ((2, 2), "Deleted a.txt", 0));
+    assert_eq!((held(&w), said(&w), w.app.undo.len()), ((2, 2), "Deleted “a.txt”", 0));
     assert_eq!(fs::read_to_string(trash_folder(&w).join("files/a.txt")).unwrap(), "", "the other of that name stays");
 }
 

@@ -589,7 +589,7 @@ fn a_folder_that_goes_away_or_may_no_longer_be_read() {
     fs::remove_dir_all(w.home.join("sub")).unwrap();
     w.wait(|app| app.said.is_some());
     w.settle();
-    assert_eq!((w.shown(), w.app.said.as_ref().map(|(what, _)| what.as_str())), (at("", &[]), Some("deep is gone")));
+    assert_eq!((w.shown(), w.app.said.as_ref().map(|(what, _)| what.as_str())), (at("", &[]), Some("“deep” is gone")));
     assert_eq!(w.names(), ["a.txt"]);
     // Back to it is a wrong path like any other, and stays one when it is read again.
     w.run(Cmd::Back);
@@ -1590,7 +1590,7 @@ fn a_huge_folder_is_put_in_order_without_the_window() {
     w.draw(Vec::new(), Modifiers::NONE);
     fs::rename(&huge, w.home.join("moved")).unwrap();
     w.wait(|app| app.tabs.pane().place().folder() == Some(&app.roots.home) && !app.tabs.pane().loading());
-    assert_eq!((w.app.said.as_ref().map(|(what, _)| what.as_str()), w.app.tabs.pane().sorting()), (Some("huge is gone"), false));
+    assert_eq!((w.app.said.as_ref().map(|(what, _)| what.as_str()), w.app.tabs.pane().sorting()), (Some("“huge” is gone"), false));
 }
 
 /// As on a mount that hangs: whatever is asked about the folder `hangs` is never answered.

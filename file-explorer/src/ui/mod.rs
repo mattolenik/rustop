@@ -178,7 +178,7 @@ fn filter_id(pane: u64) -> egui::Id {
 fn title(place: &Place, home: &Path) -> String {
     match place {
         Place::Folder(folder) if folder == home => "Home".into(),
-        Place::Search { root, text, .. } if root == home => format!("\"{text}\" in Home"),
+        Place::Search { root, text, .. } if root == home => format!("“{text}” in Home"),
         _ => place.title(),
     }
 }
@@ -535,7 +535,7 @@ impl App {
     /// For the status row, while it is news.
     fn say(&mut self, what: String) {
         self.offers_undo = false;
-        (self.said, self.news) = (Some((what, Instant::now())), NEWS);
+        (self.said, self.news) = (Some((names::plain(&what), Instant::now())), NEWS);
     }
 
     fn ask(&self, req: Req) {
@@ -689,7 +689,7 @@ impl App {
         }
         if left {
             self.list(Pane::loading);
-            self.say_after(format!("{} is gone", place.title()));
+            self.say_after(format!("“{}” is gone", place.title()));
         }
     }
 
@@ -726,7 +726,7 @@ impl App {
                 }
                 self.arrived();
             }
-            Err(e) => path.error = Some(e),
+            Err(e) => path.error = Some(names::plain(&e)),
         }
     }
 
@@ -1055,9 +1055,13 @@ impl App {
 fn unread(ui: &mut egui::Ui, pane: &Pane) -> bool {
     let t = cur();
     if let Some(error) = pane.error() {
-        let place = pane.place();
-        let name = place.folder().map_or_else(|| place.title(), |folder| folder.display().to_string());
-        note(ui, &format!("{name} can't be shown: {error}"), t.error);
+        // By its name: the way to it is in the toolbar.
+        let (place, why) = (pane.place(), names::reason(error));
+        let text = match place.folder() {
+            Some(folder) => format!("“{}” can't be read: {why}", jobs::shown(folder)),
+            None => format!("{} can't be shown: {why}", title(place, &rustop_common::home_dir())),
+        };
+        note(ui, &text, t.error);
         return true;
     }
     // (What a search has found so far is shown, and the status row says that it goes on.)

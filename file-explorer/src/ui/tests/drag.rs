@@ -203,7 +203,7 @@ fn a_drop_into_a_folder_moves_copies_or_links() {
     // Let go: moved by a job like any other, which Undo takes back; its source hears that it was a move.
     let_go(&mut w, 1, sub, &a, true, (false, false), all());
     assert_eq!((there("a.txt"), there("sub/a.txt")), (false, true));
-    assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(1), Some(DndAction::Move))), "Moved a.txt"));
+    assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(1), Some(DndAction::Move))), "Moved “a.txt”"));
     assert_eq!(w.app.drags.says, None);
     hears(&mut w, Heard::Ended);
     assert!(crate::ui::drag::dragged(&w.app.ctx).is_empty());
@@ -298,7 +298,7 @@ fn a_drop_on_the_trash_and_on_the_bookmarks() {
     over(&mut w, trash, true, all());
     assert_eq!(held(&mut w), (Some("Moving “a.txt” to Trash".into()), Some(Told::Accept(Some(DndAction::Move)))));
     let_go(&mut w, 1, trash, &[home.join("a.txt")], true, (false, false), all());
-    assert_eq!((trashed(&w), home.join("a.txt").exists(), said(&w)), (1, false, "Moved a.txt to Trash"));
+    assert_eq!((trashed(&w), home.join("a.txt").exists(), said(&w)), (1, false, "Moved “a.txt” to Trash"));
     assert_eq!(told(&mut w).pop(), Some(Told::Finish(DropId(1), Some(DndAction::Move))));
     hears(&mut w, Heard::Ended);
     // What may only be copied is not thrown away.
@@ -569,9 +569,9 @@ fn unseen(tag: &str, actions: DndAction) -> (Window, PathBuf) {
 fn a_drop_whose_keys_cannot_be_seen_asks_in_a_menu_before_it_moves_anything() {
     let outcome = |w: &Window, theirs: &Path| (theirs.join("x.txt").exists(), w.home.join("x.txt").is_file(), w.home.join("x.txt").is_symlink());
     for (choice, done, told_last, there) in [
-        ("Move here", "Moved x.txt", Some(DndAction::Move), (false, true, false)),
-        ("Copy here", "Copied x.txt", Some(DndAction::Copy), (true, true, false)),
-        ("Link here", "Linked x.txt", Some(DndAction::Copy), (true, true, true)),
+        ("Move here", "Moved “x.txt”", Some(DndAction::Move), (false, true, false)),
+        ("Copy here", "Copied “x.txt”", Some(DndAction::Copy), (true, true, false)),
+        ("Link here", "Linked “x.txt”", Some(DndAction::Copy), (true, true, true)),
         ("Cancel", "", None, (true, false, false)),
         ("Escape", "", None, (true, false, false)),
         ("elsewhere", "", None, (true, false, false)),
@@ -605,7 +605,7 @@ fn a_drop_whose_keys_cannot_be_seen_and_whose_source_cannot_be_asked_is_a_copy()
     let empty = space(&w, 0);
     let_go_unseen(&mut w, 1, empty, &[theirs.join("x.txt")], DndAction::Copy | DndAction::Move);
     assert!(theirs.join("x.txt").exists() && w.home.join("x.txt").exists() && !w.menu_open());
-    assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(1), Some(DndAction::Copy))), "Copied x.txt, not moved: the keys held could not be seen"));
+    assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(1), Some(DndAction::Copy))), "Copied “x.txt”, not moved: the keys held could not be seen"));
 
     // Where its source narrowed it as it began there is nothing to ask: Shift there is a move here, Ctrl a copy.
     for (actions, moved) in [(DndAction::Move, true), (DndAction::Copy, false)] {
@@ -613,7 +613,7 @@ fn a_drop_whose_keys_cannot_be_seen_and_whose_source_cannot_be_asked_is_a_copy()
         let empty = space(&w, 0);
         let_go_unseen(&mut w, 2, empty, &[theirs.join("x.txt")], actions);
         assert_eq!((theirs.join("x.txt").exists(), w.home.join("x.txt").exists(), w.menu_open()), (!moved, true, false));
-        assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(2), Some(actions))), if moved { "Moved x.txt" } else { "Copied x.txt" }));
+        assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(2), Some(actions))), if moved { "Moved “x.txt”" } else { "Copied “x.txt”" }));
     }
     // And the window that has the keyboard asks nothing: the keys say it.
     let mut w = window("drag-seen");
@@ -705,7 +705,7 @@ fn a_drop_takes_no_more_from_its_source_than_was_agreed_on_while_it_was_held() {
     ends(&mut w);
     assert!(theirs.join("x.txt").exists() && w.home.join("x.txt").exists());
     // (The keys were seen after all, so that is not what is said.)
-    assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(1), Some(DndAction::Copy))), "Copied x.txt, not moved: a copy was agreed on"));
+    assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(1), Some(DndAction::Copy))), "Copied “x.txt”, not moved: a copy was agreed on"));
 
     // The same with Shift seen then; and with the pointer gone on to the Trash in the moment it was let go.
     for (to_trash, keys) in [(false, (false, true)), (true, (false, false))] {
@@ -731,7 +731,7 @@ fn a_drop_takes_no_more_from_its_source_than_was_agreed_on_while_it_was_held() {
     assert_eq!(held(&mut w), (Some("Moving “x.txt” to “Home”".into()), Some(Told::Accept(Some(DndAction::Move)))));
     let_go(&mut w, 3, empty, &[theirs.join("x.txt")], false, (true, false), DndAction::Copy | DndAction::Move);
     assert!(theirs.join("x.txt").exists() && w.home.join("x.txt").exists());
-    assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(3), Some(DndAction::Copy))), "Copied x.txt"));
+    assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(3), Some(DndAction::Copy))), "Copied “x.txt”"));
 }
 
 #[test]
@@ -750,7 +750,7 @@ fn what_the_compositor_had_agreed_on_counts_and_not_the_window_s_last_answer() {
     hears(&mut w, dropped(1, empty, &[theirs.join("x.txt")], Some((false, false)), DndAction::Copy | DndAction::Move));
     ends(&mut w);
     assert!(theirs.join("x.txt").exists() && w.home.join("x.txt").exists(), "a copy, and no move");
-    assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(1), Some(DndAction::Copy))), "Copied x.txt, not moved: a copy was agreed on"));
+    assert_eq!((told(&mut w).pop(), said(&w)), (Some(Told::Finish(DropId(1), Some(DndAction::Copy))), "Copied “x.txt”, not moved: a copy was agreed on"));
 }
 
 #[test]
@@ -780,7 +780,7 @@ fn out_of_the_trash_a_drag_restores_to_where_it_is_dropped_and_onto_it_trashes()
     let_go(&mut w, 1, place, &[files.join("f.txt")], true, (false, false), DndAction::Move);
     hears(&mut w, Heard::Ended);
     // Its record went with it: nothing of it is left in the Trash, and Undo trashes it again.
-    assert_eq!((home.join("f.txt").is_file(), home.join("sub/f.txt").exists(), in_trash(&w), said(&w)), (true, false, (2, 2), "Restored f.txt"));
+    assert_eq!((home.join("f.txt").is_file(), home.join("sub/f.txt").exists(), in_trash(&w), said(&w)), (true, false, (2, 2), "Restored “f.txt”"));
     assert_eq!(told(&mut w).pop(), Some(Told::Finish(DropId(1), Some(DndAction::Move))));
     w.run(Cmd::Undo);
     ends(&mut w);
@@ -796,7 +796,7 @@ fn out_of_the_trash_a_drag_restores_to_where_it_is_dropped_and_onto_it_trashes()
     hears(&mut w, Heard::Files(vec![home.join("b.txt")]));
     assert_eq!((w.app.target_at(folder), held(&mut w)), (Some(Target::Trash), (Some("Moving “b.txt” to Trash".into()), Some(Told::Accept(Some(DndAction::Move))))));
     let_go(&mut w, 2, folder, &[home.join("b.txt")], false, (false, false), all());
-    assert_eq!((home.join("b.txt").exists(), in_trash(&w), said(&w)), (false, (4, 4), "Moved b.txt to Trash"));
+    assert_eq!((home.join("b.txt").exists(), in_trash(&w), said(&w)), (false, (4, 4), "Moved “b.txt” to Trash"));
 
     // Into a trashed folder that is looked into nothing is put; out of it things are only copied.
     select(&mut w, &["sub"]);
@@ -1129,7 +1129,7 @@ fn the_late_end_of_one_drag_out_of_the_trash_leaves_the_next_one_whole() {
     hears(&mut w, Heard::Ended);
     hears(&mut w, Heard::Finished { paths: vec![files.join("f.txt")], moved: true });
     assert_eq!(told(&mut w).pop(), Some(Told::Finish(DropId(1), Some(DndAction::Move))));
-    assert_eq!((home.join("f.txt").is_file(), said(&w)), (true, "Restored f.txt"));
+    assert_eq!((home.join("f.txt").is_file(), said(&w)), (true, "Restored “f.txt”"));
     // And the first one's record is forgotten, not the second's looked for in its place: only the folder is left.
     until(&mut w, "the first one's record is forgotten", |_| !info.join("a.txt.trashinfo").exists());
     assert_eq!((in_trash(&w), info.join("sub.trashinfo").exists(), w.app.drags.out_is_empty()), ((1, 1), true, true));

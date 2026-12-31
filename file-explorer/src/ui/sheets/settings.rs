@@ -52,7 +52,7 @@ pub fn show(ui: &mut egui::Ui, of: &mut Settings, to: &mut Chosen, error: Option
         switch(ui, "Remember view per folder", &mut to.per_folder_view);
         ui.add_space(GAP);
         switch(ui, "Thumbnails", &mut to.thumbnails);
-        row(ui, "For files up to, in MB", |ui, name| {
+        row(ui, "Largest file to make a thumbnail for (MB)", |ui, name| {
             if field(ui, name, &mut of.limit, "")
                 && let Ok(limit) = of.limit.trim().parse()
             {

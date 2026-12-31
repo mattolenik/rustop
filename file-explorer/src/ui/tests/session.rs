@@ -270,13 +270,13 @@ fn the_end_of_a_slow_job_is_told_while_the_user_is_elsewhere() {
     assert_eq!(copy(&mut w, false, false, "b"), None);
     let (id, title, text) = copy(&mut w, true, false, "c").unwrap();
     assert!(id.starts_with("job-"));
-    assert_eq!((title.as_str(), text.as_str()), ("Copied c to sub", ""));
+    assert_eq!((title.as_str(), text.as_str()), ("Copied “c” to “sub”", ""));
     // How it failed.
     w.app.start(Op::Copy(vec![(w.home.join("sub"), w.home.join("sub/deep/sub"))]));
     w.app.jobs.last_mut().unwrap().started = long_ago;
     until(&mut w, "it ends", |app| app.running() == 0);
     let (_, title, text) = told.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!((title.as_str(), text.as_str()), ("Copying sub", said(&w)));
+    assert_eq!((title.as_str(), text.as_str()), ("Copying “sub”", said(&w)));
     assert!(text.contains("itself"), "{text}");
 }
 
@@ -418,7 +418,7 @@ fn each_setting_holds_at_once_and_is_saved() {
     assert!(w.app.settings.restore_session);
 
     // The size limit: what is no number is said, and changes nothing.
-    set(&mut w, "For files up to, in MB", 60.0);
+    set(&mut w, "Largest file to make a thumbnail for (MB)", 60.0);
     w.press(CTRL, Key::A);
     w.type_text("x");
     assert!(w.find("The size takes a whole number").is_some());

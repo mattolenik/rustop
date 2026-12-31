@@ -591,7 +591,7 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
                 Ok(_) => true,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
                 Err(e) => {
-                    unfit.error.get_or_insert_with(|| format!("“{}” can't be looked at: {e}", names::one_line(path.file_name().unwrap_or_default())));
+                    unfit.error.get_or_insert_with(|| format!("“{}” can't be looked at: {}", names::one_line(path.file_name().unwrap_or_default()), names::reason(&e.to_string())));
                     true
                 }
             };

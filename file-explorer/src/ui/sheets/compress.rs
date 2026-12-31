@@ -71,7 +71,7 @@ pub fn show(ui: &mut egui::Ui, compress: &mut Compress, ready: bool) -> Option<b
     ui.add_space(4.0);
     let problem = compress.problem();
     // One line, always there: the buttons do not move as it changes.
-    super::note(ui, problem.unwrap_or("It is made beside what goes into it."), if problem.is_some() { cur().error } else { cur().subtle });
+    super::note(ui, problem.unwrap_or("The archive is made in the same folder."), if problem.is_some() { cur().error } else { cur().subtle });
     let fits = problem.is_none();
     let pressed = super::buttons_if(ui, &["Cancel", "Compress"], &[true, fits], 1, ready).map(|pressed| pressed == 1);
     pressed.or((entered && fits && ready).then_some(true))

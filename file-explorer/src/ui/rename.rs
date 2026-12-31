@@ -212,7 +212,7 @@ impl App {
         };
         if lost {
             let why = error.map(|why| format!(": {why}")).unwrap_or_default();
-            let line = format!("{} was not renamed{why}", jobs::shown(&path));
+            let line = format!("“{}” was not renamed{why}", jobs::shown(&path));
             match self.said.as_ref().filter(|(_, when)| Some(*when) != news).map(|(said, _)| said.clone()) {
                 // (Said already, by a command within this one.)
                 Some(said) if said.ends_with(&line) => {}

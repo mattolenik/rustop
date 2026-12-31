@@ -113,7 +113,7 @@ impl RenameMany {
         let all = self.items.len();
         let mut clashes = wrong.iter().flatten();
         if let Some(first) = clashes.next() {
-            return (format!("{} of {all} can't be renamed so: {}", clashes.count() + 1, first.to_lowercase()), true);
+            return (format!("{} of {all} can't be renamed to that: {}", clashes.count() + 1, first.to_lowercase()), true);
         }
         if let Some(error) = &self.error {
             return (error.clone(), true);

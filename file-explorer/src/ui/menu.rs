@@ -196,7 +196,7 @@ pub fn scrolled_in(ui: &mut egui::Ui, room: f32, content: impl FnOnce(&mut egui:
 
 /// Says that there is more of what is scrolled in `rect` over it or under it: its edge fades, with an arrow in it.
 pub fn more(ui: &egui::Ui, rect: egui::Rect, above: bool, below: bool) {
-    const FADE: f32 = 22.0;
+    const FADE: f32 = 16.0;
     let t = cur();
     for (cut, edge, to) in [(above, rect.top(), 1.0), (below, rect.bottom(), -1.0)] {
         if !cut {

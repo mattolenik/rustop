@@ -61,11 +61,12 @@ impl QuickLook {
 
 /// What is said of a folder: how much it holds, as far as that is known.
 pub(super) fn sum_lines(sum: &Sum) -> Vec<String> {
-    let mut lines: Vec<String> = sum.items.map(items_text).into_iter().collect();
-    // Without a folder in it that is all there is.
+    // Without a folder in it, what is in it is all there is; else the count says which of the two it is.
     let deep = sum.items.is_none_or(|items| items != sum.all);
+    let mut lines: Vec<String> = sum.items.map(|items| if deep { format!("{} here, {} with what is inside", items_text(items), sum.all) } else { items_text(items) }).into_iter().collect();
     if sum.items.is_some() || !sum.done {
-        let all = if deep { format!(" in {}", items_text(sum.all)) } else { String::new() };
+        // Of several things there is no "here".
+        let all = if deep && sum.items.is_none() { format!(" in {}", items_text(sum.all)) } else { String::new() };
         lines.push(format!("{}{all}{}", bytes_text(sum.bytes), if sum.done { "" } else { ", still counting…" }));
     }
     match sum.left_out {
@@ -299,8 +300,8 @@ mod tests {
     fn what_is_said_of_a_folder() {
         let sum = |items, all, bytes, left_out, done| sum_lines(&Sum { items, all, bytes, left_out, done }).join(" | ");
         assert_eq!(sum(None, 40, 1000, 0, false), "1 kB in 40 items, still counting…");
-        assert_eq!(sum(Some(3), 40, 1000, 0, false), "3 items | 1 kB in 40 items, still counting…");
-        assert_eq!(sum(Some(3), 60, 2000, 1, true), "3 items | 2 kB in 60 items | Without 1 folder that can't be read or is another volume");
+        assert_eq!(sum(Some(3), 40, 1000, 0, false), "3 items here, 40 with what is inside | 1 kB, still counting…");
+        assert_eq!(sum(Some(3), 60, 2000, 1, true), "3 items here, 60 with what is inside | 2 kB | Without 1 folder that can't be read or is another volume");
         assert_eq!(sum(Some(1), 1, 2000, 0, true), "1 item | 2 kB");
         assert_eq!(sum(None, 0, 0, 1, true), "It can't be read");
     }

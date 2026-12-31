@@ -92,6 +92,11 @@ pub fn shown(path: &Path) -> String {
     names::one_line(path.file_name().unwrap_or(path.as_os_str()))
 }
 
+/// A line of what a job left out: "“a.txt”: permission denied".
+pub(super) fn left_out(path: &Path, why: &str) -> String {
+    format!("“{}”: {}", shown(path), names::reason(why))
+}
+
 /// Where each thing of a rename of several went, from what undoes that: one that went through a temporary name is one.
 // shortcut: something renamed together with the folder it is in is looked for in the folder's old place, so a search's results lose it until Reload; put the folder's new name into its path if that is met.
 fn went(back: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, Option<PathBuf>)> {
@@ -291,7 +296,7 @@ impl App {
             let whole = done.refused.is_none() && done.stopped.is_none() && done.skipped.is_empty();
             let (title, text) = match &row.into {
                 _ if !whole => (row.job.title.clone(), news.clone()),
-                Some(into) => (format!("{news} to {into}"), String::new()),
+                Some(into) => (format!("{news} to “{into}”"), String::new()),
                 None => (news.clone(), String::new()),
             };
             // Another window of the program counts its jobs too.
@@ -411,9 +416,14 @@ fn news(row: &Row, done: &Done, given_up: bool) -> Option<String> {
             let (path, why) = &done.skipped[0];
             let what = if done.skipped.len() == 1 { format!("“{}”", shown(path)) } else { format!("“{}” and {} more", shown(path), done.skipped.len() - 1) };
             let could_not = if row.trashes { format!("could not move {what} to Trash") } else { format!("left out {what}") };
-            return Some(format!("{}{could_not}: {why}", who.replace(": ", " ")));
+            return Some(format!("{}{could_not}: {}", who.replace(": ", " "), names::reason(why)));
         }
         (false, _) if row.makes && done.made.is_empty() && done.skipped.is_empty() => return None,
+        // All of it was left out: "Nothing was copied", by the word that says what would have been done.
+        (false, _) if row.makes && done.made.is_empty() => {
+            let did = row.past.split(' ').next().unwrap_or_default().to_lowercase();
+            return Some(format!("{who}Nothing was {did}: {} left out", done.skipped.len()));
+        }
         (false, _) => format!("{who}{}", row.past),
     };
     if done.replaced > 0 {
@@ -557,13 +567,16 @@ impl Row {
             let lines = egui::ScrollArea::vertical().id_salt(self.job.id).max_height(LINES as f32 * LINE).auto_shrink(false);
             let space = egui::UiBuilder::new().max_rect(rect.shrink2(vec2(MARGIN, 0.0)).translate(vec2(0.0, ROW)).with_max_y(rect.bottom() + self.height() - ROW - UNDER));
             ui.scope_builder(space, |ui| {
-                lines.show_rows(ui, LINE, ended.skipped.len(), |ui, range| {
+                let out = lines.show_rows(ui, LINE, ended.skipped.len(), |ui, range| {
                     for (path, why) in &ended.skipped[range] {
                         let (line, response) = ui.allocate_exact_size(vec2(ui.available_width(), LINE), Sense::hover());
-                        rustop_common::clipped(ui, line.left_center(), line.width(), &format!("{}: {why}", shown(path)), TEXT, t.subtle);
+                        rustop_common::clipped(ui, line.left_center(), line.width(), &left_out(path, why), TEXT, t.subtle);
                         response.on_hover_text(path.display().to_string());
                     }
                 });
+                // There are more of them than the lines shown.
+                let (above, below) = (out.state.clamped_offset().y, out.content_size.y - out.inner_rect.height() - out.state.clamped_offset().y);
+                super::menu::more(ui, out.inner_rect, above > 1.0, below > 1.0);
             });
             ui.advance_cursor_after_rect(rect.with_max_y(rect.bottom() + self.height() - ROW));
         }

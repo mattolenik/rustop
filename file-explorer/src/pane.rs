@@ -1795,7 +1795,7 @@ mod tests {
         assert_eq!(p.entries()[1].name, "a.rs");
         p.set_group(GroupBy::Kind);
         let header = |s: &str| Row::Header(s.into());
-        assert_eq!(p.rows(), [header("Folder"), Row::Item(0), header("RS file"), Row::Item(1), Row::Item(2), header("TXT file"), Row::Item(3)]);
+        assert_eq!(p.rows(), [header("Folders"), Row::Item(0), header("RS file"), Row::Item(1), Row::Item(2), header("TXT file"), Row::Item(3)]);
         assert_eq!((shown(&p), p.focused()), (vec!["d", "a.rs", "c.rs", "b.txt"], Some(1)));
         p.set_sort(Sort { descending: true, ..p.sort() });
         assert_eq!((shown(&p), p.focused(), p.selected()), (vec!["d", "c.rs", "a.rs", "b.txt"], Some(2), vec![2]));

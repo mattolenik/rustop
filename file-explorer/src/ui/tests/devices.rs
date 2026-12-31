@@ -135,7 +135,7 @@ fn a_click_mounts_and_shows_it() {
     w.click("stick", PointerButton::Primary, NONE);
     w.run(Cmd::Home);
     udisks.answer(&mut w, Ok(Done::Mounted(deep.clone())));
-    assert_eq!((said(&w), w.tabs()), ("stick is mounted", "[Home]".into()));
+    assert_eq!((said(&w), w.tabs()), ("“stick” is mounted", "[Home]".into()));
     w.click("stick", PointerButton::Primary, CTRL);
     udisks.answer(&mut w, Ok(Done::Mounted(deep)));
     assert_eq!(w.tabs(), "Home [deep]");
@@ -270,16 +270,16 @@ fn panes_leave_what_was_ejected() {
     // Only what is out is said to be safe.
     click(&mut w);
     udisks.answer(&mut w, Ok(Done::Unmounted));
-    assert_eq!((said(&w), w.shown()), ("stick is unmounted", at("", &[])));
+    assert_eq!((said(&w), w.shown()), ("“stick” is unmounted", at("", &[])));
     w.run(Cmd::Go(Place::Folder(deep.clone())));
     click(&mut w);
     // What there is can be heard of before how it ended.
     w.app.devices.volumes[0].mount = None;
     udisks.answer(&mut w, Ok(Done::Ejected));
-    assert_eq!((said(&w), w.shown()), ("stick is safe to remove", at("", &[])));
+    assert_eq!((said(&w), w.shown()), ("“stick” is safe to remove", at("", &[])));
     // What is read of the mounts after that says no more.
     plug(&mut w, vec![], &[]);
-    assert_eq!(said(&w), "stick is safe to remove");
+    assert_eq!(said(&w), "“stick” is safe to remove");
 }
 
 #[test]
@@ -294,16 +294,16 @@ fn a_mount_that_goes_away_leads_home() {
     let mounts = w.app.sidebar.listed.clone();
     w.app.devices.volumes.clear();
     w.app.sidebar_read(mounts);
-    assert_eq!((w.tabs().as_str(), said(&w)), ("sub deep [\"x\" in deep]", ""));
+    assert_eq!((w.tabs().as_str(), said(&w)), ("sub deep [“x” in deep]", ""));
     plug(&mut w, vec![], &nas);
-    assert_eq!((w.tabs().as_str(), said(&w)), ("sub Home [Home]", "stick is no longer mounted"));
+    assert_eq!((w.tabs().as_str(), said(&w)), ("sub Home [Home]", "“stick” is no longer mounted"));
 
     // Its folder went with it, and that is heard first.
     plug(&mut w, vec![volume("stick", Some(&deep))], &nas);
     w.run(Cmd::Go(Place::Folder(deep.clone())));
     w.app.gone(Place::Folder(deep.clone()), "No such file".into(), sub.clone());
     w.settle();
-    assert_eq!((w.tabs().as_str(), said(&w)), ("sub Home [Home]", "deep is gone"));
+    assert_eq!((w.tabs().as_str(), said(&w)), ("sub Home [Home]", "“deep” is gone"));
     // A folder on a volume that is there is any folder.
     w.run(Cmd::Go(Place::Folder(deep.join("in"))));
     w.app.listed(&Place::Folder(deep.join("in")), Ok(vec![]), None);
@@ -459,11 +459,11 @@ fn a_mount_that_comes_or_goes_says_what_was_not_renamed_in_the_folder_left() {
     assert_eq!((udisks.asked(), typed(&w)), (vec!["mount stick".to_string()], Some("half.txt")));
     w.app.devices.volumes[0].mount = Some(deep.clone());
     udisks.answer(&mut w, Ok(Done::Mounted(deep.clone())));
-    assert_eq!((w.shown(), typed(&w), said(&w), w.home.join("a.txt").is_file()), (at("sub/deep", &[]), None, "a.txt was not renamed", true));
+    assert_eq!((w.shown(), typed(&w), said(&w), w.home.join("a.txt").is_file()), (at("sub/deep", &[]), None, "“a.txt” was not renamed", true));
     // And one under a mount that goes away: the pane goes Home, which is said, and then this.
     plug(&mut w, vec![volume("stick", Some(&deep))], &[]);
     half(&mut w, "broken");
     plug(&mut w, vec![], &[]);
-    assert_eq!((w.shown(), typed(&w), said(&w)), (at("", &[]), None, "stick is no longer mounted · broken was not renamed"));
+    assert_eq!((w.shown(), typed(&w), said(&w)), (at("", &[]), None, "“stick” is no longer mounted · “broken” was not renamed"));
     assert_eq!(udisks.asked(), Vec::<String>::new());
 }

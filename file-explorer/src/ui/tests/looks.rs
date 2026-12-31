@@ -94,3 +94,57 @@ fn ctrl_l_selects_the_path_which_is_typed_over() {
     w.type_text("tmp");
     assert_eq!(typed(&w).as_deref(), Some("/tmp"));
 }
+
+/// Whether anything drawn in the last frame says exactly this.
+fn says(w: &Window, text: &str) -> bool {
+    w.labels.iter().any(|(label, _)| label == text)
+}
+
+#[test]
+fn what_went_wrong_is_said_by_name_and_without_the_system_s_number() {
+    use super::ops::{asks, ends, select};
+    use std::os::unix::fs::PermissionsExt;
+    let mut w = Window::new("looks-errors", &[]);
+    w.run(Cmd::Split);
+    // A folder that may not be read: its name, and the reason as the sentence goes on with it.
+    let deep = w.home.join("sub/deep");
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o000)).unwrap();
+    w.run(Cmd::Go(Place::Folder(deep.clone())));
+    w.wait(|app| app.tabs.pane().error().is_some());
+    w.draw(Vec::new(), NONE);
+    assert!(says(&w, "“deep” can't be read: permission denied"), "{:?}", w.labels);
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // A job that stops: what the system said, and the path from Home on. Left out, it is listed by its name.
+    w.run(Cmd::Go(Place::Folder(w.home.clone())));
+    w.run(Cmd::OtherPane);
+    w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
+    w.run(Cmd::OtherPane);
+    fs::set_permissions(w.home.join("sub"), fs::Permissions::from_mode(0o555)).unwrap();
+    select(&mut w, &["a.txt"]);
+    w.run(Cmd::CopyToOther);
+    asks(&mut w);
+    w.draw(Vec::new(), NONE);
+    // (From Home on, which is the computer's own here: `list::folder_text` has a test of its own.)
+    assert!(says(&w, "Copying “a.txt” stopped at “a.txt”") && says(&w, "Permission denied") && !w.labels.iter().any(|(label, _)| label.contains("os error")), "{:?}", w.labels);
+    w.click("Skip", PointerButton::Primary, NONE);
+    ends(&mut w);
+    fs::set_permissions(w.home.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(said(&w), "Nothing was copied: 1 left out");
+    assert_eq!(jobs::left_out("/a/sub\ndir".as_ref(), "Permission denied (os error 13)"), "“sub dir”: permission denied");
+    // Whatever is said in the status row has no number in it either.
+    w.app.say("“x” can't be opened: No such file or directory (os error 2)".into());
+    assert_eq!(said(&w), "“x” can't be opened: No such file or directory");
+}
+
+#[test]
+fn the_folders_heading_and_a_search_s_name() {
+    let mut w = Window::new("looks-words", &[]);
+    for by in [GroupBy::Kind, GroupBy::Size] {
+        w.run(Cmd::GroupBy(by));
+        assert_eq!(w.app.tabs.pane().rows()[0], crate::pane::Row::Header("Folders".into()), "{by:?}");
+    }
+    let pane = w.app.tabs.pane();
+    w.run(Cmd::SearchFor { pane: pane.id(), from: pane.place().clone(), text: "zzz".into(), contents: false });
+    assert_eq!(title(w.app.tabs.pane().place(), &w.home), "“zzz” in Home");
+}
