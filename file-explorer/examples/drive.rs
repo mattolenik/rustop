@@ -3,6 +3,8 @@
 //!      | `b CODE` button down | `B CODE` button up (evdev: 273 right, 275 side or Back, 276 extra or Forward)
 //!      | `M BITS` modifiers depressed (wlroots does not derive them from a virtual keyboard's keys; ctrl 4, shift 1)
 //!      | `k CODE` key down | `K CODE` key up | `s MS` sleep
+//! A button or key still held when the script ends is let go as this program exits: a drag is one run, with its
+//! screenshots taken from a second shell while this one sleeps.
 use std::{io::Write, os::fd::AsFd, time::Duration};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_pointer::ButtonState, wl_registry::WlRegistry, wl_seat::WlSeat};
