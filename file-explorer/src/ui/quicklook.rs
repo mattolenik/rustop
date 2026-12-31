@@ -158,7 +158,8 @@ impl App {
 
     /// Draws it in place of everything else in the window. False if it is closed, and the window is to be drawn.
     pub(super) fn look(&mut self, ui: &mut egui::Ui) -> bool {
-        let scroll = self.look_keys(ui);
+        // Under a sheet it keeps what it shows: the keys are the sheet's.
+        let scroll = if self.sheet.is_some() { 0.0 } else { self.look_keys(ui) };
         let pane = self.tabs.pane();
         // Nothing is left to look at once the file is gone.
         let Some(e) = pane.focused().filter(|&i| pane.is_selected(i)).map(|i| pane.entries()[i].clone()) else {

@@ -357,8 +357,8 @@ fn recent_begins_with_the_last_used_and_can_be_had_so_again() {
     let used = |name: &str, kind, day: u64| Entry { deleted: Some(std::time::UNIX_EPOCH + Duration::from_secs(day * 86_400)), ..Entry::bare(w.home.join(name), kind) };
     let files = vec![used("sub", Kind::Folder, 1), used("a.txt", Kind::File, 3), used("b.txt", Kind::File, 2)];
     // By name, from there back by the menu's own item, which only these places have.
-    let own = |w: &Window, label: &str| match &menu::main(&w.app)[0] {
-        menu::MenuItem::Sub(_, items) => items.iter().find_map(|item| match item {
+    let own = |w: &Window, label: &str| match menu::main(&w.app).iter().find(|item| matches!(item, menu::MenuItem::Sub(label, _) if label == "Sort by")) {
+        Some(menu::MenuItem::Sub(_, items)) => items.iter().find_map(|item| match item {
             menu::MenuItem::Cmd { label: found, cmd, .. } if found == label => Some(cmd.clone()),
             _ => None,
         }),

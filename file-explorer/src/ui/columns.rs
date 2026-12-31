@@ -117,6 +117,12 @@ impl App {
 
         // A press in another column gives it the focus, and what the press did there stays done.
         let pressed = pane.others.iter().find(|other| other.pressed).map(|other| other.place().clone());
+        // A name being typed is given first: the press left its field, and its column may not be among them after it.
+        if pressed.is_some() && pane.renaming.as_ref().is_some_and(|renaming| !renaming.covered) {
+            let id = pane.id();
+            self.renamed(id, 0);
+        }
+        let pane = &mut self.tabs.shown_mut().panes[i];
         let mut moved = pressed.is_some_and(|place| pane.focus_column(&place));
         // Left and Right go from column to column; the other keys are `items::interact`'s.
         if focused && !ui.ctx().text_edit_focused() && !egui::Popup::is_any_open(ui.ctx()) {

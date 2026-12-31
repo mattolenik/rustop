@@ -146,6 +146,9 @@ pub struct Pane {
     ordered: SystemTime,
     /// The name of one entry is a text field.
     pub renaming: Option<Renaming>,
+    /// In a place that nothing watches: what a job took away of the entries, each with where it stood among them. Its
+    /// undo brings it back.
+    taken: Vec<(usize, Entry)>,
 }
 
 /// A name being changed in place.
@@ -218,6 +221,7 @@ impl Pane {
             of_folders: None,
             ordered: SystemTime::now(),
             renaming: None,
+            taken: Vec::new(),
         };
         pane.dress();
         pane
@@ -294,7 +298,13 @@ impl Pane {
 
     /// The column of a place, if it is there: the pane itself, or one beside it.
     pub fn column(&mut self, place: &Place) -> Option<&mut Pane> {
-        if *place == self.place { Some(self) } else { self.others.iter_mut().find(|other| other.place == *place) }
+        self.part_mut(|part| part.place == *place)
+    }
+
+    /// The pane itself, or the first column beside it, that this holds for: a name's field and a job's end are
+    /// of a column that need not have the focus any more.
+    pub fn part_mut(&mut self, which: impl Fn(&Pane) -> bool) -> Option<&mut Pane> {
+        if which(self) { Some(self) } else { self.others.iter_mut().find(|other| which(other)) }
     }
 
     /// Whether a listing of this place is for it.
@@ -466,6 +476,7 @@ impl Pane {
         self.filter.clear();
         self.typed = None;
         self.renaming = None;
+        self.taken.clear();
         self.counts.clear();
         self.counting.clear(); // a search is not `loaded`, which does it for a folder
         self.select_none();
@@ -491,6 +502,7 @@ impl Pane {
         }
         let first = std::mem::take(&mut self.loading);
         self.counting.clear(); // a folder may hold more by now
+        self.taken.clear(); // read anew, it is as the disk has it
         let entries = match result {
             Ok(entries) => {
                 self.error = None;
@@ -550,6 +562,55 @@ impl Pane {
         if self.focus.is_some() {
             self.scroll = Scroll::Focus;
         }
+    }
+
+    /// In a place that nothing watches (a search, Recent): what became of things that a job took from their places
+    /// or put there, each by the path it had. One that is gone is no longer listed; one that has another path is
+    /// listed by that; and one that was taken out so and is there again is listed again, where it stood.
+    pub fn became(&mut self, changes: &[(PathBuf, Option<Entry>)]) {
+        if !matches!(self.place, Place::Search { .. } | Place::Recent) {
+            return;
+        }
+        // The last said of a path counts.
+        let now: HashMap<&Path, Option<&Entry>> = changes.iter().map(|(was, now)| (was.as_path(), now.as_ref())).collect();
+        let is_back = |e: &Entry| now.get(e.path.as_path()).is_some_and(|now| now.is_some_and(|now| now.path == e.path));
+        let is_changed = |e: &Entry| now.get(e.path.as_path()).is_some_and(|now| now.is_none_or(|now| now.path != e.path));
+        if !self.taken.iter().any(|(_, e)| is_back(e)) && !self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).any(is_changed) {
+            return;
+        }
+        let (back, taken): (Vec<_>, Vec<_>) = std::mem::take(&mut self.taken).into_iter().partition(|(_, e)| is_back(e));
+        self.taken = taken;
+        let mut all: Vec<(usize, Entry)> = self.ranks.iter().copied().zip(self.entries.iter().cloned()).chain(self.rest.iter().cloned()).collect();
+        all.sort_by_key(|(rank, _)| *rank);
+        let mut kept = Vec::with_capacity(all.len());
+        let mut moved = false;
+        for (rank, e) in all {
+            match now.get(e.path.as_path()) {
+                Some(None) => self.taken.push((rank, e)),
+                Some(Some(new)) if new.path != e.path => {
+                    // When it was used last, in Recent, is not the file's own to tell.
+                    kept.push(Entry { deleted: e.deleted, ..(*new).clone() });
+                    moved = true;
+                }
+                _ => kept.push(e),
+            }
+        }
+        for (rank, e) in back {
+            kept.insert(rank.min(kept.len()), e);
+        }
+        // One that took the place of another listed one is listed once.
+        if moved {
+            let mut seen = HashSet::new();
+            kept.retain(|e| seen.insert(e.path.clone()));
+        }
+        for (was, now) in changes {
+            if self.selected.remove(was)
+                && let Some(now) = now
+            {
+                self.selected.insert(now.path.clone());
+            }
+        }
+        self.arrange(Some(kept), false);
     }
 
     /// A listed folder was counted: it has so many entries.
@@ -1576,5 +1637,37 @@ mod tests {
         // The one that is not shown too; and a name alone is nothing: it can be in many folders.
         assert!(pane.lists("/d/one/a".as_ref()) && pane.lists("/d/.a".as_ref()));
         assert!(!pane.lists("/d/two/a".as_ref()) && !pane.lists("/d/one/b".as_ref()));
+    }
+
+    #[test]
+    fn a_place_that_nothing_watches_is_told_what_became_of_its_entries() {
+        let day = |n: u64| Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(n * 86_400));
+        let used = |name: &str, n: u64| Entry { deleted: day(n), ..Entry::bare(Path::new("/d").join(name), Kind::File) };
+        let at = |name: &str| PathBuf::from("/d").join(name);
+        let mut p = Pane::new(Place::Recent);
+        p.loaded(&Place::Recent, Ok(vec![used("a", 4), used("b", 3), used(".c", 2), used("d", 1)]));
+        p.click(1, NONE);
+        // Gone: no longer listed, nor selected, the one that is not shown either. What is as it was stays.
+        p.became(&[(at("b"), None), (at(".c"), None), (at("a"), Some(used("a", 9))), (at("elsewhere"), None)]);
+        assert_eq!((shown(&p), p.selected(), p.lists(&at(".c")), p.entries()[0].deleted), (vec!["a", "d"], vec![], false, day(4)));
+        // There again: where it stood, with what was known of it.
+        p.became(&[(at("b"), Some(used("b", 9))), (at(".c"), Some(used(".c", 9)))]);
+        assert_eq!((shown(&p), p.lists(&at(".c")), p.entries()[1].deleted), (vec!["a", "b", "d"], true, day(3)));
+        // Another path: in its place, selected as it was, and when it was used is still said.
+        p.click(2, NONE);
+        p.became(&[(at("d"), Some(Entry::bare(at("z"), Kind::File)))]);
+        assert_eq!((shown(&p), p.selected(), p.focused(), p.entries()[2].deleted), (vec!["a", "b", "z"], vec![2], Some(2), day(1)));
+        // Onto another that is listed: once.
+        p.became(&[(at("a"), Some(Entry::bare(at("b"), Kind::File)))]);
+        assert_eq!(shown(&p), ["b", "z"]);
+        // Read again, it is as the disk has it: nothing comes back that the listing does not have.
+        p.became(&[(at("z"), None)]);
+        p.loaded(&Place::Recent, Ok(vec![used("b", 3)]));
+        p.became(&[(at("z"), Some(used("z", 1)))]);
+        assert_eq!(shown(&p), ["b"]);
+        // A folder is watched, and told nothing so.
+        let mut p = pane(&["a", "b"]);
+        p.became(&[(at("a"), None)]);
+        assert_eq!(shown(&p), ["a", "b"]);
     }
 }

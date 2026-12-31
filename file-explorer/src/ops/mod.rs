@@ -80,6 +80,16 @@ impl Op {
         format!("{doing} {what}")
     }
 
+    /// What it takes from its place, each with the place it is to get, if it is to get one: for a list of them that
+    /// nothing tells of the change.
+    pub fn takes(&self) -> Vec<(PathBuf, Option<PathBuf>)> {
+        match self {
+            Op::Move(pairs) => pairs.iter().map(|(from, to)| (from.clone(), Some(to.clone()))).collect(),
+            Op::Trash(paths) | Op::Delete(paths) => paths.iter().map(|path| (path.clone(), None)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// What is said of it once it is done: "Copied 3 items".
     pub fn past(&self) -> String {
         let (_, did, what) = self.words();

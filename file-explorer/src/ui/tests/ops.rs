@@ -673,7 +673,7 @@ fn new_files_are_empty_or_a_template_s_copy() {
     w.press(SHIFT, Key::F10);
     until(&mut w, "the templates are read", |app| !app.templates.is_empty());
     assert!(w.find("New folder").is_some() && w.find("New file").is_some());
-    let menu::MenuItem::Sub(_, files) = menu::context(&w.app, false).into_iter().rev().find(|item| matches!(item, menu::MenuItem::Sub(..))).unwrap() else { panic!("no New file") };
+    let menu::MenuItem::Sub(_, files) = menu::context(&w.app, false).into_iter().find(|item| matches!(item, menu::MenuItem::Sub(label, _) if label == "New file")).unwrap() else { panic!("no New file") };
     let labels: Vec<&str> = files.iter().map(|item| if let menu::MenuItem::Cmd { label, .. } = item { label.as_str() } else { "" }).collect();
     assert_eq!(labels, ["Empty file", "Letter.txt"]);
     w.press(NONE, Key::Escape);

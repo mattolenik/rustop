@@ -665,6 +665,10 @@ impl App {
                 Reply::Clipboard(held) => self.held(&held),
                 Reply::Text(nth, text) => self.text_came(nth, text),
                 Reply::Pasted(chosen, shown, held, there) => self.pasted(chosen, shown, held, there),
+                Reply::Became(changes) => {
+                    self.tabs.panes_mut().for_each(|pane| pane.became(&changes));
+                    self.describe_kinds();
+                }
             }
         }
         self.searched();
@@ -962,8 +966,14 @@ impl App {
             self.focus_pressed();
             self.keys();
         }
-        if self.quick.is_some() && self.look(ui) {
-            return self.drawn();
+        // Quick Look is drawn in place of the window. A sheet lies over it as over the window, and comes first: it
+        // has the keys, of which Quick Look would leave none.
+        let looking = self.quick.is_some();
+        if looking {
+            self.sheet(ui);
+            if self.look(ui) {
+                return self.drawn();
+            }
         }
         let t = cur();
         let mut cmds = Vec::new();
@@ -1016,8 +1026,13 @@ impl App {
         if !cmds.is_empty() {
             ui.ctx().request_repaint(); // what they change was drawn before
         }
+        // A name's field that was left gives its name before the click that left it leads elsewhere.
+        cmds.sort_by_key(|cmd| !matches!(cmd, Cmd::Renamed(..)));
         cmds.into_iter().for_each(|cmd| self.run(cmd));
-        self.sheet(ui);
+        // (Once a frame: Quick Look, closed as it was to be drawn, has drawn it.)
+        if !looking {
+            self.sheet(ui);
+        }
         self.drawn();
     }
 

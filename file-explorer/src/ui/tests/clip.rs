@@ -6,7 +6,7 @@ use crate::clipboard::fake::{FROZEN, IS_FROZEN, TEXTS};
 use crate::ui::clip::cut;
 
 /// Until all that was asked of the clipboard is answered, and the window knows what is on it.
-fn known(w: &mut Window) {
+pub(super) fn known(w: &mut Window) {
     w.app.ask(Req::Clipboard);
     std::thread::sleep(Duration::from_millis(50));
     w.draw(Vec::new(), NONE);
@@ -75,7 +75,7 @@ fn a_copy_is_pasted_where_the_window_is() {
 }
 
 /// Puts a text on the clipboard, as another program does.
-fn text_elsewhere(w: &mut Window, text: &str) {
+pub(super) fn text_elsewhere(w: &mut Window, text: &str) {
     w.app.ask(Req::HoldText(text.into()));
     while !matches!(w.app.replies.recv_timeout(Duration::from_secs(5)), Ok(Reply::Clipboard(_))) {}
 }

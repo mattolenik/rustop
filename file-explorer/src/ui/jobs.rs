@@ -13,6 +13,7 @@ use rustop_common::{MARGIN, cur};
 use super::App;
 use super::sheets::{Confirm, Then};
 use crate::ops::{self, Answer, Done, Env, Job, Op, Progress, Question};
+use crate::place::Place;
 use crate::worker::Req;
 
 /// So many operations can be undone, and as many done again.
@@ -65,6 +66,8 @@ pub struct Row {
     outdated: bool,
     /// It moves what was cut, which is these: when it ends, the clipboard is left with those still in their place.
     pub(super) cut: Option<Vec<PathBuf>>,
+    /// What it takes from its place, and where to: `Op::takes`.
+    takes: Vec<(PathBuf, Option<PathBuf>)>,
 }
 
 struct Ended {
@@ -99,11 +102,12 @@ impl App {
         let again = (whose != Whose::New).then(|| (op.clone(), was_at));
         let (past, trashes) = (op.past(), matches!(op, Op::Trash(_)));
         let makes = matches!(op, Op::Copy(_) | Op::Move(_) | Op::Link(_) | Op::Restore(_));
+        let takes = op.takes();
         let ctx = self.ctx.clone();
         // The trashes are looked up for each job: what is mounted changes.
         let job = ops::start(op, Env { trash: (self.trash)() }, move || ctx.request_repaint());
         let id = job.id;
-        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None });
+        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes });
         id
     }
 
@@ -204,12 +208,27 @@ impl App {
     /// A job has ended: what it made is selected, what undoes it is kept, and the status row says what happened.
     fn finished(&mut self, id: u64, mut done: Done) {
         let Some(i) = self.jobs.iter().position(|row| row.job.id == id) else { return };
-        // What it made is selected in every pane that shows the folder it is in.
+        // What it made is selected in every pane that shows the folder it is in, in a column of one too: beside the
+        // column with the focus it is what has the focus there, for when that is gone into.
+        let mut folders: Vec<&Path> = done.made.iter().filter_map(|path| path.parent()).collect();
+        folders.dedup();
         for pane in self.tabs.panes_mut() {
-            let here: Vec<PathBuf> = done.made.iter().filter(|path| pane.place().folder().is_some_and(|folder| path.parent() == Some(folder))).cloned().collect();
-            if !here.is_empty() {
-                pane.select_paths(&here);
+            for folder in &folders {
+                if let Some(column) = pane.column(&Place::Folder(folder.to_path_buf())) {
+                    let here: Vec<PathBuf> = done.made.iter().filter(|path| path.parent() == Some(folder)).cloned().collect();
+                    column.select_paths(&here);
+                }
             }
+        }
+        // A search and Recent are watched by nothing: what became of the things it took from their places, or put
+        // back there, is looked at for them. Where a move really put each is in what undoes it.
+        if self.tabs.panes_mut().any(|pane| matches!(pane.place(), Place::Search { .. } | Place::Recent)) {
+            let mut touched = std::mem::take(&mut self.jobs[i].takes);
+            if let Some(Op::Move(back)) = &done.inverse {
+                touched.extend(back.iter().map(|(now, was)| (was.clone(), Some(now.clone()))));
+            }
+            touched.extend(done.made.iter().map(|path| (path.clone(), None)));
+            self.ask(Req::Became(touched));
         }
         let row = &mut self.jobs[i];
         // Cancelled or refused before it did anything, an undo is still to be undone, and a redo to be done again.
@@ -261,8 +280,11 @@ impl App {
                 self.jobs.remove(i);
             }
         }
-        // What it changed is read again in the tab shown; another tab is when it is shown.
-        self.list(|_| true);
+        // What it changed is read again in the tab shown; another tab is when it is shown. Not Recent, which would
+        // lose what was renamed: the file that says what was used knows the old name.
+        self.list(|pane| *pane.place() != Place::Recent);
+        // A volume is fuller or emptier now: the free space of the status row and the devices' bars.
+        self.ask(Req::Sidebar);
     }
 }
 

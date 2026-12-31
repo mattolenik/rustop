@@ -50,7 +50,8 @@ impl App {
     pub(super) fn renamed(&mut self, pane: u64, step: isize) {
         // The pane whose field was left, which need not have the focus any more: a click in the other one left it. That
         // one may have a name waiting too.
-        let Some(pane) = self.tabs.panes_mut().find(|other| other.id() == pane) else { return };
+        // Nor be more than a column beside the one with the focus, by now.
+        let Some(pane) = self.tabs.panes_mut().find_map(|other| other.part_mut(|part| part.id() == pane)) else { return };
         let Some(renaming) = pane.renaming.clone().filter(|renaming| renaming.job.is_none()) else { return };
         // Gone meanwhile: there is nothing to name.
         let Some(i) = pane.entries().iter().position(|e| e.path == renaming.path) else { return pane.renaming = None };
@@ -75,7 +76,7 @@ impl App {
         let pane = pane.id();
         // A move of one pair, so it is undone like any other.
         let job = self.start(Op::Move(vec![(renaming.path.clone(), to)]));
-        if let Some(pane) = self.tabs.panes_mut().find(|other| other.id() == pane) {
+        if let Some(pane) = self.tabs.panes_mut().find_map(|other| other.part_mut(|part| part.id() == pane)) {
             pane.renaming = Some(Renaming { job: Some(job), then, ..renaming });
         }
     }
@@ -83,7 +84,7 @@ impl App {
     /// A job has ended: if it was to give an item the name in a field, the field goes, or stays with what
     /// was typed and why the item could not have that name. True if it stays.
     pub(super) fn rename_ended(&mut self, job: u64, done: &Done) -> bool {
-        let Some(pane) = self.tabs.panes_mut().find(|pane| pane.renaming.as_ref().is_some_and(|renaming| renaming.job == Some(job))) else { return false };
+        let Some(pane) = self.tabs.panes_mut().find_map(|pane| pane.part_mut(|part| part.renaming.as_ref().is_some_and(|renaming| renaming.job == Some(job)))) else { return false };
         let Some(mut renaming) = pane.renaming.take() else { return false };
         if !done.made.is_empty() {
             go_on(pane, renaming.then);

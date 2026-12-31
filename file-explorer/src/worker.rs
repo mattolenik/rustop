@@ -68,6 +68,8 @@ pub enum Req {
     Release(Vec<PathBuf>),
     /// The text on it, for a text field: so numbered in the answer.
     Text(u64),
+    /// What became of these, which a job took from their places: each with the place it was to get, if any.
+    Became(Vec<(PathBuf, Option<PathBuf>)>),
 }
 
 /// The files on the clipboard, if there are any, and whether they were cut.
@@ -118,6 +120,8 @@ pub enum Reply {
     /// What is on the clipboard, or that it doesn't answer; and which of those files still exist.
     Pasted(Option<PathBuf>, Option<PathBuf>, Result<Held, String>, Vec<PathBuf>),
     Text(u64, Option<String>),
+    /// For each path asked about: what is there now, or where it was to go; None if it is at neither.
+    Became(Vec<(PathBuf, Option<Entry>)>),
 }
 
 /// One of the two things of a conflict.
@@ -374,6 +378,14 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
             }
             failed.into_iter().chain([held()]).collect()
         }
+        Req::Became(pairs) => {
+            // Still where it was (left out, or put back), else where it was to go, if it got there.
+            let now = |(was, to): (PathBuf, Option<PathBuf>)| {
+                let entry = entry::read(&was).ok().or_else(|| entry::read(&to?).ok());
+                (was, entry)
+            };
+            vec![Reply::Became(pairs.into_iter().map(now).collect())]
+        }
     }
 }
 
@@ -398,7 +410,7 @@ impl Queue {
             Req::Count(pane, dirs) => self.counts.extend(dirs.into_iter().map(|dir| (pane, dir))),
             req => {
                 // Of these the last asked for counts; the others are each done.
-                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..) | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_)) {
+                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..) | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_) | Req::Became(_)) {
                     self.first.retain(|other| discriminant(other) != discriminant(&req));
                 }
                 self.first.push_back(req);
