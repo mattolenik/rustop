@@ -4,11 +4,15 @@ mod cmd;
 #[allow(dead_code)]
 mod entry;
 #[allow(dead_code)]
+mod names;
+#[allow(dead_code)]
 mod order;
 #[allow(dead_code)]
 mod pane;
 #[allow(dead_code)]
 mod place;
+#[allow(dead_code)]
+mod trash;
 mod ui;
 mod worker;
 

@@ -1,0 +1,161 @@
+//! Names for copies, links and new items. Bytes throughout: a name need not be text.
+
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+/// The longest name Linux's file systems take, in bytes.
+pub const MAX: usize = 255;
+
+/// The stem, and the extension with its dot; `.tar.gz` and its like are one extension.
+/// A folder's name has no extension: do not ask.
+pub fn split(name: &OsStr) -> (OsString, OsString) {
+    let bytes = name.as_bytes();
+    let mut at = match bytes.iter().rposition(|&b| b == b'.') {
+        Some(dot) if dot > 0 && dot + 1 < bytes.len() => dot,
+        _ => bytes.len(),
+    };
+    if at < bytes.len() && at > 4 && bytes[..at].ends_with(b".tar") {
+        at -= 4;
+    }
+    (OsStr::from_bytes(&bytes[..at]).into(), OsStr::from_bytes(&bytes[at..]).into())
+}
+
+/// `name` with `insert` before its extension, in at most `max` bytes: the stem is cut where it must be.
+pub fn insert(name: &OsStr, insert: &str, folder: bool, max: usize) -> OsString {
+    let (mut stem, mut ext) = if folder { (name.into(), OsString::new()) } else { split(name) };
+    if ext.len() + insert.len() >= max {
+        (stem, ext) = (name.into(), OsString::new());
+    }
+    let mut bytes = stem.into_vec();
+    let room = max.saturating_sub(insert.len() + ext.len());
+    if bytes.len() > room {
+        // Not inside a UTF-8 letter, which has at most three bytes after its first.
+        let cut = (room.saturating_sub(3)..=room).rev().find(|&i| bytes[i] & 0xC0 != 0x80);
+        bytes.truncate(cut.unwrap_or(room));
+    }
+    bytes.extend_from_slice(insert.as_bytes());
+    bytes.extend_from_slice(ext.as_bytes());
+    OsString::from_vec(bytes)
+}
+
+/// Nothing for the first, then ` 2`, ` 3`, …
+pub fn number(n: u32) -> String {
+    if n > 1 { format!(" {n}") } else { String::new() }
+}
+
+/// `a copy.txt`, `a copy 2.txt`, …
+pub fn copy(name: &OsStr, n: u32, folder: bool) -> OsString {
+    insert(name, &format!(" copy{}", number(n)), folder, MAX)
+}
+
+/// The name itself, then `a 2.txt`, …: for keeping both of two.
+pub fn both(name: &OsStr, n: u32, folder: bool) -> OsString {
+    insert(name, &number(n), folder, MAX)
+}
+
+/// `a link.txt`, `a link 2.txt`, …
+pub fn link(name: &OsStr, n: u32, folder: bool) -> OsString {
+    insert(name, &format!(" link{}", number(n)), folder, MAX)
+}
+
+/// `New folder`, `New folder 2`, …
+pub fn fresh(base: &str, n: u32) -> OsString {
+    format!("{base}{}", number(n)).into()
+}
+
+/// The first of `name(1)`, `name(2)`, … that nothing in `dir` has, not even a broken link.
+/// Another program can take it before it is used: make the file so that it fails then.
+pub fn free(dir: &Path, name: impl Fn(u32) -> OsString) -> PathBuf {
+    let mut n = 1;
+    loop {
+        let path = dir.join(name(n));
+        if path.symlink_metadata().is_err() {
+            return path;
+        }
+        n += 1;
+    }
+}
+
+/// Why nothing can have this name.
+pub fn problem(name: &OsStr) -> Option<&'static str> {
+    let bytes = name.as_bytes();
+    match bytes {
+        b"" => Some("A name can't be empty"),
+        b"." | b".." => Some("“.” and “..” are taken by the system"),
+        _ if bytes.contains(&b'/') => Some("A name can't have a “/” in it"),
+        _ if bytes.contains(&0) => Some("A name can't have a NUL character in it"),
+        _ if bytes.len() > MAX => Some("The name is too long"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os(name: &str) -> &OsStr {
+        name.as_ref()
+    }
+
+    #[test]
+    fn a_stem_and_its_extension() {
+        let is = |name: &str, stem: &str, ext: &str| assert_eq!(split(os(name)), (stem.into(), ext.into()), "{name}");
+        is("a.txt", "a", ".txt");
+        is("x.tar.gz", "x", ".tar.gz");
+        is("x.tar.zst", "x", ".tar.zst");
+        is("x.tar", "x", ".tar");
+        is(".tar.gz", ".tar", ".gz");
+        is(".bashrc", ".bashrc", "");
+        is("a.", "a.", "");
+        is("a.b.c", "a.b", ".c");
+        is("a", "a", "");
+        is("", "", "");
+    }
+
+    #[test]
+    fn names_of_copies_links_and_new_items() {
+        assert_eq!([copy(os("a.txt"), 1, false), copy(os("a.txt"), 2, false)], ["a copy.txt", "a copy 2.txt"]);
+        assert_eq!([both(os("a.txt"), 1, false), both(os("a.txt"), 2, false)], ["a.txt", "a 2.txt"]);
+        assert_eq!([link(os("a.txt"), 1, false), link(os("a.txt"), 2, false)], ["a link.txt", "a link 2.txt"]);
+        assert_eq!([fresh("New folder", 1), fresh("New folder", 2)], ["New folder", "New folder 2"]);
+        assert_eq!(copy(os("v1.2"), 1, true), "v1.2 copy");
+        assert_eq!(copy(OsStr::from_bytes(b"\xff\n%.x"), 1, false).as_bytes(), b"\xff\n% copy.x");
+    }
+
+    #[test]
+    fn a_long_name_is_cut_to_fit() {
+        let name = format!("{}.txt", "x".repeat(251));
+        assert_eq!(copy(os(&name), 2, false), *format!("{} copy 2.txt", "x".repeat(244)));
+        // Between two letters, not inside one: 125 of the two-byte letters fit.
+        assert_eq!(copy(os(&"é".repeat(127)), 1, true), *format!("{} copy", "é".repeat(125)));
+        // An "extension" that leaves no room is part of the name.
+        assert_eq!(copy(os(&format!("a.{}", "x".repeat(253))), 1, false), *format!("a.{} copy", "x".repeat(248)));
+        assert_eq!(copy(OsStr::from_bytes(&[0x80; 255]), 1, false).len(), 255);
+        assert_eq!(both(os(&name), 1, false), *name);
+    }
+
+    #[test]
+    fn free_skips_what_is_there() {
+        let dir = std::env::temp_dir().join(format!("file-explorer-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let free = || free(&dir, |n| copy(os("a.txt"), n, false));
+        assert_eq!(free(), dir.join("a copy.txt"));
+        std::fs::write(dir.join("a copy.txt"), "").unwrap();
+        std::os::unix::fs::symlink("gone", dir.join("a copy 2.txt")).unwrap();
+        assert_eq!(free(), dir.join("a copy 3.txt"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn problems() {
+        for bad in ["", ".", "..", "a/b", "/", "a\0b", &"x".repeat(256)] {
+            assert!(problem(os(bad)).is_some(), "{bad:?}");
+        }
+        for good in ["a", "...", ".a", "-rf", "a\nb", "%", " ", &"x".repeat(255)] {
+            assert_eq!(problem(os(good)), None, "{good:?}");
+        }
+        assert_eq!(problem(OsStr::from_bytes(b"\xff")), None);
+    }
+}
