@@ -12,7 +12,7 @@ use eframe::egui::{self, FontId, Rect, pos2};
 use rustop_common::dialog::files::{self, bytes_text, places};
 use rustop_common::{MARGIN, cur};
 
-use super::{App, SLOW};
+use super::{App, FAILED, SLOW};
 use crate::cmd::Cmd;
 use crate::pane::Pane;
 use crate::place::Place;
@@ -37,20 +37,29 @@ impl Device {
     }
 }
 
-/// UDisks2's volumes, without the system's own but `/`, then the mounts it does not know, each mount point once.
+/// UDisks2's volumes that the system does not run from, those plugged in before the computer's own; then the mounts it
+/// does not know, each mount point once.
 pub(super) fn devices(volumes: &[Volume], mounts: &[places::Place]) -> Vec<Device> {
-    let wanted = |v: &&Volume| !v.system || v.mount.as_ref().is_some_and(|at| at == Path::new("/") || places::is_removable(at));
     let known = |v: &Volume| {
         let mounted = v.mount.as_ref().map(|at| places::Place { name: v.name.clone(), path: at.clone() });
         Device { name: v.name.clone(), mounted, volume: Some(v.clone()) }
     };
-    let mut found: Vec<Device> = volumes.iter().filter(wanted).map(known).collect();
+    let mut found: Vec<Device> = volumes.iter().filter(|v| !v.in_use_by_system).map(known).collect();
+    found.sort_by_key(|device| device.volume.as_ref().is_some_and(|v| v.system));
     for mount in mounts {
         if !found.iter().any(|device| device.mounted.as_ref().is_some_and(|at| at.path == mount.path)) {
             found.push(Device { name: mount.name.clone(), mounted: Some(mount.clone()), volume: None });
         }
     }
     found
+}
+
+/// Something is being done to a volume.
+pub(super) struct Busy {
+    id: String,
+    drive: Option<String>,
+    /// What, in words.
+    doing: String,
 }
 
 /// Where a volume is to be shown once it is mounted.
@@ -83,8 +92,7 @@ pub struct Devices {
     spaces: HashMap<PathBuf, (u64, u64)>,
     /// The paths whose space is being asked for. On a mount that hangs one stays here, and is not asked for again.
     pub(super) asking: HashSet<PathBuf>,
-    /// The volumes that something is being done to, by id, and what, in words.
-    pub(super) busy: Vec<(String, String)>,
+    pub(super) busy: Vec<Busy>,
     /// The folder whose free space the status row asked for last, with which listing of it, and when.
     pub(super) asked: Option<(PathBuf, Instant, Instant)>,
     /// The last answer to that.
@@ -123,8 +131,9 @@ impl Devices {
         self.spaces.get(mount).copied()
     }
 
-    pub fn busy(&self, id: &str) -> bool {
-        self.busy.iter().any(|(busy, _)| busy == id)
+    /// Whether something is being done to it, or to another volume of its drive: an eject is of the whole drive.
+    pub fn busy(&self, volume: &Volume) -> bool {
+        self.busy.iter().any(|busy| busy.id == volume.id || volume.drive.is_some() && busy.drive == volume.drive)
     }
 
     /// Asks for the space of the volume a path is on, unless that is being asked: on a thread of its own, since a mount
@@ -168,8 +177,8 @@ impl Devices {
 
     /// What the right of the status row says: what is being done to a volume, else the free space of the pane's.
     pub fn text(&self, pane: &Pane) -> Option<String> {
-        if let Some((_, doing)) = self.busy.first() {
-            return Some(doing.clone());
+        if let Some(busy) = self.busy.first() {
+            return Some(busy.doing.clone());
         }
         let (path, free) = self.free.as_ref()?;
         // Until the answer for another folder is there the last one stays, or it would flicker at every step.
@@ -179,11 +188,11 @@ impl Devices {
 
     /// Does it on a thread of its own: it can wait for minutes, for a password or a slow stick.
     fn begin(&mut self, volume: Volume, act: Act, goal: Option<Goal>) {
-        if self.busy(&volume.id) {
+        if self.busy(&volume) {
             return;
         }
         let doing = if matches!(act, Act::Eject) { "Ejecting" } else { "Mounting" };
-        self.busy.push((volume.id.clone(), format!("{doing} {}…", volume.name)));
+        self.busy.push(Busy { id: volume.id.clone(), drive: volume.drive.clone(), doing: format!("{doing} {}…", volume.name) });
         let (acts, tell) = (self.act.clone(), self.teller());
         std::thread::spawn(move || {
             let result = acts(&volume, act);
@@ -222,10 +231,12 @@ impl App {
 
     /// The sidebar was read again.
     pub(super) fn sidebar_read(&mut self, listed: files::Sidebar) {
-        let before = std::mem::replace(&mut self.sidebar.listed, listed).devices;
-        let mounts = &self.sidebar.listed.devices;
-        self.devices.listed = devices(&self.devices.volumes, mounts);
-        let gone: Vec<_> = before.into_iter().filter(|was| !mounts.iter().any(|at| at.path == was.path)).collect();
+        self.sidebar.listed = listed;
+        // (A volume that UDisks2 does not tell of for a moment is still among the mounts.)
+        let now = devices(&self.devices.volumes, &self.sidebar.listed.devices);
+        let before = std::mem::replace(&mut self.devices.listed, now);
+        let is_mounted = |path: &Path| self.devices.listed.iter().any(|device| device.mounted.as_ref().is_some_and(|at| at.path == path));
+        let gone: Vec<_> = before.into_iter().filter_map(|device| device.mounted).filter(|was| !is_mounted(&was.path)).collect();
         self.leave(&gone);
         let mounted: Vec<PathBuf> = self.devices.listed.iter().filter_map(|device| Some(device.mounted.as_ref()?.path.clone())).collect();
         self.devices.spaces.retain(|path, _| mounted.contains(path));
@@ -248,19 +259,33 @@ impl App {
             }
         }
         let Some(name) = left else { return };
+        let failure = self.failure();
         if here {
             self.arrived();
         } else {
             self.list(Pane::loading);
         }
-        self.say(format!("{name} is no longer mounted"));
+        self.said = failure;
+        self.say_after(format!("{name} is no longer mounted"));
+    }
+
+    /// Why something could not be done to a volume, while the status row says so.
+    fn failure(&self) -> Option<(String, Instant)> {
+        self.said.clone().filter(|(_, when)| self.news == FAILED && when.elapsed() < FAILED)
+    }
+
+    /// Says what came of a mount that is gone, but not in place of why an eject failed half-way.
+    pub(super) fn say_after(&mut self, what: String) {
+        if self.failure().is_none() {
+            self.say(what);
+        }
     }
 
     /// Where a pane goes whose folder is gone: `nearest`, what is left of the way to it, or Home if the mount it was on
     /// is gone.
     pub(super) fn instead(&self, gone: &Place, nearest: PathBuf) -> PathBuf {
         let on = |mount: &places::Place| gone.folder().is_some_and(|folder| folder.starts_with(&mount.path)) && !nearest.starts_with(&mount.path);
-        if self.sidebar.listed.devices.iter().any(on) { self.roots.home.clone() } else { nearest }
+        if self.devices.listed.iter().filter_map(|device| device.mounted.as_ref()).any(on) { self.roots.home.clone() } else { nearest }
     }
 
     pub(super) fn open_volume(&mut self, id: &str, tab: bool) {
@@ -281,10 +306,13 @@ impl App {
     }
 
     fn acted(&mut self, volume: &Volume, goal: Option<Goal>, result: Result<Done, String>) {
-        self.devices.busy.retain(|(id, _)| *id != volume.id);
+        self.devices.busy.retain(|busy| busy.id != volume.id);
         let name = &volume.name;
         match result {
-            Err(error) => self.say(error),
+            Err(error) => {
+                self.say(error);
+                self.news = FAILED;
+            }
             Ok(Done::Mounted(at)) => {
                 let pane = self.tabs.pane();
                 match goal {
@@ -298,8 +326,9 @@ impl App {
             Ok(done) => {
                 // Now, and not when the mounts are read again: that would be said in place of this.
                 let whole = done == Done::Ejected && volume.drive.is_some();
-                let with = self.devices.volumes.iter().filter(|other| other.id == volume.id || whole && other.drive == volume.drive);
-                let gone: Vec<_> = with.filter_map(|other| Some(places::Place { name: other.name.clone(), path: other.mount.clone()? })).collect();
+                // As it was: by now it can be known to be unmounted.
+                let others = self.devices.volumes.iter().filter(|other| whole && other.drive == volume.drive);
+                let gone: Vec<_> = std::iter::once(volume).chain(others).filter_map(|other| Some(places::Place { name: other.name.clone(), path: other.mount.clone()? })).collect();
                 self.leave(&gone);
                 self.say(if done == Done::Ejected { format!("{name} is safe to remove") } else { format!("{name} is unmounted") });
             }

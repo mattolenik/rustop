@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 fn volume(name: &str, mount: Option<&Path>) -> Volume {
-    Volume { id: format!("/{name}"), name: name.into(), device: format!("/dev/{name}"), mount: mount.map(Path::to_owned), size: 1, locked: false, system: false, ejectable: true, can_power_off: false, in_use_by_system: false, drive: Some("/drive".into()) }
+    Volume { id: format!("/{name}"), name: name.into(), device: format!("/dev/{name}"), mount: mount.map(Path::to_owned), size: 1, locked: false, system: false, ejectable: true, can_power_off: false, in_use_by_system: false, drive: Some(format!("/drive of {name}")) }
 }
 
 fn mount(name: &str, path: &Path) -> places::Place {
@@ -66,9 +66,10 @@ impl Standin {
 fn what_is_listed_and_what_has_an_eject_button() {
     let system = |name: &str, at: Option<&str>| Volume { system: true, ejectable: false, ..volume(name, at.map(Path::new)) };
     let volumes = [
+        system("windows", None),
         Volume { in_use_by_system: true, ..system("root", Some("/")) },
         Volume { in_use_by_system: true, ..system("boot", Some("/boot")) },
-        system("windows", None),
+        Volume { locked: true, ..system("vault", None) },
         system("data", Some("/mnt/data")),
         volume("stick", Some("/run/media/m/stick".as_ref())),
         volume("card", None),
@@ -78,7 +79,7 @@ fn what_is_listed_and_what_has_an_eject_button() {
     ];
     let mounts = [mount("stick", "/run/media/m/stick".as_ref()), mount("nas", "/home/m/nas".as_ref())];
     let found: Vec<_> = devices(&volumes, &mounts).into_iter().map(|d| (d.name.clone(), d.mounted.is_some(), d.can_eject())).collect();
-    let want = [("root", true, false), ("data", true, true), ("stick", true, true), ("card", false, true), ("fixed", false, false), ("srv", true, false), ("secret", false, true), ("nas", true, false)];
+    let want = [("stick", true, true), ("card", false, true), ("fixed", false, false), ("secret", false, true), ("windows", false, false), ("vault", false, false), ("data", true, true), ("nas", true, false)];
     assert_eq!(found, want.map(|(name, mounted, eject)| (name.to_string(), mounted, eject)));
     // Without UDisks2, what is mounted.
     assert_eq!(devices(&[], &mounts).len(), 2);
@@ -137,26 +138,31 @@ fn a_click_mounts_and_shows_it() {
 }
 
 #[test]
-fn eject_leaves_the_volume_first() {
-    let mut w = Window::new("ejects", &["sub/deep"]);
+fn panes_leave_what_was_ejected() {
+    let mut w = Window::new("ejects", &[]);
     let udisks = Standin::new(&mut w);
     let (sub, deep) = (w.home.join("sub"), w.home.join("sub/deep"));
-    let plugged = || vec![volume("stick", Some(&deep)), Volume { in_use_by_system: true, ..volume("disk", Some(&sub)) }];
-    plug(&mut w, plugged(), &[]);
+    plug(&mut w, vec![volume("stick", Some(&deep))], &[mount("disk", &sub)]);
     assert_eq!(w.find("Eject disk"), None);
     let click = |w: &mut Window| w.click("Eject stick", PointerButton::Primary, NONE);
     // Refused: everything is as it was.
     click(&mut w);
     assert_eq!(w.app.devices.text(w.app.tabs.pane()).as_deref(), Some("Ejecting stick…"));
+    // Nothing is opened by a click meanwhile, on the button or beside it.
     click(&mut w);
+    w.click("stick", PointerButton::Primary, NONE);
+    assert_eq!(w.shown(), at("", &[]));
     udisks.answer(&mut w, Err("target is busy".into()));
-    assert_eq!((said(&w), w.shown(), udisks.asked()), (Some("target is busy"), at("sub/deep", &[]), vec!["eject stick".into()]));
+    assert_eq!((said(&w), w.shown(), udisks.asked()), (Some("target is busy"), at("", &[]), vec!["eject stick".into()]));
+    w.run(Cmd::Go(Place::Folder(deep.clone())));
     // Only what is out is said to be safe.
     click(&mut w);
     udisks.answer(&mut w, Ok(Done::Unmounted));
     assert_eq!((said(&w), w.shown()), (Some("stick is unmounted"), at("", &[])));
     w.run(Cmd::Go(Place::Folder(deep.clone())));
     click(&mut w);
+    // What there is can be heard of before how it ended.
+    w.app.devices.volumes[0].mount = None;
     udisks.answer(&mut w, Ok(Done::Ejected));
     assert_eq!((said(&w), w.shown()), (Some("stick is safe to remove"), at("", &[])));
     // What is read of the mounts after that says no more.
@@ -225,4 +231,70 @@ fn the_free_space_follows_the_place() {
     // Recent is on no volume.
     w.app.run(Cmd::Go(Place::Trash));
     assert_eq!(text(&mut w), None);
+}
+
+#[test]
+fn a_drive_is_ejected_once() {
+    let mut w = Window::new("one-drive", &[]);
+    let udisks = Standin::new(&mut w);
+    let on = |name: &str, drive: Option<&str>, mount: Option<&Path>| Volume { drive: drive.map(str::to_owned), ..volume(name, mount) };
+    let deep = w.home.join("sub/deep");
+    plug(&mut w, vec![on("a", Some("/x"), Some(&deep)), on("b", Some("/x"), None), on("c", None, None), on("d", None, None)], &[]);
+    w.click("Eject a", PointerButton::Primary, NONE);
+    w.click("Eject b", PointerButton::Primary, NONE);
+    w.click("b", PointerButton::Primary, NONE);
+    udisks.answer(&mut w, Ok(Done::Ejected));
+    assert_eq!(udisks.asked(), ["eject a"]);
+    // Two that name no drive are not on one.
+    w.click("Eject c", PointerButton::Primary, NONE);
+    w.click("Eject d", PointerButton::Primary, NONE);
+    udisks.answer.send(Ok(Done::Ejected)).unwrap();
+    udisks.answer(&mut w, Ok(Done::Ejected));
+    let mut asked = udisks.asked();
+    asked.sort();
+    assert_eq!(asked, ["eject c", "eject d"]);
+}
+
+#[test]
+fn why_an_eject_failed_half_way_stays() {
+    let mut w = Window::new("half-way", &["sub/deep"]);
+    let udisks = Standin::new(&mut w);
+    let deep = w.home.join("sub/deep");
+    for heard_first in [false, true] {
+        plug(&mut w, vec![volume("stick", Some(&deep))], &[]);
+        w.run(Cmd::Go(Place::Folder(deep.clone())));
+        w.click("Eject stick", PointerButton::Primary, NONE);
+        udisks.answer(&mut w, Err("it can't be turned off".into()));
+        // Unmounted it was: the panes leave, and the reason is still what is said.
+        if heard_first {
+            w.app.gone(Place::Folder(deep.clone()), "No such file".into(), w.home.join("sub"));
+        }
+        plug(&mut w, vec![volume("stick", None)], &[]);
+        assert_eq!((said(&w), w.shown()), (Some("it can't be turned off"), at("", &[])));
+    }
+    // Longer than other news, but not for ever.
+    let ago = |w: &mut Window, seconds: u64| {
+        w.app.said.as_mut().unwrap().1 = Instant::now().checked_sub(Duration::from_secs(seconds)).unwrap();
+        w.draw(Vec::new(), NONE);
+        w.app.said.is_some()
+    };
+    assert!(ago(&mut w, 7) && !ago(&mut w, 9));
+    w.app.say("something".into());
+    assert!(!ago(&mut w, 3));
+}
+
+#[test]
+fn a_held_button_stays_its_volume_s() {
+    let mut w = Window::new("held", &[]);
+    let udisks = Standin::new(&mut w);
+    plug(&mut w, vec![volume("b", None)], &[]);
+    let button = w.find("Eject b").unwrap().center();
+    w.button(button, PointerButton::Primary, true, NONE);
+    // Another is plugged in, and is where the pointer is now.
+    plug(&mut w, vec![volume("a", None), volume("b", None)], &[]);
+    w.draw(Vec::new(), NONE);
+    w.button(button, PointerButton::Primary, false, NONE);
+    // egui has the click go to what was pressed, wherever that is by now.
+    udisks.answer(&mut w, Ok(Done::Ejected));
+    assert_eq!(udisks.asked(), ["eject b"]);
 }

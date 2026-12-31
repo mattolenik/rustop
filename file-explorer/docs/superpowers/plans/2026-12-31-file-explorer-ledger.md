@@ -476,8 +476,11 @@ Not checked: groups in the column view on screen; a search on a mount that hangs
 ## Task 16: Volumes in the window
 
 Decisions
-- **What is listed** (`ui/devices.rs`, `devices`): UDisks2's volumes without the system's own (`HintSystem`) but `/` and those mounted under `/run/media`, `/media`, `/mnt`; then the mounts of mountinfo that these do not have. Without UDisks2 only the latter. A locked partition of a fixed disk is so not listed.
-- **One source for "mounted" that can go away: mountinfo's list.** When a mount is no longer in it, panes in any tab with a folder or a search under it go Home ("backup is no longer mounted"). UDisks2 failing to answer for a moment so moves nobody. If the mount point's folder is reported gone first, `App::gone` goes Home too, not to `/run/media/matt`.
+- **What is listed** (`ui/devices.rs`, `devices`; the coordinator's ruling, in place of the brief's rule): UDisks2's volumes without those with `in_use_by_system`, the removable ones first, then the computer's own (`HintSystem`), mounted or not, locked or not; then the mounts of mountinfo that these do not have. Without UDisks2 only the latter. `/` is so not listed; Places does not have it either: Up and the crumbs lead there.
+- When a mount point of the listed devices is no longer among them, panes in any tab with a folder or a search under it go Home ("backup is no longer mounted"). UDisks2 failing to answer for a moment moves nobody: such a mount is in mountinfo's list too. If the mount point's folder is reported gone first, `App::gone` goes Home as well, not to `/run/media/matt`.
+- **A volume is busy with its whole drive**: while one is ejected or mounted, ⏏ and clicks on the others of its drive do nothing. The clicks are taken all the same, so none falls through to the row.
+- Why an action failed is said for 8 s (`App::news`), and what follows from a half-done eject (panes leaving, "is gone") is not said in place of it (`App::say_after`).
+- Device rows and their ⏏ are known to egui by the volume's id, not by their place in the list.
 - After an unmount or eject of the window's own the panes leave at once, so that the status row ends with how it went: "is safe to remove" only for `Done::Ejected`, else "is unmounted".
 - A click on an unmounted volume shows it once mounted, if the pane still has the focus and the same place; else "backup is mounted" is all. Ctrl or the middle button: a tab. While something is done to a volume the right of the status row says so ("Ejecting backup…") in place of the free space, and its ⏏ and clicks do nothing.
 - Changes are looked at 300 ms after the first of a burst (not after the last: a steady stream would never be looked at).
@@ -498,9 +501,9 @@ For the merge
 Limits
 - `shortcut:` a locked volume only says "is locked"; the unlock sheet belongs in `App::open_volume`.
 - A mount UDisks2 does not know (sshfs, NFS) appears and goes only when the window gets the focus.
-- A volume mounted elsewhere (`/srv`, `~/disk`) and unmounted there leaves the pane on the empty folder.
+- A volume mounted elsewhere (`/srv`, `~/disk`) is `in_use_by_system`, so it is not listed, and a pane on it stays on the empty folder when it is unmounted.
 - Closing the window while it ejects: the call that runs is finished by UDisks2, those after it (eject, power off) are not made.
 
-Looked at off screen, dark and light: the real list (`/` only) and its free space; ⏏, bars, a locked and an unmounted volume, their hover texts and an unplugging, from a stand-in for UDisks2 on a bus of its own that only lists; 700×500, 1100×700 and tiled at 5120 px. 0 % idle.
+Looked at off screen, dark and light: the real list (a locked partition of a fixed disk) and its free space; ⏏, bars, a locked and an unmounted volume, their hover texts and an unplugging, from a stand-in for UDisks2 on a bus of its own that only lists; 700×500, 1100×700 and tiled at 5120 px. 0 % idle.
 
 Not checked: **no `Mount`, `Unmount`, `Unlock`, `Lock`, `Eject` or `PowerOff` was called, and no device was clicked on screen**: what a click does is tested with canned answers. A real stick, polkit's question, a mount that hangs.

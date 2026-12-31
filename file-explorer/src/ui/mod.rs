@@ -56,6 +56,8 @@ const HEADER: f32 = 25.0;
 const SLOW: Duration = Duration::from_millis(300);
 /// How long the status row says what just happened.
 const NEWS: Duration = Duration::from_secs(2);
+/// How long it says why something could not be done to a volume: UDisks2's sentences are long.
+const FAILED: Duration = Duration::from_secs(8);
 /// So many points on a touchpad are one icon size.
 const PINCH: f32 = 60.0;
 
@@ -95,6 +97,8 @@ pub struct App {
     searches: search::Searches,
     /// The volumes, and the free space.
     devices: devices::Devices,
+    /// How long the status row says what it says now.
+    news: Duration,
 }
 
 /// Of a pane.
@@ -169,7 +173,7 @@ impl App {
         let devices = devices::Devices::new(&ctx);
         let saver = Saver::new(roots.state.clone());
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS };
         app.ask(Req::Sidebar); // first: a folder can take long
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
@@ -392,7 +396,7 @@ impl App {
 
     /// For the status row, while it is news.
     fn say(&mut self, what: String) {
-        self.said = Some((what, Instant::now()));
+        (self.said, self.news) = (Some((what, Instant::now())), NEWS);
     }
 
     fn ask(&self, req: Req) {
@@ -522,7 +526,7 @@ impl App {
         }
         if left {
             self.list(Pane::loading);
-            self.say(format!("{} is gone", place.title()));
+            self.say_after(format!("{} is gone", place.title()));
         }
     }
 
@@ -895,11 +899,11 @@ impl App {
         let t = cur();
         let mut cmds = Vec::new();
         let more = menu::main(self);
-        if self.said.as_ref().is_some_and(|(_, when)| when.elapsed() >= NEWS) {
+        if self.said.as_ref().is_some_and(|(_, when)| when.elapsed() >= self.news) {
             self.said = None;
         }
         if let Some((_, when)) = &self.said {
-            ui.ctx().request_repaint_after(NEWS.saturating_sub(when.elapsed())); // to take it away
+            ui.ctx().request_repaint_after(self.news.saturating_sub(when.elapsed())); // to take it away
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.bg)).show(ui, |ui| {
             let line = Stroke::new(1.0, t.surface);

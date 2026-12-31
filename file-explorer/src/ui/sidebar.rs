@@ -146,8 +146,15 @@ fn device_row(ui: &mut egui::Ui, icons: &mut Icons, devices: &Devices, device: &
         _ => "drive-harddisk",
     };
     let can_eject = device.can_eject();
-    let row = row_with(ui, icons, &[icon.into(), "drive-harddisk".into()], &device.name, here, Sense::click(), if can_eject { EJECT } else { 0.0 });
+    // Known by the volume, not by its place in the list: that can change while the button is held.
+    let key = volume.map(|volume| volume.id.as_ref()).or(device.mounted.as_ref().map(|at| at.path.as_os_str()));
+    let id = Id::unique(("file-explorer device", key));
+    let names = [icon.into(), "drive-harddisk".into()];
+    let row = ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| row_with(ui, icons, &names, &device.name, here, Sense::click(), if can_eject { EJECT } else { 0.0 })).inner;
+    let busy = volume.is_some_and(|volume| devices.busy(volume));
     match (&device.mounted, volume) {
+        // Reading from it now could keep it from being ejected.
+        _ if busy => {}
         (Some(at), _) => go(&row, Place::Folder(at.path.clone()), cmds),
         (None, Some(volume)) => cmds.extend(opened(&row).map(|tab| Cmd::OpenVolume { id: volume.id.clone(), tab })),
         (None, None) => {}
@@ -155,11 +162,10 @@ fn device_row(ui: &mut egui::Ui, icons: &mut Icons, devices: &Devices, device: &
     let t = cur();
     let rect = row.rect;
     if let Some(volume) = volume.filter(|_| can_eject) {
-        let busy = devices.busy(&volume.id);
         let button = Rect::from_min_max(pos2(rect.right() - EJECT, rect.top()), rect.max);
         let tip = format!("{} {}", if volume.ejectable || volume.can_power_off { "Eject" } else { "Unmount" }, device.name);
-        // Over the row: a click on it is not one on the row.
-        let eject = ui.interact(button, row.id.with("eject"), if busy { Sense::hover() } else { Sense::click() });
+        // Over the row: a click on it is not one on the row. While busy too, so it takes the click and does nothing.
+        let eject = ui.interact(button, id.with("eject"), Sense::click());
         eject.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !busy, &tip));
         let on = !busy && (eject.hovered() || eject.has_focus());
         let fill = if here || on { t.raised } else { t.bg };
@@ -167,7 +173,7 @@ fn device_row(ui: &mut egui::Ui, icons: &mut Icons, devices: &Devices, device: &
             ui.painter().rect_filled(button, 5.0, fill);
         }
         eject_icon(ui.painter(), button.center(), if busy { t.faint } else { t.on(fill, if on { t.text } else { t.subtle }) });
-        if eject.on_hover_text(tip).clicked() {
+        if eject.on_hover_text(tip).clicked() && !busy {
             cmds.push(Cmd::Eject(volume.id.clone()));
         }
     }
