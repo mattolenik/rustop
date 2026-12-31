@@ -464,7 +464,16 @@ pub fn name_field(ui: &mut egui::Ui, field: Id, name: &mut Renaming, at: At) -> 
         Some(rect) => {
             let scope = ui.scope(|ui| {
                 frame::outline(ui);
-                ui.add_enabled_ui(!waits, |ui| ui.put(rect, edit)).inner
+                // What is selected of the name is as strong as the rest of it: the house's hue on `raised` reads fainter.
+                // egui outlines the field in the same colour, so the house's outline is painted over that.
+                let (t, outline) = (rustop_common::cur(), ui.visuals().selection.stroke);
+                ui.visuals_mut().selection.stroke.color = t.on(t.raised, t.text);
+                let field = ui.add_enabled_ui(!waits, |ui| ui.put(rect, edit)).inner;
+                if field.has_focus() {
+                    let state = ui.visuals().widgets.active;
+                    ui.painter().rect_stroke(field.rect.expand(state.expansion), state.corner_radius, outline, egui::StrokeKind::Inside);
+                }
+                field
             });
             scope.inner
         }

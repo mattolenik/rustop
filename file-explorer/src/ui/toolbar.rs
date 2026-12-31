@@ -71,7 +71,8 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
     });
 }
 
-/// A button for each view, from the right; the one shown is in the accent.
+/// A button for each view, from the right; the one shown is filled with the accent, as the mode that is on is in
+/// system-settings (`theme-panel`'s `switch`): `accent` is readable on `bg`, so `bg` is on it.
 fn views(ui: &mut egui::Ui, pane: &Pane, cmds: &mut Vec<Cmd>) {
     let lines: [&[(f32, f32)]; 3] = [&[(-6.0, -4.5), (6.0, -4.5)], &[(-6.0, 0.0), (6.0, 0.0)], &[(-6.0, 4.5), (6.0, 4.5)]];
     let square = |x: f32, y: f32| [(x, y), (x + 4.5, y), (x + 4.5, y + 4.5), (x, y + 4.5), (x, y)];
@@ -84,7 +85,7 @@ fn views(ui: &mut egui::Ui, pane: &Pane, cmds: &mut Vec<Cmd>) {
                 let t = rustop_common::cur();
                 let widgets = &mut ui.visuals_mut().widgets;
                 for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
-                    state.fg_stroke.color = t.on(state.weak_bg_fill, t.accent);
+                    (state.weak_bg_fill, state.fg_stroke.color) = (t.accent, t.bg);
                 }
             }
             // Columns are of folders.

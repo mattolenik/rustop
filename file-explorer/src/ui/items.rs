@@ -133,10 +133,11 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         ui.data_mut(|d| d.insert_temp(by_keys, false));
     }
 
-    // What was cut is faint: half of it is the background's. So is what is being dragged.
+    // What was cut is faint: half of it is the background's, or less where its name could then not be read. So is
+    // what is being dragged.
     let (cut, dragged) = (super::clip::cut(ui.ctx()), super::drag::dragged(ui.ctx()));
     for d in drawn.iter().filter(|d| pane.entries().get(d.index).is_some_and(|e| cut.contains(&e.path) || dragged.contains(&e.path))) {
-        ui.painter().rect_filled(d.rect, 0.0, t.bg.gamma_multiply(0.5));
+        ui.painter().rect_filled(d.rect, 0.0, t.bg.gamma_multiply(faint(&t)));
     }
 
     // The empty space first: the items are over it. Neither is focusable: the arrow keys go
@@ -245,6 +246,12 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         ui.ctx().request_repaint();
     }
     cmds
+}
+
+/// How much of a faint item is the background's: half, or the most that leaves the scheme's text readable on it.
+fn faint(t: &rustop_common::Palette) -> f32 {
+    let readable = |by: &f32| rustop_common::contrast(t.text.lerp_to_gamma(t.bg, *by), t.bg) >= rustop_common::FLOOR;
+    [0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2].into_iter().find(readable).unwrap_or(0.15)
 }
 
 /// A click on an item: it is selected as the keys held say, and opened by the second of two, or by one if that is set.

@@ -908,6 +908,10 @@ impl App {
             let ink = if focused { t.accent } else { t.dim };
             rustop_common::clipped(ui, at, header.width() - 2.0 * MARGIN, &title(pane.place(), &self.roots.home), 12.0, ink);
             ui.painter().hline(header.x_range(), header.bottom(), Stroke::new(1.0, t.surface));
+            // Which of the two has the keys is said by more than a hue.
+            if focused {
+                ui.painter().hline(header.x_range(), header.bottom() - 0.5, Stroke::new(2.0, t.accent));
+            }
         }
         if *pane.place() == Place::Trash {
             let strip;

@@ -58,7 +58,9 @@ fn row_with(ui: &mut egui::Ui, icons: &mut Icons, icon: &[String], name: &str, h
     let row = files::place_row(ui, name, here, sense, ICON + GAP, after);
     let square = Rect::from_min_size(row.rect.left_center() + vec2(8.0, -ICON / 2.0), vec2(ICON, ICON));
     let t = cur();
-    icons.paint(ui, icon, square, true, if here { t.on(t.raised, t.accent) } else { t.subtle });
+    // On the fill that `place_row` gave the row.
+    let fill = if here { t.raised } else if row.hovered() || row.has_focus() { t.surface } else { t.bg };
+    icons.paint(ui, icon, square, true, t.on(fill, if here { t.accent } else { t.subtle }));
     row
 }
 
