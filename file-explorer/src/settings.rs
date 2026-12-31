@@ -160,8 +160,12 @@ impl Settings {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             read => read?,
         };
-        // A link to it, as a dotfiles folder has it, stays one.
-        write_atomic(&file.canonicalize().unwrap_or(file), self.print_over(&old))
+        // A link to it, as a dotfiles folder has it, stays one; one that leads nowhere is no place to write to.
+        let target = match file.canonicalize() {
+            Err(e) if file.is_symlink() => return Err(e),
+            target => target.unwrap_or(file),
+        };
+        write_atomic(&target, self.print_over(&old))
     }
 
     /// What new panes begin with.
@@ -324,6 +328,10 @@ mod tests {
         std::fs::write(&file, b"# \xff\n").unwrap();
         assert!(other().save(&config).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"# \xff\n");
+        // Nor is a link that leads nowhere replaced.
+        std::fs::remove_file(config.join("dotfile")).unwrap();
+        assert!(other().save(&config).is_err());
+        assert!(file.is_symlink() && !config.join("dotfile").exists());
         std::fs::remove_dir_all(&config).unwrap();
     }
 

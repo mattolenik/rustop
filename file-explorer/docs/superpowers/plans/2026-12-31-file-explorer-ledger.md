@@ -102,13 +102,13 @@ Not checked: the Menu key off screen (Shift+F10 was; the Menu key in a test); a 
 
 Decisions
 - **What was one per window is the pane's now**: `Pane::{id, scroll, asked, counting, filtering, starting}`. `Pane::id()` lives as long as the pane; the worker, egui's ids and the tabs' row go by it, so a pane keeps its scroll position through tab changes, reordering and unsplitting.
-- **The focus.** `App::focus_pressed` runs before the keys: any press in a pane gives it the focus, the side buttons too, unless a menu lies over it. A command from a pane without a press (a header reached with Tab) also focuses it first. `Area::keys` tells `items::interact` whether the pane has the keys. Changing pane or tab closes the path field and takes the keyboard from a text field.
+- **The focus.** `App::focus_pressed` runs before the keys: any press in a pane gives it the focus, the side buttons too, unless a menu lies over it. A command from a pane without a press (a header reached with Tab) also focuses it first. `Area::keys` tells `items::interact` whether the pane has the keys. Changing pane or tab closes the path field and takes the keyboard from whatever widget had it. Tab goes from one pane into the other, and the pane's focus follows it (`App::pane_with_keyboard`, by where the widget is): what has the keyboard is never in the pane without the focus.
 - **Each pane keeps its own filter field, shown while its filter is on**, also without the focus. If the field went with the focus, the press that brings the focus back would move the rows under the pointer. Only the focused pane's takes Ctrl+I and Escape.
 - **Split** leaves the focus where it is, so F3 twice changes nothing. The two panes are equal halves: the line between them is not dragged.
 - **Listing.** Only the panes of the active tab are watched; every pane of a tab is read again when the tab is shown, and keeps what it had meanwhile. A listing goes to every pane that shows the place, in any tab. A folder that goes away moves every pane that showed it.
 - **The worker's queue** (in place of `coalesce`): `Req::List(pane, place)` replaces that pane's earlier one only, `Req::Count(pane, dirs)` lasts until that pane's next `List`, one listing serves all panes waiting for the place, and `Locate` and `Bookmarks` are each done. A request that must not be dropped joins those two in `Queue::add`.
 - **Launch**: a tab a path, the first one shown. `Req::Locate` (in place of a `Find` with an empty text) asks what each is.
-- **Bookmarks** are changed by path, not by index, since another program may have written the file. The sidebar is read again at start, after a change, and when the window gets the focus. A rename is kept when the field is left by a click elsewhere; Escape gives it up. A failure is said in the status row.
+- **Bookmarks** are changed by path, not by index, since another program may have written the file. The sidebar is read again at start, after a change, and when the window gets the focus. A rename is kept when the field is left by a click elsewhere; Escape gives it up, and a name left as it was is not written. A failure is said in the status row.
 - **Remembered.** `Saver` is a thread of its own that writes at most once a second, and what is left when it is dropped. The session is the folder of each tab's focused pane; a split, the active tab, and places that are no folders are not kept. It is always written, and read only with `restore_session`. Closing the last tab with Ctrl+W leaves a session of that one tab.
 - Defaults the spec does not give: `restore_session` off, `thumbnail_limit_mb` 100, the sidebar 180 px.
 - Ctrl+W in a text field deletes a word (egui's), and closes no tab. A crumb's ▸ stands between two crumbs, so the last crumb has none: its folders are in the view. The menu lists hidden folders when the pane shows them.
@@ -121,7 +121,7 @@ Interfaces beyond the plan, or changed
 - `Cmd` also has `OpenTab(Place)`, `CloseTabAt`, `MoveTab`, `OpenInOther`, `RenameBookmark`, `EditBookmarks(worker::Edit)`, `ListFolders`.
 - `Scroll` moved to `pane.rs`; `items::interact` and `list::show` no longer take it.
 - `rustop-common`, published: `dialog::files::{Roots, Sidebar, sidebar, bookmark, edit_bookmarks, nearest, place_row, section_title}`, `places::{rename_bookmark, move_bookmark}`. `crumbs` has a third argument, called for each arrow; the picker passes `None`.
-- The `Window` of `ui/mod.rs`'s tests has `click(label, button, modifiers)`, `find(label)` (by what a screen reader is told), `tabs()`, `size` and `asked` (viewport commands).
+- The window's tests are in `ui/tests.rs`; their `Window` has `click(label, button, modifiers)`, `find(label)` (by what a screen reader is told), `tabs()`, `size` and `asked` (viewport commands).
 
 Limits
 - In a split narrower than about 700 px the list's later cells are cut off (Task 5's columns).

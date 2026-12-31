@@ -813,3 +813,80 @@ fn a_crumb_s_arrow_lists_its_folders() {
     w.click("other", PointerButton::Primary, NONE);
     assert_eq!((w.shown(), w.menu_open()), (at("other", &[]), false));
 }
+
+#[test]
+fn the_pane_s_focus_follows_the_keyboard() {
+    let mut w = Window::new("follow", &["sub"]);
+    w.press(CTRL, Key::I);
+    w.press(NONE, Key::F3);
+    w.press(NONE, Key::F6);
+    w.press(CTRL, Key::I);
+    w.press(NONE, Key::F6);
+    let field = |w: &Window, i: usize| filter_id(w.app.tabs.shown().panes[i].id());
+    let focused = |w: &Window| w.app.ctx.memory(|m| m.focused());
+    let filters = |w: &Window| w.app.tabs.shown().panes.iter().map(|pane| (pane.filter().to_owned(), pane.filtering)).collect::<Vec<_>>();
+    assert_eq!((w.app.tabs.shown().focused, focused(&w)), (0, None));
+
+    // Tab from field to field: the pane it is in has the focus, and Escape is that pane's.
+    let tab_to = |w: &mut Window, mods: Modifiers, id: egui::Id| {
+        for _ in 0..30 {
+            w.press(mods, Key::Tab);
+            if focused(w) == Some(id) {
+                return;
+            }
+        }
+        panic!("Tab does not reach it");
+    };
+    let (left, right) = (field(&w, 0), field(&w, 1));
+    tab_to(&mut w, NONE, right);
+    assert_eq!(w.app.tabs.shown().focused, 1);
+    w.type_text("deep");
+    assert_eq!((filters(&w), w.names()), (vec![("".into(), true), ("deep".into(), true)], vec!["deep".to_string()]));
+    w.press(NONE, Key::Escape);
+    assert_eq!(filters(&w), [("".into(), true), ("".into(), false)]);
+    // And back.
+    tab_to(&mut w, Modifiers::SHIFT, left);
+    assert_eq!(w.app.tabs.shown().focused, 0);
+
+    // A header of the left pane: F6 takes the keyboard from it, so Enter is not its any more.
+    w.press(NONE, Key::Tab);
+    assert!(focused(&w).is_some_and(|id| id != left));
+    assert_eq!(w.app.tabs.shown().focused, 0);
+    w.press(NONE, Key::F6);
+    assert_eq!((w.app.tabs.shown().focused, focused(&w)), (1, None));
+    w.press(NONE, Key::Enter);
+    assert_eq!(w.app.tabs.shown().focused, 1);
+    assert!(w.app.tabs.shown().panes.iter().all(|pane| !pane.sort().descending));
+
+    // In a window so narrow that headers of the left pane are cut off, they are still its own.
+    w.size.x = 520.0;
+    w.draw(Vec::new(), NONE);
+    w.press(NONE, Key::F6);
+    tab_to(&mut w, NONE, left);
+    for _ in 0..4 {
+        w.press(NONE, Key::Tab);
+        assert_eq!(w.app.tabs.shown().focused, 0, "{:?}", focused(&w));
+    }
+}
+
+#[test]
+fn a_bookmark_s_name_left_as_it_was_is_not_written() {
+    let mut w = Window::new("unchanged", &["sub"]);
+    w.press(CTRL, Key::D);
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    for elsewhere in [false, true] {
+        w.run(Cmd::RenameBookmark(w.home.join("sub")));
+        w.draw(Vec::new(), NONE);
+        if elsewhere {
+            w.click_at(w.app.panes[0].center(), PointerButton::Primary, NONE);
+        } else {
+            w.press(NONE, Key::Enter);
+        }
+        assert!(w.app.sidebar.renaming.is_none());
+        // Its answer comes after that of an edit, had there been one.
+        w.app.sidebar.listed.bookmarks.clear();
+        w.app.ask(Req::Sidebar);
+        w.wait(|app| !app.sidebar.listed.bookmarks.is_empty());
+        assert_eq!(w.bookmarks(), "~/sub\n");
+    }
+}

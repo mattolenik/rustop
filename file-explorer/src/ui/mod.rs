@@ -331,11 +331,11 @@ impl App {
     }
 
     /// Another pane has the focus: the path being typed was the other one's, and so was the
-    /// keyboard, if a text field had it.
+    /// keyboard, whatever had it.
     fn elsewhere(&mut self) {
         self.location = None;
-        if let Some(field) = self.ctx.memory(|m| m.focused()).filter(|_| self.ctx.text_edit_focused()) {
-            self.ctx.memory_mut(|m| m.surrender_focus(field));
+        if let Some(widget) = self.ctx.memory(|m| m.focused()) {
+            self.ctx.memory_mut(|m| m.surrender_focus(widget));
         }
     }
 
@@ -592,9 +592,23 @@ impl App {
             }
             cmds.extend(asked);
         }
+        // Tab goes from one pane into the other: the pane's focus follows the keyboard.
+        if let Some(i) = self.pane_with_keyboard(ui.layer_id()).filter(|i| *i != self.tabs.shown().focused) {
+            self.tabs.focus_pane(i);
+            self.location = None;
+            ui.ctx().request_repaint(); // the toolbar and the headers were drawn before
+        }
         if self.panes.len() > 1 {
             ui.painter().vline(right.left(), area.y_range(), Stroke::new(1.0, cur().surface));
         }
+    }
+
+    /// The pane that the widget with the keyboard is in, if it is in one.
+    fn pane_with_keyboard(&self, layer: egui::LayerId) -> Option<usize> {
+        let widget = self.ctx.read_response(self.ctx.memory(|m| m.focused())?).filter(|widget| widget.layer_id == layer)?;
+        // Cut off at its own pane's edge: a column that is out of view is in no other pane.
+        let at = widget.interact_rect;
+        self.panes.iter().position(|pane| at.min.x >= pane.min.x && at.max.x <= pane.max.x && at.min.y >= pane.min.y)
     }
 
     /// The sidebar in the left of `area`, unless it is hidden or there is no room for it. What is left for the panes.

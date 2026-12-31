@@ -17,8 +17,15 @@ use crate::worker::Edit;
 pub struct Sidebar {
     /// As the worker last read them.
     pub listed: files::Sidebar,
-    /// The bookmark being renamed, and the name typed so far.
-    pub renaming: Option<(PathBuf, String)>,
+    pub renaming: Option<Renaming>,
+}
+
+/// A bookmark being renamed.
+pub struct Renaming {
+    path: PathBuf,
+    /// Its name when that began, and as typed so far.
+    was: String,
+    name: String,
 }
 
 fn field_id() -> Id {
@@ -34,7 +41,7 @@ impl Sidebar {
         state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(mark.name.chars().count()))));
         state.store(ctx, field_id());
         ctx.memory_mut(|m| m.request_focus(field_id()));
-        self.renaming = Some((path, mark.name.clone()));
+        self.renaming = Some(Renaming { path, was: mark.name.clone(), name: mark.name.clone() });
     }
 }
 
@@ -59,11 +66,13 @@ pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, place: &Place, cmds: &mut Vec<
             let mut rows = Vec::new();
             let mut dragged = None;
             for (i, p) in bookmarks.iter().enumerate() {
-                if let Some((_, name)) = bar.renaming.as_mut().filter(|(path, _)| *path == p.path) {
-                    let (rect, typed) = name_field(ui, name);
+                if let Some(renaming) = bar.renaming.as_mut().filter(|renaming| renaming.path == p.path) {
+                    let (rect, typed) = name_field(ui, &mut renaming.name);
                     rows.push(rect);
                     if typed {
-                        cmds.extend(bar.renaming.take().map(|(path, name)| Cmd::EditBookmarks(Edit::Rename(path, name))));
+                        // Left as it was, it is not written: the name shown may be the folder's own.
+                        let renamed = bar.renaming.take().filter(|renaming| renaming.name != renaming.was);
+                        cmds.extend(renamed.map(|renaming| Cmd::EditBookmarks(Edit::Rename(renaming.path, renaming.name))));
                     }
                     continue;
                 }
