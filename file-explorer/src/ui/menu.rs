@@ -189,7 +189,9 @@ pub fn scrolled(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
 
 /// The same for a menu that hangs from its button: within the `room` under that.
 pub fn scrolled_in(ui: &mut egui::Ui, room: f32, content: impl FnOnce(&mut egui::Ui)) {
-    let out = egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, content);
+    // (Without a handle, which would lie over the keys at its right edge: `more` says that it goes on.)
+    let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+    let out = egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).scroll_bar_visibility(hidden).show(ui, content);
     more(ui, &out);
 }
 
