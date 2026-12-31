@@ -413,7 +413,8 @@ pub fn name_field(ui: &mut egui::Ui, field: Id, name: &mut Renaming, at: At) -> 
         }
     };
     if std::mem::take(&mut name.fresh) {
-        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field).unwrap_or_default();
+        // Nothing of the name that was typed in this field before: what egui kept of that one, to undo, is not this one's.
+        let mut state = egui::text_edit::TextEditState::default();
         state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(at.select))));
         state.store(ui.ctx(), field);
         name.covered = true;

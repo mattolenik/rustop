@@ -1644,3 +1644,28 @@ fn a_bookmark_s_name_out_of_view_waits_as_an_item_s_does() {
     w.press(NONE, Key::Enter);
     w.wait(|app| app.sidebar.listed.bookmarks[11].name == "half-way");
 }
+
+#[test]
+fn a_new_name_s_field_has_nothing_of_the_one_before_to_undo() {
+    let mut w = Window::new("name-undo", &[]);
+    fs::write(w.home.join("b.txt"), "").unwrap();
+    until(&mut w, "b.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("first");
+    w.press(NONE, Key::Enter);
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("first.txt").is_file());
+    // The next name is typed in a field that egui knows by the same id: what it kept of the first, to undo, is not this one's.
+    select(&mut w, &["b.txt"]);
+    w.press(NONE, Key::F2);
+    w.draw(Vec::new(), NONE);
+    w.press(CTRL, Key::Z);
+    assert_eq!((typed(&w), w.app.undo.len()), (Some("b.txt"), 1));
+    // Its own is.
+    w.type_text("second");
+    assert_eq!(typed(&w), Some("second.txt"));
+    w.time += 2.0;
+    w.draw(Vec::new(), NONE);
+    w.press(CTRL, Key::Z);
+    assert_eq!(typed(&w), Some("b.txt"));
+}

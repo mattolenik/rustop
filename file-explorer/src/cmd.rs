@@ -78,8 +78,9 @@ pub enum Cmd {
     Filter,
     /// The menu of what is selected, or of the folder: at the focused item, for the keyboard.
     ContextMenu,
-    /// Back one level: a bookmark's rename, then the path field, then the filter, then a button that has the keyboard, then
-    /// the selection. (An open menu closes itself.)
+    /// Back one level: the name being typed, an item's or a bookmark's, if its field has the keyboard; then the path
+    /// field, the search field, the filter, the search, a button that has the keyboard, and the selection. (An open
+    /// menu closes itself.)
     Escape,
     /// Covers the window with what is selected, large.
     QuickLook,
