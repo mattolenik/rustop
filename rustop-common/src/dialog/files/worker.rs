@@ -133,7 +133,7 @@ fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
             vec![Reply::Completed(text, full, candidates)]
         }
         Req::Find { text, folder, new } => {
-            let found = find(&text, &folder, &roots.home, new);
+            let found = find_as(&text, &folder, &roots.home, new, false);
             vec![Reply::Found(text, found)]
         }
         Req::Check(path) => {
@@ -163,16 +163,20 @@ fn check(path: &Path) -> io::Result<There> {
 }
 
 /// Where a typed path leads from `folder`: a folder, or a file in one; with `new`, the file need
-/// not be there yet. Blocks.
+/// not be there yet. A link that leads nowhere is a file too, an item of its folder like any other. Blocks.
 pub fn find(text: &str, folder: &Path, home: &Path, new: bool) -> Result<Found, String> {
+    find_as(text, folder, home, new, true)
+}
+
+/// `broken`: whether a link that leads nowhere is something. For a picker that is to open what is chosen it is not.
+fn find_as(text: &str, folder: &Path, home: &Path, new: bool, broken: bool) -> Result<Found, String> {
     let path = match text.strip_prefix('~') {
         Some("") => home.into(),
         Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
         _ => folder.join(text),
     };
     let path = absolute(&path);
-    // A link that leads nowhere is there too: an item of its folder like any other.
-    let there = std::fs::metadata(&path).or_else(|e| std::fs::symlink_metadata(&path).map_err(|_| e));
+    let there = std::fs::metadata(&path).or_else(|e| std::fs::symlink_metadata(&path).ok().filter(|_| broken).ok_or(e));
     if there.as_ref().is_ok_and(|m| m.is_dir()) {
         return Ok(Found { folder: path, name: None });
     }
@@ -260,6 +264,15 @@ mod tests {
         assert_eq!(found("broken", false), is("sub", Some("broken")));
         assert_eq!(found("to-deep", false), is("sub/to-deep", None));
         assert!(found("broken/x", false).is_err());
+        // The picker, asked for a file to open, takes a link that leads nowhere for no file: there is nothing to open.
+        // (To be saved over it is something, as it always was.)
+        let roots = Roots { home: root.clone(), config: root.join("config"), state: root.join("state") };
+        let picked = |text: &str, new| match answer(Req::Find { text: text.into(), folder: root.join("sub"), new }, &roots).pop() {
+            Some(Reply::Found(_, found)) => found,
+            _ => panic!("no answer"),
+        };
+        assert_eq!(picked("broken", false), Err("broken: No such file or directory (os error 2)".into()));
+        assert_eq!((picked("broken", true), picked("to-deep", false), picked("f.txt", false)), (is("sub", Some("broken")), is("sub/to-deep", None), is("sub", Some("f.txt"))));
 
         let file = root.join("config/gtk-3.0/bookmarks");
         bookmark(&file, "/a b".as_ref(), true).unwrap();
