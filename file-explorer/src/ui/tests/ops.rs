@@ -61,10 +61,6 @@ pub(super) fn select(w: &mut Window, names: &[&str]) {
     }
 }
 
-fn said(w: &Window) -> &str {
-    w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
-}
-
 /// What is typed in the field over a name, if there is one.
 pub(super) fn typed(w: &Window) -> Option<&str> {
     w.app.tabs.pane().renaming.as_ref().map(|renaming| renaming.text.as_str())
@@ -96,12 +92,12 @@ fn a_new_folder_is_made_selected_and_put_into_rename() {
     w.press(CTRL_SHIFT, Key::N);
     lists(&mut w, &["New folder", "sub", "a.txt"]);
     until(&mut w, "its name is a field", |app| app.tabs.pane().renaming.is_some());
-    assert_eq!((w.shown(), typed(&w), said(&w)), (at("", &["New folder"]), Some("New folder"), "Made New folder"));
+    assert_eq!((w.shown(), typed(&w), said(&w)), (at("", &["New folder"]), Some("New folder"), "Made “New folder”"));
     // All of a folder's name is selected: what is typed takes its place.
     w.type_text("docs.d");
     w.press(NONE, Key::Enter);
     lists(&mut w, &["docs.d", "sub", "a.txt"]);
-    assert_eq!((w.shown(), typed(&w), said(&w)), (at("", &["docs.d"]), None, "Renamed New folder"));
+    assert_eq!((w.shown(), typed(&w), said(&w)), (at("", &["docs.d"]), None, "Renamed “New folder”"));
     // The next one has the next free name, by what is listed; Escape leaves it its name.
     fs::create_dir(w.home.join("New folder")).unwrap();
     w.wait(|app| app.tabs.pane().entries().len() == 4);
@@ -115,16 +111,16 @@ fn a_new_folder_is_made_selected_and_put_into_rename() {
     // Undo, one at a time and the last first: the folder to the Trash, never deleted; the name back; the first folder.
     w.press(CTRL, Key::Z);
     until(&mut w, "the folder is trashed", |app| app.running() == 0 && !app.roots.home.join("New folder 2").exists());
-    assert_eq!((in_trash(&w), said(&w)), (vec!["New folder 2".to_string()], "Undo: Moved New folder 2 to Trash"));
+    assert_eq!((in_trash(&w), said(&w)), (vec!["New folder 2".to_string()], "Undo: Moved “New folder 2” to Trash"));
     w.press(CTRL, Key::Z);
     until(&mut w, "the name is back", |app| app.running() == 0 && !app.roots.home.join("docs.d").exists());
-    assert_eq!((w.home.join("New folder").is_dir(), said(&w)), (true, "Undo: Renamed docs.d"));
+    assert_eq!((w.home.join("New folder").is_dir(), said(&w)), (true, "Undo: Renamed “docs.d”"));
     // Done again: the name, and the folder out of the Trash.
     w.press(CTRL_SHIFT, Key::Z);
     until(&mut w, "renamed again", |app| app.running() == 0 && app.roots.home.join("docs.d").is_dir());
     w.press(CTRL, Key::Y);
     until(&mut w, "the folder is back", |app| app.running() == 0 && app.roots.home.join("New folder 2").is_dir());
-    assert_eq!((in_trash(&w), said(&w)), (vec![], "Redo: Restored New folder 2"));
+    assert_eq!((in_trash(&w), said(&w)), (vec![], "Redo: Restored “New folder 2”"));
     w.press(CTRL, Key::Y);
     assert_eq!(said(&w), "Nothing to redo");
     // A new operation, and what was undone can no longer be done again.
@@ -204,13 +200,13 @@ fn a_name_is_changed_in_place() {
     w.draw(Vec::new(), NONE);
     w.type_text("three");
     w.press(SHIFT, Key::Tab);
-    until(&mut w, "the one before is in rename", |app| app.running() == 0 && app.tabs.pane().renaming.is_some_and_path("sub"));
+    until(&mut w, "the one before is in rename", |app| app.running() == 0 && renames(app, "sub"));
     assert_eq!((w.home.join("three.txt").is_file(), w.shown().1), (true, vec!["sub".to_string()]));
     // Left as it is, nothing is renamed, and Tab still goes on; after the last there is no next.
     lists(&mut w, &["sub", "one.txt", "three.txt", "two.tar.gz"]);
     for next in ["one.txt", "three.txt", "two.tar.gz"] {
         w.press(NONE, Key::Tab);
-        assert!(w.app.running() == 0 && w.app.tabs.pane().renaming.is_some_and_path(next), "{next}: {:?}", typed(&w));
+        assert!(w.app.running() == 0 && renames(&w.app, next), "{next}: {:?}", typed(&w));
         w.draw(Vec::new(), NONE); // the frame that a new field asks for
     }
     w.press(NONE, Key::Tab);
@@ -254,15 +250,9 @@ fn a_name_is_changed_in_place() {
     assert_eq!((odd.exists(), fs::read_to_string(w.home.join("-even.txt")).unwrap()), (false, "odd".to_string()));
 }
 
-/// Short for the tests: whether a name is being changed, and whose.
-trait IsRenaming {
-    fn is_some_and_path(&self, name: &str) -> bool;
-}
-
-impl IsRenaming for Option<crate::pane::Renaming> {
-    fn is_some_and_path(&self, name: &str) -> bool {
-        self.as_ref().is_some_and(|renaming| renaming.path.ends_with(name))
-    }
+/// Whether this item's name is being changed.
+fn renames(app: &App, name: &str) -> bool {
+    app.tabs.pane().renaming.as_ref().is_some_and(|renaming| renaming.path.ends_with(name))
 }
 
 #[test]
@@ -272,11 +262,11 @@ fn duplicates_links_the_trash_and_deleting() {
     select(&mut w, &["f.txt"]);
     w.press(CTRL_SHIFT, Key::D);
     lists(&mut w, &["deep", "f copy.txt", "f.txt"]);
-    assert_eq!((w.shown(), said(&w)), (at("sub", &["f copy.txt"]), "Copied f.txt"));
+    assert_eq!((w.shown(), said(&w)), (at("sub", &["f copy.txt"]), "Copied “f.txt”"));
     // The status row ends in "Undo" while it says so, which takes the copy back; what it says then has none.
     w.click("Undo", PointerButton::Primary, NONE);
     lists(&mut w, &["deep", "f.txt"]);
-    assert_eq!((in_trash(&w), said(&w)), (vec!["f copy.txt".to_string()], "Undo: Moved f copy.txt to Trash"));
+    assert_eq!((in_trash(&w), said(&w)), (vec!["f copy.txt".to_string()], "Undo: Moved “f copy.txt” to Trash"));
     assert_eq!(w.find("Undo"), None);
     w.press(CTRL_SHIFT, Key::Z);
     lists(&mut w, &["deep", "f copy.txt", "f.txt"]);
@@ -433,14 +423,14 @@ fn a_name_that_is_taken_is_asked_about() {
     ends(&mut w);
     let other = |w: &Window| w.app.tabs.other().unwrap().selected_paths();
     assert_eq!((there(&w).as_str(), fs::read_to_string(w.home.join("sub/a 2.txt")).unwrap().as_str(), other(&w)), ("old", "the new one", vec![w.home.join("sub/a 2.txt")]));
-    assert_eq!(said(&w), "Copied a.txt");
+    assert_eq!(said(&w), "Copied “a.txt”");
 
     // Replace: the status row says how many Undo will not bring back, and Undo has nothing of it.
     w.run(Cmd::CopyToOther);
     asks(&mut w);
     w.click("Replace", PointerButton::Primary, NONE);
     ends(&mut w);
-    assert_eq!((there(&w).as_str(), said(&w), w.app.undo.len()), ("the new one", "Copied a.txt · 1 replaced, which Undo does not bring back", 1));
+    assert_eq!((there(&w).as_str(), said(&w), w.app.undo.len()), ("the new one", "Copied “a.txt” · 1 replaced, which Undo does not bring back", 1));
 
     // Escape is Cancel, which is the job's.
     fs::write(w.home.join("b.txt"), "b").unwrap();
@@ -492,7 +482,7 @@ fn what_fails_is_asked_about_and_what_is_left_out_stays_in_the_strip() {
     select(&mut w, &["c.txt"]);
     w.run(Cmd::CopyToOther);
     asks(&mut w);
-    assert_eq!(sheet(&w).as_deref(), Some("Copying c.txt stopped at “c.txt”"));
+    assert_eq!(sheet(&w).as_deref(), Some("Copying “c.txt” stopped at “c.txt”"));
     assert!(w.find("Retry").is_some() && w.find("Replace").is_none(), "{:?}", w.labels);
     // Enter tries again, which fails again; with the folder put right it goes through.
     w.press(NONE, Key::Enter);
@@ -500,7 +490,7 @@ fn what_fails_is_asked_about_and_what_is_left_out_stays_in_the_strip() {
     fs::set_permissions(w.home.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();
     w.press(NONE, Key::Enter);
     ends(&mut w);
-    assert_eq!((w.home.join("sub/c.txt").is_file(), w.app.jobs.len(), said(&w)), (true, 0, "Copied c.txt"));
+    assert_eq!((w.home.join("sub/c.txt").is_file(), w.app.jobs.len(), said(&w)), (true, 0, "Copied “c.txt”"));
 
     // Skipped, it is left out: the job's row stays to say so until it is dismissed.
     fs::set_permissions(w.home.join("sub"), fs::Permissions::from_mode(0o555)).unwrap();
@@ -512,7 +502,7 @@ fn what_fails_is_asked_about_and_what_is_left_out_stays_in_the_strip() {
     w.click("Skip", PointerButton::Primary, NONE);
     ends(&mut w);
     fs::set_permissions(w.home.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!((w.app.jobs.len(), w.app.running(), said(&w)), (1, 0, "Copied d.txt · 1 left out"));
+    assert_eq!((w.app.jobs.len(), w.app.running(), said(&w)), (1, 0, "Nothing was copied: 1 left out"));
     let strip = jobs::height(&w.app.jobs, 1000.0);
     assert!(strip > 0.0 && w.find("Pause").is_none());
     w.click("Dismiss", PointerButton::Primary, NONE);
@@ -559,13 +549,13 @@ fn the_strip_pauses_resumes_and_cancels() {
     assert!(before < 300 && copied(&w, "one") == before, "paused, it stands still");
     w.click("Resume", PointerButton::Primary, NONE);
     ends(&mut w);
-    assert_eq!((copied(&w, "one"), w.app.jobs.len(), said(&w)), (300, 0, "Copied many"));
+    assert_eq!((copied(&w, "one"), w.app.jobs.len(), said(&w)), (300, 0, "Copied “many”"));
 
     begin(&mut w, "two");
     w.click("Cancel", PointerButton::Primary, NONE);
     ends(&mut w);
     assert!(copied(&w, "two") < 300);
-    assert_eq!((w.app.jobs.len(), said(&w)), (0, "Copying many was cancelled"));
+    assert_eq!((w.app.jobs.len(), said(&w)), (0, "Copying “many” was cancelled"));
     // What it had made is undone like anything else.
     w.press(CTRL, Key::Z);
     until(&mut w, "the half copy is trashed", |app| app.running() == 0 && !app.roots.home.join("two").exists());
@@ -722,7 +712,7 @@ fn an_answer_for_all_the_rest_is_for_the_rest_of_its_own_kind() {
     assert!(w.find("Replace").is_some() && w.find("Merge").is_none());
     w.press(NONE, Key::Enter);
     ends(&mut w);
-    assert_eq!((old(&w), sheet(&w), said(&w)), ((String::new(), "old".into()), None, "Copied deep"));
+    assert_eq!((old(&w), sheet(&w), said(&w)), ((String::new(), "old".into()), None, "Copied “deep”"));
 
     // "Replace, for all the rest" of a file replaces the files, and merges no folder: that is asked.
     w.app.start(Op::Copy(pairs(&w, &["a.txt", "deep"])));
@@ -841,7 +831,7 @@ fn an_undo_that_is_given_up_is_still_to_be_undone() {
     asks(&mut w);
     w.press(NONE, Key::Escape);
     ends(&mut w);
-    assert_eq!((w.app.undo.len(), w.app.redo.len(), said(&w)), (1, 0, "Undo: Moving c.txt was cancelled"));
+    assert_eq!((w.app.undo.len(), w.app.redo.len(), said(&w)), (1, 0, "Undo: Moving “c.txt” was cancelled"));
     // With the place free it goes back, and can be done again.
     fs::remove_file(w.home.join("c.txt")).unwrap();
     w.press(CTRL, Key::Z);
@@ -1342,7 +1332,7 @@ fn what_takes_the_keyboard_from_a_name_does_not_give_it() {
     w.press(NONE, Key::F2);
     assert_eq!(typed(&w), Some("b.txt"));
     w.press(CTRL_SHIFT, Key::N);
-    until(&mut w, "the folder is in rename", |app| app.tabs.pane().renaming.is_some_and_path("New folder"));
+    until(&mut w, "the folder is in rename", |app| renames(app, "New folder"));
     assert_eq!(w.app.undo.len(), 1);
     // Another folder: the name is given up.
     w.type_text("half");
@@ -1674,4 +1664,26 @@ fn a_new_name_s_field_has_nothing_of_the_one_before_to_undo() {
     w.draw(Vec::new(), NONE);
     w.press(CTRL, Key::Z);
     assert_eq!(typed(&w), Some("b.txt"));
+}
+
+#[test]
+fn a_job_s_end_selects_nothing_where_the_user_has_chosen_since() {
+    let mut w = Window::new("chosen-since", &[]);
+    for name in ["mine.txt", "other.txt"] {
+        fs::write(w.home.join(name), "").unwrap();
+    }
+    lists(&mut w, &["sub", "a.txt", "mine.txt", "other.txt"]);
+    let all = ["sub", "a.txt", "mine.txt", "other.txt", "other copy.txt"];
+    select(&mut w, &["other.txt"]);
+    w.app.run(Cmd::Duplicate);
+    select(&mut w, &["mine.txt"]); // while it runs
+    until(&mut w, "it has ended", |app| app.running() == 0 && listed(app).len() == all.len());
+    assert_eq!(w.shown(), at("", &["mine.txt"]));
+    w.press(NONE, Key::Delete);
+    ends(&mut w);
+    assert!(!w.home.join("mine.txt").exists() && w.names().len() == 4);
+    // With nothing chosen since, what it made is what the next key is for.
+    select(&mut w, &["a.txt"]);
+    w.app.run(Cmd::Duplicate);
+    until(&mut w, "it is selected", |app| app.running() == 0 && app.tabs.pane().selected_paths() == [app.roots.home.join("a copy.txt")]);
 }

@@ -68,12 +68,18 @@ fn keyboard_id() -> Id {
 /// still the field's.
 fn frame_ends(ctx: &egui::Context) {
     let focused = ctx.memory(|m| m.focused()).filter(|_| ctx.input(|i| i.focused));
-    ctx.data_mut(|d| d.insert_temp(keyboard_id(), focused));
+    let new = focused != keyboard_before(ctx);
+    ctx.data_mut(|d| d.insert_temp(keyboard_id(), (focused, new)));
+}
+
+/// Whether a widget has got the keyboard only in the frame before.
+pub(super) fn keyboard_is_new(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<(Option<Id>, bool)>(keyboard_id())).is_some_and(|(focused, new)| new && focused.is_some())
 }
 
 /// The widget that had the keyboard when this frame's events came.
 fn keyboard_before(ctx: &egui::Context) -> Option<Id> {
-    ctx.data(|d| d.get_temp::<Option<Id>>(keyboard_id())).flatten()
+    ctx.data(|d| d.get_temp::<(Option<Id>, bool)>(keyboard_id())).and_then(|(focused, _)| focused)
 }
 
 /// Whether a press is in the field: in what is seen of it. Columns are scrolled sideways, and a field's end can lie
@@ -206,7 +212,7 @@ impl App {
         };
         if lost {
             let why = error.map(|why| format!(": {why}")).unwrap_or_default();
-            let line = format!("{} was not renamed{why}", jobs::shown(&path));
+            let line = format!("“{}” was not renamed{why}", jobs::shown(&path));
             match self.said.as_ref().filter(|(_, when)| Some(*when) != news).map(|(said, _)| said.clone()) {
                 // (Said already, by a command within this one.)
                 Some(said) if said.ends_with(&line) => {}
@@ -269,7 +275,7 @@ impl App {
     }
 
     /// The name whose field this is, if it is the field of one.
-    fn name_of(&mut self, field: Id) -> Option<&mut Option<Renaming>> {
+    pub(super) fn name_of(&mut self, field: Id) -> Option<&mut Option<Renaming>> {
         if field == sidebar::field_id() {
             return Some(&mut self.sidebar.renaming);
         }
@@ -326,8 +332,8 @@ impl App {
         let name = OsString::from(&renaming.text);
         let to = renaming.path.with_file_name(&name);
         // By the listing, not the disk: this is the UI's thread. A name taken since then is asked about by the job.
-        // By the whole path: among what a search found, a name can be in many folders.
-        let taken = || pane.lists(&to).then(|| format!("“{}” is taken", renaming.text));
+        // (What a search found, or was used, may be gone by now: there it is the job that looks.)
+        let taken = || (pane.place().folder().is_some() && pane.lists(&to)).then(|| format!("“{}” is taken", renaming.text));
         if let Some(error) = names::problem(&name).map(str::to_owned).or_else(taken) {
             pane.renaming = Some(Renaming { error: Some(error), covered: true, ..renaming });
             pane.scroll = Scroll::Focus;
@@ -337,7 +343,8 @@ impl App {
         // A move of one pair, so it is undone like any other.
         let job = self.start(Op::Move(vec![(renaming.path.clone(), to)]));
         if let Some(pane) = self.tabs.panes_mut().find_map(|other| other.part_mut(|part| part.id() == pane)) {
-            pane.renaming = Some(Renaming { job: Some(job), then, ..renaming });
+            // (None was started if the window is closing: the field stays as it was.)
+            pane.renaming = Some(Renaming { job: (job != 0).then_some(job), then, ..renaming });
         }
     }
 
@@ -457,7 +464,16 @@ pub fn name_field(ui: &mut egui::Ui, field: Id, name: &mut Renaming, at: At) -> 
         Some(rect) => {
             let scope = ui.scope(|ui| {
                 frame::outline(ui);
-                ui.add_enabled_ui(!waits, |ui| ui.put(rect, edit)).inner
+                // What is selected of the name is as strong as the rest of it: the house's hue on `raised` reads fainter.
+                // egui outlines the field in the same colour, so the house's outline is painted over that.
+                let (t, outline) = (rustop_common::cur(), ui.visuals().selection.stroke);
+                ui.visuals_mut().selection.stroke.color = t.on(t.raised, t.text);
+                let field = ui.add_enabled_ui(!waits, |ui| ui.put(rect, edit)).inner;
+                if field.has_focus() {
+                    let state = ui.visuals().widgets.active;
+                    ui.painter().rect_stroke(field.rect.expand(state.expansion), state.corner_radius, outline, egui::StrokeKind::Inside);
+                }
+                field
             });
             scope.inner
         }

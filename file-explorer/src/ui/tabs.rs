@@ -11,8 +11,11 @@ use crate::cmd::Cmd;
 use crate::tabs::Tabs;
 
 pub const HEIGHT: f32 = 36.0;
-/// A tab's width: as the room allows, within these. More tabs than fit are scrolled through.
-const WIDTH: std::ops::RangeInclusive<f32> = 96.0..=200.0;
+/// A tab's width: as the room allows, within these: the least has room for eight letters of its name. More tabs than
+/// fit are scrolled through.
+const WIDTH: std::ops::RangeInclusive<f32> = 112.0..=200.0;
+/// How wide the strip fades where it is cut off.
+const FADE: f32 = 20.0;
 const GAP: f32 = 4.0;
 /// The side of a tab's ×, and what is around it.
 const CLOSE: f32 = 18.0;
@@ -31,7 +34,7 @@ pub fn show(ui: &mut egui::Ui, tabs: &Tabs, home: &Path, cmds: &mut Vec<Cmd>) {
         let moved = ui.data(|d| d.get_temp(seen)) != Some(now);
         ui.data_mut(|d| d.insert_temp(seen, now));
         let area = ScrollArea::horizontal().auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-        area.show(ui, |ui| {
+        let out = area.show(ui, |ui| {
             let (_, row) = ui.allocate_space(vec2(width * n as f32, bar.height()));
             for i in 0..n {
                 let rect = Rect::from_min_size(pos2(row.left() + i as f32 * width, row.top()), vec2(width - GAP, row.height()));
@@ -47,6 +50,20 @@ pub fn show(ui: &mut egui::Ui, tabs: &Tabs, home: &Path, cmds: &mut Vec<Cmd>) {
                 }
             }
         });
+        // There are more of them at an edge where the strip fades.
+        let (before, after) = (out.state.clamped_offset().x, out.content_size.x - out.inner_rect.width() - out.state.clamped_offset().x);
+        for (cut, edge, to) in [(before > 1.0, bar.left(), 1.0), (after > 1.0, bar.right(), -1.0)] {
+            if cut {
+                let mut fade = egui::Mesh::default();
+                for (x, ink) in [(edge, cur().bg), (edge + to * FADE, egui::Color32::TRANSPARENT)] {
+                    fade.colored_vertex(pos2(x, bar.top()), ink);
+                    fade.colored_vertex(pos2(x, bar.bottom()), ink);
+                }
+                fade.add_triangle(0, 1, 2);
+                fade.add_triangle(1, 2, 3);
+                ui.painter().add(fade);
+            }
+        }
     });
     part(ui, "new tab", rest.translate(vec2(GAP, 0.0)), |ui| {
         ui.horizontal_centered(|ui| {

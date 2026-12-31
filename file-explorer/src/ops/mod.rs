@@ -53,10 +53,10 @@ pub fn into(sources: &[PathBuf], folder: &Path) -> Vec<(PathBuf, PathBuf)> {
     sources.iter().filter_map(|source| Some((source.clone(), folder.join(source.file_name()?)))).collect()
 }
 
-/// "a.txt", or "3 items".
+/// "“a.txt”", or "3 items".
 fn what<'a>(mut paths: impl ExactSizeIterator<Item = &'a PathBuf>) -> String {
     match paths.len() {
-        1 => paths.next().and_then(|path| path.file_name()).unwrap_or_default().to_string_lossy().into_owned(),
+        1 => format!("“{}”", paths.next().and_then(|path| path.file_name()).unwrap_or_default().to_string_lossy()),
         n => format!("{n} items"),
     }
 }
@@ -84,7 +84,7 @@ impl Op {
         }
     }
 
-    /// What a job of it is called: "Copying 3 items", "Moving a.txt".
+    /// What a job of it is called: "Copying 3 items", "Moving “a.txt”".
     pub fn title(&self) -> String {
         let (doing, _, what) = self.words();
         format!("{doing} {what}")

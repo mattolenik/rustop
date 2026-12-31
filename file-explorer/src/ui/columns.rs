@@ -8,7 +8,7 @@ use rustop_common::cur;
 use rustop_common::dialog::files::part;
 use rustop_common::dialog::list::{cell, row_height};
 
-use super::items::{self, Area, Drawn};
+use super::items::{self, Drawn};
 use super::list::{GAP, ICONS, PAD};
 use super::preview::Preview;
 use super::rename;
@@ -46,11 +46,13 @@ impl App {
     pub(super) fn columns(&mut self, ui: &mut egui::Ui, i: usize, focused: bool, cmds: &mut Vec<Cmd>) {
         let t = cur();
         // Of one that is starting it is not known yet what it shows. A column that goes takes a name that waits in it
-        // with it: that is going to another folder.
-        let wanted = self.or_say_not_given(|app| {
+        // with it: that is going to another folder. (Only then is that looked for: it goes through all that is listed.)
+        let look = |app: &mut App| {
             let pane = &mut app.tabs.shown_mut().panes[i];
             if pane.starting { Vec::new() } else { pane.wanted(&app.roots.home) }
-        });
+        };
+        let drops = self.tabs.shown().panes[i].drops_a_column(&self.roots.home);
+        let wanted = if drops { self.or_say_not_given(look) } else { look(self) };
         if !wanted.is_empty() {
             let order = self.tabs.shown().panes[i].order();
             wanted.into_iter().for_each(|(id, place)| self.requests.send(Req::List(id, place, order)));
@@ -80,7 +82,9 @@ impl App {
         // The last in view, but not at the cost of the one with the focus. Under a pointer that may
         // click there again nothing moves, and what went at the right leaves its space.
         let wait = (laid.pressed + double - now).max(0.0);
-        let to = (width - view.width()).min(own as f32 * WIDTH).max(0.0);
+        // At a column's edge: a sliver of the one before would show only the ends of its names.
+        let to = ((width - view.width()).max(0.0) / WIDTH).ceil().min(own as f32) * WIDTH;
+        width = width.max(to + view.width());
         // Not further than egui knows it can be, from the frame before: it would spring back. (Within a point: it rounds.)
         if laid.due && !held && wait == 0.0 && to <= laid.most + 1.0 {
             area = area.horizontal_scroll_offset(to);
@@ -170,38 +174,19 @@ fn show(ui: &mut egui::Ui, pane: &mut Pane, id: Id, middle: f32, keys: bool, own
         return Vec::new();
     }
     ui.spacing_mut().item_spacing.y = 0.0;
-    let t = cur();
     let side = ICONS[pane.zoom.min(ZOOMS - 1)];
     let height = row_height(ui).max(side + 4.0);
-    let space = ui.max_rect();
-    let to = std::mem::replace(&mut pane.scroll, Scroll::Stay);
-    let mut area = ScrollArea::vertical().id_salt(id).auto_shrink(false);
-    if to == Scroll::Top {
-        area = area.vertical_scroll_offset(0.0);
-    }
-    let rows = area.show_rows(ui, height, pane.rows().len(), |ui, range| {
-        let all = ui.max_rect();
-        let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(all.width(), height));
-        if to == Scroll::Focus
-            && let Some(n) = pane.focused().and_then(|i| pane.rows().iter().position(|row| *row == Row::Item(i)))
-        {
-            ui.scroll_to_rect_animation(Rect::from_x_y_ranges(middle..=middle, rect(n).y_range()), None, egui::style::ScrollAnimation::none());
+    items::rows(ui, ScrollArea::vertical().id_salt(id), id, height, pane, keys, Some(middle), |ui, rect, pane, line| match line {
+        Row::Header(title) => {
+            items::heading(ui, rect.shrink2(vec2(PAD, 0.0)), title);
+            None
         }
-        let mut drawn = Vec::new();
-        for n in range.clone() {
-            match &pane.rows()[n] {
-                Row::Header(title) => drop(cell(ui, rect(n).shrink2(vec2(PAD, 0.0)), title, t.dim, false)),
-                Row::Item(i) => {
-                    let e = &pane.entries()[*i];
-                    let (hit, name) = row(ui, rect(n), side, items::id(id, e), e, pane.is_selected(*i), own, icons);
-                    drawn.push(Drawn { index: *i, rect: rect(n), hit, label: e.name.to_string_lossy().into_owned(), name });
-                }
-            }
+        Row::Item(i) => {
+            let e = &pane.entries()[*i];
+            let (hit, name) = row(ui, rect, side, items::id(id, e), e, pane.is_selected(*i), own, icons);
+            Some(Drawn { index: *i, rect, hit, whole: false, label: e.name.to_string_lossy().into_owned(), name })
         }
-        let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize, keys };
-        items::interact(ui, &area, &drawn, pane)
-    });
-    rows.inner
+    })
 }
 
 /// Paints one entry in `rect`. The answer is what selects it: a folder's whole row, which leads on, and

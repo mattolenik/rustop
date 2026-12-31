@@ -373,7 +373,6 @@ fn a_key_that_answers_a_sheet_over_quick_look_does_nothing_else() {
 
 #[test]
 fn a_name_that_is_refused_and_goes_with_its_place_is_said_why() {
-    let said = |w: &Window| w.app.said.as_ref().map(|(what, _)| what.clone());
     let mut w = Window::new("merged-refused", &["sub"]);
     fs::write(w.home.join("sub/g.txt"), "").unwrap();
     w.wait(|app| app.tabs.pane().entries().len() == 3);
@@ -387,31 +386,27 @@ fn a_name_that_is_refused_and_goes_with_its_place_is_said_why() {
     // The list: a click on a place leads away, and the name that is taken was not given.
     rename(&mut w);
     w.click("Home", PointerButton::Primary, NONE);
-    assert_eq!((w.shown().0.as_str(), said(&w).as_deref(), w.home.join("sub/f.txt").is_file()), ("", Some("f.txt was not renamed: “g.txt” is taken"), true));
+    assert_eq!((w.shown().0.as_str(), said(&w), w.home.join("sub/f.txt").is_file()), ("", "“f.txt” was not renamed: “g.txt” is taken", true));
     // The columns: a press on a file of another column, with which the name's column goes.
     w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
     w.press(CTRL, Key::Num3);
     rename(&mut w);
     w.click("a.txt", PointerButton::Primary, NONE);
     columns(&mut w);
-    assert_eq!((shown_columns(&mut w).as_str(), said(&w).as_deref()), ("[Home:a.txt]", Some("f.txt was not renamed: “g.txt” is taken")));
+    assert_eq!((shown_columns(&mut w).as_str(), said(&w)), ("[Home:a.txt]", "“f.txt” was not renamed: “g.txt” is taken"));
     // Given up with Escape, nothing is said.
     w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
     rename(&mut w);
     w.press(NONE, Key::Enter);
     w.app.said = None;
     w.press(NONE, Key::Escape);
-    assert_eq!((w.app.tabs.pane().renaming.is_none(), said(&w)), (true, None));
+    assert_eq!((w.app.tabs.pane().renaming.is_none(), said(&w)), (true, ""));
 }
 
 /// What is typed for a name in a column of the pane with the focus, and whether that is the column with the focus.
 fn column_name(w: &Window) -> Option<(String, bool)> {
     let pane = w.app.tabs.pane();
     pane.all().find_map(|part| Some((part.renaming.as_ref()?.text.clone(), part.id() == pane.id())))
-}
-
-fn said(w: &Window) -> Option<&str> {
-    w.app.said.as_ref().map(|(what, _)| what.as_str())
 }
 
 /// The field of the name being typed in the pane with the focus takes the keyboard by a click in it.
@@ -480,7 +475,7 @@ fn a_name_in_a_column_is_given_by_its_keys() {
     type_name(&mut w, "h.txt", "gone");
     w.app.said = None;
     w.press(NONE, Key::Escape);
-    assert_eq!((column_name(&w), said(&w), w.app.undo.len()), (None, None, 2));
+    assert_eq!((column_name(&w), said(&w), w.app.undo.len()), (None, "", 2));
     // A command that gives another column the focus leaves the field waiting, as any command does.
     type_name(&mut w, "h.txt", "up");
     w.press(Modifiers::ALT, Key::ArrowUp);
@@ -503,7 +498,7 @@ fn a_name_that_waits_in_a_column_is_given_by_no_press_and_lets_no_other_begin() 
     // One name at a time: another is asked for, in the column with the focus (the folder's own), and none is begun.
     // The column of the one that waits has the focus again, and its field the keyboard.
     w.press(NONE, Key::F2);
-    assert_eq!((shown_columns(&mut w).as_str(), said(&w), column_name(&w)), ("Home:sub [sub:h.txt]", Some(TYPED), Some(("half.txt".into(), true))));
+    assert_eq!((shown_columns(&mut w).as_str(), said(&w), column_name(&w)), ("Home:sub [sub:h.txt]", TYPED, Some(("half.txt".into(), true))));
     w.type_text("-");
     assert_eq!(column_name(&w).unwrap().0, "half-.txt");
     w.press(CTRL_SHIFT, Key::N);
@@ -539,14 +534,14 @@ fn a_name_whose_column_goes_is_given_up_and_said_if_it_was_another() {
     leave_waiting(&mut w);
     w.app.said = None;
     w.click("c.txt", PointerButton::Primary, NONE);
-    assert_eq!((shown_columns(&mut w).as_str(), column_name(&w), said(&w), w.home.join("sub/g.txt").is_file()), ("[Home:c.txt]", None, Some("g.txt was not renamed"), true));
+    assert_eq!((shown_columns(&mut w).as_str(), column_name(&w), said(&w), w.home.join("sub/g.txt").is_file()), ("[Home:c.txt]", None, "“g.txt” was not renamed", true));
     // Left as it was, there is nothing to say.
     w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
     type_name(&mut w, "g.txt", "");
     leave_waiting(&mut w);
     w.app.said = None;
     w.click("c.txt", PointerButton::Primary, NONE);
-    assert_eq!((shown_columns(&mut w).as_str(), column_name(&w), said(&w)), ("[Home:c.txt]", None, None));
+    assert_eq!((shown_columns(&mut w).as_str(), column_name(&w), said(&w)), ("[Home:c.txt]", None, ""));
     // Left as it was and waiting in a column beside, it is simply another's: there is one field in the window.
     w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
     type_name(&mut w, "g.txt", "");
@@ -599,7 +594,7 @@ fn a_side_button_gives_the_name_before_it_goes_back() {
     type_name(&mut w, "half.txt", "g");
     w.click_at(beside, PointerButton::Extra1, NONE);
     ends(&mut w);
-    assert_eq!((w.shown().0.as_str(), said(&w), w.home.join("sub/half.txt").is_file(), w.app.undo.len()), ("", Some("half.txt was not renamed: “g.txt” is taken"), true, 1));
+    assert_eq!((w.shown().0.as_str(), said(&w), w.home.join("sub/half.txt").is_file(), w.app.undo.len()), ("", "“half.txt” was not renamed: “g.txt” is taken", true, 1));
 }
 
 /// A window that shows what a search for "rep" found: the folder `rep`, and `rep1.txt` and `rep2.txt` in it.
@@ -651,7 +646,7 @@ fn a_name_that_waits_among_the_results_follows_its_item_when_the_folder_is_moved
     until(&mut w, "the folder has its name again", |app| app.running() == 0 && paths(app) == ["rep", "rep/rep1.txt", "rep/rep2.txt"]);
     w.draw(Vec::new(), NONE);
     let name = w.app.tabs.pane().renaming.clone().expect("the name is gone");
-    assert_eq!((name.path, name.text.as_str(), said(&w)), (w.home.join("rep/rep1.txt"), "half.txt", Some("Undo: Renamed new")));
+    assert_eq!((name.path, name.text.as_str(), said(&w)), (w.home.join("rep/rep1.txt"), "half.txt", "Undo: Renamed “new”"));
     // It is given where the file is now.
     click_in_the_name(&mut w);
     w.press(NONE, Key::Enter);
@@ -676,7 +671,7 @@ fn a_typed_path_that_is_gone_to_says_what_was_not_renamed() {
     w.type_text("sub");
     w.press(NONE, Key::Enter);
     until(&mut w, "the path is gone to", |app| app.location.is_none() && !app.tabs.pane().loading());
-    assert_eq!((w.shown().0.as_str(), typed(&w), said(&w), w.home.join("b.txt").is_file()), ("sub", None, Some("b.txt was not renamed"), true));
+    assert_eq!((w.shown().0.as_str(), typed(&w), said(&w), w.home.join("b.txt").is_file()), ("sub", None, "“b.txt” was not renamed", true));
 }
 
 #[test]
@@ -686,7 +681,7 @@ fn a_folder_that_goes_away_says_so_and_what_was_not_renamed_in_it() {
     leave_waiting(&mut w);
     fs::remove_dir_all(w.home.join("sub")).unwrap();
     until(&mut w, "the pane has left it", |app| app.tabs.pane().place().folder() == Some(&app.roots.home) && !app.tabs.pane().loading());
-    assert_eq!((typed(&w), said(&w)), (None, Some("sub is gone · f.txt was not renamed")));
+    assert_eq!((typed(&w), said(&w)), (None, "“sub” is gone · “f.txt” was not renamed"));
 }
 
 #[test]
@@ -697,7 +692,7 @@ fn enter_in_quick_look_on_a_folder_says_what_was_not_renamed() {
     assert!(w.app.quick.is_some());
     w.press(NONE, Key::Enter);
     w.settle();
-    assert_eq!((w.shown().0.as_str(), w.app.quick.is_some(), typed(&w), said(&w)), ("sub", false, None, Some("b.txt was not renamed")));
+    assert_eq!((w.shown().0.as_str(), w.app.quick.is_some(), typed(&w), said(&w)), ("sub", false, None, "“b.txt” was not renamed"));
 }
 
 #[test]
@@ -710,7 +705,7 @@ fn a_search_that_is_begun_or_left_says_what_was_not_renamed() {
     let other = w.app.panes[1].center() + vec2(0.0, 150.0);
     w.click_at(other, PointerButton::Primary, NONE);
     let left = &w.app.tabs.shown().panes[0];
-    assert_eq!((w.app.tabs.shown().focused, matches!(left.place(), Place::Search { .. }), left.renaming.is_none(), said(&w)), (1, true, true, Some("b.txt was not renamed")));
+    assert_eq!((w.app.tabs.shown().focused, matches!(left.place(), Place::Search { .. }), left.renaming.is_none(), said(&w)), (1, true, true, "“b.txt” was not renamed"));
     // Escape that leaves a search: the name is not in the field that has the keyboard, and is not given up knowingly.
     let mut w = Window::new("merged-leaves-search-escape", &[]);
     look_for(&mut w, "txt");
@@ -720,7 +715,7 @@ fn a_search_that_is_begun_or_left_says_what_was_not_renamed() {
     w.type_text("half");
     leave_waiting(&mut w);
     w.press(NONE, Key::Escape);
-    assert_eq!((w.shown().0.as_str(), typed(&w), said(&w)), ("", None, Some("a.txt was not renamed")));
+    assert_eq!((w.shown().0.as_str(), typed(&w), said(&w)), ("", None, "“a.txt” was not renamed"));
 }
 
 #[test]
@@ -729,11 +724,11 @@ fn a_tab_closed_behind_the_one_shown_says_what_was_not_renamed_in_it() {
     type_name(&mut w, "a.txt", "half");
     // Another tab is shown: the name waits in its own, and nothing is said.
     w.press(CTRL, Key::T);
-    assert_eq!((w.app.tabs.active(), said(&w), w.app.tabs.tab(0).pane().renaming.is_some()), (1, None, true));
+    assert_eq!((w.app.tabs.active(), said(&w), w.app.tabs.tab(0).pane().renaming.is_some()), (1, "", true));
     // Its tab is closed, by the button on it.
     let close = w.labels_named("Close Home")[0].center();
     w.click_at(close, PointerButton::Primary, NONE);
-    assert_eq!((w.app.tabs.len(), said(&w), w.home.join("a.txt").is_file()), (1, Some("a.txt was not renamed"), true));
+    assert_eq!((w.app.tabs.len(), said(&w), w.home.join("a.txt").is_file()), (1, "“a.txt” was not renamed", true));
 }
 
 #[test]
@@ -777,7 +772,7 @@ fn a_click_on_a_place_or_a_tab_gives_the_name_first_and_says_why_one_was_refused
         let to = at(&mut w);
         w.click_at(to, PointerButton::Primary, NONE);
         ends(&mut w);
-        assert_eq!((led(&w), said(&w), w.home.join(format!("sub/{name}.txt")).is_file(), w.app.undo.len()), (true, Some(format!("{name}.txt was not renamed: “g.txt” is taken").as_str()), true, n + 1), "{way}");
+        assert_eq!((led(&w), said(&w), w.home.join(format!("sub/{name}.txt")).is_file(), w.app.undo.len()), (true, format!("“{name}.txt” was not renamed: “g.txt” is taken").as_str(), true, n + 1), "{way}");
         back(&mut w);
     }
     // A press and its release in one frame: the name is given before the place is left.
@@ -863,7 +858,7 @@ fn the_search_field_and_a_filter_take_a_name_s_keyboard_only_as_the_user_says() 
     w.settle();
     w.draw(Vec::new(), NONE);
     assert!(matches!(w.app.tabs.pane().place(), Place::Search { .. }));
-    assert_eq!((typed(&w), said(&w), w.home.join("b.txt").is_file(), w.app.undo.len()), (None, Some("b.txt was not renamed"), true, 1));
+    assert_eq!((typed(&w), said(&w), w.home.join("b.txt").is_file(), w.app.undo.len()), (None, "“b.txt” was not renamed", true, 1));
 
     // Among what was found the name's field has the keyboard, not the search field over it.
     rename(&mut w, "b.txt", "found");
@@ -925,11 +920,14 @@ fn a_name_among_the_results_follows_the_rule_and_is_taken_by_its_whole_path() {
     w.press(NONE, Key::Enter);
     until(&mut w, "it is renamed, and listed so", |app| app.running() == 0 && paths(app).contains(&"sub/a.txt".to_string()));
     assert!(w.home.join("sub/a.txt").is_file() && w.home.join("a.txt").is_file());
-    // That of one in its own folder is: the field stays, says so, and keeps the keyboard.
+    // That of one in its own folder is, and as it may be gone by now the job looks, and asks. Skipped, the field is
+    // there again, says so, and has the keyboard.
     rename(&mut w, "sub/g.txt", "a");
     w.press(NONE, Key::Enter);
+    asks(&mut w);
+    w.click("Skip", PointerButton::Primary, NONE);
     ends(&mut w);
-    assert_eq!((typed(&w), error(&w), w.home.join("sub/g.txt").is_file()), (Some("a.txt"), Some("“a.txt” is taken"), true));
+    assert_eq!((typed(&w), error(&w).is_some(), w.home.join("sub/g.txt").is_file()), (Some("a.txt"), true, true));
     // Shift+Tab gives another name and goes on to the result before, whose field has the keyboard.
     w.type_text("b");
     w.press(Modifiers::SHIFT, Key::Tab);
@@ -960,11 +958,13 @@ fn a_name_in_recent_follows_the_rule_and_is_taken_by_its_whole_path() {
         w.draw(Vec::new(), NONE);
         w.type_text(to);
     };
-    // The name of a file that is listed from the same folder is taken.
+    // The name of a file from the same folder is taken, if that is still there: the job looks, and asks.
     rename(&mut w, "a.txt", "f");
     w.press(NONE, Key::Enter);
+    asks(&mut w);
+    w.click("Skip", PointerButton::Primary, NONE);
     ends(&mut w);
-    assert_eq!((typed(&w), error(&w), w.home.join("a.txt").is_file()), (Some("f.txt"), Some("“f.txt” is taken"), true));
+    assert_eq!((typed(&w), error(&w).is_some(), w.home.join("a.txt").is_file()), (Some("f.txt"), true, true));
     w.press(NONE, Key::Escape);
     assert_eq!(typed(&w), None);
     // That of one from another folder is not: a press beside the field gives it.
@@ -973,4 +973,57 @@ fn a_name_in_recent_follows_the_rule_and_is_taken_by_its_whole_path() {
     w.click_at(beside, PointerButton::Primary, NONE);
     until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("sub/a.txt").is_file());
     assert!(*w.app.tabs.pane().place() == Place::Recent && w.home.join("a.txt").is_file() && w.app.undo.len() == 1);
+}
+
+#[test]
+fn what_was_in_a_folder_does_not_come_back_with_another_of_its_name() {
+    let mut w = Window::new("ghosts", &[]);
+    fs::create_dir(w.home.join("x")).unwrap();
+    fs::write(w.home.join("x/old-x"), "").unwrap();
+    fs::create_dir(w.home.join("sub/x")).unwrap(); // empty
+    look_for(&mut w, "x");
+    let there = |app: &App, path: &str| paths(app).iter().any(|listed| listed == path);
+    assert!(there(&w.app, "x/old-x"));
+    let x = w.home.join("x");
+    w.app.start(Op::Trash(vec![x.clone()]));
+    until(&mut w, "it is gone", |app| app.running() == 0 && !there(app, "x") && !there(app, "x/old-x"));
+    w.app.start(Op::Move(vec![(w.home.join("sub/x"), x)]));
+    until(&mut w, "the other is there", |app| app.running() == 0 && there(app, "x"));
+    until(&mut w, "what was in the old one is not", |app| !there(app, "x/old-x"));
+}
+
+#[test]
+fn a_file_that_another_program_removes_says_what_was_not_renamed() {
+    let mut w = Window::new("removed-name", &[]);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    fs::remove_file(w.home.join("a.txt")).unwrap();
+    until(&mut w, "it is gone", |app| app.tabs.pane().entries().len() == 1);
+    assert_eq!((said(&w), w.app.tabs.pane().renaming.is_none()), ("“a.txt” was not renamed", true));
+}
+
+#[test]
+fn a_name_that_waits_in_the_columns_does_not_have_all_that_is_listed_looked_through_each_frame() {
+    let mut w = in_columns("columns-cost");
+    type_name(&mut w, "f.txt", "half");
+    w.draw(Vec::new(), NONE);
+    let before = pane::LOOKED_AT.get();
+    w.draw(Vec::new(), NONE);
+    assert_eq!((pane::LOOKED_AT.get() - before, column_name(&w).map(|(name, _)| name)), (0, Some("half.txt".into())));
+}
+
+#[test]
+fn a_result_can_have_the_name_of_one_that_is_gone() {
+    let mut w = Window::new("gone-taken", &["sub"]);
+    fs::write(w.home.join("sub/g.txt"), "").unwrap();
+    look_for(&mut w, "txt");
+    assert_eq!(paths(&w.app), ["sub/f.txt", "sub/g.txt"]);
+    fs::remove_file(w.home.join("sub/f.txt")).unwrap(); // which nothing tells the search
+    select(&mut w, &["g.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("f");
+    w.press(NONE, Key::Enter);
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("sub/f.txt").is_file());
+    assert_eq!(error(&w), None);
 }

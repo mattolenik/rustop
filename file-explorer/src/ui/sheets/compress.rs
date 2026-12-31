@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use rustop_common::cur;
 use rustop_common::dialog::files::select_text;
-use rustop_common::dialog::frame::Icon;
 
 use super::super::App;
 use super::super::act::counted;
@@ -52,7 +51,7 @@ fn stem(name: &str) -> &str {
 
 /// Some(true): the archive is to be made; Some(false): it is given up. Nothing is an answer until the sheet is `ready`.
 pub fn show(ui: &mut egui::Ui, compress: &mut Compress, ready: bool) -> Option<bool> {
-    super::head(ui, Icon::Question, &format!("Compress {}", counted(&compress.sources)));
+    super::head(ui, None, &format!("Compress {}", counted(&compress.sources)));
     let (field, entered) = super::field(ui, &mut compress.name, "Name of the archive");
     super::keyboard(ui, &field);
     // Not before it has the keyboard: with that comes a caret of its own.
@@ -61,7 +60,8 @@ pub fn show(ui: &mut egui::Ui, compress: &mut Compress, ready: bool) -> Option<b
     }
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        for format in archive::FORMATS {
+        // (`.tgz` is `.tar.gz` by another name: typed, it is still taken.)
+        for format in archive::FORMATS.into_iter().filter(|format| *format != ".tgz") {
             let on = archive::format(compress.name.as_ref()) == Some(format);
             if ui.selectable_label(on, &format[1..]).clicked() {
                 compress.name = format!("{}{format}", stem(&compress.name));
@@ -71,7 +71,7 @@ pub fn show(ui: &mut egui::Ui, compress: &mut Compress, ready: bool) -> Option<b
     ui.add_space(4.0);
     let problem = compress.problem();
     // One line, always there: the buttons do not move as it changes.
-    super::note(ui, problem.unwrap_or("It is made beside what goes into it."), if problem.is_some() { cur().error } else { cur().subtle });
+    super::note(ui, problem.unwrap_or("The archive is made in the same folder."), if problem.is_some() { cur().error } else { cur().subtle });
     let fits = problem.is_none();
     let pressed = super::buttons_if(ui, &["Cancel", "Compress"], &[true, fits], 1, ready).map(|pressed| pressed == 1);
     pressed.or((entered && fits && ready).then_some(true))

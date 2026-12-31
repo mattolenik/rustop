@@ -21,10 +21,6 @@ fn window(tag: &str, names: &[&str]) -> Window {
     w
 }
 
-fn said(w: &Window) -> &str {
-    w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
-}
-
 /// What the sheet says under its list, and whether that is what is wrong; None if the sheet is not there.
 fn summary(w: &mut Window) -> Option<(String, bool)> {
     w.draw(Vec::new(), NONE);
@@ -83,7 +79,7 @@ fn several_are_renamed_by_each_rule_and_each_is_one_undo() {
     asks(&mut w);
     w.click("Number", PointerButton::Primary, NONE);
     w.type_text("a/b");
-    assert_eq!(summary(&mut w), clash("3 of 3 can't be renamed so: a name can't have a “/” in it"));
+    assert_eq!(summary(&mut w), clash("3 of 3 can't be renamed to that: a name can't have a “/” in it"));
     w.press(NONE, Key::Enter);
     w.click("Rename", PointerButton::Primary, NONE);
     assert_eq!((w.app.sheet.is_some(), w.app.running()), (true, 0));
@@ -111,7 +107,7 @@ fn a_shift_and_a_clash_with_a_bystander() {
     let mut w = window("many-shift", &["1.txt", "2.txt", "3.txt", "5.txt"]);
     select(&mut w, &["1.txt", "2.txt", "3.txt"]);
     number(&mut w, 3);
-    assert_eq!(summary(&mut w), clash("1 of 3 can't be renamed so: something else has this name"));
+    assert_eq!(summary(&mut w), clash("1 of 3 can't be renamed to that: something else has this name"));
     assert!(w.find("3.txt → 5.txt · Something else has this name").is_some());
     // It goes away, and with that the clash.
     fs::remove_file(w.home.join("sub/5.txt")).unwrap();
@@ -149,7 +145,7 @@ fn among_the_results_the_disk_is_asked_before_anything_is_renamed() {
     assert_eq!(summary(&mut w), fine("2 of 2 get another name"));
     w.press(NONE, Key::Enter);
     until(&mut w, "the worker finds it", |app| matches!(&app.sheet, Some(Sheet::RenameMany(many)) if many.summary().1));
-    assert_eq!((summary(&mut w), w.app.running()), (clash("1 of 2 can't be renamed so: something else has this name"), 0));
+    assert_eq!((summary(&mut w), w.app.running()), (clash("1 of 2 can't be renamed to that: something else has this name"), 0));
     assert_eq!(contents(&w, &["1.txt", "2.txt", "1-new.txt"]), ["1.txt", "2.txt", "theirs"]);
     w.press(NONE, Key::Escape);
 

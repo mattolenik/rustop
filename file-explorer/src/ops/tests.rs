@@ -1093,16 +1093,16 @@ fn a_ring_is_told_from_one_before_it_with_the_same_temporary_name() {
 fn titles() {
     let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
     assert_eq!(Op::Copy(into(&paths(&["/a/x.txt", "/a/y", "/a/z"]), "/b".as_ref())).title(), "Copying 3 items");
-    assert_eq!(Op::Move(into(&paths(&["/a/x.txt"]), "/b".as_ref())).title(), "Moving x.txt");
-    assert_eq!(Op::Move(vec![("/a/x.txt".into(), "/a/y.txt".into())]).title(), "Renaming x.txt");
-    assert_eq!(Op::Trash(paths(&["/a/x.txt"])).title(), "Moving x.txt to Trash");
+    assert_eq!(Op::Move(into(&paths(&["/a/x.txt"]), "/b".as_ref())).title(), "Moving “x.txt”");
+    assert_eq!(Op::Move(vec![("/a/x.txt".into(), "/a/y.txt".into())]).title(), "Renaming “x.txt”");
+    assert_eq!(Op::Trash(paths(&["/a/x.txt"])).title(), "Moving “x.txt” to Trash");
     assert_eq!(Op::Delete(paths(&["/a/x", "/a/y"])).title(), "Deleting 2 items");
-    assert_eq!(Op::NewFolder("/a/New folder".into()).title(), "Making New folder");
+    assert_eq!(Op::NewFolder("/a/New folder".into()).title(), "Making “New folder”");
     assert_eq!(Op::Compress { sources: paths(&["/a/x", "/a/y"]), archive: "/a/z.zip".into() }.title(), "Compressing 2 items");
-    assert_eq!(Op::Extract { archive: "/a/z.zip".into(), into: "/a".into(), own_folder: true }.title(), "Extracting z.zip");
-    assert_eq!(Op::Chmod(vec![("/a/x".into(), 0o777, 0o644)]).title(), "Changing the permissions of x");
+    assert_eq!(Op::Extract { archive: "/a/z.zip".into(), into: "/a".into(), own_folder: true }.title(), "Extracting “z.zip”");
+    assert_eq!(Op::Chmod(vec![("/a/x".into(), 0o777, 0o644)]).title(), "Changing the permissions of “x”");
     // And what is said of each once it is done.
-    assert_eq!(Op::Move(vec![("/a/x".into(), "/a/y".into())]).past(), "Renamed x");
+    assert_eq!(Op::Move(vec![("/a/x".into(), "/a/y".into())]).past(), "Renamed “x”");
     assert_eq!(Op::Trash(paths(&["/a/x", "/a/y"])).past(), "Moved 2 items to Trash");
     // An item that goes through a temporary name is one.
     let ring = Op::Rename([("/a/x", "/a/x 2"), ("/a/y", "/a/x"), ("/a/x 2", "/a/y")].map(|(from, to)| (from.into(), to.into())).to_vec());
@@ -1110,7 +1110,7 @@ fn titles() {
     assert_eq!(Op::EmptyTrash(vec![]).past(), "Emptied Trash");
     // By the name it had: in the Trash it can have another.
     let item = trash::Item { info: "/t/info/a 2.trashinfo".into(), file: "/t/files/a 2".into(), original: "/x/a".into(), deleted: None, record: None };
-    assert_eq!(Op::DeleteTrashed(vec![item]).title(), "Deleting a");
+    assert_eq!(Op::DeleteTrashed(vec![item]).title(), "Deleting “a”");
     assert_eq!(into(&paths(&["/a/x", "/"]), "/b".as_ref()), [("/a/x".into(), "/b/x".into())]);
 }
 
@@ -1138,7 +1138,7 @@ fn pause_holds_and_resumes() {
     let t = Dir::new("pause");
     let (from, to) = (t.file("src/a", "new"), t.file("dst/a", "old"));
     let (mut job, woken) = started(&t, Op::Copy(vec![(from.clone(), to.clone())]));
-    assert_eq!(job.title, "Copying a");
+    assert_eq!(job.title, "Copying “a”");
     // It waits for an answer: paused before it gets one, so it stops at the next piece for sure.
     until(&woken, || job.question().is_some());
     assert_eq!(job.question(), Some(conflict(&from, &to, false)));

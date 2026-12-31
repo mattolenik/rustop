@@ -95,6 +95,7 @@ Used as `rustop_common::…`:
 |---|---|
 | `init(&ctx)` | once, in `App::new`: font, visuals, repaint on every theme change. An app that loads its own fonts calls `follow` instead (fantical) |
 | `cur()`, `current_id()` | the palette, read at draw time; the id of the scheme in use |
+| `system_fonts(&ctx)` | after `init`, only in a program that shows text of any script (file names): the system's fonts for what the house font and egui's own lack. fontconfig is asked on a thread; a font's file is mapped when a character first needs it, so a window without such text pays nothing |
 | `single_instance("<name>")` | first line of `main`; `None` means another copy runs. Bind it to `_lock`, not `_`, which would drop the lock at once |
 | `lock::acquire(&path)` | a lock at another path (daemons): `io::Result<Option<File>>` |
 | `Focus` | popups only. `Focus::new()` in `App::new`, `focus.tick(ctx, keep)` once a frame: closes the popup on a click elsewhere, and returns true on the frame focus arrives. `focused()` tells whether the window has it |

@@ -58,7 +58,9 @@ fn row_with(ui: &mut egui::Ui, icons: &mut Icons, icon: &[String], name: &str, h
     let row = files::place_row(ui, name, here, sense, ICON + GAP, after);
     let square = Rect::from_min_size(row.rect.left_center() + vec2(8.0, -ICON / 2.0), vec2(ICON, ICON));
     let t = cur();
-    icons.paint(ui, icon, square, true, if here { t.on(t.raised, t.accent) } else { t.subtle });
+    // On the fill that `place_row` gave the row.
+    let fill = if here { t.raised } else if row.hovered() || row.has_focus() { t.surface } else { t.bg };
+    icons.paint(ui, icon, square, true, t.on(fill, if here { t.accent } else { t.subtle }));
     row
 }
 
@@ -79,6 +81,7 @@ pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Pla
         for p in places {
             let row = place_row(ui, icons, &textures::folder_icon(&p.path), &p.name, here(p), Sense::click());
             takes(&row, &|| Target::Place(p.path.clone()));
+            row.context_menu(|ui| menu::show(ui, &[item("Open in new tab", Cmd::OpenTab(folder(p))), item("Open in new window", Cmd::OpenWindow(p.path.clone()))], cmds));
             go(&row, folder(p), cmds);
         }
         let trash: &[&str] = if trash_full { &["user-trash-full", "user-trash"] } else { &["user-trash"] };
@@ -87,6 +90,13 @@ pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Pla
             if p == Place::Trash {
                 takes(&row, &|| Target::Trash);
             }
+            row.context_menu(|ui| {
+                let mut items = vec![item("Open in new tab", Cmd::OpenTab(p.clone()))];
+                if p == Place::Trash {
+                    items.push(menu::item_if(trash_full, "Empty Trash", Cmd::EmptyTrash));
+                }
+                menu::show(ui, &items, cmds);
+            });
             go(&row, p, cmds);
         }
         // A folder dropped on the heading is bookmarked: so it is there for the first one, too.

@@ -365,11 +365,11 @@ Known, and small enough to live with (each is a `shortcut:` comment in the code)
 - The rubber band in the icon view, made smaller again, keeps items that have scrolled away.
 - Special folder icons go by the English names (`Downloads`).
 - On a mount that hangs, some things wait for as long as it does: the next items in Quick Look until it is opened again,
-  what later launches ask for, Recent, a drop into it.
+  the counts of other folders, Recent if a file on it was used. What is on other disks is listed as ever.
 
 *Other programs*
 
-- Several selected folders are not opened at once. An application whose entry is in a folder below `applications`
+- An application whose entry is in a folder below `applications`
   (Wine's) is not offered. The terminal's command is split at spaces, without quotes. In a name's field in a column
   beside the focused one, the first click only gives it the keyboard.
 - A portal that was restarted no longer knows the program's name.

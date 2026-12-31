@@ -13,17 +13,20 @@ use crate::apps;
 use crate::cmd::Cmd;
 use crate::entry::Entry;
 use crate::pane::Pane;
+use crate::search::Ended;
 use crate::place::Place;
 
 /// With less room than this at the toolbar's right the field is only its icon, until it is asked for.
 pub const NARROW: f32 = 480.0;
 const WIDTH: f32 = 180.0;
+/// With so much room for it and all at its left the field keeps the room of its switch.
+const ROOMY: f32 = 760.0;
 /// For so many seconds nothing is typed before the search begins.
 const PAUSE: f64 = 0.25;
 
 enum Heard {
     Found(Vec<Entry>),
-    Done(Option<String>),
+    Done(Ended),
 }
 
 /// What the searches of all panes send, each with its number.
@@ -164,6 +167,10 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, field: &mut Field, fill: bool, cmds:
     let mut contents = field.contents(pane.place());
     let used = fill || !text.is_empty() || ui.memory(|m| m.has_focus(field_id()) || field.switch.is_some_and(|id| m.has_focus(id)));
     let switch = used && RG.get() == Some(&true);
+    const CONTENTS: &str = "Contents";
+    // The switch's room is the field's own until it comes: nothing beside the two moves when it does. Not in a window
+    // too narrow to spare it, where the way to the folder would be cut for it.
+    let spare = if !switch && RG.get() == Some(&true) && ui.available_width() >= ROOMY { super::marks::width(ui, CONTENTS) + ui.spacing().item_spacing.x } else { 0.0 };
 
     let line = |ui: &mut egui::Ui, text: &mut String, width: f32| {
         ui.scope(|ui| {
@@ -177,7 +184,7 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, field: &mut Field, fill: bool, cmds:
     let check = |ui: &mut egui::Ui, contents: &mut bool| switch.then(|| {
         ui.scope(|ui| {
             frame::outline(ui);
-            ui.checkbox(contents, "Contents").on_hover_text("Find files with this text in them too, not only in their names")
+            super::marks::check(ui, contents, CONTENTS).on_hover_text("Find files with this text in them too, not only in their names")
         })
         .inner
     });
@@ -189,7 +196,7 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, field: &mut Field, fill: bool, cmds:
         .inner
     } else {
         // The switch comes at the left: the field stays where it was clicked.
-        let typed = line(ui, &mut text, WIDTH);
+        let typed = line(ui, &mut text, WIDTH + spare);
         (typed, check(ui, &mut contents))
     };
 

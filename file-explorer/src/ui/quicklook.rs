@@ -61,11 +61,12 @@ impl QuickLook {
 
 /// What is said of a folder: how much it holds, as far as that is known.
 pub(super) fn sum_lines(sum: &Sum) -> Vec<String> {
-    let mut lines: Vec<String> = sum.items.map(items_text).into_iter().collect();
-    // Without a folder in it that is all there is.
+    // Without a folder in it, what is in it is all there is; else the count says which of the two it is.
     let deep = sum.items.is_none_or(|items| items != sum.all);
+    let mut lines: Vec<String> = sum.items.map(|items| if deep { format!("{} here, {} with what is inside", items_text(items), sum.all) } else { items_text(items) }).into_iter().collect();
     if sum.items.is_some() || !sum.done {
-        let all = if deep { format!(" in {}", items_text(sum.all)) } else { String::new() };
+        // Of several things there is no "here".
+        let all = if deep && sum.items.is_none() { format!(" in {}", items_text(sum.all)) } else { String::new() };
         lines.push(format!("{}{all}{}", bytes_text(sum.bytes), if sum.done { "" } else { ", still counting…" }));
     }
     match sum.left_out {
@@ -208,14 +209,18 @@ impl App {
             Some(Look::Text(text, _)) => {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let font = FontId::monospace(13.0);
-                let (height, letter) = ui.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, '0')));
+                let letter = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+                // As high as a line is drawn, which is in whole pixels: the font's own height is a fraction less.
+                let height = ui.painter().layout_no_wrap("0".into(), font.clone(), t.text).size().y;
                 let rows = rows(text, ((ui.available_width() - MARGIN) / letter) as usize);
-                ScrollArea::vertical().id_salt(&e.path).auto_shrink(false).show_rows(ui, height, rows.len(), |ui, range| {
+                // Whole lines only: the last is not cut off at the window's edge, nor by a key that scrolls.
+                let whole = |points: f32| (points / height).trunc() * height;
+                ScrollArea::vertical().id_salt(&e.path).auto_shrink(false).max_height(whole(ui.available_height())).show_rows(ui, height, rows.len(), |ui, range| {
                     for row in &rows[range] {
                         ui.add(Label::new(RichText::new(&text[row.clone()]).font(font.clone()).color(t.text)).extend());
                     }
                     if scroll != 0.0 {
-                        ui.scroll_with_delta_animation(vec2(0.0, scroll.clamp(-1e7, 1e7)), egui::style::ScrollAnimation::none());
+                        ui.scroll_with_delta_animation(vec2(0.0, whole(scroll.clamp(-1e7, 1e7))), egui::style::ScrollAnimation::none());
                     }
                 });
             }
@@ -225,12 +230,14 @@ impl App {
                     facts(ui, &e, &name, &lines, why.as_deref(), &mut self.icons);
                 }
             }
+            // Its icon from the first frame, in place of an empty window: the picture or the text takes its place.
             None => {
                 let waited = quick.asked.as_ref().map_or(Duration::ZERO, |(.., since)| since.elapsed());
                 match SLOW.checked_sub(waited) {
                     Some(left) => ui.ctx().request_repaint_after(left),
-                    None => drop(ui.centered_and_justified(|ui| ui.colored_label(t.dim, "Reading…"))),
+                    None => drop(ui.painter().text(body.center_bottom(), egui::Align2::CENTER_BOTTOM, "Reading…", FontId::proportional(12.0), t.dim)),
                 }
+                facts(ui, &e, &name, &lines, None, &mut self.icons);
             }
         });
         if close {
@@ -299,8 +306,8 @@ mod tests {
     fn what_is_said_of_a_folder() {
         let sum = |items, all, bytes, left_out, done| sum_lines(&Sum { items, all, bytes, left_out, done }).join(" | ");
         assert_eq!(sum(None, 40, 1000, 0, false), "1 kB in 40 items, still counting…");
-        assert_eq!(sum(Some(3), 40, 1000, 0, false), "3 items | 1 kB in 40 items, still counting…");
-        assert_eq!(sum(Some(3), 60, 2000, 1, true), "3 items | 2 kB in 60 items | Without 1 folder that can't be read or is another volume");
+        assert_eq!(sum(Some(3), 40, 1000, 0, false), "3 items here, 40 with what is inside | 1 kB, still counting…");
+        assert_eq!(sum(Some(3), 60, 2000, 1, true), "3 items here, 60 with what is inside | 2 kB | Without 1 folder that can't be read or is another volume");
         assert_eq!(sum(Some(1), 1, 2000, 0, true), "1 item | 2 kB");
         assert_eq!(sum(None, 0, 0, 1, true), "It can't be read");
     }

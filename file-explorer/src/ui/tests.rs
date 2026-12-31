@@ -1,6 +1,7 @@
 //! The window without a screen, against real folders.
 
 use super::*;
+use crate::entry::Kind;
 use eframe::egui::{Key, Modifiers};
 use std::ffi::OsString;
 use std::fs;
@@ -12,6 +13,8 @@ mod trashed;
 mod properties;
 mod session;
 mod drag;
+mod keys;
+mod looks;
 
 /// A window without a screen, in a home of its own with `sub/` (`deep/`, `f.txt`, `.dot`) and
 /// `a.txt`; in `sub/deep/`, `listed`, which its `.hidden` file names, and `broken`, a link to nowhere.
@@ -30,6 +33,11 @@ struct Window {
     labels: Vec<(String, Rect)>,
     // After `app`, which writes its state when it goes.
     _dir: Dir,
+}
+
+/// What the status row says just happened; empty if nothing did.
+fn said(w: &Window) -> &str {
+    w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
 }
 
 /// Removed on drop.
@@ -431,7 +439,7 @@ fn the_menus() {
     const NONE: Modifiers = Modifiers::NONE;
     let labels = |items: &[menu::MenuItem]| -> Vec<String> {
         let label = |item: &menu::MenuItem| match item {
-            menu::MenuItem::Cmd { label, enabled, on, .. } => format!("{label}{}{}", if *enabled { "" } else { " (off)" }, on.map_or("", |on| if on { " ✓" } else { " ·" })),
+            menu::MenuItem::Cmd { label, enabled, on, one, .. } => format!("{label}{}{}", if *enabled { "" } else { " (off)" }, on.map_or("", |on| [[" ·", " ✓"], [" ○", " ●"]][usize::from(*one)][usize::from(on)])),
             menu::MenuItem::App { name, .. } => name.clone(),
             menu::MenuItem::Separator => "-".into(),
             menu::MenuItem::Sub(label, items) => format!("{label} ▸ {}", items.len()),
@@ -441,14 +449,14 @@ fn the_menus() {
     let mut w = Window::new("menus", &[]);
     assert_eq!(labels(&menu::context(&w.app, false)), ["New folder", "New file ▸ 1", "-", "Paste (off)", "-", "Select all", "Select matching…", "-", "Sort by ▸ 4", "Group by ▸ 4", "-", "Open terminal here", "-", "Properties"]);
     w.app.tabs.pane_mut().click(0, Default::default());
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Open in new tab", "Open in new window", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Copy to…", "Move to…", "-", "Rename", "New folder with selection", "Duplicate", "Make link", "Compress…", "-", "Move to Trash", "Delete…", "-", "Add to bookmarks", "Properties"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Open in new tab", "Open in new window", "Add to bookmarks", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Copy to…", "Move to…", "-", "Rename", "Duplicate", "Make link", "Compress…", "New folder with selection", "-", "Move to Trash", "Delete…", "-", "Properties"]);
     w.app.tabs.pane_mut().click(1, Default::default()); // a file
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Copy to…", "Move to…", "E-mail…", "-", "Rename", "New folder with selection", "Duplicate", "Make link", "Compress…", "-", "Move to Trash", "Delete…", "-", "Properties"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Copy to…", "Move to…", "E-mail…", "-", "Rename", "Duplicate", "Make link", "Compress…", "New folder with selection", "-", "Move to Trash", "Delete…", "-", "Properties"]);
     w.run(Cmd::Split);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Copy to…", "Move to…", "Copy to the other pane", "Move to the other pane", "E-mail…", "-", "Rename", "New folder with selection", "Duplicate", "Make link", "Compress…", "-", "Move to Trash", "Delete…", "-", "Properties"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Copy to…", "Move to…", "Copy to the other pane", "Move to the other pane", "E-mail…", "-", "Rename", "Duplicate", "Make link", "Compress…", "New folder with selection", "-", "Move to Trash", "Delete…", "-", "Properties"]);
     // What is only for a folder is there for one, and for nothing else.
     w.app.tabs.pane_mut().click(0, Default::default());
-    assert_eq!(labels(&menu::context(&w.app, true))[..6], ["Open", "Open with ▸ 3", "Open in new tab", "Open in new window", "Open in the other pane", "Quick Look"]);
+    assert_eq!(labels(&menu::context(&w.app, true))[..7], ["Open", "Open with ▸ 3", "Open in new tab", "Open in new window", "Open in the other pane", "Add to bookmarks", "Quick Look"]);
     w.app.tabs.pane_mut().click(1, Default::default());
     // Several are renamed in a sheet, and nothing is made where there is no folder.
     w.app.tabs.pane_mut().click(0, crate::pane::Mods { ctrl: true, shift: false });
@@ -460,10 +468,33 @@ fn the_menus() {
     w.run(Cmd::Split);
     w.run(Cmd::ToggleHidden);
     w.run(Cmd::SortBy(crate::order::SortKey::Size));
-    assert_eq!(labels(&menu::main(&w.app)), ["New tab", "New window", "Split view ·", "Reload", "Search…", "-", "New folder", "New file ▸ 1", "-", "Undo (off)", "Redo (off)", "-", "Select all", "Invert selection", "Select matching…", "-", "Sort by ▸ 4", "Group by ▸ 4", "Show hidden files ✓", "Filter…", "-", "Sidebar ✓", "Preview pane ·", "-", "Add to bookmarks", "-", "Settings…"]);
+    assert_eq!(labels(&menu::main(&w.app)), ["New tab", "New window", "-", "New folder", "New file ▸ 1", "-", "Undo (off)", "Redo (off)", "-", "Select ▸ 3", "-", "Sort by ▸ 4", "Group by ▸ 4", "Show hidden files ✓", "Filter…", "Reload", "-", "Show ▸ 3", "-", "Add to bookmarks", "-", "Settings…"]);
     let menu = menu::main(&w.app);
-    let Some(menu::MenuItem::Sub(_, by)) = menu.iter().find(|item| matches!(item, menu::MenuItem::Sub(label, _) if label == "Sort by")) else { panic!("no Sort by") };
-    assert_eq!(labels(by), ["Name ·", "Size ✓", "Modified ·", "Kind ·"]);
+    let sub = |name: &str| menu.iter().find_map(|item| if let menu::MenuItem::Sub(label, items) = item { (label == name).then(|| labels(items)) } else { None }).unwrap_or_default();
+    assert_eq!(sub("Sort by"), ["Name ○", "Size ●", "Modified ○", "Kind ○"]);
+    assert_eq!(sub("Group by"), ["None ●", "Kind ○", "Modified ○", "Size ○"]);
+    assert_eq!(sub("Select"), ["All", "Invert", "Matching…"]);
+    assert_eq!(sub("Show"), ["Sidebar ✓", "Preview pane ·", "Split view ·"]);
+
+    // An entry says the key that sends its command: what `cmd::for_key` has for it, and nothing where that has none.
+    let keys = |items: &[menu::MenuItem]| -> Vec<String> {
+        let key = |item: &menu::MenuItem| if let menu::MenuItem::Cmd { label, cmd, .. } = item { cmd::key_text(cmd).map(|key| format!("{label} {key}")) } else { None };
+        items.iter().filter_map(key).collect()
+    };
+    assert_eq!(keys(&menu), ["New tab Ctrl+T", "New window Ctrl+N", "New folder Ctrl+Shift+N", "Undo Ctrl+Z", "Redo Ctrl+Y", "Show hidden files Ctrl+H", "Filter… Ctrl+I", "Reload F5", "Add to bookmarks Ctrl+D", "Settings… Ctrl+,"]);
+    let subs: Vec<String> = menu.iter().filter_map(|item| if let menu::MenuItem::Sub(_, items) = item { Some(keys(items)) } else { None }).flatten().collect();
+    assert_eq!(subs, ["All Ctrl+A", "Invert Ctrl+Shift+A", "Sidebar F9", "Preview pane Alt+P", "Split view F3"]);
+    assert_eq!(keys(&menu::context(&w.app, true)), ["Open Enter", "Quick Look Space", "Cut Ctrl+X", "Copy Ctrl+C", "Paste Ctrl+V", "Copy path Ctrl+Shift+C", "Rename F2", "Duplicate Ctrl+Shift+D", "Move to Trash Delete", "Delete… Shift+Delete", "Properties Alt+Enter"]);
+    assert_eq!(keys(&menu::context(&w.app, false)), ["New folder Ctrl+Shift+N", "Paste Ctrl+V", "Select all Ctrl+A", "Open terminal here Shift+F4", "Properties Alt+Enter"]);
+    // Drawn, the menu has them all, a window high enough for it.
+    w.size = vec2(900.0, 700.0);
+    let more = w.find("More").unwrap().center();
+    w.click_at(more, PointerButton::Primary, NONE);
+    for entry in ["New tab", "New file", "Select", "Sort by", "Show hidden files", "Reload", "Show", "Settings…"] {
+        assert!(w.labels.iter().any(|(label, _)| label == entry), "no {entry} in {:?}", w.labels);
+    }
+    w.press(NONE, Key::Escape);
+    assert!(!w.menu_open());
 
     // From the keyboard it opens, takes the keys while it is open, and Escape closes it and nothing else.
     w.draw(Vec::new(), NONE);
@@ -558,7 +589,7 @@ fn a_folder_that_goes_away_or_may_no_longer_be_read() {
     fs::remove_dir_all(w.home.join("sub")).unwrap();
     w.wait(|app| app.said.is_some());
     w.settle();
-    assert_eq!((w.shown(), w.app.said.as_ref().map(|(what, _)| what.as_str())), (at("", &[]), Some("deep is gone")));
+    assert_eq!((w.shown(), w.app.said.as_ref().map(|(what, _)| what.as_str())), (at("", &[]), Some("“deep” is gone")));
     assert_eq!(w.names(), ["a.txt"]);
     // Back to it is a wrong path like any other, and stays one when it is read again.
     w.run(Cmd::Back);
@@ -947,12 +978,20 @@ fn the_columns_are_chosen_and_dragged_and_remembered() {
     w.click("Size", PointerButton::Secondary, NONE);
     assert!(w.menu_open());
     w.click("Owner", PointerButton::Primary, NONE);
+    // The menu stays for the next one, which is ticked in it too; Escape closes it.
+    let in_menu = |w: &mut Window, title: &str| w.labels_named(title).into_iter().map(|rect| rect.center()).max_by_key(|at| at.y as i32).unwrap();
+    assert!(w.menu_open() && w.labels_named("Owner").len() == 2, "{:?}", w.labels);
+    let created = in_menu(&mut w, "Created");
+    w.click_at(created, PointerButton::Primary, NONE);
+    w.click_at(created, PointerButton::Primary, NONE);
+    w.press(NONE, Key::Escape);
     assert_eq!((headers(&mut w), w.menu_open()), (vec!["Name".into(), "Size".into(), "Modified".into(), "Kind".into(), "Owner".into()], false));
     // Beside the headers too.
     let kind = w.find("Kind").unwrap();
     w.click_at(pos2(890.0, kind.center().y), PointerButton::Secondary, NONE);
-    let item = w.labels.iter().filter(|(name, _)| name == "Kind").map(|(_, rect)| rect.center()).max_by_key(|at| at.y as i32).unwrap();
+    let item = in_menu(&mut w, "Kind");
     w.click_at(item, PointerButton::Primary, NONE);
+    w.press(NONE, Key::Escape);
     assert_eq!(headers(&mut w), ["Name", "Size", "Modified", "Owner"]);
     // No click on a divider or with the other button sorts.
     assert_eq!(w.app.tabs.pane().sort().key, crate::order::SortKey::Name);
@@ -1326,8 +1365,13 @@ fn columns_stay_under_the_pointer_and_then_show_the_last() {
     columns(&mut w);
     assert_eq!(item(&mut w, "2").map(|now| now.left()), Some(two.left() - 220.0));
     assert!(item(&mut w, "end").unwrap().left() < 620.0);
-    // A press far to the left, where the columns at its right go: it stays where it is.
+    // A press far to the left, where the columns at its right go: it stays where it is. (In a window with room for
+    // three: they begin at a column's edge, so in a narrower one the two at the right are all there is.)
+    w.size.x = 700.0;
+    w.time += 1.0;
+    columns(&mut w);
     let deep = item(&mut w, "1").unwrap();
+    assert!(deep.left() < 20.0, "no sliver of a column at the left: {deep:?}");
     w.button(deep.center(), PointerButton::Primary, true, NONE);
     w.draw(Vec::new(), NONE);
     assert_eq!(item(&mut w, "1"), Some(deep));
@@ -1460,12 +1504,12 @@ fn a_zoom_is_for_all_columns() {
 
 #[test]
 fn a_column_left_before_it_was_read_is_read() {
-    // Reads the folder `busy` for as long as `closed` is in it, and nothing else meanwhile.
+    // Does not answer for `other` as long as `closed` is in `busy`.
     fn held(req: Req, roots: &Roots) -> Vec<Reply> {
         if let Req::List(_, Place::Folder(dir), _) = &req
-            && dir.ends_with("busy")
+            && dir.ends_with("other")
         {
-            while dir.join("closed").exists() {
+            while dir.join("../../busy/closed").exists() {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -1481,7 +1525,6 @@ fn a_column_left_before_it_was_read_is_read() {
     columns(&mut w);
     for by_key in [false, true] {
         fs::write(busy.join("closed"), "").unwrap();
-        w.app.ask(Req::List(u64::MAX, Place::Folder(busy.clone()), w.app.tabs.pane().order()));
         w.app.run(Cmd::Go(other.clone()));
         w.draw(Vec::new(), NONE);
         if by_key {
@@ -1560,5 +1603,68 @@ fn a_huge_folder_is_put_in_order_without_the_window() {
     w.draw(Vec::new(), Modifiers::NONE);
     fs::rename(&huge, w.home.join("moved")).unwrap();
     w.wait(|app| app.tabs.pane().place().folder() == Some(&app.roots.home) && !app.tabs.pane().loading());
-    assert_eq!((w.app.said.as_ref().map(|(what, _)| what.as_str()), w.app.tabs.pane().sorting()), (Some("huge is gone"), false));
+    assert_eq!((w.app.said.as_ref().map(|(what, _)| what.as_str()), w.app.tabs.pane().sorting()), (Some("“huge” is gone"), false));
+}
+
+/// As on a mount that hangs: whatever is asked about the folder `hangs` is never answered.
+fn hangs(req: Req, roots: &Roots) -> Vec<Reply> {
+    if format!("{req:?}").contains("/hangs") {
+        loop {
+            std::thread::park();
+        }
+    }
+    worker::answer(req, roots)
+}
+
+#[test]
+fn a_folder_that_gives_no_answer_says_so_and_holds_up_no_other() {
+    let mut w = Window::new("silent", &["sub"]);
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), hangs);
+    fs::create_dir(w.home.join("hangs")).unwrap();
+    let long_ago = || Instant::now().checked_sub(SILENT);
+    let dead = Place::Folder(w.home.join("hangs"));
+    w.app.run(Cmd::OpenTab(dead.clone()));
+    assert!(w.find("This folder does not answer").is_none());
+    w.app.tabs.pane_mut().unanswered = long_ago();
+    assert!(w.find("This folder does not answer").is_some());
+    // Asked again, also when a job has ended, it says so still.
+    w.app.run(Cmd::Reload);
+    assert!(w.find("This folder does not answer").is_some());
+    // Every other place is read as ever, the Trash too.
+    for place in [Place::Folder(w.home.join("sub/deep")), Place::Trash, Place::Folder(w.home.clone())] {
+        w.run(Cmd::Go(place));
+    }
+    assert_eq!(w.shown(), at("", &[]));
+    // One that was listed keeps what it shows, and the status row says that this may be old.
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), |req, roots| if matches!(req, Req::List(..)) { hangs(Req::Locate("/hangs".into()), roots) } else { worker::answer(req, roots) });
+    w.app.run(Cmd::Reload);
+    assert_eq!(w.app.waiting(), None);
+    w.app.tabs.pane_mut().unanswered = long_ago();
+    w.draw(Vec::new(), NONE);
+    assert_eq!(w.app.waiting(), Some("This folder does not answer: what is shown may be old"));
+    assert!(w.names().contains(&"a.txt".to_string()));
+}
+
+#[test]
+fn a_folder_bookmarked_twice_is_one_row() {
+    let mut w = Window::new("twice", &[]);
+    let file = w.home.parent().unwrap().join("config/gtk-3.0/bookmarks");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let line = |path: &str| format!("file://{}/{path}\n", w.home.display());
+    fs::write(&file, [line("sub"), line("sub"), line("sub/deep"), line("sub")].concat()).unwrap();
+    w.run(Cmd::Reload);
+    w.app.ask(Req::Sidebar);
+    w.wait(|app| !app.sidebar.listed.bookmarks.is_empty());
+    assert_eq!(w.app.sidebar.listed.bookmarks.len(), 2);
+    w.run(Cmd::RenameBookmark(w.home.join("sub")));
+    w.draw(Vec::new(), Modifiers::NONE);
+    w.draw(Vec::new(), Modifiers::NONE);
+    w.type_text("xy");
+    assert_eq!(w.app.sidebar.renaming.as_ref().map(|name| name.text.as_str()), Some("xy"));
+    w.press(Modifiers::NONE, Key::Escape);
+    // To the first place among the rows, whatever lines are between them in the file.
+    w.run(Cmd::EditBookmarks(Edit::Move(w.home.join("sub/deep"), 0)));
+    w.wait(|app| app.sidebar.listed.bookmarks[0].name == "deep");
+    w.run(Cmd::EditBookmarks(Edit::Move(w.home.join("sub/deep"), 1)));
+    w.wait(|app| app.sidebar.listed.bookmarks[0].name == "sub");
 }

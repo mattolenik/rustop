@@ -8,7 +8,9 @@ mod clip;
 mod grid;
 mod items;
 mod jobs;
+mod keys;
 mod list;
+mod marks;
 mod menu;
 mod preview;
 mod quicklook;
@@ -27,7 +29,7 @@ mod drag;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -39,7 +41,7 @@ use rustop_common::{MARGIN, cur};
 
 use crate::args::Launch;
 use crate::cmd::{self, Cmd};
-use crate::entry::{Entry, Kind};
+use crate::entry::Entry;
 use crate::mime;
 use crate::names;
 use crate::ops::Op;
@@ -70,10 +72,14 @@ const INSET: f32 = 4.0;
 const HEADER: f32 = 25.0;
 /// How long a folder may take before that is said.
 const SLOW: Duration = Duration::from_millis(300);
+/// After so long it is said to give no answer: a mount can hang for ever. It is still listed if it does.
+pub const SILENT: Duration = Duration::from_secs(10);
 /// How long the status row says what just happened.
 const NEWS: Duration = Duration::from_secs(2);
 /// How long it says why something could not be done to a volume: UDisks2's sentences are long.
 const FAILED: Duration = Duration::from_secs(8);
+/// A scroll handle is at least so long.
+const HANDLE: f32 = 24.0;
 /// So many points on a touchpad are one icon size.
 const PINCH: f32 = 60.0;
 
@@ -105,7 +111,9 @@ pub struct App {
     said: Option<(String, Instant)>,
     /// Tells of changes in the folders shown, which are then read again.
     watcher: Watcher,
-    changed: Receiver<PathBuf>,
+    changed: Arc<Mutex<HashSet<PathBuf>>>,
+    /// The keys that wait for their turn.
+    keys: keys::Keys,
     /// While it covers the window.
     quick: Option<quicklook::QuickLook>,
     /// The search field, and what the searches find.
@@ -163,6 +171,21 @@ pub struct App {
     drags: drag::Drags,
 }
 
+/// The colours of egui's that this program has of its own, put back whenever the house has set its own anew, which it
+/// does at every change of scheme: a scroll handle is `dim` as it can be read on `bg`, and stronger under the pointer.
+/// (egui takes them from the fills of sliders and of its own check boxes, of which the program has none.)
+fn own_colours(ui: &egui::Ui) {
+    let (ctx, t) = (ui.ctx(), cur());
+    let handle = t.on(t.bg, t.dim);
+    if ui.visuals().widgets.inactive.bg_fill != handle {
+        ctx.all_styles_mut(|style| {
+            let widgets = &mut style.visuals.widgets;
+            (widgets.inactive.bg_fill, widgets.hovered.bg_fill, widgets.active.bg_fill) = (handle, t.subtle, t.text);
+        });
+        ctx.request_repaint(); // this frame has the house's
+    }
+}
+
 /// Of a pane.
 fn filter_id(pane: u64) -> egui::Id {
     egui::Id::unique(("file-explorer filter", pane))
@@ -172,7 +195,7 @@ fn filter_id(pane: u64) -> egui::Id {
 fn title(place: &Place, home: &Path) -> String {
     match place {
         Place::Folder(folder) if folder == home => "Home".into(),
-        Place::Search { root, text, .. } if root == home => format!("\"{text}\" in Home"),
+        Place::Search { root, text, .. } if root == home => format!("“{text}” in Home"),
         _ => place.title(),
     }
 }
@@ -182,6 +205,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, launch: Launch, first: Option<Request>, asked: Receiver<Request>, closing: Arc<AtomicBool>) -> App {
         // Font, visuals, and a repaint on every theme change. Once per process.
         rustop_common::init(&cc.egui_ctx);
+        // A name can be in any script.
+        rustop_common::system_fonts(&cc.egui_ctx);
         let roots = Roots { home: rustop_common::home_dir(), config: rustop_common::config_dir(), state: rustop_common::state_dir() };
         let mut app = App::with(cc.egui_ctx.clone(), roots, rustop_common::cache_dir(), launch);
         app.devices.start(); // not in `with`: a test never gets near the computer's own
@@ -198,16 +223,23 @@ impl App {
     fn with(ctx: egui::Context, roots: Roots, cache: PathBuf, launch: Launch) -> App {
         // Ctrl with +, − and 0 are the icons' size, not egui's zoom of the whole window.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        // The only text to mark is a field's: with none focused Ctrl+C is the files'.
-        ctx.all_styles_mut(|style| style.interaction.selectable_labels = false);
+        ctx.all_styles_mut(|style| {
+            // The only text to mark is a field's: with none focused Ctrl+C is the files'.
+            style.interaction.selectable_labels = false;
+            // Where a view is scrolled to is seen without the pointer over it: the house's handle shows only then, and
+            // of thousands of entries it is a dot. Its colours are `own_colours`'.
+            let scroll = &mut style.spacing.scroll;
+            (scroll.handle_min_length, scroll.floating_width, scroll.foreground_color) = (HANDLE, 4.0, false);
+            (scroll.dormant_handle_opacity, scroll.active_handle_opacity) = (1.0, 1.0);
+        });
         let settings = Settings::load(&roots.config);
         let state = State::load(&roots.state);
         let (requests, replies) = worker::spawn(ctx.clone(), roots.clone());
-        let (changes, changed) = channel();
-        let repaint = ctx.clone();
+        // (Each once: while the window is hidden nobody takes them.)
+        let changed: Arc<Mutex<HashSet<PathBuf>>> = Arc::default();
+        let (changes, repaint) = (changed.clone(), ctx.clone());
         let watcher = Watcher::new(move |folder| {
-            // The window is gone if nobody takes it.
-            let _ = changes.send(folder.to_owned());
+            changes.lock().unwrap_or_else(PoisonError::into_inner).insert(folder.to_owned());
             repaint.request_repaint();
         });
 
@@ -265,7 +297,7 @@ impl App {
         });
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache.clone(), &settings));
         let trash_home = trash::Roots::of(&roots).home;
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default() };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, keys: Default::default(), quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default() };
         app.ask(Req::Sidebar); // first: a folder can take long
         app.ask(Req::InTrash);
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
@@ -306,8 +338,9 @@ impl App {
             }
             Cmd::EditLocation => {
                 // A name that is not UTF-8 can't be typed.
-                let shown = self.tabs.pane().place().base().and_then(Path::to_str).unwrap_or("/").trim_end_matches('/');
-                self.edit_location(format!("{shown}/"));
+                let shown = self.tabs.pane().place().base().filter(|folder| folder.to_str().is_some()).map_or("/".into(), |folder| list::folder_text(folder, &self.roots.home));
+                // All of it selected, to be typed over; an arrow puts the caret at its end, to go on from the folder.
+                self.edit_location(format!("{}/", shown.trim_end_matches('/')), true);
             }
             Cmd::Go(place) => self.go(place),
             Cmd::GoTo(text) if text.is_empty() => self.location = None,
@@ -346,12 +379,12 @@ impl App {
             Cmd::ToggleColumn(title) => list::toggle(&mut self.state.columns, title),
             Cmd::Open => self.open_entries(&self.tabs.pane().selected()),
             Cmd::OpenInNewTab => {
-                if let Some(folder) = self.chosen_folder() {
+                if let Some(folder) = self.tabs.pane().chosen_folder().map(Path::to_owned) {
                     self.run(Cmd::OpenTab(Place::Folder(folder)));
                 }
             }
             Cmd::OpenInOther => {
-                let folder = self.chosen_folder();
+                let folder = self.tabs.pane().chosen_folder().map(Path::to_owned);
                 let focused = self.tabs.shown().focused;
                 let other = self.tabs.shown_mut().panes.iter_mut().enumerate().find(|(i, _)| *i != focused);
                 if let (Some(folder), Some((_, pane))) = (folder, other) {
@@ -406,7 +439,7 @@ impl App {
             Cmd::ToggleSidebar => self.state.sidebar = !self.state.sidebar,
             Cmd::TogglePreview => self.state.preview = !self.state.preview,
             Cmd::Bookmark => {
-                let folder = self.chosen_folder().or_else(|| self.tabs.pane().place().folder().map(Path::to_owned));
+                let folder = self.tabs.pane().chosen_folder().map(Path::to_owned).or_else(|| self.tabs.pane().place().folder().map(Path::to_owned));
                 if let Some(folder) = folder {
                     self.ask(Req::Bookmarks(Edit::Add(folder)));
                 }
@@ -481,10 +514,11 @@ impl App {
             Cmd::Email => self.email(),
             Cmd::Print => self.print(),
             Cmd::OpenInNewWindow => {
-                if let Some(folder) = self.chosen_folder() {
+                if let Some(folder) = self.tabs.pane().chosen_folder().map(Path::to_owned) {
                     self.ask(Req::NewWindow(Some(folder)));
                 }
             }
+            Cmd::OpenWindow(folder) => self.ask(Req::NewWindow(Some(folder))),
             Cmd::Drag(paths, from_trash) => self.drag(paths, from_trash),
             Cmd::DropAs(how) => self.drop_as(how),
             Cmd::ExtractTo => self.extract_to(),
@@ -523,19 +557,10 @@ impl App {
         self.keep_view();
     }
 
-    /// The folder that is all there is selected.
-    fn chosen_folder(&self) -> Option<PathBuf> {
-        let pane = self.tabs.pane();
-        match pane.selected()[..] {
-            [i] => Some(&pane.entries()[i]).filter(|e| e.kind == Kind::Folder).map(|e| e.path.clone()),
-            _ => None,
-        }
-    }
-
     /// For the status row, while it is news.
     fn say(&mut self, what: String) {
         self.offers_undo = false;
-        (self.said, self.news) = (Some((what, Instant::now())), NEWS);
+        (self.said, self.news) = (Some((names::plain(&what), Instant::now())), NEWS);
     }
 
     fn ask(&self, req: Req) {
@@ -581,7 +606,10 @@ impl App {
 
     /// The pane with the focus shows another place.
     fn arrived(&mut self) {
-        (self.location, self.said) = (None, None);
+        self.said = None;
+        if self.location.take().is_some() {
+            sheets::unfocus(&self.ctx); // it was the field's
+        }
         if !matches!(self.tabs.pane().place(), Place::Search { .. }) {
             self.field = Default::default();
         }
@@ -593,9 +621,7 @@ impl App {
     fn elsewhere(&mut self) {
         self.location = None;
         self.leave_field();
-        if let Some(widget) = self.ctx.memory(|m| m.focused()) {
-            self.ctx.memory_mut(|m| m.surrender_focus(widget));
-        }
+        sheets::unfocus(&self.ctx);
     }
 
     /// Other panes are shown: what they list may be old, since only those shown are watched.
@@ -635,6 +661,7 @@ impl App {
                     self.searches.start(&self.ctx, pane);
                 } else {
                     pane.asked = Instant::now();
+                    pane.unanswered.get_or_insert(pane.asked);
                     self.requests.send(Req::List(pane.id(), pane.place().clone(), pane.order()));
                 }
             };
@@ -687,7 +714,7 @@ impl App {
         }
         if left {
             self.list(Pane::loading);
-            self.say_after(format!("{} is gone", place.title()));
+            self.say_after(format!("“{}” is gone", place.title()));
         }
     }
 
@@ -724,11 +751,13 @@ impl App {
                 }
                 self.arrived();
             }
-            Err(e) => path.error = Some(e),
+            Err(e) => path.error = Some(names::plain(&e)),
         }
     }
 
-    fn edit_location(&mut self, text: String) {
+    /// `select`: all of it, as its field is drawn; else the caret is at its end.
+    fn edit_location(&mut self, text: String, select: bool) {
+        toolbar::select_location(&self.ctx, select);
         self.location = Some(PathField::open(&self.ctx, text));
     }
 
@@ -737,8 +766,8 @@ impl App {
         let mut described = false;
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
-                Reply::Listed(place, result, ordered) => self.listed(&place, result, ordered),
-                // (By these a pane leaves its folder, as by a command.)
+                // (By these a pane leaves its folder, as by a command, or loses an item.)
+                Reply::Listed(place, result, ordered) => self.or_say_not_given(|app| app.listed(&place, result, ordered)),
                 Reply::Gone(place, error, nearest) => self.or_say_not_given(|app| app.gone(place, error, nearest)),
                 Reply::Counted(dir, items) => {
                     self.tabs.panes_mut().filter(|pane| pane.counting.contains(&dir)).for_each(|pane| pane.counted(&dir, items));
@@ -769,13 +798,16 @@ impl App {
                 Reply::Text(nth, text) => self.text_came(nth, text),
                 Reply::Pasted(chosen, shown, held, there) => self.pasted(chosen, shown, held, there),
                 Reply::Became(changes) => {
-                    self.tabs.panes_mut().for_each(|pane| pane.became(&changes));
+                    let unseen: HashSet<PathBuf> = self.or_say_not_given(|app| app.tabs.panes_mut().flat_map(|pane| pane.became(&changes)).collect());
+                    if !unseen.is_empty() {
+                        self.ask(Req::Became(unseen.into_iter().map(|path| (path, None)).collect()));
+                    }
                     self.describe_kinds();
                 }
                 Reply::Names(sheet, found) => self.names_looked_at(sheet, found),
                 Reply::InTrash(count) => self.trash_count = count,
                 Reply::ToEmpty(items) => self.empty_trash(items),
-                Reply::Shown(found) => self.session.found.push_back(found),
+                Reply::Shown(request, found) => self.looked_at(request, found),
                 Reply::Landing(from, to, met) => self.landed(from, to, met),
             }
         }
@@ -790,7 +822,7 @@ impl App {
         }
         self.keep_ordered();
         // Folders shown have changed: they are read again, each once for all that was reported.
-        let changed: HashSet<PathBuf> = self.changed.try_iter().collect();
+        let changed = std::mem::take(&mut *self.changed.lock().unwrap_or_else(PoisonError::into_inner));
         if changed.contains(&self.trash_home.join("info")) {
             self.trash_changed();
         }
@@ -859,7 +891,7 @@ impl App {
         });
         cmds.into_iter().for_each(|cmd| self.obey(cmd));
         if let Some(path) = path {
-            self.edit_location(path);
+            self.edit_location(path, false);
         }
         side
     }
@@ -877,6 +909,10 @@ impl App {
             let ink = if focused { t.accent } else { t.dim };
             rustop_common::clipped(ui, at, header.width() - 2.0 * MARGIN, &title(pane.place(), &self.roots.home), 12.0, ink);
             ui.painter().hline(header.x_range(), header.bottom(), Stroke::new(1.0, t.surface));
+            // Which of the two has the keys is said by more than a hue.
+            if focused {
+                ui.painter().hline(header.x_range(), header.bottom() - 0.5, Stroke::new(2.0, t.accent));
+            }
         }
         if *pane.place() == Place::Trash {
             let strip;
@@ -1048,20 +1084,24 @@ impl App {
 fn unread(ui: &mut egui::Ui, pane: &Pane) -> bool {
     let t = cur();
     if let Some(error) = pane.error() {
-        let place = pane.place();
-        let name = place.folder().map_or_else(|| place.title(), |folder| folder.display().to_string());
-        note(ui, &format!("{name} can't be shown: {error}"), t.error);
+        // By its name: the way to it is in the toolbar.
+        let (place, why) = (pane.place(), names::reason(error));
+        let text = match place.folder() {
+            Some(folder) => format!("“{}” can't be read: {why}", jobs::shown(folder)),
+            None => format!("{} can't be shown: {why}", title(place, &rustop_common::home_dir())),
+        };
+        note(ui, &text, t.error);
         return true;
     }
     // (What a search has found so far is shown, and the status row says that it goes on.)
     if pane.loading() && !pane.searching() {
-        match SLOW.checked_sub(pane.asked.elapsed()) {
-            Some(left) => ui.ctx().request_repaint_after(left),
-            None => {
-                note(ui, "Reading this folder…", t.dim);
-                return true;
-            }
+        let waited = pane.waited();
+        if let Some(left) = SLOW.checked_sub(waited) {
+            ui.ctx().request_repaint_after(left);
+            return false;
         }
+        if pane.silent() { note(ui, "This folder does not answer", t.error) } else { note(ui, "Reading this folder…", t.dim) }
+        return true;
     }
     false
 }
@@ -1083,6 +1123,7 @@ impl eframe::App for App {
         if let Some(dnd) = &mut self.drags.dnd {
             dnd.raw_input(i);
         }
+        self.in_order(&mut i.events);
     }
 
     // Before each frame, and all there is while the window is hidden: a job that ends then, and the window being closed,
@@ -1099,6 +1140,7 @@ impl eframe::App for App {
 impl App {
     /// One frame: the worker's answers, the keys, and the window drawn.
     fn frame(&mut self, ui: &mut egui::Ui) {
+        own_colours(ui);
         // Bookmarks, mounts and the clipboard may have changed while the user was elsewhere.
         if ui.input(|i| i.events.contains(&Event::WindowFocused(true))) {
             self.ask(Req::Sidebar);
@@ -1199,7 +1241,15 @@ impl App {
         self.drags_end();
         self.icons.thumbs.frame_done();
         self.remember();
+        self.leave_given_names();
+        // Until it can be said that one does not answer.
+        if let Some(left) = self.tabs.shown().panes.iter().flat_map(Pane::all).filter_map(|pane| SILENT.checked_sub(pane.unanswered?.elapsed())).min() {
+            self.ctx.request_repaint_after(left);
+        }
         self.names_frame_ends();
+        if self.keys_left() {
+            self.ctx.request_repaint();
+        }
         self.keep_ordered(); // a command of this frame may have asked for another order
         // The field was left in this frame, or the drag ended in it. (While the window closes nothing is shown any more.)
         if !self.session.found.is_empty() && self.sheet.is_none() && !self.types() && !self.drags.busy() && !self.closing {

@@ -13,6 +13,7 @@ use rustop_common::{MARGIN, cur};
 use super::App;
 use super::sheets::{Confirm, Then};
 use crate::names;
+use crate::pane::last_choice;
 use crate::ops::{self, Answer, Done, Env, Job, Op, Progress, Question};
 use crate::place::Place;
 use crate::portal::worth_notifying;
@@ -77,6 +78,8 @@ pub struct Row {
     filled: Option<PathBuf>,
     /// The name of the folder it puts things into, for the notification.
     into: Option<String>,
+    /// The last choice that was made in a pane as it began: what it makes is selected only where none was since.
+    choice: u64,
 }
 
 struct Ended {
@@ -87,6 +90,11 @@ struct Ended {
 /// A name on one line, whatever is in it.
 pub fn shown(path: &Path) -> String {
     names::one_line(path.file_name().unwrap_or(path.as_os_str()))
+}
+
+/// A line of what a job left out: "“a.txt”: permission denied".
+pub(super) fn left_out(path: &Path, why: &str) -> String {
+    format!("“{}”: {}", shown(path), names::reason(why))
 }
 
 /// Where each thing of a rename of several went, from what undoes that: one that went through a temporary name is one.
@@ -130,7 +138,7 @@ impl App {
         // The trashes are looked up for each job: what is mounted changes.
         let job = ops::start(op, Env { trash: trash::Roots::of(&self.roots) }, move || ctx.request_repaint());
         let id = job.id;
-        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None, into });
+        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None, into, choice: last_choice() });
         id
     }
 
@@ -245,14 +253,16 @@ impl App {
     fn finished(&mut self, id: u64, mut done: Done, focused: bool) {
         let Some(i) = self.jobs.iter().position(|row| row.job.id == id) else { return };
         // What it made is selected in every pane that shows the folder it is in, in a column of one too: beside the
-        // column with the focus it is what has the focus there, for when that is gone into.
+        // column with the focus it is what has the focus there, for when that is gone into. Not where the user has
+        // chosen something since the job began: the next key is for that.
         let mut folders: Vec<&Path> = done.made.iter().filter_map(|path| path.parent()).collect();
         folders.dedup();
         // Not under Quick Look, which shows what is selected, and is to go on showing that.
         let looked_into = self.quick.as_ref().map(|_| self.tabs.pane().id());
+        let since = self.jobs[i].choice;
         for pane in self.tabs.panes_mut().filter(|pane| Some(pane.id()) != looked_into) {
             for folder in &folders {
-                if let Some(column) = pane.column(&Place::Folder(folder.to_path_buf())) {
+                if let Some(column) = pane.column(&Place::Folder(folder.to_path_buf())).filter(|column| column.choice() <= since) {
                     let here: Vec<PathBuf> = done.made.iter().filter(|path| path.parent() == Some(folder)).cloned().collect();
                     column.select_paths(&here);
                 }
@@ -286,7 +296,7 @@ impl App {
             let whole = done.refused.is_none() && done.stopped.is_none() && done.skipped.is_empty();
             let (title, text) = match &row.into {
                 _ if !whole => (row.job.title.clone(), news.clone()),
-                Some(into) => (format!("{news} to {into}"), String::new()),
+                Some(into) => (format!("{news} to “{into}”"), String::new()),
                 None => (news.clone(), String::new()),
             };
             // Another window of the program counts its jobs too.
@@ -406,9 +416,14 @@ fn news(row: &Row, done: &Done, given_up: bool) -> Option<String> {
             let (path, why) = &done.skipped[0];
             let what = if done.skipped.len() == 1 { format!("“{}”", shown(path)) } else { format!("“{}” and {} more", shown(path), done.skipped.len() - 1) };
             let could_not = if row.trashes { format!("could not move {what} to Trash") } else { format!("left out {what}") };
-            return Some(format!("{}{could_not}: {why}", who.replace(": ", " ")));
+            return Some(format!("{}{could_not}: {}", who.replace(": ", " "), names::reason(why)));
         }
         (false, _) if row.makes && done.made.is_empty() && done.skipped.is_empty() => return None,
+        // All of it was left out: "Nothing was copied", by the word that says what would have been done.
+        (false, _) if row.makes && done.made.is_empty() => {
+            let did = row.past.split(' ').next().unwrap_or_default().to_lowercase();
+            return Some(format!("{who}Nothing was {did}: {} left out", done.skipped.len()));
+        }
         (false, _) => format!("{who}{}", row.past),
     };
     if done.replaced > 0 {
@@ -555,13 +570,14 @@ impl Row {
             let lines = egui::ScrollArea::vertical().id_salt(self.job.id).max_height(LINES as f32 * LINE).auto_shrink(false);
             let space = egui::UiBuilder::new().max_rect(rect.shrink2(vec2(MARGIN, 0.0)).translate(vec2(0.0, ROW)).with_max_y(rect.bottom() + self.height() - ROW - UNDER));
             ui.scope_builder(space, |ui| {
-                lines.show_rows(ui, LINE, ended.skipped.len(), |ui, range| {
+                let out = lines.show_rows(ui, LINE, ended.skipped.len(), |ui, range| {
                     for (path, why) in &ended.skipped[range] {
                         let (line, response) = ui.allocate_exact_size(vec2(ui.available_width(), LINE), Sense::hover());
-                        rustop_common::clipped(ui, line.left_center(), line.width(), &format!("{}: {why}", shown(path)), TEXT, t.subtle);
+                        rustop_common::clipped(ui, line.left_center(), line.width(), &left_out(path, why), TEXT, t.subtle);
                         response.on_hover_text(path.display().to_string());
                     }
                 });
+                super::menu::more(ui, &out); // there are more of them than the lines shown
             });
             ui.advance_cursor_after_rect(rect.with_max_y(rect.bottom() + self.height() - ROW));
         }

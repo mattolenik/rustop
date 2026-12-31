@@ -154,11 +154,6 @@ fn offered(ctrl: bool, shift: bool) -> DndAction {
     }
 }
 
-/// The files as a list of URIs.
-pub fn uri_list_out(paths: &[PathBuf]) -> Vec<u8> {
-    plain(URI_LIST, paths).unwrap_or_default()
-}
-
 /// The local files in a list of URIs.
 pub fn uri_list_in(data: &[u8]) -> Vec<PathBuf> {
     clipboard::decode(&|_| Some(data.to_vec()), &[URI_LIST.into()]).map(|(paths, _)| paths).unwrap_or_default()
@@ -174,7 +169,6 @@ fn sent(mime: &str, paths: &[PathBuf]) -> Option<Vec<u8>> {
     match mime {
         // (Without the zero that GTK ends its key with: GTK adds one itself, and Qt takes it for a letter.)
         TRANSFER | FILES => portal::transfer_key(paths).ok().map(String::into_bytes),
-        URI_LIST => Some(uri_list_out(paths)),
         mime => plain(mime, paths),
     }
 }
@@ -978,7 +972,7 @@ mod tests {
     fn uri_list_out_and_uri_list_in() {
         let odd: PathBuf = OsStr::from_bytes(b"/\xff\n%-x").into();
         let paths = vec!["/a b".into(), odd, "/-rf".into()];
-        let list = uri_list_out(&paths);
+        let list = plain(URI_LIST, &paths).unwrap();
         assert_eq!(list, b"file:///a%20b\r\nfile:///%FF%0A%25-x\r\nfile:///-rf\r\n");
         assert_eq!(uri_list_in(&list), paths);
         // What is no local file is left out, and a list of none is no files.

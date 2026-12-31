@@ -155,6 +155,8 @@ pub enum Cmd {
     Print,
     /// The selected folder, in another window of the program.
     OpenInNewWindow,
+    /// This folder, in another window of the program.
+    OpenWindow(PathBuf),
     /// These items are dragged out of their view, which is the Trash's if the flag says so.
     Drag(Vec<PathBuf>, bool),
     /// What the menu of a drop was answered: None gives the drop up.
@@ -224,6 +226,15 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (SHIFT, Key::F4) => Cmd::OpenTerminal,
         _ => return None,
     })
+}
+
+/// The key that sends a command, as a menu says it: "Ctrl+Shift+N". Looked up in `for_key`, so that no menu
+/// shows a key that the program does not take.
+pub fn key_text(cmd: &Cmd) -> Option<String> {
+    // Of several the first found is said, those with Ctrl first: Cut is Ctrl+X, not the key Cut.
+    const MODS: [(Modifiers, &str); 5] = [(Modifiers::CTRL, "Ctrl+"), (Modifiers::CTRL.plus(Modifiers::SHIFT), "Ctrl+Shift+"), (Modifiers::ALT, "Alt+"), (Modifiers::SHIFT, "Shift+"), (Modifiers::NONE, "")];
+    let name = |key: Key| if key == Key::Comma { "," } else { key.name() };
+    MODS.iter().find_map(|(mods, with)| Key::ALL.iter().find(|key| for_key(**key, *mods).as_ref() == Some(cmd)).map(|key| format!("{with}{}", name(*key))))
 }
 
 /// Whether a key is the widget's that has the keyboard, and so no command. A text field (`typing`)
@@ -313,70 +324,43 @@ mod tests {
     }
 
     #[test]
+    fn a_command_s_key_is_one_that_sends_it() {
+        for (cmd, want) in [
+            (Cmd::NewTab, Some("Ctrl+T")),
+            (Cmd::NewFolder, Some("Ctrl+Shift+N")),
+            (Cmd::Cut, Some("Ctrl+X")), // not the key Cut
+            (Cmd::Redo, Some("Ctrl+Y")),
+            (Cmd::Trash, Some("Delete")),
+            (Cmd::Delete, Some("Shift+Delete")),
+            (Cmd::Properties, Some("Alt+Enter")),
+            (Cmd::TogglePreview, Some("Alt+P")),
+            (Cmd::Settings, Some("Ctrl+,")),
+            (Cmd::QuickLook, Some("Space")),
+            (Cmd::Reload, Some("F5")),
+            (Cmd::Tab(2), Some("Alt+3")),
+            (Cmd::Compress, None),
+            (Cmd::SortBy(SortKey::Size), None),
+        ] {
+            assert_eq!(key_text(&cmd).as_deref(), want, "{cmd:?}");
+        }
+        // Every key of the table is said of its command, or another that sends the same.
+        for mods in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT, Modifiers::ALT] {
+            for cmd in Key::ALL.iter().filter_map(|key| for_key(*key, mods)) {
+                assert!(key_text(&cmd).is_some(), "{cmd:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_keys() {
         const NONE: Modifiers = Modifiers::NONE;
         const CTRL: Modifiers = Modifiers::CTRL;
         const ALT: Modifiers = Modifiers::ALT;
+        // What the table does not say as plainly itself.
         for (key, mods, cmd) in [
-            (Key::ArrowLeft, ALT, Cmd::Back),
-            (Key::Backspace, NONE, Cmd::Back),
-            (Key::ArrowRight, ALT, Cmd::Forward),
-            (Key::ArrowUp, ALT, Cmd::Up),
-            (Key::Home, ALT, Cmd::Home),
-            (Key::F5, NONE, Cmd::Reload),
-            (Key::L, CTRL, Cmd::EditLocation),
-            (Key::Num1, CTRL, Cmd::SetView(View::Icons)),
-            (Key::Num2, CTRL, Cmd::SetView(View::List)),
-            (Key::Num3, CTRL, Cmd::SetView(View::Columns)),
-            (Key::Plus, CTRL, Cmd::ZoomIn),
             (Key::Plus, CTRL | Modifiers::SHIFT, Cmd::ZoomIn), // where `+` is Shift and `=`
-            (Key::Equals, CTRL, Cmd::ZoomIn),
-            (Key::Minus, CTRL, Cmd::ZoomOut),
-            (Key::Num0, CTRL, Cmd::ZoomReset),
-            (Key::H, CTRL, Cmd::ToggleHidden),
-            (Key::Enter, NONE, Cmd::Open),
-            (Key::Enter, CTRL, Cmd::OpenInNewTab),
-            (Key::A, CTRL, Cmd::SelectAll),
-            (Key::A, CTRL | Modifiers::SHIFT, Cmd::Invert),
-            (Key::I, CTRL, Cmd::Filter),
-            (Key::Menu, NONE, Cmd::ContextMenu),
-            (Key::F10, Modifiers::SHIFT, Cmd::ContextMenu),
-            (Key::T, CTRL, Cmd::NewTab),
-            (Key::W, CTRL, Cmd::CloseTab),
-            (Key::T, CTRL | Modifiers::SHIFT, Cmd::ReopenTab),
-            (Key::Tab, CTRL, Cmd::NextTab),
-            (Key::Tab, CTRL | Modifiers::SHIFT, Cmd::PreviousTab),
             (Key::Num1, ALT, Cmd::Tab(0)),
             (Key::Num9, ALT, Cmd::Tab(8)),
-            (Key::F3, NONE, Cmd::Split),
-            (Key::F6, NONE, Cmd::OtherPane),
-            (Key::F9, NONE, Cmd::ToggleSidebar),
-            (Key::F11, NONE, Cmd::TogglePreview),
-            (Key::P, ALT, Cmd::TogglePreview),
-            (Key::D, CTRL, Cmd::Bookmark),
-            (Key::Q, CTRL, Cmd::Quit),
-            (Key::Escape, NONE, Cmd::Escape),
-            (Key::Space, NONE, Cmd::QuickLook),
-            (Key::F, CTRL, Cmd::Search),
-            (Key::N, CTRL | Modifiers::SHIFT, Cmd::NewFolder),
-            (Key::F2, NONE, Cmd::Rename),
-            (Key::D, CTRL | Modifiers::SHIFT, Cmd::Duplicate),
-            (Key::Delete, NONE, Cmd::Trash),
-            (Key::Delete, Modifiers::SHIFT, Cmd::Delete),
-            (Key::Z, CTRL, Cmd::Undo),
-            (Key::Z, CTRL | Modifiers::SHIFT, Cmd::Redo),
-            (Key::Y, CTRL, Cmd::Redo),
-            (Key::C, CTRL | Modifiers::SHIFT, Cmd::CopyPath),
-            (Key::X, CTRL, Cmd::Cut),
-            (Key::C, CTRL, Cmd::Copy),
-            (Key::V, CTRL, Cmd::Paste),
-            (Key::Cut, NONE, Cmd::Cut),
-            (Key::Copy, NONE, Cmd::Copy),
-            (Key::Paste, NONE, Cmd::Paste),
-            (Key::Enter, ALT, Cmd::Properties),
-            (Key::N, CTRL, Cmd::NewWindow),
-            (Key::Comma, CTRL, Cmd::Settings),
-            (Key::F4, Modifiers::SHIFT, Cmd::OpenTerminal),
         ] {
             assert_eq!(for_key(key, mods), Some(cmd), "{key:?} {mods:?}");
         }

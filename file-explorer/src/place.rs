@@ -17,7 +17,7 @@ impl Place {
             Place::Folder(path) => name(path),
             Place::Trash => "Trash".into(),
             Place::Recent => "Recent".into(),
-            Place::Search { root, text, .. } => format!("\"{text}\" in {}", name(root)),
+            Place::Search { root, text, .. } => format!("“{text}” in {}", name(root)),
         }
     }
 
@@ -78,7 +78,7 @@ mod tests {
             (folder("/a/b"), "b", Some(folder("/a"))),
             (Place::Trash, "Trash", None),
             (Place::Recent, "Recent", None),
-            (search, "\"x\" in b", Some(folder("/a/b"))),
+            (search, "“x” in b", Some(folder("/a/b"))),
         ] {
             assert_eq!((place.title().as_str(), place.parent()), (title, parent));
         }

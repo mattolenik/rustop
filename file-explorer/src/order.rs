@@ -146,7 +146,9 @@ pub fn group(e: &Entry, by: GroupBy, now: SystemTime, kind: KindOf) -> (u8, Stri
     let folder = e.kind == Kind::Folder;
     let (rank, title) = match by {
         GroupBy::None => (0, ""),
-        GroupBy::Kind => return (u8::from(!folder), kind(e)),
+        // (Under the one heading that the other groupings have for them, a link to one too.)
+        GroupBy::Kind if folder => (0, "Folders"),
+        GroupBy::Kind => return (1, kind(e)),
         GroupBy::Modified => e.modified.and_then(|t| age(t, now)).unwrap_or((4, "Earlier")),
         GroupBy::Size if folder => (0, "Folders"),
         GroupBy::Size => match e.size {

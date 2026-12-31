@@ -241,9 +241,9 @@ fn a_column_unread_as_another_pane_opens_a_folder_is_read() {
     // As in `a_column_left_before_it_was_read_is_read`.
     fn held(req: Req, roots: &Roots) -> Vec<Reply> {
         if let Req::List(_, Place::Folder(dir), _) = &req
-            && dir.ends_with("busy")
+            && dir.ends_with("other")
         {
-            while dir.join("closed").exists() {
+            while dir.join("../../busy/closed").exists() {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -261,7 +261,6 @@ fn a_column_unread_as_another_pane_opens_a_folder_is_read() {
     w.run(Cmd::Go(Place::Folder(w.home.join("sub/deep"))));
     columns(&mut w);
     fs::write(busy.join("closed"), "").unwrap();
-    w.app.ask(Req::List(u64::MAX, Place::Folder(busy.clone()), w.app.tabs.pane().order()));
     w.app.run(Cmd::Go(other.clone()));
     w.draw(Vec::new(), NONE);
     w.app.run(Cmd::OtherPane);

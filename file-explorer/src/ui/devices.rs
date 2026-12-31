@@ -46,7 +46,7 @@ pub(super) fn devices(volumes: &[Volume], mounts: &[places::Place]) -> Vec<Devic
         Device { name: v.name.clone(), mounted, volume: Some(v.clone()) }
     };
     let root = Path::new("/");
-    let label = volumes.iter().find(|v| v.mount.as_deref() == Some(root) && v.name != unnamed(v.size)).map(|v| v.name.clone());
+    let label = volumes.iter().find(|v| v.is_root && v.name != unnamed(v.size)).map(|v| v.name.clone());
     let name = label.unwrap_or_else(|| "System".into());
     // Always mounted, and without its volume: nothing is to be done to it.
     let system = Device { name: name.clone(), mounted: Some(places::Place { name, path: root.into() }), volume: None };
@@ -294,7 +294,7 @@ impl App {
             self.list(Pane::loading);
         }
         self.said = failure;
-        self.say_after(format!("{name} is no longer mounted"));
+        self.say_after(format!("“{name}” is no longer mounted"));
     }
 
     /// Why something could not be done to a volume, while the status row says so.
@@ -364,10 +364,10 @@ impl App {
                     Some(Goal { tab: true, .. }) => self.run(Cmd::OpenTab(Place::Folder(at))),
                     Some(goal) if goal.pane == pane.id() && goal.from == *pane.place() => self.go(Place::Folder(at)),
                     // Whoever clicked is somewhere else by now, and stays there.
-                    _ => self.say(format!("{name} is mounted")),
+                    _ => self.say(format!("“{name}” is mounted")),
                 }
             }
-            Ok(Done::Unlocked) => self.say(format!("{name} is unlocked, with nothing in it to mount")),
+            Ok(Done::Unlocked) => self.say(format!("“{name}” is unlocked, with nothing in it to mount")),
             Ok(done) => {
                 // Now, and not when the mounts are read again: that would be said in place of this.
                 let whole = done == Done::Ejected && volume.drive.is_some();
@@ -375,7 +375,7 @@ impl App {
                 let others = self.devices.volumes.iter().filter(|other| whole && other.drive == volume.drive);
                 let gone: Vec<_> = std::iter::once(volume).chain(others).filter_map(|other| Some(places::Place { name: other.name.clone(), path: other.mount.clone()? })).collect();
                 self.leave(&gone);
-                self.say(if done == Done::Ejected { format!("{name} is safe to remove") } else { format!("{name} is unmounted") });
+                self.say(if done == Done::Ejected { format!("“{name}” is safe to remove") } else { format!("“{name}” is unmounted") });
             }
         }
     }

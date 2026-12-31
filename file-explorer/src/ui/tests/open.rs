@@ -87,10 +87,6 @@ fn row(w: &mut Window, name: &str) -> egui::Pos2 {
     w.labels.iter().find(|(label, _)| label.starts_with(&format!("{name}, "))).unwrap_or_else(|| panic!("no {name} in {:?}", w.labels)).1.center()
 }
 
-fn said(w: &Window) -> &str {
-    w.app.said.as_ref().map_or("", |(said, _)| said)
-}
-
 #[test]
 fn files_open_with_the_default_of_their_type_each_application_once() {
     let (mut w, desktop) = window("open", &["b.txt", "c.pdf", "d.md", "e.pdf"]);
@@ -102,24 +98,27 @@ fn files_open_with_the_default_of_their_type_each_application_once() {
     }
     let one = launch(&w, "edit", &["a.txt"]);
     assert_eq!(desktop.asked(&mut w, 1), [one]);
-    // Two types can have one application, and it gets all of them; the folder among them is left alone.
+    // Two types can have one application, and it gets all of them; the folder among them has a tab.
     select(&mut w, &["sub", "a.txt", "b.txt", "c.pdf", "d.md", "e.pdf"]);
     w.press(NONE, Key::Enter);
     let both = [launch(&w, "edit", &["a.txt", "b.txt", "d.md"]), launch(&w, "view", &["c.pdf", "e.pdf"])];
     assert_eq!(desktop.asked(&mut w, 2), both);
-    assert_eq!(w.shown().0, "");
+    assert_eq!(w.tabs(), "Home [sub]");
+    w.run(Cmd::CloseTabAt(1));
     // What could not be started is said.
     *desktop.answer.lock().unwrap() = Err("The editor could not be started".into());
     select(&mut w, &["a.txt"]);
     w.press(NONE, Key::Enter);
     until(&mut w, "it is said", |app| app.said.as_ref().is_some_and(|(said, _)| said == "The editor could not be started"));
     desktop.asked(&mut w, 1);
-    // Folders alone, several: nothing is asked. One is gone into.
+    // Folders, several: each in a tab of its own, and nothing is asked.
     fs::create_dir(w.home.join("sub2")).unwrap();
     until(&mut w, "it is listed", |app| app.tabs.pane().lists(&app.roots.home.join("sub2")));
     select(&mut w, &["sub", "sub2"]);
     w.press(NONE, Key::Enter);
-    assert_eq!((w.shown().0.as_str(), said(&w)), ("", "Folders are opened one at a time"));
+    assert_eq!(w.tabs(), "Home [sub] sub2");
+    w.run(Cmd::CloseTabAt(2));
+    w.run(Cmd::CloseTabAt(1));
     select(&mut w, &["sub"]);
     w.press(NONE, Key::Enter);
     assert_eq!(w.shown().0, "sub");
@@ -589,15 +588,29 @@ fn down_to_last(w: &mut Window, entry: &str) {
 fn the_toolbar_s_menu_scrolls_in_the_lowest_window() {
     let (mut w, _desktop) = window("open-more", &[]);
     w.size = vec2(520.0, 360.0);
-    w.click("⋯", PointerButton::Primary, NONE);
+    w.click("More", PointerButton::Primary, NONE);
     assert!(w.menu_open());
     // It has more than there is room for under its button: what is below that is reached with the arrows, and seen.
     let last = |w: &mut Window| w.find("Settings…").unwrap();
     assert!(last(&mut w).bottom() > 360.0, "it would be cut off");
     down_to_last(&mut w, "Settings…");
-    let (settings, button) = (last(&mut w), w.find("⋯").unwrap());
+    let (settings, button) = (last(&mut w), w.find("More").unwrap());
     assert!(settings.bottom() <= 360.0 && settings.top() > button.bottom(), "{settings:?}");
     w.press(NONE, Key::Enter);
     w.draw(Vec::new(), NONE);
     assert!(matches!(w.app.sheet, Some(sheets::Sheet::Settings(_))) && !w.menu_open());
+}
+
+#[test]
+fn as_many_folders_as_a_launch_opens_are_opened_at_once_beside_the_files() {
+    let mut w = Window::new("open-folders", &["sub"]);
+    let desktop = Standin::new(&mut w);
+    for n in 10..32 {
+        fs::create_dir(w.home.join(format!("sub/d{n}"))).unwrap();
+    }
+    until(&mut w, "they are listed", |app| app.tabs.pane().entries().len() == 24);
+    w.press(CTRL, Key::A);
+    w.press(NONE, Key::Enter);
+    desktop.asked(&mut w, 1); // f.txt
+    assert_eq!((w.app.tabs.len(), w.shown().0.as_str(), said(&w)), (1 + crate::request::MOST, "sub/d10", "20 folders are shown, 3 more are not"));
 }

@@ -8,10 +8,6 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 
 const ALT: Modifiers = Modifiers::ALT;
 
-fn said(w: &Window) -> &str {
-    w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
-}
-
 fn mode(w: &Window, name: &str) -> u32 {
     fs::metadata(w.home.join(name)).unwrap().permissions().mode() & 0o7777
 }
@@ -78,7 +74,7 @@ fn what_is_known_of_a_file_a_folder_a_link_and_several() {
     select(&mut w, &["deep", "script", "f.txt"]);
     properties(&mut w);
     until(&mut w, "they are summed", |app| line(app, "Size").is_some_and(|size| !size.contains("counting")));
-    assert_eq!((line(&w.app, "Size").as_deref(), line(&w.app, "Location")), (Some("3 items · 29 B in 7 items"), Some(sub)));
+    assert_eq!((line(&w.app, "Size").as_deref(), line(&w.app, "Location")), (Some("3 items here, 7 with what is inside · 29 B"), Some(sub)));
     assert!(w.find("3 items").is_some());
     w.press(NONE, Key::Escape);
 
@@ -228,7 +224,7 @@ fn several_are_compressed_and_extracted() {
     // Two things come out in a folder of their own; what is there already is left as it is.
     w.run(Cmd::ExtractHere);
     lists(&mut w, &["both", "deep", "Archive.zip", "both.tar.gz", "f.txt"]);
-    assert_eq!((said(&w), w.shown()), ("Extracted both.tar.gz", at("sub", &["both"])));
+    assert_eq!((said(&w), w.shown()), ("Extracted “both.tar.gz”", at("sub", &["both"])));
     assert_eq!(fs::read_to_string(w.home.join("sub/both/f.txt")).unwrap(), "f");
     assert!(w.home.join("sub/both/deep/listed").is_file());
     // Undo is of the archive, which goes to the Trash.

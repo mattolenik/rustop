@@ -59,7 +59,7 @@ impl Drop for Unlock {
 /// `ready`, nor is an empty password ever one.
 pub fn show(ui: &mut egui::Ui, unlock: &mut Unlock, ready: bool) -> Option<bool> {
     let t = cur();
-    super::head(ui, Icon::Password, &format!("“{}” is locked", unlock.volume.name));
+    super::head(ui, Some(Icon::Password), &format!("“{}” is locked", unlock.volume.name));
     super::note(ui, "Its password unlocks it.", t.subtle);
     ui.add_space(8.0);
     let field = ui

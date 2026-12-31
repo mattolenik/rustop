@@ -50,7 +50,9 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
         }
         // At the right end, and the location in what is left.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let button = ui.add(egui::Button::new("⋯").min_size(vec2(HEIGHT, HEIGHT))).on_hover_text("More");
+            // Three dots as large as the other buttons' glyphs: the font's own ⋯ is tiny.
+            let dot = |x: f32| [(x - 0.7, -0.7), (x + 0.7, -0.7), (x + 0.7, 0.7), (x - 0.7, 0.7), (x - 0.7, -0.7)];
+            let button = arrow(ui, "More", true, &[-6.0, 0.0, 6.0].map(dot).each_ref().map(|dot| &dot[..]));
             // It has more than a low window has room for under the button.
             let room = ui.ctx().content_rect().bottom() - button.rect.bottom() - 24.0;
             egui::Popup::menu(&button).show(|ui| menu::scrolled_in(ui, room, |ui| menu::show(ui, more, cmds)));
@@ -69,7 +71,8 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
     });
 }
 
-/// A button for each view, from the right; the one shown is in the accent.
+/// A button for each view, from the right; the one shown is filled with the accent, as the mode that is on is in
+/// system-settings (`theme-panel`'s `switch`): `accent` is readable on `bg`, so `bg` is on it.
 fn views(ui: &mut egui::Ui, pane: &Pane, cmds: &mut Vec<Cmd>) {
     let lines: [&[(f32, f32)]; 3] = [&[(-6.0, -4.5), (6.0, -4.5)], &[(-6.0, 0.0), (6.0, 0.0)], &[(-6.0, 4.5), (6.0, 4.5)]];
     let square = |x: f32, y: f32| [(x, y), (x + 4.5, y), (x + 4.5, y + 4.5), (x, y + 4.5), (x, y)];
@@ -82,7 +85,7 @@ fn views(ui: &mut egui::Ui, pane: &Pane, cmds: &mut Vec<Cmd>) {
                 let t = rustop_common::cur();
                 let widgets = &mut ui.visuals_mut().widgets;
                 for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
-                    state.fg_stroke.color = t.on(state.weak_bg_fill, t.accent);
+                    (state.weak_bg_fill, state.fg_stroke.color) = (t.accent, t.bg);
                 }
             }
             // Columns are of folders.
@@ -92,6 +95,15 @@ fn views(ui: &mut egui::Ui, pane: &Pane, cmds: &mut Vec<Cmd>) {
             }
         });
     }
+}
+
+fn select_id() -> egui::Id {
+    egui::Id::unique("file-explorer the path is to be selected")
+}
+
+/// Whether the path that is typed from now on is selected, all of it, as its field is drawn.
+pub fn select_location(ctx: &egui::Context, select: bool) {
+    ctx.data_mut(|d| d.insert_temp(select_id(), select));
 }
 
 /// The way to the place as buttons, or the path being typed.
@@ -126,6 +138,10 @@ fn location(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
     };
     frame::outline(ui);
     let (field, key) = path.show(ui);
+    if ui.data_mut(|d| d.remove_temp(select_id())) == Some(true) {
+        files::select_text(ui.ctx(), field.id, 0, path.text.chars().count());
+        ui.ctx().request_repaint();
+    }
     match key {
         Some(PathKey::Tab) => cmds.push(Cmd::Complete(path.text.clone())),
         Some(PathKey::Enter) => cmds.push(Cmd::GoTo(path.text.clone())),
@@ -158,7 +174,7 @@ fn folders(ui: &mut egui::Ui, inside: &FoldersIn, hidden: bool, room: f32, cmds:
     let all = shown.len() as f32 * (height + ui.spacing().item_spacing.y);
     egui::ScrollArea::vertical().max_height(most).min_scrolled_height(all.min(most)).show_rows(ui, height, shown.len(), |ui, range| {
         for e in &shown[range] {
-            if entry(ui, &e.name.to_string_lossy()).clicked() {
+            if entry(ui, &e.name.to_string_lossy(), None).clicked() {
                 cmds.push(Cmd::Go(Place::Folder(e.path.clone())));
                 ui.close(); // chosen with Enter it stays open otherwise
             }
@@ -171,18 +187,31 @@ fn folders(ui: &mut egui::Ui, inside: &FoldersIn, hidden: bool, room: f32, cmds:
 fn history(ui: &egui::Ui, button: &egui::Response, places: &[&Place], step: isize, home: &Path, cmds: &mut Vec<Cmd>) {
     let open = (button.secondary_clicked() || held(ui, button)).then_some(egui::SetOpenCommand::Bool(true));
     egui::Popup::menu(button).open_memory(open).show(|ui| {
-        for (n, place) in places.iter().rev().take(MOST).enumerate() {
-            if entry(ui, &title(place, home)).clicked() {
+        let shown: Vec<(&Place, String)> = places.iter().rev().take(MOST).map(|place| (*place, title(place, home))).collect();
+        for (n, (place, name)) in shown.iter().enumerate() {
+            // Of two that are called the same, each says where it is.
+            let twice = shown.iter().filter(|(_, other)| other == name).count() > 1;
+            // (Home is the one that there is.)
+            let within = place.folder().filter(|folder| twice && *folder != home).and_then(Path::parent).map(|folder| super::list::folder_text(folder, home));
+            if entry(ui, name, within.as_deref()).clicked() {
                 cmds.push(Cmd::Jump(step * (n as isize + 1)));
             }
         }
     });
 }
 
-/// A place in a history's menu: its name on one line, whatever is in it, cut off with … where it is too long.
-fn entry(ui: &mut egui::Ui, name: &str) -> egui::Response {
+/// A place in a history's menu: its name on one line, whatever is in it, cut off with … where it is too long; and after
+/// it, fainter, the folder it is `within`, where that is to be said.
+fn entry(ui: &mut egui::Ui, name: &str, within: Option<&str>) -> egui::Response {
     ui.set_max_width(WIDEST);
-    let line: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let t = rustop_common::cur();
+    let one_line = |text: &str| text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut line = egui::text::LayoutJob::default();
+    line.append(&one_line(name), 0.0, egui::TextFormat::simple(font.clone(), t.text));
+    if let Some(within) = within {
+        line.append(&one_line(within), 10.0, egui::TextFormat::simple(font, t.on(t.raised, t.dim)));
+    }
     ui.add(egui::Button::new(line).truncate())
 }
 
@@ -212,10 +241,13 @@ mod tests {
     fn a_history_entry_is_one_short_line() {
         let ctx = egui::Context::default();
         let draw = |ui: &mut egui::Ui| {
-            let plain = entry(ui, "Documents").rect;
+            let plain = entry(ui, "Documents", None).rect;
             // 255 bytes, and a newline in it.
-            let long = entry(ui, &format!("{}\nsecond line", "long name ".repeat(24))).rect;
+            let long = entry(ui, &format!("{}\nsecond line", "long name ".repeat(24)), None).rect;
             assert!(long.width() > plain.width() && long.width() <= WIDEST && long.height() == plain.height(), "{plain:?} {long:?}");
+            // With where it is: wider, and still one line.
+            let placed = entry(ui, "Documents", Some("~/work")).rect;
+            assert!(placed.width() > plain.width() && placed.height() == plain.height(), "{plain:?} {placed:?}");
         };
         ctx.run_ui(Default::default(), draw).textures_delta.clear(); // epaint insists they are handled
     }

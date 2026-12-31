@@ -20,10 +20,6 @@ fn at_home(w: &Window, paths: &[&str]) -> Vec<PathBuf> {
     paths.iter().map(|path| w.home.join(path)).collect()
 }
 
-fn said(w: &Window) -> &str {
-    w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
-}
-
 /// Whether the window itself asks to be drawn again frame after frame: what is held to be shown must not have it
 /// drawn for ever. (A test's frames always ask, for the events they bring; and a folder that changed asks once.)
 pub(super) fn drawn_again(w: &mut Window) -> bool {
@@ -137,7 +133,7 @@ fn started_for_a_call_the_window_has_no_tab_of_its_own() {
 
 /// The worker has looked at this request, and the next frame hears of it.
 fn arrives(w: &mut Window, request: Request) {
-    w.app.session.found.push_back(crate::request::look(request));
+    w.app.session.found.push_back((request.clone(), crate::request::look(request)));
 }
 
 fn key(key: Key) -> Vec<Event> {
@@ -274,13 +270,13 @@ fn the_end_of_a_slow_job_is_told_while_the_user_is_elsewhere() {
     assert_eq!(copy(&mut w, false, false, "b"), None);
     let (id, title, text) = copy(&mut w, true, false, "c").unwrap();
     assert!(id.starts_with("job-"));
-    assert_eq!((title.as_str(), text.as_str()), ("Copied c to sub", ""));
+    assert_eq!((title.as_str(), text.as_str()), ("Copied “c” to “sub”", ""));
     // How it failed.
     w.app.start(Op::Copy(vec![(w.home.join("sub"), w.home.join("sub/deep/sub"))]));
     w.app.jobs.last_mut().unwrap().started = long_ago;
     until(&mut w, "it ends", |app| app.running() == 0);
     let (_, title, text) = told.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!((title.as_str(), text.as_str()), ("Copying sub", said(&w)));
+    assert_eq!((title.as_str(), text.as_str()), ("Copying “sub”", said(&w)));
     assert!(text.contains("itself"), "{text}");
 }
 
@@ -348,6 +344,7 @@ fn a_hidden_window_is_not_closed_over_its_jobs() {
 fn what_is_held_while_the_window_closes_does_not_have_it_drawn_again_and_again() {
     let mut w = Window::new("asked-closing", &[]);
     let to = asker(&mut w);
+    waiting_copy(&mut w); // until it ends the window stays
     w.app.closing = true;
     to.send(Request::Open(at_home(&w, &["sub"]))).unwrap();
     until(&mut w, "it is looked at", |app| !app.session.found.is_empty());
@@ -356,6 +353,27 @@ fn what_is_held_while_the_window_closes_does_not_have_it_drawn_again_and_again()
     }
     assert!(!drawn_again(&mut w), "{:?}", w.app.ctx.repaint_causes());
     assert_eq!(w.tabs(), "[Home]");
+}
+
+#[test]
+fn what_waits_as_the_window_closes_is_shown_by_another() {
+    let mut w = Window::new("asked-passed-on", &[]);
+    let to = asker(&mut w);
+    let passed = Arc::new(Mutex::new(Vec::new()));
+    let into = passed.clone();
+    w.app.session.pass_on = Arc::new(move |request| into.lock().unwrap().push(request));
+    let request = |w: &Window, name: &str| Request::Open(at_home(w, &[name]));
+    // One waits for the user to finish typing, and one has not been looked at yet.
+    let first = request(&w, "sub");
+    let second = Request::Select(at_home(&w, &["a.txt"]));
+    w.press(CTRL, Key::I);
+    to.send(first.clone()).unwrap();
+    until(&mut w, "it is looked at", |app| !app.session.found.is_empty());
+    to.send(second.clone()).unwrap();
+    assert!(passed.lock().unwrap().is_empty());
+    hidden(&mut w, true);
+    hidden(&mut w, false);
+    assert_eq!(*passed.lock().unwrap(), [first, second], "each once");
 }
 
 /// Clicks beside the name of a setting, `by` from where the names end.
@@ -400,7 +418,7 @@ fn each_setting_holds_at_once_and_is_saved() {
     assert!(w.app.settings.restore_session);
 
     // The size limit: what is no number is said, and changes nothing.
-    set(&mut w, "For files up to, in MB", 60.0);
+    set(&mut w, "Largest file to make a thumbnail for (MB)", 60.0);
     w.press(CTRL, Key::A);
     w.type_text("x");
     assert!(w.find("The size takes a whole number").is_some());

@@ -75,16 +75,18 @@ fn pressed(ui: &egui::Ui, key: Key) -> bool {
 }
 
 /// Whatever has the keyboard lets go of it.
-fn unfocus(ctx: &egui::Context) {
+pub fn unfocus(ctx: &egui::Context) {
     if let Some(widget) = ctx.memory(|m| m.focused()) {
         ctx.memory_mut(|m| m.surrender_focus(widget));
     }
 }
 
-/// The icon and the question of a sheet.
-fn head(ui: &mut egui::Ui, icon: frame::Icon, title: &str) {
+/// What a sheet is about, after the icon of a question, a warning or an error: one that asks nothing has none.
+fn head(ui: &mut egui::Ui, icon: Option<frame::Icon>, title: &str) {
     ui.horizontal_top(|ui| {
-        frame::icon(ui, icon, 22.0);
+        if let Some(icon) = icon {
+            frame::icon(ui, icon, 22.0);
+        }
         ui.add(egui::Label::new(egui::RichText::new(title).size(15.0).color(cur().strong)).wrap());
     });
     ui.add_space(6.0);

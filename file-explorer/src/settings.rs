@@ -97,6 +97,14 @@ fn read(file: &Path) -> String {
     std::fs::read(file).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
 }
 
+/// The same of one that is to be written: one that is there and can't be read is not written over.
+fn read_to_change(file: &Path) -> io::Result<String> {
+    match std::fs::read_to_string(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        read => read,
+    }
+}
+
 impl Settings {
     pub fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
@@ -173,11 +181,7 @@ impl Settings {
     /// Writes what differs from `was`.
     pub fn save(&self, config: &Path, was: &Settings) -> io::Result<()> {
         let file = Settings::file(config);
-        // One that is there and can't be read is not written over.
-        let old = match std::fs::read_to_string(&file) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-            read => read?,
-        };
+        let old = read_to_change(&file)?;
         // A link to it, as a dotfiles folder has it, stays one; one that leads nowhere is no place to write to.
         let target = match file.canonicalize() {
             Err(e) if file.is_symlink() => return Err(e),
@@ -320,7 +324,7 @@ impl Views {
 
     /// Writes what differs from `was` into the file, which another window may have changed.
     pub fn save(&self, state: &Path, was: &Views) -> io::Result<()> {
-        let mut all = Views::load(state);
+        let mut all = Views::parse(&read_to_change(&Views::file(state))?);
         self.0.iter().filter(|(folder, view)| was.get(folder) != Some(*view)).for_each(|(folder, view)| all.set(folder, *view));
         write_atomic(&Views::file(state), all.print())
     }
@@ -496,6 +500,11 @@ mod tests {
             views.save(&state, &Views::default()).unwrap();
         }
         assert_eq!((Views::load(&state).get("/a".as_ref()), Views::load(&state).get("/b".as_ref())), (Some(view), Some(view)));
+        // One that can't be read is not written over: here by bytes that are no text, as the settings.
+        let file = Views::file(&state);
+        std::fs::write(&file, b"\xff").unwrap();
+        assert!(views.save(&state, &Views::default()).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"\xff");
         std::fs::remove_dir_all(&state).unwrap();
     }
 }

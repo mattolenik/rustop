@@ -33,7 +33,7 @@ Decisions
 - `--new-window` and `--service` are parsed and not yet acted on; the lock is the template's (a second launch focuses the window). Task 19.
 - **Keys.** A key is a command or a widget's, never both: `cmd::for_widget(key, mods, typing)` says whose it is while something has the keyboard, and a key that is a command is taken out of egui's events, so no widget drawn afterwards acts on it too. A text field has the keys without Ctrl or Alt, and the Ctrl keys egui's fields edit with (A, C, H, K, U, V, W, X, Y, Z, the arrows, Home, End, Backspace, Delete). A button or a header reached with Tab has only Enter, Space and Tab (changed in Task 3: it had every key without Ctrl or Alt, which took the arrows from the view): every other key is a command or the view's, as if nothing had the keyboard. Escape, the function keys and every key with Alt are commands everywhere (Alt+Left in the path field goes back; egui would move a word). A task that adds a key which a text field also uses adds its line to `a_widget_s_keys`. A held key's repeats are no commands. An open menu takes every key. `/` or `~` typed while nothing has the keyboard opens the path field with it. egui's own zoom of the whole window (Ctrl with +, − and 0) is turned off: those keys are the icons' size.
 - **The path field** closes on a click anywhere else and on Escape. Enter on a path that is wrong keeps the field, focused, with the error under it; an answer for a text that was typed on or given up is dropped. A typed name that starts with a dot turns hidden files on, so that it can be selected.
-- **Rows.** Only the icon and the name select (the spec), the fill is the whole row's; a click on empty space selects nothing. The hover fill goes by the frame before (the name's width is known only once it is laid out).
+- **Rows.** Only the icon and the name select (the spec), the fill is the whole row's; a click on empty space selects nothing. **Changed in review round 1 (V-11): in the list a click anywhere in a row selects it, and two open it; beside the name a press that moves is still the band's, and the other button's menu the folder's.** The hover fill goes by the frame before (the name's width is known only once it is laid out).
 - **Columns** have fixed widths for now; the name has the rest, between 150 and 560 px: in a window 5120 px wide the other cells would be four thousand pixels from the names, and in one narrower than all of them the last cells are cut off. Task 5 makes them draggable.
 - **Counts.** The list names the folders in view; each is asked of the worker once a listing, so a reload counts again while the old number stays shown. The worker counts one folder between two looks at its requests, and a new listing drops what was still to count. A folder that cannot be counted has no size.
 - **Scroll.** A place arrived at starts at the top; the first listing that has a focus (after Up, a typed file, a launch) scrolls to it; a reload stays. Back does not bring back where the view was.
@@ -1127,3 +1127,71 @@ Limits that remain
 - The instant of N-1; the capitals of N-3.
 
 Not checked: FAT, exFAT and a remounted btrfs themselves (the test gives the record another inode by copying it aside and back); that a record's time read after a stick is put in again is the one read when it was written (the kernel cuts times to what the file system keeps as it sets them).
+
+## Review round 1: the window
+
+What a review of the whole program found in the window (keys, listings, threads, drops, volumes), and what was decided. The operations, the Trash and the shared library are the other half of the round, in a section of their own.
+
+Keys
+- **B-1. Keys that come together are done in their order.** A frame gets only what is for one thing (`ui/keys.rs`, `App::in_order`, called in `raw_input_hook`, before egui sees the events): any number of arrows and letters, or presses of the pointer, or one key alone that is a command, gives the keyboard away or is an answer (Enter, Tab, Escape, Space, every arrow in a menu, Left and Right in the columns, `/` and `~` in the view). The rest is held and is the next frame's first; the frame is asked for at once. The two rules of "Keys" and "Renaming" stand as they are; no event is handled in two frames or by two readers of one.
+- A held key's repeats command nothing and end no part, or a slow window would fall behind them.
+- The arrows, Tab and Escape wait one more frame for a text field that has just got the keyboard: egui lets it keep them only from then on.
+- A field whose name was given, or left as it was, lets go of the keyboard in that frame (`leave_given_names`), and so does the path field when its path is gone to: egui leaves it to a widget that is no longer drawn for one frame, whose keys were nobody's.
+- **B-3. While a job gives a name, the keys wait** (`Keys::for_name`), also until the field that comes next has the keyboard, and until what New folder and New file make can be named. A press of the pointer drops them: they were for what was there before. Not under a sheet, a menu or Quick Look, which have keys of their own, nor while another field is typed in.
+
+What is selected and listed
+- **B-2.** What a job made is selected only where the user has chosen nothing since it began: choices are numbered (`pane::last_choice`, `Pane::choice`), and a job's row notes the last.
+- **B-5.** `Pane::became` answers with what it lists again only because its folder is there again; the worker is asked about each.
+- **T20-1, T20-3.** No headings while a search runs, or over entries in no order.
+- **T20-2.** Of a huge folder in two panes with two orders, the pane whose order the new listing is not in keeps the old listing until a thread has sorted the new one (`pane::Newer`). The limit in Task 20 is gone.
+- **B-7.** Shift with an arrow, and a rubber band, add and take only what changed; what is selected is counted along. The columns look for a name that goes with a column only when one goes. Tests count the entries looked at.
+- **B-8, B-9, B-11.** The watcher's reports are a set. A file that another program removes says "was not renamed" if its name was being typed. A failed reading keeps the selection for the next good one. A name among results, or in Recent, is not refused by what is listed: the job looks, and asks. A views file that cannot be read is not written over. What waits to be shown as the window closes is shown by another one. A menu's arrows do not wait for its scrolling.
+- **B-6.** A folder bookmarked twice is one row.
+- **D-10.** Open on several folders: each in a tab, the first of them shown, twenty at the most.
+- **V-2.** `rg` ending with 2 is a finished search if all it complains of is what it could not read (the lines that name something under the root); those are counted, and said under "No files contain …" and in the status row. Anything else is a failure, as a text it will not look for.
+
+Threads (B-4, B-10, C-2)
+- What names a path that can be on a dead mount is asked `worker::Apart`: a thread for each request, sixteen of a kind at the most, and never two for the same place. A newer request for a place waits for the one under way. After 10 s without an answer (`SILENT`) the pane says "This folder does not answer"; one that shows an older listing keeps it, and the status row says so. A late answer is still taken.
+- On threads of their own, each in its order: the sidebar with the bookmarks and templates; what became of a job's things; counts; the Trash's numbers; types and icons; the clipboard.
+- A request that panics is answered with an error, in the one place that runs them (`worker::start`).
+- What other launches ask for is shown in the order asked; one that has no answer after a second is passed over.
+- A drop that waits 5 s for its folder is given up: its source hears that nothing was taken, and the status row says so.
+
+Volumes and drops
+- **C-3.** ⏏ is refused on a device whose btrfs is mounted through another ("is a part of the volume mounted at …: eject that first"); a stick with such a part beside another volume is not taken whole. No device action was run: the plan is tested.
+- **C-4, C-7.** The bookmarks take only what may be copied. A restore of nothing says so. The label of `/` is found by any of its mount points (`Volume::is_root`).
+- `Act::Unmount` and `Pane::forward` are gone.
+
+Limits
+- Folder counts share one thread: one that hangs stops the others' numbers, and nothing else. So does a job on a dead mount for the results of a search that are to follow later jobs.
+- Sixteen dead places asked at once keep a seventeenth from being read until one answers.
+- Text pasted into a field comes when the clipboard's owner has given it: behind what was typed meanwhile, and not at all if Enter or Tab ended the field first.
+- Keys that come before a folder just opened is listed choose nothing in it.
+
+## Review round 1: how it looks
+
+What a review of every screen found (V-1 to V-15), and what was built for each. The screens were looked at off screen in Gruvbox dark and Solarized light at 1100×700, 700×500, 520×360 and tiled at 5120, the contrasts also in Catppuccin Mocha and Latte.
+
+- **V-1. Names in any script.** `rustop_common::system_fonts(ctx)` (`rustop-common/src/fonts.rs`), which only this program calls: `fc-match -s sans` is asked once, on a thread, for the system's order of fallbacks and what characters each font has; egui then asks (a `FontProvider`) when it meets a character that none of its fonts has, and only then is that font's file mapped (`mmap`, nothing copied). Not `ctx.set_fonts`, as the decision had it: egui 0.38 has this door for it, and a process that shows no such name maps nothing. Colour fonts are left out (egui would draw their glyphs blank), so an emoji that only Noto Color Emoji has stays a box (🎉 does; 😀 ★ ☂ ✓ are drawn, which DejaVu Sans has). Before fontconfig has answered, the first time in a session, such names are boxes for a moment.
+- **V-2.** Was fixed before (7d06a0d); the empty state of a search of contents says "No names or files contain …".
+- **V-3. Menus.** An entry says its key (`cmd::key_text`, which looks it up in `cmd::for_key`: Ctrl before bare keys, so Cut is Ctrl+X). ⋯: New tab, New window | New folder, New file ▸ | Undo, Redo | Select ▸ | Sort by ▸, Group by ▸, Show hidden files, Filter…, Reload | Show ▸ (Sidebar, Preview pane, Split view) | Add to bookmarks | Settings…; no Search…. On an item Add to bookmarks is after the Open in… entries and New folder with selection after Compress…. Sort by and Group by are choices of one (`MenuItem::Cmd::one`). A menu that is cut fades at that edge with an arrow (`menu::more`, also under the sheets' scrolled parts and the jobs' lines), and has no scroll handle. Where any entry of a menu has a mark, all begin after its place.
+- **V-4.** The program's own scroll style (`App::with`): a handle 4 wide, at least 24 long, shown at rest. Its colour is `on(bg, dim)`, which egui takes from fills that the house sets anew at each change of scheme: `own_colours` puts it back, once a frame compared and only then set.
+- **V-5.** `grid::NARROWEST` 132; a tile is no wider for the room that is left over; `grid::split` breaks a name after a space, hyphen or underscore, or before its extension.
+- **V-6.** The name's column is as wide as the longest name listed (`list::longest_name`, found once a listing; by bytes above `pane::HUGE`), while its saved width is the one it has by itself (560): dragged, it is the user's and stays.
+- **V-7.** The button of the view shown is filled with the accent, `bg` on it (as `theme-panel`'s `switch`, whose roles these are: nothing was moved into `rustop-common`); a 2 px accent rule under the header of the pane with the focus.
+- **V-8.** Rows, tabs and the sidebar's place went through `t.on` already: in Solarized light that is 3.1:1, the palette's floor (`rustop_common::FLOOR`), as in the picker. Changed: a cut or dragged item is as faint as leaves `text` at the floor on `bg` (`items::faint`: half in Gruvbox dark, a quarter in Solarized light); what is selected in a name's field is in the text's colour, with the house's outline painted over egui's, which follows that colour; a place's icon is inked for the fill under it.
+- **V-9. Sentences.** `names::plain` (no "(os error N)") and `names::reason` (the same, as a sentence goes on after a colon) are what every error shown goes through: `App::say`, the view ("“locked” can't be read: permission denied"), the path field, the job's sheet (its path from `~` on) and strip. "Nothing was copied: 4 left out". A folder's size: "20 items here, 23 with what is inside · 3.6 MB". A job names its one thing in “ ” (`ops::what`), as do the sentences of volumes, of a folder that is gone and of a name not given; a search is “text” in Home; Folders heads the folders in every grouping. Four sentences reworded as decided.
+- **V-10.** Ctrl+L and a click beside the crumbs select the whole path, shown from `~` on (`toolbar::select_location`); a path begun by typing is not selected.
+- **V-11.** See "Rows" in Task 2: `Drawn::whole`, set by the list.
+- **V-12.** The preview's picture area is there for several items too (the first's); a picture's line of pixels has its place before the worker has answered; the icon is there from the first frame (`Preview::waits` and its 0.3 s are gone), in Quick Look too, whose text is as high as whole lines.
+- **V-13.** `ui/marks.rs`: a check box and a choice of one as `theme-panel` draws its boxes (outline in `subtle`, mark in the accent), in the menus, the search's switch and the sheets. Drawn here with the same roles; not shared, which would have meant moving code out of `theme-panel`.
+- **V-14.** "Empty folder", and every such line, in the middle of the view.
+- **V-15.** Tabs at least 112 wide, the strip fading where it is cut. The columns scroll to a column's edge (what is left over is empty at the right). A group's heading is `subtle`, lower in its row, over a line (`items::heading`). The header's menu stays open (`menu::show_kept`). Of two places of one name in a history's menu each says where it is. Places, Recent and the Trash have menus (`Cmd::OpenWindow`; Empty Trash is the Trash's). Sheets that ask nothing have no icon. No `tgz` among Compress's choices. The settings' names are a column of their own, a long one on two lines. Properties has dates with the year and breaks a path at its slashes. With 760 px of room the search field keeps the room of its switch, so nothing moves when that comes; in a narrower window it comes as before. ⋯ is painted.
+
+Left
+- **V-9, the job's sheet names the source when the destination could not be written**: the engine asks with the source's path (`ops/run.rs`, `Run::failed`), which another line of work is changing; and its own refusals ("sub can't be copied into itself") are without “ ”.
+- A selected row in Solarized light is still 3.1:1: to raise it the palette's floor or `raised` would have to change, for every program.
+- 🎉 and other emoji that only a colour font has: `epaint` has a feature `color_fonts` for them, which is a new dependency (`vello_cpu`'s PNG and text).
+- The manual's text (the other line of work's): the menus' order, "an empty spot is anything beside the icon and the name", the sidebar's menus and the mark of the focused pane are as they were written before this.
+
+Measured (release, 1100×700, off screen): resident memory at rest in a folder of 32 Latin names 102.6 to 103.0 MB before the round and 103.5 to 104.2 MB after, no font file mapped; in a folder of 600 CJK names 113.1 MB, 117.6 MB after scrolling through it (one file mapped: WenQuanYi Zen Hei); 0.0 % CPU idle in both.

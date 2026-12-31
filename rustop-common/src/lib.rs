@@ -10,6 +10,7 @@ pub mod chrome;
 pub mod dialog;
 pub mod dirs;
 pub mod focus;
+pub mod fonts;
 /// Not re-exported from the root, like `bt`.
 #[cfg(feature = "icons")]
 pub mod icons;
@@ -41,6 +42,7 @@ pub mod windows;
 pub use chrome::*;
 pub use dirs::*;
 pub use focus::*;
+pub use fonts::system_fonts;
 pub use launch::launch_env;
 pub use lock::*;
 pub use natural::natural;

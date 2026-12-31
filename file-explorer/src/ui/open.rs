@@ -15,11 +15,12 @@ use super::act::counted;
 use super::sheets::{Confirm, Sheet, Then};
 use super::{App, FAILED};
 use crate::apps::{self, Apps};
-use crate::entry::Kind;
+use crate::entry::{Entry, Kind};
 use crate::mime;
 use crate::ops::Op;
 use crate::place::Place;
 use crate::portal;
+use crate::request;
 
 /// More files than this are opened only once it is asked.
 const MANY: usize = 10;
@@ -310,7 +311,7 @@ impl App {
     }
 
     /// Goes into the one folder, or opens the files among these entries with their applications.
-    // shortcut: of several, the folders are left alone; open each in a tab if that is missed.
+    /// Of several, each folder is shown in a tab of its own, as many as a launch opens at most.
     pub(super) fn open_entries(&mut self, which: &[usize]) {
         let entries = self.tabs.pane().entries();
         if let [i] = which
@@ -318,16 +319,27 @@ impl App {
         {
             return self.go(Place::Folder(entries[*i].path.clone()));
         }
-        // Not what the Trash lists.
-        if self.kept_shut(which.len()) {
+        let (folders, files): (Vec<_>, Vec<_>) = which.iter().map(|&i| &entries[i]).partition(|e| e.kind == Kind::Folder);
+        let paths = |entries: Vec<&Entry>| entries.into_iter().map(|e| e.path.clone()).collect::<Vec<PathBuf>>();
+        let (folders, files) = (paths(folders), paths(files));
+        // Not files that the Trash lists.
+        if !files.is_empty() && !self.kept_shut(files.len()) {
+            self.open_files(files, How::Default);
+        }
+        if folders.is_empty() {
             return;
         }
-        let entries = self.tabs.pane().entries();
-        let files: Vec<PathBuf> = which.iter().map(|&i| &entries[i]).filter(|e| e.kind != Kind::Folder).map(|e| e.path.clone()).collect();
-        match (files.is_empty(), which.is_empty()) {
-            (false, _) => self.open_files(files, How::Default),
-            (true, false) => self.say("Folders are opened one at a time".into()),
-            _ => {}
+        let more = folders.len().saturating_sub(request::MOST);
+        // The first is shown, as of those that a launch opens.
+        let first = self.tabs.active() + 1;
+        for folder in folders.into_iter().take(request::MOST) {
+            self.tabs.open(Place::Folder(folder));
+        }
+        self.tabs.activate(first);
+        self.turned();
+        if let Some(more) = request::too_many(more) {
+            self.say(more);
+            self.news = FAILED;
         }
     }
 
