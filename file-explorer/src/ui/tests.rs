@@ -121,6 +121,12 @@ impl Window {
         self.labels.iter().find(|(name, _)| name == label).map(|(_, rect)| *rect)
     }
 
+    /// Where all that is called so is.
+    fn labels_named(&mut self, label: &str) -> Vec<Rect> {
+        self.draw(Vec::new(), Modifiers::NONE);
+        self.labels.iter().filter(|(name, _)| name == label).map(|(_, rect)| *rect).collect()
+    }
+
     fn button(&mut self, at: egui::Pos2, button: PointerButton, pressed: bool, modifiers: Modifiers) {
         self.draw(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button, pressed, modifiers }], modifiers);
     }

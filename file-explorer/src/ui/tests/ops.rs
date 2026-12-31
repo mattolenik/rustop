@@ -32,7 +32,7 @@ fn ready(w: &mut Window) {
 }
 
 /// Until a sheet is over the window, and takes answers.
-fn asks(w: &mut Window) {
+pub(super) fn asks(w: &mut Window) {
     until(w, "a sheet comes", |app| app.sheet.is_some());
     ready(w);
 }
@@ -1065,4 +1065,71 @@ fn a_sheet_over_a_bookmark_s_name_writes_nothing() {
     w.type_text(" way");
     w.press(NONE, Key::Enter);
     w.wait(|app| app.sidebar.listed.bookmarks[0].name == "Half way");
+}
+
+#[test]
+fn a_name_that_comes_back_into_view_takes_the_keyboard_from_nothing() {
+    let mut w = Window::new("back-in-view", &[]);
+    for i in 10..70 {
+        fs::write(w.home.join(format!("m{i}.txt")), "").unwrap();
+    }
+    until(&mut w, "they are listed", |app| app.tabs.pane().entries().len() == 62);
+    select(&mut w, &["m40.txt"]);
+    w.press(NONE, Key::F2);
+    w.draw(Vec::new(), NONE); // brought into view
+    w.type_text("half");
+    w.app.tabs.pane_mut().scroll = Scroll::Top;
+    w.draw(Vec::new(), NONE);
+    w.draw(Vec::new(), NONE);
+    // The filter is typed into; its shorter list has the row in view again.
+    w.press(CTRL, Key::I);
+    for text in ["m", "4", "0"] {
+        w.type_text(text);
+    }
+    assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("m40", Some("half.txt")));
+    w.press(NONE, Key::Enter);
+    assert!(w.home.join("m40.txt").is_file() && w.app.running() == 0);
+    // Now nothing has the keyboard, and the field has it again.
+    w.draw(Vec::new(), NONE);
+    w.draw(Vec::new(), NONE);
+    w.type_text("-way");
+    assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("m40", Some("half-way.txt")));
+    w.press(NONE, Key::Escape);
+
+    // The keyboard is another field's: a click in the name gives it back.
+    w.press(NONE, Key::Escape); // the filter
+    select(&mut w, &["m40.txt"]);
+    w.press(NONE, Key::F2);
+    w.draw(Vec::new(), NONE); // brought into view
+    w.type_text("half");
+    w.app.tabs.pane_mut().scroll = Scroll::Top;
+    w.draw(Vec::new(), NONE);
+    w.press(CTRL, Key::I);
+    w.type_text("m40");
+    w.draw(Vec::new(), NONE);
+    let row = w.labels.iter().find(|(label, _)| label.starts_with("m40.txt, ")).unwrap().1;
+    w.click_at(row.left_center() + vec2(60.0, 0.0), PointerButton::Primary, NONE);
+    w.press(NONE, Key::End);
+    w.type_text("!");
+    assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("m40", Some("half.txt!")));
+    w.press(NONE, Key::Escape);
+    w.press(NONE, Key::Escape);
+
+    // Nor does it take the keys while the other pane has the focus.
+    w.run(Cmd::Split);
+    select(&mut w, &["m40.txt"]);
+    w.press(NONE, Key::F2);
+    w.draw(Vec::new(), NONE); // brought into view
+    w.type_text("half");
+    w.app.tabs.pane_mut().scroll = Scroll::Top;
+    w.draw(Vec::new(), NONE);
+    w.draw(Vec::new(), NONE);
+    w.run(Cmd::OtherPane);
+    w.app.tabs.shown_mut().panes[0].scroll = Scroll::Focus;
+    for _ in 0..3 {
+        w.draw(Vec::new(), NONE);
+    }
+    w.type_text("m2");
+    assert_eq!((w.app.tabs.shown().focused, w.app.tabs.shown().panes[0].renaming.as_ref().unwrap().text.as_str(), w.shown().1), (1, "half.txt", vec!["m20.txt".to_string()]));
+    assert!(w.app.running() == 0 && w.home.join("m40.txt").is_file());
 }

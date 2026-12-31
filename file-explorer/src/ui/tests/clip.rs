@@ -1,6 +1,6 @@
 //! Cut, Copy, Paste and Copy path, with a clipboard that stands in for the session's.
 
-use super::ops::{ends, select, until};
+use super::ops::{asks, ends, select, until};
 use super::*;
 use crate::clipboard::fake::{FROZEN, IS_FROZEN, TEXTS};
 use crate::ui::clip::cut;
@@ -192,8 +192,8 @@ fn what_is_cut_is_faint_until_it_is_moved() {
     w.press(CTRL, Key::V);
     until(&mut w, "it asks about the name", |app| app.sheet.is_some());
     // The job waits: pasted once more, it is not begun again.
-    let held = Some((vec![a.clone()], true));
-    w.app.pasted(None, Some(w.home.clone()), held);
+    let held = Ok(Some((vec![a.clone()], true)));
+    w.app.pasted(None, Some(w.home.clone()), held, vec![a.clone()]);
     assert_eq!((w.app.running(), w.app.said.as_ref().unwrap().0.as_str()), (1, "These are being moved already"));
     elsewhere(&mut w, std::slice::from_ref(&f), false);
     w.time += 1.0;
@@ -232,23 +232,99 @@ fn the_window_hears_of_the_clipboard_when_it_gets_the_focus_and_when_a_menu_open
 }
 
 #[test]
-fn text_marked_in_the_preview_is_what_copy_is_for() {
-    let mut w = Window::new("clip-marked", &[]);
+fn a_click_on_a_text_of_the_preview_leaves_copy_to_the_files() {
+    let mut w = Window::new("clip-label", &[]);
     w.size.x = 1200.0; // room for the preview
-    select(&mut w, &["a.txt"]);
+    select(&mut w, &["sub"]);
     w.run(Cmd::TogglePreview);
-    let name = w.find("a.txt").expect("the preview's name");
-    w.button(name.left_center() + vec2(1.0, 0.0), PointerButton::Primary, true, NONE);
-    w.draw(vec![Event::PointerMoved(name.right_center())], NONE);
-    w.button(name.right_center(), PointerButton::Primary, false, NONE);
-    w.press(CTRL, Key::C);
-    known(&mut w);
-    assert!(!w.app.pasteable);
-    // A click in the view unmarks it, and Copy is the files' again.
-    let view = w.app.panes[0].center() + vec2(0.0, 100.0);
-    w.click_at(view, PointerButton::Primary, NONE);
-    select(&mut w, &["a.txt"]);
+    let name = w.labels_named("sub").into_iter().map(|at| at.center()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    assert!(name.x > w.app.panes[0].right(), "the preview's");
+    w.click_at(name, PointerButton::Primary, NONE);
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(w.shown(), at("", &["a.txt"]));
     w.press(CTRL, Key::C);
     known(&mut w);
     assert!(w.app.pasteable);
+}
+
+#[test]
+fn a_text_does_not_follow_tab_into_the_next_name() {
+    let mut w = Window::new("clip-tab", &["sub"]);
+    text_elsewhere(&mut w, "pasted");
+    select(&mut w, &["deep"]);
+    w.press(NONE, Key::F2);
+    // Tab before the worker's answer is taken: nothing was typed, so the next name follows at once.
+    let key = |key, modifiers| vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
+    w.draw([key(Key::V, CTRL), key(Key::Tab, NONE)].concat(), NONE);
+    assert!(w.app.tabs.pane().renaming.as_ref().is_some_and(|renaming| renaming.path.ends_with("f.txt")));
+    std::thread::sleep(Duration::from_millis(50));
+    for _ in 0..3 {
+        w.draw(Vec::new(), NONE);
+    }
+    assert_eq!(w.app.tabs.pane().renaming.as_ref().unwrap().text, "f.txt");
+}
+
+#[test]
+fn a_move_that_left_things_behind_leaves_them_cut() {
+    // A merge given up at the first file in it: the folder is whole where it was.
+    let mut w = Window::new("cut-merge", &["sub"]);
+    fs::create_dir(w.home.join("deep")).unwrap();
+    fs::write(w.home.join("deep/listed"), "there").unwrap();
+    select(&mut w, &["deep"]);
+    w.press(CTRL, Key::X);
+    known(&mut w);
+    w.run(Cmd::Home);
+    w.press(CTRL, Key::V);
+    asks(&mut w);
+    w.click("Merge", PointerButton::Primary, NONE);
+    asks(&mut w);
+    w.press(NONE, Key::Escape);
+    ends(&mut w);
+    known(&mut w);
+    let deep = w.home.join("sub/deep");
+    assert!(deep.join("listed").is_file());
+    assert_eq!((faint(&w), w.app.pasteable), (vec![deep], true));
+
+    // Given up after the first of two: the other is still cut, and can be pasted.
+    let mut w = Window::new("cut-part", &[]);
+    fs::write(w.home.join("b.txt"), "b").unwrap();
+    fs::write(w.home.join("sub/b.txt"), "there").unwrap();
+    until(&mut w, "b.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    select(&mut w, &["a.txt", "b.txt"]);
+    w.press(CTRL, Key::X);
+    known(&mut w);
+    w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
+    w.press(CTRL, Key::V);
+    asks(&mut w);
+    w.press(NONE, Key::Escape);
+    ends(&mut w);
+    known(&mut w);
+    assert_eq!((w.home.join("sub/a.txt").is_file(), faint(&w)), (true, vec![w.home.join("b.txt")]));
+    w.press(CTRL, Key::V);
+    asks(&mut w);
+    w.click("Replace", PointerButton::Primary, NONE);
+    ends(&mut w);
+    known(&mut w);
+    assert_eq!((text(&w, "sub/b.txt").as_str(), faint(&w).len(), w.app.pasteable), ("b", 0, false));
+}
+
+#[test]
+fn what_is_gone_is_not_pasted_and_a_clipboard_that_is_silent_says_so() {
+    let mut w = Window::new("clip-gone", &[]);
+    let (a, gone) = (w.home.join("sub/f.txt"), w.home.join("gone"));
+    let says = |w: &mut Window, what: &str| {
+        w.press(CTRL, Key::V);
+        until(w, what, |app| app.said.as_ref().is_some_and(|(said, _)| said == what));
+        assert_eq!((w.app.running(), w.app.sheet.is_some()), (0, false));
+    };
+    elsewhere(&mut w, std::slice::from_ref(&gone), true);
+    says(&mut w, "There is nothing left to paste: the files are gone");
+    elsewhere(&mut w, &[FROZEN.into()], false);
+    says(&mut w, "The clipboard doesn't answer");
+    // What is left of them is pasted, with no question about the rest; and then nothing of them is on it.
+    elsewhere(&mut w, &[gone, a.clone()], true);
+    w.press(CTRL, Key::V);
+    until(&mut w, "the one is moved", |app| app.running() == 0 && app.roots.home.join("f.txt").is_file());
+    until(&mut w, "the clipboard is empty", |app| !app.pasteable);
+    assert!(!a.exists() && w.app.sheet.is_none());
 }

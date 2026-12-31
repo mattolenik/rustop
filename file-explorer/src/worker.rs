@@ -2,7 +2,7 @@
 //! threads of its own, so that a listing never does: a folder on a mount that hangs may take for
 //! ever to count.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::Read;
 use std::mem::discriminant;
@@ -20,6 +20,7 @@ use crate::entry::{self, Entry, Kind};
 use crate::mime;
 use crate::order::{self, Sort, SortKey};
 use crate::place::{Place, nearest_existing};
+use crate::clipboard::still_there;
 #[cfg(not(test))]
 use crate::clipboard as board;
 // A test never touches the clipboard of the session it runs in.
@@ -61,7 +62,7 @@ pub enum Req {
     HoldText(String),
     /// What is on it, to be pasted into the one folder or the other.
     Paste(Option<PathBuf>, Option<PathBuf>),
-    /// These were cut and are moved now: empty it, if it still holds them.
+    /// These were cut, and a job that was to move them has ended: only those still in their place stay on it.
     Release(Vec<PathBuf>),
     /// The text on it, for a text field: so numbered in the answer.
     Text(u64),
@@ -112,7 +113,8 @@ pub enum Reply {
     /// For the two paths asked about: what is there now, the link and not what it leads to. None: it cannot be read.
     Sides(PathBuf, PathBuf, [Option<Side>; 2]),
     Clipboard(Held),
-    Pasted(Option<PathBuf>, Option<PathBuf>, Held),
+    /// What is on the clipboard, or that it doesn't answer; and which of those files still exist.
+    Pasted(Option<PathBuf>, Option<PathBuf>, Result<Held, String>, Vec<PathBuf>),
     Text(u64, Option<String>),
 }
 
@@ -266,6 +268,8 @@ fn themes(dark: bool) -> [&'static str; 3] {
 }
 
 fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
+    // One that does not answer has no files, as far as is known.
+    let held = || Reply::Clipboard(board::get().unwrap_or_default());
     let located = |text: &str, from: &Path| find(text, from, &roots.home, false).map(|found| (found.folder, found.name));
     match req {
         Req::List(_, place) => {
@@ -338,22 +342,37 @@ fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
             let sides = [side(&from), side(&to)];
             vec![Reply::Sides(from, to, sides)]
         }
-        Req::Clipboard => vec![Reply::Clipboard(board::get())],
+        Req::Clipboard => vec![held()],
         Req::Hold(paths, cut) => match board::set(&paths, cut) {
             Ok(()) => vec![Reply::Clipboard(Some((paths, cut)))],
-            Err(e) => vec![Reply::Failed(e), Reply::Clipboard(board::get())],
+            Err(e) => vec![Reply::Failed(e), held()],
         },
         Req::HoldText(text) => {
             let failed = board::set_text(&text).err().map(Reply::Failed);
-            failed.into_iter().chain([Reply::Clipboard(board::get())]).collect()
+            failed.into_iter().chain([held()]).collect()
         }
         Req::Text(nth) => vec![Reply::Text(nth, board::get_text())],
-        Req::Paste(chosen, shown) => vec![Reply::Pasted(chosen, shown, board::get())],
+        Req::Paste(chosen, shown) => {
+            let held = board::get();
+            let there = held.iter().flatten().flat_map(|(paths, _)| still_there(paths)).collect();
+            vec![Reply::Pasted(chosen, shown, held, there)]
+        }
         Req::Release(paths) => {
-            if board::get() == Some((paths, true)) {
-                board::clear();
+            let moved: HashSet<PathBuf> = paths.into_iter().collect();
+            // Not if something else was put there meanwhile.
+            let mut failed = None;
+            if let Ok(Some((held, true))) = board::get()
+                && held.iter().all(|path| moved.contains(path))
+            {
+                // By the disk, not by what the job says: a folder merged or cancelled half-way is still there.
+                let left = still_there(&held);
+                if left.is_empty() {
+                    board::clear();
+                } else if left.len() < held.len() {
+                    failed = board::set(&left, true).err().map(Reply::Failed);
+                }
             }
-            vec![Reply::Clipboard(board::get())]
+            failed.into_iter().chain([held()]).collect()
         }
     }
 }

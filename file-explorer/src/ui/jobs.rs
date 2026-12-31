@@ -63,7 +63,7 @@ pub struct Row {
     again: Option<(Op, usize)>,
     /// A new operation began while this one ran: what would do an undo again is no longer kept.
     outdated: bool,
-    /// It moves what was cut, which is these: the clipboard is emptied of them once they are moved.
+    /// It moves what was cut, which is these: when it ends, the clipboard is left with those still in their place.
     pub(super) cut: Option<Vec<PathBuf>>,
 }
 
@@ -220,7 +220,7 @@ impl App {
             self.to_rename = Some((made.clone(), Instant::now()));
         }
         let back = row.again.take().filter(|_| given_up);
-        let moved = row.cut.take().filter(|_| !done.made.is_empty());
+        let cut = row.cut.take();
         let (whose, outdated) = (row.whose, row.outdated);
         let inverse = done.inverse.take();
         // The status row offers to undo what the user just did.
@@ -244,7 +244,7 @@ impl App {
                 }
             }
         }
-        if let Some(paths) = moved {
+        if let Some(paths) = cut {
             self.ask(Req::Release(paths));
         }
         // A name that could not be changed is said at its field, which is still there.

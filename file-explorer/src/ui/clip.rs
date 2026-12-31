@@ -26,6 +26,8 @@ pub fn cut(ctx: &egui::Context) -> Arc<HashSet<PathBuf>> {
 pub struct FieldPaste {
     nth: u64,
     field: egui::Id,
+    /// Whose name was being changed: a pane has one field for every item's.
+    renaming: Option<PathBuf>,
     /// Once the worker has it.
     pub(super) text: Option<String>,
 }
@@ -33,19 +35,19 @@ pub struct FieldPaste {
 impl App {
     /// Cut, Copy and Paste of the text field that has the keyboard, whichever it is, a sheet's too: egui's fields know
     /// them as events, which egui-winit makes only by reading the clipboard on this thread. So the text to paste is
-    /// asked of the worker, and is dropped if the keyboard goes elsewhere before it comes.
+    /// asked of the worker, and is dropped if the keyboard goes elsewhere before it comes, or on to another item's name.
     pub(super) fn field_clip(&mut self) {
         let focused = self.ctx.memory(|m| m.focused());
         let typing = self.ctx.text_edit_focused();
-        // A text marked with the mouse (in the preview, say) is what Copy is for then.
-        let marked = self.ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection();
+        let renaming = self.tabs.pane().renaming.as_ref().map(|renaming| renaming.path.clone());
         let mut paste = false;
-        let came = self.field_paste.take_if(|paste| Some(paste.field) != focused || paste.text.is_some());
+        self.field_paste.take_if(|paste| Some(paste.field) != focused || paste.renaming != renaming);
+        let came = self.field_paste.take_if(|paste| paste.text.is_some());
         self.ctx.input_mut(|i| {
             i.events.retain_mut(|event| {
                 let Event::Key { key, pressed: true, modifiers, .. } = event else { return true };
                 match cmd::for_key(*key, *modifiers) {
-                    Some(Cmd::Copy) if typing || marked => *event = Event::Copy,
+                    Some(Cmd::Copy) if typing => *event = Event::Copy,
                     Some(Cmd::Cut) if typing => *event = Event::Cut,
                     Some(Cmd::Paste) if typing => {
                         paste = true;
@@ -55,16 +57,14 @@ impl App {
                 }
                 true
             });
-            if let Some(FieldPaste { field, text: Some(text), .. }) = came
-                && Some(field) == focused
-            {
+            if let Some(text) = came.and_then(|paste| paste.text) {
                 i.events.insert(0, Event::Paste(text));
             }
         });
         // One at a time: held down, the key waits for the one before.
         if let Some(field) = focused.filter(|_| paste && self.field_paste.is_none()) {
             self.texts_asked += 1;
-            self.field_paste = Some(FieldPaste { nth: self.texts_asked, field, text: None });
+            self.field_paste = Some(FieldPaste { nth: self.texts_asked, field, renaming, text: None });
             self.ask(Req::Text(self.texts_asked));
         }
     }
@@ -112,16 +112,25 @@ impl App {
         }
     }
 
-    pub(super) fn pasted(&mut self, chosen: Option<PathBuf>, shown: Option<PathBuf>, held: Held) {
+    /// `there`: those of the files held that still exist.
+    pub(super) fn pasted(&mut self, chosen: Option<PathBuf>, shown: Option<PathBuf>, held: Result<Held, String>, there: Vec<PathBuf>) {
+        let held = match held {
+            Ok(held) => held,
+            Err(silent) => return self.say(silent),
+        };
         self.held(&held);
         let Some((paths, cut)) = held else { return self.say("There are no files on the clipboard".into()) };
         // A folder still selected after it was copied is not to go into itself, but beside itself.
-        let Some(folder) = chosen.filter(|folder| !paths.contains(folder)).or(shown) else { return };
-        // The clipboard is only emptied once they are moved.
-        if cut && self.jobs.iter().any(|row| row.cut.as_ref() == Some(&paths)) {
+        let Some(folder) = chosen.filter(|folder| !there.contains(folder)).or(shown) else { return };
+        // The clipboard has them until they are moved.
+        let moving: HashSet<&PathBuf> = self.jobs.iter().filter_map(|row| row.cut.as_ref()).flatten().collect();
+        if cut && paths.iter().any(|path| moving.contains(path)) {
             return self.say("These are being moved already".into());
         }
-        let pairs = ops::into(&paths, &folder);
+        if there.is_empty() {
+            return self.say("There is nothing left to paste: the files are gone".into());
+        }
+        let pairs = ops::into(&there, &folder);
         if pairs.is_empty() {
             return; // `/`, which has no name
         }

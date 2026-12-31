@@ -142,6 +142,8 @@ impl App {
     fn with(ctx: egui::Context, roots: Roots, cache: PathBuf, launch: Launch) -> App {
         // Ctrl with +, − and 0 are the icons' size, not egui's zoom of the whole window.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        // The only text to mark is a field's: with none focused Ctrl+C is the files'.
+        ctx.all_styles_mut(|style| style.interaction.selectable_labels = false);
         let settings = Settings::load(&roots.config);
         let state = State::load(&roots.state);
         let (requests, replies) = worker::spawn(ctx.clone(), roots.clone());
@@ -568,7 +570,7 @@ impl App {
                 Reply::Sides(from, to, sides) => self.sided(&from, &to, sides),
                 Reply::Clipboard(held) => self.held(&held),
                 Reply::Text(nth, text) => self.text_came(nth, text),
-                Reply::Pasted(chosen, shown, held) => self.pasted(chosen, shown, held),
+                Reply::Pasted(chosen, shown, held, there) => self.pasted(chosen, shown, held, there),
             }
         }
         // What is in the order of the kinds is put in order again, once for all of them.

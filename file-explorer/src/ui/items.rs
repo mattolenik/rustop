@@ -173,7 +173,7 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
     if let Some(on_item) = menu {
         open_menu(ui.ctx(), pointer.unwrap_or(corner), on_item);
     }
-    cmds.extend(super::rename::field(ui, drawn, pane));
+    cmds.extend(super::rename::field(ui, drawn, pane, area.keys));
 
     if pane.entries().is_empty() && !pane.filter().is_empty() && !pane.loading() {
         let size = egui::TextStyle::Body.resolve(ui.style()).size;

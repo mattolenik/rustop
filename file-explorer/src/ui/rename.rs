@@ -121,9 +121,9 @@ fn go_on(pane: &mut Pane, then: Option<PathBuf>) {
 
 /// The field over the name that is being changed, if its item is among `drawn`. The answer is `Renamed`
 /// when it is left: with Enter, with Tab or Shift+Tab, or for anything else, a click elsewhere too; never while
-/// it is out of view.
+/// it is out of view. `focused`: the pane has the focus.
 /// (Escape takes the field away before it is drawn.)
-pub fn field(ui: &mut egui::Ui, drawn: &[Drawn], pane: &mut Pane) -> Option<Cmd> {
+pub fn field(ui: &mut egui::Ui, drawn: &[Drawn], pane: &mut Pane, focused: bool) -> Option<Cmd> {
     let path = &pane.renaming.as_ref()?.path;
     let at = drawn.iter().find(|d| pane.entries().get(d.index).is_some_and(|e| e.path == *path));
     // Looked for only when it is not drawn: there can be very many.
@@ -192,9 +192,15 @@ pub fn field(ui: &mut egui::Ui, drawn: &[Drawn], pane: &mut Pane) -> Option<Cmd>
     if let Some(error) = &renaming.error {
         said_under(ui, &response, error);
     }
-    if std::mem::take(&mut renaming.covered) {
-        response.request_focus();
-        ui.ctx().request_repaint(); // as for a new field
+    if renaming.covered {
+        let keyboard = ui.memory(|m| m.focused());
+        // Seen again, it has the keyboard back, but takes it from nothing: another field may be typed into by now,
+        // or the other pane be the one with the focus. Then it waits for that to end, or for a click in it.
+        if keyboard.is_none() && focused {
+            response.request_focus();
+            ui.ctx().request_repaint(); // as for a new field
+        }
+        renaming.covered = keyboard != Some(field) && !(keyboard.is_none() && focused);
         return None;
     }
     if waits {
