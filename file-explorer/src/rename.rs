@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::names;
@@ -94,6 +95,24 @@ pub fn clashes(old: &[PathBuf], new: &[OsString], there: &dyn Fn(&Path) -> bool)
         })
     })
     .collect()
+}
+
+/// Whether what is at `to` is the thing at `from` itself, by a name that only has other capitals: some file systems
+/// (FAT, exFAT) take both for one name. Looks at the disk.
+pub fn itself(from: &Path, to: &Path) -> bool {
+    let small = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let file = |path: &Path| path.symlink_metadata().map(|m| (m.dev(), m.ino())).ok();
+    small(from) == small(to) && file(from).is_some_and(|from| Some(from) == file(to))
+}
+
+/// The items that these pairs rename, as they are called before it: one that goes on from where an earlier pair put it is the same item.
+pub fn items(pairs: &[(PathBuf, PathBuf)]) -> Vec<&PathBuf> {
+    let mut put = HashSet::new();
+    let each = pairs.iter().filter_map(|(from, to)| {
+        put.insert(to);
+        (!put.contains(from)).then_some(from)
+    });
+    each.collect()
 }
 
 /// The pairs (from, to) in an order in which no name is still taken when its turn comes, if there are no clashes;

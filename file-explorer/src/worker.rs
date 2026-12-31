@@ -18,6 +18,7 @@ use rustop_common::dialog::files::{Model, Roots, Sidebar, bookmark, edit_bookmar
 
 use crate::entry::{self, Entry, Kind};
 use crate::mime;
+use crate::names;
 use crate::order::{self, Sort, SortKey};
 use crate::place::{Place, nearest_existing};
 use crate::recent;
@@ -130,10 +131,12 @@ pub enum Reply {
 }
 
 /// What the disk has against new names: those that something else has, and the items that are not there any more.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Unfit {
     pub taken: Vec<PathBuf>,
     pub gone: HashSet<PathBuf>,
+    /// The first that could not be looked at, and why.
+    pub error: Option<String>,
 }
 
 /// One of the two things of a conflict.
@@ -402,12 +405,24 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
             vec![Reply::Became(pairs.into_iter().map(now).collect())]
         }
         Req::Names(sheet, pairs) => {
-            let there = |path: &Path| path.symlink_metadata().is_ok();
-            let from: HashSet<&PathBuf> = pairs.iter().map(|(from, _)| from).collect();
-            let taken: Vec<PathBuf> = pairs.iter().map(|(_, to)| to).filter(|to| !from.contains(to) && there(to)).cloned().collect();
-            let gone: HashSet<PathBuf> = from.into_iter().filter(|from| !there(from)).cloned().collect();
-            let fit = taken.is_empty() && gone.is_empty();
-            vec![Reply::Names(sheet, if fit { Ok(rename::order(pairs)) } else { Err(Unfit { taken, gone }) })]
+            let mut unfit = Unfit::default();
+            let mut there = |path: &Path| match path.symlink_metadata() {
+                Ok(_) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => {
+                    unfit.error.get_or_insert_with(|| format!("“{}” can't be looked at: {e}", names::one_line(path.file_name().unwrap_or_default())));
+                    true
+                }
+            };
+            let all: HashSet<&PathBuf> = pairs.iter().map(|(from, _)| from).collect();
+            let gone = all.iter().filter(|from| !there(from)).map(|from| from.to_path_buf()).collect();
+            // (With an error that is what is said, and nothing is taken for something in the way.)
+            let taken: Vec<PathBuf> = pairs.iter().filter(|(from, to)| !all.contains(to) && there(to) && !rename::itself(from, to)).map(|(_, to)| to.clone()).collect();
+            unfit.gone = gone;
+            if unfit.error.is_none() {
+                unfit.taken = taken;
+            }
+            vec![Reply::Names(sheet, if unfit == Unfit::default() { Ok(rename::order(pairs)) } else { Err(unfit) })]
         }
     }
 }
@@ -631,7 +646,14 @@ mod tests {
         };
         assert_eq!(names(&[("a", "script"), ("script", "new")]), Ok(vec![(dir.join("script"), dir.join("new")), (dir.join("a"), dir.join("script"))]));
         let unfit = names(&[("Templates/link", "Templates/broken"), ("missing", "new")]);
-        assert_eq!(unfit, Err(Unfit { taken: vec![dir.join("Templates/broken")], gone: [dir.join("missing")].into() }));
+        assert_eq!(unfit, Err(Unfit { taken: vec![dir.join("Templates/broken")], gone: [dir.join("missing")].into(), error: None }));
+        // Only capitals changed where both names are one file's (as on FAT; here by a hard link): not something else.
+        std::fs::hard_link(dir.join("script"), dir.join("SCRIPT")).unwrap();
+        assert!(names(&[("script", "SCRIPT")]).is_ok());
+        // What cannot be looked at is neither gone nor in the way.
+        let long = "x".repeat(300);
+        let unfit = names(&[("script", &long)]).unwrap_err();
+        assert!(unfit.taken.is_empty() && unfit.gone.is_empty() && unfit.error.unwrap().contains("can't be looked at: "));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

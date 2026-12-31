@@ -2,7 +2,6 @@
 //! the status row, a row a job. The commands that start them are in `act`.
 
 use std::collections::{HashMap, VecDeque};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -13,6 +12,7 @@ use rustop_common::{MARGIN, cur};
 
 use super::App;
 use super::sheets::{Confirm, Then};
+use crate::names;
 use crate::ops::{self, Answer, Done, Env, Job, Op, Progress, Question};
 use crate::place::Place;
 use crate::worker::Req;
@@ -82,12 +82,7 @@ struct Ended {
 
 /// A name on one line, whatever is in it.
 pub fn shown(path: &Path) -> String {
-    one_line(path.file_name().unwrap_or(path.as_os_str()))
-}
-
-/// The same for what need not be the end of a path.
-pub fn one_line(name: &OsStr) -> String {
-    name.to_string_lossy().chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    names::one_line(path.file_name().unwrap_or(path.as_os_str()))
 }
 
 /// Where each thing of a rename of several went, from what undoes that: one that went through a temporary name is one.
@@ -275,7 +270,15 @@ impl App {
         if let Some(folder) = row.filled.take() {
             self.to_rename = Some((folder, Instant::now()));
         }
-        let back = row.again.take().filter(|_| given_up);
+        // Of a rename of several the part that was not come to stays where the whole of it was.
+        let stranded = done.stopped.as_ref().is_some_and(|stopped| stopped.stranded.is_some());
+        if done.stopped.is_some() {
+            done.refused = (done.refused.is_some() || stranded).then(|| news.clone().unwrap_or_default());
+        }
+        let rest = done.stopped.take().map(|stopped| stopped.rest);
+        let back = row.again.take().and_then(|(op, at)| Some((if given_up { op } else { rest? }, at)));
+        // A window that is closing stays, to say what a file is called now.
+        self.closing &= !stranded;
         let cut = row.cut.take();
         let (whose, outdated) = (row.whose, row.outdated);
         let inverse = done.inverse.take();
@@ -340,11 +343,20 @@ fn news(row: &Row, done: &Done, given_up: bool) -> Option<String> {
         Whose::Undo => "Undo: ",
         Whose::Redo => "Redo: ",
     };
+    if let Some(stopped) = &done.stopped {
+        let (all, left) = (format!("{} of {}", stopped.done, stopped.of), stopped.of - stopped.done);
+        let far = match row.whose {
+            Whose::New => format!("{all} were renamed"),
+            Whose::Undo => format!("{all} were put back, {left} left to undo"),
+            Whose::Redo if row.outdated => format!("{all} were renamed again"),
+            Whose::Redo => format!("{all} were renamed again, {left} left to redo"),
+        };
+        // First, since a narrow window cuts off the end.
+        let stranded = stopped.stranded.as_ref().map(|(was, now)| format!("“{}” is now called “{}”. ", shown(was), shown(now))).unwrap_or_default();
+        let why = done.refused.clone().unwrap_or_else(|| format!("{} was cancelled", row.job.title));
+        return Some(format!("{who}{stranded}{why}. {far}"));
+    }
     if let Some(refused) = &done.refused {
-        // A rename of several, taken back or done again only in part.
-        if row.whose != Whose::New && !given_up {
-            return Some(format!("{who}{refused}. The rest is left as it is"));
-        }
         return Some(format!("{who}{refused}"));
     }
     let mut text = match (done.cancelled, row.whose) {

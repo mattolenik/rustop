@@ -77,6 +77,11 @@ pub fn free(dir: &Path, name: impl Fn(u32) -> OsString) -> PathBuf {
     }
 }
 
+/// A name on one line, whatever is in it, to be shown.
+pub fn one_line(name: &OsStr) -> String {
+    name.to_string_lossy().chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
 /// Why nothing can have this name.
 pub fn problem(name: &OsStr) -> Option<&'static str> {
     let bytes = name.as_bytes();

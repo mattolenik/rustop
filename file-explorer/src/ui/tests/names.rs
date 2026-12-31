@@ -178,14 +178,89 @@ fn among_the_results_the_disk_is_asked_before_anything_is_renamed() {
 fn a_rename_that_stops_says_where_and_undoes_what_it_did() {
     let mut w = window("many-stops", &["a", "b", "c"]);
     let at = |name: &str| w.home.join("sub").join(name);
-    let pairs = vec![(at("a"), at("x")), (at("b"), at("c")), (at("c"), at("d"))];
+    let pairs = vec![(at("a"), at("x")), (at("b"), at("c"))];
     w.app.start(Op::Rename(pairs));
     lists(&mut w, &["b", "c", "x"]);
     // No question, a row that stays, and Undo for the one that was renamed.
-    assert_eq!((w.app.sheet.is_none(), said(&w), w.app.offers_undo, w.app.jobs.len()), (true, "Renaming stopped at “b”: “c” is taken", true, 1));
+    assert_eq!((w.app.sheet.is_none(), said(&w), w.app.offers_undo, w.app.jobs.len()), (true, "Renaming stopped at “b”: “c” is taken. 1 of 2 were renamed", true, 1));
     w.press(CTRL, Key::Z);
     lists(&mut w, &["a", "b", "c"]);
     assert_eq!(contents(&w, &["a", "b", "c"]), ["a", "b", "c"]);
+}
+
+#[test]
+fn an_undo_that_stops_part_way_is_gone_on_with() {
+    let mut w = window("many-undo-rest", &["a", "b", "c"]);
+    let at = |name: &str| w.home.join("sub").join(name);
+    let blocker = at("b");
+    w.app.start(Op::Rename(vec![(at("a"), at("x")), (at("b"), at("y")), (at("c"), at("z"))]));
+    lists(&mut w, &["x", "y", "z"]);
+    // The last is put back first; then b is taken.
+    fs::write(&blocker, "new").unwrap();
+    w.press(CTRL, Key::Z);
+    lists(&mut w, &["b", "c", "x", "y"]);
+    assert_eq!(said(&w), "Undo: Renaming stopped at “y”: “b” is taken. 1 of 3 were put back, 2 left to undo");
+    assert_eq!((w.app.undo.len(), w.app.redo.len()), (1, 1));
+    fs::remove_file(&blocker).unwrap();
+    w.press(CTRL, Key::Z);
+    lists(&mut w, &["a", "b", "c"]);
+    assert_eq!((contents(&w, &["a", "b", "c"]), w.app.undo.len(), w.app.redo.len()), (vec!["a".to_string(), "b".into(), "c".into()], 0, 2));
+    // Done again in two, in the order that needs; and a redo that stops keeps its rest as well.
+    w.press(CTRL, Key::Y);
+    lists(&mut w, &["c", "x", "y"]);
+    fs::write(w.home.join("sub/z"), "new").unwrap();
+    w.press(CTRL, Key::Y);
+    until(&mut w, "the redo ends", |app| app.running() == 0);
+    assert_eq!((w.app.undo.len(), w.app.redo.len()), (1, 1));
+}
+
+/// A ring of very many, cancelled by `cancel` while it goes through its temporary name; the files are as they were then.
+fn cancelled_ring(tag: &str, cancel: fn(&mut App)) -> Window {
+    const N: usize = 2000;
+    let mut w = window(tag, &[]);
+    let at = |i: usize| w.home.join("sub").join(format!("{i:04}"));
+    (0..N).for_each(|i| fs::write(at(i), i.to_string()).unwrap());
+    let ring = crate::rename::order((0..N).map(|i| (at(i), at((i + 1) % N))).collect());
+    assert_eq!(ring.len(), N + 1);
+    let back: Vec<_> = ring.iter().rev().map(|(from, to)| (to.clone(), from.clone())).collect();
+    let mut caught = false;
+    // The job may be done before it is caught: then it is taken back whole, and tried again.
+    for _ in 0..20 {
+        w.app.start(Op::Rename(ring.clone()));
+        while w.app.jobs.last().is_some_and(|row| row.job.progress().files < 2) {
+            std::hint::spin_loop();
+        }
+        cancel(&mut w.app);
+        until(&mut w, "it ends", |app| app.running() == 0);
+        caught = !went_round(&w, N);
+        if caught {
+            break;
+        }
+        w.app.closing = false;
+        w.app.start(Op::Rename(back.clone()));
+        until(&mut w, "it is taken back", |app| app.running() == 0);
+    }
+    assert!(caught, "never caught in the ring");
+    w
+}
+
+/// Whether the ring went all the way; it never ends with a name that is not one of the files'.
+fn went_round(w: &Window, n: usize) -> bool {
+    let sub = w.home.join("sub");
+    let names: Vec<String> = fs::read_dir(&sub).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|name| name != ".dot").collect();
+    assert!(names.len() == n && names.iter().all(|name| name.len() == 4), "a temporary name is left");
+    let moved = names.iter().filter(|name| fs::read_to_string(sub.join(name)).unwrap().parse::<usize>().unwrap() != name.parse::<usize>().unwrap()).count();
+    assert!(moved == 0 || moved == n, "{moved} have another's name");
+    moved > 0
+}
+
+#[test]
+fn a_ring_that_is_cancelled_or_closed_over_leaves_no_temporary_name() {
+    let w = cancelled_ring("many-cancel", |app| app.jobs.last().unwrap().job.cancel());
+    assert_eq!((said(&w), w.app.undo.len()), ("Renaming 2000 items was cancelled. 0 of 2000 were renamed", 0));
+    // "Stop them and close": the window goes, with nothing left behind.
+    let w = cancelled_ring("many-close", App::stop_and_close);
+    assert!(w.app.closing && w.asked.contains(&ViewportCommand::Close));
 }
 
 #[test]

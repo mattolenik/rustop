@@ -8,13 +8,12 @@ mod run;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::trash;
+use crate::{rename, trash};
 
 pub use run::run;
 
@@ -40,7 +39,8 @@ pub enum Op {
     /// The permission bits each gets, `0o7777` at the most.
     Chmod(Vec<(PathBuf, u32)>),
     /// Several at once, each in its folder and in this order (`rename::order`). It asks nothing and ends at the first
-    /// that fails: the next may need the name that one was to leave, and would find the file still there.
+    /// that fails: the next may need the name that one was to leave, and would find the file still there. Ended early,
+    /// it takes back the ring it was in, so that nothing is left under a temporary name.
     Rename(Vec<(PathBuf, PathBuf)>),
 }
 
@@ -74,15 +74,7 @@ impl Op {
             Op::NewFolder(path) | Op::NewFile { path, .. } => ("Making", "Made", what([path].into_iter())),
             Op::Compress { sources, .. } => ("Compressing", "Compressed", what(sources.iter())),
             Op::Extract { archive, .. } => ("Extracting", "Extracted", what([archive].into_iter())),
-            Op::Rename(pairs) => {
-                // One that goes on from where an earlier pair put it is the same item.
-                let mut put = HashSet::new();
-                let items: Vec<&PathBuf> = pairs.iter().filter_map(|(from, to)| {
-                    put.insert(to);
-                    (!put.contains(from)).then_some(from)
-                }).collect();
-                ("Renaming", "Renamed", what(items.into_iter()))
-            }
+            Op::Rename(pairs) => ("Renaming", "Renamed", what(rename::items(pairs).into_iter())),
             Op::Chmod(modes) => ("Changing the permissions of", "Changed the permissions of", what(modes.iter().map(|(path, _)| path))),
         }
     }
@@ -156,8 +148,22 @@ pub struct Done {
     /// How many files were overwritten.
     pub replaced: usize,
     pub cancelled: bool,
-    /// Why nothing was done, or, renaming several, why it went no further.
+    /// Why nothing was done, or, with `stopped`, why it went no further.
     pub refused: Option<String>,
+    /// Of a rename of several that ended early.
+    pub stopped: Option<Stopped>,
+}
+
+/// How far a rename of several got.
+#[derive(Debug, PartialEq)]
+pub struct Stopped {
+    /// So many items have their new names, of so many.
+    pub done: usize,
+    pub of: usize,
+    /// What is still to be done.
+    pub rest: Op,
+    /// An item that could not be taken back from its temporary name: what it was called, and where it is now.
+    pub stranded: Option<(PathBuf, PathBuf)>,
 }
 
 /// What a job needs to know of the system.

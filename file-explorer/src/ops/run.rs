@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::SystemTime;
 
-use super::{Answer, Control, Done, Env, Op, Progress, Question, child, copy};
-use crate::{archive, names, trash};
+use super::{Answer, Control, Done, Env, Op, Progress, Question, Stopped, child, copy};
+use crate::{archive, names, rename, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
@@ -33,20 +33,7 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
             let back: Vec<_> = std::mem::take(&mut run.fresh).into_iter().rev().map(|(from, to)| (to, from)).collect();
             run.done.inverse = (!back.is_empty()).then_some(Op::Move(back));
         }
-        Op::Rename(pairs) => {
-            run.stops = true;
-            run.transfer(How::Move, pairs, |_| ());
-            let mut back: Vec<_> = std::mem::take(&mut run.fresh).into_iter().map(|(from, to)| (to, from)).collect();
-            back.reverse();
-            // Not a temporary name that a later pair took it from.
-            let mut left = HashSet::new();
-            run.done.made = back.iter().filter_map(|(to, from)| {
-                let there = !left.contains(to);
-                left.insert(from);
-                there.then(|| to.clone())
-            }).collect();
-            run.done.inverse = (!back.is_empty()).then_some(Op::Rename(back));
-        }
+        Op::Rename(pairs) => run.rename(pairs),
         Op::Restore(items) => {
             let pairs = items.iter().map(|item| (item.file.clone(), item.original.clone())).collect();
             // A restore is a move out of the Trash: what is left of an item there keeps its record.
@@ -74,6 +61,11 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
 /// link leads to for the thing that was named.
 fn clean(path: &Path) -> PathBuf {
     path.components().collect()
+}
+
+/// Its name as it is said.
+fn shown(path: &Path) -> String {
+    names::one_line(path.file_name().unwrap_or_default())
 }
 
 /// Whether the two are one thing, by whatever paths.
@@ -267,6 +259,53 @@ impl Run<'_> {
         self.report();
     }
 
+    /// Renames each pair in turn, up to the first that cannot be.
+    fn rename(&mut self, mut pairs: Vec<(PathBuf, PathBuf)>) {
+        self.stops = true;
+        pairs.iter_mut().for_each(|(from, to)| (*from, *to) = (clean(from), clean(to)));
+        pairs.retain(|(from, to)| from != to); // so that each one done is one in `fresh`
+        self.transfer(How::Move, pairs.clone(), |_| ());
+        // Said of the item by the name it had, not by a temporary one.
+        if let (Some(why), Some((at, _))) = (&self.done.refused, pairs.get(self.fresh.len())) {
+            let at = self.fresh.iter().find(|(_, to)| to == at).map_or(at, |(from, _)| from);
+            self.done.refused = Some(format!("Renaming stopped at “{}”: {why}", shown(at)));
+        }
+        let stranded = self.take_back(&pairs);
+        let rest = pairs.split_off(self.fresh.len());
+        if !rest.is_empty() {
+            let (left, done) = (rename::items(&rest).len(), rename::items(&pairs));
+            // One that is stranded is among those left, by its temporary name.
+            let of = left + done.len() - usize::from(stranded.is_some());
+            self.done.stopped = Some(Stopped { done: of - left, of, rest: Op::Rename(rest), stranded });
+        }
+        let back: Vec<_> = std::mem::take(&mut self.fresh).into_iter().rev().map(|(from, to)| (to, from)).collect();
+        // Not a temporary name that a later pair took it from.
+        let mut left = HashSet::new();
+        self.done.made = back.iter().filter_map(|(to, from)| {
+            let there = !left.contains(to);
+            left.insert(from);
+            there.then(|| to.clone())
+        }).collect();
+        self.done.inverse = (!back.is_empty()).then_some(Op::Rename(back));
+    }
+
+    /// If a ring of `pairs` is done only in part, takes its steps back, the last first. The answer is what is left
+    /// under the ring's temporary name, if one cannot be: what it was called, and where it is.
+    fn take_back(&mut self, pairs: &[(PathBuf, PathBuf)]) -> Option<(PathBuf, PathBuf)> {
+        let to_come: HashSet<&PathBuf> = pairs[self.fresh.len()..].iter().map(|(from, _)| from).collect();
+        // Only a temporary name is one that something went to and is yet to leave.
+        let start = self.fresh.iter().position(|(_, to)| to_come.contains(to))?;
+        while self.fresh.len() > start {
+            let (from, to) = &self.fresh[self.fresh.len() - 1];
+            // Gone meanwhile, there is nothing to take back.
+            if trash::rename_new(to, from).is_err_and(|e| e.kind() != ErrorKind::NotFound) {
+                return Some(self.fresh[start].clone());
+            }
+            self.fresh.pop();
+        }
+        None
+    }
+
     /// What was made goes to the Trash to undo it: undoing never deletes.
     fn undone_by_trash(&mut self) {
         let made: Vec<PathBuf> = std::mem::take(&mut self.fresh).into_iter().map(|(_, to)| to).collect();
@@ -309,9 +348,12 @@ impl Run<'_> {
                 Ok(()) => return Some(to),
                 Err(_) if self.done.cancelled => return None,
                 Err(e) if self.stops => {
-                    let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    let why = if e.kind() == ErrorKind::AlreadyExists { format!("“{}” is taken", name(&to)) } else { e.to_string() };
-                    self.done.refused = Some(format!("Renaming stopped at “{}”: {why}", name(from)));
+                    self.done.refused = Some(match e.kind() {
+                        // shortcut: as with one at a time (above): a name that only gets other capitals can't be given where both are one name.
+                        ErrorKind::AlreadyExists if rename::itself(from, &to) => format!("“{}” is this same file here, whose name can't be changed in its capitals alone", shown(&to)),
+                        ErrorKind::AlreadyExists => format!("“{}” is taken", shown(&to)),
+                        _ => e.to_string(),
+                    });
                     return None;
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists && way == Way::Fresh => {

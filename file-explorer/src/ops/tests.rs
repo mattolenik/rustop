@@ -869,6 +869,109 @@ fn a_rename_of_several_stops_at_the_first_failure() {
 }
 
 #[test]
+fn a_ring_that_is_not_finished_is_taken_back() {
+    let t = Dir::new("rename-ring");
+    let pair = |from: &str, to: &str| (t.path(from), t.path(to));
+    // One that is no part of the ring, then a to b, b to c, c to a: by way of "a 2", then c, b, and "a 2" last.
+    let forward = crate::rename::order(vec![pair("x", "y"), pair("a", "b"), pair("b", "c"), pair("c", "a")]);
+    assert_eq!(forward[1..], [pair("a", "a 2"), pair("c", "a"), pair("b", "c"), pair("a 2", "b")]);
+    let files = |all: [(&str, &str); 4]| {
+        fs::read_dir(&t.0).unwrap().for_each(|e| drop(fs::remove_file(e.unwrap().path())));
+        all.iter().for_each(|(name, text)| drop(t.file(name, text)));
+    };
+    let before = [("a", "a"), ("b", "b"), ("c", "c"), ("x", "x")];
+    let after = [("a", "c"), ("b", "a"), ("c", "b"), ("y", "x")];
+    let is = |all: [(&str, &str); 4]| {
+        assert_eq!(names(&t.0), all.map(|(name, _)| name));
+        all.iter().for_each(|(name, is)| assert_eq!(text(&t.path(name)), *is, "{name}"));
+    };
+    files(before);
+    let undo = t.run(Op::Rename(forward.clone())).inverse.unwrap();
+    is(after);
+    let Op::Rename(backward) = undo else { panic!("{undo:?}") };
+
+    // Cancelled after so many steps, forward and as the undo, where the ring comes first: only what is whole stays.
+    for steps in 0..=5 {
+        for (pairs, start, whole) in [(&forward, before, steps == 5), (&backward, after, steps == 5)] {
+            files(start);
+            let script = Script { waits: Cell::new(Some(steps)), ..Script::default() };
+            let done = run(Op::Rename(pairs.clone()), &t.1, &script);
+            // Steps that are kept: the ring is of four, the other of one.
+            let kept = if whole { 5 } else if start == before { steps.min(1) } else { steps / 4 * 4 };
+            assert!(!there(&t.path("a 2")), "{steps}");
+            assert_eq!(done.inverse, (kept > 0).then(|| Op::Rename(pairs[..kept].iter().rev().map(|(from, to)| (to.clone(), from.clone())).collect())), "{steps}");
+            let items = [0, 1, 3, 3, 3, 4][kept];
+            assert_eq!(done.stopped, (!whole).then(|| Stopped { done: items, of: 4, rest: Op::Rename(pairs[kept..].to_vec()), stranded: None }), "{steps}");
+            // The rest can be done yet.
+            if let Some(stopped) = done.stopped {
+                t.run(stopped.rest);
+            }
+            is(if start == before { after } else { before });
+        }
+    }
+
+    // It fails at its second step: c is gone. (In the undo: what is at b.)
+    let gone: fn(&Progress) -> bool = |p| {
+        if p.files == 2 {
+            let _ = fs::remove_file(p.current.with_file_name("c"));
+        }
+        false
+    };
+    files(before);
+    let done = run(Op::Rename(forward.clone()), &t.1, &Script { stop: Some(gone), ..Script::default() });
+    assert!(done.refused.unwrap().starts_with("Renaming stopped at “c”: "));
+    assert_eq!((names(&t.0), text(&t.path("a")), done.made), (vec!["a".to_string(), "b".into(), "y".into()], "a".into(), vec![t.path("y")]));
+    assert_eq!(done.stopped.map(|stopped| (stopped.done, stopped.of, stopped.stranded)), Some((1, 4, None)));
+    let gone: fn(&Progress) -> bool = |p| {
+        if p.files == 1 {
+            let _ = fs::remove_file(p.current.with_file_name("c"));
+        }
+        false
+    };
+    files(after);
+    let done = run(Op::Rename(backward.clone()), &t.1, &Script { stop: Some(gone), ..Script::default() });
+    assert_eq!((done.stopped.map(|stopped| (stopped.done, stopped.stranded)), done.inverse), (Some((0, None)), None));
+    assert_eq!((names(&t.0), text(&t.path("b"))), (vec!["a".to_string(), "b".into(), "y".into()], "a".into()));
+
+    // At its last: another took the name, which is also the first that a step back needs. What stays behind is said, by the name it had.
+    for (pairs, start, taken, was) in [(&forward, before, "b", "a"), (&backward, after, "a", "b")] {
+        files(start);
+        let last = if start == before { 4 } else { 3 };
+        let take: [fn(&Progress) -> bool; 2] = [
+            |p| {
+                if p.files == 4 {
+                    let _ = fs::write(p.current.with_file_name("b"), "new");
+                }
+                false
+            },
+            |p| {
+                if p.files == 3 {
+                    let _ = fs::write(p.current.with_file_name("a"), "new");
+                }
+                false
+            },
+        ];
+        let done = run(Op::Rename(pairs.clone()), &t.1, &Script { stop: Some(take[4 - last]), ..Script::default() });
+        assert_eq!(done.refused, Some(format!("Renaming stopped at “{was}”: “{taken}” is taken")));
+        let stopped = done.stopped.unwrap();
+        let now = pairs[last - 3].1.clone();
+        assert_eq!((stopped.stranded, stopped.of), (Some((t.path(was), now.clone())), 4));
+        assert_eq!((text(&now), text(&t.path(taken))), ("a".into(), "new".into()));
+        // With that out of the way it can be undone, and gone on with.
+        fs::remove_file(t.path(taken)).unwrap();
+        t.run(done.inverse.unwrap());
+        is(start);
+    }
+
+    // The name on one line; and one that only changes its capitals, where both are one file's (as on FAT; here by a hard link).
+    t.file("two\nlines", "");
+    let done = t.run(Op::Rename(vec![pair("two\nlines", "a")]));
+    assert_eq!(done.refused.as_deref(), Some("Renaming stopped at “two lines”: “a” is taken"));
+    fs::hard_link(t.path("a"), t.path("A")).unwrap();
+    assert!(t.run(Op::Rename(vec![pair("a", "A")])).refused.unwrap().contains("“A” is this same file here"));
+}
+
+#[test]
 fn titles() {
     let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
     assert_eq!(Op::Copy(into(&paths(&["/a/x.txt", "/a/y", "/a/z"]), "/b".as_ref())).title(), "Copying 3 items");

@@ -9,9 +9,9 @@ use rustop_common::dialog::frame::Icon;
 use rustop_common::{clipped, cur};
 
 use super::super::App;
-use super::super::jobs::one_line;
 use super::Sheet;
 use crate::entry::Kind;
+use crate::names::one_line;
 use crate::ops::Op;
 use crate::pane::Pane;
 use crate::place::Place;
@@ -45,6 +45,8 @@ pub struct RenameMany {
     waiting: bool,
     /// How many of the items were gone when it looked.
     gone: usize,
+    /// Why it could not look.
+    error: Option<String>,
 }
 
 /// The new names and what is wrong with each, by the rule they were made with.
@@ -75,6 +77,7 @@ impl RenameMany {
             new: None,
             waiting: false,
             gone: 0,
+            error: None,
         }
     }
 
@@ -84,26 +87,37 @@ impl RenameMany {
         if self.new.as_ref().is_some_and(|new| new.by == *rule) {
             return false;
         }
+        // What it said was of the names as they were. (After its answer `new` is None, and the rule the same.)
+        if self.new.is_some() {
+            (self.gone, self.error) = (0, None);
+        }
         let names = rename::apply(rule, &self.names, &self.folders);
         let wrong = rename::clashes(&self.items, &names, &|path| self.there.contains(path));
         self.new = Some(New { by: rule.clone(), names, wrong });
         true
     }
 
-    /// Each item with the path it is to have, if they can all be renamed as they are shown and one of them changes.
-    fn pairs(&self) -> Option<Vec<(PathBuf, PathBuf)>> {
-        let New { names, wrong, .. } = self.new.as_ref().filter(|_| !self.waiting)?;
-        let fits = wrong.iter().all(Option::is_none) && *names != self.names;
-        fits.then(|| self.items.iter().zip(names).map(|(old, new)| (old.clone(), old.with_file_name(new))).collect())
+    /// Whether they can all be renamed as they are shown, and one of them changes.
+    fn fits(&self) -> bool {
+        !self.waiting && self.new.as_ref().is_some_and(|new| new.wrong.iter().all(Option::is_none) && new.names != self.names)
     }
 
-    /// What there is to say under the list, and whether it is what keeps them from being renamed.
+    /// Each item with the path it is to have, if that `fits`.
+    fn pairs(&self) -> Option<Vec<(PathBuf, PathBuf)>> {
+        let new = self.new.as_ref().filter(|_| self.fits())?;
+        Some(self.items.iter().zip(&new.names).map(|(old, new)| (old.clone(), old.with_file_name(new))).collect())
+    }
+
+    /// What there is to say under the list, and whether it is what kept or keeps them from being renamed.
     pub(in super::super) fn summary(&self) -> (String, bool) {
         let Some(New { names, wrong, .. }) = &self.new else { return Default::default() };
         let all = self.items.len();
         let mut clashes = wrong.iter().flatten();
         if let Some(first) = clashes.next() {
             return (format!("{} of {all} can't be renamed so: {}", clashes.count() + 1, first.to_lowercase()), true);
+        }
+        if let Some(error) = &self.error {
+            return (error.clone(), true);
         }
         let changed = names.iter().zip(&self.names).filter(|(new, old)| new != old).count();
         let gone = match self.gone {
@@ -128,7 +142,7 @@ pub fn show(ui: &mut egui::Ui, many: &mut RenameMany, ready: bool) -> Option<boo
     // One line, always there: the buttons do not move as it changes.
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     clipped(ui, line.left_center(), line.width(), &text, TEXT, if wrong { t.error } else { t.subtle });
-    let fits = many.pairs().is_some();
+    let fits = many.fits();
     let pressed = super::buttons_if(ui, &["Cancel", "Rename"], &[true, fits], 1, ready).map(|pressed| pressed == 1);
     pressed.or((entered && fits && ready).then_some(true))
 }
@@ -225,7 +239,7 @@ impl App {
     /// Rename was pressed: the worker looks whether the disk agrees with the listing, and finds an order.
     pub(super) fn ask_names(&self, many: &mut RenameMany) {
         if let Some(pairs) = many.pairs() {
-            (many.waiting, many.gone) = (true, 0);
+            (many.waiting, many.gone, many.error) = (true, 0, None);
             self.ask(Req::Names(self.sheet_opened.0, pairs));
         }
     }
@@ -238,8 +252,8 @@ impl App {
                 self.sheet = None;
                 self.start(Op::Rename(pairs));
             }
-            Err(Unfit { taken, gone }) => {
-                (many.waiting, many.new, many.gone) = (false, None, gone.len());
+            Err(Unfit { taken, gone, error }) => {
+                (many.waiting, many.new, many.gone, many.error) = (false, None, gone.len(), error);
                 many.there.retain(|path| !gone.contains(path));
                 many.there.extend(taken);
                 let left: Vec<usize> = (0..many.items.len()).filter(|&i| !gone.contains(&many.items[i])).collect();
