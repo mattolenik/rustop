@@ -16,7 +16,7 @@ use super::{App, FAILED, SLOW};
 use crate::cmd::Cmd;
 use crate::pane::Pane;
 use crate::place::Place;
-use crate::volumes::{self, Act, Done, Volume};
+use crate::volumes::{self, Act, Done, Volume, unnamed};
 use crate::worker::Req;
 
 /// One stick plugged in is reported several times: so long after the first of them it is looked what there is.
@@ -27,7 +27,7 @@ const QUIET: Duration = Duration::from_millis(300);
 pub struct Device {
     pub name: String,
     pub mounted: Option<places::Place>,
-    /// As UDisks2 has it; None for a mount that only the kernel tells of, as a network's.
+    /// As UDisks2 has it; None for `/`, and for a mount that only the kernel tells of, as a network's.
     pub volume: Option<Volume>,
 }
 
@@ -37,15 +37,21 @@ impl Device {
     }
 }
 
-/// UDisks2's volumes that the system does not run from, those plugged in before the computer's own; then the mounts it
+/// The system's own file system, `/`, first; UDisks2's volumes that the system does not run from, those plugged in before the computer's own; then the mounts it
 /// does not know, each mount point once.
 pub(super) fn devices(volumes: &[Volume], mounts: &[places::Place]) -> Vec<Device> {
     let known = |v: &Volume| {
         let mounted = v.mount.as_ref().map(|at| places::Place { name: v.name.clone(), path: at.clone() });
         Device { name: v.name.clone(), mounted, volume: Some(v.clone()) }
     };
-    let mut found: Vec<Device> = volumes.iter().filter(|v| !v.in_use_by_system).map(known).collect();
-    found.sort_by_key(|device| device.volume.as_ref().is_some_and(|v| v.system));
+    let root = Path::new("/");
+    let label = volumes.iter().find(|v| v.mount.as_deref() == Some(root) && v.name != unnamed(v.size)).map(|v| v.name.clone());
+    let name = label.unwrap_or_else(|| "System".into());
+    // Always mounted, and without its volume: nothing is to be done to it.
+    let system = Device { name: name.clone(), mounted: Some(places::Place { name, path: root.into() }), volume: None };
+    let mut others: Vec<Device> = volumes.iter().filter(|v| !v.in_use_by_system).map(known).collect();
+    others.sort_by_key(|device| device.volume.as_ref().is_some_and(|v| v.system));
+    let mut found: Vec<Device> = std::iter::once(system).chain(others).collect();
     for mount in mounts {
         if !found.iter().any(|device| device.mounted.as_ref().is_some_and(|at| at.path == mount.path)) {
             found.push(Device { name: mount.name.clone(), mounted: Some(mount.clone()), volume: None });

@@ -119,6 +119,11 @@ fn has_siblings(objects: &Objects, drive: &str) -> bool {
     !id.is_empty() && objects.keys().any(|other| other != drive && sibling(other) == id)
 }
 
+/// What a volume without a name of its own is called.
+pub fn unnamed(size: u64) -> String {
+    format!("{} volume", bytes_text(size))
+}
+
 /// What can be opened, mounted or not, in the order of the devices' names.
 pub fn volumes(objects: &Objects) -> Vec<Volume> {
     let can_eject = |volume: &Volume| volume.ejectable && plan(objects, volume, &Act::Eject).is_ok();
@@ -139,7 +144,7 @@ pub fn volumes(objects: &Objects) -> Vec<Volume> {
         let can = |what| drive.and_then(|drive| objects.get(drive)?.get(DRIVE)).is_some_and(|drive| flag(drive, what));
         let volume = Volume {
             id: id.clone(),
-            name: named.map_or_else(|| format!("{} volume", bytes_text(size)), str::to_owned),
+            name: named.map_or_else(|| unnamed(size), str::to_owned),
             device: path(property(block, "Device").unwrap_or_default()).to_string_lossy().into_owned(),
             mount: mounts(objects, id).into_iter().next(),
             size,

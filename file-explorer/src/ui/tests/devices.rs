@@ -23,6 +23,10 @@ fn plug(w: &mut Window, volumes: Vec<Volume>, others: &[places::Place]) {
     w.settle();
 }
 
+fn place(w: &Window) -> &Place {
+    w.app.tabs.pane().place()
+}
+
 fn said(w: &Window) -> Option<&str> {
     w.app.said.as_ref().map(|(said, _)| said.as_str())
 }
@@ -79,10 +83,12 @@ fn what_is_listed_and_what_has_an_eject_button() {
     ];
     let mounts = [mount("stick", "/run/media/m/stick".as_ref()), mount("nas", "/home/m/nas".as_ref())];
     let found: Vec<_> = devices(&volumes, &mounts).into_iter().map(|d| (d.name.clone(), d.mounted.is_some(), d.can_eject())).collect();
-    let want = [("stick", true, true), ("card", false, true), ("fixed", false, false), ("secret", false, true), ("windows", false, false), ("vault", false, false), ("data", true, true), ("nas", true, false)];
+    let want = [("root", true, false), ("stick", true, true), ("card", false, true), ("fixed", false, false), ("secret", false, true), ("windows", false, false), ("vault", false, false), ("data", true, true), ("nas", true, false)];
     assert_eq!(found, want.map(|(name, mounted, eject)| (name.to_string(), mounted, eject)));
-    // Without UDisks2, what is mounted.
-    assert_eq!(devices(&[], &mounts).len(), 2);
+    // Without UDisks2, what is mounted; `/` has a name of its own then, as it has without a label.
+    let names = |volumes: &[Volume]| devices(volumes, &mounts).into_iter().map(|d| d.name).collect::<Vec<_>>();
+    assert_eq!(names(&[]), ["System", "stick", "nas"]);
+    assert_eq!(names(&[Volume { in_use_by_system: true, ..system(&crate::volumes::unnamed(1), Some("/")) }]), ["System", "stick", "nas"]);
 }
 
 #[test]
@@ -109,6 +115,10 @@ fn a_click_mounts_and_shows_it() {
     let sub = w.home.join("sub");
     let plugged = vec![volume("stick", None), volume("other", Some(&deep)), Volume { locked: true, ..volume("secret", None) }];
     plug(&mut w, plugged, &[]);
+    assert_eq!(w.find("Eject System"), None);
+    w.click("System", PointerButton::Primary, NONE);
+    assert_eq!((place(&w), udisks.asked()), (&Place::Folder("/".into()), vec![]));
+    w.run(Cmd::Back);
     // Mounted: only shown.
     w.click("other", PointerButton::Primary, NONE);
     assert_eq!((w.shown(), udisks.asked()), (at("sub/deep", &[]), vec![]));
