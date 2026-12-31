@@ -1331,3 +1331,48 @@ fn a_command_does_not_write_a_half_typed_bookmark_s_name() {
     ends(&mut w);
     assert_eq!((w.bookmarks().as_str(), w.app.sidebar.renaming.is_some()), ("~/sub\n", true));
 }
+
+#[test]
+fn a_command_refused_for_a_waiting_name_gives_its_field_the_keyboard() {
+    for (tag, how) in [("in-view", 0), ("scrolled", 1), ("filtered", 2)] {
+        let mut w = Window::new(&format!("refused-{tag}"), &[]);
+        for i in 10..70 {
+            fs::write(w.home.join(format!("m{i}.txt")), "").unwrap();
+        }
+        until(&mut w, "they are listed", |app| app.tabs.pane().entries().len() == 62);
+        w.run(Cmd::Split);
+        select(&mut w, &["m12.txt"]);
+        w.press(NONE, Key::F2);
+        w.draw(Vec::new(), NONE);
+        w.type_text("half");
+        w.press(NONE, Key::F6);
+        w.press(NONE, Key::F6);
+        // It waits: Enter is not its own.
+        assert!(w.app.ctx.memory(|m| m.focused()).is_none(), "{tag}");
+        select(&mut w, &["m60.txt"]);
+        match how {
+            1 => w.app.tabs.pane_mut().scroll = Scroll::Focus,
+            2 => {
+                w.press(CTRL, Key::I);
+                w.type_text("m6");
+            }
+            _ => {}
+        }
+        w.draw(Vec::new(), NONE);
+        w.draw(Vec::new(), NONE);
+        // Refused, and what the status row says is true at once.
+        if how == 1 {
+            w.press(NONE, Key::F2); // on m60.txt
+        } else {
+            w.press(CTRL_SHIFT, Key::N);
+        }
+        assert_eq!((said(&w), typed(&w)), (TYPED, Some("half.txt")), "{tag}");
+        w.draw(Vec::new(), NONE);
+        assert!(w.labels.iter().any(|(label, _)| label.starts_with("m12.txt, ")), "{tag}: in view");
+        w.type_text("-");
+        w.press(NONE, Key::Enter);
+        until(&mut w, "it has the old name's text", |app| app.running() == 0 && app.roots.home.join("half-.txt").is_file());
+        ends(&mut w);
+        assert_eq!((w.app.undo.len(), w.home.join("New folder").exists()), (1, false), "{tag}");
+    }
+}

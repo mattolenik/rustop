@@ -115,13 +115,31 @@ impl App {
         }
     }
 
-    /// Whether a name that is not the item's is in the pane's field, which nothing else may replace: that is said.
+    /// Whether a name that is not the item's is in the pane's field, which nothing else may replace. That is said, and
+    /// the field is brought into view and has the keyboard, so that what is said of Enter and Escape is true.
     pub(super) fn being_typed(&mut self) -> bool {
-        let typed = self.tabs.pane().renaming.as_ref().is_some_and(Renaming::changed);
-        if typed {
-            self.say("A name is being typed. Press Enter to give the name, or Escape to leave it".into());
+        let pane = self.tabs.pane();
+        // One that a job gives already is typed no more; nor is one whose item has gone.
+        let typed = |renaming: &&Renaming| renaming.job.is_none() && renaming.changed() && pane.lists(&renaming.path);
+        let Some(path) = pane.renaming.as_ref().filter(typed).map(|renaming| renaming.path.clone()) else { return false };
+        let place = |pane: &Pane| pane.entries().iter().position(|e| e.path == path);
+        self.elsewhere();
+        let pane = self.tabs.pane_mut();
+        if place(pane).is_none() {
+            pane.filtering = false;
+            pane.set_filter("");
         }
-        typed
+        if place(pane).is_none() {
+            pane.set_hidden(true);
+        }
+        if let Some(i) = place(pane) {
+            pane.click(i, Mods::default());
+        }
+        pane.scroll = Scroll::Focus;
+        pane.renaming.iter_mut().for_each(|renaming| renaming.covered = true);
+        self.describe_kinds();
+        self.say("A name is being typed. Press Enter to give the name, or Escape to leave it".into());
+        true
     }
 
     /// Escape: the name being typed in the pane with the focus is given up, if its field has the keyboard.
