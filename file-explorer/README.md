@@ -342,10 +342,10 @@ Known, and small enough to live with (each is a `shortcut:` comment in the code)
   the thing is put back or deleted, also after a question or a pause; between that look and the system's own call, which
   goes by the thing's name in the Trash, another program can still put something else under the name. That is an
   instant, and nothing closes it.
-- A power cut during a move to the Trash can leave a thing there with an empty record (the records are put on the disk
-  once, when the job ends). Such a thing is not listed, since nothing says where it was: the strip over the Trash
-  counts it ("1 more item can't be restored"), Empty Trash deletes it, and until then it lies in the Trash's own folder
-  (`~/.local/share/Trash/files`, or `files` in a volume's Trash), which can be opened by typing its path and copied from.
+- After a power cut during or right after a move to the Trash, an item's record may be empty: nothing is synced to the
+  disk when trashing, as in GLib and KDE. Such an item is counted under the Trash's list ("1 more item can't be
+  restored") but cannot be restored from the window. It lies in `~/.local/share/Trash/files` (or the volume's
+  `.Trash-<uid>/files`), which can be opened by typing its path and copied from; Empty Trash deletes it.
 - Two things of one name in a job are told by the place the first was put at, in small letters: where capitals do make
   another name, a file that only differs in them from one the job brought gets a second name without a question too.
 - A name that is not valid text can be used like any other, but editing it, or copying its path, makes the unreadable

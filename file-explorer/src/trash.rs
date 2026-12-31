@@ -464,7 +464,9 @@ fn place(path: &Path, original: PathBuf, trash: &Held, text: &str) -> io::Result
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             out => out?,
         };
-        // (Not synced here, which takes some 10 ms each on a disk: `sync` does it for all that a job trashed.)
+        // Not synced, as GLib and KDE do not: that takes some 10 ms a record on a disk, and for all of a job at once
+        // (`syncfs`) as long as any other program's unwritten data. A power cut can so leave a thing in the trash with
+        // an empty record, which is not lost: `leftovers` has it.
         let record = out.write_all(text.as_bytes()).and_then(|()| out.metadata()).map(|meta| RecordId::of(&meta, text.as_bytes()));
         match record.as_ref().map_err(|e| io::Error::new(e.kind(), e.to_string())).and_then(|_| rename_new(path, &file)) {
             Ok(()) => {}
@@ -538,18 +540,6 @@ fn sizes_lock(trash: &Path) -> Lock {
 /// Replaces the line of the folder `name` in the `directorysizes` of a trash, or takes it out. `trash`: `by_fd`.
 fn record_size(trash: &Path, name: &OsStr, line: Option<String>) {
     rewrite_sizes(trash, &|of| of == name, line);
-}
-
-/// Has what a job put into these items' trashes on the disk: each trash's file system once, when the job ends. After a
-/// power cut before that, a thing can be in a trash with an empty record: `leftovers` has it then.
-pub fn sync(items: &[Item]) {
-    let (mut trashes, mut systems) = (HashSet::new(), HashSet::new());
-    for trash in items.iter().filter_map(|item| item.info.parent()?.parent()).filter(|trash| trashes.insert(*trash)) {
-        if let Ok(dir) = fs::File::open(trash) && dir.metadata().is_ok_and(|m| systems.insert(m.dev())) {
-            // SAFETY: an open folder.
-            unsafe { libc::syncfs(dir.as_raw_fd()) };
-        }
-    }
 }
 
 /// Takes the lines of what is no longer in these items' trashes out of their `directorysizes`: once for each trash, after

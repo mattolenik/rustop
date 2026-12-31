@@ -682,8 +682,6 @@ impl Run<'_> {
             },
             Err(e) => Err(e),
         });
-        // On the disk before the job says that it is done.
-        trash::sync(&items);
         self.done.inverse = (!items.is_empty()).then_some(Op::Restore(items));
     }
 
