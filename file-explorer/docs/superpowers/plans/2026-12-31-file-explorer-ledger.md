@@ -1109,12 +1109,19 @@ Limits
 - Keys that come before a folder just opened is listed choose nothing in it.
 
 Fix round 2 (what the re-review found in the above)
-- **N-1.** A window that closes passes on what waits to be shown and has been looked at, and what it has not begun with. Not what is still being looked at, nor what it was itself started for: on a dead mount each window closed would start the next. A request still without an answer is lost with its window.
+- **N-1.** A window that closes passes on what waits to be shown and has been looked at, and what it has not begun with. Not what is still being looked at, nor what it was itself started for: on a dead mount each window closed would start the next. (Since changed: fix round 3.)
 - **N-2.** Where more than a hundred entries are selected or not at one key, what is selected is counted anew, in one pass (`pane::MANY`).
 - **N-3.** eframe runs `raw_input_hook` for a hidden window too, draws nothing, and gives what was left again before what is new: what was left and not drawn (`Keys::left`) comes before what was held.
 - **N-4, N-6.** Keys typed for a name that does not come (not made, not listed in time) are dropped. They wait only where the folder is shown that the thing is made in, for five seconds at the most (`NAME_WITHIN`), after which they are dropped and the status row says that the folder does not answer; so too while a job gives a name. Escape and Ctrl+Q are never held by a job, and give up what was typed before them; so does a press, also of what came in one batch with it.
 - **N-5.** The window draws itself when a column, or a path given at launch, has given no answer for ten seconds.
 - **At the bound** a pane that is not even asked says "Too many folders do not answer: this one waits for them", and the status row says so of what other launches ask for. Of completions one is asked at a time and the last waits: under a dead path Tab completes nothing more in that window.
+
+Fix round 3
+- **Keys after the five seconds.** While the same job is waited for, what is typed goes on being dropped until a second without a key, a press, or Escape; the status row says so at the first key dropped, and no longer once the job has ended. The field then opens as ever, with what is typed from then on.
+- **The five seconds** begin again when a sheet goes, and hold for a job only, not for a field that is about to have the keyboard.
+- **A key let go** waits only behind its own press: that of Escape reaches egui, which would take the next Escape for one held down.
+- **At close** a request that was looked at for less than a second is passed on too, and those that waited behind sixteen others. Only one looked at for longer without an answer is lost, and the window's own first one.
+- Limit: a name first listed under a sheet has the caret at its end once the sheet goes, not the name marked: egui marks nothing in a field without the keyboard (`rename::name_field`).
 
 ## Review round 1: how it looks
 
