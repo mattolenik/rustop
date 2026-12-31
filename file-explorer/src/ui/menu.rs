@@ -35,7 +35,14 @@ pub fn switch(on: bool, label: &str, cmd: Cmd) -> MenuItem {
 fn sort_by(app: &App) -> MenuItem {
     let key = app.tabs.pane().sort().key;
     let by = |label: &str, k: SortKey| switch(key == k, label, Cmd::SortBy(k));
-    MenuItem::Sub("Sort by".into(), vec![by("Name", SortKey::Name), by("Size", SortKey::Size), by("Modified", SortKey::Modified), by("Kind", SortKey::Kind)])
+    // The key that only such a place has, by the name of its column.
+    let own = match app.tabs.pane().place() {
+        Place::Recent => Some(by("Used", SortKey::Deleted)),
+        Place::Trash => Some(by("Deleted", SortKey::Deleted)),
+        _ => None,
+    };
+    let all = [by("Name", SortKey::Name), by("Size", SortKey::Size), by("Modified", SortKey::Modified), by("Kind", SortKey::Kind)];
+    MenuItem::Sub("Sort by".into(), all.into_iter().chain(own).collect())
 }
 
 fn group_by(app: &App) -> MenuItem {

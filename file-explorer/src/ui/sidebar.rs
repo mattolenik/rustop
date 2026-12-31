@@ -1,13 +1,14 @@
-//! The sidebar: places, bookmarks and mounted devices.
+//! The sidebar: places, bookmarks and devices.
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Id, PointerButton, Rect, Sense, Stroke, vec2};
+use eframe::egui::{self, Color32, Id, PointerButton, Rect, Sense, Shape, Stroke, pos2, vec2};
 use rustop_common::cur;
-use rustop_common::dialog::files::{self, nearest, section_title};
+use rustop_common::dialog::files::{self, bytes_text, nearest, section_title};
 use rustop_common::dialog::frame;
 use rustop_common::dialog::list::row_height;
 
+use super::devices::{Device, Devices};
 use super::menu::{self, item};
 use super::textures::{self, Icons};
 use crate::cmd::Cmd;
@@ -49,10 +50,17 @@ impl Sidebar {
 /// An icon's side, and between it and the name.
 const ICON: f32 = 16.0;
 const GAP: f32 = 8.0;
+/// The room of ⏏ at a row's right.
+const EJECT: f32 = 28.0;
 
 /// A line of the sidebar with its icon.
 fn place_row(ui: &mut egui::Ui, icons: &mut Icons, icon: &[String], name: &str, here: bool, sense: Sense) -> egui::Response {
-    let row = files::place_row(ui, name, here, sense, ICON + GAP);
+    row_with(ui, icons, icon, name, here, sense, 0.0)
+}
+
+/// One with room after the name.
+fn row_with(ui: &mut egui::Ui, icons: &mut Icons, icon: &[String], name: &str, here: bool, sense: Sense, after: f32) -> egui::Response {
+    let row = files::place_row(ui, name, here, sense, ICON + GAP, after);
     let square = Rect::from_min_size(row.rect.left_center() + vec2(8.0, -ICON / 2.0), vec2(ICON, ICON));
     let t = cur();
     icons.paint(ui, icon, square, true, if here { t.on(t.raised, t.accent) } else { t.subtle });
@@ -60,9 +68,9 @@ fn place_row(ui: &mut egui::Ui, icons: &mut Icons, icon: &[String], name: &str, 
 }
 
 /// `place` is the one shown.
-pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, place: &Place, icons: &mut Icons, cmds: &mut Vec<Cmd>) {
-    let files::Sidebar { places, bookmarks, devices } = &bar.listed;
-    let all = || places.iter().chain(bookmarks).chain(devices);
+pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Place, icons: &mut Icons, cmds: &mut Vec<Cmd>) {
+    let files::Sidebar { places, bookmarks, .. } = &bar.listed;
+    let all = || places.iter().chain(bookmarks).chain(devices.listed.iter().filter_map(|device| device.mounted.as_ref()));
     let here = place.folder().and_then(|folder| nearest(all(), folder)).and_then(|i| all().nth(i));
     let here = |p: &files::places::Place| here.is_some_and(|here| std::ptr::eq(here, p));
     let folder = |p: &files::places::Place| Place::Folder(p.path.clone());
@@ -119,23 +127,82 @@ pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, place: &Place, icons: &mut Ico
                 }
             }
         }
-        if !devices.is_empty() {
+        if !devices.listed.is_empty() {
             section_title(ui, "Devices");
-            for p in devices {
-                go(&place_row(ui, icons, &["drive-harddisk".into()], &p.name, here(p), Sense::click()), folder(p), cmds);
+            for device in &devices.listed {
+                device_row(ui, icons, devices, device, device.mounted.as_ref().is_some_and(here), cmds);
             }
         }
         ui.add_space(8.0);
     });
 }
 
-/// A click goes there; with Ctrl, or the middle button, in a tab of its own.
-fn go(row: &egui::Response, place: Place, cmds: &mut Vec<Cmd>) {
-    if row.middle_clicked() || row.clicked() && row.ctx.input(|i| i.modifiers.ctrl) {
-        cmds.push(Cmd::OpenTab(place));
-    } else if row.clicked() {
-        cmds.push(Cmd::Go(place));
+/// A volume or a mount: ⏏ if it can be ejected, and under the name of one that is mounted a bar of the space used.
+fn device_row(ui: &mut egui::Ui, icons: &mut Icons, devices: &Devices, device: &Device, here: bool, cmds: &mut Vec<Cmd>) {
+    let volume = device.volume.as_ref();
+    let icon = match volume {
+        Some(volume) if volume.locked => "drive-harddisk-encrypted",
+        Some(volume) if !volume.system => "drive-removable-media",
+        _ => "drive-harddisk",
+    };
+    let can_eject = device.can_eject();
+    let row = row_with(ui, icons, &[icon.into(), "drive-harddisk".into()], &device.name, here, Sense::click(), if can_eject { EJECT } else { 0.0 });
+    match (&device.mounted, volume) {
+        (Some(at), _) => go(&row, Place::Folder(at.path.clone()), cmds),
+        (None, Some(volume)) => cmds.extend(opened(&row).map(|tab| Cmd::OpenVolume { id: volume.id.clone(), tab })),
+        (None, None) => {}
     }
+    let t = cur();
+    let rect = row.rect;
+    if let Some(volume) = volume.filter(|_| can_eject) {
+        let busy = devices.busy(&volume.id);
+        let button = Rect::from_min_max(pos2(rect.right() - EJECT, rect.top()), rect.max);
+        let tip = format!("{} {}", if volume.ejectable || volume.can_power_off { "Eject" } else { "Unmount" }, device.name);
+        // Over the row: a click on it is not one on the row.
+        let eject = ui.interact(button, row.id.with("eject"), if busy { Sense::hover() } else { Sense::click() });
+        eject.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !busy, &tip));
+        let on = !busy && (eject.hovered() || eject.has_focus());
+        let fill = if here || on { t.raised } else { t.bg };
+        if on {
+            ui.painter().rect_filled(button, 5.0, fill);
+        }
+        eject_icon(ui.painter(), button.center(), if busy { t.faint } else { t.on(fill, if on { t.text } else { t.subtle }) });
+        if eject.on_hover_text(tip).clicked() {
+            cmds.push(Cmd::Eject(volume.id.clone()));
+        }
+    }
+    let tip = match (&device.mounted, volume) {
+        (Some(at), _) => devices.space(&at.path).map(|(free, total)| {
+            // As wide as the name.
+            let bar = Rect::from_min_max(pos2(rect.left() + 8.0 + ICON + GAP, rect.bottom() - 4.0), pos2(rect.right() - if can_eject { EJECT } else { 8.0 }, rect.bottom() - 2.0));
+            let used = total.saturating_sub(free) as f32 / total.max(1) as f32;
+            ui.painter().rect_filled(bar, 1.0, if here { t.bg } else { t.raised });
+            ui.painter().rect_filled(bar.with_max_x(bar.left() + bar.width() * used), 1.0, t.accent);
+            format!("{} free of {}", bytes_text(free), bytes_text(total))
+        }),
+        (None, Some(volume)) if volume.locked => Some("Locked".into()),
+        (None, _) => Some("Not mounted: a click mounts it".into()),
+    };
+    if let Some(tip) = tip {
+        row.on_hover_text(tip);
+    }
+}
+
+/// ⏏, 10 wide: the font's own is another size than the icons.
+fn eject_icon(painter: &egui::Painter, at: egui::Pos2, ink: Color32) {
+    painter.add(Shape::convex_polygon(vec![at + vec2(0.0, -5.0), at + vec2(5.0, 1.0), at + vec2(-5.0, 1.0)], ink, Stroke::NONE));
+    painter.rect_filled(Rect::from_min_max(at + vec2(-5.0, 2.5), at + vec2(5.0, 4.5)), 0.0, ink);
+}
+
+/// Whether a row was clicked, and if so whether for a tab of its own: with Ctrl, or the middle button.
+fn opened(row: &egui::Response) -> Option<bool> {
+    let tab = row.middle_clicked() || row.clicked() && row.ctx.input(|i| i.modifiers.ctrl);
+    (tab || row.clicked()).then_some(tab)
+}
+
+/// A click goes there.
+fn go(row: &egui::Response, place: Place, cmds: &mut Vec<Cmd>) {
+    cmds.extend(opened(row).map(|tab| if tab { Cmd::OpenTab(place) } else { Cmd::Go(place) }));
 }
 
 /// The name of a bookmark as a text field in its row, and whether it was left, with Enter or for

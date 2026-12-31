@@ -91,6 +91,10 @@ pub enum Cmd {
     GroupBy(GroupBy),
     /// The folder that the one selected thing is in, with it selected there.
     OpenContaining,
+    /// Mounts UDisks2's volume of this id and shows it, in a `tab` of its own or in the pane.
+    OpenVolume { id: String, tab: bool },
+    /// Unmounts it, and lets go of its whole drive if that can be.
+    Eject(String),
 }
 
 /// The command a key sends, if any.

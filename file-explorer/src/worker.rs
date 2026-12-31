@@ -6,7 +6,6 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::Read;
 use std::mem::discriminant;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -20,6 +19,7 @@ use crate::mime;
 use crate::order::{self, Sort, SortKey};
 use crate::place::{Place, nearest_existing};
 use crate::recent;
+use crate::volumes;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Req {
@@ -103,7 +103,7 @@ const START: u64 = 4096;
 fn facts(path: &Path) -> Facts {
     let Ok(meta) = std::fs::metadata(path) else { return Facts::default() };
     if meta.is_dir() {
-        return Facts { items: entry::count(path), free: free(path), ..Facts::default() };
+        return Facts { items: entry::count(path), free: volumes::free(path).map(|(free, _)| free), ..Facts::default() };
     }
     // Reading a pipe or a device could go on for ever.
     if !meta.is_file() {
@@ -138,15 +138,6 @@ fn start_of(head: &[u8]) -> String {
         _ => head,
     };
     String::from_utf8_lossy(whole).replace(|c: char| c.is_control() && c != '\n' && c != '\t', "")
-}
-
-/// The bytes the user can still write to the volume a folder is on.
-fn free(folder: &Path) -> Option<u64> {
-    let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
-    let mut volume = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: a C string that outlives the call, and room for the answer, which is read only if it was written.
-    let volume = unsafe { (libc::statvfs(folder.as_ptr(), volume.as_mut_ptr()) == 0).then(|| volume.assume_init()) }?;
-    Some(volume.f_bavail * volume.f_frsize)
 }
 
 /// The way to the threads.

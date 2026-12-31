@@ -1,0 +1,228 @@
+//! The volumes in the window. Nothing here gets near UDisks2: what a click does is answered by a stand-in.
+
+use super::*;
+use crate::ui::devices::{News, devices, look};
+use crate::volumes::{Act, Done, Volume};
+use rustop_common::dialog::files::{self, places};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+
+fn volume(name: &str, mount: Option<&Path>) -> Volume {
+    Volume { id: format!("/{name}"), name: name.into(), device: format!("/dev/{name}"), mount: mount.map(Path::to_owned), size: 1, locked: false, system: false, ejectable: true, can_power_off: false, in_use_by_system: false, drive: Some("/drive".into()) }
+}
+
+fn mount(name: &str, path: &Path) -> places::Place {
+    places::Place { name: name.into(), path: path.into() }
+}
+
+/// These volumes are there, and mounted is what of them is, and `others`.
+fn plug(w: &mut Window, volumes: Vec<Volume>, others: &[places::Place]) {
+    let mounts = volumes.iter().filter_map(|v| Some(mount(&v.name, v.mount.as_ref()?))).chain(others.iter().cloned()).collect();
+    w.app.devices.volumes = volumes;
+    w.app.sidebar_read(files::Sidebar { devices: mounts, ..w.app.sidebar.listed.clone() });
+    w.settle();
+}
+
+fn said(w: &Window) -> Option<&str> {
+    w.app.said.as_ref().map(|(said, _)| said.as_str())
+}
+
+/// What stands in for UDisks2: it notes what is asked, and answers when it is told what.
+struct Standin {
+    asked: Arc<Mutex<Vec<String>>>,
+    answer: Sender<Result<Done, String>>,
+}
+
+impl Standin {
+    fn new(w: &mut Window) -> Standin {
+        let (answer, answers) = channel();
+        let (asked, answers) = (Arc::new(Mutex::new(Vec::new())), Mutex::new(answers));
+        let notes = asked.clone();
+        w.app.devices.act = Arc::new(move |volume, act| {
+            let act = match act {
+                Act::Mount => "mount",
+                Act::Eject => "eject",
+                _ => "something else",
+            };
+            notes.lock().unwrap().push(format!("{act} {}", volume.name));
+            answers.lock().unwrap().recv().unwrap()
+        });
+        Standin { asked, answer }
+    }
+
+    /// Ends what is being done.
+    fn answer(&self, w: &mut Window, result: Result<Done, String>) {
+        self.answer.send(result).unwrap();
+        w.wait(|app| app.devices.busy.is_empty());
+        w.settle();
+    }
+
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut self.asked.lock().unwrap())
+    }
+}
+
+#[test]
+fn what_is_listed_and_what_has_an_eject_button() {
+    let system = |name: &str, at: Option<&str>| Volume { system: true, ejectable: false, ..volume(name, at.map(Path::new)) };
+    let volumes = [
+        Volume { in_use_by_system: true, ..system("root", Some("/")) },
+        Volume { in_use_by_system: true, ..system("boot", Some("/boot")) },
+        system("windows", None),
+        system("data", Some("/mnt/data")),
+        volume("stick", Some("/run/media/m/stick".as_ref())),
+        volume("card", None),
+        Volume { ejectable: false, ..volume("fixed", None) },
+        Volume { in_use_by_system: true, ..volume("srv", Some("/srv".as_ref())) },
+        Volume { locked: true, ..volume("secret", None) },
+    ];
+    let mounts = [mount("stick", "/run/media/m/stick".as_ref()), mount("nas", "/home/m/nas".as_ref())];
+    let found: Vec<_> = devices(&volumes, &mounts).into_iter().map(|d| (d.name.clone(), d.mounted.is_some(), d.can_eject())).collect();
+    let want = [("root", true, false), ("data", true, true), ("stick", true, true), ("card", false, true), ("fixed", false, false), ("srv", true, false), ("secret", false, true), ("nas", true, false)];
+    assert_eq!(found, want.map(|(name, mounted, eject)| (name.to_string(), mounted, eject)));
+    // Without UDisks2, what is mounted.
+    assert_eq!(devices(&[], &mounts).len(), 2);
+}
+
+#[test]
+fn a_burst_of_changes_is_one_look() {
+    let (changed, changes) = channel();
+    let (tell, told) = channel();
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    (0..5).for_each(|_| changed.send(()).unwrap());
+    drop(changed);
+    let snapshot = || match looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+        0 => Ok(vec![volume("stick", None)]),
+        _ => Err("no UDisks2".into()),
+    };
+    look(&changes, snapshot, |news| tell.send(news).unwrap());
+    let found: Vec<usize> = told.try_iter().map(|news| if let News::There(volumes) = news { volumes.len() } else { panic!("something else") }).collect();
+    assert_eq!(found, [1, 0]);
+}
+
+#[test]
+fn a_click_mounts_and_shows_it() {
+    let mut w = Window::new("mounts", &["sub"]);
+    let udisks = Standin::new(&mut w);
+    let deep = w.home.join("sub/deep");
+    let sub = w.home.join("sub");
+    let plugged = vec![volume("stick", None), volume("other", Some(&deep)), Volume { locked: true, ..volume("secret", None) }];
+    plug(&mut w, plugged, &[]);
+    // Mounted: only shown.
+    w.click("other", PointerButton::Primary, NONE);
+    assert_eq!((w.shown(), udisks.asked()), (at("sub/deep", &[]), vec![]));
+
+    w.click("stick", PointerButton::Primary, NONE);
+    w.click("stick", PointerButton::Primary, NONE); // it is being mounted already
+    assert_eq!(w.app.devices.text(w.app.tabs.pane()).as_deref(), Some("Mounting stick…"));
+    udisks.answer(&mut w, Ok(Done::Mounted(sub)));
+    assert_eq!((w.shown(), udisks.asked()), (at("sub", &[]), vec!["mount stick".into()]));
+
+    // In UDisks2's words.
+    w.click("stick", PointerButton::Primary, NONE);
+    udisks.answer(&mut w, Err("Not authorized".into()));
+    assert_eq!((said(&w), w.tabs()), (Some("Not authorized"), "[sub]".into()));
+    // Gone elsewhere meanwhile: it stays there.
+    w.click("stick", PointerButton::Primary, NONE);
+    w.run(Cmd::Home);
+    udisks.answer(&mut w, Ok(Done::Mounted(deep.clone())));
+    assert_eq!((said(&w), w.tabs()), (Some("stick is mounted"), "[Home]".into()));
+    w.click("stick", PointerButton::Primary, CTRL);
+    udisks.answer(&mut w, Ok(Done::Mounted(deep)));
+    assert_eq!(w.tabs(), "Home [deep]");
+    udisks.asked();
+
+    w.click("secret", PointerButton::Primary, NONE);
+    assert_eq!((said(&w), udisks.asked(), w.app.devices.busy.len()), (Some("secret is locked"), vec![], 0));
+}
+
+#[test]
+fn eject_leaves_the_volume_first() {
+    let mut w = Window::new("ejects", &["sub/deep"]);
+    let udisks = Standin::new(&mut w);
+    let (sub, deep) = (w.home.join("sub"), w.home.join("sub/deep"));
+    let plugged = || vec![volume("stick", Some(&deep)), Volume { in_use_by_system: true, ..volume("disk", Some(&sub)) }];
+    plug(&mut w, plugged(), &[]);
+    assert_eq!(w.find("Eject disk"), None);
+    let click = |w: &mut Window| w.click("Eject stick", PointerButton::Primary, NONE);
+    // Refused: everything is as it was.
+    click(&mut w);
+    assert_eq!(w.app.devices.text(w.app.tabs.pane()).as_deref(), Some("Ejecting stick…"));
+    click(&mut w);
+    udisks.answer(&mut w, Err("target is busy".into()));
+    assert_eq!((said(&w), w.shown(), udisks.asked()), (Some("target is busy"), at("sub/deep", &[]), vec!["eject stick".into()]));
+    // Only what is out is said to be safe.
+    click(&mut w);
+    udisks.answer(&mut w, Ok(Done::Unmounted));
+    assert_eq!((said(&w), w.shown()), (Some("stick is unmounted"), at("", &[])));
+    w.run(Cmd::Go(Place::Folder(deep.clone())));
+    click(&mut w);
+    udisks.answer(&mut w, Ok(Done::Ejected));
+    assert_eq!((said(&w), w.shown()), (Some("stick is safe to remove"), at("", &[])));
+    // What is read of the mounts after that says no more.
+    plug(&mut w, vec![], &[]);
+    assert_eq!(said(&w), Some("stick is safe to remove"));
+}
+
+#[test]
+fn a_mount_that_goes_away_leads_home() {
+    let mut w = Window::new("unplugged", &["sub"]);
+    let (sub, deep) = (w.home.join("sub"), w.home.join("sub/deep"));
+    let nas = [mount("nas", &sub)];
+    plug(&mut w, vec![volume("stick", Some(&deep))], &nas);
+    w.run(Cmd::OpenTab(Place::Folder(deep.clone())));
+    w.run(Cmd::OpenTab(Place::Search { root: deep.clone(), text: "x".into(), contents: false }));
+    // UDisks2 can't be asked for a moment: nothing was unmounted for that.
+    let mounts = w.app.sidebar.listed.clone();
+    w.app.devices.volumes.clear();
+    w.app.sidebar_read(mounts);
+    assert_eq!((w.tabs().as_str(), said(&w)), ("sub deep [\"x\" in deep]", None));
+    plug(&mut w, vec![], &nas);
+    assert_eq!((w.tabs().as_str(), said(&w)), ("sub Home [Home]", Some("stick is no longer mounted")));
+
+    // Its folder went with it, and that is heard first.
+    plug(&mut w, vec![volume("stick", Some(&deep))], &nas);
+    w.run(Cmd::Go(Place::Folder(deep.clone())));
+    w.app.gone(Place::Folder(deep.clone()), "No such file".into(), sub.clone());
+    w.settle();
+    assert_eq!((w.tabs().as_str(), said(&w)), ("sub Home [Home]", Some("deep is gone")));
+    // A folder on a volume that is there is any folder.
+    w.run(Cmd::Go(Place::Folder(deep.join("in"))));
+    w.app.listed(&Place::Folder(deep.join("in")), Ok(vec![]));
+    w.app.gone(Place::Folder(deep.join("in")), "No such file".into(), deep);
+    assert_eq!(w.tabs(), "sub Home [deep]");
+}
+
+#[test]
+fn the_free_space_follows_the_place() {
+    let mut w = Window::new("space", &["sub"]);
+    let text = |w: &mut Window| {
+        w.draw(Vec::new(), NONE);
+        w.wait(|app| app.devices.asking.is_empty());
+        w.app.devices.text(w.app.tabs.pane())
+    };
+    assert!(text(&mut w).unwrap().ends_with(" free"));
+    let first = w.app.devices.asked.clone().unwrap();
+    text(&mut w);
+    assert_eq!(w.app.devices.asked, Some(first.clone()), "asked once a listing");
+    w.run(Cmd::Reload);
+    assert!(text(&mut w).is_some());
+    assert_ne!(w.app.devices.asked, Some(first));
+    // The sidebar read again has it asked again, and the space of what is mounted.
+    let stick = volume("stick", Some(&w.home));
+    let home = w.home.clone();
+    plug(&mut w, vec![stick], &[]);
+    assert_eq!(w.app.devices.asked, None);
+    assert!(text(&mut w).is_some() && w.app.devices.space(&home).is_some_and(|(free, total)| free <= total));
+    plug(&mut w, vec![], &[]);
+    assert_eq!(w.app.devices.space(&home), None);
+    // Of a volume that does not answer the last one's is not said for long.
+    let elsewhere = PathBuf::from("/nowhere");
+    let long_ago = Instant::now().checked_sub(SLOW).unwrap();
+    w.app.devices.asked = Some((elsewhere.clone(), long_ago, long_ago));
+    w.app.devices.free = Some((elsewhere, 1));
+    assert_eq!(w.app.devices.text(w.app.tabs.pane()), None);
+    // Recent is on no volume.
+    w.app.run(Cmd::Go(Place::Trash));
+    assert_eq!(text(&mut w), None);
+}

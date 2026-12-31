@@ -2,6 +2,7 @@
 //! worker answers, and what each command does.
 
 mod columns;
+mod devices;
 mod grid;
 mod items;
 mod list;
@@ -29,7 +30,7 @@ use crate::args::Launch;
 use crate::cmd::{self, Cmd};
 use crate::entry::{Entry, Kind};
 use crate::mime;
-use crate::order::Sort;
+use crate::order::{Sort, SortKey};
 use crate::pane::{self, Pane, Scroll, View};
 use crate::place::Place;
 use crate::settings::{self, Saver, Settings, State};
@@ -92,6 +93,8 @@ pub struct App {
     /// The search field, and what the searches find.
     field: search::Field,
     searches: search::Searches,
+    /// The volumes, and the free space.
+    devices: devices::Devices,
 }
 
 /// Of a pane.
@@ -113,7 +116,9 @@ impl App {
         // Font, visuals, and a repaint on every theme change. Once per process.
         rustop_common::init(&cc.egui_ctx);
         let roots = Roots { home: rustop_common::home_dir(), config: rustop_common::config_dir(), state: rustop_common::state_dir() };
-        App::with(cc.egui_ctx.clone(), roots, rustop_common::cache_dir(), launch)
+        let mut app = App::with(cc.egui_ctx.clone(), roots, rustop_common::cache_dir(), launch);
+        app.devices.start(); // not in `with`: a test never gets near the computer's own
+        app
     }
 
     /// `cache` is where the thumbnails are.
@@ -161,9 +166,10 @@ impl App {
         let mut tabs = tabs.unwrap_or_else(|| Tabs::new(Place::Folder(roots.home.clone()), settings.look()));
         tabs.activate(0);
 
+        let devices = devices::Devices::new(&ctx);
         let saver = Saver::new(roots.state.clone());
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default() };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices };
         app.ask(Req::Sidebar); // first: a folder can take long
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
@@ -228,7 +234,9 @@ impl App {
             Cmd::SortBy(key) => {
                 let pane = self.tabs.pane_mut();
                 let sort = pane.sort();
-                pane.set_sort(Sort { key, descending: sort.key == key && !sort.descending, ..sort });
+                // The last used or deleted first: Recent begins so.
+                let descending = if sort.key == key { !sort.descending } else { key == SortKey::Deleted };
+                pane.set_sort(Sort { key, descending, ..sort });
                 self.describe_kinds();
             }
             Cmd::ToggleColumn(title) => list::toggle(&mut self.state.columns, title),
@@ -336,6 +344,8 @@ impl App {
                 self.describe_kinds();
             }
             Cmd::OpenContaining => self.open_containing(),
+            Cmd::OpenVolume { id, tab } => self.open_volume(&id, tab),
+            Cmd::Eject(id) => self.eject(&id),
         }
     }
 
@@ -494,6 +504,7 @@ impl App {
     /// The folder asked for is not there. A pane that showed it had it go away under it, and goes to
     /// the nearest above it that is left; for one that never did it is only a wrong path.
     fn gone(&mut self, place: Place, error: String, nearest: PathBuf) {
+        let nearest = self.instead(&place, nearest);
         let mut left = false;
         for pane in self.tabs.panes_mut().filter(|pane| !pane.starting && pane.shows(&place)) {
             // A column beside the one with the focus only says so.
@@ -584,11 +595,12 @@ impl App {
                     }
                 }
                 Reply::Previewed(path, facts) => self.preview.found(&path, facts),
-                Reply::Sidebar(listed) => self.sidebar.listed = listed,
+                Reply::Sidebar(listed) => self.sidebar_read(listed),
                 Reply::Failed(error) => self.say(error),
             }
         }
         self.searched();
+        self.hear_devices();
         // What is in the order of the kinds is put in order again, once for all of them.
         if described {
             self.tabs.panes_mut().filter(|pane| pane.by_kind()).for_each(|pane| pane.set_kind(mime::kind));
@@ -774,7 +786,7 @@ impl App {
             self.state.sidebar_width = (at.x - area.left()).round().clamp(*settings::SIDEBAR.start(), *settings::SIDEBAR.end());
         }
         let (bar, rest) = area.split_left_right_at_x(area.left() + self.state.sidebar_width);
-        part(ui, "sidebar", Rect::from_x_y_ranges(bar.left() + INSET..=bar.right() - 3.0, bar.y_range()), |ui| sidebar::show(ui, &mut self.sidebar, self.tabs.pane().place(), &mut self.icons, cmds));
+        part(ui, "sidebar", Rect::from_x_y_ranges(bar.left() + INSET..=bar.right() - 3.0, bar.y_range()), |ui| sidebar::show(ui, &mut self.sidebar, &self.devices, self.tabs.pane().place(), &mut self.icons, cmds));
         let t = cur();
         let ink = if grip.hovered() || grip.dragged() { t.accent } else { t.surface };
         ui.painter().vline(bar.right(), area.y_range(), Stroke::new(1.0, ink));
@@ -907,6 +919,7 @@ impl App {
             self.panes(ui, area, &mut cmds);
             ui.painter().hline(all.x_range(), middle.top(), line);
             ui.painter().hline(all.x_range(), middle.bottom(), line);
+            let bottom = self.space_left(ui, bottom);
             part(ui, "status", bottom, |ui| status::show(ui, self.tabs.pane(), self.said.as_ref().map(|(what, _)| what.as_str())));
         });
         // While a button has the keyboard the arrows are still the view's, and Escape is a command:

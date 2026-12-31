@@ -1476,3 +1476,4 @@ fn a_column_that_can_t_be_read_leaves_the_others_to_be_scrolled() {
 }
 
 mod search;
+mod devices;

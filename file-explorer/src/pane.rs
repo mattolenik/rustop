@@ -240,7 +240,7 @@ impl Pane {
             self.others.clear();
         }
         if self.place == Place::Recent {
-            self.sort = Sort { key: SortKey::Deleted, descending: true, ..self.sort }; // last used first
+            self.sort = Sort { key: SortKey::Deleted, descending: true, folders_first: false }; // last used first
         }
     }
 

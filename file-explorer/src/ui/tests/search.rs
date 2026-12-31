@@ -350,3 +350,35 @@ fn folders_found_again_are_counted_again() {
         w.run(Cmd::Reload);
     }
 }
+
+#[test]
+fn recent_begins_with_the_last_used_and_can_be_had_so_again() {
+    let mut w = Window::new("recent-order", &[]);
+    let used = |name: &str, kind, day: u64| Entry { deleted: Some(std::time::UNIX_EPOCH + Duration::from_secs(day * 86_400)), ..Entry::bare(w.home.join(name), kind) };
+    let files = vec![used("sub", Kind::Folder, 1), used("a.txt", Kind::File, 3), used("b.txt", Kind::File, 2)];
+    // By name, from there back by the menu's own item, which only these places have.
+    let own = |w: &Window, label: &str| match &menu::main(&w.app)[0] {
+        menu::MenuItem::Sub(_, items) => items.iter().find_map(|item| match item {
+            menu::MenuItem::Cmd { label: found, cmd, .. } if found == label => Some(cmd.clone()),
+            _ => None,
+        }),
+        _ => panic!("not the orders"),
+    };
+    assert_eq!((own(&w, "Used"), own(&w, "Deleted")), (None, None));
+    w.run(Cmd::Go(Place::Recent));
+    w.app.listed(&Place::Recent, Ok(files));
+    assert_eq!(w.names(), ["a.txt", "b.txt", "sub"], "a folder is in its place among the files");
+    w.app.run(Cmd::SetView(View::Icons));
+    w.app.run(Cmd::SortBy(SortKey::Name));
+    assert_eq!(w.names(), ["a.txt", "b.txt", "sub"]);
+    w.app.run(Cmd::SortBy(SortKey::Name));
+    assert_eq!(w.names(), ["sub", "b.txt", "a.txt"]);
+    let used = own(&w, "Used").unwrap();
+    w.app.run(used);
+    assert_eq!(w.names(), ["a.txt", "b.txt", "sub"]);
+    w.run(Cmd::Go(Place::Trash));
+    assert_eq!((own(&w, "Used"), own(&w, "Deleted").is_some()), (None, true));
+    // The folders' own order is as it was.
+    w.run(Cmd::Home);
+    assert_eq!(w.names(), ["sub", "a.txt"]);
+}
