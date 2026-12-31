@@ -141,12 +141,21 @@ fn find(name: &str, roots: &[PathBuf], themes: &[&str], size: u32, context: Cont
         .find(|p| p.is_file())
 }
 
-/// Rasterise an SVG or PNG into a `size`x`size` image, scaled to fit.
+/// The largest file that is read as a picture.
+pub const LARGEST: u64 = 64 << 20;
+
+/// Rasterise an SVG or PNG into a `size`x`size` image, scaled to fit. Only a plain file of a sane size: the path can
+/// be one that a desktop file or another program names, and a pipe never answers.
 pub fn load(path: &Path, size: u32) -> Option<ColorImage> {
+    fs::metadata(path).ok().filter(|file| file.is_file() && file.len() <= LARGEST)?;
     let data = fs::read(path).ok()?;
     let mut out = Pixmap::new(size, size)?;
     let src = if path.extension().is_some_and(|e| e == "svg") {
-        let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
+        // A file that the picture names (`<image href="/dev/zero">`) is not read: it could be a pipe, or anything of
+        // any size, and looking at a picture is not to read what it says. One that is in it (`data:`) is drawn.
+        let mut options = resvg::usvg::Options::default();
+        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        let tree = resvg::usvg::Tree::from_data(&data, &options).ok()?;
         let s = tree.size();
         let k = (size as f32 / s.width()).min(size as f32 / s.height());
         let mut p = Pixmap::new(size, size)?;
@@ -188,9 +197,15 @@ pub fn fallback_glyph(app_id: &str) -> &'static str {
 }
 
 /// `sub` in the user's data folder, then in the system's: `system` is `$XDG_DATA_DIRS`, Flatpak's among them.
+/// The system's own folder is there whatever the environment says.
 fn in_data_dirs(own: PathBuf, system: Option<String>, sub: &str) -> Vec<PathBuf> {
     let system = system.filter(|v| !v.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    std::iter::once(own).chain(system.split(':').filter(|s| !s.is_empty()).map(PathBuf::from)).map(|d| d.join(sub)).collect()
+    let mut dirs: Vec<PathBuf> = std::iter::once(own).chain(system.split(':').filter(|s| !s.is_empty()).map(PathBuf::from)).map(|d| d.join(sub)).collect();
+    let usr = Path::new("/usr/share").join(sub);
+    if !dirs.contains(&usr) {
+        dirs.push(usr);
+    }
+    dirs
 }
 
 /// Where desktop files live.
@@ -198,13 +213,9 @@ pub fn app_dirs() -> Vec<PathBuf> {
     in_data_dirs(crate::data_dir(), std::env::var("XDG_DATA_DIRS").ok(), "applications")
 }
 
-/// Where icon themes live. The system's own folder is there whatever the environment says.
+/// Where icon themes live.
 pub fn icon_roots() -> Vec<PathBuf> {
-    let mut roots = in_data_dirs(crate::data_dir(), std::env::var("XDG_DATA_DIRS").ok(), "icons");
-    if !roots.iter().any(|root| root == Path::new("/usr/share/icons")) {
-        roots.push("/usr/share/icons".into());
-    }
-    roots
+    in_data_dirs(crate::data_dir(), std::env::var("XDG_DATA_DIRS").ok(), "icons")
 }
 
 #[cfg(test)]
@@ -285,7 +296,9 @@ mod tests {
         for none in [None, Some("")] {
             assert_eq!(dirs(none), ["/home/m/share/icons", "/usr/local/share/icons", "/usr/share/icons"]);
         }
-        assert!(icon_roots().contains(&"/usr/share/icons".into()));
+        // The system's own is there whatever the environment says, for every kind of folder.
+        assert_eq!(dirs(Some("/flatpak/share")), ["/home/m/share/icons", "/flatpak/share/icons", "/usr/share/icons"]);
+        assert!(icon_roots().contains(&"/usr/share/icons".into()) && app_dirs().contains(&"/usr/share/applications".into()));
     }
 
     #[test]
@@ -307,6 +320,37 @@ mod tests {
         let p = t.0.join("a.svg");
         fs::write(&p, SVG).unwrap();
         assert_eq!(load(&p, 24).unwrap().resolution(), [24, 24]);
+    }
+
+    /// `load` on a thread: what would never come back fails the test instead of holding it.
+    fn loaded(path: PathBuf) -> Option<ColorImage> {
+        let (done, loaded) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(load(&path, 8)));
+        loaded.recv_timeout(std::time::Duration::from_secs(10)).expect("it reads what never ends")
+    }
+
+    #[test]
+    fn an_svg_has_nothing_read_that_it_names() {
+        let t = tree("href");
+        let pipe = t.0.join("pipe");
+        let c = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: a C string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let picture = |href: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image width="8" height="8" href="{href}"/></svg>"#);
+        // A pipe never answers and /dev/zero never ends. (The pipe first: were it read, the test would fail there, and
+        // not go on to fill the memory.)
+        for href in [pipe.to_str().unwrap(), "/dev/zero"] {
+            let path = t.0.join("names.svg");
+            fs::write(&path, picture(href)).unwrap();
+            assert!(loaded(path).unwrap().as_raw().as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0), "{href}");
+        }
+        // A picture that is in the file itself is drawn.
+        let inner = SVG.replace('<', "%3C").replace('>', "%3E").replace('"', "'");
+        let path = t.0.join("holds.svg");
+        fs::write(&path, picture(&format!("data:image/svg+xml,{inner}"))).unwrap();
+        assert!(loaded(path).unwrap().as_raw().as_chunks::<4>().0.iter().all(|pixel| *pixel == [255, 0, 0, 255]));
+        // Nor is an icon read that is no plain file, whatever named it.
+        assert!(loaded(pipe).is_none());
     }
 
     #[test]

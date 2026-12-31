@@ -6,7 +6,7 @@ use image::{DynamicImage, ImageDecoder, ImageReader, metadata::Orientation};
 use std::path::Path;
 
 /// Of the file, and of the picture in memory.
-const LARGEST: u64 = 64 << 20;
+use icons::LARGEST;
 const DECODED: u64 = 256 << 20;
 
 /// The picture, scaled down to `max_side`, never up; an svg is drawn into a square of that size.
