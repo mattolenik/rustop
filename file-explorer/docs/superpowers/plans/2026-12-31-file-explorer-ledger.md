@@ -472,3 +472,35 @@ Limits
 Looked at off screen, dark and light: names under `/usr/share` (8 820 in under a second) and `/` (streaming, the limit, Escape: CPU 0), contents with the real `rg`, Recent from a sample, each grouping in the list and the icon view, at 5120 px, 1300, 700 and 560 px. 100 MB, 0 % idle with results shown.
 
 Not checked: groups in the column view on screen; a search on a mount that hangs; a window without `rg`.
+
+## Task 16: Volumes in the window
+
+Decisions
+- **What is listed** (`ui/devices.rs`, `devices`): UDisks2's volumes without the system's own (`HintSystem`) but `/` and those mounted under `/run/media`, `/media`, `/mnt`; then the mounts of mountinfo that these do not have. Without UDisks2 only the latter. A locked partition of a fixed disk is so not listed.
+- **One source for "mounted" that can go away: mountinfo's list.** When a mount is no longer in it, panes in any tab with a folder or a search under it go Home ("backup is no longer mounted"). UDisks2 failing to answer for a moment so moves nobody. If the mount point's folder is reported gone first, `App::gone` goes Home too, not to `/run/media/matt`.
+- After an unmount or eject of the window's own the panes leave at once, so that the status row ends with how it went: "is safe to remove" only for `Done::Ejected`, else "is unmounted".
+- A click on an unmounted volume shows it once mounted, if the pane still has the focus and the same place; else "backup is mounted" is all. Ctrl or the middle button: a tab. While something is done to a volume the right of the status row says so ("Ejecting backup…") in place of the free space, and its ⏏ and clicks do nothing.
+- Changes are looked at 300 ms after the first of a burst (not after the last: a steady stream would never be looked at).
+- **`free` is asked on a thread for each path**, not on the worker as the plan had it: one mount that hangs would else keep every other's answer. A path that is being asked is not asked again.
+- The free space is asked when the pane's folder changes or is listed again, and with the sidebar. In Recent and the Trash there is none.
+- ⏏ says "Unmount" where the drive can neither eject nor power off.
+- Recent's order has no folders first. "Sort by" ends with "Used" in Recent and "Deleted" in the Trash; that key begins with the latest, from the column's header too.
+
+Interfaces
+- `Cmd::{OpenVolume { id, tab }, Eject(id)}`. `App::devices: Devices`; `Devices::start` is called in `App::new` only, so a test's window knows no volumes, and its `act` (a stand-in's place) refuses.
+- `rustop-common`: `dialog::files::place_row` has a last argument, the room after the name.
+- `worker::free` is gone: `volumes::free`.
+
+For the merge
+- **When a job ends: `self.ask(Req::Sidebar)`.** That has the free space of the status row and the bars asked again. Only the folder shown being listed again does it by itself.
+- `App::space_left` takes its room off the status row before `status::show` is called, which is unchanged.
+
+Limits
+- `shortcut:` a locked volume only says "is locked"; the unlock sheet belongs in `App::open_volume`.
+- A mount UDisks2 does not know (sshfs, NFS) appears and goes only when the window gets the focus.
+- A volume mounted elsewhere (`/srv`, `~/disk`) and unmounted there leaves the pane on the empty folder.
+- Closing the window while it ejects: the call that runs is finished by UDisks2, those after it (eject, power off) are not made.
+
+Looked at off screen, dark and light: the real list (`/` only) and its free space; ⏏, bars, a locked and an unmounted volume, their hover texts and an unplugging, from a stand-in for UDisks2 on a bus of its own that only lists; 700×500, 1100×700 and tiled at 5120 px. 0 % idle.
+
+Not checked: **no `Mount`, `Unmount`, `Unlock`, `Lock`, `Eject` or `PowerOff` was called, and no device was clicked on screen**: what a click does is tested with canned answers. A real stick, polkit's question, a mount that hangs.
