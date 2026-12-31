@@ -335,7 +335,8 @@ impl Maker {
         let folder = self.cache.join("thumbnails");
         make_folder(&folder).ok()?;
         let output = folder.join(format!("{TEMP}{}.png", unique()));
-        let done = rustop_common::run(&command(by, input, &output, px), LIMIT);
+        // (Tied to this thread: a thumbnailer whose window is gone draws for nobody.)
+        let done = rustop_common::run_tied(&command(by, input, &output, px), LIMIT);
         let image = done.ok().and_then(|_| load(&output));
         let _ = fs::remove_file(&output);
         image

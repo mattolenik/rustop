@@ -45,7 +45,7 @@ pub use launch::launch_env;
 pub use lock::*;
 pub use natural::natural;
 pub use palette::*;
-pub use run::run;
+pub use run::{run, run_tied};
 pub use scheme::*;
 pub use state::*;
 pub use theme::*;
