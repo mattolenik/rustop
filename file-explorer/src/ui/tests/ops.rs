@@ -14,7 +14,7 @@ fn listed(app: &App) -> Vec<String> {
 }
 
 /// Draws frames until `met`: each takes what the worker and the jobs have to say.
-fn until(w: &mut Window, what: &str, met: impl Fn(&App) -> bool) {
+pub(super) fn until(w: &mut Window, what: &str, met: impl Fn(&App) -> bool) {
     for _ in 0..2000 {
         w.draw(Vec::new(), NONE);
         if met(&w.app) {
@@ -44,7 +44,7 @@ fn lists(w: &mut Window, names: &[&str]) {
 }
 
 /// Until every job has ended, and what they changed is listed: a frame after the listing came.
-fn ends(w: &mut Window) {
+pub(super) fn ends(w: &mut Window) {
     until(w, "the jobs end", |app| app.running() == 0);
     std::thread::sleep(Duration::from_millis(50));
     w.settle();
@@ -52,7 +52,7 @@ fn ends(w: &mut Window) {
 }
 
 /// Selects exactly these names in the pane with the focus.
-fn select(w: &mut Window, names: &[&str]) {
+pub(super) fn select(w: &mut Window, names: &[&str]) {
     let pane = w.app.tabs.pane_mut();
     pane.select_none();
     for name in names {
@@ -673,7 +673,7 @@ fn new_files_are_empty_or_a_template_s_copy() {
     w.press(SHIFT, Key::F10);
     until(&mut w, "the templates are read", |app| !app.templates.is_empty());
     assert!(w.find("New folder").is_some() && w.find("New file").is_some());
-    let menu::MenuItem::Sub(_, files) = menu::context(&w.app, false).pop().unwrap() else { panic!("no New file") };
+    let menu::MenuItem::Sub(_, files) = menu::context(&w.app, false).into_iter().rev().find(|item| matches!(item, menu::MenuItem::Sub(..))).unwrap() else { panic!("no New file") };
     let labels: Vec<&str> = files.iter().map(|item| if let menu::MenuItem::Cmd { label, .. } = item { label.as_str() } else { "" }).collect();
     assert_eq!(labels, ["Empty file", "Letter.txt"]);
     w.press(NONE, Key::Escape);
@@ -796,6 +796,7 @@ fn a_sheet_over_a_name_being_typed_leaves_it_as_it_is() {
     assert_eq!(typed(&w), Some("half.txt"));
     w.press(NONE, Key::Enter);
     until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("half.txt").is_file());
+    ends(&mut w); // and listed
 
     // One with an error, too: it asks for nothing while the sheet is there.
     select(&mut w, &["half.txt"]);
@@ -938,4 +939,130 @@ fn closing_over_a_name_being_typed_leaves_it_as_it_is() {
         w.type_text("f");
         assert_eq!((typed(&w), sheet(&w)), (Some("half.txt"), None), "{by_key}");
     }
+}
+
+#[test]
+fn the_box_for_all_the_rest_takes_no_click_in_a_sheet_s_first_moment() {
+    let mut w = two_panes("early-box");
+    select(&mut w, &["a.txt"]);
+    w.run(Cmd::CopyToOther);
+    until(&mut w, "a sheet comes", |app| app.sheet.is_some());
+    let ticked = |w: &Window| matches!(&w.app.sheet, Some(Sheet::Asked(asked)) if asked.for_all);
+    // The click meant for the sheet before it. (`click` lets time pass only after it.)
+    let at = w.find("For all the rest").unwrap().center();
+    w.click_at(at, PointerButton::Primary, NONE);
+    assert!(sheet(&w).is_some() && !ticked(&w));
+    ready(&mut w);
+    w.click_at(at, PointerButton::Primary, NONE);
+    assert!(ticked(&w));
+    w.press(NONE, Key::Escape);
+    ends(&mut w);
+}
+
+#[test]
+fn an_undo_given_up_keeps_its_place_when_the_oldest_are_dropped() {
+    let mut w = two_panes("undo-full");
+    fs::write(w.home.join("c.txt"), "c").unwrap();
+    until(&mut w, "c.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    select(&mut w, &["c.txt"]);
+    w.run(Cmd::MoveToOther);
+    ends(&mut w);
+    // As many as are kept, the move the last of them.
+    let older: Vec<Op> = (0..49).map(|i| Op::NewFolder(w.home.join(format!("older {i}")))).collect();
+    w.app.undo.splice(0..0, older);
+    fs::write(w.home.join("c.txt"), "another").unwrap();
+    w.press(CTRL, Key::Z);
+    asks(&mut w);
+    for name in ["one", "two"] {
+        w.app.start(Op::NewFolder(w.home.join(name)));
+        until(&mut w, "the folder is made", |app| app.running() == 1);
+    }
+    w.press(NONE, Key::Escape);
+    ends(&mut w);
+    let is = |i: usize, name: &str| match &w.app.undo[i] {
+        Op::Trash(paths) => paths[0].ends_with(name),
+        Op::Move(_) => name == "the move",
+        _ => false,
+    };
+    assert_eq!(w.app.undo.len(), 50);
+    assert!(is(47, "the move") && is(48, "one") && is(49, "two"), "{:?}", &w.app.undo[46..]);
+}
+
+#[test]
+fn a_name_being_typed_waits_while_its_row_is_out_of_view() {
+    let mut w = Window::new("out-of-view", &[]);
+    for i in 0..60 {
+        fs::write(w.home.join(format!("m{i:02}.txt")), "").unwrap();
+    }
+    until(&mut w, "they are listed", |app| app.tabs.pane().entries().len() == 62);
+    select(&mut w, &["m08.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    assert_eq!(typed(&w), Some("half.txt"));
+    let untouched = |w: &Window| w.app.running() == 0 && w.app.undo.is_empty() && w.home.join("m08.txt").is_file();
+    let row = |w: &mut Window, name: &str| w.find(name).is_some() || w.labels.iter().any(|(label, _)| label.starts_with(&format!("{name}, ")));
+    // The window gets too low for it, and high again: the field is there, with the keyboard.
+    w.size.y = 200.0;
+    assert!(!row(&mut w, "m08.txt"));
+    for _ in 0..3 {
+        w.draw(Vec::new(), NONE);
+    }
+    assert!(untouched(&w) && typed(&w) == Some("half.txt"));
+    w.size.y = 500.0;
+    assert!(row(&mut w, "m08.txt"));
+    w.draw(Vec::new(), NONE);
+    w.type_text("-way");
+    assert_eq!(typed(&w), Some("half-way.txt"));
+    // Entries that come above it push it out. Enter gives no name to what is not seen, and Delete trashes nothing:
+    // a key only brings the field back.
+    for i in 0..40 {
+        fs::write(w.home.join(format!("b{i:02}.txt")), "").unwrap();
+    }
+    until(&mut w, "they are listed too", |app| app.tabs.pane().entries().len() == 102);
+    assert!(!row(&mut w, "m08.txt"));
+    for key in [Key::Enter, Key::Delete, Key::Tab] {
+        w.app.tabs.pane_mut().scroll = Scroll::Top;
+        w.draw(Vec::new(), NONE);
+        w.draw(Vec::new(), NONE);
+        assert!(!row(&mut w, "m08.txt"), "{key:?}");
+        w.press(NONE, key);
+        for _ in 0..3 {
+            w.draw(Vec::new(), NONE);
+        }
+        assert!(untouched(&w) && in_trash(&w).is_empty() && row(&mut w, "m08.txt"), "{key:?}");
+    }
+    // Seen again, Enter renames.
+    let name = typed(&w).unwrap().to_owned();
+    assert!(name.starts_with("half-way"), "{name}");
+    w.press(NONE, Key::Enter);
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join(&name).is_file());
+    // One that goes away while it is out of view is not named any more.
+    select(&mut w, &["m09.txt"]);
+    w.press(NONE, Key::F2);
+    w.app.tabs.pane_mut().scroll = Scroll::Top;
+    w.draw(Vec::new(), NONE);
+    fs::remove_file(w.home.join("m09.txt")).unwrap();
+    until(&mut w, "its field is gone", |app| app.tabs.pane().renaming.is_none());
+}
+
+#[test]
+fn a_sheet_over_a_bookmark_s_name_writes_nothing() {
+    let mut w = Window::new("covered-mark", &["sub"]);
+    w.press(CTRL, Key::D);
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    select(&mut w, &["f.txt"]);
+    w.run(Cmd::RenameBookmark(w.home.join("sub")));
+    w.draw(Vec::new(), NONE);
+    w.type_text("Half");
+    w.app.run(Cmd::Delete);
+    ready(&mut w);
+    let typed = |w: &Window| w.app.sidebar.renaming.is_some();
+    assert!(typed(&w) && sheet(&w).is_some());
+    w.press(NONE, Key::Escape);
+    assert!(typed(&w) && sheet(&w).is_none());
+    assert_eq!(w.bookmarks(), "~/sub\n");
+    // It has the keyboard again, and what was typed.
+    w.type_text(" way");
+    w.press(NONE, Key::Enter);
+    w.wait(|app| app.sidebar.listed.bookmarks[0].name == "Half way");
 }

@@ -120,25 +120,44 @@ fn go_on(pane: &mut Pane, then: Option<PathBuf>) {
 }
 
 /// The field over the name that is being changed, if its item is among `drawn`. The answer is `Renamed`
-/// when it is left: with Enter, with Tab or Shift+Tab, or for anything else, a click elsewhere too.
+/// when it is left: with Enter, with Tab or Shift+Tab, or for anything else, a click elsewhere too; never while
+/// it is out of view.
 /// (Escape takes the field away before it is drawn.)
 pub fn field(ui: &mut egui::Ui, drawn: &[Drawn], pane: &mut Pane) -> Option<Cmd> {
     let path = &pane.renaming.as_ref()?.path;
     let at = drawn.iter().find(|d| pane.entries().get(d.index).is_some_and(|e| e.path == *path));
+    // Looked for only when it is not drawn: there can be very many.
+    let listed = if at.is_none() { pane.entries().iter().position(|e| e.path == *path) } else { None };
     let folder = at.is_some_and(|d| pane.entries()[d.index].kind == Kind::Folder);
     let field = id(pane.id());
     let renaming = pane.renaming.as_mut()?;
     let waits = renaming.job.is_some();
     let under = super::sheets::over(ui.ctx());
-    let Some(d) = at else {
-        // Scrolled out of view, it is left as by a click elsewhere. A new one is on its way into view,
-        // and one with an error is brought back.
-        return (!under && !renaming.fresh && renaming.error.is_none() && !waits).then_some(Cmd::Renamed(0));
-    };
     let t = cur();
     // Tab is this field's: it goes on to the next name, and not to the next widget.
     let keys = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false };
     let edit = egui::TextEdit::singleline(&mut renaming.text).id(field).event_filter(keys).margin(vec2(4.0, 2.0)).background_color(t.bg);
+    let Some(d) = at else {
+        // A new one is on its way into view; and one being renamed may be listed under its new name already.
+        if waits || renaming.fresh && listed.is_some() {
+            return None;
+        }
+        // Not listed any more, there is nothing to name: `renamed` drops it.
+        let Some(i) = listed else { return Some(Cmd::Renamed(0)) };
+        // Out of view nothing gives the item its name, whatever moved it there. The field keeps the keyboard, out of
+        // sight, or the next key would be a command to the item; and a key brings it back.
+        renaming.covered = true;
+        let keys = !under && ui.memory(|m| m.has_focus(field)) && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Paste(_))));
+        let nowhere = egui::Rect::from_min_size(ui.clip_rect().min - vec2(0.0, 1000.0), vec2(200.0, 20.0));
+        let response = ui.new_child(egui::UiBuilder::new().max_rect(nowhere)).add(edit);
+        if keys {
+            response.request_focus();
+            pane.click(i, Mods::default());
+            pane.scroll = Scroll::Focus;
+            ui.ctx().request_repaint();
+        }
+        return None;
+    };
     // Under an icon the name is in the middle of its item, and so is what is typed.
     let middle = (d.name.center().x - d.rect.center().x).abs() < 1.0;
     let edit = edit.align(if middle { egui::Align2::CENTER_CENTER } else { egui::Align2::LEFT_CENTER });

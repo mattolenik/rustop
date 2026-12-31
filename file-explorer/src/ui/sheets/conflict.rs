@@ -42,7 +42,7 @@ fn newer(sides: Option<[Option<Side>; 2]>) -> Option<usize> {
     }
 }
 
-/// The answer, and whether it is for all the rest. Nothing is an answer until the sheet is `ready`.
+/// The answer, and whether it is for all the rest. Nothing is an answer, nor ticks the box, until the sheet is `ready`.
 pub fn show(ui: &mut egui::Ui, asked: &mut Asked, ready: bool) -> Option<(Answer, bool)> {
     let t = cur();
     let title = asked.title();
@@ -74,7 +74,11 @@ pub fn show(ui: &mut egui::Ui, asked: &mut Asked, ready: bool) -> Option<(Answer
         }
     };
     ui.add_space(8.0);
-    ui.checkbox(&mut asked.for_all, "For all the rest");
+    let mut for_all = asked.for_all;
+    ui.checkbox(&mut for_all, "For all the rest");
+    if ready {
+        asked.for_all = for_all;
+    }
     super::buttons(ui, labels, outlined, ready).map(|pressed| (answers[pressed], asked.for_all))
 }
 

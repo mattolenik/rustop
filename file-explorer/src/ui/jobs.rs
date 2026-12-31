@@ -231,9 +231,13 @@ impl App {
         if let Some((op, at)) = back.filter(|_| whose == Whose::Undo || !outdated) {
             own.insert(at.min(own.len()), op);
         }
-        for stack in [own, other] {
+        for (whose, stack) in [(Whose::Undo, &mut self.undo), (Whose::Redo, &mut self.redo)] {
             if stack.len() > KEPT {
                 stack.remove(0);
+                // The place that a running one goes back to is one further down with the rest.
+                for (_, at) in self.jobs.iter_mut().filter(|row| row.whose == whose).filter_map(|row| row.again.as_mut()) {
+                    *at = at.saturating_sub(1);
+                }
             }
         }
         // A name that could not be changed is said at its field, which is still there.
