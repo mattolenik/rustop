@@ -1919,3 +1919,15 @@ fn a_child_does_not_outlive_the_thread_that_runs_it() {
     stays.iter().for_each(|&pid| _ = unsafe { libc::kill(pid, libc::SIGKILL) });
     assert_eq!(stays, []);
 }
+
+#[test]
+fn what_a_job_has_before_it_is_counted_to_the_largest_number_and_no_further() {
+    let t = Dir::new("huge");
+    let src = t.folder("src");
+    // Three files that take no room and are nearly 8 EiB each, where the file system has files that large.
+    if !(0..3).all(|n| fs::File::create(src.join(n.to_string())).and_then(|file| file.set_len((1 << 63) - (1 << 20))).is_ok()) {
+        eprintln!("skipped: no files of 8 EiB here");
+        return;
+    }
+    assert_eq!(copy::count(&[(src, true)], &std::sync::atomic::AtomicBool::new(false)), Some((4, u64::MAX)));
+}

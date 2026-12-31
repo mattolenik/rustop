@@ -148,7 +148,7 @@ pub fn sum(things: &[PathBuf], go_on: &dyn Fn() -> bool, say: &mut dyn FnMut(&Su
             return;
         }
         match thing.symlink_metadata() {
-            Ok(facts) if !facts.is_dir() => sum.bytes += bytes(&facts),
+            Ok(facts) if !facts.is_dir() => sum.bytes = sum.bytes.saturating_add(bytes(&facts)),
             // (What is not there can't be read below.)
             _ => todo.push((thing.clone(), trash::mount_at(thing).ok())),
         }
@@ -171,7 +171,8 @@ pub fn sum(things: &[PathBuf], go_on: &dyn Fn() -> bool, say: &mut dyn FnMut(&Su
                     sum.left_out += 1;
                 }
             } else if let Ok(facts) = path.symlink_metadata() {
-                sum.bytes += bytes(&facts);
+                // (Files that take no room can say any size: together, more than a number holds.)
+                sum.bytes = sum.bytes.saturating_add(bytes(&facts));
             }
             if said.elapsed() >= EVERY {
                 said = Instant::now();
@@ -245,6 +246,18 @@ mod tests {
         sum(&["a", "a/ten", "a/deep/up", "beside", "missing"].map(|name| dir.0.join(name)), &|| true, &mut |sum| last = sum.clone());
         // (A link that is chosen and also in a folder that is chosen counts for both.)
         assert_eq!(last, Sum { items: Some(5), all: 5 + 6 + 1, bytes: 21 + 2 + 1000, left_out: 1, done: true });
+    }
+
+    #[test]
+    fn files_larger_than_any_number_holds_together_are_summed_to_the_largest() {
+        let dir = Dir::new("huge");
+        // Three that take no room and are nearly 8 EiB each, where the file system has files that large.
+        let huge = (0..3).all(|n| fs::File::create(dir.0.join(n.to_string())).and_then(|file| file.set_len((1 << 63) - (1 << 20))).is_ok());
+        if !huge {
+            eprintln!("skipped: no files of 8 EiB here");
+            return;
+        }
+        assert_eq!(summed(&dir.0), Sum { items: Some(3), all: 3, bytes: u64::MAX, left_out: 0, done: true });
     }
 
     #[test]

@@ -553,7 +553,7 @@ impl Run<'_> {
         } else if kind.is_file() {
             // In a move the original goes next: its copy is on the disk first.
             copy::file(from, to, over, self.how == How::Move, &mut |bytes| {
-                self.progress.bytes += bytes;
+                self.progress.bytes = self.progress.bytes.saturating_add(bytes);
                 self.report();
                 self.go_on()
             })?;
@@ -713,11 +713,11 @@ impl Run<'_> {
         }
         self.by_way_of(to, to, |run, part| {
             // Counted, and nothing mounted gone into, before `bsdtar` goes through it all.
-            let (mut bytes, mut text) = (0, true);
+            let (mut bytes, mut text) = (0u64, true);
             for source in sources {
                 let mut seen = |at: &Path| {
                     text &= at.file_name().is_none_or(|name| name.to_str().is_some());
-                    bytes += at.symlink_metadata().map_or(0, |m| if m.is_file() { m.len() } else { 0 });
+                    bytes = bytes.saturating_add(at.symlink_metadata().map_or(0, |m| if m.is_file() { m.len() } else { 0 }));
                     run.step(at)
                 };
                 if seen(source) {

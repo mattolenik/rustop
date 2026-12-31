@@ -487,7 +487,7 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 
 /// What a folder takes on the disk, as `du -B1` counts: that is what `directorysizes` holds. Links are not followed.
 fn disk_size(dir: &Path) -> u64 {
-    let (mut total, mut seen, mut todo) = (0, HashSet::new(), vec![dir.to_owned()]);
+    let (mut total, mut seen, mut todo) = (0u64, HashSet::new(), vec![dir.to_owned()]);
     while let Some(path) = todo.pop() {
         let Ok(meta) = path.symlink_metadata() else { continue };
         if meta.is_dir() {
@@ -495,7 +495,7 @@ fn disk_size(dir: &Path) -> u64 {
         } else if meta.nlink() > 1 && !seen.insert((meta.dev(), meta.ino())) {
             continue; // another name of a file already counted
         }
-        total += meta.blocks() * 512;
+        total = total.saturating_add(meta.blocks().saturating_mul(512));
     }
     total
 }
