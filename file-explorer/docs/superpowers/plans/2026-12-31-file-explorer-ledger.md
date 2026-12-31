@@ -61,3 +61,30 @@ Limits
 - The row under a pointer that does not move keeps its old hover fill for a frame after the entries change.
 
 Not checked: a place that is no folder on screen (nothing leads to one yet; a test runs `Go(Trash)` to its "not built yet"); a touch screen's long press; a mount that hangs; the side buttons of a real mouse (the virtual pointer's were Back and Forward).
+
+## Task 7: Names and the Trash
+
+Decisions
+- **Which trash** goes by the mount, not `st_dev`: a file whose folder is on the same mount as the home trash goes there. Two mounts of one file system share an `st_dev` and still refuse a rename; two btrfs subvolumes in one mount do not share it and allow one.
+- **`CrossesDevices`** is the answer when the mount has no trash of the user's and none can be made (or the mount is unknown and the rename says so). Any other failure keeps its own kind (no permission for the folder the file is in, a full disk): deleting for good is not the answer to all of them.
+- A mount's trash must be a real folder that belongs to the user, or it is neither used nor listed: on a shared volume somebody else could have made `.Trash-1000`, or a link of that name.
+- `put` refuses (`InvalidInput`) `/`, what is in that trash already, and a folder the trash is in. A path with a slash at the end is still the link, not its target. A path with `..` in it is resolved first; otherwise `original` is the path as given, links in it included.
+- **A stray file** in `files` without its info is never overwritten: the rename is `RENAME_NOREPLACE`, and the next name is tried.
+- **Long names.** Copies, links and trash names are cut to 255 bytes, the stem first, between UTF-8 letters. In the trash the limit is 245, so that `.trashinfo` fits; the original name is whole in the info file.
+- `directorysizes` holds what `du -B1` counts (blocks on the disk, a hard-linked file once), as the specification says, not the files' lengths. It is a cache, so failing to write it fails nothing.
+- `parse_info` answers None for a path with `..`. An absolute path in a mount's trash is accepted, though the specification only advises it for the home trash: restoring never overwrites, and From shows where it would go.
+
+Interfaces beyond the plan
+- `trash::rename_new(from, to)`: a rename that never replaces (`AlreadyExists`). Task 8 should use it for moves.
+- `names::insert(name, text, folder, max)`, `names::number(n)`, `names::MAX`. `both(name, 1, …)` is the name itself, so `free(dir, |n| both(name, n, folder))` works.
+- `rustop_common::dialog::files::places::mounts(text)`: every mount point and its type; `devices` uses it now.
+- `restore` can fail with `CrossesDevices` (to a folder on another file system, or an item another program copied into the home trash): Task 8 has to copy, then `remove`.
+- `restore` also takes the item's `directorysizes` line out. `parse_info`'s date is empty when there is none.
+
+Limits
+- `shortcut:` where the file system knows no `RENAME_NOREPLACE` (NFS, some FUSE), `rename_new` looks and then renames.
+- `put` measures a folder after moving it, with no progress and no cancel: a huge tree takes a while.
+- `remove` fails on a tree with a folder in it that is not writable, as `rm -rf` does, and goes into what is mounted inside the tree, as `rm -rf` does.
+- An info file whose path is broken is not listed, so Empty Trash will not delete what it belongs to.
+
+Not checked: another program reading these trashes (`gio trash` asks a daemon of the live session); a real removable volume, NFS or FAT; the fallback of `rename_new`.
