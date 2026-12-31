@@ -100,7 +100,7 @@ pub enum Cmd {
     NewFolder,
     /// As a copy of this template, or empty.
     NewFile(Option<PathBuf>),
-    /// The one selected item's name becomes a text field.
+    /// The one selected item's name becomes a text field; of several, a sheet asks for new names.
     Rename,
     /// What was typed there, in the pane with this id, is to be its name; then the same for the item so many further on, unless 0: Tab is 1.
     Renamed(u64, isize),
@@ -124,6 +124,8 @@ pub enum Cmd {
     Paste,
     /// The paths of what is selected, as text.
     CopyPath,
+    /// Makes a folder, moves what is selected into it, and puts it into rename.
+    NewFolderWithSelection,
 }
 
 /// The command a key sends, if any.

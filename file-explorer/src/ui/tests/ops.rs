@@ -38,7 +38,7 @@ pub(super) fn asks(w: &mut Window) {
 }
 
 /// Until no job runs and the folder shown has these names, in this order.
-fn lists(w: &mut Window, names: &[&str]) {
+pub(super) fn lists(w: &mut Window, names: &[&str]) {
     until(w, &format!("{names:?} listed"), |app| app.running() == 0 && listed(app) == names);
     w.draw(Vec::new(), NONE);
 }
@@ -81,6 +81,8 @@ fn sheet(w: &Window) -> Option<String> {
     match w.app.sheet.as_ref()? {
         Sheet::Confirm(confirm) => Some(format!("{} {}", confirm.title, confirm.detail).trim().into()),
         Sheet::Asked(asked) => Some(asked.title()),
+        Sheet::RenameMany(many) => Some(many.summary().0),
+        Sheet::Pattern(pattern) => Some(format!("Select matching {pattern}")),
         Sheet::Unlock(unlock) => Some(format!("{} is locked", unlock.volume.name)),
     }
 }
@@ -139,10 +141,12 @@ fn a_name_is_changed_in_place() {
     }
     w.wait(|app| app.tabs.pane().entries().len() == 4);
     w.draw(Vec::new(), NONE);
-    // Of several, none: that is another sheet's.
+    // Of several, none: that is a sheet's.
     select(&mut w, &["a.txt", "c.txt"]);
     w.press(NONE, Key::F2);
-    assert_eq!(typed(&w), None);
+    assert_eq!((typed(&w), sheet(&w).as_deref()), (None, Some("0 of 2 get another name")));
+    ready(&mut w);
+    w.press(NONE, Key::Escape);
 
     // The name up to its extension is selected, so typing leaves the extension.
     select(&mut w, &["a.txt"]);

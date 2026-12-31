@@ -357,8 +357,7 @@ impl App {
             // Not while jobs run, unless they are to be stopped.
             Cmd::Quit if self.running() > 0 => self.stop_first(),
             Cmd::Quit => self.ctx.send_viewport_cmd(ViewportCommand::Close),
-            // shortcut: does nothing yet: the sheet that asks for the pattern is Task 11.
-            Cmd::SelectMatching => {}
+            Cmd::SelectMatching => self.open(sheets::Sheet::Pattern(String::new())),
             Cmd::SelectAll => self.tabs.pane_mut().select_all(),
             Cmd::Invert => self.tabs.pane_mut().invert(),
             Cmd::Filter => {
@@ -388,8 +387,9 @@ impl App {
             Cmd::OpenContaining => self.open_containing(),
             Cmd::OpenVolume { id, tab } => self.open_volume(&id, tab),
             Cmd::Eject(id) => self.eject(&id),
-            Cmd::NewFolder => self.make(|n| names::fresh("New folder", n), Op::NewFolder),
+            Cmd::NewFolder => drop(self.make(|n| names::fresh("New folder", n), Op::NewFolder)),
             Cmd::NewFile(template) => self.new_file(template),
+            Cmd::Rename if self.tabs.pane().selected().len() > 1 => self.rename_many(),
             Cmd::Rename => self.rename(),
             Cmd::Renamed(pane, step) => self.renamed(pane, step),
             Cmd::Duplicate => self.beside(Op::Copy),
@@ -404,6 +404,7 @@ impl App {
             Cmd::Copy => self.hold(false),
             Cmd::Paste => self.paste(),
             Cmd::CopyPath => self.copy_path(),
+            Cmd::NewFolderWithSelection => self.new_folder_with(),
         }
     }
 
@@ -567,6 +568,7 @@ impl App {
         if let Some(pane) = last {
             pane.loaded(place, result);
         }
+        self.names_relisted();
         self.describe_kinds();
     }
 
@@ -675,6 +677,7 @@ impl App {
                     self.tabs.panes_mut().for_each(|pane| pane.became(&changes));
                     self.describe_kinds();
                 }
+                Reply::Names(sheet, found) => self.names_looked_at(sheet, found),
             }
         }
         self.searched();

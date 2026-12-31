@@ -149,7 +149,6 @@ pub(super) enum Whose {
 
 impl App {
     /// F2: the selected item's name becomes a text field.
-    // shortcut: one item only; with several selected nothing happens until their sheet is built (Task 11).
     pub(super) fn rename(&mut self) {
         let pane = self.tabs.pane();
         // What is in the Trash keeps the name it was deleted under.

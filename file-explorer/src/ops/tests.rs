@@ -828,6 +828,47 @@ fn real_mounts() {
 }
 
 #[test]
+fn a_rename_of_several_stops_at_the_first_failure() {
+    let t = Dir::new("rename-stops");
+    let files = || {
+        for name in ["a", "b", "c", "x"] {
+            t.file(name, name);
+        }
+    };
+    let pair = |from: &str, to: &str| (t.path(from), t.path(to));
+    // `d` came to be there meanwhile. Nothing is asked (`run` fails the test if it is), and b never meets c, which is still there.
+    files();
+    t.file("d", "not theirs");
+    let done = t.run(Op::Rename(vec![pair("x", "y"), pair("c", "d"), pair("b", "c"), pair("a", "b")]));
+    assert_eq!(done.refused.as_deref(), Some("Renaming stopped at “c”: “d” is taken"));
+    assert_eq!((done.made, done.cancelled, done.skipped.len(), done.replaced), (vec![t.path("y")], false, 0, 0));
+    assert_eq!(["a", "b", "c", "d", "y"].map(|name| text(&t.path(name))), ["a", "b", "c", "not theirs", "x"]);
+    // What was renamed so far is one undo, which stops like it.
+    assert_eq!(done.inverse, Some(Op::Rename(vec![pair("y", "x")])));
+    t.file("x", "new");
+    let undone = t.run(done.inverse.unwrap());
+    assert_eq!((undone.refused.as_deref(), undone.inverse), (Some("Renaming stopped at “y”: “x” is taken"), None));
+    assert_eq!([text(&t.path("x")), text(&t.path("y"))], ["new", "x"]);
+
+    // One that is gone, first of all: nothing is done.
+    files();
+    let done = t.run(Op::Rename(vec![pair("gone", "z"), pair("a", "gone")]));
+    assert!(done.refused.is_some_and(|why| why.starts_with("Renaming stopped at “gone”: ")) && done.inverse.is_none() && there(&t.path("a")));
+
+    // A ring goes through a name that is nobody's at the end; and back.
+    fs::remove_file(t.path("d")).unwrap();
+    let mut done = t.run(Op::Rename(crate::rename::order(vec![pair("a", "b"), pair("b", "a"), pair("c", "d")])));
+    done.made.sort();
+    assert_eq!((done.made, done.refused), (["a", "b", "d"].map(|name| t.path(name)).to_vec(), None));
+    assert_eq!(["a", "b", "d"].map(|name| text(&t.path(name))), ["b", "a", "c"]);
+    let back = done.inverse.unwrap();
+    assert_eq!(back.past(), "Renamed 3 items");
+    t.run(back);
+    assert_eq!(["a", "b", "c"].map(|name| text(&t.path(name))), ["a", "b", "c"]);
+    assert_eq!(names(&t.0), ["a", "b", "c", "x", "y"]);
+}
+
+#[test]
 fn titles() {
     let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
     assert_eq!(Op::Copy(into(&paths(&["/a/x.txt", "/a/y", "/a/z"]), "/b".as_ref())).title(), "Copying 3 items");
@@ -842,6 +883,9 @@ fn titles() {
     // And what is said of each once it is done.
     assert_eq!(Op::Move(vec![("/a/x".into(), "/a/y".into())]).past(), "Renamed x");
     assert_eq!(Op::Trash(paths(&["/a/x", "/a/y"])).past(), "Moved 2 items to Trash");
+    // An item that goes through a temporary name is one.
+    let ring = Op::Rename([("/a/x", "/a/x 2"), ("/a/y", "/a/x"), ("/a/x 2", "/a/y")].map(|(from, to)| (from.into(), to.into())).to_vec());
+    assert_eq!((ring.title(), ring.past()), ("Renaming 2 items".into(), "Renamed 2 items".into()));
     assert_eq!(Op::EmptyTrash.past(), "Emptied Trash");
     assert_eq!(into(&paths(&["/a/x", "/"]), "/b".as_ref()), [("/a/x".into(), "/b/x".into())]);
 }

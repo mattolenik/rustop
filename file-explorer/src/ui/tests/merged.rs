@@ -263,7 +263,7 @@ fn what_makes_or_changes_things_is_not_offered_where_it_cannot_be() {
     let pane = w.app.tabs.pane();
     w.run(Cmd::SearchFor { pane: pane.id(), from: pane.place().clone(), text: "txt".into(), contents: false });
     // Among what a search found nothing is made: there is no folder to make it in. What is found can be renamed, cut and trashed.
-    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸", "Group by ▸"]);
+    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "Select matching…", "-", "Sort by ▸", "Group by ▸"]);
     select(&mut w, &["a.txt"]);
     assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open containing folder", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "-", "Move to Trash", "Delete…"]);
     let main = labels(&menu::main(&w.app));
@@ -274,7 +274,7 @@ fn what_makes_or_changes_things_is_not_offered_where_it_cannot_be() {
     assert_eq!((w.app.running(), w.app.jobs.len()), (0, 0));
     // In the Trash nothing is changed from here.
     w.app.run(Cmd::Go(Place::Trash));
-    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸", "Group by ▸"]);
+    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "Select matching…", "-", "Sort by ▸", "Group by ▸"]);
     assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look"]);
 }
 
@@ -290,13 +290,13 @@ fn a_click_that_leads_elsewhere_gives_the_name_first() {
     assert_eq!(w.shown().0, "");
 }
 
-fn look_for(w: &mut Window, text: &str) {
+pub(super) fn look_for(w: &mut Window, text: &str) {
     let pane = w.app.tabs.pane();
     w.run(Cmd::SearchFor { pane: pane.id(), from: pane.place().clone(), text: text.into(), contents: false });
 }
 
 /// The paths listed in the pane with the focus, from home on.
-fn paths(app: &App) -> Vec<String> {
+pub(super) fn paths(app: &App) -> Vec<String> {
     app.tabs.pane().entries().iter().map(|e| e.path.strip_prefix(&app.roots.home).unwrap().display().to_string()).collect()
 }
 

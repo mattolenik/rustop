@@ -600,6 +600,8 @@ impl Pane {
         let mut all: Vec<(usize, Entry)> = self.ranks.iter().copied().zip(self.entries.iter().cloned()).chain(self.rest.iter().cloned()).collect();
         all.sort_by_key(|(rank, _)| *rank);
         let mut kept = Vec::with_capacity(all.len());
+        // Selected again after them all: one can get the path that another is still to leave.
+        let mut selected = Vec::new();
         let mut moved = false;
         for (rank, e) in all {
             match went(&e.path) {
@@ -617,13 +619,14 @@ impl Pane {
                     };
                     // Selected it stays, and nothing else is for it.
                     if self.selected.remove(&e.path) {
-                        self.selected.insert(new.path.clone());
+                        selected.push(new.path.clone());
                     }
                     kept.push(new);
                     moved = true;
                 }
             }
         }
+        self.selected.extend(selected);
         for (rank, e, _) in back {
             kept.insert(rank.min(kept.len()), e);
         }
@@ -948,9 +951,14 @@ impl Pane {
         (self.found, self.reveal, self.to_focus) = (0, false, None);
     }
 
+    /// The paths of all that is listed, shown or not.
+    pub fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).map(|e| &e.path)
+    }
+
     /// Whether anything listed is at this path, shown or not.
     pub fn lists(&self, path: &Path) -> bool {
-        self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).any(|e| e.path == path)
+        self.paths().any(|listed| listed == path)
     }
 
     /// Whether a letter typed now adds to a name being typed.

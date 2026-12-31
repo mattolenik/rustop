@@ -8,6 +8,7 @@ mod run;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -38,6 +39,9 @@ pub enum Op {
     Extract { archive: PathBuf, into: PathBuf, own_folder: bool },
     /// The permission bits each gets, `0o7777` at the most.
     Chmod(Vec<(PathBuf, u32)>),
+    /// Several at once, each in its folder and in this order (`rename::order`). It asks nothing and ends at the first
+    /// that fails: the next may need the name that one was to leave, and would find the file still there.
+    Rename(Vec<(PathBuf, PathBuf)>),
 }
 
 /// Each source under its own name in `folder`.
@@ -70,6 +74,15 @@ impl Op {
             Op::NewFolder(path) | Op::NewFile { path, .. } => ("Making", "Made", what([path].into_iter())),
             Op::Compress { sources, .. } => ("Compressing", "Compressed", what(sources.iter())),
             Op::Extract { archive, .. } => ("Extracting", "Extracted", what([archive].into_iter())),
+            Op::Rename(pairs) => {
+                // One that goes on from where an earlier pair put it is the same item.
+                let mut put = HashSet::new();
+                let items: Vec<&PathBuf> = pairs.iter().filter_map(|(from, to)| {
+                    put.insert(to);
+                    (!put.contains(from)).then_some(from)
+                }).collect();
+                ("Renaming", "Renamed", what(items.into_iter()))
+            }
             Op::Chmod(modes) => ("Changing the permissions of", "Changed the permissions of", what(modes.iter().map(|(path, _)| path))),
         }
     }
@@ -81,7 +94,7 @@ impl Op {
     }
 
     /// What it takes from its place, each with the place it is to get, if it is to get one: for a list of them that
-    /// nothing tells of the change.
+    /// nothing tells of the change. (Of a rename of several only what undoes it says where each went.)
     pub fn takes(&self) -> Vec<(PathBuf, Option<PathBuf>)> {
         match self {
             Op::Move(pairs) => pairs.iter().map(|(from, to)| (from.clone(), Some(to.clone()))).collect(),
@@ -143,7 +156,7 @@ pub struct Done {
     /// How many files were overwritten.
     pub replaced: usize,
     pub cancelled: bool,
-    /// Why nothing at all was done.
+    /// Why nothing was done, or, renaming several, why it went no further.
     pub refused: Option<String>,
 }
 

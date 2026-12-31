@@ -80,7 +80,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     let here = pane.place().folder().is_some();
     if !on_item {
         let paste = if here { vec![item_if(app.can_paste(), "Paste", Cmd::Paste)] } else { Vec::new() };
-        return parts(vec![new_items(app), paste, vec![item("Select all", Cmd::SelectAll)], vec![sort_by(app), group_by(app)]]);
+        return parts(vec![new_items(app), paste, vec![item("Select all", Cmd::SelectAll), item("Select matching…", Cmd::SelectMatching)], vec![sort_by(app), group_by(app)]]);
     }
     // shortcut: Open is only into one folder, as `Cmd::Open` is; files open with Task 13.
     let folder = app.chosen_folder().is_some();
@@ -96,11 +96,10 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     let (mut clip, mut change, mut remove) = (Vec::new(), Vec::new(), Vec::new());
     if *pane.place() != Place::Trash {
         clip = vec![item("Cut", Cmd::Cut), item("Copy", Cmd::Copy), item_if(app.can_paste(), "Paste", Cmd::Paste), item("Copy path", Cmd::CopyPath)];
-        // shortcut: only one at a time, until the sheet for several is built (Task 11).
-        change.push(item_if(!pane.several_selected(), "Rename", Cmd::Rename));
+        change.push(item(if pane.several_selected() { "Rename…" } else { "Rename" }, Cmd::Rename));
         // A copy or a link beside it is made in the folder shown: among what a search found there is none.
         if here {
-            change.extend([item("Duplicate", Cmd::Duplicate), item("Make link", Cmd::MakeLink)]);
+            change.extend([item("New folder with selection", Cmd::NewFolderWithSelection), item("Duplicate", Cmd::Duplicate), item("Make link", Cmd::MakeLink)]);
         }
         if app.tabs.other().is_some_and(|other| other.place().folder().is_some()) {
             change.extend([item("Copy to the other pane", Cmd::CopyToOther), item("Move to the other pane", Cmd::MoveToOther)]);
@@ -118,8 +117,7 @@ pub fn main(app: &App) -> Vec<MenuItem> {
         vec![item("New tab", Cmd::NewTab), switch(app.tabs.other().is_some(), "Split view", Cmd::Split), item("Reload", Cmd::Reload), item("Search…", Cmd::Search)],
         new_items(app),
         vec![item_if(!app.undo.is_empty(), "Undo", Cmd::Undo), item_if(!app.redo.is_empty(), "Redo", Cmd::Redo)],
-        // Greyed out until its sheet is built (Task 11).
-        vec![item("Select all", Cmd::SelectAll), item("Invert selection", Cmd::Invert), item_if(false, "Select matching…", Cmd::SelectMatching)],
+        vec![item("Select all", Cmd::SelectAll), item("Invert selection", Cmd::Invert), item("Select matching…", Cmd::SelectMatching)],
         vec![sort_by(app), group_by(app), switch(pane.hidden(), "Show hidden files", Cmd::ToggleHidden), item("Filter…", Cmd::Filter)],
         vec![switch(app.state.sidebar, "Sidebar", Cmd::ToggleSidebar), switch(app.state.preview, "Preview pane", Cmd::TogglePreview)],
         // The one selected, or the one shown, if that is a folder.

@@ -21,6 +21,7 @@ use crate::mime;
 use crate::order::{self, Sort, SortKey};
 use crate::place::{Place, nearest_existing};
 use crate::recent;
+use crate::rename;
 use crate::volumes;
 use crate::clipboard::still_there;
 #[cfg(not(test))]
@@ -70,6 +71,8 @@ pub enum Req {
     Text(u64),
     /// What became of these, which a job took from their places: each with the place it was to get, if any.
     Became(Vec<(PathBuf, Option<PathBuf>)>),
+    /// Whether these can be renamed so (from, to), all that a sheet of this number has, and in which order.
+    Names(u64, Vec<(PathBuf, PathBuf)>),
 }
 
 /// The files on the clipboard, if there are any, and whether they were cut.
@@ -122,6 +125,15 @@ pub enum Reply {
     Text(u64, Option<String>),
     /// For each path asked about: what is there now, or where it was to go; None if it is at neither.
     Became(Vec<(PathBuf, Option<Entry>)>),
+    /// `rename::order`'s pairs, or why they cannot be renamed so.
+    Names(u64, Result<Vec<(PathBuf, PathBuf)>, Unfit>),
+}
+
+/// What the disk has against new names: those that something else has, and the items that are not there any more.
+#[derive(Debug, PartialEq)]
+pub struct Unfit {
+    pub taken: Vec<PathBuf>,
+    pub gone: HashSet<PathBuf>,
 }
 
 /// One of the two things of a conflict.
@@ -379,12 +391,23 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
             failed.into_iter().chain([held()]).collect()
         }
         Req::Became(pairs) => {
-            // Still where it was (left out, or put back), else where it was to go, if it got there.
+            // Still where it was (left out, or put back), else where it was to go, if it got there. Where another of
+            // them went is that one there now.
+            let taken: HashSet<PathBuf> = pairs.iter().filter_map(|(_, to)| to.clone()).collect();
             let now = |(was, to): (PathBuf, Option<PathBuf>)| {
-                let entry = entry::read(&was).ok().or_else(|| entry::read(&to?).ok());
+                let another = to.is_some() && taken.contains(&was);
+                let entry = entry::read(&was).ok().filter(|_| !another).or_else(|| entry::read(&to?).ok());
                 (was, entry)
             };
             vec![Reply::Became(pairs.into_iter().map(now).collect())]
+        }
+        Req::Names(sheet, pairs) => {
+            let there = |path: &Path| path.symlink_metadata().is_ok();
+            let from: HashSet<&PathBuf> = pairs.iter().map(|(from, _)| from).collect();
+            let taken: Vec<PathBuf> = pairs.iter().map(|(_, to)| to).filter(|to| !from.contains(to) && there(to)).cloned().collect();
+            let gone: HashSet<PathBuf> = from.into_iter().filter(|from| !there(from)).cloned().collect();
+            let fit = taken.is_empty() && gone.is_empty();
+            vec![Reply::Names(sheet, if fit { Ok(rename::order(pairs)) } else { Err(Unfit { taken, gone }) })]
         }
     }
 }
@@ -600,6 +623,15 @@ mod tests {
         assert_eq!((from, to, link.folder, link.size), (dir.join("Templates/link"), dir.join("missing"), false, 10));
         let Reply::Sides(_, _, [Some(folder), Some(file)]) = ask(Req::Sides(dir.join("sub"), dir.join("script"))) else { panic!("no sides") };
         assert_eq!((folder.folder, file.folder, file.size, file.modified.is_some()), (true, false, 9, true));
+
+        // New names: what is in the way, a broken link too, and what is gone; what is itself renamed away is neither.
+        let names = |pairs: &[(&str, &str)]| match ask(Req::Names(7, pairs.iter().map(|(from, to)| (dir.join(from), dir.join(to))).collect())) {
+            Reply::Names(7, found) => found,
+            _ => panic!("no names"),
+        };
+        assert_eq!(names(&[("a", "script"), ("script", "new")]), Ok(vec![(dir.join("script"), dir.join("new")), (dir.join("a"), dir.join("script"))]));
+        let unfit = names(&[("Templates/link", "Templates/broken"), ("missing", "new")]);
+        assert_eq!(unfit, Err(Unfit { taken: vec![dir.join("Templates/broken")], gone: [dir.join("missing")].into() }));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

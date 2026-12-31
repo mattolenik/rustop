@@ -1,7 +1,8 @@
 //! The operations in the window: starting one, what its end does, undo and redo, and the strip above
 //! the status row, a row a job. The commands that start them are in `act`.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -68,6 +69,10 @@ pub struct Row {
     pub(super) cut: Option<Vec<PathBuf>>,
     /// What it takes from its place, and where to: `Op::takes`.
     takes: Vec<(PathBuf, Option<PathBuf>)>,
+    /// These go into the folder it makes, as another job.
+    pub(super) fill: Vec<PathBuf>,
+    /// The folder it fills, whose name is typed once it has ended.
+    filled: Option<PathBuf>,
 }
 
 struct Ended {
@@ -77,8 +82,23 @@ struct Ended {
 
 /// A name on one line, whatever is in it.
 pub fn shown(path: &Path) -> String {
-    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-    name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    one_line(path.file_name().unwrap_or(path.as_os_str()))
+}
+
+/// The same for what need not be the end of a path.
+pub fn one_line(name: &OsStr) -> String {
+    name.to_string_lossy().chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+/// Where each thing of a rename of several went, from what undoes that: one that went through a temporary name is one.
+// shortcut: something renamed together with the folder it is in is looked for in the folder's old place, so a search's results lose it until Reload; put the folder's new name into its path if that is met.
+fn went(back: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, Option<PathBuf>)> {
+    let mut first: HashMap<&PathBuf, &PathBuf> = HashMap::new(); // by where it is now, where it was at first
+    for (now, was) in back.iter().rev() {
+        let at_first = first.remove(was).unwrap_or(was);
+        first.insert(now, at_first);
+    }
+    first.into_iter().map(|(now, was)| (was.clone(), Some(now.clone()))).collect()
 }
 
 impl App {
@@ -107,7 +127,7 @@ impl App {
         // The trashes are looked up for each job: what is mounted changes.
         let job = ops::start(op, Env { trash: (self.trash)() }, move || ctx.request_repaint());
         let id = job.id;
-        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes });
+        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None });
         id
     }
 
@@ -226,10 +246,15 @@ impl App {
         // back there, is looked at for them. Where a move really put each is in what undoes it.
         if self.tabs.panes_mut().any(|pane| matches!(pane.place(), Place::Search { .. } | Place::Recent)) {
             let mut touched = std::mem::take(&mut self.jobs[i].takes);
-            if let Some(Op::Move(back)) = &done.inverse {
-                touched.extend(back.iter().map(|(now, was)| (was.clone(), Some(now.clone()))));
+            if let Some(Op::Rename(back)) = &done.inverse {
+                // What it made can have the path that another had: it is told of only as what went there.
+                touched.extend(went(back));
+            } else {
+                if let Some(Op::Move(back)) = &done.inverse {
+                    touched.extend(back.iter().map(|(now, was)| (was.clone(), Some(now.clone()))));
+                }
+                touched.extend(done.made.iter().map(|path| (path.clone(), None)));
             }
-            touched.extend(done.made.iter().map(|path| (path.clone(), None)));
             self.ask(Req::Became(touched));
         }
         let row = &mut self.jobs[i];
@@ -237,8 +262,18 @@ impl App {
         let nothing = done.inverse.is_none() && done.made.is_empty() && done.replaced == 0 && done.skipped.is_empty();
         let given_up = (done.cancelled || done.refused.is_some()) && nothing;
         let news = news(row, &done, given_up);
+        let fill = std::mem::take(&mut row.fill);
+        let mut into = None;
         if row.rename && let [made] = &done.made[..] {
-            self.to_rename = Some((made.clone(), Instant::now()));
+            if fill.is_empty() {
+                self.to_rename = Some((made.clone(), Instant::now()));
+            } else {
+                into = Some(made.clone());
+            }
+        }
+        // Filled, or as far as it was: its name comes last, since what is on its way into it goes by the name it has.
+        if let Some(folder) = row.filled.take() {
+            self.to_rename = Some((folder, Instant::now()));
         }
         let back = row.again.take().filter(|_| given_up);
         let cut = row.cut.take();
@@ -287,6 +322,13 @@ impl App {
         self.list(|pane| *pane.place() != Place::Recent);
         // A volume is fuller or emptier now: the free space of the status row and the devices' bars.
         self.ask(Req::Sidebar);
+        // Last: a new job, with the other one's end on the stack before it.
+        if let Some(folder) = into {
+            let id = self.start(Op::Move(ops::into(&fill, &folder)));
+            if let Some(row) = self.jobs.iter_mut().find(|row| row.job.id == id) {
+                row.filled = Some(folder);
+            }
+        }
     }
 }
 
@@ -299,6 +341,10 @@ fn news(row: &Row, done: &Done, given_up: bool) -> Option<String> {
         Whose::Redo => "Redo: ",
     };
     if let Some(refused) = &done.refused {
+        // A rename of several, taken back or done again only in part.
+        if row.whose != Whose::New && !given_up {
+            return Some(format!("{who}{refused}. The rest is left as it is"));
+        }
         return Some(format!("{who}{refused}"));
     }
     let mut text = match (done.cancelled, row.whose) {

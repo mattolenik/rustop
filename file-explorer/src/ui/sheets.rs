@@ -1,9 +1,12 @@
 //! What is asked over the window, one sheet at a time, while the rest is dimmed and takes nothing:
-//! what a job asks (`conflict`), whether to go on with something (`confirm`), and a locked volume's password (`unlock`).
+//! what a job asks (`conflict`), whether to go on with something (`confirm`), a locked volume's password (`unlock`),
+//! new names for several (`rename_many`), and a pattern to select by (`pattern`).
 
 mod confirm;
 mod conflict;
 mod unlock;
+mod pattern;
+mod rename_many;
 
 use std::path::Path;
 
@@ -19,11 +22,15 @@ use crate::worker::{Req, Side};
 pub use confirm::{Confirm, Then};
 pub use conflict::Asked;
 pub use unlock::Unlock;
+pub use rename_many::RenameMany;
 
 pub enum Sheet {
     Asked(Asked),
     Confirm(Confirm),
     Unlock(Unlock),
+    RenameMany(RenameMany),
+    /// With the pattern typed so far.
+    Pattern(String),
 }
 
 /// A sheet's width, where the window has it, and the space around what is in it.
@@ -57,6 +64,13 @@ fn pressed(ui: &egui::Ui, key: Key) -> bool {
     })
 }
 
+/// Whatever has the keyboard lets go of it.
+fn unfocus(ctx: &egui::Context) {
+    if let Some(widget) = ctx.memory(|m| m.focused()) {
+        ctx.memory_mut(|m| m.surrender_focus(widget));
+    }
+}
+
 /// The icon and the question of a sheet.
 fn head(ui: &mut egui::Ui, icon: frame::Icon, title: &str) {
     ui.horizontal_top(|ui| {
@@ -70,6 +84,26 @@ fn head(ui: &mut egui::Ui, icon: frame::Icon, title: &str) {
 fn note(ui: &mut egui::Ui, text: &str, ink: egui::Color32) {
     if !text.is_empty() {
         ui.add(egui::Label::new(egui::RichText::new(text).color(ink)).wrap());
+    }
+}
+
+/// A text field as wide as there is room, and whether Enter was pressed in it, which leaves it the keyboard.
+fn field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> (egui::Response, bool) {
+    let field = egui::TextEdit::singleline(text).hint_text(hint).return_key(None).margin(egui::vec2(8.0, 5.0)).desired_width(f32::INFINITY);
+    let field = ui
+        .scope(|ui| {
+            frame::outline(ui);
+            ui.add(field)
+        })
+        .inner;
+    let entered = field.has_focus() && pressed(ui, Key::Enter);
+    (field, entered)
+}
+
+/// The keyboard is this field's whenever nothing in the sheet has it.
+fn keyboard(ui: &egui::Ui, field: &egui::Response) {
+    if field.enabled() && ui.memory(|m| m.focused().is_none()) {
+        field.request_focus();
     }
 }
 
@@ -166,9 +200,7 @@ impl App {
         // Gone, however that came: nothing of it keeps the keyboard, which a name's field under it takes back from
         // nothing, in a frame that comes at once and not with the next key.
         if !over && self::over(ui.ctx()) {
-            if let Some(widget) = ui.memory(|m| m.focused()) {
-                ui.memory_mut(|m| m.surrender_focus(widget));
-            }
+            unfocus(ui.ctx());
             ui.ctx().request_repaint();
         }
         ui.data_mut(|d| d.insert_temp(over_id(), over));
@@ -196,7 +228,8 @@ impl App {
         if let Some(under) = ctx.memory(|m| m.focused()).filter(|widget| ctx.read_response(*widget).is_none_or(|r| r.layer_id != layer)) {
             ctx.memory_mut(|m| m.surrender_focus(under));
         }
-        let width = (ctx.content_rect().width() - 2.0 * MARGIN).min(WIDTH) - 2.0 * PAD;
+        let most = if matches!(sheet, Sheet::RenameMany(_)) { rename_many::WIDTH } else { WIDTH };
+        let width = (ctx.content_rect().width() - 2.0 * MARGIN).min(most) - 2.0 * PAD;
         let frame = egui::Frame::new().fill(t.bg).stroke(Stroke::new(1.0, t.raised)).corner_radius(8.0).inner_margin(PAD);
         let modal = egui::Modal::new(id).backdrop_color(t.bg.gamma_multiply(0.7)).frame(frame);
         match sheet {
@@ -233,6 +266,30 @@ impl App {
                 }
                 if answered.inner != Some(false) {
                     self.sheet = Some(Sheet::Unlock(unlock));
+                }
+            }
+            Sheet::RenameMany(mut many) => {
+                let answered = modal.show(ctx, |ui| {
+                    ui.set_width(width);
+                    rename_many::show(ui, &mut many, ready)
+                });
+                // It stays until the worker has looked at the disk.
+                if answered.inner == Some(true) {
+                    self.ask_names(&mut many);
+                }
+                if answered.inner != Some(false) {
+                    self.sheet = Some(Sheet::RenameMany(many));
+                }
+            }
+            Sheet::Pattern(mut pattern) => {
+                let answered = modal.show(ctx, |ui| {
+                    ui.set_width(width);
+                    pattern::show(ui, &mut pattern, ready)
+                });
+                match answered.inner {
+                    Some(true) => self.select_matching(&pattern),
+                    Some(false) => {}
+                    None => self.sheet = Some(Sheet::Pattern(pattern)),
                 }
             }
         }

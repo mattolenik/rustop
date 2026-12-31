@@ -1,5 +1,6 @@
 //! Each operation, from its first question to what undoes it.
 
+use std::collections::HashSet;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -15,7 +16,7 @@ use crate::{archive, names, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
-    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), inside: 0, whole: true, for_all: [None; 4], totals: None };
+    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None };
     let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();
     match op {
         Op::Copy(pairs) => {
@@ -31,6 +32,20 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
             // The last first: names shifted along (b to c, then a to b) go back without one in the other's way.
             let back: Vec<_> = std::mem::take(&mut run.fresh).into_iter().rev().map(|(from, to)| (to, from)).collect();
             run.done.inverse = (!back.is_empty()).then_some(Op::Move(back));
+        }
+        Op::Rename(pairs) => {
+            run.stops = true;
+            run.transfer(How::Move, pairs, |_| ());
+            let mut back: Vec<_> = std::mem::take(&mut run.fresh).into_iter().map(|(from, to)| (to, from)).collect();
+            back.reverse();
+            // Not a temporary name that a later pair took it from.
+            let mut left = HashSet::new();
+            run.done.made = back.iter().filter_map(|(to, from)| {
+                let there = !left.contains(to);
+                left.insert(from);
+                there.then(|| to.clone())
+            }).collect();
+            run.done.inverse = (!back.is_empty()).then_some(Op::Rename(back));
         }
         Op::Restore(items) => {
             let pairs = items.iter().map(|item| (item.file.clone(), item.original.clone())).collect();
@@ -134,6 +149,8 @@ struct Run<'a> {
     inside: u32,
     /// Whether everything so far got to its place.
     whole: bool,
+    /// Whatever would be asked ends the job instead.
+    stops: bool,
     /// The answers given "for all the rest", by `kind`.
     for_all: [Option<Answer>; 4],
     /// The count, when it is done.
@@ -227,7 +244,7 @@ impl Run<'_> {
             // Counted while the work has begun: the bar is honest once this is done.
             scope.spawn(move || copy::count(sources, stop).map(|total| counted.send(total)));
             for (i, (from, to)) in pairs.iter().enumerate() {
-                if self.done.cancelled {
+                if self.done.cancelled || self.done.refused.is_some() {
                     break;
                 }
                 if how == How::Move && from == to {
@@ -291,6 +308,12 @@ impl Run<'_> {
             match put {
                 Ok(()) => return Some(to),
                 Err(_) if self.done.cancelled => return None,
+                Err(e) if self.stops => {
+                    let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let why = if e.kind() == ErrorKind::AlreadyExists { format!("“{}” is taken", name(&to)) } else { e.to_string() };
+                    self.done.refused = Some(format!("Renaming stopped at “{}”: {why}", name(from)));
+                    return None;
+                }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists && way == Way::Fresh => {
                     let onto = to.symlink_metadata().is_ok_and(|m| m.is_dir());
                     let merge = self.how != How::Link && folder && onto;
@@ -334,7 +357,8 @@ impl Run<'_> {
             How::Move if self.inside == 0 => {
                 let renamed = if over { fs::rename(from, to) } else { trash::rename_new(from, to) };
                 match renamed {
-                    Err(e) if e.kind() == ErrorKind::CrossesDevices => {
+                    // Not one of several: a copy asks about each thing in a folder.
+                    Err(e) if e.kind() == ErrorKind::CrossesDevices && !self.stops => {
                         // Its folders are taken away one by one below, which must not reach into a mount.
                         trash::no_mounts(from, &mut |_| true)?;
                         return self.copy(from, meta, to, over);
