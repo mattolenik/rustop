@@ -91,6 +91,10 @@ fn a_sheet_lies_over_quick_look_and_has_the_keys() {
     select(&mut w, &["a.txt"]);
     w.press(NONE, Key::Space);
     assert!(w.app.quick.is_some());
+    // What a job makes meanwhile is not selected under it: it goes on showing what was looked at.
+    w.app.start(Op::Copy(vec![(w.home.join("a.txt"), w.home.join("b.txt"))]));
+    ends(&mut w);
+    assert_eq!((w.app.quick.is_some(), names(&w.app), w.shown()), (true, vec!["sub".to_string(), "a.txt".into(), "b.txt".into()], at("", &["a.txt"])));
     // A copy that finds something in its way asks while it is open.
     w.app.start(Op::Copy(vec![(w.home.join("a.txt"), w.home.join("sub/a.txt"))]));
     asks(&mut w);

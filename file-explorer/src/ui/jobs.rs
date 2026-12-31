@@ -212,7 +212,9 @@ impl App {
         // column with the focus it is what has the focus there, for when that is gone into.
         let mut folders: Vec<&Path> = done.made.iter().filter_map(|path| path.parent()).collect();
         folders.dedup();
-        for pane in self.tabs.panes_mut() {
+        // Not under Quick Look, which shows what is selected, and is to go on showing that.
+        let looked_into = self.quick.as_ref().map(|_| self.tabs.pane().id());
+        for pane in self.tabs.panes_mut().filter(|pane| Some(pane.id()) != looked_into) {
             for folder in &folders {
                 if let Some(column) = pane.column(&Place::Folder(folder.to_path_buf())) {
                     let here: Vec<PathBuf> = done.made.iter().filter(|path| path.parent() == Some(folder)).cloned().collect();
