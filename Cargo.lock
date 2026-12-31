@@ -1366,6 +1366,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "file-explorer"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "rustop-common",
+]
+
+[[package]]
 name = "file-preview"
 version = "0.1.0"
 dependencies = [
