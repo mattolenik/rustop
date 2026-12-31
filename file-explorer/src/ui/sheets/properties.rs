@@ -49,6 +49,8 @@ pub struct Properties {
     /// What they open with, if they are of one type and that is known; and what Change… picked for it.
     pub(in super::super) opens: Option<OpensWith>,
     picked: Option<String>,
+    /// Why the application that was picked last is not the default.
+    pub(in super::super) unset: Option<String>,
 }
 
 /// What all of them come to, worked out when they are read and not in every frame: they can be very many.
@@ -115,7 +117,7 @@ impl Properties {
         let count = listed.len();
         let facts = Facts::listed(listed);
         let all = All::of(&facts, trashed);
-        Properties { count, trashed, reader, facts, read: false, sum: None, clicked: Boxes::default(), all, opens: None, picked: None }
+        Properties { count, trashed, reader, facts, read: false, sum: None, clicked: Boxes::default(), all, opens: None, picked: None, unset: None }
     }
 
     fn hear(&mut self) {
@@ -206,6 +208,9 @@ pub fn show(ui: &mut egui::Ui, of: &mut Properties, icons: &mut Icons, ready: bo
             line(ui, name, |ui| {
                 if name == OPENS {
                     opens(ui, of, &text, ready);
+                    if let Some(why) = &of.unset {
+                        super::note(ui, why, t.error);
+                    }
                 } else {
                     ui.add(Label::new(RichText::new(text).color(t.text)).wrap());
                 }
@@ -273,7 +278,7 @@ fn opens(ui: &mut egui::Ui, of: &mut Properties, name: &str, ready: bool) {
         let mut picked = Vec::new();
         ui.menu_button("Change…", |ui| menu::scrolled(ui, |ui| menu::show(ui, &items, &mut picked)));
         if let (Some(Cmd::OpenWith(app)), true) = (picked.pop(), ready) {
-            of.picked = Some(app);
+            (of.picked, of.unset) = (Some(app), None);
         }
     });
 }

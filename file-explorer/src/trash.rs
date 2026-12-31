@@ -280,6 +280,28 @@ impl Held {
     }
 }
 
+/// Forgets the records of those of these whose file is gone from its trash, looking again for so long: a program that
+/// took them out moves them in its own time. What is still there by then keeps its record. It blocks.
+pub fn forget_gone(mut items: Vec<Item>, patience: Duration) {
+    let gone = |item: &Item| {
+        let Ok(held) = Held::of(item) else { return false };
+        let Ok((files, _)) = held.files() else { return false };
+        let gone = files.join(item.file.file_name().unwrap_or_default()).symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+        if gone {
+            held.forget(item);
+        }
+        gone
+    };
+    let until = std::time::Instant::now() + patience;
+    loop {
+        items.retain(|item| !gone(item));
+        if items.is_empty() || std::time::Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 fn make_private(dir: &Path) -> io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }

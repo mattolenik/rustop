@@ -274,10 +274,31 @@ fn in_the_trash_what_opens_is_refused_and_what_copies_out_is_not() {
     until(&mut w, "the dialog is closed", |app| app.opening.idle());
     refused(&mut w, Cmd::MoveTo, "What is in the Trash can't be changed: restore it first");
     refused(&mut w, Cmd::OpenTerminal, "A terminal is not opened in the Trash");
+    // The dialog does not begin in the trashed folder, where nothing can be put: at Home.
     w.run(Cmd::CopyTo);
-    assert_eq!(desktop.asked(&mut w, 1), [Ask::Folder("Copy “f.txt” to".into(), Some(inside.clone()))]);
+    assert_eq!(desktop.asked(&mut w, 1), [Ask::Folder("Copy “f.txt” to".into(), Some(w.home.clone()))]);
     until(&mut w, "it is copied too", |app| app.running() == 0 && app.roots.home.join("out/f.txt").is_file());
     assert!(inside.join("f.txt").is_file());
+
+    // A folder in a trash that is chosen all the same takes nothing: not a copy from there, nor a move from elsewhere.
+    let within = |folder: &Path| fs::read_dir(folder).unwrap().count();
+    let (files, before) = (trash_folder(&w).join("files"), (within(&inside), within(&trash_folder(&w).join("files"))));
+    let unchanged = |w: &mut Window, cmd: Cmd, chosen: &Path| {
+        *desktop.answer.lock().unwrap() = Ok(Some(chosen.into()));
+        w.app.said = None;
+        w.run(cmd.clone());
+        desktop.asked(w, 1);
+        until(w, "it is refused", |app| app.said.as_ref().is_some_and(|(said, _)| said == "What is in the Trash can't be changed: restore it first"));
+        assert_eq!(w.app.jobs.len(), 0, "{cmd:?}");
+    };
+    unchanged(&mut w, Cmd::CopyTo, &inside);
+    w.run(Cmd::Go(Place::Folder(w.home.clone())));
+    select(&mut w, &["out"]);
+    for chosen in [&inside, &files] {
+        unchanged(&mut w, Cmd::MoveTo, chosen);
+        unchanged(&mut w, Cmd::CopyTo, chosen);
+    }
+    assert_eq!(((within(&inside), within(&files)), w.home.join("out").is_dir()), (before, true));
 }
 
 #[test]

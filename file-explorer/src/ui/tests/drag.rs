@@ -824,6 +824,10 @@ fn out_of_the_trash_a_drag_restores_to_where_it_is_dropped_and_onto_it_trashes()
     hears(&mut w, Heard::Over { pos: place, own: false, files: true, actions: DndAction::Move });
     hears(&mut w, Heard::Files(vec![files.join("a.txt")]));
     assert_eq!(held(&mut w), (Some("What is in the Trash is moved by Restore, or by a drag in the window that shows it".into()), Some(Told::Accept(None))));
+    // Nor onto this window's Trash, where it would be said to be moved and then could not be.
+    let trash = w.labels_named("Trash").last().unwrap().center();
+    hears(&mut w, Heard::Over { pos: trash, own: false, files: true, actions: DndAction::Move });
+    assert_eq!((w.app.target_at(trash), w.app.drags.says.as_deref()), (Some(Target::Trash), Some("What is in the Trash is moved by Restore, or by a drag in the window that shows it")));
     assert!(files.join("a.txt").exists() && !home.join("a.txt").exists());
 }
 
@@ -931,4 +935,154 @@ fn what_another_launch_asks_for_waits_until_a_drag_has_ended() {
     tabs(&mut w, "Home [deep]");
     ends(&mut w);
     assert!(home.join("sub/b.txt").exists());
+}
+
+#[test]
+fn a_sheet_that_comes_after_a_drag_was_let_go_keeps_its_drop_out() {
+    // The drop's files and keys, and the worker's word on the folder, come a moment after it is let go: a sheet can
+    // open in that moment. `known`: the worker has said what the drop meets before it is let go.
+    for (case, known) in [("folder", true), ("worker", false), ("trash", true), ("menu", true)] {
+        let mut w = window(&format!("drag-late-sheet-{case}"));
+        let home = w.home.clone();
+        let theirs = home.parent().unwrap().join("theirs");
+        fs::create_dir(&theirs).unwrap();
+        fs::write(theirs.join("x.txt"), "x").unwrap();
+        w.app.settings.confirm_trash = true;
+        if case == "menu" {
+            w.draw(vec![Event::WindowFocused(false)], NONE); // no key will be seen: it would ask in its menu
+        }
+        let at = if case == "trash" { w.find("Trash").unwrap().center() } else { item(&mut w, "sub").center() };
+        hears(&mut w, Heard::Over { pos: at, own: false, files: true, actions: all() });
+        hears(&mut w, Heard::Files(vec![if known { theirs.join("x.txt") } else { "/elsewhere/x".into() }]));
+        assert!(w.app.drags.says.is_some(), "{case}");
+        hears(&mut w, Heard::LetGo { pos: at, own: false, agreed: DndAction::Ask });
+        // The sheet for renaming several, with something typed in it.
+        select(&mut w, &["a.txt", "b.txt"]);
+        w.run(Cmd::Rename);
+        asks(&mut w);
+        w.type_text("zz");
+        told(&mut w);
+        hears(&mut w, dropped(1, at, &[theirs.join("x.txt")], (case != "menu").then_some((false, false)), all()));
+        // Nothing is done under it, it is still the one that was open, and no menu lies over it.
+        assert_eq!((told(&mut w), w.app.running(), w.menu_open()), (vec![Told::Finish(DropId(1), None)], 0, false), "{case}");
+        assert!(matches!(&w.app.sheet, Some(sheets::Sheet::RenameMany(_))) && w.find("zz").is_some(), "{case}: {:?}", w.labels);
+        assert!(theirs.join("x.txt").exists() && !home.join("sub/x.txt").exists(), "{case}");
+        assert_eq!(said(&w), Some("Nothing was dropped: something else came up first"), "{case}");
+    }
+}
+
+#[test]
+fn what_is_asked_for_waits_for_the_answer_to_a_drop_s_menu() {
+    use super::session::{asker, drawn_again, tabs};
+    let (mut w, theirs) = unseen("drag-menu-asked", all());
+    let to = asker(&mut w);
+    let (home, empty) = (w.home.clone(), space(&w, 0));
+    hears(&mut w, Heard::LetGo { pos: empty, own: false, agreed: DndAction::Ask });
+    hears(&mut w, dropped(1, empty, &[theirs.join("x.txt")], None, all()));
+    // The menu says where "here" is.
+    assert!(w.menu_open() && w.find("Into “Home”").is_some(), "{:?}", w.labels);
+    // Another launch asks for a folder: it is not shown under the menu, nor in its place.
+    to.send(Request::Open(vec![home.join("sub/deep")])).unwrap();
+    until(&mut w, "it is looked at", |app| !app.session.found.is_empty());
+    for _ in 0..3 {
+        w.draw(Vec::new(), NONE);
+    }
+    assert!(w.menu_open() && w.tabs() == "[Home]" && !drawn_again(&mut w), "{} {:?}", w.tabs(), w.app.ctx.repaint_causes());
+    // Answered, the drop goes into the folder it was let go over, and then the other one is shown.
+    w.click("Move here", PointerButton::Primary, NONE);
+    tabs(&mut w, "Home [deep]");
+    ends(&mut w);
+    assert!(home.join("x.txt").is_file() && !theirs.join("x.txt").exists() && !home.join("sub/deep/x.txt").exists());
+}
+
+#[test]
+fn nothing_is_put_into_a_trashed_folder_however_it_is_reached() {
+    use super::trashed::{trash_folder, trashed};
+    const UNCHANGED: &str = "What is in the Trash can't be changed: restore it first";
+    let mut w = trashed("drag-into-trash", &["sub"]);
+    w.app.drags.dnd = Some(Dnd::standin(&w.app.ctx));
+    let (home, trash) = (w.home.clone(), trash_folder(&w));
+    let inside = trash.join("files/sub");
+    fs::write(home.join("b.txt"), "b").unwrap();
+    let within = |folder: &Path| fs::read_dir(folder).unwrap().count();
+    let before = [within(&trash), within(&trash.join("files")), within(&inside)];
+    // By its path, as it can be typed: the trashed folder, the trash's `files` and the trash itself are the Trash's,
+    // and nothing is made or pasted there.
+    for folder in [&inside, &trash.join("files"), &trash] {
+        w.run(Cmd::Go(Place::Folder(folder.clone())));
+        for cmd in [Cmd::NewFolder, Cmd::NewFile(None), Cmd::Paste] {
+            w.app.said = None;
+            w.run(cmd.clone());
+            assert_eq!((said(&w), w.app.jobs.len()), (Some(UNCHANGED), 0), "{cmd:?} in {folder:?}");
+        }
+    }
+    // A bookmark of it, and the other pane that shows it: a drag held there is refused, and a drop does nothing.
+    w.run(Cmd::Go(Place::Folder(home.clone())));
+    w.app.run(Cmd::EditBookmarks(Edit::Add(inside.clone())));
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    w.run(Cmd::Split);
+    w.run(Cmd::Go(Place::Folder(inside.clone())));
+    w.run(Cmd::OtherPane);
+    assert_eq!(w.app.tabs.pane().place(), &Place::Folder(home.clone()));
+    let bookmark = w.find("sub").unwrap().center();
+    let other = (0..2).map(|pane| space(&w, pane)).find(|at| w.app.panes.iter().position(|pane| pane.contains(*at)) != Some(w.app.tabs.shown().focused)).unwrap();
+    for (id, at) in [(1, bookmark), (2, other)] {
+        hears(&mut w, Heard::Over { pos: at, own: false, files: true, actions: all() });
+        hears(&mut w, Heard::Files(vec![home.join("b.txt")]));
+        assert_eq!((w.app.target_at(at).is_some(), w.app.drags.says.as_deref()), (true, Some(UNCHANGED)), "{at:?}");
+        told(&mut w);
+        hears(&mut w, Heard::LetGo { pos: at, own: false, agreed: DndAction::Ask });
+        hears(&mut w, dropped(id, at, &[home.join("b.txt")], Some((false, false)), all()));
+        assert_eq!((told(&mut w), w.app.running()), (vec![Told::Finish(DropId(id), None)], 0));
+    }
+    assert_eq!(([within(&trash), within(&trash.join("files")), within(&inside)], home.join("b.txt").exists()), (before, true));
+}
+
+#[test]
+fn a_drag_of_all_that_a_big_trash_lists_does_not_hold_up_the_window() {
+    let mut w = window("drag-many");
+    let home = w.home.clone();
+    // Twenty thousand things in the Trash, all selected and dragged out.
+    let trashed: Vec<Entry> = (0..20_000).map(|n| Entry { origin: Some(home.join(format!("was/{n}"))), ..Entry::bare(home.join(format!("Trash/files/{n}")), Kind::File) }).collect();
+    let paths: Vec<PathBuf> = trashed.iter().map(|e| e.path.clone()).collect();
+    w.run(Cmd::Go(Place::Trash));
+    w.app.tabs.pane_mut().loaded(&Place::Trash, Ok(trashed));
+    let begun = Instant::now();
+    w.app.run(Cmd::Drag(paths.clone(), true));
+    assert_eq!(told(&mut w).len(), 1);
+    // Held over a folder for some frames, each of which says what a drop would do.
+    let place = w.find("Home").unwrap().center();
+    over(&mut w, place, true, DndAction::Move);
+    for _ in 0..10 {
+        w.draw(Vec::new(), NONE);
+    }
+    assert_eq!(w.app.drags.says.as_deref(), Some("Restoring 20000 items to “Home”"));
+    // (Each looked for among all that is dragged, as it was, the start alone took 27 s in a test's build.)
+    assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
+}
+
+#[test]
+fn what_another_program_moves_out_of_the_trash_loses_its_record() {
+    use super::trashed::{held as in_trash, trash_folder, trashed};
+    let mut w = trashed("drag-forget", &["a.txt", "sub/f.txt"]);
+    w.app.drags.dnd = Some(Dnd::standin(&w.app.ctx));
+    let (files, info) = (trash_folder(&w).join("files"), trash_folder(&w).join("info"));
+    // Let go over another program, which says that it moves the file, and does so a moment later: the record goes
+    // once the file has, and only that one's.
+    w.app.run(Cmd::Drag(vec![files.join("a.txt")], true));
+    hears(&mut w, Heard::Ended);
+    hears(&mut w, Heard::Moved);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(in_trash(&w), (2, 2), "the file is still there, and so is its record");
+    fs::rename(files.join("a.txt"), w.home.join("taken.txt")).unwrap();
+    until(&mut w, "its record is forgotten", |_| !info.join("a.txt.trashinfo").exists());
+    until(&mut w, "the Trash lists the other one alone", |app| app.tabs.pane().entries().len() == 1 && app.trash_count == 1);
+    assert_eq!(in_trash(&w), (1, 1));
+    // A drag that nobody took, or took as a copy, leaves everything: also if the file goes another way.
+    w.app.run(Cmd::Drag(vec![files.join("f.txt")], true));
+    hears(&mut w, Heard::Ended);
+    fs::rename(files.join("f.txt"), w.home.join("gone.txt")).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    w.draw(Vec::new(), NONE);
+    assert!(info.join("f.txt.trashinfo").exists());
 }

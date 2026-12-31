@@ -213,6 +213,8 @@ pub enum Event {
     Dropped { id: DropId, pos: egui::Pos2, paths: Vec<PathBuf>, keys: Option<(bool, bool)>, actions: DndAction },
     /// Our own drag is no longer in flight: it was let go somewhere, or given up.
     Ended,
+    /// Whoever took our drag's drop says that it moves the files away: this window, or another program in its own time.
+    Moved,
 }
 
 /// What a test's stand-in was asked to tell the compositor.
@@ -288,7 +290,7 @@ impl Dnd {
             Event::Left => (self.moved, self.gone) = (None, true),
             // (Let go over the window, the pointer is still there, and the compositor says so itself.)
             Event::LetGo { .. } => self.moved = None,
-            Event::Files(_) | Event::Dropped { .. } | Event::Ended => {}
+            Event::Files(_) | Event::Dropped { .. } | Event::Ended | Event::Moved => {}
         }
         self.events.push_back(event);
     }
@@ -428,7 +430,7 @@ impl Live {
         }
         let Some(serial) = sh.press.take() else { return false };
         let Some(wl) = &sh.wl else { return false };
-        let source = wl.manager.create_data_source(&wl.qh, Source { paths: paths.to_vec(), flying: AtomicBool::new(true), ended: AtomicBool::new(false) });
+        let source = wl.manager.create_data_source(&wl.qh, Source { paths: paths.to_vec(), flying: AtomicBool::new(true), ended: AtomicBool::new(false), moved: AtomicBool::new(false) });
         OFFERED.iter().for_each(|mime| source.offer((*mime).into()));
         // Once: a second time is a protocol error.
         source.set_actions(offered(ctrl, shift));
@@ -776,6 +778,8 @@ struct Source {
     paths: Vec<PathBuf>,
     flying: AtomicBool,
     ended: AtomicBool,
+    /// The action it was last told of is a move.
+    moved: AtomicBool,
 }
 
 impl Source {
@@ -803,14 +807,19 @@ impl Dispatch<WlDataSource, Source> for State {
             // Let go over something that takes it: whoever that is may take its time to finish, and may still ask
             // for the files, so the source lives on; the drag is over.
             wl_data_source::Event::DndDropPerformed => data.landed(state),
+            wl_data_source::Event::Action { dnd_action } => data.moved.store(known(dnd_action) == DndAction::Move, Ordering::SeqCst),
             // wlroots sends `cancelled` after `dnd_finished`: the first of them is the source's end, and nothing is
             // sent after it.
-            wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled => {
+            end @ (wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled) => {
                 if data.ended.swap(true, Ordering::SeqCst) {
                     return;
                 }
                 source.destroy();
                 data.landed(state);
+                // Finished, and as a move: the files are whoever took them's to move away.
+                if matches!(end, wl_data_source::Event::DndFinished) && data.moved.load(Ordering::SeqCst) {
+                    state.emit(Event::Moved);
+                }
             }
             _ => {}
         }
