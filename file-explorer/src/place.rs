@@ -39,9 +39,26 @@ impl Place {
     }
 }
 
+/// The folder itself if it is there, else the nearest above it that is. It asks the disk: not for the UI's thread.
+pub fn nearest_existing(path: &Path) -> PathBuf {
+    path.ancestors().find(|folder| folder.is_dir()).unwrap_or(Path::new("/")).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_nearest_folder_that_is_there() {
+        let a = std::env::temp_dir().join(format!("file-explorer-place-{}", std::process::id())).join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(a.join("file"), "").unwrap();
+        assert_eq!(nearest_existing(&a.join("b/c")), a);
+        assert_eq!(nearest_existing(&a), a);
+        assert_eq!(nearest_existing(&a.join("file/c")), a, "a file is no folder");
+        assert_eq!(nearest_existing("relative/nowhere".as_ref()), Path::new("/"));
+        std::fs::remove_dir_all(a.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn title_and_parent() {

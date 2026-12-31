@@ -1,6 +1,6 @@
 //! The row at the bottom: how many items there are, and how much is selected.
 
-use eframe::egui::{self, Align2, FontId};
+use eframe::egui;
 use rustop_common::dialog::files::{bytes_text, items_text};
 
 use crate::entry::Kind;
@@ -25,9 +25,12 @@ pub fn text(pane: &Pane) -> String {
     format!("{all} · {} selected{size}", chosen.len())
 }
 
-pub fn show(ui: &egui::Ui, pane: &Pane) {
+/// `said` is what just happened, shown in place of the counts while it is news.
+pub fn show(ui: &egui::Ui, pane: &Pane, said: Option<&str>) {
+    let t = rustop_common::cur();
     let at = ui.max_rect().left_center() + egui::vec2(rustop_common::MARGIN, 0.0);
-    ui.painter().text(at, Align2::LEFT_CENTER, text(pane), FontId::proportional(12.0), rustop_common::cur().subtle);
+    let (text, ink) = said.map_or_else(|| (text(pane), t.subtle), |said| (said.to_owned(), t.text));
+    rustop_common::clipped(ui, at, ui.max_rect().width() - 2.0 * rustop_common::MARGIN, &text, 12.0, ink);
 }
 
 #[cfg(test)]

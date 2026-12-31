@@ -1,0 +1,599 @@
+//! What happens to an item, the same in every view: a view lays out and paints its items, then
+//! hands over what it drew. Clicks, the rubber band, the keys that move and select, typing a name,
+//! and where the context menu opens.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use eframe::egui::{self, Event, Id, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use rustop_common::cur;
+
+use super::Scroll;
+use crate::cmd::Cmd;
+use crate::entry::Entry;
+use crate::pane::{Mods, Pane};
+
+/// How near the view's edge a rubber band scrolls it, and how fast at most, in points a second.
+const EDGE: f32 = 24.0;
+const SPEED: f32 = 1200.0;
+
+/// An item as a view drew it.
+pub struct Drawn {
+    /// Which of `Pane::entries`.
+    pub index: usize,
+    /// All of it: what a rubber band takes it by.
+    pub rect: Rect,
+    /// What selects it when clicked: in the list, the icon and the name only.
+    pub hit: Rect,
+}
+
+/// The view's space.
+pub struct Area {
+    pub id: Id,
+    /// What is seen of it.
+    pub rect: Rect,
+    /// Where its first item begins, scrolled as it is: a rubber band's start stays with the items.
+    pub origin: Pos2,
+    /// Items a row (1 in the list) and a page, for the keys.
+    pub columns: usize,
+    pub page: usize,
+}
+
+/// What a drawn item is known by, from one frame to the next: a view asks `read_response` for it,
+/// to paint the item under the pointer.
+pub fn id(area: Id, e: &Entry) -> Id {
+    area.with(&e.path)
+}
+
+/// A rubber band being drawn.
+#[derive(Clone, Default)]
+struct Band {
+    /// Where it began, from the area's origin.
+    from: Vec2,
+    /// With Ctrl: beside what was selected.
+    add: bool,
+    /// What it covers, by path: a reload may move every index, and what is scrolled out of view
+    /// is no longer among the drawn.
+    // shortcut: an item out of view is as it was when last drawn, so a band made narrower (in a grid) keeps the ones scrolled away; ask the view for every item's rect if that is felt.
+    covered: HashSet<PathBuf>,
+}
+
+/// Where the context menu is, and whether it is the selection's or the folder's.
+#[derive(Clone, Copy)]
+struct Menu {
+    at: Pos2,
+    on_item: bool,
+    /// Asked for since it was last drawn.
+    new: bool,
+}
+
+/// Where the keyboard's menu would open: under the focused item if it is in view, and at the view's corner.
+#[derive(Clone, Copy)]
+struct Spots {
+    focused: Option<Pos2>,
+    corner: Pos2,
+}
+
+fn menu_id() -> Id {
+    Id::unique("file-explorer context menu")
+}
+
+/// Does to the pane what the pointer and the keys ask of the items drawn, and answers what is for
+/// the window to do. `scroll` is set when the focused item is to be brought into view. Call it
+/// inside the view's scroll area, after painting: the band scrolls that.
+pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane, scroll: &mut Scroll) -> Vec<Cmd> {
+    let t = cur();
+    let mut cmds = Vec::new();
+    let (mods, pointer) = ui.input(|i| (Mods { ctrl: i.modifiers.ctrl, shift: i.modifiers.shift }, i.pointer.latest_pos()));
+    let mut menu = None;
+    // Whether the selection or the focus changed: they were drawn before.
+    let mut changed = false;
+    // The keyboard moved the focus last, so where it is is shown.
+    let by_keys = area.id.with("keys");
+    if ui.input(|i| i.pointer.any_pressed()) {
+        ui.data_mut(|d| d.insert_temp(by_keys, false));
+    }
+
+    // The empty space first: the items are over it.
+    let space = ui.interact(area.rect, area.id, Sense::click_and_drag());
+    if space.clicked() && !mods.ctrl {
+        pane.select_none();
+        changed = true;
+    }
+    if space.secondary_clicked() {
+        // The folder's own menu.
+        pane.select_none();
+        (menu, changed) = (Some(false), true);
+    }
+    changed |= band(ui, area, drawn, pane, &space, mods.ctrl);
+
+    for d in drawn {
+        let Some(e) = pane.entries().get(d.index) else { continue };
+        // A drag that begins on an item is the item's and no band; nothing is made of it yet.
+        let response = ui.interact(d.hit, id(area.id, e), Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pane.is_selected(d.index), e.name.to_string_lossy()));
+        if response.clicked() {
+            // To egui two quick clicks on one spot are a double click, whatever has moved there in between.
+            let again = pane.focused() == Some(d.index) && pane.is_selected(d.index);
+            pane.click(d.index, mods);
+            if response.double_clicked() && again && !mods.ctrl && !mods.shift {
+                cmds.push(Cmd::Open);
+            }
+            changed = true;
+        }
+        if response.secondary_clicked() {
+            // The menu is the selection's: of an item that is not in it, the item's alone.
+            if !pane.is_selected(d.index) {
+                pane.click(d.index, Mods::default());
+            }
+            (menu, changed) = (Some(true), true);
+        }
+    }
+
+    // The keys are the view's only while nothing else has the keyboard, and no menu is open.
+    if ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx()) && keys(ui, area, pane) {
+        ui.data_mut(|d| d.insert_temp(by_keys, true));
+        *scroll = Scroll::Focus;
+        changed = true;
+    }
+
+    let focused = drawn.iter().find(|d| Some(d.index) == pane.focused());
+    if let Some(d) = focused
+        && !pane.is_selected(d.index)
+        && ui.data(|d| d.get_temp(by_keys)) == Some(true)
+    {
+        ui.painter().rect_stroke(d.rect, 5.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
+    }
+    let corner = area.rect.left_top() + vec2(8.0, 8.0);
+    ui.data_mut(|d| d.insert_temp(menu_id().with("spots"), Spots { focused: focused.map(|d| d.hit.left_bottom() + vec2(8.0, 0.0)), corner }));
+    if let Some(on_item) = menu {
+        open_menu(ui.ctx(), pointer.unwrap_or(corner), on_item);
+    }
+
+    if pane.entries().is_empty() && !pane.filter().is_empty() && !pane.loading() {
+        let size = egui::TextStyle::Body.resolve(ui.style()).size;
+        let text = format!("No names contain “{}”", pane.filter());
+        rustop_common::clipped(ui, pos2(corner.x, corner.y + size / 2.0), area.rect.right() - corner.x - 8.0, &text, size, t.dim);
+    }
+    if changed {
+        ui.ctx().request_repaint();
+    }
+    cmds
+}
+
+/// The rubber band: from a press on the empty space, it selects what it covers, and scrolls the
+/// view while it is held at its edge. True if it changed the selection.
+fn band(ui: &egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane, space: &egui::Response, add: bool) -> bool {
+    let id = area.id.with("band");
+    let mut changed = false;
+    if space.drag_started_by(PointerButton::Primary)
+        && let Some(from) = ui.input(|i| i.pointer.press_origin())
+    {
+        ui.data_mut(|d| d.insert_temp(id, Band { from: from - area.origin, add, covered: HashSet::new() }));
+        pane.band(&[], add);
+        changed = true;
+    }
+    if space.dragged_by(PointerButton::Primary)
+        && let Some(to) = space.interact_pointer_pos()
+        && let Some(mut band) = ui.data_mut(|d| d.remove_temp::<Band>(id))
+    {
+        let rect = Rect::from_two_pos(area.origin + band.from, to);
+        let hits = band_hits(rect, drawn);
+        let mut same = true;
+        for d in drawn {
+            let Some(e) = pane.entries().get(d.index) else { continue };
+            same &= if hits.contains(&d.index) { !band.covered.insert(e.path.clone()) } else { !band.covered.remove(&e.path) };
+        }
+        if !same {
+            // Those out of view as well, unless there are none.
+            let all = |pane: &Pane| (0..pane.entries().len()).filter(|&i| band.covered.contains(&pane.entries()[i].path)).collect();
+            let covered = if band.covered.len() == hits.len() { hits } else { all(pane) };
+            pane.band(&covered, band.add);
+            changed = true;
+        }
+        let t = cur();
+        ui.painter().rect(rect, 2.0, t.accent.gamma_multiply(0.15), Stroke::new(1.0, t.accent), StrokeKind::Inside);
+        // Held at the top or the bottom, or beyond: the view scrolls, faster the further out.
+        let out = (to.y - area.rect.bottom() + EDGE).max(0.0) - (area.rect.top() + EDGE - to.y).max(0.0);
+        if out != 0.0 {
+            let step = (out / EDGE).clamp(-1.0, 1.0) * SPEED * ui.input(|i| i.stable_dt).min(0.1);
+            ui.scroll_with_delta_animation(vec2(0.0, -step), egui::style::ScrollAnimation::none());
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|d| d.insert_temp(id, band));
+    }
+    if space.drag_stopped() {
+        pane.band_end();
+        ui.data_mut(|d| d.remove_temp::<Band>(id));
+    }
+    changed
+}
+
+/// The items of `drawn` that a band covers any part of.
+fn band_hits(band: Rect, drawn: &[Drawn]) -> Vec<usize> {
+    drawn.iter().filter(|d| d.rect.intersects(band)).map(|d| d.index).collect()
+}
+
+/// The keys that move the focus and select, and typing a name. True if any did something.
+fn keys(ui: &egui::Ui, area: &Area, pane: &mut Pane) -> bool {
+    let now = Instant::now();
+    let mut any = false;
+    ui.input(|i| {
+        for event in &i.events {
+            match event {
+                Event::Key { key, pressed: true, modifiers, .. } if !modifiers.alt => {
+                    if let Some(by) = arrow_steps(*key, area.columns, area.page) {
+                        pane.step(by, Mods { ctrl: modifiers.ctrl, shift: modifiers.shift });
+                        any = true;
+                    } else if *key == Key::Space && !pane.typing(now) {
+                        // After Ctrl with an arrow: the focused one on or off. In a name being typed it is a letter.
+                        pane.toggle_focused();
+                        any = true;
+                    }
+                }
+                Event::Text(text) if !i.modifiers.ctrl && !i.modifiers.alt && (text != " " || pane.typing(now)) => {
+                    any |= pane.type_ahead(text, now).is_some();
+                }
+                _ => {}
+            }
+        }
+    });
+    any
+}
+
+/// How far a key moves the focus, where `columns` items are in a row and `page` in view; the ends
+/// are as far as there is.
+fn arrow_steps(key: Key, columns: usize, page: usize) -> Option<isize> {
+    let (columns, page) = (columns.max(1) as isize, page.max(1) as isize);
+    Some(match key {
+        Key::ArrowDown => columns,
+        Key::ArrowUp => -columns,
+        // In one column there is nothing to the left or right.
+        Key::ArrowRight if columns > 1 => 1,
+        Key::ArrowLeft if columns > 1 => -1,
+        Key::PageDown => page,
+        Key::PageUp => -page,
+        Key::Home => isize::MIN,
+        Key::End => isize::MAX,
+        _ => return None,
+    })
+}
+
+fn open_menu(ctx: &egui::Context, at: Pos2, on_item: bool) {
+    ctx.data_mut(|d| d.insert_temp(menu_id(), Menu { at, on_item, new: true }));
+    ctx.request_repaint();
+}
+
+/// The context menu from the keyboard: the selection's, under the focused item if that is selected
+/// and in view; else at the view's corner, and the folder's if nothing is selected.
+pub fn open_menu_at_focus(ctx: &egui::Context, pane: &Pane) {
+    let Some(spots) = ctx.data(|d| d.get_temp::<Spots>(menu_id().with("spots"))) else { return };
+    let focused = spots.focused.filter(|_| pane.focused().is_some_and(|i| pane.is_selected(i)));
+    open_menu(ctx, focused.unwrap_or(spots.corner), !pane.selected().is_empty());
+}
+
+/// Draws the context menu while it is open: `content` gets whether it is the selection's.
+pub fn menu(ui: &egui::Ui, content: impl FnOnce(&mut egui::Ui, bool)) {
+    let id = menu_id();
+    let Some(menu) = ui.data(|d| d.get_temp::<Menu>(id)) else { return };
+    let open = menu.new.then(|| {
+        ui.data_mut(|d| d.insert_temp(id, Menu { new: false, ..menu }));
+        egui::SetOpenCommand::Bool(true)
+    });
+    egui::Popup::new(id, ui.ctx().clone(), menu.at, ui.layer_id())
+        .kind(egui::PopupKind::Menu)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .style(egui::containers::menu::menu_style)
+        .open_memory(open)
+        .show(|ui| content(ui, menu.on_item));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entry::Kind;
+    use crate::place::Place;
+    use eframe::egui::Modifiers;
+
+    const NONE: Modifiers = Modifiers::NONE;
+    // As winit sends Ctrl on Linux.
+    const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    const SHIFT: Modifiers = Modifiers::SHIFT;
+
+    fn drawn(index: usize, rect: Rect) -> Drawn {
+        Drawn { index, rect, hit: rect }
+    }
+
+    /// A view without a screen: files `f0` to `f9` in rows 20 high and 300 wide from the top left
+    /// of a window of 400 × 300, of which the first 100 are the name. Row 3 is at y 60 to 80.
+    struct View {
+        ctx: egui::Context,
+        pane: Pane,
+        scroll: Scroll,
+        cmds: Vec<Cmd>,
+        time: f64,
+        /// Whether the context menu was drawn in the last frame, and whose it was.
+        menu: Option<bool>,
+        /// A text field is drawn too, and has the keyboard.
+        field: bool,
+    }
+
+    /// The name of row `n`, and the empty space to its right.
+    fn name(n: usize) -> Pos2 {
+        pos2(50.0, n as f32 * 20.0 + 10.0)
+    }
+
+    fn beside(n: usize) -> Pos2 {
+        pos2(250.0, n as f32 * 20.0 + 10.0)
+    }
+
+    impl View {
+        fn new() -> View {
+            let place = Place::Folder("/d".into());
+            let mut pane = Pane::new(place.clone());
+            pane.loaded(&place, Ok((0..10).map(|i| Entry::bare(format!("/d/f{i}").into(), Kind::File)).collect()));
+            let mut view = View { ctx: egui::Context::default(), pane, scroll: Scroll::Stay, cmds: Vec::new(), time: 0.0, menu: None, field: false };
+            view.frame(Vec::new(), NONE); // egui finds what is under the pointer among what the frame before drew
+            view
+        }
+
+        fn frame(&mut self, mut events: Vec<Event>, modifiers: Modifiers) {
+            events.insert(0, Event::ModifiersChanged(modifiers));
+            self.time += 0.05;
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+            let (ctx, view) = (self.ctx.clone(), self);
+            ctx.run_ui(input, |ui| {
+                if view.field {
+                    let mut text = String::new();
+                    ui.put(Rect::from_min_size(pos2(0.0, 250.0), vec2(100.0, 20.0)), egui::TextEdit::singleline(&mut text)).request_focus();
+                }
+                let area = Area { id: Id::unique("test view"), rect: screen.with_max_y(240.0), origin: Pos2::ZERO, columns: 1, page: 4 };
+                let rows: Vec<Drawn> = (0..view.pane.entries().len()).map(|i| Drawn { index: i, rect: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(300.0, 20.0)), hit: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(100.0, 20.0)) }).collect();
+                let cmds = interact(ui, &area, &rows, &mut view.pane, &mut view.scroll);
+                view.cmds.extend(cmds);
+                view.menu = None;
+                menu(ui, |_, on_item| view.menu = Some(on_item));
+            })
+            .textures_delta
+            .clear(); // epaint insists they are handled
+        }
+
+        fn button(&mut self, at: Pos2, button: PointerButton, pressed: bool, modifiers: Modifiers) {
+            self.frame(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button, pressed, modifiers }], modifiers);
+        }
+
+        fn click(&mut self, at: Pos2, button: PointerButton, modifiers: Modifiers) {
+            self.button(at, button, true, modifiers);
+            self.button(at, button, false, modifiers);
+        }
+
+        /// The left button pressed at `from`, moved to each of `to`, and held there.
+        fn drag(&mut self, from: Pos2, to: &[Pos2], modifiers: Modifiers) {
+            self.button(from, PointerButton::Primary, true, modifiers);
+            for &at in to {
+                // In steps, as a hand moves.
+                self.frame(vec![Event::PointerMoved(from + (at - from) / 2.0)], modifiers);
+                self.frame(vec![Event::PointerMoved(at)], modifiers);
+            }
+        }
+
+        fn release(&mut self, at: Pos2) {
+            self.button(at, PointerButton::Primary, false, NONE);
+        }
+
+        fn key(&mut self, modifiers: Modifiers, key: Key) {
+            self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }], modifiers);
+            self.frame(vec![Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }], modifiers);
+        }
+
+        fn type_text(&mut self, text: &str) {
+            self.frame(vec![Event::Text(text.into())], NONE);
+        }
+
+        fn selected(&self) -> Vec<usize> {
+            self.pane.selected()
+        }
+    }
+
+    #[test]
+    fn clicks_select() {
+        let mut v = View::new();
+        v.click(name(1), PointerButton::Primary, NONE);
+        assert_eq!(v.selected(), [1]);
+        v.click(name(3), PointerButton::Primary, CTRL);
+        assert_eq!(v.selected(), [1, 3]);
+        v.click(name(5), PointerButton::Primary, SHIFT);
+        assert_eq!(v.selected(), [3, 4, 5], "from where the last click was");
+        v.click(name(1), PointerButton::Primary, CTRL | SHIFT);
+        assert_eq!(v.selected(), [1, 2, 3, 4, 5]);
+        v.click(name(3), PointerButton::Primary, CTRL);
+        assert_eq!(v.selected(), [1, 2, 4, 5]);
+        // Beside a name is empty space: with Ctrl a click there changes nothing, without it nothing stays selected.
+        v.click(beside(7), PointerButton::Primary, CTRL);
+        assert_eq!(v.selected(), [1, 2, 4, 5]);
+        v.click(beside(2), PointerButton::Primary, NONE);
+        assert_eq!((v.selected(), &v.cmds), (vec![], &vec![]));
+    }
+
+    #[test]
+    fn a_double_click_opens() {
+        let mut v = View::new();
+        v.click(name(2), PointerButton::Primary, NONE);
+        assert!(v.cmds.is_empty());
+        v.click(name(2), PointerButton::Primary, NONE);
+        assert_eq!((v.selected(), &v.cmds), (vec![2], &vec![Cmd::Open]));
+        // Not with a key held, which selects; and not when the first click was on another item.
+        let mut v = View::new();
+        v.click(name(2), PointerButton::Primary, CTRL);
+        v.click(name(2), PointerButton::Primary, CTRL);
+        assert_eq!((v.selected(), &v.cmds), (vec![], &vec![]));
+        v.click(name(2), PointerButton::Primary, NONE);
+        v.pane.click(4, Mods::default()); // as if the list had changed under the pointer
+        v.click(name(2), PointerButton::Primary, NONE);
+        assert_eq!((v.selected(), &v.cmds), (vec![2], &vec![]));
+    }
+
+    #[test]
+    fn a_band_selects_what_it_covers() {
+        let mut v = View::new();
+        v.click(name(8), PointerButton::Primary, NONE);
+        // From the right of row 1, down and to the left over rows 2 and 3, and back up to row 2.
+        v.drag(beside(1), &[pos2(150.0, 70.0)], NONE);
+        assert_eq!(v.selected(), [1, 2, 3], "and what was selected no longer is");
+        v.drag(pos2(150.0, 70.0), &[], NONE); // still held
+        v.frame(vec![Event::PointerMoved(pos2(150.0, 50.0))], NONE);
+        assert_eq!(v.selected(), [1, 2]);
+        v.release(pos2(150.0, 50.0));
+        assert_eq!(v.selected(), [1, 2]);
+        // With Ctrl a band adds, and a third keeps what the second took.
+        v.drag(beside(4), &[pos2(260.0, 95.0)], CTRL);
+        v.release(pos2(260.0, 95.0));
+        assert_eq!(v.selected(), [1, 2, 4]);
+        v.drag(beside(6), &[pos2(260.0, 150.0)], CTRL);
+        assert_eq!(v.selected(), [1, 2, 4, 6, 7]);
+        v.release(pos2(260.0, 150.0));
+        assert_eq!(v.selected(), [1, 2, 4, 6, 7]);
+        // A press on a name is no band: the name is clicked.
+        v.drag(name(5), &[name(9)], NONE);
+        v.release(name(9));
+        assert_eq!(v.selected(), [1, 2, 4, 6, 7]);
+        // The entries change while a band is held: it has what it covers by name.
+        v.drag(beside(0), &[beside(1)], NONE);
+        assert_eq!(v.pane.selected_paths(), [PathBuf::from("/d/f0"), "/d/f1".into()]);
+        let place = v.pane.place().clone();
+        v.pane.loaded(&place, Ok((1..10).map(|i| Entry::bare(format!("/d/f{i}").into(), Kind::File)).collect()));
+        v.frame(vec![Event::PointerMoved(beside(2))], NONE);
+        assert_eq!(v.pane.selected_paths(), [PathBuf::from("/d/f1"), "/d/f2".into(), "/d/f3".into()]);
+    }
+
+    #[test]
+    fn a_right_click_opens_the_menu_of_what_is_under_it() {
+        let mut v = View::new();
+        v.click(name(1), PointerButton::Primary, NONE);
+        // On an item that is not selected: that item alone.
+        v.click(name(3), PointerButton::Secondary, NONE);
+        v.frame(Vec::new(), NONE);
+        assert_eq!((v.selected(), v.menu), (vec![3], Some(true)));
+        // On one of those selected: all of them.
+        v.click(name(5), PointerButton::Primary, CTRL);
+        v.frame(Vec::new(), NONE);
+        assert_eq!(v.menu, None, "a click closes it");
+        v.click(name(3), PointerButton::Secondary, NONE);
+        v.frame(Vec::new(), NONE);
+        assert_eq!((v.selected(), v.menu), (vec![3, 5], Some(true)));
+        // On empty space, the rest of a row too: the folder's own, and nothing is selected.
+        v.click(beside(3), PointerButton::Secondary, NONE);
+        v.frame(Vec::new(), NONE);
+        assert_eq!((v.selected(), v.menu), (vec![], Some(false)));
+        // While it is open the keys are the menu's.
+        v.key(NONE, Key::ArrowDown);
+        assert_eq!(v.selected(), []);
+        v.key(NONE, Key::Escape);
+        assert_eq!(v.menu, None);
+    }
+
+    #[test]
+    fn the_keyboard_s_menu_opens_at_the_focused_item() {
+        let at = |v: &View| v.ctx.data(|d| d.get_temp::<Menu>(menu_id())).map(|menu| menu.at);
+        let mut v = View::new();
+        v.frame(Vec::new(), NONE);
+        open_menu_at_focus(&v.ctx, &v.pane);
+        v.frame(Vec::new(), NONE);
+        assert_eq!((v.menu, at(&v)), (Some(false), Some(pos2(8.0, 8.0))), "nothing selected: the folder's, at the corner");
+        v.key(NONE, Key::Escape);
+        v.key(NONE, Key::ArrowDown);
+        v.key(NONE, Key::ArrowDown);
+        open_menu_at_focus(&v.ctx, &v.pane);
+        v.frame(Vec::new(), NONE);
+        assert_eq!((v.menu, at(&v)), (Some(true), Some(pos2(8.0, 40.0))), "under the second row's name");
+        v.key(NONE, Key::Escape);
+        // The focus moved off the selection: the menu is the selection's, but not at the focus.
+        v.key(CTRL, Key::ArrowDown);
+        open_menu_at_focus(&v.ctx, &v.pane);
+        v.frame(Vec::new(), NONE);
+        assert_eq!((v.menu, at(&v)), (Some(true), Some(pos2(8.0, 8.0))));
+    }
+
+    #[test]
+    fn the_keys_move_select_and_find() {
+        let mut v = View::new();
+        v.key(NONE, Key::ArrowDown);
+        assert_eq!((v.selected(), v.scroll), (vec![0], Scroll::Focus));
+        for _ in 0..3 {
+            v.key(SHIFT, Key::ArrowDown);
+        }
+        assert_eq!(v.selected(), [0, 1, 2, 3]);
+        v.key(CTRL, Key::ArrowDown);
+        v.key(CTRL, Key::ArrowDown);
+        assert_eq!((v.selected(), v.pane.focused()), (vec![0, 1, 2, 3], Some(5)));
+        v.key(NONE, Key::Space);
+        assert_eq!(v.selected(), [0, 1, 2, 3, 5]);
+        v.key(NONE, Key::Space);
+        assert_eq!(v.selected(), [0, 1, 2, 3]);
+        v.key(NONE, Key::End);
+        assert_eq!(v.selected(), [9]);
+        v.key(SHIFT, Key::PageUp);
+        assert_eq!(v.selected(), [5, 6, 7, 8, 9]);
+        v.key(NONE, Key::Home);
+        v.key(NONE, Key::PageDown);
+        assert_eq!(v.selected(), [4]);
+        // Left and Right are nothing in one column, and Alt with an arrow is the window's.
+        v.key(NONE, Key::ArrowRight);
+        v.key(Modifiers::ALT, Key::ArrowDown);
+        assert_eq!(v.selected(), [4]);
+
+        // Typing finds a name; a space in it is a letter, and no Space.
+        v.scroll = Scroll::Stay;
+        v.type_text("f");
+        v.type_text("7");
+        assert_eq!((v.selected(), v.scroll), (vec![7], Scroll::Focus));
+        v.frame(vec![Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: NONE }, Event::Text(" ".into())], NONE);
+        assert_eq!(v.selected(), [7], "not toggled");
+        // A held key goes on.
+        v.frame(vec![Event::Key { key: Key::ArrowUp, physical_key: None, pressed: true, repeat: true, modifiers: NONE }], NONE);
+        assert_eq!(v.selected(), [6]);
+
+        // While a text field has the keyboard the keys are its own.
+        v.field = true;
+        v.frame(Vec::new(), NONE);
+        v.key(NONE, Key::ArrowDown);
+        v.type_text("f1");
+        assert_eq!(v.selected(), [6]);
+    }
+
+    #[test]
+    fn band_hits() {
+        // Rows of 20, and one beside them.
+        let row = |n: usize| drawn(n + 10, Rect::from_min_size(pos2(0.0, n as f32 * 20.0), vec2(300.0, 20.0)));
+        let rows = [row(0), row(1), row(2), drawn(3, Rect::from_min_size(pos2(400.0, 0.0), vec2(50.0, 50.0)))];
+        let band = |x: f32, y: f32, to_x: f32, to_y: f32| super::band_hits(Rect::from_two_pos(pos2(x, y), pos2(to_x, to_y)), &rows);
+        assert_eq!(band(250.0, 5.0, 280.0, 25.0), [10, 11]);
+        assert_eq!(band(280.0, 25.0, 250.0, 5.0), [10, 11], "drawn upwards");
+        assert_eq!(band(310.0, 0.0, 390.0, 60.0), [], "between them");
+        assert_eq!(band(290.0, 45.0, 410.0, 100.0), [12, 3]);
+        assert_eq!(band(-50.0, -50.0, 500.0, 500.0), [10, 11, 12, 3]);
+    }
+
+    #[test]
+    fn arrow_steps() {
+        let steps = |key, columns| super::arrow_steps(key, columns, 12);
+        for (key, grid, list) in [
+            (Key::ArrowDown, Some(4), Some(1)),
+            (Key::ArrowUp, Some(-4), Some(-1)),
+            (Key::ArrowRight, Some(1), None),
+            (Key::ArrowLeft, Some(-1), None),
+            (Key::PageDown, Some(12), Some(12)),
+            (Key::PageUp, Some(-12), Some(-12)),
+            (Key::Home, Some(isize::MIN), Some(isize::MIN)),
+            (Key::End, Some(isize::MAX), Some(isize::MAX)),
+            (Key::Enter, None, None),
+            (Key::A, None, None),
+        ] {
+            assert_eq!((steps(key, 4), steps(key, 1)), (grid, list), "{key:?}");
+        }
+        // A view too small for one item still moves by one.
+        assert_eq!((super::arrow_steps(Key::PageDown, 0, 0), super::arrow_steps(Key::ArrowDown, 0, 0)), (Some(1), Some(1)));
+    }
+}

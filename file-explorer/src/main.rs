@@ -10,6 +10,7 @@ mod pane;
 #[allow(dead_code)]
 mod place;
 mod ui;
+mod watch;
 mod worker;
 
 /// An app only: no popup, no sway rule, so it tiles like any window.

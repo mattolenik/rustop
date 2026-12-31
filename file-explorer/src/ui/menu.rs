@@ -1,0 +1,88 @@
+//! The menus: what is in the context menu and in the toolbar's ⋯, and drawing either.
+
+use eframe::egui;
+
+use super::App;
+use crate::cmd::Cmd;
+use crate::entry::Kind;
+use crate::order::SortKey;
+
+pub enum MenuItem {
+    Cmd {
+        label: String,
+        cmd: Cmd,
+        /// Whether it applies now: greyed out if not.
+        enabled: bool,
+        /// Of a switch, or of one of a choice: whether it is on.
+        on: Option<bool>,
+    },
+    Separator,
+    Sub(String, Vec<MenuItem>),
+}
+
+fn item(label: &str, cmd: Cmd) -> MenuItem {
+    MenuItem::Cmd { label: label.into(), cmd, enabled: true, on: None }
+}
+
+fn item_if(enabled: bool, label: &str, cmd: Cmd) -> MenuItem {
+    MenuItem::Cmd { label: label.into(), cmd, enabled, on: None }
+}
+
+fn switch(on: bool, label: &str, cmd: Cmd) -> MenuItem {
+    MenuItem::Cmd { label: label.into(), cmd, enabled: true, on: Some(on) }
+}
+
+fn sort_by(app: &App) -> MenuItem {
+    let key = app.pane.sort().key;
+    let by = |label: &str, k: SortKey| switch(key == k, label, Cmd::SortBy(k));
+    MenuItem::Sub("Sort by".into(), vec![by("Name", SortKey::Name), by("Size", SortKey::Size), by("Modified", SortKey::Modified), by("Kind", SortKey::Kind)])
+}
+
+/// The menu of what is selected (`on_item`), or of the folder shown.
+pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
+    let pane = &app.pane;
+    if !on_item {
+        return vec![item("Select all", Cmd::SelectAll), MenuItem::Separator, sort_by(app)];
+    }
+    let chosen = pane.selected();
+    // shortcut: Open is only into one folder, as `Cmd::Open` is; files open with Task 13.
+    let folder = matches!(chosen[..], [i] if pane.entries()[i].kind == Kind::Folder);
+    // Greyed out until there are tabs (Task 4).
+    vec![item_if(folder, "Open", Cmd::Open), item_if(false, "Open in new tab", Cmd::OpenInNewTab)]
+}
+
+/// The toolbar's ⋯ menu: everything that has no button.
+pub fn main(app: &App) -> Vec<MenuItem> {
+    vec![
+        sort_by(app),
+        switch(app.pane.hidden(), "Show hidden files", Cmd::ToggleHidden),
+        item("Filter…", Cmd::Filter),
+        MenuItem::Separator,
+        item("Select all", Cmd::SelectAll),
+        item("Invert selection", Cmd::Invert),
+        // Greyed out until its sheet is built (Task 11).
+        item_if(false, "Select matching…", Cmd::SelectMatching),
+        MenuItem::Separator,
+        item("Reload", Cmd::Reload),
+    ]
+}
+
+/// Draws a menu's items; the commands of those clicked go to `cmds`.
+pub fn show(ui: &mut egui::Ui, items: &[MenuItem], cmds: &mut Vec<Cmd>) {
+    for item in items {
+        match item {
+            MenuItem::Cmd { label, cmd, enabled, on } => {
+                let clicked = match *on {
+                    Some(mut on) => ui.add_enabled(*enabled, egui::Checkbox::new(&mut on, label)).clicked(),
+                    None => ui.add_enabled(*enabled, egui::Button::new(label)).clicked(),
+                };
+                if clicked {
+                    cmds.push(cmd.clone());
+                    ui.close(); // chosen with Enter it stays open otherwise
+                }
+            }
+            MenuItem::Separator => drop(ui.separator()),
+            MenuItem::Sub(label, items) => drop(ui.menu_button(label, |ui| show(ui, items, cmds))),
+        }
+    }
+}

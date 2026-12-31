@@ -3,16 +3,17 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use eframe::egui::{self, Rect, ScrollArea, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Rect, ScrollArea, Stroke, pos2, vec2};
 use rustop_common::cur;
 use rustop_common::dialog::files::{bytes_text, date_text, icon, items_text, unix_seconds};
 use rustop_common::dialog::list::{cell, header, row_height};
 
 use super::Scroll;
+use super::items::{self, Area, Drawn};
 use crate::cmd::Cmd;
 use crate::entry::{Entry, Kind};
 use crate::order::SortKey;
-use crate::pane::{Mods, Pane, Row};
+use crate::pane::{Pane, Row};
 
 /// Left and right of a row's cells, and between them.
 const PAD: f32 = 8.0;
@@ -38,9 +39,10 @@ fn columns(row: Rect) -> [Rect; 4] {
     })
 }
 
-/// Draws the entries under their headers. A click selects; whatever else was asked for goes to
-/// `cmds`. The answer is the folders in view, which are the ones to count.
-pub fn show(ui: &mut egui::Ui, pane: &mut Pane, scroll: Scroll, cmds: &mut Vec<Cmd>) -> Vec<PathBuf> {
+/// Draws the entries under their headers, and scrolls as `scroll` says. What is done to them is
+/// `items::interact`'s; whatever is for the window to do goes to `cmds`. The answer is the folders
+/// in view, which are the ones to count.
+pub fn show(ui: &mut egui::Ui, pane: &mut Pane, scroll: &mut Scroll, cmds: &mut Vec<Cmd>) -> Vec<PathBuf> {
     ui.spacing_mut().item_spacing.y = 0.0;
     headers(ui, pane, cmds);
     ui.add_space(3.0);
@@ -48,21 +50,23 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, scroll: Scroll, cmds: &mut Vec<C
     let t = cur();
     let height = row_height(ui);
     let now = unix_seconds(SystemTime::now());
-    // Under the rows: a click that is on no entry.
-    let blank = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("blank"), Sense::CLICK);
-    let (mut folders, mut clicked) = (Vec::new(), None);
+    let id = ui.scope_id().with("items");
+    let space = ui.available_rect_before_wrap();
+    let to = std::mem::replace(scroll, Scroll::Stay);
+    let mut folders = Vec::new();
     let mut area = ScrollArea::vertical().auto_shrink(false);
-    if scroll == Scroll::Top {
+    if to == Scroll::Top {
         area = area.vertical_scroll_offset(0.0);
     }
     area.show_rows(ui, height, pane.rows().len(), |ui, range| {
         let all = ui.max_rect();
         let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(all.width(), height));
-        if scroll == Scroll::Focus
+        if to == Scroll::Focus
             && let Some(n) = pane.focused().and_then(|i| pane.rows().iter().position(|row| *row == Row::Item(i)))
         {
             ui.scroll_to_rect_animation(rect(n), None, egui::style::ScrollAnimation::none());
         }
+        let mut drawn = Vec::new();
         for n in range.clone() {
             let i = match &pane.rows()[n] {
                 Row::Header(title) => {
@@ -81,21 +85,12 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, scroll: Scroll, cmds: &mut Vec<C
                 folders.push(e.path.clone());
             }
             let date = e.modified.map(|at| date_text(unix_seconds(at), now)).unwrap_or_default();
-            let response = row(ui, rect(n), e, pane.is_selected(i), [&size, &date, &pane.kind(e)]);
-            if response.clicked() {
-                clicked = Some((i, response.double_clicked()));
-            }
+            let hit = row(ui, rect(n), items::id(id, e), e, pane.is_selected(i), [&size, &date, &pane.kind(e)]);
+            drawn.push(Drawn { index: i, rect: rect(n), hit });
         }
+        let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize };
+        cmds.extend(items::interact(ui, &area, &drawn, pane, scroll));
     });
-    match clicked {
-        Some((i, double)) => {
-            pane.click(i, Mods::default());
-            cmds.extend(double.then_some(Cmd::Open));
-        }
-        None if blank.clicked() => pane.select_none(),
-        None => return folders,
-    }
-    ui.ctx().request_repaint(); // the selection was drawn before it changed
     folders
 }
 
@@ -114,13 +109,14 @@ fn headers(ui: &mut egui::Ui, pane: &Pane, cmds: &mut Vec<Cmd>) {
     });
 }
 
-/// One entry in `rect`, with the texts of its other cells.
-fn row(ui: &egui::Ui, rect: Rect, e: &Entry, selected: bool, [size, date, kind]: [&str; 3]) -> egui::Response {
+/// Paints one entry in `rect`, with the texts of its other cells. The answer is what selects it:
+/// only the icon and the name, the rest of a row is empty space.
+fn row(ui: &egui::Ui, rect: Rect, id: egui::Id, e: &Entry, selected: bool, [size, date, kind]: [&str; 3]) -> Rect {
     let t = cur();
-    let id = ui.scope_id().with(&e.path);
-    // Only the icon and the name select: the rest of a row is empty space. How wide the name is, is
-    // known once it is laid out, so the row is filled as the pointer was in the frame before.
-    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    // How wide the name is, is known once it is laid out, so the row is filled as the pointer was
+    // in the frame before.
+    let before = ui.ctx().read_response(id);
+    let hovered = before.as_ref().is_some_and(|r| r.hovered());
     let fill = if selected { t.raised } else if hovered { t.surface } else { t.bg };
     if fill != t.bg {
         ui.painter().rect_filled(rect, 5.0, fill);
@@ -134,8 +130,8 @@ fn row(ui: &egui::Ui, rect: Rect, e: &Entry, selected: bool, [size, date, kind]:
     cell(ui, second, size, t.on(fill, t.subtle), true);
     cell(ui, third, date, t.on(fill, t.subtle), false);
     cell(ui, fourth, kind, t.on(fill, t.subtle), false);
-    // Not focusable: the arrow keys go through the rows, Tab past them.
-    let response = ui.interact(Rect::from_x_y_ranges(first.left()..=drawn.right(), rect.y_range()), id, Sense::CLICK);
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, format!("{name}, {size}, {date}, {kind}")));
-    if elided { response.on_hover_text(name) } else { response }
+    if elided && let Some(response) = before {
+        response.on_hover_text(name);
+    }
+    Rect::from_x_y_ranges(first.left()..=drawn.right(), rect.y_range())
 }

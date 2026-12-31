@@ -31,7 +31,18 @@ pub enum Cmd {
     SortBy(SortKey),
     /// What is selected.
     Open,
-    /// Back one level: the path field, then the selection.
+    /// The selected folder, in a tab of its own.
+    OpenInNewTab,
+    SelectAll,
+    /// What is selected is not, and the rest is.
+    Invert,
+    /// Asks for a pattern, and selects the names it fits.
+    SelectMatching,
+    /// Shows the field that filters the names.
+    Filter,
+    /// The menu of what is selected, or of the folder: at the focused item, for the keyboard.
+    ContextMenu,
+    /// Back one level: the path field, then the filter, then the selection. (An open menu closes itself.)
     Escape,
 }
 
@@ -39,6 +50,7 @@ pub enum Cmd {
 pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
     // Ctrl, Alt, Shift.
     const PLAIN: (bool, bool, bool) = (false, false, false);
+    const SHIFT: (bool, bool, bool) = (false, false, true);
     const CTRL: (bool, bool, bool) = (true, false, false);
     const CTRL_SHIFT: (bool, bool, bool) = (true, false, true);
     const ALT: (bool, bool, bool) = (false, true, false);
@@ -58,6 +70,11 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (CTRL, Key::Num0) => Cmd::ZoomReset,
         (CTRL, Key::H) => Cmd::ToggleHidden,
         (PLAIN, Key::Enter) => Cmd::Open,
+        (CTRL, Key::Enter) => Cmd::OpenInNewTab,
+        (CTRL, Key::A) => Cmd::SelectAll,
+        (CTRL_SHIFT, Key::A) => Cmd::Invert,
+        (CTRL, Key::I) => Cmd::Filter,
+        (PLAIN, Key::Menu) | (SHIFT, Key::F10) => Cmd::ContextMenu,
         (PLAIN, Key::Escape) => Cmd::Escape,
         _ => return None,
     })
@@ -94,6 +111,12 @@ mod tests {
             (Key::Z, CTRL | Modifiers::SHIFT, true, false),
             (Key::ArrowLeft, CTRL, true, false),
             (Key::L, CTRL, false, false),
+            (Key::I, CTRL, false, false), // the filter, from the path field too
+            (Key::Enter, CTRL, false, false),
+            (Key::Menu, NONE, true, true),
+            (Key::F10, Modifiers::SHIFT, false, false),
+            (Key::ArrowDown, NONE, true, true),
+            (Key::Space, NONE, true, true),
             (Key::Num0, CTRL, false, false),
             (Key::Plus, CTRL, false, false),
             (Key::ArrowLeft, ALT, false, false), // a word to egui, Back here
@@ -129,12 +152,18 @@ mod tests {
             (Key::Num0, CTRL, Cmd::ZoomReset),
             (Key::H, CTRL, Cmd::ToggleHidden),
             (Key::Enter, NONE, Cmd::Open),
+            (Key::Enter, CTRL, Cmd::OpenInNewTab),
+            (Key::A, CTRL, Cmd::SelectAll),
+            (Key::A, CTRL | Modifiers::SHIFT, Cmd::Invert),
+            (Key::I, CTRL, Cmd::Filter),
+            (Key::Menu, NONE, Cmd::ContextMenu),
+            (Key::F10, Modifiers::SHIFT, Cmd::ContextMenu),
             (Key::Escape, NONE, Cmd::Escape),
         ] {
             assert_eq!(for_key(key, mods), Some(cmd), "{key:?} {mods:?}");
         }
         // A bare letter is for the view, and a key with other modifiers is another key.
-        for (key, mods) in [(Key::L, NONE), (Key::H, NONE), (Key::ArrowLeft, NONE), (Key::ArrowLeft, CTRL), (Key::L, CTRL | ALT), (Key::Backspace, CTRL), (Key::Enter, ALT)] {
+        for (key, mods) in [(Key::L, NONE), (Key::H, NONE), (Key::ArrowLeft, NONE), (Key::ArrowLeft, CTRL), (Key::L, CTRL | ALT), (Key::Backspace, CTRL), (Key::Enter, ALT), (Key::A, NONE), (Key::I, CTRL | Modifiers::SHIFT), (Key::F10, NONE), (Key::ArrowDown, NONE), (Key::Space, NONE)] {
             assert_eq!(for_key(key, mods), None, "{key:?} {mods:?}");
         }
     }

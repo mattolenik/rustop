@@ -1,19 +1,21 @@
 //! The window: the toolbar on top, the status row at the bottom and the view between them; what
 //! the worker answers, and what each command does.
 
+mod items;
 mod list;
+mod menu;
 mod status;
 mod toolbar;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, PointerButton, Stroke, vec2};
 use rustop_common::dialog::files::{PathField, part};
+use rustop_common::dialog::frame;
 use rustop_common::{MARGIN, cur};
 
 use crate::args::Launch;
@@ -22,6 +24,7 @@ use crate::entry::{Entry, Kind};
 use crate::order::Sort;
 use crate::pane::{self, Pane};
 use crate::place::Place;
+use crate::watch::Watcher;
 use crate::worker::{self, Reply, Req};
 
 /// The window's size while it floats, and the least it can have then; tiled, sway decides.
@@ -35,9 +38,11 @@ const PAD: f32 = 8.0;
 const INSET: f32 = 4.0;
 /// How long a folder may take before that is said.
 const SLOW: Duration = Duration::from_millis(300);
+/// How long the status row says what just happened.
+const NEWS: Duration = Duration::from_secs(2);
 
 /// Where the view scrolls to when it is next drawn.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scroll {
     Stay,
     Top,
@@ -62,6 +67,17 @@ pub struct App {
     location: Option<PathField>,
     /// The worker is still looking what the path given at launch is.
     starting: bool,
+    /// The field that filters the names is shown.
+    filter: bool,
+    /// What just happened, for the status row, and when.
+    said: Option<(String, Instant)>,
+    /// Tells of changes in the folder shown, which is then read again.
+    watcher: Watcher,
+    changed: Receiver<PathBuf>,
+}
+
+fn filter_id() -> egui::Id {
+    egui::Id::unique("file-explorer filter")
 }
 
 impl App {
@@ -78,7 +94,14 @@ impl App {
         // shortcut: only the first path is shown, the others are for the tabs of Task 4.
         let path = launch.paths.into_iter().next();
         let place = Place::Folder(path.clone().unwrap_or_else(|| home.clone()));
-        let mut app = App { ctx, home, pane: Pane::new(place), requests, replies, asked: Instant::now(), counting: HashSet::new(), scroll: Scroll::Top, location: None, starting: false };
+        let (changes, changed) = channel();
+        let repaint = ctx.clone();
+        let watcher = Watcher::new(move |folder| {
+            // The window is gone if nobody takes it.
+            let _ = changes.send(folder.to_owned());
+            repaint.request_repaint();
+        });
+        let mut app = App { ctx, home, pane: Pane::new(place), requests, replies, asked: Instant::now(), counting: HashSet::new(), scroll: Scroll::Top, location: None, starting: false, filter: false, said: None, watcher, changed };
         match path {
             Some(path) if launch.select => match path.parent() {
                 Some(folder) => app.start(folder.into(), path.file_name().map(OsString::from)),
@@ -91,6 +114,7 @@ impl App {
             }
             None => app.list(),
         }
+        app.watch();
         app
     }
 
@@ -137,12 +161,34 @@ impl App {
                     self.go(Place::Folder(path.clone()));
                 }
             }
-            Cmd::Escape => {
-                if self.location.take().is_none() {
-                    self.pane.select_none();
-                }
+            // shortcut: these two do nothing yet: tabs are Task 4, the sheet that asks for the pattern Task 11.
+            Cmd::OpenInNewTab | Cmd::SelectMatching => {}
+            Cmd::SelectAll => self.pane.select_all(),
+            Cmd::Invert => self.pane.invert(),
+            Cmd::Filter => {
+                self.filter = true;
+                self.ctx.memory_mut(|m| m.request_focus(filter_id()));
             }
+            Cmd::ContextMenu => items::open_menu_at_focus(&self.ctx, &self.pane),
+            Cmd::Escape => match (self.location.take(), self.filter) {
+                (Some(_), _) => {}
+                (None, true) => {
+                    self.filter = false;
+                    self.pane.set_filter("");
+                }
+                (None, false) => self.pane.select_none(),
+            },
         }
+    }
+
+    /// For the status row, while it is news.
+    fn say(&mut self, what: String) {
+        self.said = Some((what, Instant::now()));
+    }
+
+    /// Watches the folder shown, and no other.
+    fn watch(&self) {
+        self.watcher.set(self.pane.place().folder().map(Path::to_owned).into_iter().collect());
     }
 
     fn ask(&self, req: Req) {
@@ -163,8 +209,10 @@ impl App {
 
     /// The pane shows another place.
     fn arrived(&mut self) {
-        (self.location, self.starting) = (None, false);
+        // The pane's filter is empty in another place, so its field goes too.
+        (self.location, self.starting, self.filter, self.said) = (None, false, false, None);
         self.scroll = Scroll::Top;
+        self.watch();
         self.list();
     }
 
@@ -194,14 +242,21 @@ impl App {
         self.arrived();
     }
 
-    /// Selects a name in the folder shown, once it is listed.
+    /// Selects a name in the folder shown, once it is listed: a hidden one is shown for it.
     fn select(&mut self, name: Option<OsString>) {
-        let (Some(name), Some(folder)) = (name, self.pane.place().folder()) else { return };
-        let path = folder.join(&name);
-        if name.as_bytes().starts_with(b".") {
-            self.pane.set_hidden(true);
+        if let (Some(name), Some(folder)) = (name, self.pane.place().folder()) {
+            self.pane.reveal(folder.join(name));
         }
-        self.pane.select_paths(&[path]);
+    }
+
+    /// The folder asked for is not there. One that was shown has gone away under the window, which
+    /// goes to the nearest above it that is left; one that never was is only a wrong path.
+    fn gone(&mut self, place: Place, error: String, nearest: PathBuf) {
+        if place != *self.pane.place() || self.pane.loading() || self.pane.error().is_some() {
+            return self.listed(&place, Err(error));
+        }
+        self.go(Place::Folder(nearest));
+        self.say(format!("{} is gone", place.title()));
     }
 
     /// Where a path leads: the one given at launch if `text` is empty, else the one typed.
@@ -238,6 +293,7 @@ impl App {
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
                 Reply::Listed(place, result) => self.listed(&place, result),
+                Reply::Gone(place, error, nearest) => self.gone(place, error, nearest),
                 Reply::Counted(dir, items) => self.pane.counted(&dir, items),
                 Reply::Completed(text, full, candidates) => {
                     if let Some(path) = &mut self.location {
@@ -246,6 +302,11 @@ impl App {
                 }
                 Reply::Found(text, result) => self.found(text, result),
             }
+        }
+        // The folder shown has changed: it is read again, once for all that was reported.
+        let folder = self.pane.place().folder();
+        if self.changed.try_iter().filter(|changed| Some(changed.as_path()) == folder).count() > 0 {
+            self.list();
         }
     }
 
@@ -300,11 +361,24 @@ impl App {
             }
         }
         // shortcut: every view is the list, until the icons of Task 5 and the columns of Task 14.
-        let scroll = std::mem::replace(&mut self.scroll, Scroll::Stay);
-        let folders = list::show(ui, &mut self.pane, scroll, cmds);
+        let folders = list::show(ui, &mut self.pane, &mut self.scroll, cmds);
         let new: Vec<PathBuf> = folders.into_iter().filter(|dir| self.counting.insert(dir.clone())).collect();
         if !new.is_empty() {
             self.ask(Req::Count(new));
+        }
+    }
+}
+
+impl App {
+    /// The field over the view: only the names that contain what is in it are listed.
+    fn filter_field(&mut self, ui: &mut egui::Ui) {
+        let mut text = self.pane.filter().to_owned();
+        frame::outline(ui);
+        // As the path field.
+        let field = egui::TextEdit::singleline(&mut text).id(filter_id()).hint_text("Filter: names that contain this; * and ? stand for anything").margin(vec2(8.0, 5.0)).min_size(vec2(0.0, toolbar::HEIGHT)).align(egui::Align2::LEFT_CENTER);
+        if ui.add(field.desired_width(f32::INFINITY)).changed() {
+            self.pane.set_filter(&text);
+            self.scroll = Scroll::Top;
         }
     }
 }
@@ -336,17 +410,31 @@ impl App {
         self.keys();
         let t = cur();
         let mut cmds = Vec::new();
+        let more = menu::main(self);
+        if self.said.as_ref().is_some_and(|(_, when)| when.elapsed() >= NEWS) {
+            self.said = None;
+        }
+        if let Some((_, when)) = &self.said {
+            ui.ctx().request_repaint_after(NEWS.saturating_sub(when.elapsed())); // to take it away
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.bg)).show(ui, |ui| {
             let all = ui.max_rect();
             let (top, rest) = all.split_top_bottom_at_y(all.top() + toolbar::HEIGHT + 2.0 * PAD);
-            let (middle, bottom) = rest.split_top_bottom_at_y((rest.bottom() - status::HEIGHT).max(rest.top()));
-            part(ui, "toolbar", top.shrink2(vec2(MARGIN, PAD)), |ui| toolbar::show(ui, &self.pane, &self.home, &mut self.location, &mut cmds));
-            part(ui, "view", middle.shrink2(vec2(INSET, 0.0)), |ui| self.view(ui, &mut cmds));
-            part(ui, "status", bottom, |ui| status::show(ui, &self.pane));
+            let (mut middle, bottom) = rest.split_top_bottom_at_y((rest.bottom() - status::HEIGHT).max(rest.top()));
+            part(ui, "toolbar", top.shrink2(vec2(MARGIN, PAD)), |ui| toolbar::show(ui, &self.pane, &self.home, &mut self.location, &more, &mut cmds));
             let line = Stroke::new(1.0, t.surface);
             ui.painter().hline(all.x_range(), middle.top(), line);
             ui.painter().hline(all.x_range(), middle.bottom(), line);
+            if self.filter {
+                let field;
+                (field, middle) = middle.split_top_bottom_at_y((middle.top() + toolbar::HEIGHT + 2.0 * PAD).min(middle.bottom()));
+                part(ui, "filter", field.shrink2(vec2(MARGIN, PAD)), |ui| self.filter_field(ui));
+            }
+            part(ui, "view", middle.shrink2(vec2(INSET, 0.0)), |ui| self.view(ui, &mut cmds));
+            part(ui, "status", bottom, |ui| status::show(ui, &self.pane, self.said.as_ref().map(|(what, _)| what.as_str())));
         });
+        // Over everything, and after the view, which asks for it.
+        items::menu(ui, |ui, on_item| menu::show(ui, &menu::context(self, on_item), &mut cmds));
         if !cmds.is_empty() {
             ui.ctx().request_repaint(); // what they change was drawn before
         }
@@ -360,7 +448,8 @@ mod tests {
     use eframe::egui::{Key, Modifiers};
     use std::fs;
 
-    /// A window without a screen, in a home of its own with `sub/` (`deep/`, `f.txt`, `.dot`) and `a.txt`.
+    /// A window without a screen, in a home of its own with `sub/` (`deep/`, `f.txt`, `.dot`) and
+    /// `a.txt`; in `sub/deep/`, `listed`, which its `.hidden` file names, and `broken`, a link to nowhere.
     struct Window {
         app: App,
         home: PathBuf,
@@ -378,9 +467,11 @@ mod tests {
             let home = std::env::temp_dir().join(format!("file-explorer-ui-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&home);
             fs::create_dir_all(home.join("sub/deep")).unwrap();
-            for file in ["a.txt", "sub/f.txt", "sub/.dot"] {
+            for file in ["a.txt", "sub/f.txt", "sub/.dot", "sub/deep/listed"] {
                 fs::write(home.join(file), "").unwrap();
             }
+            fs::write(home.join("sub/deep/.hidden"), "listed\n").unwrap();
+            std::os::unix::fs::symlink("nowhere", home.join("sub/deep/broken")).unwrap();
             let launch = crate::args::parse(args.iter().map(OsString::from), &home);
             let mut window = Window { app: App::with(egui::Context::default(), home.clone(), launch), home, time: 0.0 };
             window.settle();
@@ -427,6 +518,21 @@ mod tests {
             self.draw(Vec::new(), Modifiers::NONE);
         }
 
+        /// Letters typed.
+        fn type_text(&mut self, text: &str) {
+            self.draw(vec![Event::Text(text.into())], Modifiers::NONE);
+            self.draw(Vec::new(), Modifiers::NONE);
+        }
+
+        /// The names listed.
+        fn names(&self) -> Vec<String> {
+            self.app.pane.entries().iter().map(|e| e.name.to_string_lossy().into_owned()).collect()
+        }
+
+        fn menu_open(&self) -> bool {
+            egui::Popup::is_any_open(&self.app.ctx)
+        }
+
         /// The folder shown, from home on, and the names selected in it.
         fn shown(&self) -> (String, Vec<String>) {
             let pane = &self.app.pane;
@@ -452,8 +558,14 @@ mod tests {
         w.run(Cmd::Back);
         assert_eq!(w.shown(), at("sub", &["f.txt"]));
         assert_eq!(Window::new("select", &["--select", "sub"]).shown(), at("", &["sub"]));
-        // A hidden one is shown to be selected.
-        assert_eq!(Window::new("hidden", &["sub/.dot"]).shown(), at("sub", &[".dot"]));
+        // A hidden one is shown to be selected: hidden by its dot, or by the folder's `.hidden` file.
+        let w = Window::new("hidden", &["sub/.dot"]);
+        assert_eq!((w.shown(), w.app.pane.hidden()), (at("sub", &[".dot"]), true));
+        let w = Window::new("listed", &["sub/deep/listed"]);
+        assert_eq!((w.shown(), w.app.pane.hidden()), (at("sub/deep", &["listed"]), true));
+        // A link that leads nowhere is an item of its folder like any other.
+        let w = Window::new("broken", &["sub/deep/broken"]);
+        assert_eq!((w.shown(), w.app.pane.hidden(), w.app.pane.error()), (at("sub/deep", &["broken"]), false, None));
         let w = Window::new("missing", &["nope/x"]);
         assert_eq!((w.shown(), w.app.pane.error().is_some()), (at("nope/x", &[]), true));
     }
@@ -497,9 +609,25 @@ mod tests {
         assert_eq!(w.shown(), at("sub/deep", &[]));
         typed(&mut w, "../f.txt");
         assert_eq!((w.shown(), w.app.location.is_none()), (at("sub", &["f.txt"]), true));
+        // One hidden by the folder's `.hidden` file is shown for it, and a broken link is found.
+        for name in ["broken", "listed"] {
+            w.run(Cmd::EditLocation);
+            typed(&mut w, &format!("deep/{name}"));
+            assert_eq!((w.shown(), w.app.pane.hidden()), (at("sub/deep", &[name]), name == "listed"));
+            w.run(Cmd::Up);
+        }
+        // Back and Forward select again what had the focus.
+        w.run(Cmd::Back);
+        assert_eq!(w.shown(), at("sub/deep", &["listed"]));
+        w.run(Cmd::Back);
+        w.run(Cmd::Back);
+        assert_eq!(w.shown(), at("sub/deep", &["broken"]));
+        w.run(Cmd::Jump(3));
+        assert_eq!(w.shown(), at("sub", &["deep"]));
+        w.run(Cmd::ToggleHidden);
         // An answer for a path that was given up is dropped.
         w.app.found("~".into(), Ok((w.home.clone(), None)));
-        assert_eq!(w.shown(), at("sub", &["f.txt"]));
+        assert_eq!(w.shown(), at("sub", &["deep"]));
 
         w.run(Cmd::SortBy(crate::order::SortKey::Size));
         w.run(Cmd::SortBy(crate::order::SortKey::Size));
@@ -544,7 +672,7 @@ mod tests {
         w.press(CTRL, Key::Plus);
         assert_eq!((text(&w).as_deref(), zoom(&w)), (Some(&whole[..whole.len() - 2]), (pane::ZOOM + 1, 1.0)));
         w.press(ALT, Key::ArrowRight); // Forward, and no word to the right
-        assert_eq!((text(&w), w.shown()), (None, at("", &[])));
+        assert_eq!((text(&w), w.shown()), (None, at("", &["sub"])));
 
         // Escape goes back one level at a time: the field, then the selection.
         w.app.pane.click(0, Default::default());
@@ -553,5 +681,140 @@ mod tests {
         assert_eq!((text(&w), w.shown()), (None, at("", &["sub"])));
         w.press(NONE, Key::Escape);
         assert_eq!(w.shown(), at("", &[]));
+    }
+    #[test]
+    fn selecting_with_the_keys_the_filter_and_escape() {
+        const NONE: Modifiers = Modifiers::NONE;
+        const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        const SHIFT: Modifiers = Modifiers::SHIFT;
+        let mut w = Window::new("selecting", &[]);
+        for name in ["b.txt", "c.rs", "d.rs"] {
+            fs::write(w.home.join(name), "").unwrap();
+        }
+        w.wait(|app| app.pane.entries().len() == 5); // the folder is watched, or else read again
+        assert_eq!(w.names(), ["sub", "a.txt", "b.txt", "c.rs", "d.rs"]);
+        w.draw(Vec::new(), NONE);
+
+        // The view's keys go through the list to the items.
+        w.press(NONE, Key::ArrowDown);
+        w.press(SHIFT, Key::ArrowDown);
+        w.press(SHIFT, Key::ArrowDown);
+        assert_eq!(w.shown(), at("", &["sub", "a.txt", "b.txt"]));
+        w.press(CTRL, Key::ArrowDown);
+        w.press(NONE, Key::Space);
+        assert_eq!(w.shown(), at("", &["sub", "a.txt", "b.txt", "c.rs"]));
+        w.press(CTRL | SHIFT, Key::A);
+        assert_eq!(w.shown(), at("", &["d.rs"]));
+        w.press(CTRL, Key::A);
+        assert_eq!(w.shown().1.len(), 5);
+        w.type_text("c");
+        assert_eq!(w.shown(), at("", &["c.rs"]));
+
+        // The filter: its field has the keyboard, and the names that pass are left.
+        w.press(CTRL, Key::I);
+        assert!(w.app.filter);
+        w.type_text("*.rs");
+        assert_eq!((w.app.pane.filter(), w.names(), w.shown()), ("*.rs", vec!["c.rs".into(), "d.rs".into()], at("", &["c.rs"])));
+        w.press(NONE, Key::ArrowDown); // the field's, not the view's
+        assert_eq!(w.shown(), at("", &["c.rs"]));
+        w.type_text("x");
+        assert!(w.names().is_empty());
+
+        // Escape, a level at a time: the path field, the filter, the selection.
+        w.press(CTRL, Key::L);
+        w.press(NONE, Key::Escape);
+        assert_eq!((w.app.location.is_none(), w.app.filter, w.app.pane.filter()), (true, true, "*.rsx"));
+        w.press(NONE, Key::Escape);
+        assert_eq!((w.app.filter, w.app.pane.filter(), w.names().len(), w.shown()), (false, "", 5, at("", &["c.rs"])));
+        w.press(NONE, Key::Escape);
+        assert_eq!(w.shown(), at("", &[]));
+
+        // The filter goes with the place.
+        w.press(CTRL, Key::I);
+        w.type_text("s");
+        w.app.pane.click(0, Default::default());
+        w.run(Cmd::Open);
+        assert_eq!((w.shown(), w.app.filter, w.app.pane.filter()), (at("sub", &[]), false, ""));
+    }
+
+    #[test]
+    fn the_menus() {
+        const NONE: Modifiers = Modifiers::NONE;
+        let labels = |items: &[menu::MenuItem]| -> Vec<String> {
+            let label = |item: &menu::MenuItem| match item {
+                menu::MenuItem::Cmd { label, enabled, on, .. } => format!("{label}{}{}", if *enabled { "" } else { " (off)" }, on.map_or("", |on| if on { " ✓" } else { " ·" })),
+                menu::MenuItem::Separator => "-".into(),
+                menu::MenuItem::Sub(label, items) => format!("{label} ▸ {}", items.len()),
+            };
+            items.iter().map(label).collect()
+        };
+        let mut w = Window::new("menus", &[]);
+        assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸ 4"]);
+        w.app.pane.click(0, Default::default());
+        assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab (off)"]);
+        w.app.pane.click(1, Default::default()); // a file
+        assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)"]);
+        w.run(Cmd::ToggleHidden);
+        w.run(Cmd::SortBy(crate::order::SortKey::Size));
+        assert_eq!(labels(&menu::main(&w.app)), ["Sort by ▸ 4", "Show hidden files ✓", "Filter…", "-", "Select all", "Invert selection", "Select matching… (off)", "-", "Reload"]);
+        let menu::MenuItem::Sub(_, by) = &menu::main(&w.app)[0] else { panic!("no Sort by") };
+        assert_eq!(labels(by), ["Name ·", "Size ✓", "Modified ·", "Kind ·"]);
+
+        // From the keyboard it opens, takes the keys while it is open, and Escape closes it and nothing else.
+        w.draw(Vec::new(), NONE);
+        w.press(Modifiers::SHIFT, Key::F10);
+        assert!(w.menu_open());
+        w.press(NONE, Key::Backspace); // Back, were it not open
+        w.press(NONE, Key::Escape);
+        assert_eq!((w.menu_open(), w.shown()), (false, at("", &["a.txt"])));
+        w.press(NONE, Key::Menu);
+        assert!(w.menu_open());
+    }
+
+    #[test]
+    fn a_change_in_the_folder_shown_is_listed_by_itself() {
+        let mut w = Window::new("watched", &["sub"]);
+        w.app.pane.click(1, Default::default());
+        assert_eq!(w.shown(), at("sub", &["f.txt"]));
+        std::thread::sleep(Duration::from_millis(200)); // the watch is asked for, and in place a moment later
+        fs::write(w.home.join("sub/a new one"), "").unwrap();
+        w.wait(|app| app.pane.entries().len() == 3);
+        assert_eq!((w.names(), w.shown()), (vec!["deep".into(), "a new one".into(), "f.txt".into()], at("sub", &["f.txt"])));
+        fs::remove_file(w.home.join("sub/a new one")).unwrap();
+        w.wait(|app| app.pane.entries().len() == 2);
+        assert_eq!(w.shown(), at("sub", &["f.txt"]));
+        // Another folder is no longer watched once it is left.
+        w.run(Cmd::Up);
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(w.home.join("sub/unseen"), "").unwrap();
+        fs::write(w.home.join("seen"), "").unwrap();
+        w.wait(|app| app.pane.entries().len() == 3);
+        assert_eq!(w.shown(), at("", &["sub"]));
+    }
+
+    #[test]
+    fn a_folder_that_goes_away_or_may_no_longer_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut w = Window::new("gone", &[]);
+        w.run(Cmd::Go(Place::Folder(w.home.join("sub/deep"))));
+        std::thread::sleep(Duration::from_millis(200));
+        // Its permissions are taken: the error is in the view, and it is still the place shown.
+        let deep = w.home.join("sub/deep");
+        fs::set_permissions(&deep, fs::Permissions::from_mode(0o000)).unwrap();
+        w.wait(|app| app.pane.error().is_some());
+        assert_eq!((w.shown(), w.app.said.is_none()), (at("sub/deep", &[]), true));
+        fs::set_permissions(&deep, fs::Permissions::from_mode(0o755)).unwrap();
+        w.wait(|app| app.pane.error().is_none());
+        // It is deleted with the folder it is in: the nearest one left is shown, and the status row says why.
+        fs::remove_dir_all(w.home.join("sub")).unwrap();
+        w.wait(|app| app.said.is_some());
+        w.settle();
+        assert_eq!((w.shown(), w.app.said.as_ref().map(|(what, _)| what.as_str())), (at("", &[]), Some("deep is gone")));
+        assert_eq!(w.names(), ["a.txt"]);
+        // Back to it is a wrong path like any other, and stays one when it is read again.
+        w.run(Cmd::Back);
+        assert_eq!((w.shown(), w.app.pane.error().is_some()), (at("sub/deep", &[]), true));
+        w.run(Cmd::Reload);
+        assert_eq!((w.shown(), w.app.pane.error().is_some(), w.app.said.is_none()), (at("sub/deep", &[]), true, true));
     }
 }

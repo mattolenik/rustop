@@ -45,9 +45,9 @@ pub struct Pane {
     /// Which of the five icon sizes, from the smallest.
     pub zoom: usize,
     place: Place,
-    /// The nearest place is the last, in both.
-    back: Vec<Place>,
-    forward: Vec<Place>,
+    /// Each place with the entry that had the focus when it was left; the nearest is the last, in both.
+    back: Vec<(Place, Option<PathBuf>)>,
+    forward: Vec<(Place, Option<PathBuf>)>,
     loading: bool,
     error: Option<String>,
     /// The entries shown, in order.
@@ -71,8 +71,11 @@ pub struct Pane {
     anchor: Option<usize>,
     /// What was selected when the rubber band began, while there is one.
     band: Option<HashSet<PathBuf>>,
-    /// To be selected once listed.
+    /// To be selected once listed, and how many of them the last listing had.
     pending: Vec<PathBuf>,
+    found: usize,
+    /// Hidden files are shown if one of them is to be selected.
+    reveal: bool,
     /// What was typed to find a name, and when last.
     typed: Option<(String, Instant)>,
 }
@@ -102,6 +105,8 @@ impl Pane {
             anchor: None,
             band: None,
             pending: Vec::new(),
+            found: 0,
+            reveal: false,
             typed: None,
         }
     }
@@ -113,7 +118,8 @@ impl Pane {
     /// Shows another place, which is empty until `loaded`.
     pub fn go(&mut self, place: Place) {
         if place != self.place {
-            self.back.push(std::mem::replace(&mut self.place, place));
+            let focus = self.focused_path();
+            self.back.push((std::mem::replace(&mut self.place, place), focus));
             if self.back.len() > HISTORY {
                 self.back.remove(0);
             }
@@ -140,22 +146,33 @@ impl Pane {
     }
 
     /// The places Back and Forward lead to, the nearest last in both.
-    pub fn history(&self) -> (&[Place], &[Place]) {
-        (&self.back, &self.forward)
+    pub fn history(&self) -> (Vec<&Place>, Vec<&Place>) {
+        fn places(way: &[(Place, Option<PathBuf>)]) -> Vec<&Place> {
+            way.iter().map(|(place, _)| place).collect()
+        }
+        (places(&self.back), places(&self.forward))
     }
 
-    /// Several steps at once, back if negative; none if there are not as many.
+    /// Several steps at once, back if negative; none if there are not as many. What had the focus
+    /// when the place was left is selected once it is listed.
     pub fn jump(&mut self, steps: isize) -> bool {
+        let mut focus = self.focused_path();
         let (from, to) = if steps < 0 { (&mut self.back, &mut self.forward) } else { (&mut self.forward, &mut self.back) };
         let n = steps.unsigned_abs();
         if n == 0 || n > from.len() {
             return false;
         }
-        for place in from.drain(from.len() - n..).rev() {
-            to.push(std::mem::replace(&mut self.place, place));
+        for (place, was) in from.drain(from.len() - n..).rev() {
+            to.push((std::mem::replace(&mut self.place, place), focus));
+            focus = was;
         }
         self.arrive();
+        self.pending.extend(focus);
         true
+    }
+
+    fn focused_path(&self) -> Option<PathBuf> {
+        Some(self.entries.get(self.focus?)?.path.clone())
     }
 
     fn arrive(&mut self) {
@@ -193,10 +210,14 @@ impl Pane {
                 Vec::new()
             }
         };
-        if !self.selected.is_empty() || !self.counts.is_empty() {
+        if !self.selected.is_empty() || !self.counts.is_empty() || self.band.is_some() {
             let there: HashSet<&Path> = entries.iter().map(|e| e.path.as_path()).collect();
             self.selected.retain(|path| there.contains(path.as_path()));
             self.counts.retain(|path, _| there.contains(path.as_path()));
+            // What was selected when a rubber band began, too: the band puts it back.
+            if let Some(before) = &mut self.band {
+                before.retain(|path| there.contains(path.as_path()));
+            }
         }
         self.arrange(Some(entries), true);
         self.select_pending();
@@ -270,11 +291,14 @@ impl Pane {
     }
 
     /// Lists these entries, or again the ones there are, with the focus and the anchor on the
-    /// entries they were on. Without `sort` they are in order already.
+    /// entries they were on. If the focused one is not in a new listing the focus stays where it
+    /// was in the list, so that the keys go on from there. Without `sort` they are in order already.
     // shortcut: sorts on the caller's thread, for as long as the `huge` test prints; sort in the worker first if that is felt.
     fn arrange(&mut self, new: Option<Vec<Entry>>, sort: bool) {
         let path = |i: Option<usize>| Some(self.entries.get(i?)?.path.clone());
         let (focus, anchor) = (path(self.focus), path(self.anchor));
+        // Only where the entry is gone: one that is hidden or filtered out has no place to keep.
+        let place = self.focus.filter(|_| new.is_some());
 
         let old = self.ranks.drain(..).zip(self.entries.drain(..)).chain(self.rest.drain(..));
         let mut all = new.unwrap_or_else(|| {
@@ -312,7 +336,8 @@ impl Pane {
         }
 
         let find = |path: Option<PathBuf>| path.and_then(|p| self.entries.iter().position(|e| e.path.as_os_str() == p.as_os_str()));
-        (self.focus, self.anchor) = (find(focus), find(anchor));
+        let last = self.entries.len().checked_sub(1);
+        (self.focus, self.anchor) = (find(focus).or(place.min(last)), find(anchor));
     }
 
     /// Plain: only this one. Ctrl: this one on or off. Shift: from the anchor to this one, with
@@ -416,18 +441,37 @@ impl Pane {
 
     /// Selects only these, as soon as a listing has them; until then the selection stays.
     pub fn select_paths(&mut self, paths: &[PathBuf]) {
+        self.chosen();
         self.pending = paths.to_vec();
         self.select_pending();
     }
 
+    /// Selects this one once it is listed, and shows hidden files if it is one of them: a path
+    /// that was typed or given, which is to be seen.
+    pub fn reveal(&mut self, path: PathBuf) {
+        self.chosen();
+        (self.pending, self.reveal) = (vec![path], true);
+        self.select_pending();
+    }
+
     fn select_pending(&mut self) {
-        let wanted: HashSet<PathBuf> = self.pending.iter().cloned().collect();
-        if !self.entries.iter().any(|e| wanted.contains(&e.path)) {
+        if self.pending.is_empty() {
             return;
         }
-        let pending = std::mem::take(&mut self.pending);
-        if self.select_only(|e| wanted.contains(&e.path)) < wanted.len() {
-            self.pending = pending; // the rest may be in the next listing
+        let wanted: HashSet<PathBuf> = self.pending.iter().cloned().collect();
+        if self.reveal && !self.hidden && self.rest.iter().any(|(_, e)| e.hidden && wanted.contains(&e.path)) {
+            self.set_hidden(true);
+        }
+        // Only when a listing has more of them than the last: one that never comes (it is hidden,
+        // filtered out or was never made) must not select the others again with every reload.
+        let found = self.entries.iter().filter(|e| wanted.contains(&e.path)).count();
+        if found <= self.found {
+            return;
+        }
+        let (pending, reveal) = (std::mem::take(&mut self.pending), self.reveal);
+        self.select_only(|e| wanted.contains(&e.path));
+        if found < pending.len() {
+            (self.pending, self.found, self.reveal) = (pending, found, reveal); // the rest may be in the next listing
         }
     }
 
@@ -445,12 +489,19 @@ impl Pane {
     fn chosen(&mut self) {
         self.band = None;
         self.pending.clear();
+        (self.found, self.reveal) = (0, false);
+    }
+
+    /// Whether a letter typed now adds to a name being typed.
+    pub fn typing(&self, now: Instant) -> bool {
+        self.typed.as_ref().is_some_and(|(_, last)| now.duration_since(*last) <= TYPING)
     }
 
     /// Selects the first name that starts with what was typed, in any case; letters less than a
     /// second apart add up.
     pub fn type_ahead(&mut self, typed: &str, now: Instant) -> Option<usize> {
-        let before = self.typed.take().filter(|(_, last)| now.duration_since(*last) <= TYPING);
+        let adds = self.typing(now);
+        let before = self.typed.take().filter(|_| adds);
         let text = before.map_or_else(String::new, |(text, _)| text) + &typed.to_lowercase();
         let starts = |name: &OsStr| name.to_string_lossy().to_lowercase().starts_with(&text);
         let found = self.entries.iter().position(|e| starts(&e.name));
@@ -507,12 +558,12 @@ mod tests {
         assert_eq!(p.place(), &folder("/a"));
         assert!(p.forward());
         assert_eq!(p.place(), &folder("/b"));
-        assert_eq!(p.history(), (&[folder("/a")][..], &[folder("/c")][..]));
+        assert_eq!(p.history(), (vec![&folder("/a")], vec![&folder("/c")]));
         p.set_filter("x");
         p.go(folder("/d"));
         assert_eq!((p.filter(), p.loading()), ("", true));
         assert!(!p.forward());
-        assert_eq!(p.history(), (&[folder("/a"), folder("/b")][..], &[][..]));
+        assert_eq!(p.history(), (vec![&folder("/a"), &folder("/b")], vec![]));
         assert!(!p.jump(-3) && !p.jump(0) && p.jump(-2));
         assert_eq!(p.place(), &folder("/a"));
         assert!(p.jump(2));
@@ -521,7 +572,7 @@ mod tests {
             p.go(folder(&format!("/{i}")));
         }
         assert_eq!(p.history().0.len(), 100);
-        assert_eq!(p.history().0[99], folder("/148"));
+        assert_eq!(p.history().0[99], &folder("/148"));
     }
 
     #[test]
@@ -533,6 +584,38 @@ mod tests {
         assert_eq!((p.selected(), p.focused()), (vec![1], Some(1)));
         assert!(p.up() && !p.up());
         assert_eq!(p.place(), &folder("/"));
+    }
+
+    #[test]
+    fn back_and_forward_select_what_had_the_focus() {
+        let (d, b, e) = (folder("/d"), folder("/d/b"), folder("/e"));
+        let sub = |names: &[&str]| names.iter().map(|name| Entry::bare(Path::new("/d/b").join(name), Kind::File)).collect::<Vec<_>>();
+        let mut p = pane(&["a/", "b/", "c"]);
+        p.click(1, NONE);
+        p.go(b.clone());
+        p.loaded(&b, Ok(sub(&["x", "y"])));
+        p.click(1, NONE);
+        p.go(e.clone());
+        p.loaded(&e, Ok(Vec::new()));
+        assert!(p.back());
+        p.loaded(&b, Ok(sub(&["x", "y"])));
+        assert_eq!((p.selected(), p.focused()), (vec![1], Some(1)));
+        assert!(p.back());
+        p.loaded(&d, Ok(files(&["a/", "b/", "c"])));
+        assert_eq!((p.selected_paths(), p.focused()), (vec![PathBuf::from("/d/b")], Some(1)));
+        // Several steps at once: each place keeps its own.
+        assert!(p.jump(2));
+        p.loaded(&e, Ok(Vec::new()));
+        assert!(p.jump(-2));
+        p.loaded(&d, Ok(files(&["a/", "b/", "c", "new"])));
+        assert_eq!(p.selected_paths(), [Path::new("/d/b")]);
+        assert!(p.forward());
+        p.loaded(&b, Ok(sub(&["w", "x", "y"])));
+        assert_eq!(p.selected_paths(), [Path::new("/d/b/y")]);
+        // Where nothing had the focus, nothing is selected.
+        assert!(p.forward());
+        p.loaded(&e, Ok(files(&["q"])));
+        assert_eq!((p.selected(), p.focused()), (vec![], None));
     }
 
     #[test]
@@ -553,10 +636,35 @@ mod tests {
         p.click(2, SHIFT); // from the anchor, d
         assert_eq!(p.selected(), [2, 3]);
         p.loaded(&folder("/d"), Ok(files(&["a", "d"])));
-        assert_eq!((p.selected(), p.focused()), (vec![1], None));
+        assert_eq!(p.selected(), [1]);
         // What was gone is not selected when it comes back.
         p.loaded(&folder("/d"), Ok(files(&["c", "d"])));
         assert_eq!(p.selected_paths(), [Path::new("/d/d")]);
+    }
+
+    #[test]
+    fn the_focus_stays_in_place_when_its_entry_goes() {
+        let mut p = pane(&["a", "b", "c", "d"]);
+        p.click(1, NONE);
+        p.loaded(&folder("/d"), Ok(files(&["a", "c", "d"]))); // b was deleted
+        assert_eq!((p.selected(), p.focused()), (vec![], Some(1)));
+        p.step(1, NONE); // goes on from there, not from the top
+        assert_eq!(p.selected_paths(), [Path::new("/d/d")]);
+        p.loaded(&folder("/d"), Ok(files(&["a", "c"])));
+        assert_eq!(p.focused(), Some(1), "not past the end");
+        p.loaded(&folder("/d"), Ok(Vec::new()));
+        assert_eq!(p.focused(), None);
+        // One that is only filtered out leaves no focus on another.
+        let mut p = pane(&["a", "b", "c"]);
+        p.click(1, NONE);
+        p.set_filter("c");
+        assert_eq!(p.focused(), None);
+        // A range does not start where nothing is any more.
+        let mut p = pane(&["a", "b", "c", "d"]);
+        p.click(0, NONE);
+        p.loaded(&folder("/d"), Ok(files(&["b", "c", "d"])));
+        p.click(2, SHIFT);
+        assert_eq!(p.selected(), [0, 1, 2], "from where the focus is");
     }
 
     #[test]
@@ -634,6 +742,18 @@ mod tests {
     }
 
     #[test]
+    fn a_reload_during_a_band_forgets_what_is_gone() {
+        let mut p = pane(&["a", "b", "c"]);
+        p.click(0, NONE);
+        p.band(&[2], true);
+        assert_eq!(p.selected(), [0, 2]);
+        p.loaded(&folder("/d"), Ok(files(&["b", "c"])));
+        p.loaded(&folder("/d"), Ok(files(&["a", "b", "c"])));
+        p.band(&[1], true); // the same band, drawn on
+        assert_eq!(p.selected_paths(), [Path::new("/d/b")], "a was gone, and is not selected for having come back");
+    }
+
+    #[test]
     fn all_none_invert_and_matching() {
         let mut p = pane(&["a.rs", "b.txt", "C.RS"]);
         p.click(1, NONE);
@@ -668,11 +788,50 @@ mod tests {
     }
 
     #[test]
+    fn a_path_that_never_comes_selects_once() {
+        let mut p = pane(&["a", "b", "c"]);
+        p.select_paths(&["/d/b".into(), "/d/never".into()]);
+        assert_eq!((p.selected(), p.focused()), (vec![1], Some(1)));
+        p.step(1, CTRL); // the focus alone
+        for _ in 0..2 {
+            p.loaded(&folder("/d"), Ok(files(&["a", "b", "c"])));
+            assert_eq!((p.selected(), p.focused()), (vec![1], Some(2)), "a reload that finds no more of them changes nothing");
+        }
+        // Not before there are more of them than were found.
+        p.loaded(&folder("/d"), Ok(files(&["a", "c"])));
+        p.loaded(&folder("/d"), Ok(files(&["a", "b", "c"])));
+        assert_eq!((p.selected(), p.focused()), (vec![], Some(2)));
+        p.loaded(&folder("/d"), Ok(files(&["a", "b", "c", "never"])));
+        assert_eq!((p.selected(), p.focused()), (vec![1, 3], Some(1)));
+    }
+
+    #[test]
+    fn reveal_shows_a_hidden_one() {
+        // Hidden by its dot, or by the folder's `.hidden` list.
+        let listed = || vec![Entry { hidden: true, ..Entry::bare("/d/listed".into(), Kind::File) }, Entry::bare("/d/.dot".into(), Kind::File), Entry::bare("/d/a".into(), Kind::File)];
+        for name in [".dot", "listed"] {
+            let mut p = Pane::new(folder("/d"));
+            p.reveal(Path::new("/d").join(name));
+            p.loaded(&folder("/d"), Ok(listed()));
+            assert_eq!((p.hidden(), p.selected_paths()), (true, vec![Path::new("/d").join(name)]), "{name}");
+        }
+        // One that is not hidden turns nothing on, and neither does a plain selection of a hidden one.
+        let mut p = Pane::new(folder("/d"));
+        p.reveal("/d/a".into());
+        p.loaded(&folder("/d"), Ok(listed()));
+        assert_eq!((p.hidden(), shown(&p), p.selected()), (false, vec!["a"], vec![0]));
+        p.select_paths(&["/d/listed".into()]);
+        p.loaded(&folder("/d"), Ok(listed()));
+        assert_eq!((p.hidden(), p.selected()), (false, vec![0]));
+    }
+
+    #[test]
     fn type_ahead() {
         let mut p = pane(&["alpha", "README", "rust"]);
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
         assert_eq!(p.type_ahead("r", at(0)), Some(1));
+        assert!(p.typing(at(900)) && !p.typing(at(1100)));
         assert_eq!(p.type_ahead("u", at(500)), Some(2));
         assert_eq!(p.type_ahead("re", at(2000)), Some(1));
         assert_eq!(p.type_ahead("a", at(2900)), Some(1));

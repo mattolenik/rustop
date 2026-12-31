@@ -10,7 +10,7 @@ use eframe::egui;
 use rustop_common::dialog::files::{Model, find};
 
 use crate::entry::{self, Entry};
-use crate::place::Place;
+use crate::place::{Place, nearest_existing};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Req {
@@ -25,6 +25,8 @@ pub enum Req {
 
 pub enum Reply {
     Listed(Place, Result<Vec<Entry>, String>),
+    /// In place of a listing: the folder is not there. What the system says, and the nearest folder above it that is.
+    Gone(Place, String, PathBuf),
     /// One for each folder that could be counted.
     Counted(PathBuf, u64),
     /// For the text that was asked about: what it completed to, and the candidates.
@@ -57,11 +59,16 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
                 let reply = match req {
                     Req::List(place) => {
                         counting.clear(); // they were another listing's
-                        let result = match &place {
-                            Place::Folder(dir) => entry::list(dir).map_err(|e| e.to_string()),
-                            _ => Err("not built yet".into()),
-                        };
-                        Reply::Listed(place, result)
+                        match &place {
+                            Place::Folder(dir) => match entry::list(dir) {
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                    let nearest = nearest_existing(dir);
+                                    Reply::Gone(place, e.to_string(), nearest)
+                                }
+                                result => Reply::Listed(place, result.map_err(|e| e.to_string())),
+                            },
+                            _ => Reply::Listed(place, Err("not built yet".into())),
+                        }
                     }
                     Req::Count(dirs) => {
                         counting.extend(dirs);
@@ -143,7 +150,10 @@ mod tests {
         let Reply::Listed(place, Ok(mut entries)) = ask(Req::List(Place::Folder(dir.clone()))) else { panic!("no listing") };
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         assert_eq!((place, entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>()), (Place::Folder(dir.clone()), vec![OsString::from("a"), "sub".into()]));
-        let Reply::Listed(Place::Folder(_), Err(_)) = ask(Req::List(Place::Folder(dir.join("missing")))) else { panic!("a listing of nothing") };
+        let Reply::Gone(place, _, nearest) = ask(Req::List(Place::Folder(dir.join("missing/deeper")))) else { panic!("a listing of nothing") };
+        assert_eq!((place, nearest), (Place::Folder(dir.join("missing/deeper")), dir.clone()));
+        // A file is no folder, but it is there.
+        let Reply::Listed(Place::Folder(_), Err(_)) = ask(Req::List(Place::Folder(dir.join("a")))) else { panic!("a file was listed") };
         let Reply::Listed(Place::Trash, Err(e)) = ask(Req::List(Place::Trash)) else { panic!("the Trash is listed") };
         assert_eq!(e, "not built yet");
 
