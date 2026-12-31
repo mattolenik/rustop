@@ -341,7 +341,8 @@ Known, and small enough to live with (each is a `shortcut:` comment in the code)
 - A trashed thing is known by its record: when that was written, and what it says. It is looked at again right before
   the thing is put back or deleted, also after a question or a pause; between that look and the system's own call, which
   goes by the thing's name in the Trash, another program can still put something else under the name. That is an
-  instant, and nothing closes it.
+  instant, and nothing closes it. Two records are taken for one only if something was thrown away twice from one path
+  within one second, on a file system that keeps times no finer than that (FAT keeps them to two seconds).
 - After a power cut during or right after a move to the Trash, an item's record may be empty: nothing is synced to the
   disk when trashing, as in GLib and KDE. Such an item is counted under the Trash's list ("1 more item can't be
   restored") but cannot be restored from the window. It lies in `~/.local/share/Trash/files` (or the volume's

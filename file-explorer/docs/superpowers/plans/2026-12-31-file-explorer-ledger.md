@@ -1102,7 +1102,7 @@ Touched in the window's files, each because a type or a result of this side's ch
 
 Limits that remain (each also in the manual, or a `shortcut:`)
 - Between the look at a record, or at a moved file, and what is then done by its name there is an instant in which another program can change it.
-- Two records written to one reused inode within one tick of the clock are taken for one. (since changed: fix round 2, below: no longer so: inodes are not looked at.)
+- Two records written to one reused inode within one tick of the clock are taken for one. (since changed: fix round 2, below: inodes are no longer looked at. What remains: the same path trashed twice within one second, on a file system whose times are coarser than the two lie apart, two seconds on FAT, gives two records with one text and one time, which are taken for one.)
 - Deleting needs an open file for each folder on the way down, so the limit of open files (often 1024) ends it before 20 000 does, with an error.
 - A program that `bsdtar` starts itself is not killed with it; `rg` (in `search.rs`) has no such signal yet.
 - A PNG named by a desktop file's `Icon=` is decoded at whatever size it claims.

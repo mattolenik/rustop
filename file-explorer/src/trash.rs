@@ -66,6 +66,7 @@ pub struct Item {
 /// Which record one is: when it was written, and its text (where the thing was and when it was deleted, as they are
 /// written; as a number). Not the file's device and inode: FAT numbers its files anew when a stick is put in again, and
 /// btrfs its devices at a mount. And not where the item is to go: a drag out of the Trash says another place.
+// shortcut: something thrown away twice from one path within one second has two records of one text, which are told apart by their times alone: where those are kept more coarsely than the two lie apart (two seconds on FAT) the second is taken for the first; write a line of the record's own into it, which other programs pass over, if that is met.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RecordId {
     written: (i64, i64),
