@@ -41,9 +41,8 @@ pub struct Entry {
     pub broken: bool,
     /// A name with a dot in front, or one in the folder's `.hidden` file.
     pub hidden: bool,
+    /// Of a folder, its own and not what is in it: how many entries it has is counted later, and a pane keeps that.
     pub size: u64,
-    /// How many entries a folder has, once counted.
-    pub items: Option<u64>,
     pub modified: Option<SystemTime>,
     pub created: Option<SystemTime>,
     pub accessed: Option<SystemTime>,
@@ -67,7 +66,6 @@ impl Entry {
             link: None,
             broken: false,
             size: 0,
-            items: None,
             modified: None,
             created: None,
             accessed: None,
@@ -185,7 +183,7 @@ mod tests {
         let is = |name: &str, kind: Kind, link: Option<&str>, broken: bool| {
             let e = all.iter().find(|e| e.name == name).unwrap();
             assert_eq!((e.kind, e.link.as_deref(), e.broken), (kind, link.map(Path::new), broken), "{name}");
-            assert_eq!((e.path.clone(), e.hidden, e.items), (dir.join(name), false, None), "{name}");
+            assert_eq!((e.path.clone(), e.hidden), (dir.join(name), false), "{name}");
             assert_eq!(*e, read(&dir.join(name)).unwrap());
         };
         is("file", Kind::File, None, false);

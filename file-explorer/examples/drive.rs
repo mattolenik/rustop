@@ -1,5 +1,6 @@
 //! Test driver for the off-screen sway (never the live one): a virtual pointer and keyboard run a script of ops.
 //! ops: `m X Y` move | `l X Y N` move there in N steps 20 ms apart | `d` left down | `u` left up
+//!      | `b CODE` button down | `B CODE` button up (evdev: 273 right, 275 side or Back, 276 extra or Forward)
 //!      | `M BITS` modifiers depressed (wlroots does not derive them from a virtual keyboard's keys; ctrl 4, shift 1)
 //!      | `k CODE` key down | `K CODE` key up | `s MS` sleep
 use std::{io::Write, os::fd::AsFd, time::Duration};
@@ -56,6 +57,8 @@ fn main() {
             }
             "d" => { p.button(0, 0x110, ButtonState::Pressed); p.frame() }
             "u" => { p.button(0, 0x110, ButtonState::Released); p.frame() }
+            "b" => { p.button(0, n(i + 1) as u32, ButtonState::Pressed); p.frame(); i += 1 }
+            "B" => { p.button(0, n(i + 1) as u32, ButtonState::Released); p.frame(); i += 1 }
             "k" => { kb.key(0, n(i + 1) as u32, 1); i += 1 }
             "K" => { kb.key(0, n(i + 1) as u32, 0); i += 1 }
             "M" => { kb.modifiers(n(i + 1) as u32, 0, 0, 0); i += 1 }

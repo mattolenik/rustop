@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(sorted(all(), SortKey::Size, false, true), ["a", "c2", "c10", "b"]);
         assert_eq!(sorted(all(), SortKey::Size, true, true), ["b", "a", "c2", "c10"]);
         // A folder's size is a count that comes later: folders stay in the order of their names.
-        let folders = vec![Entry { items: Some(9), ..folder("a") }, Entry { items: Some(1), ..folder("b") }];
+        let folders = vec![Entry { size: 9, ..folder("a") }, Entry { size: 1, ..folder("b") }];
         assert_eq!(sorted(folders, SortKey::Size, false, true), ["a", "b"]);
     }
 

@@ -1,0 +1,60 @@
+//! The row at the bottom: how many items there are, and how much is selected.
+
+use eframe::egui::{self, Align2, FontId};
+use rustop_common::dialog::files::{bytes_text, items_text};
+
+use crate::entry::Kind;
+use crate::pane::Pane;
+
+/// The row's height.
+pub const HEIGHT: f32 = 26.0;
+
+/// "24 items", or "24 items · 3 selected, 4.1 MB": the size is the selected files', since what is
+/// in a folder is not known.
+pub fn text(pane: &Pane) -> String {
+    if pane.loading() || pane.error().is_some() {
+        return String::new();
+    }
+    let all = items_text(pane.entries().len() as u64);
+    let chosen = pane.selected();
+    if chosen.is_empty() {
+        return all;
+    }
+    let files: Vec<u64> = chosen.iter().map(|&i| &pane.entries()[i]).filter(|e| e.kind == Kind::File).map(|e| e.size).collect();
+    let size = if files.is_empty() { String::new() } else { format!(", {}", bytes_text(files.iter().sum())) };
+    format!("{all} · {} selected{size}", chosen.len())
+}
+
+pub fn show(ui: &egui::Ui, pane: &Pane) {
+    let at = ui.max_rect().left_center() + egui::vec2(rustop_common::MARGIN, 0.0);
+    ui.painter().text(at, Align2::LEFT_CENTER, text(pane), FontId::proportional(12.0), rustop_common::cur().subtle);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entry::Entry;
+    use crate::pane::Mods;
+    use crate::place::Place;
+
+    #[test]
+    fn counts_and_the_selection_s_size() {
+        let place = Place::Folder("/d".into());
+        let mut pane = Pane::new(place.clone());
+        assert_eq!(text(&pane), ""); // not read yet
+        let file = |name: &str, size| Entry { size, ..Entry::bare(format!("/d/{name}").into(), Kind::File) };
+        let folder = Entry { size: 4096, ..Entry::bare("/d/a".into(), Kind::Folder) };
+        pane.loaded(&place, Ok(vec![folder, file("b", 4_000_000), file("c", 100_000), file(".hidden", 1)]));
+        assert_eq!(text(&pane), "3 items");
+        let ctrl = Mods { ctrl: true, shift: false };
+        pane.click(0, ctrl);
+        assert_eq!(text(&pane), "3 items · 1 selected");
+        pane.click(1, ctrl);
+        pane.click(2, ctrl);
+        assert_eq!(text(&pane), "3 items · 3 selected, 4.1 MB");
+        pane.loaded(&place, Ok(vec![file("only", 0)]));
+        assert_eq!(text(&pane), "1 item");
+        pane.loaded(&place, Err("No permission".into()));
+        assert_eq!(text(&pane), "");
+    }
+}

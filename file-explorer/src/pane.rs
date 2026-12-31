@@ -1,6 +1,6 @@
 //! A pane's state: where it is and was, what it lists, what is selected.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -11,6 +11,10 @@ use crate::place::Place;
 
 /// How many places the history holds.
 const HISTORY: usize = 100;
+
+/// The icon sizes: how many there are, and which one a new pane has.
+pub const ZOOMS: usize = 5;
+pub const ZOOM: usize = 1;
 
 /// How long typed letters add up to a name.
 const TYPING: Duration = Duration::from_secs(1);
@@ -53,6 +57,8 @@ pub struct Pane {
     /// The hidden and filtered-out ones, each with its place among all.
     rest: Vec<(usize, Entry)>,
     rows: Vec<Row>,
+    /// How many entries each counted folder has, by its path: a reload keeps them, another place does not.
+    counts: HashMap<PathBuf, u64>,
     sort: Sort,
     group: GroupBy,
     kind: KindOf,
@@ -75,7 +81,7 @@ impl Pane {
     pub fn new(place: Place) -> Pane {
         Pane {
             view: View::List,
-            zoom: 1,
+            zoom: ZOOM,
             place,
             back: Vec::new(),
             forward: Vec::new(),
@@ -85,6 +91,7 @@ impl Pane {
             ranks: Vec::new(),
             rest: Vec::new(),
             rows: Vec::new(),
+            counts: HashMap::new(),
             sort: Sort { key: SortKey::Name, descending: false, folders_first: true },
             group: GroupBy::None,
             kind: order::by_extension,
@@ -156,6 +163,7 @@ impl Pane {
         self.error = None;
         self.filter.clear();
         self.typed = None;
+        self.counts.clear();
         self.select_none();
         (self.focus, self.anchor) = (None, None);
         self.arrange(Some(Vec::new()), false);
@@ -185,20 +193,28 @@ impl Pane {
                 Vec::new()
             }
         };
-        if !self.selected.is_empty() {
+        if !self.selected.is_empty() || !self.counts.is_empty() {
             let there: HashSet<&Path> = entries.iter().map(|e| e.path.as_path()).collect();
             self.selected.retain(|path| there.contains(path.as_path()));
+            self.counts.retain(|path, _| there.contains(path.as_path()));
         }
         self.arrange(Some(entries), true);
         self.select_pending();
     }
 
-    /// How many entries a listed folder has.
+    /// A listed folder was counted: it has so many entries.
     pub fn counted(&mut self, dir: &Path, items: u64) {
-        // As text, which is much faster than part by part.
-        if let Some(e) = self.entries.iter_mut().chain(self.rest.iter_mut().map(|(_, e)| e)).find(|e| e.path.as_os_str() == dir.as_os_str()) {
-            e.items = Some(items);
-        }
+        self.counts.insert(dir.into(), items);
+    }
+
+    /// How many entries a listed folder has, once counted.
+    pub fn items(&self, dir: &Path) -> Option<u64> {
+        self.counts.get(dir).copied()
+    }
+
+    /// What kind of thing an entry is, in the words the Kind column and its order go by.
+    pub fn kind(&self, e: &Entry) -> String {
+        (self.kind)(e)
     }
 
     /// The entries shown, in order.
@@ -702,11 +718,47 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_s_count_is_kept_with_it() {
-        let mut p = pane(&["a/", "b/"]);
+    fn a_folder_s_count_is_kept_by_its_path() {
+        let mut p = pane(&["a/", "b/", ".h/"]);
+        let items = |p: &Pane, name: &str| p.items(&Path::new("/d").join(name));
         p.counted("/d/b".as_ref(), 7);
-        p.counted("/d/gone".as_ref(), 7);
-        assert_eq!([p.entries()[0].items, p.entries()[1].items], [None, Some(7)]);
+        p.counted("/d/.h".as_ref(), 2); // not shown now
+        assert_eq!([items(&p, "a"), items(&p, "b")], [None, Some(7)]);
+        p.set_hidden(true);
+        p.set_sort(Sort { descending: true, ..p.sort() });
+        assert_eq!([items(&p, ".h"), items(&p, "b")], [Some(2), Some(7)]);
+    }
+
+    #[test]
+    fn a_reload_keeps_the_counts_of_what_is_still_there() {
+        let mut p = pane(&["a/", "b/"]);
+        let items = |p: &Pane, name: &str| p.items(&Path::new("/d").join(name));
+        p.counted("/d/a".as_ref(), 1);
+        p.counted("/d/b".as_ref(), 7);
+        p.loaded(&folder("/d"), Ok(files(&["b/", "c/"])));
+        assert_eq!([items(&p, "a"), items(&p, "b"), items(&p, "c")], [None, Some(7), None]);
+        // What is gone and comes back is counted anew.
+        p.loaded(&folder("/d"), Ok(files(&["a/", "b/"])));
+        assert_eq!([items(&p, "a"), items(&p, "b")], [None, Some(7)]);
+        // Another place starts without them, and so does this one when it is come back to.
+        p.go(folder("/e"));
+        assert!(p.back());
+        p.loaded(&folder("/d"), Ok(files(&["a/", "b/"])));
+        assert_eq!(items(&p, "b"), None);
+    }
+
+    #[test]
+    fn counting_every_folder_of_a_huge_one_is_quick() {
+        let names: Vec<String> = (0..30_000).map(|i| format!("{i}/")).collect();
+        let mut p = pane(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let paths: Vec<PathBuf> = p.entries().iter().map(|e| e.path.clone()).collect();
+        let start = Instant::now();
+        for (n, path) in paths.iter().enumerate() {
+            p.counted(path, n as u64);
+        }
+        // A scan of the entries for each one took over five seconds.
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert_eq!(p.items(&paths[29_999]), Some(29_999));
     }
 
     /// How long the window waits for a huge folder: `cargo test --release -p file-explorer huge -- --ignored --nocapture`.
