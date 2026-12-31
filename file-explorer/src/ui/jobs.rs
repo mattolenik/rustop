@@ -414,6 +414,9 @@ fn news(row: &Row, done: &Done, given_up: bool) -> Option<String> {
     if done.replaced > 0 {
         text += &format!(" · {} replaced, which Undo does not bring back", done.replaced);
     }
+    if done.kept > 0 {
+        text += &format!(" · {} kept under another name", done.kept);
+    }
     if !done.skipped.is_empty() {
         text += &format!(" · {} left out", done.skipped.len());
     }

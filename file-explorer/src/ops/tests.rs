@@ -1499,3 +1499,146 @@ fn chmod_changes_only_the_bits_it_is_for() {
     t.run(done.inverse.unwrap());
     assert_eq!((mode(&one), mode(&two)), (0o2775, 0o4731));
 }
+
+#[test]
+fn what_a_job_put_there_itself_it_does_not_replace() {
+    // Two of one name from two folders, as a search lists them, onto an old one.
+    let t = Dir::new("own");
+    let (one, two, old) = (t.file("one/a.txt", "ONE"), t.file("two/a.txt", "TWO"), t.file("dest/a.txt", "OLD"));
+    let (dest, second) = (t.path("dest"), t.path("dest/a 2.txt"));
+    // "Replace, for all the rest" was said of the old file, not of the one that then took its place.
+    let (done, asked) = t.asked(Op::Move(into(&[one.clone(), two.clone()], &dest)), &[(Replace, true)]);
+    assert_eq!(asked, [conflict(&one, &old, false)]);
+    assert_eq!((text(&old), text(&second), done.replaced, done.kept), ("ONE".into(), "TWO".into(), 1, 1));
+    // Undone, what took nobody's place goes back to where it was; the one that replaced is not in it.
+    assert_eq!((&done.made, &done.inverse), (&vec![old.clone(), second.clone()], &Some(Op::Move(vec![(second.clone(), two.clone())]))));
+    t.run(done.inverse.unwrap());
+    assert_eq!((text(&two), text(&old), there(&one), there(&second)), ("TWO".into(), "ONE".into(), false, false));
+
+    // With nothing there before, nothing is asked, and each goes back to its own place.
+    let one = t.file("one/a.txt", "ONE");
+    let dest = t.folder("empty");
+    let done = t.run(Op::Move(into(&[one.clone(), two.clone()], &dest)));
+    assert_eq!((text(&dest.join("a.txt")), text(&dest.join("a 2.txt")), done.replaced, done.kept, done.skipped.len()), ("ONE".into(), "TWO".into(), 0, 1, 0));
+    t.run(done.inverse.unwrap());
+    assert_eq!((text(&one), text(&two), names(&dest).len()), ("ONE".into(), "TWO".into(), 0));
+    // Copied and linked the same.
+    for (op, name) in [(Op::Copy as fn(_) -> _, "copies"), (Op::Link, "links")] {
+        let dest = t.folder(name);
+        let done = t.run(op(into(&[one.clone(), two.clone()], &dest)));
+        assert_eq!((text(&dest.join("a.txt")), text(&dest.join("a 2.txt")), done.kept), ("ONE".into(), "TWO".into(), 1), "{name}");
+        assert_eq!(done.inverse, Some(Op::Trash(vec![dest.join("a.txt"), dest.join("a 2.txt")])), "{name}");
+    }
+}
+
+#[test]
+fn what_a_job_put_there_itself_it_does_not_merge_into() {
+    let t = Dir::new("own-merge");
+    let folders = [t.folder("one/d"), t.folder("two/d")];
+    t.file("one/d/x", "ONE");
+    t.file("two/d/x", "TWO");
+    // A folder that it made is not the second one's to go into.
+    let dest = t.folder("dest");
+    let done = t.run(Op::Copy(into(&folders, &dest)));
+    assert_eq!((text(&dest.join("d/x")), text(&dest.join("d 2/x")), names(&dest.join("d")), done.kept), ("ONE".into(), "TWO".into(), vec!["x".to_string()], 1));
+    // One that was there is, if the user says so: then what the first put into it is not the second's to replace.
+    t.file("old/d/x", "OLD");
+    let (done, asked) = t.asked(Op::Copy(into(&folders, &t.path("old"))), &[(Replace, true), (Replace, true)]);
+    assert_eq!(asked, [conflict(&folders[0], &t.path("old/d"), true), conflict(&folders[0].join("x"), &t.path("old/d/x"), false)]);
+    assert_eq!((text(&t.path("old/d/x")), text(&t.path("old/d/x 2")), done.replaced, done.kept), ("ONE".into(), "TWO".into(), 1, 1));
+    assert_eq!(done.inverse, Some(Op::Trash(vec![t.path("old/d/x 2")])));
+}
+
+#[test]
+fn two_trashed_versions_of_one_file_are_both_restored() {
+    let t = Dir::new("own-restore");
+    for version in ["first", "second"] {
+        t.run(Op::Trash(vec![t.file("w/a.txt", version)]));
+    }
+    let mut items = trash::list(&t.1.trash);
+    items.sort_by(|a, b| a.file.cmp(&b.file));
+    let done = t.run(Op::Restore(items));
+    assert_eq!((text(&t.path("w/a 2.txt")), text(&t.path("w/a.txt")), done.kept, done.replaced), ("first".into(), "second".into(), 1, 0));
+    assert_eq!((trash::list(&t.1.trash), done.inverse), (vec![], Some(Op::Trash(vec![t.path("w/a.txt"), t.path("w/a 2.txt")]))));
+}
+
+#[test]
+fn a_folder_this_job_made_is_not_gone_into_as_something_to_copy() {
+    // The folder that `a` was copied to turns up in `z`, which is still to be copied. (No mount is needed to see the rule.)
+    let t = Dir::new("own-made");
+    t.file("src/a/f", "f");
+    t.folder("src/z");
+    t.folder("dst");
+    let swap: fn(&Progress) -> bool = |p| {
+        // `f` and `a` are done, `z` is next.
+        if p.current.ends_with("src/a/f") && p.files == 2 {
+            let top = p.current.ancestors().nth(3).unwrap();
+            let _ = fs::rename(top.join("dst/src/a"), top.join("src/z/a"));
+        }
+        false
+    };
+    let done = run(Op::Copy(vec![(t.path("src"), t.path("dst/src"))]), &t.1, &Script { stop: Some(swap), ..Script::default() });
+    assert_eq!(done.skipped, [(t.path("src/z/a"), "it is a folder that this operation made itself, by another path".to_string())]);
+    assert_eq!((names(&t.path("dst/src")), names(&t.path("dst/src/z")).len()), (vec!["z".to_string()], 0));
+}
+
+#[test]
+fn a_folder_copied_into_itself_by_way_of_a_mount_comes_to_an_end() {
+    use trash::tests::{bind, namespace, unmount};
+    if !namespace("ops::tests::a_folder_copied_into_itself_by_way_of_a_mount_comes_to_an_end") {
+        return;
+    }
+    for moved in [false, true] {
+        let t = Dir::new("own-bind");
+        t.file("A/f", "f");
+        // `b` is `A/sub` once more: `b/A` is in `A`, which no path says.
+        bind(&t.folder("A/sub"), &t.folder("b"));
+        let pairs = vec![(t.path("A"), t.path("b/A"))];
+        let done = t.run(if moved { Op::Move(pairs) } else { Op::Copy(pairs) });
+        // It has what the folder had; itself, met again in `sub`, it leaves out, and says so.
+        assert_eq!((names(&t.path("A/sub/A")), names(&t.path("A/sub/A/sub")).len(), text(&t.path("A/sub/A/f"))), (vec!["f".to_string(), "sub".into()], 0, "f".into()), "{moved}");
+        assert_eq!(done.skipped.iter().map(|(path, _)| path).collect::<Vec<_>>(), [&t.path("A/sub/A")], "{moved}");
+        // Moved, the folder stays with what could not go: the place it went to.
+        assert_eq!((there(&t.path("A/f")), names(&t.path("A/sub"))), (!moved, vec!["A".to_string()]), "{moved}");
+        unmount(&t.path("b"));
+    }
+}
+
+#[test]
+fn two_names_that_differ_in_their_capitals_are_both_kept_where_they_are_one_name() {
+    use trash::tests::{namespace, unmount};
+    if !namespace("ops::tests::two_names_that_differ_in_their_capitals_are_both_kept_where_they_are_one_name") {
+        return;
+    }
+    let t = Dir::new("own-capitals");
+    let (upper, lower) = (t.file("src/README", "UPPER"), t.file("src/readme", "lower"));
+    // As FAT and exFAT have their names: a tmpfs whose folders take a name in any capitals.
+    let point = t.folder("point");
+    let at = CString::new(point.as_os_str().as_bytes()).unwrap();
+    // SAFETY: C strings that outlive the call.
+    if unsafe { libc::mount(c"tmpfs".as_ptr(), at.as_ptr(), c"tmpfs".as_ptr(), 0, c"casefold".as_ptr().cast()) } != 0 {
+        eprintln!("skipped: no tmpfs that folds capitals here");
+        return;
+    }
+    let folded = point.join("folded");
+    fs::create_dir(&folded).unwrap();
+    const FS_CASEFOLD_FL: libc::c_long = 0x4000_0000;
+    // SAFETY: an open folder, and the flags the call reads.
+    unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&fs::File::open(&folded).unwrap()), libc::FS_IOC_SETFLAGS, &FS_CASEFOLD_FL) };
+    fs::write(folded.join("Probe"), "").unwrap();
+    let folds = there(&folded.join("probe"));
+    fs::remove_file(folded.join("Probe")).unwrap();
+    if folds {
+        // Nothing is asked: the second finds the first in its way, which this same job put there.
+        let done = t.run(Op::Move(into(&[upper.clone(), lower.clone()], &folded)));
+        assert_eq!((names(&folded), text(&folded.join("README")), text(&folded.join("readme 2")), done.kept), (vec!["README".to_string(), "readme 2".into()], "UPPER".into(), "lower".into(), 1));
+        t.run(done.inverse.unwrap());
+        assert_eq!((text(&upper), text(&lower), names(&folded).len()), ("UPPER".into(), "lower".into(), 0));
+    } else {
+        eprintln!("skipped: no folder that folds capitals here");
+    }
+    // Where they are two names, they are two files and nothing gets another name.
+    let done = t.run(Op::Copy(into(&[upper, lower], &t.folder("plain"))));
+    assert_eq!((names(&t.path("plain")), done.kept), (vec!["README".to_string(), "readme".into()], 0));
+    unmount(&point);
+}

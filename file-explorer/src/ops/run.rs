@@ -1,6 +1,8 @@
 //! Each operation, from its first question to what undoes it.
 
 use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -16,7 +18,7 @@ use crate::{archive, names, rename, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
-    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None };
+    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), fresh_at: HashSet::new(), own: HashSet::new(), made: HashSet::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None };
     let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();
     match op {
         Op::Copy(pairs) => {
@@ -64,9 +66,21 @@ fn shown(path: &Path) -> String {
     names::one_line(path.file_name().unwrap_or_default())
 }
 
+/// Which thing it is, by whatever path and in whatever capitals its file system takes for the same name.
+fn id(meta: &fs::Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
 /// Whether the two are one thing, by whatever paths.
 fn same(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    (a.dev(), a.ino()) == (b.dev(), b.ino())
+    id(a) == id(b)
+}
+
+/// A path as a number, for a set of many.
+fn hashed(path: &Path) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// An empty file, or the template's copy, new as of now. Never over what is there.
@@ -133,6 +147,14 @@ struct Run<'a> {
     /// (from, to) of what is at a place where nothing was, and is not in a folder that is itself in here:
     /// what undoing takes back.
     fresh: Vec<(PathBuf, PathBuf)>,
+    /// Where those are, `hashed`: something is taken out of `fresh` so rarely that it is not looked through for each.
+    fresh_at: HashSet<u64>,
+    /// What this job put where the user's things go (`id`). None of it is replaced or merged into by the rest of the
+    /// job, whatever was answered "for all the rest": that was said of what was there before.
+    own: HashSet<(u64, u64)>,
+    /// The folders this job made. None is gone into as something to copy: by another path to it (a mount of a
+    /// folder in what is copied) the copy would be copied into itself without end.
+    made: HashSet<(u64, u64)>,
     /// How many folders that this job made the work is in.
     inside: u32,
     /// Whether everything so far got to its place.
@@ -374,12 +396,15 @@ impl Run<'_> {
 
     /// Puts one thing at `to`, asking about what is in the way and what fails.
     fn place(&mut self, from: &Path, to: &Path, above: Option<u64>) -> Option<PathBuf> {
-        let (mut to, mut way) = (to.to_owned(), Way::Fresh);
+        let (mut to, mut way, mut kept) = (to.to_owned(), Way::Fresh, false);
         loop {
             self.progress.current = from.into();
             let meta = from.symlink_metadata();
             let folder = meta.as_ref().is_ok_and(|m| m.is_dir());
             let put = meta.and_then(|meta| {
+                if folder && self.made.contains(&id(&meta)) {
+                    return Err(io::Error::new(ErrorKind::Unsupported, "it is a folder that this operation made itself, by another path"));
+                }
                 // A job goes into nothing that is mounted in what it was sent to.
                 if folder && let Some(mount) = above && trash::mount_at(from)? != mount {
                     return Err(io::Error::new(ErrorKind::Unsupported, "something is mounted here, which is left alone"));
@@ -395,7 +420,10 @@ impl Run<'_> {
                 }
             });
             match put {
-                Ok(()) => return Some(to),
+                Ok(()) => {
+                    self.done.kept += usize::from(kept);
+                    return Some(to);
+                }
                 Err(_) if self.done.cancelled => return None,
                 Err(e) if self.stops => {
                     self.done.refused = Some(match e.kind() {
@@ -407,11 +435,16 @@ impl Run<'_> {
                     return None;
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists && way == Way::Fresh => {
-                    let onto = to.symlink_metadata().is_ok_and(|m| m.is_dir());
+                    let there = to.symlink_metadata();
+                    let onto = there.as_ref().is_ok_and(|m| m.is_dir());
                     let merge = self.how != How::Link && folder && onto;
                     // Replacing is one rename, which takes no folder away.
                     let mixed = !merge && (onto || (folder && self.how != How::Link));
-                    match self.ask(Question::Conflict { from: from.into(), to: to.clone(), merge, mixed }) {
+                    // In the way is what this job put there: two of one name, from two folders or in other capitals.
+                    // Both are the user's, so both are kept, and that is said at the end; nothing is asked.
+                    kept = there.is_ok_and(|there| self.own.contains(&id(&there)));
+                    let answer = if kept { Answer::KeepBoth } else { self.ask(Question::Conflict { from: from.into(), to: to.clone(), merge, mixed }) };
+                    match answer {
                         Answer::Replace if merge => way = Way::Merge,
                         // An answer for all gets here too.
                         Answer::Replace if mixed => {
@@ -465,9 +498,18 @@ impl Run<'_> {
     }
 
     fn placed(&mut self, from: &Path, to: &Path, over: bool) {
+        // (In a folder that it made nothing is in anything's way.)
+        if self.inside == 0 {
+            self.own.extend(to.symlink_metadata().map(|at| id(&at)));
+        }
         if over {
             self.done.replaced += 1;
+            // What it put at this place before is no longer what is there: undoing does not take this one back for it.
+            if self.fresh_at.contains(&hashed(to)) {
+                self.fresh.retain(|(_, at)| at != to);
+            }
         } else if self.inside == 0 {
+            self.fresh_at.insert(hashed(to));
             self.fresh.push((from.into(), to.into()));
         }
     }
@@ -502,6 +544,7 @@ impl Run<'_> {
         // Read before anything is made: one that cannot be read leaves nothing to try again over.
         let (names, mount) = (copy::names_in(from)?, trash::mount_at(from)?);
         fs::DirBuilder::new().mode(0o700).create(to)?;
+        self.made.extend(to.symlink_metadata().map(|at| id(&at)));
         self.placed(from, to, false);
         self.inside += 1;
         self.children(from, to, &names, mount);

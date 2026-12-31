@@ -152,6 +152,8 @@ pub struct Done {
     pub skipped: Vec<(PathBuf, String)>,
     /// How many files were overwritten.
     pub replaced: usize,
+    /// How many got another name unasked, theirs being taken by something this same job had put there.
+    pub kept: usize,
     pub cancelled: bool,
     /// Why nothing was done, or, with `stopped`, why it went no further.
     pub refused: Option<String>,
