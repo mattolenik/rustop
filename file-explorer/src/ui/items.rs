@@ -11,7 +11,7 @@ use rustop_common::cur;
 
 use crate::cmd::Cmd;
 use crate::entry::{Entry, Kind};
-use crate::pane::{Mods, Pane, Scroll};
+use crate::pane::{Mods, Pane, Row, Scroll};
 use crate::place::Place;
 
 /// How near the view's edge a rubber band scrolls it, and how fast at most, in points a second.
@@ -37,7 +37,7 @@ pub struct Area {
     pub rect: Rect,
     /// Where its first item begins, scrolled as it is: a rubber band's start stays with the items.
     pub origin: Pos2,
-    /// Items a row (1 in the list) and a page, for the keys.
+    /// Items a line (1 in the list) and a page, for the keys.
     pub columns: usize,
     pub page: usize,
     /// The view has the keyboard: it is the pane's with the focus.
@@ -171,15 +171,28 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         open_menu(ui.ctx(), pointer.unwrap_or(corner), on_item);
     }
 
-    if pane.entries().is_empty() && !pane.filter().is_empty() && !pane.loading() {
+    if let Some(text) = nothing(pane) {
         let size = egui::TextStyle::Body.resolve(ui.style()).size;
-        let text = format!("No names contain “{}”", pane.filter());
         rustop_common::clipped(ui, pos2(corner.x, corner.y + size / 2.0), area.rect.right() - corner.x - 8.0, &text, size, t.dim);
     }
     if changed {
         ui.ctx().request_repaint();
     }
     cmds
+}
+
+/// Said in an empty view, where it is not the folder that is empty.
+fn nothing(pane: &Pane) -> Option<String> {
+    if !pane.entries().is_empty() || pane.loading() {
+        return None;
+    }
+    match pane.place() {
+        _ if !pane.filter().is_empty() => Some(format!("No names contain “{}”", pane.filter())),
+        Place::Search { text, contents: false, .. } => Some(format!("No names contain “{text}”")),
+        Place::Search { text, .. } => Some(format!("No files have “{text}” in them")),
+        Place::Recent => Some("No recent files".into()),
+        _ => None,
+    }
 }
 
 /// The rubber band: from a press on the empty space, it selects what it covers, and scrolls the
@@ -245,7 +258,12 @@ fn keys(ui: &egui::Ui, area: &Area, pane: &mut Pane) -> bool {
         for event in &i.events {
             match event {
                 Event::Key { key, pressed: true, modifiers, .. } if !modifiers.alt => {
-                    if let Some(by) = arrow_steps(*key, area.columns, area.page) {
+                    if matches!(key, Key::ArrowUp | Key::ArrowDown) && area.columns > 1 {
+                        // Without a focus onto the first item, not the first line's last.
+                        let by = pane.focused().map_or(1, |from| vertical(pane.rows(), area.columns, from, *key == Key::ArrowDown) as isize - from as isize);
+                        pane.step(by, Mods { ctrl: modifiers.ctrl, shift: modifiers.shift });
+                        any = true;
+                    } else if let Some(by) = arrow_steps(*key, area.columns, area.page) {
                         pane.step(by, Mods { ctrl: modifiers.ctrl, shift: modifiers.shift });
                         any = true;
                     } else if *key == Key::Space && !button && !pane.typing(now) {
@@ -262,6 +280,31 @@ fn keys(ui: &egui::Ui, area: &Area, pane: &mut Pane) -> bool {
         }
     });
     any
+}
+
+/// The item over or under another in a grid, whose lines begin anew at each heading: in the nearest
+/// line that way, and its last one if it is not that long. Past the first or last line, the first or last item.
+fn vertical(rows: &[Row], columns: usize, from: usize, down: bool) -> usize {
+    let item = |row: &Row| if let Row::Item(i) = row { Some(*i) } else { None };
+    let all = rows.iter().rev().find_map(item).map_or(0, |last| last + 1);
+    // Where the groups begin.
+    let begins = || rows.windows(2).filter(|pair| item(&pair[0]).is_none()).filter_map(|pair| item(&pair[1]));
+    let start = begins().take_while(|i| *i <= from).last().unwrap_or(0);
+    let end = begins().find(|i| *i > from).unwrap_or(all);
+    let across = (from - start) % columns;
+    let line = from - across;
+    let (to, end) = match (down, line + columns < end) {
+        (true, true) => (line + columns, end),
+        (true, false) if end < all => (end, begins().find(|i| *i > end).unwrap_or(all)),
+        (true, false) => (all - 1, all),
+        (false, _) if line > start => (line - columns, line),
+        (false, _) if start > 0 => {
+            let before = begins().take_while(|i| *i < start).last().unwrap_or(0);
+            (start - 1 - (start - 1 - before) % columns, start)
+        }
+        (false, _) => return 0,
+    };
+    (to + across).min(end - 1)
 }
 
 /// How far a key moves the focus, where `columns` items are in a row and `page` in view; the ends
@@ -647,6 +690,23 @@ mod tests {
         assert!(band(310.0, 0.0, 390.0, 60.0).is_empty(), "between them");
         assert_eq!(band(290.0, 45.0, 410.0, 100.0), [12, 3]);
         assert_eq!(band(-50.0, -50.0, 500.0, 500.0), [10, 11, 12, 3]);
+    }
+
+    #[test]
+    fn up_and_down_in_a_grid_with_headings() {
+        // Lines of three: `0 1 2`, `3 4` | `5` | `6 7 8`, `9`.
+        let mut rows = Vec::new();
+        for group in [0..5, 5..6, 6..10] {
+            rows.push(Row::Header(String::new()));
+            rows.extend(group.map(Row::Item));
+        }
+        let go = |rows: &[Row], down| (0..10).map(|from| super::vertical(rows, 3, from, down)).collect::<Vec<_>>();
+        assert_eq!(go(&rows, true), [3, 4, 4, 5, 5, 6, 9, 9, 9, 9]);
+        assert_eq!(go(&rows, false), [0, 0, 0, 0, 1, 3, 5, 5, 5, 6]);
+        // Without headings, as far as a line is long; past the ends, to the end.
+        let plain: Vec<Row> = (0..10).map(Row::Item).collect();
+        assert_eq!(go(&plain, true), [3, 4, 5, 6, 7, 8, 9, 9, 9, 9]);
+        assert_eq!(go(&plain, false), [0, 0, 0, 0, 1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

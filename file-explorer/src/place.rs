@@ -29,6 +29,14 @@ impl Place {
         }
     }
 
+    /// The folder shown, or the one searched: where a typed path and a new search start.
+    pub fn base(&self) -> Option<&Path> {
+        match self {
+            Place::Folder(path) | Place::Search { root: path, .. } => Some(path),
+            Place::Trash | Place::Recent => None,
+        }
+    }
+
     /// Where Up leads: from a search, to the folder searched.
     pub fn parent(&self) -> Option<Place> {
         match self {

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{Key, Modifiers};
 
-use crate::order::SortKey;
+use crate::order::{GroupBy, SortKey};
 use crate::pane::View;
 use crate::place::Place;
 use crate::worker::Edit;
@@ -83,6 +83,13 @@ pub enum Cmd {
     Escape,
     /// Covers the window with what is selected, large.
     QuickLook,
+    /// Gives the toolbar's search field the keyboard.
+    Search,
+    /// Looks for this under the folder shown: in the names, or in the files (true). Empty: back to the folder.
+    SearchFor(String, bool),
+    GroupBy(GroupBy),
+    /// The folder that the one selected thing is in, with it selected there.
+    OpenContaining,
 }
 
 /// The command a key sends, if any.
@@ -128,6 +135,7 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (CTRL, Key::Q) => Cmd::Quit,
         (PLAIN, Key::Escape) => Cmd::Escape,
         (PLAIN, Key::Space) => Cmd::QuickLook,
+        (CTRL, Key::F) => Cmd::Search,
         _ => return None,
     })
 }
@@ -197,6 +205,7 @@ mod tests {
             (Key::F6, NONE, false, false),
             (Key::F11, NONE, false, false),
             (Key::P, ALT, false, false),
+            (Key::F, CTRL, false, false), // the search, from any field
         ] {
             assert_eq!((for_widget(key, mods, true), for_widget(key, mods, false)), (field, button), "{key:?} {mods:?}");
         }
@@ -247,6 +256,7 @@ mod tests {
             (Key::Q, CTRL, Cmd::Quit),
             (Key::Escape, NONE, Cmd::Escape),
             (Key::Space, NONE, Cmd::QuickLook),
+            (Key::F, CTRL, Cmd::Search),
         ] {
             assert_eq!(for_key(key, mods), Some(cmd), "{key:?} {mods:?}");
         }

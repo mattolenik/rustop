@@ -4,7 +4,8 @@ use eframe::egui;
 
 use super::App;
 use crate::cmd::Cmd;
-use crate::order::SortKey;
+use crate::order::{GroupBy, SortKey};
+use crate::place::Place;
 
 pub enum MenuItem {
     Cmd {
@@ -37,10 +38,16 @@ fn sort_by(app: &App) -> MenuItem {
     MenuItem::Sub("Sort by".into(), vec![by("Name", SortKey::Name), by("Size", SortKey::Size), by("Modified", SortKey::Modified), by("Kind", SortKey::Kind)])
 }
 
+fn group_by(app: &App) -> MenuItem {
+    let group = app.tabs.pane().group();
+    let by = |label: &str, g: GroupBy| switch(group == g, label, Cmd::GroupBy(g));
+    MenuItem::Sub("Group by".into(), vec![by("None", GroupBy::None), by("Kind", GroupBy::Kind), by("Modified", GroupBy::Modified), by("Size", GroupBy::Size)])
+}
+
 /// The menu of what is selected (`on_item`), or of the folder shown.
 pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     if !on_item {
-        return vec![item("Select all", Cmd::SelectAll), MenuItem::Separator, sort_by(app)];
+        return vec![item("Select all", Cmd::SelectAll), MenuItem::Separator, sort_by(app), group_by(app)];
     }
     // shortcut: Open is only into one folder, as `Cmd::Open` is; files open with Task 13.
     let folder = app.chosen_folder().is_some();
@@ -52,6 +59,9 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
         items.extend([MenuItem::Separator, item("Add to bookmarks", Cmd::Bookmark)]);
     }
     items.push(item("Quick Look", Cmd::QuickLook));
+    if matches!(app.tabs.pane().place(), Place::Search { .. } | Place::Recent) {
+        items.push(item_if(app.tabs.pane().selected().len() == 1, "Open containing folder", Cmd::OpenContaining));
+    }
     items
 }
 
@@ -66,7 +76,8 @@ pub fn main(app: &App) -> Vec<MenuItem> {
         switch(app.tabs.other().is_some(), "Split view", Cmd::Split),
         switch(app.state.sidebar, "Sidebar", Cmd::ToggleSidebar),
         switch(app.state.preview, "Preview pane", Cmd::TogglePreview),
-        item("Add to bookmarks", Cmd::Bookmark),
+        // The one selected, or the one shown, if that is a folder.
+        item_if(app.chosen_folder().is_some() || app.tabs.pane().place().folder().is_some(), "Add to bookmarks", Cmd::Bookmark),
         MenuItem::Separator,
         item("Select all", Cmd::SelectAll),
         item("Invert selection", Cmd::Invert),
@@ -74,6 +85,9 @@ pub fn main(app: &App) -> Vec<MenuItem> {
         item_if(false, "Select matching…", Cmd::SelectMatching),
         MenuItem::Separator,
         item("Reload", Cmd::Reload),
+        MenuItem::Separator,
+        group_by(app),
+        item("Search…", Cmd::Search),
     ]
 }
 

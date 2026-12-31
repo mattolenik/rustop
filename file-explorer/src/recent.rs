@@ -1,12 +1,24 @@
 //! The files used lately, from `recently-used.xbel`, which the applications that open files write.
 
 use std::cmp::Reverse;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use rustop_common::dialog::files::places::from_uri;
 use rustop_common::dialog::markup;
 
+use crate::entry::{self, Entry};
+
 const MAX: usize = 200;
+
+/// The files that this `recently-used.xbel` names and that are still there. It blocks.
+pub fn list(xbel: &Path) -> Result<Vec<Entry>, String> {
+    let text = match std::fs::read(xbel) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()), // nothing was opened yet
+        read => read.map_err(|e| e.to_string())?,
+    };
+    Ok(parse(&String::from_utf8_lossy(&text)).iter().filter_map(|(path, _)| entry::read(path).ok()).collect())
+}
 
 /// The local files and when each was used last, in seconds, newest first. Whether they still exist is not looked at.
 pub fn parse(xbel: &str) -> Vec<(PathBuf, i64)> {
@@ -69,6 +81,24 @@ mod tests {
   </bookmark>
 </xbel>"#;
         assert_eq!(parse(text), [(PathBuf::from("/home/m/this & that"), 1_773_975_239)]);
+    }
+
+    #[test]
+    fn those_that_are_still_there() {
+        let dir = std::env::temp_dir().join(format!("file-explorer-recent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a folder")).unwrap();
+        let xbel = dir.join("recently-used.xbel");
+        assert_eq!(list(&xbel), Ok(Vec::new()), "no file, nothing recent");
+        std::fs::write(dir.join("f"), "text").unwrap();
+        let mark = |name: &str| format!("<bookmark href='file://{}/{name}' modified='2026-01-01T00:00:00Z'/>", dir.display());
+        std::fs::write(&xbel, ["f", "gone", "a%20folder"].map(mark).concat()).unwrap();
+        let found: Vec<_> = list(&xbel).unwrap().into_iter().map(|e| (e.path, e.kind, e.size > 0)).collect();
+        assert_eq!((&found[0], &found[1].0, found.len()), (&(dir.join("f"), entry::Kind::File, true), &dir.join("a folder"), 2));
+        std::fs::remove_file(&xbel).unwrap();
+        std::fs::create_dir(&xbel).unwrap();
+        assert!(list(&xbel).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -434,3 +434,41 @@ Limits
 Measured off screen, release build, 1600 × 1000: 102 MB before; 112 MB after 55 pictures of 1600 × 1200, 114 MB after 55 back, 117 MB after 58 more as fast as the keys go, 109 MB closed. `/usr` (615 603 items) is summed within six seconds. 0.0 % idle, in the columns and in Quick Look.
 
 Not checked: a PDF's page (no thumbnailer for it is here: icon and facts); a touchpad's sideways scrolling; a screen scaled other than 1; a mount that hangs.
+
+## Task 15: Search, Recent and groups in the window
+
+Decisions: the search
+- **A search is the pane's** (`Pane::search`: a number and the `Search`): dropped, and so stopped, by `Pane::arrive` and with the pane. Everything found comes with the number, and `App::searched` drops what is of no pane's present search (a batch just after `stop()`).
+- `App::list` begins a search only where the pane has none: going to another tab and back, or reading the pane beside it, leaves it as it is. Reload and Ctrl+H begin it again (`Pane::again`; whether hidden files are looked at is said at the start), and so does coming back to it with Back. A search in a tab that is not shown goes on.
+- **Order: entries are added as they come (the nearest first), without headings, and put in order and in groups once, when the search ends.** An order chosen meanwhile sorts what is there; what comes later stands after it until the end. What is selected stays selected, and in view.
+- **The field**: 250 ms without a key, Enter, or a click elsewhere begins the search. Another text takes the place of the search shown, without a step of the history. Emptying it, Escape (in the field, or in the view after the filter) go back to where the search was begun, with what was selected there; Forward finds again. From Recent or the Trash, which have no folder, Home is searched. A window with less than 480 px at the toolbar's right (about 640 px wide) has the icon; the field then opens in the location's place until Enter, Escape or a click elsewhere.
+- **Contents** is a check box beside the field while the field is in use, and absent without `rg` (looked up once, on a thread). It finds files with the text in them *in place of* names, as `search.rs` does; a new search is for names again.
+- The status row: "Searching… 148 items", then the count, with "more than 10 000 were found…" beside it. A search that fails with nothing found has its reason in the view.
+- "Open containing folder" is for one selected item, in a search and in Recent.
+
+Decisions: places that are no folder (a search, Recent, the Trash)
+- **They begin as a list, in an order of their own, and leaving restores the folders' view and order** (`Pane::dress`). The icon view can be chosen there. The column view can't: its button is greyed and Ctrl+3 does nothing. Recent begins with the newest Modified, which is the file's own time; which 200 files there are goes by when they were used.
+- What acts on "the folder shown" there: Ctrl+D adds only a selected folder (greyed in the ⋯ menu without one); Up leads from a search to the folder searched, and is off in Recent and the Trash; a typed path starts at the folder searched, else at Home. They are not watched, nor kept in the session. Reload reads Recent again.
+- The Location column writes the home folder as `~`. A path too long for it loses its end; the column can be made wider.
+
+Decisions: groups
+- The headings go by the time of the last ordering (`Pane::ordered`), so that after midnight they can't repeat; the next ordering has the new day.
+- Group by scrolls to the top, where the first heading is. In the icon view Up and Down go to the nearest line that way, whatever its length, by `items::vertical`; before, they went as many items as a line is long, which passes over short groups. The first Down there is now onto the first item, not the last of the first line.
+- `Cmd::OpenInOther` lists the columns still unread too.
+- For the merge, Group by and Search… are at the end of the ⋯ menu; Group by belongs beside Sort by.
+
+Interfaces beyond the plan, or changed
+- `Cmd::{Search, SearchFor(text, contents), GroupBy, OpenContaining}`. `ui/search.rs`: `Searches`, `Field`. `toolbar::show` takes the field.
+- `Pane::{again, found, ended, searching, remark}`; `Pane::loading` is true for as long as a search runs. `Place::base` (the folder shown, or the one searched). `recent::list(xbel)`. `apps::installed` is public.
+- `rustop-common`: `dialog::files::select_text` is public.
+
+For the merge with Task 9: what a job renames, trashes or deletes stays in a search's results and in Recent until Reload, since neither is watched. End a job there with `Cmd::Reload`, or take the paths out of the pane.
+
+Limits
+- Enter on a file does nothing yet (`Cmd::Open` is Task 13's).
+- A Recent file on a mount that hangs holds up the listings.
+- Up to 10 000 results are put in order on the UI's thread, once.
+
+Looked at off screen, dark and light: names under `/usr/share` (8 820 in under a second) and `/` (streaming, the limit, Escape: CPU 0), contents with the real `rg`, Recent from a sample, each grouping in the list and the icon view, at 5120 px, 1300, 700 and 560 px. 100 MB, 0 % idle with results shown.
+
+Not checked: groups in the column view on screen; a search on a mount that hangs; a window without `rg`.

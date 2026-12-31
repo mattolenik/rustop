@@ -18,10 +18,15 @@ pub fn files_size(pane: &Pane, chosen: &[usize]) -> Option<String> {
 /// "24 items", or "24 items · 3 selected, 4.1 MB": the size is the selected files', since what is
 /// in a folder is not known.
 pub fn text(pane: &Pane) -> String {
-    if pane.loading() || pane.error().is_some() {
+    if pane.loading() && !pane.searching() || pane.error().is_some() {
         return String::new();
     }
-    let all = items_text(pane.entries().len() as u64);
+    let mut all = items_text(pane.entries().len() as u64);
+    if pane.searching() {
+        all = if pane.entries().is_empty() { "Searching…".into() } else { format!("Searching… {all}") };
+    } else if let Some(remark) = pane.remark() {
+        all = format!("{all} · {remark}");
+    }
     let chosen = pane.selected();
     if chosen.is_empty() {
         return all;

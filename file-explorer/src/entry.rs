@@ -101,6 +101,7 @@ pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
 
 /// One entry, as `list` has it.
 pub fn read(path: &Path) -> io::Result<Entry> {
+    users(); // as in `list`
     entry(path.into(), &path.parent().map(hidden_names).unwrap_or_default())
 }
 

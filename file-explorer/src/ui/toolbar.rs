@@ -8,7 +8,7 @@ use rustop_common::dialog::files::{self, PathField, PathKey, arrow, crumbs, part
 use rustop_common::dialog::frame;
 
 use super::menu::{self, MenuItem};
-use super::title;
+use super::{search, title};
 use crate::cmd::Cmd;
 use crate::entry::Entry;
 use crate::pane::{Pane, View};
@@ -30,8 +30,10 @@ pub struct FoldersIn {
     pub folders: Option<Result<Vec<Entry>, String>>,
 }
 
-/// `inside` is what the crumbs' menu was last opened for; `location` is the path being typed, while it is; `more` is what the ⋯ menu has.
-pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<PathField>, inside: &mut Option<FoldersIn>, more: &[MenuItem], cmds: &mut Vec<Cmd>) {
+/// `inside` is what the crumbs' menu was last opened for; `location` is the path being typed, while it is; `more` is what the ⋯ menu has;
+/// `field` is the search field, which has the location's place while it is open in a narrow window.
+#[allow(clippy::too_many_arguments)]
+pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<PathField>, inside: &mut Option<FoldersIn>, more: &[MenuItem], field: &mut search::Field, cmds: &mut Vec<Cmd>) {
     ui.allocate_ui_with_layout(vec2(ui.available_width(), HEIGHT), Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_height(HEIGHT);
         ui.spacing_mut().item_spacing.x = GAP;
@@ -50,14 +52,23 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let button = ui.add(egui::Button::new("⋯").min_size(vec2(HEIGHT, HEIGHT))).on_hover_text("More");
             egui::Popup::menu(&button).show(|ui| menu::show(ui, more, cmds));
-            views(ui, pane.view, cmds);
+            let narrow = ui.available_width() < search::NARROW;
+            if !narrow {
+                search::show(ui, pane, field, false, cmds);
+            } else if !field.open && search::button(ui).clicked() {
+                cmds.push(Cmd::Search);
+            }
+            views(ui, pane, cmds);
+            if narrow && field.open {
+                return search::show(ui, pane, field, true, cmds);
+            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| self::location(ui, pane, home, location, inside, cmds));
         });
     });
 }
 
 /// A button for each view, from the right; the one shown is in the accent.
-fn views(ui: &mut egui::Ui, view: View, cmds: &mut Vec<Cmd>) {
+fn views(ui: &mut egui::Ui, pane: &Pane, cmds: &mut Vec<Cmd>) {
     let lines: [&[(f32, f32)]; 3] = [&[(-6.0, -4.5), (6.0, -4.5)], &[(-6.0, 0.0), (6.0, 0.0)], &[(-6.0, 4.5), (6.0, 4.5)]];
     let square = |x: f32, y: f32| [(x, y), (x + 4.5, y), (x + 4.5, y + 4.5), (x, y + 4.5), (x, y)];
     let squares = [square(-5.5, -5.5), square(1.0, -5.5), square(-5.5, 1.0), square(1.0, 1.0)];
@@ -65,14 +76,16 @@ fn views(ui: &mut egui::Ui, view: View, cmds: &mut Vec<Cmd>) {
     let columns: [&[(f32, f32)]; 3] = [&[(-5.0, -5.5), (-5.0, 5.5)], &[(0.0, -5.5), (0.0, 5.5)], &[(5.0, -5.5), (5.0, 5.5)]];
     for (to, tip, glyph) in [(View::Columns, "Columns (Ctrl+3)", &columns[..]), (View::List, "List (Ctrl+2)", &lines[..]), (View::Icons, "Icons (Ctrl+1)", &squares[..])] {
         ui.scope(|ui| {
-            if view == to {
+            if pane.view == to {
                 let t = rustop_common::cur();
                 let widgets = &mut ui.visuals_mut().widgets;
                 for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
                     state.fg_stroke.color = t.on(state.weak_bg_fill, t.accent);
                 }
             }
-            if arrow(ui, tip, true, glyph).clicked() {
+            // Columns are of folders.
+            let enabled = to != View::Columns || pane.place().folder().is_some();
+            if arrow(ui, tip, enabled, glyph).clicked() {
                 cmds.push(Cmd::SetView(to));
             }
         });
@@ -85,7 +98,7 @@ fn location(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
         // A place that is no folder is its own name, and leads nowhere.
         let way = match pane.place().folder() {
             Some(folder) => parts(folder, home),
-            None => vec![files::places::Place { name: pane.place().title(), path: PathBuf::new() }],
+            None => vec![files::places::Place { name: title(pane.place(), home), path: PathBuf::new() }],
         };
         let mut opens = |arrow: &egui::Response, of: &Path| {
             if arrow.clicked() {

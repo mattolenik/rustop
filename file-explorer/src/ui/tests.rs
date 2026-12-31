@@ -413,7 +413,7 @@ fn the_menus() {
         items.iter().map(label).collect()
     };
     let mut w = Window::new("menus", &[]);
-    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸ 4"]);
+    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸ 4", "Group by ▸ 4"]);
     w.app.tabs.pane_mut().click(0, Default::default());
     assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab", "-", "Add to bookmarks", "Quick Look"]);
     w.app.tabs.pane_mut().click(1, Default::default()); // a file
@@ -423,7 +423,7 @@ fn the_menus() {
     w.run(Cmd::Split);
     w.run(Cmd::ToggleHidden);
     w.run(Cmd::SortBy(crate::order::SortKey::Size));
-    assert_eq!(labels(&menu::main(&w.app)), ["Sort by ▸ 4", "Show hidden files ✓", "Filter…", "-", "New tab", "Split view ·", "Sidebar ✓", "Preview pane ·", "Add to bookmarks", "-", "Select all", "Invert selection", "Select matching… (off)", "-", "Reload"]);
+    assert_eq!(labels(&menu::main(&w.app)), ["Sort by ▸ 4", "Show hidden files ✓", "Filter…", "-", "New tab", "Split view ·", "Sidebar ✓", "Preview pane ·", "Add to bookmarks", "-", "Select all", "Invert selection", "Select matching… (off)", "-", "Reload", "-", "Group by ▸ 4", "Search…"]);
     let menu::MenuItem::Sub(_, by) = &menu::main(&w.app)[0] else { panic!("no Sort by") };
     assert_eq!(labels(by), ["Name ·", "Size ✓", "Modified ·", "Kind ·"]);
 
@@ -1474,3 +1474,5 @@ fn a_column_that_can_t_be_read_leaves_the_others_to_be_scrolled() {
     assert_eq!((pane.place().folder(), pane.error().is_some(), pane.scroll == Scroll::Focus), (Some(&*deep), true, false));
     fs::set_permissions(&deep, fs::Permissions::from_mode(0o755)).unwrap();
 }
+
+mod search;

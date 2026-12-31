@@ -10,6 +10,7 @@ use crate::entry::{Entry, Kind};
 use crate::mime;
 use crate::order::{self, GroupBy, KindOf, Sort, SortKey};
 use crate::place::Place;
+use crate::search::Search;
 
 /// How many places the history holds.
 const HISTORY: usize = 100;
@@ -135,6 +136,14 @@ pub struct Pane {
     pub others: Vec<Pane>,
     /// The pointer was pressed on it when it was last drawn.
     pub pressed: bool,
+    /// The search for the place shown, by the number that what it finds comes with. It stops when it is dropped.
+    pub search: Option<(u64, Search)>,
+    /// What there is to say of the entries found: that they are not all, say.
+    remark: Option<String>,
+    /// While a place that is no folder is shown, which has a view and an order of its own: those of the folders.
+    of_folders: Option<(View, Sort)>,
+    /// When the entries were put in order last. The groups go by it until the next time: by a later day's they would be in another order.
+    ordered: SystemTime,
 }
 
 impl Pane {
@@ -146,7 +155,7 @@ impl Pane {
 
     pub fn with(place: Place, look: Look) -> Pane {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        Pane {
+        let mut pane = Pane {
             view: look.view,
             zoom: look.zoom,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -182,7 +191,13 @@ impl Pane {
             roaming: false,
             others: Vec::new(),
             pressed: false,
-        }
+            search: None,
+            remark: None,
+            of_folders: None,
+            ordered: SystemTime::now(),
+        };
+        pane.dress();
+        pane
     }
 
     pub fn id(&self) -> u64 {
@@ -205,6 +220,28 @@ impl Pane {
             self.came_from(from, left);
         }
         self.arrive();
+    }
+
+    /// The same place read again from nothing, or a search of the same folder in its place: no step of the history.
+    pub fn again(&mut self, place: Place) {
+        let own = (self.view, self.sort);
+        self.place = place;
+        self.arrive();
+        (self.view, self.sort) = own;
+    }
+
+    /// The view and the order that the place begins with: the folders' share one, and a place whose
+    /// entries are from many begins as a list.
+    fn dress(&mut self) {
+        (self.view, self.sort) = self.of_folders.take().unwrap_or((self.view, self.sort));
+        if self.place.folder().is_none() {
+            self.of_folders = Some((self.view, self.sort));
+            self.view = View::List;
+            self.others.clear();
+        }
+        if self.place == Place::Recent {
+            self.sort = Sort { key: SortKey::Modified, descending: true, ..self.sort };
+        }
     }
 
     /// A step of the history.
@@ -401,6 +438,8 @@ impl Pane {
         self.scroll = Scroll::Top;
         // The filter is empty in another place, so its field goes too.
         (self.filtering, self.starting) = (false, false);
+        (self.search, self.remark) = (None, None);
+        self.dress();
         self.filter.clear();
         self.typed = None;
         self.counts.clear();
@@ -449,6 +488,41 @@ impl Pane {
         self.arrange(Some(entries), true);
         self.select_pending();
         if first && self.focus.is_some() {
+            self.scroll = Scroll::Focus;
+        }
+    }
+
+    /// Whether the search shown is still looking.
+    pub fn searching(&self) -> bool {
+        self.loading && matches!(self.place, Place::Search { .. })
+    }
+
+    /// What there is to say of the entries, beside how many they are.
+    pub fn remark(&self) -> Option<&str> {
+        self.remark.as_deref()
+    }
+
+    /// More that the search has found. Until it ends they are in the order they come, without headings.
+    pub fn found(&mut self, new: Vec<Entry>) {
+        for e in new {
+            let rank = self.entries.len() + self.rest.len();
+            if self.passes(&e) {
+                self.rows.push(Row::Item(self.entries.len()));
+                self.ranks.push(rank);
+                self.entries.push(e);
+            } else {
+                self.rest.push((rank, e));
+            }
+        }
+    }
+
+    /// The search has ended: what it found is put in order, once. `say` is why it failed, or that there is more.
+    pub fn ended(&mut self, say: Option<String>) {
+        self.loading = false;
+        if self.entries.is_empty() && self.rest.is_empty() { self.error = say } else { self.remark = say }
+        self.arrange(None, true);
+        self.select_pending();
+        if self.focus.is_some() {
             self.scroll = Scroll::Focus;
         }
     }
@@ -532,6 +606,10 @@ impl Pane {
         self.arrange(None, true);
     }
 
+    fn passes(&self, e: &Entry) -> bool {
+        (self.hidden || !e.hidden) && order::passes(&self.filter, &e.name)
+    }
+
     /// Lists these entries, or again the ones there are, with the focus and the anchor on the
     /// entries they were on. If the focused one is not in a new listing the focus stays where it
     /// was in the list, so that the keys go on from there. Without `sort` they are in order already.
@@ -548,15 +626,15 @@ impl Pane {
             old.sort_by_key(|(rank, _)| *rank);
             old.into_iter().map(|(_, e)| e).collect()
         });
-        let now = SystemTime::now();
         if sort {
+            self.ordered = SystemTime::now();
             order::sort(&mut all, self.sort, self.kind);
             if self.group != GroupBy::None {
-                all.sort_by_cached_key(|e| order::group(e, self.group, now, self.kind));
+                all.sort_by_cached_key(|e| order::group(e, self.group, self.ordered, self.kind));
             }
         }
         for (rank, e) in all.into_iter().enumerate() {
-            if (self.hidden || !e.hidden) && order::passes(&self.filter, &e.name) {
+            if self.passes(&e) {
                 self.ranks.push(rank);
                 self.entries.push(e);
             } else {
@@ -567,8 +645,8 @@ impl Pane {
         self.rows.clear();
         let mut last = None;
         for (i, e) in self.entries.iter().enumerate() {
-            if self.group != GroupBy::None {
-                let group = Some(order::group(e, self.group, now, self.kind));
+            if self.group != GroupBy::None && !self.searching() {
+                let group = Some(order::group(e, self.group, self.ordered, self.kind));
                 if group != last {
                     self.rows.extend(group.clone().map(|(_, title)| Row::Header(title)));
                     last = group;
@@ -1169,6 +1247,51 @@ mod tests {
         assert_eq!((shown(&p), p.focused()), (vec!["d", "a.rs", "c.rs", "b.txt"], Some(1)));
         p.set_sort(Sort { descending: true, ..p.sort() });
         assert_eq!((shown(&p), p.focused(), p.selected()), (vec!["d", "c.rs", "a.rs", "b.txt"], Some(2), vec![2]));
+    }
+
+    #[test]
+    fn the_groups_are_as_of_the_last_order() {
+        let day = Duration::from_secs(24 * 3600);
+        let old = |name: &str, days: u32| Entry { modified: Some(SystemTime::now() - days * day), ..Entry::bare(Path::new("/d").join(name), Kind::File) };
+        let mut p = Pane::new(folder("/d"));
+        p.loaded(&folder("/d"), Ok(vec![old("a", 0), old("b", 1), old("c", 0)]));
+        p.set_group(GroupBy::Modified);
+        let titles = |p: &Pane| p.rows().iter().filter_map(|row| if let Row::Header(title) = row { Some(title.clone()) } else { None }).collect::<Vec<_>>();
+        assert_eq!(titles(&p), ["Today", "Yesterday"]);
+        // As if they had been put in order two days ago, when neither was old.
+        p.ordered -= 2 * day;
+        p.set_filter("");
+        assert_eq!(titles(&p), ["Today"]);
+        p.set_group(GroupBy::Modified);
+        assert_eq!(titles(&p), ["Today", "Yesterday"]);
+    }
+
+    #[test]
+    fn what_a_search_finds_is_put_in_order_as_it_ends() {
+        let place = Place::Search { root: "/d".into(), text: "x".into(), contents: false };
+        let mut p = Pane::new(folder("/d"));
+        p.go(place.clone());
+        p.set_group(GroupBy::Kind);
+        p.found(files(&["x9", ".x", "x1.txt"]));
+        p.click(0, NONE);
+        p.found(files(&["x2/", "x3.txt"]));
+        assert_eq!((shown(&p), p.selected(), p.searching()), (vec!["x9", "x1.txt", "x2", "x3.txt"], vec![0], true));
+        assert_eq!(p.rows(), [0, 1, 2, 3].map(Row::Item), "no headings yet");
+        // An order chosen meanwhile is of what is there, and more comes after it; the filter holds for that too.
+        p.set_sort(Sort { descending: true, ..p.sort() });
+        p.set_filter("x");
+        p.found(files(&["y", "x4"]));
+        assert_eq!(shown(&p), ["x2", "x9", "x3.txt", "x1.txt", "x4"]);
+        p.ended(Some("more".into()));
+        assert_eq!((shown(&p), p.selected(), p.remark(), p.error()), (vec!["x2", "x9", "x4", "x3.txt", "x1.txt"], vec![1], Some("more"), None));
+        assert_eq!(p.rows().len(), 8);
+        p.set_filter("");
+        assert_eq!(p.entries().len(), 6);
+        // With nothing found, what it says is why.
+        p.again(place);
+        assert_eq!((p.entries().len(), p.remark(), p.searching(), p.history().0.len()), (0, None, true, 1));
+        p.ended(Some("rg is not installed".into()));
+        assert_eq!((p.error(), p.remark(), p.searching()), (Some("rg is not installed"), None, false));
     }
 
     #[test]

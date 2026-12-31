@@ -91,7 +91,7 @@ pub fn open_terminal(folder: &Path, setting: &str) -> Result<(), String> {
 }
 
 /// Whether it is a program, by its path or on `PATH`.
-fn installed(program: &str) -> bool {
+pub fn installed(program: &str) -> bool {
     let is_program = |path: PathBuf| path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| is_program(dir.join(program)))
 }

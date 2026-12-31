@@ -8,6 +8,7 @@ mod list;
 mod menu;
 mod preview;
 mod quicklook;
+mod search;
 mod sidebar;
 mod status;
 mod tabs;
@@ -88,6 +89,9 @@ pub struct App {
     changed: Receiver<PathBuf>,
     /// While it covers the window.
     quick: Option<quicklook::QuickLook>,
+    /// The search field, and what the searches find.
+    field: search::Field,
+    searches: search::Searches,
 }
 
 /// Of a pane.
@@ -97,7 +101,11 @@ fn filter_id(pane: u64) -> egui::Id {
 
 /// What a place is called everywhere in the window.
 fn title(place: &Place, home: &Path) -> String {
-    if place.folder() == Some(home) { "Home".into() } else { place.title() }
+    match place {
+        Place::Folder(folder) if folder == home => "Home".into(),
+        Place::Search { root, text, .. } if root == home => format!("\"{text}\" in Home"),
+        _ => place.title(),
+    }
 }
 
 impl App {
@@ -155,7 +163,7 @@ impl App {
 
         let saver = Saver::new(roots.state.clone());
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default() };
         app.ask(Req::Sidebar); // first: a folder can take long
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
@@ -176,22 +184,28 @@ impl App {
             }
             Cmd::Home => self.go(Place::Folder(self.roots.home.clone())),
             Cmd::Reload => {
+                let pane = self.tabs.pane_mut();
+                if matches!(pane.place(), Place::Search { .. }) {
+                    pane.again(pane.place().clone()); // it is looked for anew
+                }
                 let ids: Vec<u64> = self.tabs.pane().all().map(Pane::id).collect();
                 self.list(|pane| ids.contains(&pane.id()));
             }
             Cmd::EditLocation => {
                 // A name that is not UTF-8 can't be typed.
-                let shown = self.tabs.pane().place().folder().and_then(Path::to_str).unwrap_or("/").trim_end_matches('/');
+                let shown = self.tabs.pane().place().base().and_then(Path::to_str).unwrap_or("/").trim_end_matches('/');
                 self.edit_location(format!("{shown}/"));
             }
             Cmd::Go(place) => self.go(place),
             Cmd::GoTo(text) if text.is_empty() => self.location = None,
             Cmd::GoTo(text) => {
-                let from = self.tabs.pane().place().folder().unwrap_or(&self.roots.home).to_owned();
+                let from = self.tabs.pane().place().base().unwrap_or(&self.roots.home).to_owned();
                 self.ask(Req::Find { text, from });
             }
             Cmd::Complete(text) => self.ask(Req::Complete(text)),
             Cmd::ListFolders(folder) => self.ask(Req::Folders(folder)),
+            // Columns are of folders.
+            Cmd::SetView(View::Columns) if self.tabs.pane().place().folder().is_none() => {}
             Cmd::SetView(view) => {
                 let pane = self.tabs.pane_mut();
                 if pane.view != view {
@@ -206,6 +220,9 @@ impl App {
             Cmd::ToggleHidden => {
                 let pane = self.tabs.pane_mut();
                 pane.set_hidden(!pane.hidden());
+                if matches!(pane.place(), Place::Search { .. }) {
+                    return self.run(Cmd::Reload); // whether it looks at them is said when it starts
+                }
                 self.describe_kinds();
             }
             Cmd::SortBy(key) => {
@@ -233,7 +250,7 @@ impl App {
                 if let (Some(folder), Some((_, pane))) = (folder, other) {
                     pane.go(Place::Folder(folder));
                     let id = pane.id();
-                    self.list(|pane| pane.id() == id);
+                    self.list(|pane| pane.id() == id || pane.loading());
                 }
             }
             Cmd::OpenTab(place) => {
@@ -307,6 +324,18 @@ impl App {
                     self.quick = Some(quicklook::QuickLook::new(&self.ctx));
                 }
             }
+            Cmd::Search => {
+                self.location = None;
+                self.field.focus(&self.ctx, self.tabs.pane());
+            }
+            Cmd::SearchFor(text, contents) => self.search(text, contents),
+            Cmd::GroupBy(by) => {
+                let pane = self.tabs.pane_mut();
+                pane.set_group(by);
+                pane.scroll = Scroll::Top; // where the first heading is
+                self.describe_kinds();
+            }
+            Cmd::OpenContaining => self.open_containing(),
         }
     }
 
@@ -315,12 +344,18 @@ impl App {
         if self.sidebar.renaming.take().is_some() || self.location.take().is_some() {
             return;
         }
+        // The search field if it is being typed in; then the filter; then the search.
+        let typing = self.field.close(&self.ctx);
         let pane = self.tabs.pane_mut();
-        if pane.filtering {
+        if pane.filtering && !typing {
             pane.filtering = false;
             pane.set_filter("");
             return self.describe_kinds();
         }
+        if self.leave_search() || typing {
+            return;
+        }
+        let pane = self.tabs.pane_mut();
         // A button that Tab reached lets go of the keyboard.
         match self.ctx.memory(|m| m.focused()).filter(|_| !self.ctx.text_edit_focused()) {
             Some(button) => self.ctx.memory_mut(|m| m.surrender_focus(button)),
@@ -385,6 +420,9 @@ impl App {
     /// The pane with the focus shows another place.
     fn arrived(&mut self) {
         (self.location, self.said) = (None, None);
+        if !matches!(self.tabs.pane().place(), Place::Search { .. }) {
+            self.field = Default::default();
+        }
         self.list_focused();
     }
 
@@ -392,6 +430,7 @@ impl App {
     /// keyboard, whatever had it.
     fn elsewhere(&mut self) {
         self.location = None;
+        self.field = Default::default();
         if let Some(widget) = self.ctx.memory(|m| m.focused()) {
             self.ctx.memory_mut(|m| m.surrender_focus(widget));
         }
@@ -417,8 +456,14 @@ impl App {
         self.watch();
         // Of one that is starting it is not known yet what it shows.
         for pane in self.tabs.shown_mut().panes.iter_mut().filter(|pane| !pane.starting) {
-            let ask = |pane: &mut Pane| {
-                if which(pane) {
+            let mut ask = |pane: &mut Pane| {
+                if !which(pane) {
+                    return;
+                }
+                // One that has begun is not begun again: only `Pane::again` and coming back to it do that.
+                if matches!(pane.place(), Place::Search { .. }) {
+                    self.searches.start(&self.ctx, pane);
+                } else {
                     pane.asked = Instant::now();
                     self.requests.send(Req::List(pane.id(), pane.place().clone()));
                 }
@@ -542,6 +587,7 @@ impl App {
                 Reply::Failed(error) => self.say(error),
             }
         }
+        self.searched();
         // What is in the order of the kinds is put in order again, once for all of them.
         if described {
             self.tabs.panes_mut().filter(|pane| pane.by_kind()).for_each(|pane| pane.set_kind(mime::kind));
@@ -697,7 +743,7 @@ impl App {
         // Tab goes from one pane into the other: the pane's focus follows the keyboard.
         if let Some(i) = self.pane_with_keyboard(ui.layer_id()).filter(|i| *i != self.tabs.shown().focused) {
             self.tabs.focus_pane(i);
-            self.location = None;
+            (self.location, self.field) = (None, Default::default());
             ui.ctx().request_repaint(); // the toolbar and the headers were drawn before
         }
         if self.panes.len() > 1 {
@@ -784,7 +830,8 @@ fn unread(ui: &mut egui::Ui, pane: &Pane) -> bool {
         note(ui, &format!("{name} can't be shown: {error}"), t.error);
         return true;
     }
-    if pane.loading() {
+    // (What a search has found so far is shown, and the status row says that it goes on.)
+    if pane.loading() && !pane.searching() {
         match SLOW.checked_sub(pane.asked.elapsed()) {
             Some(left) => ui.ctx().request_repaint_after(left),
             None => {
@@ -851,7 +898,7 @@ impl App {
             }
             let (top, rest) = all.split_top_bottom_at_y(all.top() + toolbar::HEIGHT + 2.0 * PAD);
             let (middle, bottom) = rest.split_top_bottom_at_y((rest.bottom() - status::HEIGHT).max(rest.top()));
-            part(ui, "toolbar", top.shrink2(vec2(MARGIN, PAD)), |ui| toolbar::show(ui, self.tabs.pane(), &self.roots.home, &mut self.location, &mut self.inside, &more, &mut cmds));
+            part(ui, "toolbar", top.shrink2(vec2(MARGIN, PAD)), |ui| toolbar::show(ui, self.tabs.pane(), &self.roots.home, &mut self.location, &mut self.inside, &more, &mut self.field, &mut cmds));
             let area = self.side(ui, middle, &mut cmds);
             // Before the panes, so that its thumbnail is the first to be made.
             let area = self.previewed(ui, area, all.width());

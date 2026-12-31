@@ -104,7 +104,7 @@ fn id(name: &str) -> Id {
 }
 
 /// Selects the characters `from..to` of a text field.
-fn select_text(ctx: &egui::Context, id: Id, from: usize, to: usize) {
+pub fn select_text(ctx: &egui::Context, id: Id, from: usize, to: usize) {
     let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
     state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(from), CCursor::new(to))));
     state.store(ctx, id);

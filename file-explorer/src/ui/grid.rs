@@ -76,8 +76,10 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
     let mut area = ScrollArea::vertical().id_salt("grid").auto_shrink(false);
     if to == Scroll::Top {
         area = area.vertical_scroll_offset(0.0);
-    } else if let Some(line) = resized.and_then(|was| line_of(was.first)) {
-        area = area.vertical_scroll_offset(line.top);
+    } else if let Some(n) = resized.and_then(|was| lines.iter().position(|line| line.items.contains(&was.first))) {
+        // With its heading, if it is the first under one.
+        let above = lines[..n].last().filter(|line| line.title.is_some());
+        area = area.vertical_scroll_offset(above.unwrap_or(&lines[n]).top);
     }
     area.show_viewport(ui, |ui, viewport| {
         let all = ui.max_rect();

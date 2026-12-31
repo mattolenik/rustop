@@ -30,11 +30,9 @@ mod tabs;
 mod thumbs;
 #[allow(dead_code)]
 mod portal;
-#[allow(dead_code)]
 mod recent;
 #[allow(dead_code)]
 mod rename;
-#[allow(dead_code)]
 mod search;
 #[allow(dead_code)]
 mod trash;

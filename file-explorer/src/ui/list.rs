@@ -1,6 +1,6 @@
 //! The list view: a table of the pane's entries, a line each.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use eframe::egui::{self, Rect, ScrollArea, Sense, Stroke, pos2, vec2};
@@ -254,8 +254,17 @@ fn text(column: &Column, e: &Entry, pane: &Pane, now: i64) -> String {
         SortKey::Permissions | SortKey::Owner if e.mode == 0 => String::new(),
         SortKey::Permissions => entry::permissions(e.mode),
         SortKey::Owner => entry::owner(e.uid),
-        SortKey::Location => e.origin.as_ref().unwrap_or(&e.path).parent().map(|folder| folder.display().to_string()).unwrap_or_default(),
+        SortKey::Location => e.origin.as_ref().unwrap_or(&e.path).parent().map(|folder| folder_text(folder, &rustop_common::home_dir())).unwrap_or_default(),
         SortKey::Name => String::new(),
+    }
+}
+
+/// A folder's path as it is typed: what is in the home folder from `~` on.
+fn folder_text(folder: &Path, home: &Path) -> String {
+    match folder.strip_prefix(home) {
+        Ok(inside) if inside.as_os_str().is_empty() => "~".into(),
+        Ok(inside) if home != Path::new("/") => format!("~/{}", inside.display()),
+        _ => folder.display().to_string(),
     }
 }
 
@@ -384,6 +393,13 @@ mod tests {
         assert_eq!(titles(&shown(&saved, &folder())), "Size");
         // What another version wrote, or nonsense, is nothing chosen.
         assert_eq!(titles(&shown(&vec![("Colour".into(), 80.0)], &folder())), "Size Modified Kind");
+    }
+
+    #[test]
+    fn a_location_in_the_home_folder() {
+        for (folder, home, want) in [("/h/a b/c", "/h", "~/a b/c"), ("/h", "/h", "~"), ("/hat", "/h", "/hat"), ("/usr", "/", "/usr")] {
+            assert_eq!(folder_text(folder.as_ref(), home.as_ref()), want);
+        }
     }
 
     #[test]

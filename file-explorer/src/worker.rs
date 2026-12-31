@@ -19,6 +19,7 @@ use crate::entry::{self, Entry, Kind};
 use crate::mime;
 use crate::order::{self, Sort, SortKey};
 use crate::place::{Place, nearest_existing};
+use crate::recent;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Req {
@@ -227,6 +228,8 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
                     }
                     result => Reply::Listed(place, result.map_err(|e| e.to_string())),
                 },
+                Place::Recent => Reply::Listed(place, recent::list(&rustop_common::data_dir().join("recently-used.xbel"))),
+                // (A search is not listed: it has threads of its own.)
                 _ => Reply::Listed(place, Err("not built yet".into())),
             }]
         }
