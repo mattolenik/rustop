@@ -63,7 +63,11 @@ fn write_by(path: &Path, temp: &Path, contents: &[u8]) -> io::Result<()> {
     _ = std::fs::remove_file(temp);
     // If this fails the file there is not this call's to remove.
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(temp)?;
-    let done = file.write_all(contents).and_then(|()| std::fs::rename(temp, path));
+    // Closed before it gets its name: closed after, a watcher of `path` would hear of two changes for one.
+    let done = file.write_all(contents).and_then(|()| {
+        drop(file);
+        std::fs::rename(temp, path)
+    });
     if done.is_err() {
         _ = std::fs::remove_file(temp);
     }
