@@ -27,6 +27,7 @@ impl App {
         let Some(folder) = pane.place().folder() else { return };
         // By the listing, not the disk: this is the UI's thread. If the name is taken after all, the job says so.
         let Some(path) = (1..).map(|n| folder.join(name(n))).find(|path| !pane.lists(path)) else { return };
+        self.elsewhere(); // its name is typed next, whatever has the keyboard now
         let id = self.start(op(path));
         if let Some(row) = self.jobs.iter_mut().find(|row| row.job.id == id) {
             row.rename = true;

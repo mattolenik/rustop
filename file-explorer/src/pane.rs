@@ -148,8 +148,8 @@ pub struct Renaming {
     pub job: Option<u64>,
     /// The entry whose name is changed next, once this one has its name: Tab.
     pub then: Option<PathBuf>,
-    /// A sheet lies over the field, or its entry is out of view: it is left alone, and has the keyboard again when
-    /// it is seen again and nothing else has it.
+    /// The field is without the keyboard, and not because it was left: it is new, has an error, a sheet lies over it, or
+    /// its entry is out of view. It names nothing, and gets the keyboard once it is seen and nothing else has it.
     pub covered: bool,
 }
 

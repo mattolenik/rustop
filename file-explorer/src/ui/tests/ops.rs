@@ -1133,3 +1133,106 @@ fn a_name_that_comes_back_into_view_takes_the_keyboard_from_nothing() {
     assert_eq!((w.app.tabs.shown().focused, w.app.tabs.shown().panes[0].renaming.as_ref().unwrap().text.as_str(), w.shown().1), (1, "half.txt", vec!["m20.txt".to_string()]));
     assert!(w.app.running() == 0 && w.home.join("m40.txt").is_file());
 }
+
+/// The names in the fields of the two panes.
+fn both_typed(w: &Window) -> [Option<&str>; 2] {
+    [0, 1].map(|i| w.app.tabs.shown().panes[i].renaming.as_ref().map(|renaming| renaming.text.as_str()))
+}
+
+#[test]
+fn a_name_is_given_in_its_own_pane_only() {
+    for key in [Key::Enter, Key::Tab] {
+        let mut w = Window::new(if key == Key::Tab { "own-pane-tab" } else { "own-pane" }, &[]);
+        for i in 10..70 {
+            fs::write(w.home.join(format!("m{i}.txt")), "").unwrap();
+        }
+        until(&mut w, "they are listed", |app| app.tabs.pane().entries().len() == 62);
+        w.run(Cmd::Split);
+        select(&mut w, &["m40.txt"]);
+        w.press(NONE, Key::F2);
+        w.draw(Vec::new(), NONE); // brought into view
+        w.type_text("half");
+        w.app.tabs.pane_mut().scroll = Scroll::Top;
+        w.draw(Vec::new(), NONE);
+        w.draw(Vec::new(), NONE);
+        w.press(NONE, Key::F6);
+        w.app.tabs.shown_mut().panes[0].scroll = Scroll::Focus;
+        w.draw(Vec::new(), NONE);
+        w.draw(Vec::new(), NONE);
+        select(&mut w, &["m20.txt"]);
+        w.press(NONE, Key::F2);
+        w.draw(Vec::new(), NONE);
+        w.type_text("other");
+        assert_eq!(both_typed(&w), [Some("half.txt"), Some("other.txt")]);
+        w.press(NONE, key);
+        ends(&mut w);
+        w.draw(Vec::new(), NONE);
+        assert!(w.home.join("other.txt").is_file() && w.home.join("m40.txt").is_file() && !w.home.join("half.txt").exists(), "{key:?}");
+        let next = (key == Key::Tab).then_some("m21.txt");
+        assert_eq!((both_typed(&w), w.app.undo.len()), ([Some("half.txt"), next], 1), "{key:?}");
+    }
+}
+
+#[test]
+fn a_name_that_failed_or_is_taken_takes_the_keyboard_from_nothing() {
+    let mut w = Window::new("failed-late", &["sub"]);
+    // A job is at it (none that really is: its end is to come at a chosen moment), and the filter is typed into.
+    select(&mut w, &["f.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    let job = u64::MAX;
+    w.app.tabs.pane_mut().renaming.as_mut().unwrap().job = Some(job);
+    w.press(CTRL, Key::I);
+    w.type_text("f");
+    let done = crate::ops::Done { refused: Some("No".into()), ..Default::default() };
+    assert!(w.app.rename_ended(job, &done));
+    w.type_text(".");
+    w.type_text("t");
+    assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("f.t", Some("half.txt")));
+
+    // A name that is taken, left for the filter.
+    let mut w = Window::new("taken-left", &["sub"]);
+    fs::write(w.home.join("sub/x.txt"), "").unwrap();
+    until(&mut w, "x.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    select(&mut w, &["x.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("f");
+    w.press(CTRL, Key::I);
+    w.type_text("x");
+    assert_eq!((w.app.tabs.pane().filter(), typed(&w), w.app.running()), ("x", Some("f.txt"), 0));
+    assert_eq!(w.app.tabs.pane().renaming.as_ref().unwrap().error.as_deref(), Some("“f.txt” is taken"));
+
+    // F2 itself takes it, whoever has it, and so does New folder.
+    w.press(NONE, Key::F2);
+    w.type_text("new");
+    assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("x", Some("new.txt")));
+    w.press(NONE, Key::Escape);
+    w.press(NONE, Key::Escape);
+    w.press(CTRL, Key::I);
+    w.press(CTRL_SHIFT, Key::N);
+    until(&mut w, "its name is a field", |app| app.tabs.pane().renaming.is_some());
+    w.draw(Vec::new(), NONE);
+    w.type_text("made");
+    assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("", Some("made")));
+}
+
+#[test]
+fn a_click_that_brings_the_focus_to_a_waiting_name_s_pane_does_not_give_the_name() {
+    let mut w = Window::new("waiting-click", &[]);
+    w.run(Cmd::Split);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    // As when its row was out of view while the focus went to the other pane.
+    w.app.tabs.pane_mut().renaming.as_mut().unwrap().covered = true;
+    w.press(NONE, Key::F6);
+    assert_eq!(both_typed(&w)[0], Some("half.txt"));
+    let beside = w.app.panes[0].center() + vec2(0.0, 150.0);
+    w.click_at(beside, PointerButton::Primary, NONE);
+    ends(&mut w);
+    assert_eq!((w.app.tabs.shown().focused, both_typed(&w)[0], w.home.join("a.txt").is_file()), (0, Some("half.txt"), true));
+    // It has the keyboard then, and the next click elsewhere leaves it like any other.
+    w.type_text("-way");
+    w.click_at(beside, PointerButton::Primary, NONE);
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("half-way.txt").is_file());
+}

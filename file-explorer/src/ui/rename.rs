@@ -37,20 +37,21 @@ impl App {
     /// F2: the selected item's name becomes a text field.
     // shortcut: one item only; with several selected nothing happens until their sheet is built (Task 11).
     pub(super) fn rename(&mut self) {
-        let pane = self.tabs.pane_mut();
+        let pane = self.tabs.pane();
         // What is in the Trash keeps the name it was deleted under.
-        if let ([i], false) = (&pane.selected()[..], *pane.place() == Place::Trash) {
-            begin(pane, *i);
+        if let (&[i], false) = (&pane.selected()[..], *pane.place() == Place::Trash) {
+            self.elsewhere(); // asked for, it has the keyboard, whatever had it
+            begin(self.tabs.pane_mut(), i);
         }
     }
 
     /// What was typed is to be the item's name. Then the same begins for the item `step` further on, if
     /// that is not 0. A name that cannot be, or is taken, is said under the field, and nothing happens.
-    pub(super) fn renamed(&mut self, step: isize) {
-        // The pane whose field was left, which need not have the focus any more: a click in the other one left it.
-        let unnamed = |pane: &&mut Pane| pane.renaming.as_ref().is_some_and(|renaming| renaming.job.is_none());
-        let Some(pane) = self.tabs.shown_mut().panes.iter_mut().find(unnamed) else { return };
-        let Some(renaming) = pane.renaming.clone() else { return };
+    pub(super) fn renamed(&mut self, pane: u64, step: isize) {
+        // The pane whose field was left, which need not have the focus any more: a click in the other one left it. That
+        // one may have a name waiting too.
+        let Some(pane) = self.tabs.panes_mut().find(|other| other.id() == pane) else { return };
+        let Some(renaming) = pane.renaming.clone().filter(|renaming| renaming.job.is_none()) else { return };
         // Gone meanwhile: there is nothing to name.
         let Some(i) = pane.entries().iter().position(|e| e.path == renaming.path) else { return pane.renaming = None };
         let then = i.checked_add_signed(step).filter(|_| step != 0).and_then(|next| pane.entries().get(next)).map(|e| e.path.clone());
@@ -67,10 +68,9 @@ impl App {
         // By the whole path: among what a search found, a name can be in many folders.
         let taken = || pane.lists(&to).then(|| format!("“{}” is taken", renaming.text));
         if let Some(error) = names::problem(&name).map(str::to_owned).or_else(taken) {
-            pane.renaming = Some(Renaming { error: Some(error), ..renaming });
+            pane.renaming = Some(Renaming { error: Some(error), covered: true, ..renaming });
             pane.scroll = Scroll::Focus;
-            let field = id(pane.id());
-            return self.ctx.memory_mut(|m| m.request_focus(field));
+            return self.ctx.request_repaint();
         }
         let pane = pane.id();
         // A move of one pair, so it is undone like any other.
@@ -92,9 +92,9 @@ impl App {
         let why = done.refused.clone().or_else(|| done.skipped.first().map(|(_, why)| why.clone()));
         (renaming.job, renaming.then) = (None, None);
         renaming.error = Some(why.unwrap_or_else(|| "It was not renamed".into()));
-        let field = id(pane.id());
+        renaming.covered = true;
         pane.renaming = Some(renaming);
-        self.ctx.memory_mut(|m| m.request_focus(field));
+        self.ctx.request_repaint();
         true
     }
 
@@ -143,7 +143,7 @@ pub fn field(ui: &mut egui::Ui, drawn: &[Drawn], pane: &mut Pane, focused: bool)
             return None;
         }
         // Not listed any more, there is nothing to name: `renamed` drops it.
-        let Some(i) = listed else { return Some(Cmd::Renamed(0)) };
+        let Some(i) = listed else { return Some(Cmd::Renamed(pane.id(), 0)) };
         // Out of view nothing gives the item its name, whatever moved it there. The field keeps the keyboard, out of
         // sight, or the next key would be a command to the item; and a key brings it back.
         renaming.covered = true;
@@ -174,11 +174,7 @@ pub fn field(ui: &mut egui::Ui, drawn: &[Drawn], pane: &mut Pane, focused: bool)
         let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field).unwrap_or_default();
         state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(stem))));
         state.store(ui.ctx(), field);
-        response.request_focus();
-        // egui lets a field keep Tab only from the frame after the one it got the keyboard in: that one is drawn now,
-        // not when the next key comes, which may be Tab.
-        ui.ctx().request_repaint();
-        return None;
+        renaming.covered = true;
     }
     if response.changed() {
         renaming.error = None;
@@ -193,14 +189,7 @@ pub fn field(ui: &mut egui::Ui, drawn: &[Drawn], pane: &mut Pane, focused: bool)
         said_under(ui, &response, error);
     }
     if renaming.covered {
-        let keyboard = ui.memory(|m| m.focused());
-        // Seen again, it has the keyboard back, but takes it from nothing: another field may be typed into by now,
-        // or the other pane be the one with the focus. Then it waits for that to end, or for a click in it.
-        if keyboard.is_none() && focused {
-            response.request_focus();
-            ui.ctx().request_repaint(); // as for a new field
-        }
-        renaming.covered = keyboard != Some(field) && !(keyboard.is_none() && focused);
+        renaming.covered = !take_keyboard(ui, &response, focused);
         return None;
     }
     if waits {
@@ -210,9 +199,32 @@ pub fn field(ui: &mut egui::Ui, drawn: &[Drawn], pane: &mut Pane, focused: bool)
     // as it is being typed.
     let has_keyboard = ui.memory(|m| m.has_focus(field));
     if has_keyboard && ui.input(|i| i.key_pressed(Key::Tab)) {
-        return Some(Cmd::Renamed(if ui.input(|i| i.modifiers.shift) { -1 } else { 1 }));
+        return Some(Cmd::Renamed(pane.id(), if ui.input(|i| i.modifiers.shift) { -1 } else { 1 }));
     }
-    (!has_keyboard).then_some(Cmd::Renamed(0))
+    (!has_keyboard).then_some(Cmd::Renamed(pane.id(), 0))
+}
+
+/// The one way a name's field gets the keyboard by itself: new, seen again, or with an error. It takes it from
+/// nothing: another field may be typed into by now, or the other pane be the one with the focus. True if it has it;
+/// else it waits for the keyboard to be free, or for a click in it.
+fn take_keyboard(ui: &egui::Ui, field: &egui::Response, focused: bool) -> bool {
+    match ui.memory(|m| m.focused()) {
+        Some(other) => other == field.id,
+        // Not during a click, which may be what gave the pane the focus: let go elsewhere, it would leave the field, and
+        // give a name that nobody was typing. In the frame after it, then.
+        None if focused && ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) => {
+            ui.ctx().request_repaint();
+            false
+        }
+        None if focused => {
+            field.request_focus();
+            // egui lets a field keep Tab only from the frame after the one it got the keyboard in: that one is drawn
+            // now, not when the next key comes, which may be Tab.
+            ui.ctx().request_repaint();
+            true
+        }
+        None => false,
+    }
 }
 
 /// Why the name cannot be, under the field, or over it at the bottom of the window: on top of whatever is there,

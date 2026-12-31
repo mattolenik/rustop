@@ -87,8 +87,8 @@ pub enum Cmd {
     NewFile(Option<PathBuf>),
     /// The one selected item's name becomes a text field.
     Rename,
-    /// What was typed there is to be its name; then the same for the item so many further on, unless 0: Tab is 1.
-    Renamed(isize),
+    /// What was typed there, in the pane with this id, is to be its name; then the same for the item so many further on, unless 0: Tab is 1.
+    Renamed(u64, isize),
     /// A copy of each selected item, beside it.
     Duplicate,
     /// A link to each selected item, beside it.

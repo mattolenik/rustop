@@ -335,7 +335,7 @@ impl App {
             Cmd::NewFolder => self.make(|n| names::fresh("New folder", n), Op::NewFolder),
             Cmd::NewFile(template) => self.new_file(template),
             Cmd::Rename => self.rename(),
-            Cmd::Renamed(step) => self.renamed(step),
+            Cmd::Renamed(pane, step) => self.renamed(pane, step),
             Cmd::Duplicate => self.beside(Op::Copy),
             Cmd::MakeLink => self.beside(Op::Link),
             Cmd::Trash => self.trash(),
@@ -728,7 +728,7 @@ impl App {
             part(ui, &format!("pane {id}"), rect, |ui| self.pane(ui, i, &mut asked));
             // Without a press in it: a header pressed with Enter, say. Not for a name's field that was left: that
             // was for something elsewhere.
-            if asked.iter().any(|cmd| !matches!(cmd, Cmd::Renamed(_))) {
+            if asked.iter().any(|cmd| !matches!(cmd, Cmd::Renamed(..))) {
                 self.focus_pane(i);
             }
             cmds.extend(asked);
