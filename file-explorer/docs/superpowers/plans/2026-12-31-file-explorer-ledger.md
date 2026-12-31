@@ -1067,3 +1067,43 @@ Limits
 - Two panes at one huge folder in two orders: one of them shows it unordered for a moment after each reading.
 
 Not checked: a cold disk; the textures' memory, which is the graphics driver's and not in these numbers; the wait of the preview's icon on a mount that hangs, on screen (a test has it).
+
+## Review round 1: the window
+
+What a review of the whole program found in the window (keys, listings, threads, drops, volumes), and what was decided. The operations, the Trash and the shared library are the other half of the round, in a section of their own.
+
+Keys
+- **B-1. Keys that come together are done in their order.** A frame gets only what is for one thing (`ui/keys.rs`, `App::in_order`, called in `raw_input_hook`, before egui sees the events): any number of arrows and letters, or presses of the pointer, or one key alone that is a command, gives the keyboard away or is an answer (Enter, Tab, Escape, Space, every arrow in a menu, Left and Right in the columns, `/` and `~` in the view). The rest is held and is the next frame's first; the frame is asked for at once. The two rules of "Keys" and "Renaming" stand as they are; no event is handled in two frames or by two readers of one.
+- A held key's repeats command nothing and end no part, or a slow window would fall behind them.
+- The arrows, Tab and Escape wait one more frame for a text field that has just got the keyboard: egui lets it keep them only from then on.
+- A field whose name was given, or left as it was, lets go of the keyboard in that frame (`leave_given_names`), and so does the path field when its path is gone to: egui leaves it to a widget that is no longer drawn for one frame, whose keys were nobody's.
+- **B-3. While a job gives a name, the keys wait** (`Keys::for_name`), also until the field that comes next has the keyboard, and until what New folder and New file make can be named. A press of the pointer drops them: they were for what was there before. Not under a sheet, a menu or Quick Look, which have keys of their own, nor while another field is typed in.
+
+What is selected and listed
+- **B-2.** What a job made is selected only where the user has chosen nothing since it began: choices are numbered (`pane::last_choice`, `Pane::choice`), and a job's row notes the last.
+- **B-5.** `Pane::became` answers with what it lists again only because its folder is there again; the worker is asked about each.
+- **T20-1, T20-3.** No headings while a search runs, or over entries in no order.
+- **T20-2.** Of a huge folder in two panes with two orders, the pane whose order the new listing is not in keeps the old listing until a thread has sorted the new one (`pane::Newer`). The limit in Task 20 is gone.
+- **B-7.** Shift with an arrow, and a rubber band, add and take only what changed; what is selected is counted along. The columns look for a name that goes with a column only when one goes. Tests count the entries looked at.
+- **B-8, B-9, B-11.** The watcher's reports are a set. A file that another program removes says "was not renamed" if its name was being typed. A failed reading keeps the selection for the next good one. A name among results, or in Recent, is not refused by what is listed: the job looks, and asks. A views file that cannot be read is not written over. What waits to be shown as the window closes is shown by another one. A menu's arrows do not wait for its scrolling.
+- **B-6.** A folder bookmarked twice is one row.
+- **D-10.** Open on several folders: each in a tab, the first of them shown, twenty at the most.
+- **V-2.** `rg` ending with 2 is a finished search if all it complains of is what it could not read (the lines that name something under the root); those are counted, and said under "No files contain …" and in the status row. Anything else is a failure, as a text it will not look for.
+
+Threads (B-4, B-10, C-2)
+- What names a path that can be on a dead mount is asked `worker::Apart`: a thread for each request, sixteen of a kind at the most, and never two for the same place. A newer request for a place waits for the one under way. After 10 s without an answer (`SILENT`) the pane says "This folder does not answer"; one that shows an older listing keeps it, and the status row says so. A late answer is still taken.
+- On threads of their own, each in its order: the sidebar with the bookmarks and templates; what became of a job's things; counts; the Trash's numbers; types and icons; the clipboard.
+- A request that panics is answered with an error, in the one place that runs them (`worker::start`).
+- What other launches ask for is shown in the order asked; one that has no answer after a second is passed over.
+- A drop that waits 5 s for its folder is given up: its source hears that nothing was taken, and the status row says so.
+
+Volumes and drops
+- **C-3.** ⏏ is refused on a device whose btrfs is mounted through another ("is a part of the volume mounted at …: eject that first"); a stick with such a part beside another volume is not taken whole. No device action was run: the plan is tested.
+- **C-4, C-7.** The bookmarks take only what may be copied. A restore of nothing says so. The label of `/` is found by any of its mount points (`Volume::is_root`).
+- `Act::Unmount` and `Pane::forward` are gone.
+
+Limits
+- Folder counts share one thread: one that hangs stops the others' numbers, and nothing else. So does a job on a dead mount for the results of a search that are to follow later jobs.
+- Sixteen dead places asked at once keep a seventeenth from being read until one answers.
+- Text pasted into a field comes when the clipboard's owner has given it: behind what was typed meanwhile, and not at all if Enter or Tab ended the field first.
+- Keys that come before a folder just opened is listed choose nothing in it.

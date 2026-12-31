@@ -343,7 +343,8 @@ impl App {
         // A move of one pair, so it is undone like any other.
         let job = self.start(Op::Move(vec![(renaming.path.clone(), to)]));
         if let Some(pane) = self.tabs.panes_mut().find_map(|other| other.part_mut(|part| part.id() == pane)) {
-            pane.renaming = Some(Renaming { job: Some(job), then, ..renaming });
+            // (None was started if the window is closing: the field stays as it was.)
+            pane.renaming = Some(Renaming { job: (job != 0).then_some(job), then, ..renaming });
         }
     }
 
