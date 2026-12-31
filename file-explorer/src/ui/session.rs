@@ -19,7 +19,7 @@ use crate::portal;
 use crate::request::{self, Found};
 use crate::settings::Settings;
 use crate::thumbs::Thumbs;
-use crate::worker::Req;
+use crate::worker::{self, Req};
 
 /// Sleep is held off for a job that takes longer than this: not for each rename.
 const SOON: Duration = Duration::from_millis(300);
@@ -50,8 +50,8 @@ pub struct Session {
     shown: Option<f64>,
     /// When the thumbnails are to be made anew.
     pub(super) thumbs_due: Option<Instant>,
-    /// The pane, by its id, that stands empty for the first thing asked for.
-    waits: Option<u64>,
+    /// The pane, by its id, that stands empty for the first thing asked for, and what that is.
+    waits: Option<(u64, Request)>,
     /// While jobs run. Sleep is held off until it is dropped.
     awake: Option<Sender<()>>,
     /// The two calls of the portals, which block.
@@ -105,7 +105,7 @@ impl App {
     pub(super) fn wait_for(&mut self, first: Request) {
         let pane = self.tabs.pane_mut();
         pane.starting = true;
-        self.session.waits = Some(pane.id());
+        self.session.waits = Some((pane.id(), first.clone()));
         self.look_at(first);
     }
 
@@ -147,11 +147,19 @@ impl App {
         // Asked whether to stop the jobs and close, the user may say yes: what waits under that would be lost.
         let asks = matches!(self.sheet, Some(Sheet::Confirm(Confirm { then: Then::Close, .. })));
         self.session.closing.store(going || asks || self.closing, Ordering::Relaxed);
-        // Whoever asked for these was told that they are taken.
+        // Whoever asked for these was told that they are taken. Not what this window was itself started for: on a mount
+        // that hangs, each window that is closed would start the next. Nor what was looked at for long without an answer;
+        // what waited behind as many of those as are looked at at once was not looked at at all.
         if going {
             let session = &mut self.session;
-            let waiting: Vec<Request> = session.found.drain(..).map(|(request, _)| request).chain(session.looking.drain(..).map(|(request, ..)| request)).chain(session.asked.try_iter()).collect();
-            waiting.into_iter().for_each(|request| (self.session.pass_on)(request));
+            let mut begun = 0;
+            let looking = session.looking.drain(..).filter(|(_, since, found)| {
+                begun += found.is_none() as usize;
+                found.is_some() || begun > worker::AT_ONCE || since.elapsed() < IN_TURN
+            });
+            let waiting: Vec<Request> = session.found.drain(..).map(|(request, _)| request).chain(looking.map(|(request, ..)| request)).chain(session.asked.try_iter()).collect();
+            let own = session.waits.take().map(|(_, first)| first);
+            waiting.into_iter().filter(|request| Some(request) != own.as_ref()).for_each(|request| (self.session.pass_on)(request));
         }
     }
 
@@ -171,7 +179,11 @@ impl App {
         }
         // (One that has shown nothing yet says so in place of its entries.)
         let pane = self.tabs.pane();
-        (pane.silent() && !pane.loading()).then_some("This folder does not answer: what is shown may be old")
+        if pane.silent() && !pane.loading() {
+            return Some(if pane.crowded_out { "Too many folders do not answer: what is shown may be old" } else { "This folder does not answer: what is shown may be old" });
+        }
+        let late = self.session.looking.iter().filter(|(_, since, found)| found.is_none() && since.elapsed() >= IN_TURN).count();
+        (late > worker::AT_ONCE).then_some("Too many folders do not answer: what was asked for waits")
     }
 
     /// A key pressed just as something asked for was shown was meant for what was there before.
@@ -205,7 +217,7 @@ impl App {
     /// Each folder in a tab, one that has it already or a new one, and the first of them shown.
     fn show(&mut self, found: Found) {
         let waits = self.session.waits.take();
-        let waiting = |pane: &Pane| Some(pane.id()) == waits && pane.starting;
+        let waiting = |pane: &Pane| waits.as_ref().is_some_and(|(id, _)| *id == pane.id()) && pane.starting;
         let mut first = None;
         for (folder, items) in found.folders {
             let place = Place::Folder(folder);

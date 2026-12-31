@@ -299,11 +299,23 @@ impl Requests {
         // The threads end only with the window.
         let _ = to.send(req);
     }
+
+    /// Whether a place is not even asked, since as many others as are asked at once give no answer.
+    pub fn crowded_out(&self, place: &Place) -> bool {
+        let of = |req: &Req| matches!(req, Req::List(_, other, _) if other == place);
+        let asked = self.apart.asked();
+        asked.waiting.iter().any(of) && !asked.running.iter().any(of)
+    }
 }
 
 /// So many requests of one kind are answered at once; more wait until one of those is done. If they are all of mounts
 /// that hang the others wait as long as they do, and what they are for says that it has no answer.
-const AT_ONCE: usize = if cfg!(test) { 3 } else { 16 };
+pub const AT_ONCE: usize = if cfg!(test) { 3 } else { 16 };
+
+/// Of the paths that Tab completes one is asked about at a time, and the last of the others waits.
+fn at_once(req: &Req) -> usize {
+    if matches!(req, Req::Complete(_)) { 1 } else { AT_ONCE }
+}
 
 /// Answers each request on a thread of its own.
 struct Apart {
@@ -343,7 +355,7 @@ impl Asked {
     /// The next one to be answered. While a place is still being read, a newer request for it waits, and gives no other thread to a
     /// mount that hangs.
     fn next(&mut self) -> Option<Req> {
-        let ready = |req: &Req| !self.running.iter().any(|other| same(other, req)) && self.running.iter().filter(|other| discriminant(*other) == discriminant(req)).count() < AT_ONCE;
+        let ready = |req: &Req| !self.running.iter().any(|other| same(other, req)) && self.running.iter().filter(|other| discriminant(*other) == discriminant(req)).count() < at_once(req);
         let req = self.waiting.remove(self.waiting.iter().position(ready)?);
         self.waiting.retain(|other| !same(other, &req));
         self.running.push(req.clone());
@@ -686,6 +698,11 @@ mod tests {
         assert_eq!(begun(&mut asked), [list(5, "/d"), complete("/x")]);
         asked.done(&list(1, "/c"));
         assert_eq!(begun(&mut asked), [list(6, "/f")]);
+        // Of what is typed one at a time, and then the last.
+        [complete("/xy"), complete("/xyz")].into_iter().for_each(|req| asked.add(req));
+        assert_eq!(begun(&mut asked), []);
+        asked.done(&complete("/x"));
+        assert_eq!(begun(&mut asked), [complete("/xyz")]);
         // Every path given at launch is looked at.
         [Req::Locate("/p".into()), Req::Locate("/q".into())].into_iter().for_each(|req| asked.add(req));
         assert_eq!(begun(&mut asked).len(), 2);
@@ -736,7 +753,7 @@ mod tests {
         requests.send(Req::Sidebar);
         assert!(matches!(next(), Reply::Sidebar(_)));
         for req in all("/ok") {
-            let answered = matches!(req, Req::List(..) | Req::Landing(..) | Req::Show(_) | Req::Complete(_) | Req::Preview(_));
+            let answered = matches!(req, Req::List(..) | Req::Landing(..) | Req::Show(_) | Req::Preview(_));
             requests.send(req);
             if answered {
                 next();

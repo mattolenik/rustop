@@ -30,6 +30,9 @@ const KEPT: usize = 10_000;
 /// More entries than this are put in order on a thread: the window would stand still for it.
 pub const HUGE: usize = 5_000;
 
+/// More entries than this, selected or not at one key, have what is selected counted anew.
+const MANY: usize = 100;
+
 /// How long typed letters add up to a name.
 const TYPING: Duration = Duration::from_secs(1);
 
@@ -120,6 +123,7 @@ impl Selected {
         if let Some(shown) = self.shown.get_mut()
             && let Err(at) = shown.indices.binary_search(&i)
         {
+            looked_at(shown.indices.len() - at);
             shown.indices.insert(at, i);
             shown.files += Shown::bytes_of(e).is_some() as usize;
             shown.bytes += Shown::bytes_of(e).unwrap_or(0);
@@ -133,6 +137,7 @@ impl Selected {
             && let Ok(at) = shown.indices.binary_search(&i)
         {
             shown.indices.remove(at);
+            looked_at(shown.indices.len() - at);
             shown.files -= Shown::bytes_of(e).is_some() as usize;
             shown.bytes -= Shown::bytes_of(e).unwrap_or(0);
         }
@@ -141,7 +146,7 @@ impl Selected {
 
 #[cfg(test)]
 thread_local! {
-    /// How many entries were looked at one by one: what the window's thread does for each key press or frame must not go through all of a huge folder.
+    /// How many entries were looked at one by one, and how many indices moved for one: what the window's thread does for each key press or frame must not go through all of a huge folder.
     pub static LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -212,6 +217,8 @@ pub struct Pane {
     pub asked: Instant,
     /// Since when no answer to that has come, while there is none.
     pub unanswered: Option<Instant>,
+    /// It is not even asked: too many others give no answer.
+    pub crowded_out: bool,
     /// The folders the worker was asked to count since the last listing: each once a listing, and
     /// only those that came into view.
     pub counting: HashSet<PathBuf>,
@@ -353,6 +360,7 @@ impl Pane {
             scroll: Scroll::Top,
             asked: Instant::now(),
             unanswered: None,
+            crowded_out: false,
             counting: HashSet::new(),
             filtering: false,
             starting: false,
@@ -672,9 +680,14 @@ impl Pane {
         self.unanswered.unwrap_or(self.asked).elapsed()
     }
 
+    /// Whether an answer about the place is still to come.
+    pub fn asks(&self) -> bool {
+        self.loading && !self.searching() || self.unanswered.is_some()
+    }
+
     /// Whether the place was asked for so long ago that it seems to give no answer at all.
     pub fn silent(&self) -> bool {
-        (self.loading && !self.searching() || self.unanswered.is_some()) && self.waited() >= crate::ui::SILENT
+        self.asks() && self.waited() >= crate::ui::SILENT
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -1137,6 +1150,10 @@ impl Pane {
                     0..0
                 }
             };
+            // Many at once are not counted one by one, each of which moves all that come after it.
+            if had.start.abs_diff(now.start) + had.end.abs_diff(now.end) > MANY {
+                self.selected.shown.take();
+            }
             if !mods.ctrl {
                 had.clone().filter(|n| !now.contains(n)).for_each(|n| self.selected.take(n, &self.entries[n]));
             }
@@ -2372,5 +2389,26 @@ mod tests {
             assert!(work(&mut || assert!(p.band((top..top + 20).map(|i| (i, true)), true))) <= 20);
         }
         assert_eq!(p.selected().len(), 4_000);
+    }
+
+    #[test]
+    fn a_huge_range_made_small_or_large_is_one_pass() {
+        const N: usize = 200_000;
+        let mut p = Pane::new(folder("/d"));
+        // (Listed in the pane's order, as the worker does it.)
+        let mut all: Vec<Entry> = (0..N).map(|i| Entry { size: 1, ..Entry::bare(format!("/d/f{i:06}").into(), Kind::File) }).collect();
+        let ordered = put_in_order(&mut all, p.order(), p.kind);
+        p.listed(&folder("/d"), Ok(all), Some(ordered));
+        for (anchor, ends) in [(0, [N - 1, 0]), (N - 1, [0, N - 1]), (N / 2, [N - 1, 0])] {
+            p.click(anchor, NONE);
+            p.selected();
+            for end in ends {
+                let before = LOOKED_AT.get();
+                p.click(end, SHIFT);
+                assert_eq!((p.selected().len(), p.selected_bytes()), (anchor.abs_diff(end) + 1, Some(anchor.abs_diff(end) as u64 + 1)));
+                let work = LOOKED_AT.get() - before;
+                assert!(work <= 3 * N, "{anchor} to {end}: {work}");
+            }
+        }
     }
 }
