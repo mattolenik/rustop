@@ -9,6 +9,8 @@ mod order;
 mod pane;
 #[allow(dead_code)]
 mod place;
+mod settings;
+mod tabs;
 mod ui;
 mod watch;
 mod worker;

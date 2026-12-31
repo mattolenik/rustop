@@ -8,12 +8,11 @@ use rustop_common::cur;
 use rustop_common::dialog::files::{bytes_text, date_text, icon, items_text, unix_seconds};
 use rustop_common::dialog::list::{cell, header, row_height};
 
-use super::Scroll;
 use super::items::{self, Area, Drawn};
 use crate::cmd::Cmd;
 use crate::entry::{Entry, Kind};
 use crate::order::SortKey;
-use crate::pane::{Pane, Row};
+use crate::pane::{Pane, Row, Scroll};
 
 /// Left and right of a row's cells, and between them.
 const PAD: f32 = 8.0;
@@ -39,10 +38,11 @@ fn columns(row: Rect) -> [Rect; 4] {
     })
 }
 
-/// Draws the entries under their headers, and scrolls as `scroll` says. What is done to them is
+/// Draws the entries under their headers, and scrolls as `Pane::scroll` says; `keys`: the pane has the
+/// keyboard. What is done to them is
 /// `items::interact`'s; whatever is for the window to do goes to `cmds`. The answer is the folders
 /// in view, which are the ones to count.
-pub fn show(ui: &mut egui::Ui, pane: &mut Pane, scroll: &mut Scroll, cmds: &mut Vec<Cmd>) -> Vec<PathBuf> {
+pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, cmds: &mut Vec<Cmd>) -> Vec<PathBuf> {
     ui.spacing_mut().item_spacing.y = 0.0;
     headers(ui, pane, cmds);
     ui.add_space(3.0);
@@ -52,7 +52,7 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, scroll: &mut Scroll, cmds: &mut 
     let now = unix_seconds(SystemTime::now());
     let id = ui.scope_id().with("items");
     let space = ui.available_rect_before_wrap();
-    let to = std::mem::replace(scroll, Scroll::Stay);
+    let to = std::mem::replace(&mut pane.scroll, Scroll::Stay);
     let mut folders = Vec::new();
     let mut area = ScrollArea::vertical().auto_shrink(false);
     if to == Scroll::Top {
@@ -89,8 +89,8 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, scroll: &mut Scroll, cmds: &mut 
             let hit = row(ui, rect(n), items::id(id, e), e, pane.is_selected(i), [&size, &date, &kind]);
             drawn.push(Drawn { index: i, rect: rect(n), hit, label: format!("{}, {size}, {date}, {kind}", e.name.to_string_lossy()) });
         }
-        let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize };
-        cmds.extend(items::interact(ui, &area, &drawn, pane, scroll));
+        let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize, keys };
+        cmds.extend(items::interact(ui, &area, &drawn, pane));
     });
     folders
 }

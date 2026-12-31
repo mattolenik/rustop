@@ -8,7 +8,9 @@ use rustop_common::dialog::files::{self, PathField, PathKey, arrow, crumbs, part
 use rustop_common::dialog::frame;
 
 use super::menu::{self, MenuItem};
+use super::title;
 use crate::cmd::Cmd;
+use crate::entry::Entry;
 use crate::pane::Pane;
 use crate::place::Place;
 
@@ -18,8 +20,18 @@ const GAP: f32 = 6.0;
 const MOST: usize = 12;
 const WIDEST: f32 = 280.0;
 
-/// `location` is the path being typed, while it is; `more` is what the ⋯ menu has.
-pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<PathField>, more: &[MenuItem], cmds: &mut Vec<Cmd>) {
+/// The width and most height of a crumb's menu.
+const FOLDERS: [f32; 2] = [220.0, 420.0];
+
+/// The folders in one of the crumbs, for its menu.
+pub struct FoldersIn {
+    pub of: PathBuf,
+    /// None until the worker has read them.
+    pub folders: Option<Result<Vec<Entry>, String>>,
+}
+
+/// `inside` is what the crumbs' menu was last opened for; `location` is the path being typed, while it is; `more` is what the ⋯ menu has.
+pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<PathField>, inside: &mut Option<FoldersIn>, more: &[MenuItem], cmds: &mut Vec<Cmd>) {
     ui.allocate_ui_with_layout(vec2(ui.available_width(), HEIGHT), Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_height(HEIGHT);
         ui.spacing_mut().item_spacing.x = GAP;
@@ -38,20 +50,32 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let button = ui.add(egui::Button::new("⋯").min_size(vec2(HEIGHT, HEIGHT))).on_hover_text("More");
             egui::Popup::menu(&button).show(|ui| menu::show(ui, more, cmds));
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| self::location(ui, pane, home, location, cmds));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| self::location(ui, pane, home, location, inside, cmds));
         });
     });
 }
 
 /// The way to the place as buttons, or the path being typed.
-fn location(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<PathField>, cmds: &mut Vec<Cmd>) {
+fn location(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<PathField>, inside: &mut Option<FoldersIn>, cmds: &mut Vec<Cmd>) {
     let Some(path) = location else {
         // A place that is no folder is its own name, and leads nowhere.
         let way = match pane.place().folder() {
             Some(folder) => parts(folder, home),
             None => vec![files::places::Place { name: pane.place().title(), path: PathBuf::new() }],
         };
-        let clicked = ui.scope(|ui| crumbs(ui, &way)).inner;
+        let mut opens = |arrow: &egui::Response, of: &Path| {
+            if arrow.clicked() {
+                *inside = Some(FoldersIn { of: of.into(), folders: None });
+                cmds.push(Cmd::ListFolders(of.into()));
+            }
+            egui::Popup::menu(arrow).show(|ui| {
+                if let Some(inside) = inside.as_ref().filter(|inside| inside.of == of) {
+                    let room = ui.ctx().content_rect().bottom() - arrow.rect.bottom() - 24.0;
+                    folders(ui, inside, pane.hidden(), room, cmds);
+                }
+            });
+        };
+        let clicked = ui.scope(|ui| crumbs(ui, &way, Some(&mut opens))).inner;
         cmds.extend(clicked.filter(|path| path.is_absolute()).map(|path| Cmd::Go(Place::Folder(path))));
         let blank = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("blank"), Sense::CLICK);
         if blank.on_hover_cursor(egui::CursorIcon::Text).on_hover_text("Type a path (Ctrl+L)").clicked() {
@@ -73,15 +97,41 @@ fn location(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
     }
 }
 
+/// A crumb's menu: the folders in it. `room` is how high it can be in the window.
+fn folders(ui: &mut egui::Ui, inside: &FoldersIn, hidden: bool, room: f32, cmds: &mut Vec<Cmd>) {
+    let t = rustop_common::cur();
+    ui.set_width(FOLDERS[0]);
+    let all = match &inside.folders {
+        None => return drop(ui.colored_label(t.dim, "Reading this folder…")),
+        Some(Err(e)) => return drop(ui.colored_label(t.error, e)),
+        Some(Ok(all)) => all,
+    };
+    let shown: Vec<&Entry> = all.iter().filter(|e| hidden || !e.hidden).collect();
+    if shown.is_empty() {
+        return drop(ui.colored_label(t.dim, "No folders here"));
+    }
+    let height = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+    let height = height.max(ui.spacing().interact_size.y);
+    let most = room.min(FOLDERS[1]);
+    // A menu is as high as it was in the frame before, and the list would keep to that.
+    let all = shown.len() as f32 * (height + ui.spacing().item_spacing.y);
+    egui::ScrollArea::vertical().max_height(most).min_scrolled_height(all.min(most)).show_rows(ui, height, shown.len(), |ui, range| {
+        for e in &shown[range] {
+            if entry(ui, &e.name.to_string_lossy()).clicked() {
+                cmds.push(Cmd::Go(Place::Folder(e.path.clone())));
+                ui.close(); // chosen with Enter it stays open otherwise
+            }
+        }
+    });
+}
+
 /// The places Back or Forward leads to, the nearest first: under its button after a right click or
 /// a long press.
 fn history(ui: &egui::Ui, button: &egui::Response, places: &[&Place], step: isize, home: &Path, cmds: &mut Vec<Cmd>) {
     let open = (button.secondary_clicked() || held(ui, button)).then_some(egui::SetOpenCommand::Bool(true));
     egui::Popup::menu(button).open_memory(open).show(|ui| {
         for (n, place) in places.iter().rev().take(MOST).enumerate() {
-            // As the location names it.
-            let name = if place.folder() == Some(home) { "Home".into() } else { place.title() };
-            if entry(ui, &name).clicked() {
+            if entry(ui, &title(place, home)).clicked() {
                 cmds.push(Cmd::Jump(step * (n as isize + 1)));
             }
         }

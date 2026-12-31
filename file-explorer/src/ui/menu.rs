@@ -4,7 +4,6 @@ use eframe::egui;
 
 use super::App;
 use crate::cmd::Cmd;
-use crate::entry::Kind;
 use crate::order::SortKey;
 
 pub enum MenuItem {
@@ -20,7 +19,7 @@ pub enum MenuItem {
     Sub(String, Vec<MenuItem>),
 }
 
-fn item(label: &str, cmd: Cmd) -> MenuItem {
+pub fn item(label: &str, cmd: Cmd) -> MenuItem {
     MenuItem::Cmd { label: label.into(), cmd, enabled: true, on: None }
 }
 
@@ -33,30 +32,39 @@ fn switch(on: bool, label: &str, cmd: Cmd) -> MenuItem {
 }
 
 fn sort_by(app: &App) -> MenuItem {
-    let key = app.pane.sort().key;
+    let key = app.tabs.pane().sort().key;
     let by = |label: &str, k: SortKey| switch(key == k, label, Cmd::SortBy(k));
     MenuItem::Sub("Sort by".into(), vec![by("Name", SortKey::Name), by("Size", SortKey::Size), by("Modified", SortKey::Modified), by("Kind", SortKey::Kind)])
 }
 
 /// The menu of what is selected (`on_item`), or of the folder shown.
 pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
-    let pane = &app.pane;
     if !on_item {
         return vec![item("Select all", Cmd::SelectAll), MenuItem::Separator, sort_by(app)];
     }
-    let chosen = pane.selected();
     // shortcut: Open is only into one folder, as `Cmd::Open` is; files open with Task 13.
-    let folder = matches!(chosen[..], [i] if pane.entries()[i].kind == Kind::Folder);
-    // Greyed out until there are tabs (Task 4).
-    vec![item_if(folder, "Open", Cmd::Open), item_if(false, "Open in new tab", Cmd::OpenInNewTab)]
+    let folder = app.chosen_folder().is_some();
+    let mut items = vec![item_if(folder, "Open", Cmd::Open), item_if(folder, "Open in new tab", Cmd::OpenInNewTab)];
+    if app.tabs.other().is_some() {
+        items.push(item_if(folder, "Open in the other pane", Cmd::OpenInOther));
+    }
+    if folder {
+        items.extend([MenuItem::Separator, item("Add to bookmarks", Cmd::Bookmark)]);
+    }
+    items
 }
 
 /// The toolbar's ⋯ menu: everything that has no button.
 pub fn main(app: &App) -> Vec<MenuItem> {
     vec![
         sort_by(app),
-        switch(app.pane.hidden(), "Show hidden files", Cmd::ToggleHidden),
+        switch(app.tabs.pane().hidden(), "Show hidden files", Cmd::ToggleHidden),
         item("Filter…", Cmd::Filter),
+        MenuItem::Separator,
+        item("New tab", Cmd::NewTab),
+        switch(app.tabs.other().is_some(), "Split view", Cmd::Split),
+        switch(app.state.sidebar, "Sidebar", Cmd::ToggleSidebar),
+        item("Add to bookmarks", Cmd::Bookmark),
         MenuItem::Separator,
         item("Select all", Cmd::SelectAll),
         item("Invert selection", Cmd::Invert),

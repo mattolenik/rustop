@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::entry::Entry;
@@ -30,6 +31,30 @@ pub enum View {
     Columns,
 }
 
+/// What a new pane begins with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub view: View,
+    pub zoom: usize,
+    pub hidden: bool,
+    pub folders_first: bool,
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look { view: View::List, zoom: ZOOM, hidden: false, folders_first: true }
+    }
+}
+
+/// Where the view scrolls to when it is next drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scroll {
+    Stay,
+    Top,
+    /// To the focused entry.
+    Focus,
+}
+
 /// The keys held during a click or a step.
 #[derive(Clone, Copy, Default)]
 pub struct Mods {
@@ -55,6 +80,18 @@ pub struct Pane {
     pub view: View,
     /// Which of the five icon sizes, from the smallest.
     pub zoom: usize,
+    /// What it is known by to the worker and to egui, as long as it lives.
+    id: u64,
+    pub scroll: Scroll,
+    /// When the place shown was last asked for.
+    pub asked: Instant,
+    /// The folders the worker was asked to count since the last listing: each once a listing, and
+    /// only those that came into view.
+    pub counting: HashSet<PathBuf>,
+    /// The field that filters the names is shown.
+    pub filtering: bool,
+    /// The place is a path given at launch, and the worker is still looking what it is.
+    pub starting: bool,
     place: Place,
     /// Each place with what it was left with; the nearest is the last, in both.
     back: Vec<(Place, Left)>,
@@ -94,10 +131,22 @@ pub struct Pane {
 }
 
 impl Pane {
+    #[cfg(test)]
     pub fn new(place: Place) -> Pane {
+        Pane::with(place, Look::default())
+    }
+
+    pub fn with(place: Place, look: Look) -> Pane {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Pane {
-            view: View::List,
-            zoom: ZOOM,
+            view: look.view,
+            zoom: look.zoom,
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            scroll: Scroll::Top,
+            asked: Instant::now(),
+            counting: HashSet::new(),
+            filtering: false,
+            starting: false,
             place,
             back: Vec::new(),
             forward: Vec::new(),
@@ -108,10 +157,10 @@ impl Pane {
             rest: Vec::new(),
             rows: Vec::new(),
             counts: HashMap::new(),
-            sort: Sort { key: SortKey::Name, descending: false, folders_first: true },
+            sort: Sort { key: SortKey::Name, descending: false, folders_first: look.folders_first },
             group: GroupBy::None,
             kind: order::by_extension,
-            hidden: false,
+            hidden: look.hidden,
             filter: String::new(),
             selected: HashSet::new(),
             focus: None,
@@ -123,6 +172,10 @@ impl Pane {
             to_focus: None,
             typed: None,
         }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     pub fn place(&self) -> &Place {
@@ -193,6 +246,9 @@ impl Pane {
     fn arrive(&mut self) {
         self.loading = true;
         self.error = None;
+        self.scroll = Scroll::Top;
+        // The filter is empty in another place, so its field goes too.
+        (self.filtering, self.starting) = (false, false);
         self.filter.clear();
         self.typed = None;
         self.counts.clear();
@@ -214,7 +270,8 @@ impl Pane {
         if *place != self.place {
             return;
         }
-        self.loading = false;
+        let first = std::mem::take(&mut self.loading);
+        self.counting.clear(); // a folder may hold more by now
         let entries = match result {
             Ok(entries) => {
                 self.error = None;
@@ -236,6 +293,9 @@ impl Pane {
         }
         self.arrange(Some(entries), true);
         self.select_pending();
+        if first && self.focus.is_some() {
+            self.scroll = Scroll::Focus;
+        }
     }
 
     /// A listed folder was counted: it has so many entries.

@@ -1,10 +1,13 @@
 //! Every action is a `Cmd`: keys, menus and buttons all send them, and `App::run` does them.
 
+use std::path::PathBuf;
+
 use eframe::egui::{Key, Modifiers};
 
 use crate::order::SortKey;
 use crate::pane::View;
 use crate::place::Place;
+use crate::worker::Edit;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
@@ -33,6 +36,36 @@ pub enum Cmd {
     Open,
     /// The selected folder, in a tab of its own.
     OpenInNewTab,
+    /// The selected folder, in the pane without the focus.
+    OpenInOther,
+    /// This place, in a tab of its own.
+    OpenTab(Place),
+    /// A tab at the place shown.
+    NewTab,
+    /// The active one. The last one closes the window.
+    CloseTab,
+    CloseTabAt(usize),
+    ReopenTab,
+    NextTab,
+    PreviousTab,
+    /// Shows it, counted from 0.
+    Tab(usize),
+    /// Puts a tab in another's place.
+    MoveTab(usize, usize),
+    /// Two panes, or one again: the one with the focus.
+    Split,
+    /// Gives the focus to the other pane.
+    OtherPane,
+    ToggleSidebar,
+    /// The selected folder, or the one shown, among the bookmarks.
+    Bookmark,
+    /// A bookmark's name becomes a text field.
+    RenameBookmark(PathBuf),
+    EditBookmarks(Edit),
+    /// The folders in this one are to be listed, for a crumb's menu.
+    ListFolders(PathBuf),
+    /// Closes the window.
+    Quit,
     SelectAll,
     /// What is selected is not, and the rest is.
     Invert,
@@ -42,7 +75,7 @@ pub enum Cmd {
     Filter,
     /// The menu of what is selected, or of the folder: at the focused item, for the keyboard.
     ContextMenu,
-    /// Back one level: the path field, then the filter, then a button that has the keyboard, then
+    /// Back one level: a bookmark's rename, then the path field, then the filter, then a button that has the keyboard, then
     /// the selection. (An open menu closes itself.)
     Escape,
 }
@@ -76,6 +109,17 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (CTRL_SHIFT, Key::A) => Cmd::Invert,
         (CTRL, Key::I) => Cmd::Filter,
         (PLAIN, Key::Menu) | (SHIFT, Key::F10) => Cmd::ContextMenu,
+        (CTRL, Key::T) => Cmd::NewTab,
+        (CTRL, Key::W) => Cmd::CloseTab,
+        (CTRL_SHIFT, Key::T) => Cmd::ReopenTab,
+        (CTRL, Key::Tab) => Cmd::NextTab,
+        (CTRL_SHIFT, Key::Tab) => Cmd::PreviousTab,
+        (ALT, digit) if (Key::Num1..=Key::Num9).contains(&digit) => Cmd::Tab(digit as usize - Key::Num1 as usize),
+        (PLAIN, Key::F3) => Cmd::Split,
+        (PLAIN, Key::F6) => Cmd::OtherPane,
+        (PLAIN, Key::F9) => Cmd::ToggleSidebar,
+        (CTRL, Key::D) => Cmd::Bookmark,
+        (CTRL, Key::Q) => Cmd::Quit,
         (PLAIN, Key::Escape) => Cmd::Escape,
         _ => return None,
     })
@@ -135,6 +179,15 @@ mod tests {
             (Key::Escape, NONE, false, false),
             (Key::F5, NONE, false, false),
             (Key::F2, NONE, false, false),
+            (Key::W, CTRL, true, false), // deletes a word in a field, and else closes the tab
+            (Key::T, CTRL, false, false),
+            (Key::T, CTRL | Modifiers::SHIFT, false, false),
+            (Key::Tab, CTRL, false, false), // the next tab, and not the next widget
+            (Key::Tab, CTRL | Modifiers::SHIFT, false, false),
+            (Key::Num1, ALT, false, false),
+            (Key::D, CTRL, false, false),
+            (Key::Q, CTRL, false, false),
+            (Key::F6, NONE, false, false),
         ] {
             assert_eq!((for_widget(key, mods, true), for_widget(key, mods, false)), (field, button), "{key:?} {mods:?}");
         }
@@ -169,12 +222,24 @@ mod tests {
             (Key::I, CTRL, Cmd::Filter),
             (Key::Menu, NONE, Cmd::ContextMenu),
             (Key::F10, Modifiers::SHIFT, Cmd::ContextMenu),
+            (Key::T, CTRL, Cmd::NewTab),
+            (Key::W, CTRL, Cmd::CloseTab),
+            (Key::T, CTRL | Modifiers::SHIFT, Cmd::ReopenTab),
+            (Key::Tab, CTRL, Cmd::NextTab),
+            (Key::Tab, CTRL | Modifiers::SHIFT, Cmd::PreviousTab),
+            (Key::Num1, ALT, Cmd::Tab(0)),
+            (Key::Num9, ALT, Cmd::Tab(8)),
+            (Key::F3, NONE, Cmd::Split),
+            (Key::F6, NONE, Cmd::OtherPane),
+            (Key::F9, NONE, Cmd::ToggleSidebar),
+            (Key::D, CTRL, Cmd::Bookmark),
+            (Key::Q, CTRL, Cmd::Quit),
             (Key::Escape, NONE, Cmd::Escape),
         ] {
             assert_eq!(for_key(key, mods), Some(cmd), "{key:?} {mods:?}");
         }
         // A bare letter is for the view, and a key with other modifiers is another key.
-        for (key, mods) in [(Key::L, NONE), (Key::H, NONE), (Key::ArrowLeft, NONE), (Key::ArrowLeft, CTRL), (Key::L, CTRL | ALT), (Key::Backspace, CTRL), (Key::Enter, ALT), (Key::A, NONE), (Key::I, CTRL | Modifiers::SHIFT), (Key::F10, NONE), (Key::ArrowDown, NONE), (Key::Space, NONE)] {
+        for (key, mods) in [(Key::L, NONE), (Key::H, NONE), (Key::ArrowLeft, NONE), (Key::ArrowLeft, CTRL), (Key::L, CTRL | ALT), (Key::Backspace, CTRL), (Key::Enter, ALT), (Key::A, NONE), (Key::I, CTRL | Modifiers::SHIFT), (Key::F10, NONE), (Key::Num0, ALT), (Key::T, NONE), (Key::ArrowDown, NONE), (Key::Space, NONE)] {
             assert_eq!(for_key(key, mods), None, "{key:?} {mods:?}");
         }
     }

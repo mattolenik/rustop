@@ -2,12 +2,13 @@
 
 use super::{GAP, NewFolder, PathField, PathKey, Picker, Place, Req, cur, frame, id, parts, select_text};
 use egui::{Align, Button, Key, Layout, Pos2, RichText, Shape, Stroke, TextEdit, vec2};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const HEIGHT: f32 = frame::BUTTON_HEIGHT;
 const FILTER: f32 = 170.0;
 /// Between two parts of the path.
 const ARROW: f32 = 8.0;
+const ARROW_BUTTON: f32 = 16.0;
 const NEW_FOLDER: &str = "New folder";
 const CRUMB_GAP: f32 = 2.0;
 
@@ -105,7 +106,7 @@ impl Picker {
     /// The folder shown as buttons, or the path being typed.
     fn location(&mut self, ui: &mut egui::Ui) {
         let Some(path) = &mut self.path else {
-            if let Some(folder) = crumbs(ui, &parts(self.model.folder(), &self.roots.home)) {
+            if let Some(folder) = crumbs(ui, &parts(self.model.folder(), &self.roots.home), None) {
                 self.go(folder);
             }
             return;
@@ -207,17 +208,22 @@ impl PathField {
     }
 }
 
+/// What is done with the arrow behind a crumb: its response, and the crumb's folder.
+type Opens<'a> = &'a mut dyn FnMut(&egui::Response, &Path);
+
 /// The folders to a place as buttons, the last ones that fit, and `…` for the one before them.
-/// The path of the one clicked.
-pub fn crumbs(ui: &mut egui::Ui, parts: &[Place]) -> Option<PathBuf> {
+/// The path of the one clicked. With `opens` the arrows between them are buttons: it is called with
+/// each one's response and the folder it stands behind, to show what is in that folder.
+pub fn crumbs(ui: &mut egui::Ui, parts: &[Place], mut opens: Option<Opens>) -> Option<PathBuf> {
+    let arrow = if opens.is_some() { ARROW_BUTTON } else { ARROW };
     ui.spacing_mut().item_spacing.x = CRUMB_GAP;
     ui.spacing_mut().button_padding = vec2(8.0, 4.0);
     let t = cur();
     let font = egui::TextStyle::Button.resolve(ui.style());
     let width = |name: &str| ui.painter().layout_no_wrap(name.into(), font.clone(), t.text).size().x + 16.0;
-    let mut room = ui.available_width() - width("…") - ARROW - 2.0 * CRUMB_GAP;
+    let mut room = ui.available_width() - width("…") - arrow - 2.0 * CRUMB_GAP;
     let fits = |place: &&Place| {
-        room -= width(&place.name) + ARROW + 2.0 * CRUMB_GAP;
+        room -= width(&place.name) + arrow + 2.0 * CRUMB_GAP;
         room >= 0.0
     };
     let shown = parts.iter().rev().take_while(fits).count().max(1);
@@ -232,9 +238,19 @@ pub fn crumbs(ui: &mut egui::Ui, parts: &[Place]) -> Option<PathBuf> {
             clicked = Some(place.path.clone());
         }
         if !last {
-            let (rect, _) = ui.allocate_exact_size(vec2(ARROW, HEIGHT), egui::Sense::hover());
+            let sense = if opens.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
+            let (rect, response) = ui.allocate_exact_size(vec2(arrow, HEIGHT), sense);
+            let mut ink = t.dim;
+            if let Some(opens) = &mut opens {
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Folders in {}", place.name)));
+                if response.hovered() || response.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response)) {
+                    ui.painter().rect_filled(rect, 4.0, t.surface);
+                    ink = t.on(t.surface, t.text);
+                }
+                opens(&response, &place.path);
+            }
             let at = |x, y| rect.center() + vec2(x, y);
-            ui.painter().add(Shape::line(vec![at(-1.5, -3.0), at(1.5, 0.0), at(-1.5, 3.0)], Stroke::new(1.2, t.dim)));
+            ui.painter().add(Shape::line(vec![at(-1.5, -3.0), at(1.5, 0.0), at(-1.5, 3.0)], Stroke::new(1.2, ink)));
         }
     }
     clicked

@@ -6,8 +6,8 @@ mod view;
 mod worker;
 
 pub use model::{Entry, Filter, Mode, Model, SortKey, bytes_text, items_text, list, matches, size_text};
-pub use view::{PathField, PathKey, Picked, Picker, arrow, crumbs, date_text, icon, local_time, part, parts, unix_seconds};
-pub use worker::{Found, find};
+pub use view::{PathField, PathKey, Picked, Picker, arrow, crumbs, date_text, icon, nearest, place_row, section_title, local_time, part, parts, unix_seconds};
+pub use worker::{Found, Roots, Sidebar, bookmark, edit_bookmarks, find, sidebar};
 
 use std::path::{Component, Path, PathBuf};
 

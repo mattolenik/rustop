@@ -7,6 +7,7 @@ mod sidebar;
 mod toolbar;
 
 pub use rows::icon;
+pub use sidebar::{nearest, place_row, section_title};
 pub use toolbar::{arrow, crumbs};
 
 use super::places::Place;

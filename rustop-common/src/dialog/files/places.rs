@@ -59,6 +59,37 @@ pub fn remove_bookmark(text: &str, path: &Path) -> String {
     text.split_inclusive('\n').filter(|line| bookmark(line).is_none_or(|(p, _)| p != path)).collect()
 }
 
+/// The file with `path`'s bookmark named `label`; an empty one takes the name away, and it is the folder's again.
+pub fn rename_bookmark(text: &str, path: &Path, label: &str) -> String {
+    let label = label.replace(char::is_control, " "); // a line break would end the bookmark
+    let rename = |line: &str| {
+        if bookmark(line).is_none_or(|(p, _)| p != path) {
+            return line.to_owned();
+        }
+        let end = &line[line.trim_end_matches(['\n', '\r']).len()..];
+        let uri = line.trim_end_matches(['\n', '\r']).split(' ').next().unwrap_or_default();
+        format!("{} {}", uri, label.trim()).trim_end().to_owned() + end
+    };
+    text.split_inclusive('\n').map(rename).collect()
+}
+
+/// The file with bookmark `from` in place `to`, counted as `bookmarks` lists them; the lines that
+/// are no local folders stay where they are.
+pub fn move_bookmark(text: &str, from: usize, to: usize) -> String {
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let slots: Vec<usize> = (0..lines.len()).filter(|&i| bookmark(lines[i]).is_some()).collect();
+    if from == to || from.max(to) >= slots.len() {
+        return text.into();
+    }
+    let mut moved: Vec<&str> = slots.iter().map(|&i| lines[i]).collect();
+    let line = moved.remove(from);
+    moved.insert(to, line);
+    slots.into_iter().zip(moved).for_each(|(i, line)| lines[i] = line);
+    // The last line may have had no end, and be another one now.
+    let last = lines.len() - 1;
+    lines.iter().enumerate().map(|(i, line)| if i < last && !line.ends_with('\n') { format!("{line}\n") } else { line.to_string() }).collect()
+}
+
 /// mountinfo writes space, tab, newline and backslash as `\` and three octal digits.
 fn unescape(field: &str) -> PathBuf {
     let mut bytes = Vec::with_capacity(field.len());
@@ -168,6 +199,19 @@ mod tests {
         assert_eq!(add_bookmark("file:///a\n", "/a".as_ref()), "file:///a\n");
         assert_eq!(remove_bookmark("file:///a\nfile:///b x\n", "/b".as_ref()), "file:///a\n");
         assert_eq!(remove_bookmark("sftp://h/ x\nfile:///b\n", "/b".as_ref()), "sftp://h/ x\n");
+
+        assert_eq!(rename_bookmark("file:///a\n", "/a".as_ref(), "Work"), "file:///a Work\n");
+        assert_eq!(rename_bookmark("sftp://h/ x\r\nfile:///a%20b Old name\r\nfile:///b", "/a b".as_ref(), " New\nname "), "sftp://h/ x\r\nfile:///a%20b New name\r\nfile:///b");
+        assert_eq!(rename_bookmark("file:///b\nfile:///a Work", "/a".as_ref(), " "), "file:///b\nfile:///a");
+        assert_eq!(rename_bookmark("file:///b\n", "/a".as_ref(), "x"), "file:///b\n");
+
+        let marks = "file:///a\nsftp://h/ x\nfile:///b B\n\nfile:///c";
+        assert_eq!(move_bookmark(marks, 0, 2), "file:///b B\nsftp://h/ x\nfile:///c\n\nfile:///a\n");
+        assert_eq!(move_bookmark(marks, 2, 1), "file:///a\nsftp://h/ x\nfile:///c\n\nfile:///b B\n");
+        for (from, to) in [(1, 1), (0, 3), (3, 0)] {
+            assert_eq!(move_bookmark(marks, from, to), marks);
+        }
+        assert_eq!(move_bookmark("", 0, 1), "");
 
         let d = devices(concat!(
             "36 28 0:31 / /run/media/m/backup rw shared:1 - ext4 /dev/sdb1 rw\n",

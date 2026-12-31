@@ -27,7 +27,7 @@ impl Roots {
     }
 
     /// GTK's.
-    fn bookmarks(&self) -> PathBuf {
+    pub fn bookmarks(&self) -> PathBuf {
         self.config.join("gtk-3.0/bookmarks")
     }
 }
@@ -79,7 +79,7 @@ pub struct Found {
     pub name: Option<OsString>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sidebar {
     pub places: Vec<Place>,
     pub bookmarks: Vec<Place>,
@@ -192,10 +192,16 @@ fn read_bookmarks(file: &Path) -> Option<String> {
     }
 }
 
-fn bookmark(file: &Path, folder: &Path, add: bool) -> Result<(), String> {
+/// Adds a folder to GTK's bookmarks file, or takes it out. Blocks, as `edit_bookmarks`.
+pub fn bookmark(file: &Path, folder: &Path, add: bool) -> Result<(), String> {
+    edit_bookmarks(file, |text| if add { places::add_bookmark(text, folder) } else { places::remove_bookmark(text, folder) })
+}
+
+/// Changes GTK's bookmarks file as `edit` says; one that can't be read stays as it is. Blocks.
+pub fn edit_bookmarks(file: &Path, edit: impl FnOnce(&str) -> String) -> Result<(), String> {
     let shown = file.display();
     let text = read_bookmarks(file).ok_or_else(|| format!("{shown} can't be read, so it was not changed"))?;
-    let new = if add { places::add_bookmark(&text, folder) } else { places::remove_bookmark(&text, folder) };
+    let new = edit(&text);
     if new == text {
         return Ok(());
     }
@@ -208,7 +214,8 @@ fn bookmark(file: &Path, folder: &Path, add: bool) -> Result<(), String> {
     crate::write_atomic(&target, new).map_err(|e| format!("{shown}: {e}"))
 }
 
-fn sidebar(roots: &Roots) -> Sidebar {
+/// The places, bookmarks and mounted devices there are now. Blocks.
+pub fn sidebar(roots: &Roots) -> Sidebar {
     // A mount point can hold any bytes, and the text is only looked at.
     let read = |path: &Path| std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     Sidebar {
