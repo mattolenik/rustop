@@ -254,7 +254,10 @@ mod tests {
         w.count(300);
         w.set(vec![link.clone()]);
         fs::write(w.dir.join("b"), "").unwrap();
-        assert_eq!((w.next(), w.count(300)), (Some(link.clone()), 0));
+        assert_eq!(w.next(), Some(link.clone()));
+        // Making the file and closing it can be two reports.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(w.reports.try_iter().all(|path| path == link));
         fs::remove_file(&link).unwrap();
     }
 

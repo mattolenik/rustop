@@ -1208,6 +1208,7 @@ fn the_view_of_columns() {
     w.press(NONE, Key::Escape);
     // Its empty space is that folder, with nothing selected.
     w.click("sub", PointerButton::Primary, NONE);
+    columns(&mut w); // read: a click waits for the pane's own only
     let empty = w.find("f.txt").unwrap().center() + vec2(0.0, 200.0);
     w.click_at(empty, PointerButton::Primary, NONE);
     assert_eq!(shown_columns(&mut w), "Home:sub [sub:]");
@@ -1242,6 +1243,7 @@ fn the_view_of_columns() {
     }
     assert_eq!(shown_columns(&mut w), "Home:sub [sub:]");
     w.press(NONE, Key::Backspace);
+    columns(&mut w);
     w.time += 1.0;
     w.click("deep", PointerButton::Primary, NONE);
     // Another view has one folder, and no others are kept.
