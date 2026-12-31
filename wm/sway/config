@@ -60,6 +60,8 @@ bindsym $mod+d exec $menu
 bindsym Mod1+Tab exec /home/matt/.local/bin/woodhouse windows
 bindsym Mod1+Shift+Tab exec /home/matt/.local/bin/woodhouse windows --prev
 bindsym $mod+Shift+v exec /home/matt/.local/bin/woodhouse clipboard
+# Files
+bindsym $mod+Shift+f exec ~/.local/bin/file-explorer
 
 ### Session
 bindsym $mod+Shift+q kill

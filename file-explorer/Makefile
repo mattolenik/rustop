@@ -1,12 +1,22 @@
 PREFIX ?= $(HOME)/.local
+CONFIG ?= $(or $(XDG_CONFIG_HOME),$(HOME)/.config)
+# Read in the Rustop session alone: other sessions keep their file manager.
+MIMEAPPS = $(CONFIG)/rustop-mimeapps.list
+FOLDERS = inode/directory=me.olenik.file-explorer.desktop
 
 .PHONY: build test install
 build:
 	cargo build --release
 test:
 	cargo test
-# The toggle is for a program opened from the bar or a key, the .desktop entry for one that stands
-# on its own in the launcher: delete the line that does not apply.
 install:
 	cargo install --locked --path . --root $(PREFIX)
 	install -Dm644 file-explorer.desktop $(PREFIX)/share/applications/me.olenik.file-explorer.desktop
+	install -Dm644 -t $(PREFIX)/share/dbus-1/services org.freedesktop.FileManager1.service
+	if command -v update-desktop-database >/dev/null; then update-desktop-database "$(PREFIX)/share/applications"; fi
+	@if [ -e "$(MIMEAPPS)" ] || [ -L "$(MIMEAPPS)" ]; then \
+	  grep -qxF '$(FOLDERS)' "$(MIMEAPPS)" || \
+	    printf '%s\n' '' 'To open folders in Files, add this line to $(MIMEAPPS), under [Default Applications]:' '  $(FOLDERS)'; \
+	else \
+	  mkdir -p "$(CONFIG)" && printf '%s\n' '[Default Applications]' '$(FOLDERS)' >"$(MIMEAPPS)"; \
+	fi

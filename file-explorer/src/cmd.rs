@@ -136,6 +136,10 @@ pub enum Cmd {
     Compress,
     /// Unpacks the archives selected, each beside itself.
     ExtractHere,
+    /// Another window of the program, at the place shown.
+    NewWindow,
+    /// Shows the settings.
+    Settings,
 }
 
 /// The command a key sends, if any.
@@ -194,6 +198,8 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (CTRL, Key::C) | (PLAIN, Key::Copy) => Cmd::Copy,
         (CTRL, Key::V) | (PLAIN, Key::Paste) => Cmd::Paste,
         (ALT, Key::Enter) => Cmd::Properties,
+        (CTRL, Key::N) => Cmd::NewWindow,
+        (CTRL, Key::Comma) => Cmd::Settings,
         _ => return None,
     })
 }
@@ -276,6 +282,8 @@ mod tests {
             (Key::V, CTRL, true, false),
             (Key::Paste, NONE, true, false),
             (Key::Enter, ALT, false, false), // Properties, and does not press the button
+            (Key::N, CTRL, false, false),
+            (Key::Comma, CTRL, false, false),
         ] {
             assert_eq!((for_widget(key, mods, true), for_widget(key, mods, false)), (field, button), "{key:?} {mods:?}");
         }
@@ -343,6 +351,8 @@ mod tests {
             (Key::Copy, NONE, Cmd::Copy),
             (Key::Paste, NONE, Cmd::Paste),
             (Key::Enter, ALT, Cmd::Properties),
+            (Key::N, CTRL, Cmd::NewWindow),
+            (Key::Comma, CTRL, Cmd::Settings),
         ] {
             assert_eq!(for_key(key, mods), Some(cmd), "{key:?} {mods:?}");
         }

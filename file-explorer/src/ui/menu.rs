@@ -88,6 +88,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     // shortcut: Open is only into one folder, as `Cmd::Open` is; files open with Task 13.
     let folder = app.chosen_folder().is_some();
     let mut open = vec![item_if(folder, "Open", Cmd::Open), item_if(folder, "Open in new tab", Cmd::OpenInNewTab)];
+    // shortcut: no "Open in new window", which is `Cmd::OpenInNewWindow` in the other line of work; once merged it goes here and asks for `Req::NewWindow` of the folder.
     if app.tabs.other().is_some() {
         open.push(item_if(folder, "Open in the other pane", Cmd::OpenInOther));
     }
@@ -130,7 +131,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
 pub fn main(app: &App) -> Vec<MenuItem> {
     let pane = app.tabs.pane();
     parts(vec![
-        vec![item("New tab", Cmd::NewTab), switch(app.tabs.other().is_some(), "Split view", Cmd::Split), item("Reload", Cmd::Reload), item("Search…", Cmd::Search)],
+        vec![item("New tab", Cmd::NewTab), item("New window", Cmd::NewWindow), switch(app.tabs.other().is_some(), "Split view", Cmd::Split), item("Reload", Cmd::Reload), item("Search…", Cmd::Search)],
         new_items(app),
         vec![item_if(!app.undo.is_empty(), "Undo", Cmd::Undo), item_if(!app.redo.is_empty(), "Redo", Cmd::Redo)],
         vec![item("Select all", Cmd::SelectAll), item("Invert selection", Cmd::Invert), item("Select matching…", Cmd::SelectMatching)],
@@ -138,6 +139,7 @@ pub fn main(app: &App) -> Vec<MenuItem> {
         vec![switch(app.state.sidebar, "Sidebar", Cmd::ToggleSidebar), switch(app.state.preview, "Preview pane", Cmd::TogglePreview)],
         // The one selected, or the one shown, if that is a folder.
         vec![item_if((app.chosen_folder().is_some() || pane.place().folder().is_some()) && !app.in_trash(), "Add to bookmarks", Cmd::Bookmark)],
+        vec![item("Settings…", Cmd::Settings)],
     ])
 }
 

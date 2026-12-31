@@ -8,6 +8,7 @@ use std::io::{self, BufReader, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -132,6 +133,12 @@ fn make_folder(folder: &Path) -> io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)
 }
 
+/// For a temporary name: no two are written at once under one, by two threads or by a thumbnailer that was given up.
+fn unique() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Puts a thumbnail in the cache, whole or not at all.
 pub fn write(file: &Path, image: &ColorImage, meta: &Meta) -> io::Result<()> {
     let [width, height] = image.resolution();
@@ -151,7 +158,7 @@ pub fn write(file: &Path, image: &ColorImage, meta: &Meta) -> io::Result<()> {
     png.finish()?;
 
     make_folder(file.parent().unwrap_or(Path::new("/")))?;
-    let temp = file.with_extension(format!("{}.tmp", std::process::id()));
+    let temp = file.with_extension(format!("{}.tmp", unique()));
     let put = || {
         fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temp)?.write_all(&bytes)?;
         fs::rename(&temp, file)
@@ -319,7 +326,7 @@ impl Maker {
     fn run(&self, by: &Thumbnailer, input: &Path, px: u32, load: impl Fn(&Path) -> Option<ColorImage>) -> Option<ColorImage> {
         let folder = self.cache.join("thumbnails");
         make_folder(&folder).ok()?;
-        let output = folder.join(format!(".rustop-file-explorer-{}.png", std::process::id()));
+        let output = folder.join(format!(".rustop-file-explorer-{}.png", unique()));
         let done = rustop_common::run(&command(by, input, &output, px), LIMIT);
         let image = done.ok().and_then(|_| load(&output));
         let _ = fs::remove_file(&output);
@@ -682,6 +689,26 @@ mod tests {
         assert_eq!(ran(), "128\n128\n128\n");
         let left = fs::read_dir(t.0.join("cache/thumbnails")).unwrap().filter(|e| e.as_ref().unwrap().file_type().unwrap().is_file()).count();
         assert_eq!(left, 0, "no temporary file is left");
+    }
+
+    #[test]
+    fn two_thumbnailers_at_once_do_not_mix_their_pictures() {
+        let t = Dir::new("both");
+        // Each writes its own file's picture, and takes a moment before it is read.
+        let path = t.0.join("slow");
+        fs::write(&path, "#!/bin/sh\ncp \"$1\" \"$2\"\nsleep 0.2\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let slow = || Thumbnailer { mimes: vec!["x/slow".into()], exec: format!("'{}' %i %o", path.display()), try_exec: None };
+        let made = |name: &str, color, wait| {
+            let (file, maker) = (t.0.join(name), Maker { cache: t.0.join("cache"), limit: 1 << 20, thumbnailers: vec![slow()] });
+            picture(&file, 100, color);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(wait));
+                maker.make(&job(file, "x/slow")).unwrap().pixels()[0]
+            })
+        };
+        let both = [made("a", Color32::RED, 0), made("b", Color32::GREEN, 100)];
+        assert_eq!(both.map(|thread| thread.join().unwrap()), [Color32::RED, Color32::GREEN]);
     }
 
     /// A frame in which these are drawn. What it had for each.

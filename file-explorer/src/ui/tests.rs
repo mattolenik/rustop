@@ -10,6 +10,7 @@ mod ops;
 mod names;
 mod trashed;
 mod properties;
+mod session;
 
 /// A window without a screen, in a home of its own with `sub/` (`deep/`, `f.txt`, `.dot`) and
 /// `a.txt`; in `sub/deep/`, `listed`, which its `.hidden` file names, and `broken`, a link to nowhere.
@@ -451,7 +452,7 @@ fn the_menus() {
     w.run(Cmd::Split);
     w.run(Cmd::ToggleHidden);
     w.run(Cmd::SortBy(crate::order::SortKey::Size));
-    assert_eq!(labels(&menu::main(&w.app)), ["New tab", "Split view ·", "Reload", "Search…", "-", "New folder", "New file ▸ 1", "-", "Undo (off)", "Redo (off)", "-", "Select all", "Invert selection", "Select matching…", "-", "Sort by ▸ 4", "Group by ▸ 4", "Show hidden files ✓", "Filter…", "-", "Sidebar ✓", "Preview pane ·", "-", "Add to bookmarks"]);
+    assert_eq!(labels(&menu::main(&w.app)), ["New tab", "New window", "Split view ·", "Reload", "Search…", "-", "New folder", "New file ▸ 1", "-", "Undo (off)", "Redo (off)", "-", "Select all", "Invert selection", "Select matching…", "-", "Sort by ▸ 4", "Group by ▸ 4", "Show hidden files ✓", "Filter…", "-", "Sidebar ✓", "Preview pane ·", "-", "Add to bookmarks", "-", "Settings…"]);
     let menu = menu::main(&w.app);
     let Some(menu::MenuItem::Sub(_, by)) = menu.iter().find(|item| matches!(item, menu::MenuItem::Sub(label, _) if label == "Sort by")) else { panic!("no Sort by") };
     assert_eq!(labels(by), ["Name ·", "Size ✓", "Modified ·", "Kind ·"]);

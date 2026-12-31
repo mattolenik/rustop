@@ -95,6 +95,32 @@ impl Tabs {
         }
     }
 
+    /// Shows a tab that has a pane at this place, the nearest from the active one on, and gives that pane the focus.
+    /// False if there is none; one that is starting may yet show another place.
+    pub fn show(&mut self, place: &Place) -> bool {
+        self.show_pane(|pane| !pane.starting && pane.place() == place)
+    }
+
+    /// The same for the pane that this holds for.
+    pub fn show_pane(&mut self, which: impl Fn(&Pane) -> bool) -> bool {
+        let n = self.tabs.len();
+        for i in (0..n).map(|i| (self.active + i) % n) {
+            let tab = &mut self.tabs[i];
+            // The one with the focus, if it is both.
+            let pane = std::iter::once(tab.focused).chain(0..tab.panes.len()).find(|&pane| which(&tab.panes[pane]));
+            if let Some(pane) = pane {
+                (tab.focused, self.active) = (pane, i);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// What panes begin with from now on.
+    pub fn set_look(&mut self, look: Look) {
+        self.look = look;
+    }
+
     /// The one to the right; after the last, the first.
     pub fn next(&mut self) {
         self.active = (self.active + 1) % self.tabs.len();
@@ -271,6 +297,24 @@ mod tests {
         t.focus_pane(1);
         t.focus_pane(2);
         assert_eq!(t.shown().focused, 1);
+    }
+
+    #[test]
+    fn a_place_that_is_shown_is_found() {
+        let mut t = tabs(&["/a", "/b", "/a", "/c"]);
+        t.activate(1);
+        assert!(t.show(&folder("/a")) && t.active() == 2, "the next one from where it is");
+        assert!(t.show(&folder("/a")) && t.active() == 2, "it is shown already");
+        assert!(!t.show(&folder("/d")) && t.active() == 2);
+        // The pane without the focus.
+        t.split();
+        t.pane_mut().go(folder("/x"));
+        t.activate(3);
+        t.close(0);
+        assert!(t.show(&folder("/a")));
+        assert_eq!((shown(&t), t.shown().focused), ("b [a] c".into(), 1));
+        t.pane_mut().starting = true;
+        assert!(!t.show(&folder("/a")));
     }
 
     #[test]

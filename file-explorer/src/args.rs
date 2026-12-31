@@ -1,4 +1,4 @@
-//! The command line: `file-explorer [--new-window] [--select] [PATH…]`.
+//! The command line: `file-explorer [--new-window] [--select] [--service] [PATH…]`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -8,11 +8,8 @@ use rustop_common::dialog::files::absolute;
 #[derive(Debug, PartialEq, Default)]
 pub struct Launch {
     /// A window of its own, which takes nothing over from later launches.
-    // Task 19 reads these two.
-    #[allow(dead_code)]
     pub new_window: bool,
     /// Started by D-Bus for a call that says what to show.
-    #[allow(dead_code)]
     pub service: bool,
     /// Show each path selected in its folder, also when it is a folder.
     pub select: bool,

@@ -15,6 +15,7 @@ use super::sheets::{Confirm, Then};
 use crate::names;
 use crate::ops::{self, Answer, Done, Env, Job, Op, Progress, Question};
 use crate::place::Place;
+use crate::portal::worth_notifying;
 use crate::trash;
 use crate::worker::Req;
 
@@ -56,7 +57,7 @@ pub struct Row {
     makes: bool,
     /// What it makes is put into rename: New folder and New file.
     pub(super) rename: bool,
-    started: Instant,
+    pub(super) started: Instant,
     /// When it had how many bytes, over the last three seconds.
     samples: VecDeque<(Instant, u64)>,
     /// How it ended, if with anything left out or refused: it stays to say so, until dismissed.
@@ -74,6 +75,8 @@ pub struct Row {
     pub(super) fill: Vec<PathBuf>,
     /// The folder it fills, whose name is typed once it has ended.
     filled: Option<PathBuf>,
+    /// The name of the folder it puts things into, for the notification.
+    into: Option<String>,
 }
 
 struct Ended {
@@ -119,11 +122,15 @@ impl App {
         let (past, trashes) = (op.past(), matches!(op, Op::Trash(_)));
         let makes = matches!(op, Op::Copy(_) | Op::Move(_) | Op::Link(_) | Op::Restore(_));
         let takes = op.takes();
+        let into = match &op {
+            Op::Copy(pairs) | Op::Move(pairs) | Op::Link(pairs) => pairs.first().filter(|(from, to)| from.parent() != to.parent()).and_then(|(_, to)| to.parent()).map(shown),
+            _ => None,
+        };
         let ctx = self.ctx.clone();
         // The trashes are looked up for each job: what is mounted changes.
         let job = ops::start(op, Env { trash: trash::Roots::of(&self.roots) }, move || ctx.request_repaint());
         let id = job.id;
-        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None });
+        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None, into });
         id
     }
 
@@ -173,6 +180,16 @@ impl App {
         self.ctx.request_repaint();
     }
 
+    /// Does what the end of each job that has ended is to do. Sleep is held off while any runs.
+    pub(super) fn jobs_end(&mut self, ctx: &egui::Context) {
+        let ended: Vec<(u64, Done)> = self.jobs.iter_mut().filter(|row| row.ended.is_none()).filter_map(|row| Some((row.job.id, row.job.take_done()?))).collect();
+        // Of a hidden window only the viewport is as it is now.
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(i.focused));
+        ended.into_iter().for_each(|(id, done)| self.finished(id, done, focused));
+        let busy = self.running() > 0;
+        self.session.keep_awake(busy);
+    }
+
     /// Once a frame, before anything is drawn: what the jobs have to say, and what the window is asked.
     pub(super) fn jobs_frame(&mut self, ui: &egui::Ui) {
         // Closed by sway while jobs run: asked first. Asked to close again while they are being stopped, it closes.
@@ -180,13 +197,9 @@ impl App {
             ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
             self.stop_first();
         }
-        let now = Instant::now();
-        let (mut ended, mut moving) = (Vec::new(), false);
+        let (now, mut moving) = (Instant::now(), false);
+        self.jobs_end(ui.ctx());
         for row in self.jobs.iter_mut().filter(|row| row.ended.is_none()) {
-            if let Some(done) = row.job.take_done() {
-                ended.push((row.job.id, done));
-                continue;
-            }
             let asks = row.job.question();
             // An undo never deletes: what cannot go to a Trash stays where it is, and that is said at the end.
             if row.whose != Whose::New && matches!(asks, Some(Question::NoTrash { .. })) {
@@ -205,7 +218,6 @@ impl App {
                 row.samples.pop_front();
             }
         }
-        ended.into_iter().for_each(|(id, done)| self.finished(id, done));
         if moving {
             ui.ctx().request_repaint_after(EVERY);
         }
@@ -222,7 +234,7 @@ impl App {
     }
 
     /// A job has ended: what it made is selected, what undoes it is kept, and the status row says what happened.
-    fn finished(&mut self, id: u64, mut done: Done) {
+    fn finished(&mut self, id: u64, mut done: Done, focused: bool) {
         let Some(i) = self.jobs.iter().position(|row| row.job.id == id) else { return };
         // What it made is selected in every pane that shows the folder it is in, in a column of one too: beside the
         // column with the focus it is what has the focus there, for when that is gone into.
@@ -258,6 +270,20 @@ impl App {
         let nothing = done.inverse.is_none() && done.made.is_empty() && done.replaced == 0 && done.skipped.is_empty();
         let given_up = (done.cancelled || done.refused.is_some()) && nothing;
         let news = news(row, &done, given_up);
+        if worth_notifying(row.started.elapsed(), focused)
+            && !done.cancelled
+            && let Some(news) = &news
+        {
+            // "Copied 230 items to Backup"; or what it was, and how it failed.
+            let whole = done.refused.is_none() && done.stopped.is_none() && done.skipped.is_empty();
+            let (title, text) = match &row.into {
+                _ if !whole => (row.job.title.clone(), news.clone()),
+                Some(into) => (format!("{news} to {into}"), String::new()),
+                None => (news.clone(), String::new()),
+            };
+            // Another window of the program counts its jobs too.
+            self.session.tell(format!("job-{}-{id}", std::process::id()), title, text);
+        }
         let fill = std::mem::take(&mut row.fill);
         let mut into = None;
         if row.rename && let [made] = &done.made[..] {

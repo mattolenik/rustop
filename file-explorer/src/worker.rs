@@ -17,6 +17,8 @@ use rustop_common::dialog::{files, picture};
 use rustop_common::dialog::files::{Model, Roots, Sidebar, bookmark, edit_bookmarks, find, places};
 
 use crate::entry::{self, Entry, Kind};
+use crate::ipc::Request;
+use crate::request;
 use crate::mime;
 use crate::names;
 use crate::order::{self, Sort, SortKey};
@@ -79,6 +81,10 @@ pub enum Req {
     InTrash,
     /// What Empty Trash would delete.
     ToEmpty,
+    /// What another launch or program asked for: what there is of it.
+    Show(Request),
+    /// Start another window, at this folder.
+    NewWindow(Option<PathBuf>),
 }
 
 /// The files on the clipboard, if there are any, and whether they were cut.
@@ -141,6 +147,7 @@ pub enum Reply {
     /// How many things there are in the Trash, with those that are not listed. It also comes with the Trash's listing.
     InTrash(usize),
     ToEmpty(Vec<trash::Item>),
+    Shown(request::Found),
 }
 
 /// What the disk has against new names: those that something else has, and the items that are not there any more.
@@ -238,6 +245,8 @@ pub struct Requests {
     previews: Sender<Req>,
     /// Another program may take its time to hand over what it copied.
     clipboard: Sender<Req>,
+    /// Any program can name a path on a mount that hangs.
+    others: Sender<Req>,
 }
 
 impl Requests {
@@ -248,6 +257,7 @@ impl Requests {
             Req::Describe(_) | Req::Icon(..) => &self.types,
             Req::Preview(_) => &self.previews,
             Req::Clipboard | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_) => &self.clipboard,
+            Req::Show(_) | Req::NewWindow(_) => &self.others,
             _ => &self.first,
         };
         if let Req::List(pane, _) = &req {
@@ -270,7 +280,7 @@ pub(crate) fn start(ctx: egui::Context, roots: Roots, answer: fn(Req, &Roots) ->
         std::thread::spawn(move || serve(&ctx, &waiting, &replies, |req| answer(req, &roots)));
         requests
     };
-    (Requests { first: thread(), counts: thread(), types: thread(), previews: thread(), clipboard: thread() }, replies)
+    (Requests { first: thread(), counts: thread(), types: thread(), previews: thread(), clipboard: thread(), others: thread() }, replies)
 }
 
 /// Answers until the window is gone.
@@ -446,6 +456,8 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
         }
         Req::InTrash => vec![Reply::InTrash(trash::everything(&trash::Roots::of(roots)).len())],
         Req::ToEmpty => vec![Reply::ToEmpty(trash::everything(&trash::Roots::of(roots)))],
+        Req::Show(request) => vec![Reply::Shown(request::look(request))],
+        Req::NewWindow(place) => request::new_window(place).err().map(Reply::Failed).into_iter().collect(),
     }
 }
 
@@ -470,7 +482,7 @@ impl Queue {
             Req::Count(pane, dirs) => self.counts.extend(dirs.into_iter().map(|dir| (pane, dir))),
             req => {
                 // Of these the last asked for counts; the others are each done.
-                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..) | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_) | Req::Became(_)) {
+                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..) | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_) | Req::Became(_) | Req::Show(_) | Req::NewWindow(_)) {
                     self.first.retain(|other| discriminant(other) != discriminant(&req));
                 }
                 self.first.push_back(req);

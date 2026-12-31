@@ -775,3 +775,49 @@ Limits
 Looked at off screen (release build): Properties of a file, a script, a link, a broken link, twenty files, `/` counting up (with a made-up table of mounts for its file system), a trashed file; permissions of twenty files changed by clicks, one mixed box left alone, and undone; three files packed in each of the eight formats and unpacked again; 3 GB unpacked and cancelled (no `bsdtar` and no `.part` left); the menus. Gruvbox dark at 700×500 and 700×620, Solarized light at 520×360 (scrolled with the arrows), 700×500 and tiled 5120 wide. With `/` closed while counting, 1 tick of CPU in the next 2 s.
 
 Not checked on screen: the sheets among a search's results and in the columns; a removable volume (no device may be clicked); a file of another user in the window (a test has /etc/hostname); a clash of the archive's name.
+
+## Task 19: A part of the desktop, in the window
+
+Decisions: what others ask for
+- **A request is looked at on a worker thread of its own** (`request::look`, `Req::Show`): a path another program names can be on a mount that hangs. Nothing is opened or read, so a pipe is only an item. Paths are cleaned of `..` by their text, as a typed path is.
+- `Open` shows a folder itself and anything else selected in its folder, so a later launch sends its paths without looking at them. Items of one folder are one tab.
+- **At most 20 folders a request**; the status row says how many more there were. A missing path is said there for 8 s, and opens nothing. The first launch's own paths have the same limit, but a missing one is still a tab with its error, as before.
+- A folder that any pane of any tab shows is activated, the pane with it; the first folder asked for ends up shown. To be seen, a selected item takes the filter away and shows hidden files; it is selected also if that tab's listing was older than the item.
+- **Under a sheet a request waits** until the sheet is gone: the sheet is about what is shown. Quick Look and an open menu close for it.
+- `ShowItemProperties` opens the sheet with entries the worker read, so it does not wait for the listing.
+- **The window's process gives itself the focus**, from the thread that heard the request and by its pid: the window's own thread may stand still while it is hidden, and by the app id alone sway would also focus the windows of `--new-window`. (The brief had the later launch do it.)
+- **`--service`** listens before there is a window, for 2 s; the window then begins with an empty pane that the first thing asked for takes. `--select` at the first launch goes the same way. Without a call it is Home, also with "Last tabs".
+- A later launch whose request nobody takes tries for the lock once more: the window may just have been closing.
+- **Ctrl+N** starts the program at the folder shown or searched, else at Home. If it was installed anew meanwhile, it is the new one that is started.
+
+Decisions: jobs
+- Sleep is held off only for jobs that take over 0.3 s, from a thread that keeps the request until the last job ends. A paused job, or one that waits for an answer, holds it too.
+- **`App::logic` hears of a job's end**: eframe draws no frame for a hidden window, and that is when a notification is wanted. "Focused" is the viewport's.
+- The notification is "Copied 230 items to Backup", or the job's title with what the status row says if anything was left out or refused. None for a job that was cancelled.
+
+Decisions: settings
+- A setting holds for what is open as it is changed: folders first, hidden files, and view and icon size (not in a folder that is remembered with its own).
+- Only what a window changed is written, into the file as it is then: two windows do not undo each other's choices. An open window does not see the other's until it is started again. The same for the folders' views.
+- **Per-folder views**: a folder with none begins as "View of folders" and "Icon size" say, by name, without groups. Going from column to column keeps the columns.
+- Files are written at most once a second, and at once as the window closes (`Saver`, now for any of the three).
+
+Interfaces
+- `request::{look, Found, new_window, MOST}`; `ui/session.rs` (`Session`, `App::{wait_for, choose, keep_view}`); `App::new(cc, launch, first, asked)`; `App::properties_of(entries)`; `App::jobs_end`. `Session::new` asks nothing of the desktop; only `App::new` calls `start`, so no test reaches a real portal.
+- `Pane::{fresh, set_view, set_zoom, set_folders_first, set_folders_view, folder_view, put_on, reveal_all}`; `Tabs::{show, show_pane, set_look}`; `settings::{Views, FolderView}`; `Settings::save(config, was)`; `Saver::new(write)`.
+- The two temporary names in `thumbs.rs` have a number each.
+
+For the merge with the other line of work
+- `Cmd::OpenInNewWindow` is to ask for `Req::NewWindow(Some(folder))`; a `shortcut:` comment in `ui/menu.rs` says where its entry goes.
+- **"Open with one click" and "Terminal" are saved, and do nothing until then**: what reads them is on that side.
+
+For the manual
+- The program reads its table of mounts from the file `$FILE_EXPLORER_MOUNTS` names, if that is set (`/dev/null`: no mounts).
+- `make install` writes `rustop-mimeapps.list` in the configuration folder only if there is none, and else prints the line to add, unless it is there.
+
+Limits
+- `shortcut:` a window that was open while another file manager had `org.freedesktop.FileManager1` does not take the name once that is free: "Show in folder" fails until the window is closed.
+- All windows write one session: the last one that changed is the one that comes back.
+
+Looked at off screen, on the test bus: a second launch with two folders; `ShowItems` of an item far down; `--select` from another workspace (the window comes forward); Ctrl+N; `--service` with `ShowItemProperties` and without a call; the settings, dark and light, at 520×360, 700×500, 900×600 and tiled; Tab and Space in them; the terminal's command pasted; a folder's view after a restart; a copy that ended while the window was hidden, with a stand-in portal that got `Inhibit`, `Close` and the notification. 103 MB, 0 ticks in 4 s with the settings open.
+
+Not checked: the real portals (whether `Inhibit` holds off sleep under sway), the real bus and D-Bus starting the program, the key in a session.

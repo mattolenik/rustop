@@ -21,6 +21,7 @@ mod tabs;
 mod textures;
 mod toolbar;
 mod trashed;
+mod session;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -38,10 +39,12 @@ use crate::entry::{Entry, Kind};
 use crate::mime;
 use crate::names;
 use crate::ops::Op;
-use crate::order::{Sort, SortKey};
+use crate::order::{GroupBy, Sort, SortKey};
 use crate::pane::{self, Pane, Scroll, View};
 use crate::place::Place;
-use crate::settings::{self, Saver, Settings, State};
+use crate::request;
+use crate::ipc::Request;
+use crate::settings::{self, FolderView, Saver, Settings, State, Views};
 use crate::tabs::Tabs;
 use crate::thumbs::Thumbs;
 use crate::trash;
@@ -93,7 +96,7 @@ pub struct App {
     /// How the window is left, and what of that the saver has.
     state: State,
     saved: State,
-    saver: Saver,
+    saver: Saver<State>,
     /// What just happened, for the status row, and when.
     said: Option<(String, Instant)>,
     /// Tells of changes in the folders shown, which are then read again.
@@ -137,6 +140,17 @@ pub struct App {
     trash_count: usize,
     /// What the open context menu offers of archives.
     packs: Option<sheets::Packs>,
+    /// What others ask of the window, and it of the desktop.
+    session: session::Session,
+    /// Where the thumbnails are.
+    cache: PathBuf,
+    /// Writes the settings; what comes of each time, an error or none, and why they are not saved now.
+    settings_saver: Saver<Settings>,
+    saves: Receiver<Option<String>>,
+    unsaved: Option<String>,
+    /// How each folder was looked at, for when that is to be remembered.
+    views: Views,
+    views_saver: Saver<Views>,
 }
 
 /// Of a pane.
@@ -154,12 +168,17 @@ fn title(place: &Place, home: &Path) -> String {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext, launch: Launch) -> App {
+    /// `asked` is what later launches and other programs ask for, and `first` what this one was started for by one.
+    pub fn new(cc: &eframe::CreationContext, launch: Launch, first: Option<Request>, asked: Receiver<Request>) -> App {
         // Font, visuals, and a repaint on every theme change. Once per process.
         rustop_common::init(&cc.egui_ctx);
         let roots = Roots { home: rustop_common::home_dir(), config: rustop_common::config_dir(), state: rustop_common::state_dir() };
         let mut app = App::with(cc.egui_ctx.clone(), roots, rustop_common::cache_dir(), launch);
         app.devices.start(); // not in `with`: a test never gets near the computer's own
+        app.session.start(asked); // nor the session's portals
+        if let Some(first) = first {
+            app.wait_for(first);
+        }
         app
     }
 
@@ -182,9 +201,13 @@ impl App {
 
         // The last session's folders are only listed; of a path given it is first to be found out
         // what it is: a folder, or a file to show in its folder.
-        let given = !launch.paths.is_empty();
+        // What is to be selected is asked for as a later launch would.
         let mut paths = launch.paths;
-        if !given && settings.restore_session {
+        let select = if launch.select { std::mem::take(&mut paths) } else { Vec::new() };
+        let given = !paths.is_empty();
+        let more = paths.len().saturating_sub(request::MOST);
+        paths.truncate(request::MOST);
+        if !given && select.is_empty() && !launch.service && settings.restore_session {
             paths = state.session.clone();
         }
         if paths.is_empty() {
@@ -192,9 +215,7 @@ impl App {
         }
         let mut tabs: Option<Tabs> = None;
         for path in paths {
-            // Selected in the folder it is in; `/` is in none.
-            let parent = path.parent().filter(|_| given && launch.select);
-            let place = Place::Folder(parent.unwrap_or(&path).into());
+            let place = Place::Folder(path);
             let tabs = match &mut tabs {
                 Some(tabs) => {
                     tabs.open(place);
@@ -202,23 +223,48 @@ impl App {
                 }
                 none => none.insert(Tabs::new(place, settings.look())),
             };
-            match parent {
-                Some(_) => tabs.pane_mut().reveal(path),
-                None => tabs.pane_mut().starting = given,
-            }
+            tabs.pane_mut().starting = given;
         }
         let mut tabs = tabs.unwrap_or_else(|| Tabs::new(Place::Folder(roots.home.clone()), settings.look()));
         tabs.activate(0);
 
         let devices = devices::Devices::new(&ctx);
-        let saver = Saver::new(roots.state.clone());
-        let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
+        let folder = roots.state.clone();
+        let saver = Saver::new(move |state: State| {
+            if let Err(e) = state.save(&folder) {
+                eprintln!("file-explorer: the window's state is not saved: {e}");
+            }
+        });
+        let (saved, saves) = channel();
+        let (config, repaint, mut was) = (roots.config.clone(), ctx.clone(), settings.clone());
+        let settings_saver = Saver::new(move |settings: Settings| {
+            let error = settings.save(&config, &was).err().map(|e| e.to_string());
+            if error.is_none() {
+                was = settings;
+            }
+            let _ = saved.send(error);
+            repaint.request_repaint();
+        });
+        let views = Views::load(&roots.state);
+        let (folder, mut was) = (roots.state.clone(), views.clone());
+        let views_saver = Saver::new(move |views: Views| match views.save(&folder, &was) {
+            Ok(()) => was = views,
+            Err(e) => eprintln!("file-explorer: the folders' views are not saved: {e}"),
+        });
+        let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache.clone(), &settings));
         let trash_home = trash::Roots::of(&roots).home;
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver };
         app.ask(Req::Sidebar); // first: a folder can take long
         app.ask(Req::InTrash);
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
+        if !select.is_empty() {
+            app.wait_for(Request::Select(select));
+        }
+        if let Some(more) = request::too_many(more) {
+            app.say(more);
+            app.news = FAILED;
+        }
         app.list(|_| true);
         app
     }
@@ -262,12 +308,8 @@ impl App {
             // Columns are of folders.
             Cmd::SetView(View::Columns) if self.tabs.pane().place().folder().is_none() => {}
             Cmd::SetView(view) => {
-                let pane = self.tabs.pane_mut();
-                if pane.view != view {
-                    pane.view = view;
-                    pane.others.clear(); // the columns, which only that view has
-                    pane.scroll = if pane.focused().is_some() { Scroll::Focus } else { Scroll::Top };
-                }
+                self.tabs.pane_mut().set_view(view);
+                self.keep_view();
             }
             Cmd::ZoomIn => self.zoom(|zoom| (zoom + 1).min(pane::ZOOMS - 1)),
             Cmd::ZoomOut => self.zoom(|zoom| zoom.saturating_sub(1)),
@@ -286,6 +328,7 @@ impl App {
                 // The last used or deleted first: Recent begins so.
                 let descending = if sort.key == key { !sort.descending } else { key == SortKey::Deleted };
                 pane.set_sort(Sort { key, descending, ..sort });
+                self.keep_view();
                 self.describe_kinds();
             }
             Cmd::ToggleColumn(title) => list::toggle(&mut self.state.columns, title),
@@ -391,6 +434,7 @@ impl App {
                 let pane = self.tabs.pane_mut();
                 pane.set_group(by);
                 pane.scroll = Scroll::Top; // where the first heading is
+                self.keep_view();
                 self.describe_kinds();
             }
             Cmd::OpenContaining => self.open_containing(),
@@ -419,6 +463,9 @@ impl App {
             Cmd::Properties => self.properties(),
             Cmd::Compress => self.compress(),
             Cmd::ExtractHere => self.extract_here(),
+            // At the folder shown, or the one searched; from another place at Home.
+            Cmd::NewWindow => self.ask(Req::NewWindow(self.tabs.pane().place().base().map(Path::to_owned))),
+            Cmd::Settings => self.settings(),
         }
     }
 
@@ -450,9 +497,8 @@ impl App {
 
     fn zoom(&mut self, to: impl Fn(usize) -> usize) {
         let pane = self.tabs.pane_mut();
-        pane.zoom = to(pane.zoom);
-        let zoom = pane.zoom;
-        pane.others.iter_mut().for_each(|other| other.zoom = zoom);
+        pane.set_zoom(to(pane.zoom));
+        self.keep_view();
     }
 
     /// The folder that is all there is selected.
@@ -551,6 +597,14 @@ impl App {
         self.watch();
         // Of one that is starting it is not known yet what it shows.
         for pane in self.tabs.shown_mut().panes.iter_mut().filter(|pane| !pane.starting) {
+            // Every pane that comes to a place is listed here before it is drawn.
+            if std::mem::take(&mut pane.fresh)
+                && self.settings.per_folder_view
+                && let Some(folder) = pane.place().folder()
+            {
+                let new = FolderView { view: self.settings.view, zoom: self.settings.zoom, sort: SortKey::Name, descending: false, group: GroupBy::None };
+                pane.put_on(self.views.get(folder).unwrap_or(new));
+            }
             let mut ask = |pane: &mut Pane| {
                 if !which(pane) {
                     return;
@@ -698,10 +752,13 @@ impl App {
                 Reply::Names(sheet, found) => self.names_looked_at(sheet, found),
                 Reply::InTrash(count) => self.trash_count = count,
                 Reply::ToEmpty(items) => self.empty_trash(items),
+                Reply::Shown(found) => self.session.found.push_back(found),
             }
         }
         self.searched();
         self.hear_devices();
+        self.hear_requests();
+        self.hear_saved();
         // What is in the order of the kinds is put in order again, once for all of them.
         if described {
             self.tabs.panes_mut().filter(|pane| pane.by_kind()).for_each(|pane| pane.set_kind(mime::kind));
@@ -987,6 +1044,11 @@ impl eframe::App for App {
     // egui otherwise grows the font atlas up to the GPU max (16384 under glow).
     fn raw_input_hook(&mut self, _: &egui::Context, i: &mut egui::RawInput) {
         i.max_texture_side = Some(2048);
+    }
+
+    // Before each frame, and all there is while the window is hidden: a job that ends then is heard of here.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.jobs_end(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

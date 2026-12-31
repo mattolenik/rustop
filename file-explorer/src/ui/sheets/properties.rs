@@ -319,9 +319,15 @@ impl App {
             listed.push(Entry::bare(Path::to_owned(folder), Kind::Folder));
         }
         if !listed.is_empty() {
-            let sheet = Properties::new(listed, self.in_trash(), &self.ctx);
-            self.open(Sheet::Properties(sheet));
+            self.properties_of(listed);
         }
+    }
+
+    pub(in super::super) fn properties_of(&mut self, things: Vec<Entry>) {
+        let trashed = |e: &Entry| e.path.parent().is_some_and(|folder| self.is_trashed(&Place::Folder(folder.into())));
+        let trashed = self.in_trash() || things.iter().any(trashed);
+        let sheet = Properties::new(things, trashed, &self.ctx);
+        self.open(Sheet::Properties(sheet));
     }
 
     /// Apply was pressed.

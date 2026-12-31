@@ -11,6 +11,7 @@ use crate::mime;
 use crate::order::{self, GroupBy, KindOf, Sort, SortKey};
 use crate::place::Place;
 use crate::search::Search;
+use crate::settings::FolderView;
 
 /// How many places the history holds.
 const HISTORY: usize = 100;
@@ -149,6 +150,8 @@ pub struct Pane {
     /// In a place that nothing watches: what a job took away of the entries, each with where it stood among them and
     /// with the path that went, its own or that of a folder it is in. That path being there again brings it back.
     taken: Vec<(usize, Entry, PathBuf)>,
+    /// It has just come to its place, and the view that the folder is remembered with, if it is, is still to be put on.
+    pub fresh: bool,
 }
 
 /// A name being changed in place: an item's, or a bookmark's.
@@ -235,6 +238,7 @@ impl Pane {
             ordered: SystemTime::now(),
             renaming: None,
             taken: Vec::new(),
+            fresh: true,
         };
         pane.dress();
         pane
@@ -346,7 +350,7 @@ impl Pane {
         for place in &places {
             if !self.shows(place) {
                 let look = Look { view: self.view, zoom: self.zoom, hidden: self.hidden, folders_first: true };
-                let mut new = Pane { sort: self.sort, group: self.group, kind: self.kind, ..Pane::with(place.clone(), look) };
+                let mut new = Pane { sort: self.sort, group: self.group, kind: self.kind, fresh: false, ..Pane::with(place.clone(), look) };
                 new.id = ids.next().unwrap_or(new.id);
                 wanted.push((new.id, place.clone()));
                 self.others.push(new);
@@ -482,6 +486,7 @@ impl Pane {
         self.loading = true;
         self.error = None;
         self.scroll = Scroll::Top;
+        self.fresh = true;
         // The filter is empty in another place, so its field goes too.
         (self.filtering, self.starting) = (false, false);
         (self.search, self.remark) = (None, None);
@@ -673,8 +678,54 @@ impl Pane {
         self.arrange(None, true);
     }
 
+    /// Folders before files, or among them. Recent and the Trash have an order of their own, which stays.
+    pub fn set_folders_first(&mut self, on: bool) {
+        if let Some((_, sort)) = &mut self.of_folders {
+            sort.folders_first = on;
+        }
+        if !matches!(self.place, Place::Recent | Place::Trash) {
+            self.set_sort(Sort { folders_first: on, ..self.sort });
+        }
+    }
+
     pub fn group(&self) -> GroupBy {
         self.group
+    }
+
+    pub fn set_view(&mut self, view: View) {
+        if self.view != view {
+            self.view = view;
+            self.others.clear(); // the columns, which only that view has
+            self.scroll = if self.focus.is_some() { Scroll::Focus } else { Scroll::Top };
+        }
+    }
+
+    pub fn set_zoom(&mut self, zoom: usize) {
+        self.zoom = zoom;
+        self.others.iter_mut().for_each(|other| other.zoom = zoom);
+    }
+
+    /// The view and the icon size that folders have from now on: a place that is none keeps its list, and goes back to them.
+    pub fn set_folders_view(&mut self, view: View, zoom: usize) {
+        match &mut self.of_folders {
+            Some((of_folders, _)) => *of_folders = view,
+            None => self.set_view(view),
+        }
+        self.set_zoom(zoom);
+    }
+
+    /// How its folder is looked at, to be remembered.
+    pub fn folder_view(&self) -> FolderView {
+        FolderView { view: self.view, zoom: self.zoom, sort: self.sort.key, descending: self.sort.descending, group: self.group }
+    }
+
+    /// Looks at its folder so.
+    pub fn put_on(&mut self, as_it_was: FolderView) {
+        let FolderView { view, zoom, sort, descending, group } = as_it_was;
+        self.set_view(view);
+        self.set_zoom(zoom);
+        self.group = group;
+        self.set_sort(Sort { key: sort, descending, ..self.sort });
     }
 
     pub fn set_group(&mut self, by: GroupBy) {
@@ -899,8 +950,12 @@ impl Pane {
     /// Selects this one once it is listed, and shows hidden files if it is one of them: a path
     /// that was typed or given, which is to be seen.
     pub fn reveal(&mut self, path: PathBuf) {
+        self.reveal_all(vec![path]);
+    }
+
+    pub fn reveal_all(&mut self, paths: Vec<PathBuf>) {
         self.chosen();
-        (self.pending, self.reveal) = (vec![path], true);
+        (self.pending, self.reveal) = (paths, true);
         self.select_pending();
     }
 
@@ -929,6 +984,9 @@ impl Pane {
         }
         let (pending, reveal) = (std::mem::take(&mut self.pending), self.reveal);
         self.select_only(|e| wanted.contains(&e.path));
+        if reveal {
+            self.scroll = Scroll::Focus;
+        }
         if found < pending.len() {
             (self.pending, self.found, self.reveal) = (pending, found, reveal); // the rest may be in the next listing
         }

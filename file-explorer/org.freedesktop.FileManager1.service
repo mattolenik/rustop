@@ -1,0 +1,5 @@
+# Installed to ~/.local/share/dbus-1/services/, which D-Bus searches before /usr/share, so
+# "Show in folder" of other programs starts this file manager instead of Nautilus when nothing owns the name.
+[D-BUS Service]
+Name=org.freedesktop.FileManager1
+Exec=/home/matt/.local/bin/file-explorer --service

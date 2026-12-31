@@ -1,5 +1,6 @@
 //! What the user chose (`file-explorer/settings` in the configuration folder) and how the window
-//! was left (`file-explorer/window` in the state folder). Both are lines of `key = value`.
+//! was left (`file-explorer/window` in the state folder), both lines of `key = value`; and how each folder
+//! was looked at (`file-explorer/views` there), a line a folder.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,15 +11,36 @@ use std::time::{Duration, Instant};
 use rustop_common::dialog::files::places::{from_uri, to_uri};
 use rustop_common::write_atomic;
 
+use crate::order::{GroupBy, SortKey};
 use crate::pane::{self, Look, View};
 
-/// The window's state is written at most this often.
+/// Each file is written at most this often.
 const EVERY: Duration = Duration::from_secs(1);
 /// How wide the sidebar may be, and is at first.
 pub const SIDEBAR: std::ops::RangeInclusive<f32> = 150.0..=400.0;
 const SIDEBAR_WIDTH: f32 = 180.0;
 
 const VIEWS: [(&str, View); 3] = [("icons", View::Icons), ("list", View::List), ("columns", View::Columns)];
+const SORTS: [(&str, SortKey); 9] = [
+    ("name", SortKey::Name),
+    ("size", SortKey::Size),
+    ("modified", SortKey::Modified),
+    ("created", SortKey::Created),
+    ("kind", SortKey::Kind),
+    ("location", SortKey::Location),
+    ("deleted", SortKey::Deleted),
+    ("permissions", SortKey::Permissions),
+    ("owner", SortKey::Owner),
+];
+const GROUPS: [(&str, GroupBy); 4] = [("none", GroupBy::None), ("kind", GroupBy::Kind), ("modified", GroupBy::Modified), ("size", GroupBy::Size)];
+
+fn name_of<T: Copy + PartialEq>(names: &[(&'static str, T)], value: T) -> &'static str {
+    names.iter().find(|(_, other)| *other == value).map_or("", |(name, _)| name)
+}
+
+fn by_name<T: Copy>(names: &[(&'static str, T)], name: &str) -> Option<T> {
+    names.iter().find(|(other, _)| *other == name).map(|(_, value)| *value)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -85,7 +107,7 @@ impl Settings {
                 "folders_first" => take(&mut s.folders_first, value),
                 "show_hidden" => take(&mut s.show_hidden, value),
                 "per_folder_view" => take(&mut s.per_folder_view, value),
-                "view" => s.view = VIEWS.iter().find(|(name, _)| *name == value).map_or(s.view, |(_, view)| *view),
+                "view" => s.view = by_name(&VIEWS, value).unwrap_or(s.view),
                 "zoom" => s.zoom = value.parse().ok().filter(|zoom| *zoom < pane::ZOOMS).unwrap_or(s.zoom),
                 "thumbnails" => take(&mut s.thumbnails, value),
                 "thumbnail_limit_mb" => take(&mut s.thumbnail_limit_mb, value),
@@ -98,17 +120,14 @@ impl Settings {
         s
     }
 
-    // Task 19's sheet saves the settings.
-    #[allow(dead_code)]
     pub fn print(&self) -> String {
-        let view = VIEWS.iter().find(|(_, view)| *view == self.view).map_or("list", |(name, _)| name);
         let lines = [
             ("restore_session", self.restore_session.to_string()),
             ("single_click", self.single_click.to_string()),
             ("folders_first", self.folders_first.to_string()),
             ("show_hidden", self.show_hidden.to_string()),
             ("per_folder_view", self.per_folder_view.to_string()),
-            ("view", view.into()),
+            ("view", name_of(&VIEWS, self.view).into()),
             ("zoom", self.zoom.to_string()),
             ("thumbnails", self.thumbnails.to_string()),
             ("thumbnail_limit_mb", self.thumbnail_limit_mb.to_string()),
@@ -121,7 +140,6 @@ impl Settings {
 
     /// The text of the file with these settings in it: the lines of keys it does not know, and the
     /// comments, stay where they are.
-    #[allow(dead_code)]
     pub fn print_over(&self, old: &str) -> String {
         let new = self.print();
         let mut left: Vec<(&str, &str)> = new.lines().filter_map(pair).collect();
@@ -152,8 +170,8 @@ impl Settings {
         Settings::parse(&read(&Settings::file(config)))
     }
 
-    #[allow(dead_code)]
-    pub fn save(&self, config: &Path) -> io::Result<()> {
+    /// Writes what differs from `was`: what does not is as the file has it, where another window may have changed it.
+    pub fn save(&self, config: &Path, was: &Settings) -> io::Result<()> {
         let file = Settings::file(config);
         // One that is there and can't be read is not written over.
         let old = match std::fs::read_to_string(&file) {
@@ -165,7 +183,10 @@ impl Settings {
             Err(e) if file.is_symlink() => return Err(e),
             target => target.unwrap_or(file),
         };
-        write_atomic(&target, self.print_over(&old))
+        let was = was.print();
+        let changed: String = self.print().lines().filter(|line| !was.lines().any(|other| other == *line)).map(|line| format!("{line}\n")).collect();
+        // Of a key that is there twice the last counts.
+        write_atomic(&target, Settings::parse(&format!("{old}\n{changed}")).print_over(&old))
     }
 
     /// What new panes begin with.
@@ -232,38 +253,112 @@ impl State {
     }
 }
 
-/// Writes the window's state on a thread of its own, at most once a second. Dropped, it writes
+/// How a folder is looked at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FolderView {
+    pub view: View,
+    pub zoom: usize,
+    pub sort: SortKey,
+    pub descending: bool,
+    pub group: GroupBy,
+}
+
+impl FolderView {
+    /// A line of the file, without the folder.
+    fn print(&self) -> String {
+        let way = if self.descending { "down" } else { "up" };
+        format!("{} {} {} {way} {}", name_of(&VIEWS, self.view), self.zoom, name_of(&SORTS, self.sort), name_of(&GROUPS, self.group))
+    }
+}
+
+/// So many folders' views are remembered.
+const FOLDERS: usize = 500;
+
+/// How each folder was looked at last, the one changed longest ago first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Views(Vec<(PathBuf, FolderView)>);
+
+impl Views {
+    pub fn parse(text: &str) -> Views {
+        let mut views = Views::default();
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_ascii_whitespace().collect();
+            let [view, zoom, sort, way, group, folder] = words[..] else { continue };
+            let read = || {
+                let zoom = zoom.parse().ok().filter(|zoom| *zoom < pane::ZOOMS)?;
+                let view = FolderView { view: by_name(&VIEWS, view)?, zoom, sort: by_name(&SORTS, sort)?, descending: way == "down", group: by_name(&GROUPS, group)? };
+                Some((from_uri(folder)?, view))
+            };
+            if let Some((folder, view)) = read() {
+                views.set(&folder, view);
+            }
+        }
+        views
+    }
+
+    pub fn print(&self) -> String {
+        self.0.iter().map(|(folder, view)| format!("{} {}\n", view.print(), to_uri(folder))).collect()
+    }
+
+    pub fn get(&self, folder: &Path) -> Option<FolderView> {
+        self.0.iter().find(|(other, _)| other == folder).map(|(_, view)| *view)
+    }
+
+    pub fn set(&mut self, folder: &Path, view: FolderView) {
+        self.0.retain(|(other, _)| other != folder);
+        if self.0.len() == FOLDERS {
+            self.0.remove(0);
+        }
+        self.0.push((folder.into(), view));
+    }
+
+    fn file(state: &Path) -> PathBuf {
+        state.join("file-explorer/views")
+    }
+
+    /// Of the state folder `state`.
+    pub fn load(state: &Path) -> Views {
+        Views::parse(&read(&Views::file(state)))
+    }
+
+    /// Writes what differs from `was` into the file, which another window may have changed.
+    pub fn save(&self, state: &Path, was: &Views) -> io::Result<()> {
+        let mut all = Views::load(state);
+        self.0.iter().filter(|(folder, view)| was.get(folder) != Some(*view)).for_each(|(folder, view)| all.set(folder, *view));
+        write_atomic(&Views::file(state), all.print())
+    }
+}
+
+/// Writes the last of what it is given on a thread of its own, at most once a second. Dropped, it writes
 /// what is still to be written first.
-pub struct Saver {
-    states: Option<Sender<State>>,
+pub struct Saver<T> {
+    states: Option<Sender<T>>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl Saver {
-    pub fn new(folder: PathBuf) -> Saver {
-        let (states, waiting) = channel::<State>();
+impl<T: Send + 'static> Saver<T> {
+    pub fn new(mut write: impl FnMut(T) + Send + 'static) -> Saver<T> {
+        let (states, waiting) = channel::<T>();
         let thread = std::thread::spawn(move || {
             while let Ok(mut state) = waiting.recv() {
                 let due = Instant::now() + EVERY;
                 while let Ok(newer) = waiting.recv_timeout(due.saturating_duration_since(Instant::now())) {
                     state = newer;
                 }
-                if let Err(e) = state.save(&folder) {
-                    eprintln!("file-explorer: the window's state is not saved: {e}");
-                }
+                write(state);
             }
         });
         Saver { states: Some(states), thread: Some(thread) }
     }
 
-    pub fn save(&self, state: State) {
+    pub fn save(&self, state: T) {
         if let Some(states) = &self.states {
             let _ = states.send(state);
         }
     }
 }
 
-impl Drop for Saver {
+impl<T> Drop for Saver<T> {
     fn drop(&mut self) {
         self.states = None;
         let _ = self.thread.take().map(JoinHandle::join);
@@ -315,22 +410,26 @@ mod tests {
 
         let config = std::env::temp_dir().join(format!("file-explorer-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&config);
-        other().save(&config).unwrap();
+        other().save(&config, &Settings::default()).unwrap();
         let file = Settings::file(&config);
         let text = std::fs::read_to_string(&file).unwrap();
         std::fs::rename(&file, config.join("dotfile")).unwrap();
         std::os::unix::fs::symlink(config.join("dotfile"), &file).unwrap();
         std::fs::write(&file, format!("# mine\n{text}")).unwrap();
-        Settings::default().save(&config).unwrap();
+        Settings::default().save(&config, &other()).unwrap();
         assert!(file.is_symlink() && read(&file).starts_with("# mine\n"));
         assert_eq!(Settings::load(&config), Settings::default());
+        // Two windows, each with what the file had when it began: what each changed is kept.
+        Settings { zoom: 3, ..Settings::default() }.save(&config, &Settings::default()).unwrap();
+        Settings { terminal: "foot".into(), ..Settings::default() }.save(&config, &Settings::default()).unwrap();
+        assert_eq!(Settings::load(&config), Settings { zoom: 3, terminal: "foot".into(), ..Settings::default() });
         // One that is not text is not written over.
         std::fs::write(&file, b"# \xff\n").unwrap();
-        assert!(other().save(&config).is_err());
+        assert!(other().save(&config, &Settings::default()).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"# \xff\n");
         // Nor is a link that leads nowhere replaced.
         std::fs::remove_file(config.join("dotfile")).unwrap();
-        assert!(other().save(&config).is_err());
+        assert!(other().save(&config, &Settings::default()).is_err());
         assert!(file.is_symlink() && !config.join("dotfile").exists());
         std::fs::remove_dir_all(&config).unwrap();
     }
@@ -355,10 +454,47 @@ mod tests {
 
         // Of a burst the last is written, and before the saver is gone.
         let folder = std::env::temp_dir().join(format!("file-explorer-state-{}", std::process::id()));
-        let saver = Saver::new(folder.clone());
+        let to = folder.clone();
+        let saver = Saver::new(move |state: State| state.save(&to).unwrap());
         (0..5).for_each(|n| saver.save(State { sidebar_width: 200.0 + n as f32, ..state.clone() }));
         drop(saver);
         assert_eq!(State::load(&folder), State { sidebar_width: 204.0, ..state });
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn views_of_folders() {
+        use std::os::unix::ffi::OsStringExt;
+        let view = FolderView { view: View::Icons, zoom: 3, sort: SortKey::Modified, descending: true, group: GroupBy::Kind };
+        let plain = FolderView { view: View::List, zoom: 1, sort: SortKey::Name, descending: false, group: GroupBy::None };
+        let odd = PathBuf::from(std::ffi::OsString::from_vec(b"/odd \xff%\n 1".to_vec()));
+        let mut views = Views::default();
+        views.set("/a".as_ref(), plain);
+        views.set(&odd, view);
+        views.set("/a".as_ref(), view);
+        assert_eq!((views.get("/a".as_ref()), views.get(&odd), views.get("/b".as_ref())), (Some(view), Some(view), None));
+        assert_eq!(Views::parse(&views.print()), views);
+        assert!(views.print().ends_with("icons 3 modified down kind file:///a\n"), "changed last, it is the last to go: {}", views.print());
+        for (_, sort) in SORTS {
+            assert_eq!(Views::parse(&Views(vec![("/a".into(), FolderView { sort, ..plain })]).print()).get("/a".as_ref()).map(|view| view.sort), Some(sort));
+        }
+        for text in ["", "icons", "icons 9 name up none file:///a", "icons 1 what up none file:///a", "icons 1 name up none /a", "icons 1 name up none file:///a b"] {
+            assert_eq!(Views::parse(text), Views::default(), "{text}");
+        }
+
+        // The oldest goes.
+        (0..FOLDERS).for_each(|n| views.set(format!("/{n}").as_ref(), plain));
+        assert_eq!((views.0.len(), views.get("/a".as_ref()), views.get("/0".as_ref())), (FOLDERS, None, Some(plain)));
+
+        // Two windows, neither of which knows what the other changed.
+        let state = std::env::temp_dir().join(format!("file-explorer-views-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        for folder in ["/a", "/b"] {
+            let mut views = Views::default();
+            views.set(folder.as_ref(), view);
+            views.save(&state, &Views::default()).unwrap();
+        }
+        assert_eq!((Views::load(&state).get("/a".as_ref()), Views::load(&state).get("/b".as_ref())), (Some(view), Some(view)));
+        std::fs::remove_dir_all(&state).unwrap();
     }
 }

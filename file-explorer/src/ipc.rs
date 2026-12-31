@@ -15,7 +15,7 @@ const PATIENCE: Duration = Duration::from_secs(2);
 const LIMIT: u64 = 8 << 20;
 
 /// What to show. The paths are absolute.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Request {
     Open(Vec<PathBuf>),
     Select(Vec<PathBuf>),

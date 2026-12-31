@@ -8,9 +8,7 @@ mod cmd;
 #[allow(dead_code)]
 mod entry;
 mod mime;
-#[allow(dead_code)]
 mod fm1;
-#[allow(dead_code)]
 mod ipc;
 mod look;
 mod names;
@@ -29,6 +27,7 @@ mod thumbs;
 mod portal;
 mod properties;
 mod recent;
+mod request;
 #[allow(dead_code)]
 mod rename;
 mod search;
@@ -40,19 +39,79 @@ mod watch;
 mod volumes;
 mod worker;
 
+use std::fs::File;
+use std::sync::mpsc::channel;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use rustop_common::{single_instance, sway};
+
+use args::Launch;
+use ipc::Request;
+
 /// An app only: no popup, no sway rule, so it tiles like any window.
 const APP_ID: &str = "me.olenik.app.file-explorer";
+const NAME: &str = "file-explorer";
+
+/// How long one that D-Bus has started waits for the call it was started for.
+const CALL: Duration = Duration::from_secs(2);
+
+/// The lock, if this is to be the window that takes what later launches ask for; None: the one that is open has been
+/// given what this launch asks for.
+fn lock_or_hand_over(launch: &Launch) -> Option<File> {
+    let lock = single_instance(NAME);
+    // shortcut: a window that is open does not take the bus's name again once another file manager has let go of it, so
+    // this start is of no use and the call fails; have the window ask for the names again if that is met.
+    if lock.is_some() || launch.service {
+        return lock;
+    }
+    let paths = launch.paths.clone();
+    let error = ipc::send(&if launch.select { Request::Select(paths) } else { Request::Open(paths) }).err()?;
+    // Was it just closing? Then this is the window now.
+    single_instance(NAME).or_else(|| {
+        eprintln!("{NAME}: the window that is open does not answer: {error}");
+        None
+    })
+}
+
+/// Has sway give this program's window the focus. Not the window's own thread does it, which may stand still while the
+/// window is hidden; and by its process, since windows of other processes have the same id.
+fn come_forward() {
+    if let Some(sway) = sway::socket_path() {
+        let _ = sway::run_now(&sway, &[format!("[app_id=\"{APP_ID}\" pid={}] focus", std::process::id())], CALL);
+    }
+}
 
 fn main() -> eframe::Result {
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
     let launch = args::parse(std::env::args_os().skip(1), &cwd);
 
-    // shortcut: one window, and a second launch only brings it forward; Task 19 hands its paths over and makes `--new-window`.
-    let Some(_lock) = rustop_common::single_instance("file-explorer") else {
-        let open = r#"[app_id="^me\.olenik\.app\.file-explorer$"] focus"#;
-        let _ = rustop_common::run(&["swaymsg", open], std::time::Duration::from_secs(2));
-        return Ok(());
-    };
+    let (to, asked) = channel();
+    // Not there before the window is, which then looks at what has come.
+    let window = Arc::new(OnceLock::<eframe::egui::Context>::new());
+    let (mut _lock, mut first) = (None, None);
+    if !launch.new_window {
+        _lock = lock_or_hand_over(&launch);
+        if _lock.is_none() {
+            return Ok(());
+        }
+        let wake = || {
+            let window = window.clone();
+            move || {
+                if let Some(window) = window.get() {
+                    window.request_repaint();
+                }
+                come_forward();
+            }
+        };
+        if let Err(e) = ipc::listen(to.clone(), wake()) {
+            eprintln!("{NAME}: later launches can't be heard: {e}");
+        }
+        fm1::serve(to, wake());
+        if launch.service {
+            first = asked.recv_timeout(CALL).ok();
+        }
+    }
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -65,5 +124,8 @@ fn main() -> eframe::Result {
         clipboard_shortcuts: false,
         ..Default::default()
     };
-    eframe::run_native("Files", options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, launch)))))
+    eframe::run_native("Files", options, Box::new(move |cc| {
+        let _ = window.set(cc.egui_ctx.clone());
+        Ok(Box::new(ui::App::new(cc, launch, first, asked)))
+    }))
 }

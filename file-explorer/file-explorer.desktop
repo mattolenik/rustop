@@ -1,5 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Files
-Exec=/home/matt/.local/bin/file-explorer
+Comment=Browse and manage files
+Exec=/home/matt/.local/bin/file-explorer %F
+Icon=system-file-manager
+MimeType=inode/directory;
+Categories=System;FileManager;
 StartupWMClass=me.olenik.app.file-explorer

@@ -86,6 +86,7 @@ fn sheet(w: &Window) -> Option<String> {
         Sheet::Unlock(unlock) => Some(format!("{} is locked", unlock.volume.name)),
         Sheet::Compress(compress) => Some(format!("Compress into {}", compress.name)),
         Sheet::Properties(of) => Some(format!("{:?}", of.lines())),
+        Sheet::Settings(_) => Some("Settings".into()),
     }
 }
 
