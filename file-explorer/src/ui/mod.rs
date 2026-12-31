@@ -78,6 +78,8 @@ pub const SILENT: Duration = Duration::from_secs(10);
 const NEWS: Duration = Duration::from_secs(2);
 /// How long it says why something could not be done to a volume: UDisks2's sentences are long.
 const FAILED: Duration = Duration::from_secs(8);
+/// A scroll handle is at least so long.
+const HANDLE: f32 = 24.0;
 /// So many points on a touchpad are one icon size.
 const PINCH: f32 = 60.0;
 
@@ -206,8 +208,15 @@ impl App {
     fn with(ctx: egui::Context, roots: Roots, cache: PathBuf, launch: Launch) -> App {
         // Ctrl with +, − and 0 are the icons' size, not egui's zoom of the whole window.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        // The only text to mark is a field's: with none focused Ctrl+C is the files'.
-        ctx.all_styles_mut(|style| style.interaction.selectable_labels = false);
+        ctx.all_styles_mut(|style| {
+            // The only text to mark is a field's: with none focused Ctrl+C is the files'.
+            style.interaction.selectable_labels = false;
+            // Where a view is scrolled to is seen without the pointer over it: the house's handle shows only then, and
+            // of thousands of entries it is a dot. (The text's colour, thinned: 3:1 on `bg` in the light schemes too.)
+            let scroll = &mut style.spacing.scroll;
+            (scroll.handle_min_length, scroll.floating_width) = (HANDLE, 4.0);
+            (scroll.dormant_handle_opacity, scroll.active_handle_opacity) = (0.8, 0.8);
+        });
         let settings = Settings::load(&roots.config);
         let state = State::load(&roots.state);
         let (requests, replies) = worker::spawn(ctx.clone(), roots.clone());
