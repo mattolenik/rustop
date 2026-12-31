@@ -238,7 +238,9 @@ Not checked: rar, iso and lzip archives; an archive in several parts; an old zip
 `volumes.rs`, `ipc.rs`, `fm1.rs`, and in `portal.rs` `inhibit`, `notify`, `worth_notifying`, `transfer_key`, `transfer_files`, without anything in the window that uses them yet.
 
 Decisions beyond the plan: volumes
-- **`Act::Eject` takes the whole drive only if the drive can be ejected or turned off, and `/` is not on it.** Else it unmounts, and locks, this one volume: ⏏ on a data partition of a fixed disk would otherwise also unmount that disk's other partitions.
+- **`Act::Eject` takes the whole drive only if the drive can be ejected or turned off, everything mounted on it is under `/run/media`, `/media` or `/mnt`, and nothing on it is a member of an LVM or RAID** (`IdUsage` raid, or an `IdType` ending in `_member`: their devices name no drive, so the system could be on them). Else it unmounts, and locks, this one volume: ⏏ on a data partition of a fixed disk would otherwise also unmount that disk's other partitions.
+- **For the window: a volume with `in_use_by_system` gets no ⏏.** It is mounted somewhere else than in those three places (`/`, `/home`, but also a disk of the user's own at `/srv` or `~/disk`), and `act` refuses `Unmount` and `Eject` of it. `places::is_removable` in rustop-common is that rule, shared with the picker's devices. On an `ejectable` drive the system has a part of, `Eject` of a volume that is not mounted does nothing and is `Ok`.
+- No `PowerOff` if another drive has the same `SiblingId`: it would turn off a card reader's other slots too.
 - `Act::Unlock` also mounts what is inside and says where. None if that has no file system UDisks2 can mount within 3 s (LVM, say).
 - `act` asks UDisks2 anew for what there is and plans its calls from that (`plan`, pure): what is mounted or unlocked already is no error, and its mount point is the answer. It stops at the first call that fails, so nothing is ejected that is still in use. A failed `PowerOff` after an `Eject` that worked is not an error.
 - An unlocked device's `drive`, `ejectable` and `can_power_off` are those of the encrypted partition's drive; it names none itself. `mount` is the first of its mount points. The order is by device name.
@@ -250,6 +252,7 @@ Decisions beyond the plan: volumes
 Decisions beyond the plan: hand-over and FileManager1
 - `encode` gives the line without its newline; `send` adds it. `Open` without paths is a line too: only "come forward".
 - `send` tries for 2 s while nobody listens, since the first process has the lock a moment before it listens. A line with one bad URI is dropped whole, as is one that ends without a newline. The paths must be absolute.
+- The listener hears a launch for 2 s in all and takes 8 MiB from it; `send` refuses a longer request.
 - FileManager1: URIs that are not local files are left out, and a call with none left asks for nothing. The names are asked for without queueing, so a file manager that had the name first and ends does not leave it to this one.
 
 Decisions beyond the plan: the portal

@@ -1,6 +1,6 @@
 //! The socket on which the first process takes what later launches were asked to open.
 
-use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -8,8 +8,11 @@ use std::time::{Duration, Instant};
 
 use rustop_common::dialog::files::places::{from_uri, to_uri};
 
-/// How long a launch waits for the first process to listen, and each side for the other to go on.
+/// How long a launch waits for the first process to listen, and how long that one hears a launch out.
 const PATIENCE: Duration = Duration::from_secs(2);
+
+/// The most a launch may send: well above what a command line can hold, percent-encoded.
+const LIMIT: u64 = 8 << 20;
 
 /// What to show. The paths are absolute.
 #[derive(Debug, PartialEq)]
@@ -52,6 +55,20 @@ pub fn listen(to: Sender<Request>, wake: impl Fn() + Send + 'static) -> io::Resu
     listen_at(&socket(), to, wake)
 }
 
+/// A connection that is read until a moment, however little comes at a time.
+struct Until(UnixStream, Instant);
+
+impl Read for Until {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        self.0.set_read_timeout(Some(left))?;
+        self.0.read(into)
+    }
+}
+
 fn listen_at(path: &Path, to: Sender<Request>, wake: impl Fn() + Send + 'static) -> io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
@@ -59,15 +76,14 @@ fn listen_at(path: &Path, to: Sender<Request>, wake: impl Fn() + Send + 'static)
     }
     let listener = UnixListener::bind(path)?;
     std::thread::spawn(move || {
-        // One after another: a launch writes at once and goes, and one that hangs is left after `PATIENCE`.
+        // One after another: a launch writes at once and goes. One that does not is left after `PATIENCE` or `LIMIT`.
         for stream in listener.incoming() {
             let Ok(stream) = stream else {
                 // Out of descriptors, say: not again at once.
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             };
-            let _ = stream.set_read_timeout(Some(PATIENCE));
-            let mut stream = BufReader::new(stream);
+            let mut stream = BufReader::new(Until(stream, Instant::now() + PATIENCE).take(LIMIT));
             let mut line = Vec::new();
             // A last line without its newline was cut short, and could name another file.
             while stream.read_until(b'\n', &mut line).is_ok() && line.ends_with(b"\n") {
@@ -91,6 +107,10 @@ pub fn send(r: &Request) -> io::Result<()> {
 }
 
 fn send_to(path: &Path, r: &Request) -> io::Result<()> {
+    let line = format!("{}\n", encode(r));
+    if line.len() as u64 > LIMIT {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "too many files at once"));
+    }
     let begun = Instant::now();
     let mut stream = loop {
         match UnixStream::connect(path) {
@@ -100,8 +120,9 @@ fn send_to(path: &Path, r: &Request) -> io::Result<()> {
             result => break result?,
         }
     };
-    stream.set_write_timeout(Some(PATIENCE))?;
-    stream.write_all(format!("{}\n", encode(r)).as_bytes())
+    // It may be hearing out another first.
+    stream.set_write_timeout(Some(2 * PATIENCE))?;
+    stream.write_all(line.as_bytes())
 }
 
 #[cfg(test)]
@@ -182,6 +203,37 @@ mod tests {
         UnixStream::connect(&socket).unwrap().write_all(b"what\n\xff\n\nopen file:///a\nselect file:///b\nopen file:///cu").unwrap();
         send_to(&socket, &Request::Open(vec![])).unwrap();
         assert_eq!([next(&requests), next(&requests), next(&requests)], [Request::Open(vec!["/a".into()]), Request::Select(vec!["/b".into()]), Request::Open(vec![])]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn one_that_never_ends_is_left() {
+        let (dir, socket) = runtime("slow");
+        let (to, requests) = channel();
+        listen_at(&socket, to, || {}).unwrap();
+        let mut slow = UnixStream::connect(&socket).unwrap();
+        // A byte now and then, and no newline: each read is quick.
+        let slow = std::thread::spawn(move || while slow.write_all(b"x").is_ok() { std::thread::sleep(Duration::from_millis(50)) });
+        send_to(&socket, &Request::Open(vec!["/a".into()])).unwrap();
+        assert_eq!(next(&requests), Request::Open(vec!["/a".into()]));
+        slow.join().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn one_that_sends_too_much_is_left() {
+        let (dir, socket) = runtime("much");
+        let (to, requests) = channel();
+        listen_at(&socket, to, || {}).unwrap();
+        let begun = Instant::now();
+        let mut much = UnixStream::connect(&socket).unwrap();
+        assert!(much.write_all(&vec![b'x'; 2 * LIMIT as usize]).is_err());
+        assert!(begun.elapsed() < PATIENCE, "it was the time that ended it");
+        // What would be cut off there is refused here, and the launch knows.
+        let long = Request::Open(vec![format!("/{}", "x".repeat(LIMIT as usize)).into()]);
+        assert_eq!(send_to(&socket, &long).unwrap_err().kind(), ErrorKind::InvalidInput);
+        send_to(&socket, &Request::Open(vec![])).unwrap();
+        assert_eq!(next(&requests), Request::Open(vec![]));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

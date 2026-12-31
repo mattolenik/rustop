@@ -94,13 +94,18 @@ pub fn devices(mountinfo: &str) -> Vec<Place> {
     const NETWORK: [&str; 5] = ["cifs", "nfs", "nfs4", "sshfs", "fuse.sshfs"];
     let mut found: Vec<Place> = Vec::new();
     for (path, kind) in mounts(mountinfo) {
-        let removable = ["/run/media", "/media", "/mnt"].iter().any(|base| path.starts_with(base) && path != Path::new(base));
+        let removable = is_removable(&path);
         let system = path == Path::new("/") || path == Path::new("/home") || path.starts_with("/boot");
         if !system && !PSEUDO.contains(&kind) && (removable || NETWORK.contains(&kind)) && !found.iter().any(|p| p.path == path) {
             found.push(named(path));
         }
     }
     found
+}
+
+/// Whether a mount point is where a person's volumes are mounted, not a part of the system.
+pub fn is_removable(mount: &Path) -> bool {
+    ["/run/media", "/media", "/mnt"].iter().any(|base| mount.starts_with(base) && mount != Path::new(base))
 }
 
 /// The patterns of a MIME type, from the text of /usr/share/mime/globs2 (`weight:type:glob`); `image/*` works.
