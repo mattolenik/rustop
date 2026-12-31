@@ -321,7 +321,7 @@ impl Run<'_> {
     fn remove(&mut self, items: &[trash::Item], say_gone: bool) {
         // Told of by where each was: its name in the Trash can be another.
         self.each(items, |item| &item.original, |run, item| {
-            if !trash::remove_of_many(item, &mut |at| run.step(at))? && say_gone {
+            if !trash::remove(item, &mut |at| run.step(at))? && say_gone {
                 run.skip(&item.original, trash::GONE.into());
             }
             Ok(())

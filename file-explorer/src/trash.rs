@@ -18,7 +18,6 @@ use rustop_common::dialog::files::{local_time, unix_seconds};
 
 use crate::entry::{self, Entry};
 use crate::names;
-use crate::volumes;
 
 const INFO: &str = ".trashinfo";
 
@@ -34,14 +33,10 @@ pub struct Roots {
 }
 
 impl Roots {
-    pub fn system() -> Roots {
-        Roots { home: rustop_common::data_dir().join("Trash"), mountinfo: volumes::mount_table() }
-    }
-
-    /// Where the trashes of a window with these folders are now.
+    /// Where the trashes of a window with these folders are now: the system's.
     #[cfg(not(test))]
     pub fn of(_: &rustop_common::dialog::files::Roots) -> Roots {
-        Roots::system()
+        Roots { home: rustop_common::data_dir().join("Trash"), mountinfo: crate::volumes::mount_table() }
     }
 
     /// In a test build one beside the window's own folders, for whatever file system the files are on: never the real
@@ -522,7 +517,7 @@ fn record_size(trash: &Path, name: &OsStr, line: Option<String>) {
 }
 
 /// Takes the lines of what is no longer in these items' trashes out of their `directorysizes`: once for each trash, after
-/// many were deleted (`remove_of_many`), where once for each item would read the whole file as often as it has lines.
+/// many were deleted (`remove`), where once for each item would read the whole file as often as it has lines.
 pub fn forget_sizes(items: &[Item]) {
     let mut seen = HashSet::new();
     for item in items.iter().filter(|item| item.info.parent().and_then(Path::parent).is_some_and(|trash| seen.insert(trash))) {
@@ -773,17 +768,9 @@ pub fn delete(path: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<(
 
 /// Deletes an item for good, as `delete` does, also with folders of the user's in it that may not be written to.
 /// What fails or is stopped halfway stays in the Trash. False, and no failure: it was not there as it was looked at
-/// (`Held::of`), and nothing was deleted.
+/// (`Held::of`), and nothing was deleted. The line that says a folder's size stays: `forget_sizes` takes it out, with
+/// those of the others that are deleted.
 pub fn remove(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<bool> {
-    let removed = remove_of_many(item, go_on)?;
-    if removed && let Ok(held) = Held::around(item) {
-        held.forget_size(item);
-    }
-    Ok(removed)
-}
-
-/// As `remove`, of one of many: the line that says its size stays, for `forget_sizes` to take out with the others'.
-pub fn remove_of_many(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<bool> {
     let Some(held) = Held::of(item)? else { return Ok(false) };
     // An info file that was alone when it was listed: the file comes after it, and may have come by now.
     let alone = item.file == item.info;
@@ -800,7 +787,7 @@ pub fn remove_of_many(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::
             done => done?,
         }
     }
-    // (Not `forget`, of whoever takes its size out: a record of this name would be a new one by now, of something else.)
+    // (Not `forget`: a record of this name would be a new one by now, of something else.)
     Ok(true)
 }
 
@@ -810,8 +797,11 @@ pub(crate) mod tests {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
+    /// As the program deletes one: then its size is forgotten.
     fn remove(item: &Item) -> io::Result<()> {
-        super::remove(item, &mut |_| true).map(drop)
+        super::remove(item, &mut |_| true)?;
+        forget_sizes(std::slice::from_ref(item));
+        Ok(())
     }
 
     /// What `restore` says of something in the way.
@@ -1211,7 +1201,7 @@ pub(crate) mod tests {
         let mut t = Dir::new("lossy");
         let odd = t.0.join(OsStr::from_bytes(b"\xff"));
         fs::create_dir_all(odd.join("tree/in")).unwrap();
-        // As `Roots::system` reads the table: a byte that is no text is U+FFFD there.
+        // As `Roots::of` reads the table: a byte that is no text is U+FFFD there.
         t.1.mountinfo = format!("2 1 0:2 / {}/\u{fffd}/tree/in rw - ext4 /dev/y rw\n", t.0.display());
         assert_eq!(put(&odd.join("tree"), &t.1, SystemTime::now()).unwrap_err().kind(), io::ErrorKind::ResourceBusy);
         assert!(there(&odd.join("tree/in")));
@@ -1364,7 +1354,8 @@ pub(crate) mod tests {
             remove(item).unwrap();
         }
         assert_eq!(everything(&t.1).iter().map(|item| item.original.clone()).collect::<Vec<_>>(), [PathBuf::from("/x")]);
-        assert_eq!((t.held(), t.sizes(), there(&kept)), ((1, 2), "4096 1 no%20file\n4096 1 other\n".into(), true));
+        // (Of the sizes, those of what is there stay.)
+        assert_eq!((t.held(), t.sizes(), there(&kept)), ((1, 2), "4096 1 no%20file\n".into(), true));
         // Gone meanwhile is as good as deleted.
         remove(&item).unwrap();
     }
@@ -1529,7 +1520,7 @@ pub(crate) mod tests {
         let named = |t: &Dir| t.sizes().lines().map(|line| line.rsplit(' ').next().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(named(&t), ["a", "b", "c"]);
         // One of many leaves its line, and the file unread; then every line of what is gone goes, whoever's it was.
-        assert!(remove_of_many(&items[0], &mut |_| true).unwrap());
+        assert!(super::remove(&items[0], &mut |_| true).unwrap());
         fs::write(t.1.home.join("directorysizes"), format!("{}4096 1 long%20gone\n", t.sizes())).unwrap();
         assert_eq!(named(&t), ["a", "b", "c", "long%20gone"]);
         forget_sizes(&items);

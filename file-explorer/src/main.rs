@@ -1,37 +1,28 @@
-#[allow(dead_code)]
 mod apps;
 mod archive;
 mod args;
 mod clipboard;
 mod cmd;
-// The model has more than the window uses yet: the tasks to come use the rest.
-#[allow(dead_code)]
 mod entry;
 mod mime;
 mod fm1;
 mod ipc;
 mod look;
 mod names;
-#[allow(dead_code)]
 mod ops;
-#[allow(dead_code)]
 mod order;
 #[allow(dead_code)]
 mod pane;
-#[allow(dead_code)]
 mod place;
 mod settings;
 mod tabs;
 mod thumbs;
-#[allow(dead_code)]
 mod portal;
 mod properties;
 mod recent;
 mod request;
-#[allow(dead_code)]
 mod rename;
 mod search;
-#[allow(dead_code)]
 mod trash;
 mod ui;
 mod watch;
@@ -144,6 +135,9 @@ fn main() -> eframe::Result {
         }
     }
 
+    // The portal is told which program this is before anything is asked of it, and not by the window's thread, which
+    // would wait for the bus.
+    std::thread::spawn(portal::register);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Files")

@@ -35,7 +35,8 @@ fn connected(kept: &mut Option<Connection>, connect: impl FnOnce() -> Result<Con
     Ok(kept.insert(bus).clone())
 }
 
-/// Tells the portal which program this is. What asks a portal here does it first anyway.
+/// Tells the portal which program this is, once the program starts: on a thread, since it waits for the bus. (What asks
+/// a portal later does it first on a connection that is new.)
 pub fn register() {
     let _ = bus();
 }
@@ -345,6 +346,21 @@ mod tests {
         assert_eq!(method(&call), "org.freedesktop.host.portal.Registry.Register");
         let (id, _): (String, Options) = call.body().deserialize().unwrap();
         assert_eq!(id, "me.olenik.file-explorer");
+    }
+
+    #[test]
+    fn a_connection_is_registered_first_and_once() {
+        let (bus, dir) = (Bus::new(), folder("first"));
+        let calls = portal(&bus, 0);
+        // As `register` does when the program starts, and whatever asks a portal after it.
+        let mut kept = None;
+        let ours = connected(&mut kept, || Ok(bus.connect())).unwrap();
+        let again = connected(&mut kept, || panic!("it is kept")).unwrap();
+        assert_eq!(open_on(&again, &dir.join("b")), Ok(true));
+        let seen = [next(&calls), next(&calls)].map(|call| (method(&call), call.header().sender().unwrap().to_string()));
+        let name = ours.unique_name().unwrap().to_string();
+        assert_eq!(seen, [("org.freedesktop.host.portal.Registry.Register".into(), name.clone()), ("org.freedesktop.portal.OpenURI.OpenFile".into(), name)]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
