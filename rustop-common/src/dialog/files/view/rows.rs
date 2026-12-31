@@ -33,7 +33,8 @@ fn columns(row: Rect) -> [Rect; 3] {
     [cell(row.left() + PAD, size - BETWEEN), cell(size, size + SIZE), cell(modified, right)]
 }
 
-fn icon(p: &Painter, name: Rect, dir: bool, ink: Color32) -> Rect {
+/// A folder's or a file's painted shape at the left of `name`; what is left of it for the name.
+pub fn icon(p: &Painter, name: Rect, dir: bool, ink: Color32) -> Rect {
     let at = name.left_center() + vec2(0.0, -7.0);
     let shape = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(at + vec2(x, y), vec2(w, h));
     if dir {

@@ -162,7 +162,9 @@ fn check(path: &Path) -> io::Result<There> {
     }
 }
 
-fn find(text: &str, folder: &Path, home: &Path, new: bool) -> Result<Found, String> {
+/// Where a typed path leads from `folder`: a folder, or a file in one; with `new`, the file need
+/// not be there yet. Blocks.
+pub fn find(text: &str, folder: &Path, home: &Path, new: bool) -> Result<Found, String> {
     let path = match text.strip_prefix('~') {
         Some("") => home.into(),
         Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),

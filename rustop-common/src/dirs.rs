@@ -12,6 +12,11 @@ fn under_home(var: &str, folder: &str) -> PathBuf {
     env_dir(var).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(folder))
 }
 
+/// `$HOME`, or `/` when that is no absolute path.
+pub fn home_dir() -> PathBuf {
+    env_dir("HOME").unwrap_or_else(|| "/".into())
+}
+
 /// `$XDG_RUNTIME_DIR`, or `/tmp`: sockets and lock files.
 pub fn runtime_dir() -> PathBuf {
     env_dir("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into())
