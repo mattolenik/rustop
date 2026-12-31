@@ -1,6 +1,7 @@
 //! The window: the tabs, the toolbar, the sidebar and the panes, and the status row; what the
 //! worker answers, and what each command does.
 
+mod act;
 mod grid;
 mod items;
 mod jobs;

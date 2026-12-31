@@ -1,8 +1,7 @@
-//! The operations in the window: the commands that start one, what its end does, undo and redo, and
-//! the strip above the status row, a row a job.
+//! The operations in the window: starting one, what its end does, undo and redo, and the strip above
+//! the status row, a row a job. The commands that start them are in `act`.
 
 use std::collections::VecDeque;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -13,9 +12,7 @@ use rustop_common::{MARGIN, cur};
 
 use super::App;
 use super::sheets::{Confirm, Then};
-use crate::names;
 use crate::ops::{self, Answer, Done, Env, Job, Op, Progress, Question};
-use crate::place::Place;
 use crate::worker::Req;
 
 /// So many operations can be undone, and as many done again.
@@ -55,7 +52,7 @@ pub struct Row {
     /// It puts things at a place, so with nothing there it did nothing.
     makes: bool,
     /// What it makes is put into rename: New folder and New file.
-    rename: bool,
+    pub(super) rename: bool,
     started: Instant,
     /// When it had how many bytes, over the last three seconds.
     samples: VecDeque<(Instant, u64)>,
@@ -72,14 +69,6 @@ struct Ended {
 pub fn shown(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
     name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
-}
-
-/// "“a.txt”", or "3 items".
-fn counted(paths: &[PathBuf]) -> String {
-    match paths {
-        [one] => format!("“{}”", shown(one)),
-        _ => format!("{} items", paths.len()),
-    }
 }
 
 impl App {
@@ -125,76 +114,6 @@ impl App {
         match stack.pop() {
             Some(op) => drop(self.begin(op, whose)),
             None => self.say(nothing.into()),
-        }
-    }
-
-    /// Makes a folder or a file at once in the folder shown, under the first of `name(1)`, `name(2)`, … that
-    /// nothing there has, and has it put into rename.
-    pub(super) fn make(&mut self, name: impl Fn(u32) -> OsString, op: impl FnOnce(PathBuf) -> Op) {
-        let pane = self.tabs.pane();
-        // Not in the Trash, in Recent or among what a search found.
-        let Some(folder) = pane.place().folder() else { return };
-        // By the listing, not the disk: this is the UI's thread. If the name is taken after all, the job says so.
-        let Some(name) = (1..).map(name).find(|name| !pane.has_name(name)) else { return };
-        let id = self.start(op(folder.join(name)));
-        if let Some(row) = self.jobs.iter_mut().find(|row| row.job.id == id) {
-            row.rename = true;
-        }
-    }
-
-    pub(super) fn new_file(&mut self, template: Option<PathBuf>) {
-        match template.as_deref().and_then(Path::file_name).map(ToOwned::to_owned) {
-            Some(like) => self.make(|n| names::both(&like, n, false), |path| Op::NewFile { path, template }),
-            None => self.make(|n| names::fresh("New file", n), |path| Op::NewFile { path, template: None }),
-        }
-    }
-
-    /// A copy of each selected item beside it, or a link to it: the job finds the names.
-    pub(super) fn beside(&mut self, op: fn(Vec<(PathBuf, PathBuf)>) -> Op) {
-        let pane = self.tabs.pane();
-        let paths = pane.selected_paths();
-        if !paths.is_empty() && pane.place().folder().is_some() {
-            self.start(op(paths.into_iter().map(|path| (path.clone(), path)).collect()));
-        }
-    }
-
-    /// What is selected, copied or moved into the folder of the pane without the focus.
-    pub(super) fn across(&mut self, op: fn(Vec<(PathBuf, PathBuf)>) -> Op) {
-        let pane = self.tabs.pane();
-        let paths = pane.selected_paths();
-        let to = self.tabs.other().and_then(|other| other.place().folder());
-        // What is in the Trash is restored, not moved out of it.
-        if let Some(to) = to.filter(|_| !paths.is_empty() && *pane.place() != Place::Trash) {
-            self.start(op(ops::into(&paths, to)));
-        }
-    }
-
-    /// What is selected, or none of it in the Trash: what is there is deleted or restored there.
-    fn to_remove(&self) -> Vec<PathBuf> {
-        let pane = self.tabs.pane();
-        if *pane.place() == Place::Trash { Vec::new() } else { pane.selected_paths() }
-    }
-
-    pub(super) fn trash(&mut self) {
-        let paths = self.to_remove();
-        if paths.is_empty() {
-            return;
-        }
-        let title = format!("Move {} to Trash?", counted(&paths));
-        let op = Op::Trash(paths);
-        if self.settings.confirm_trash {
-            self.confirm(Confirm { title, detail: "", no: "Cancel", yes: "Move to Trash", enter_is_yes: true, then: Then::Start(op) });
-        } else {
-            self.start(op);
-        }
-    }
-
-    /// For good, which is always asked first.
-    pub(super) fn delete(&mut self) {
-        let paths = self.to_remove();
-        if !paths.is_empty() {
-            let title = format!("Delete {} for good?", counted(&paths));
-            self.confirm(Confirm { title, detail: "This cannot be undone.", no: "Cancel", yes: "Delete", enter_is_yes: true, then: Then::Start(Op::Delete(paths)) });
         }
     }
 
