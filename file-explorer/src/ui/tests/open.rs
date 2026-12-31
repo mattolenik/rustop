@@ -533,13 +533,41 @@ fn a_menu_that_the_window_is_too_low_for_scrolls_to_what_the_keys_reach() {
     w.size = vec2(700.0, 360.0);
     select(&mut w, &["a.txt"]);
     w.press(SHIFT, Key::F10);
-    let last = |w: &mut Window| w.find("E-mail…").unwrap().bottom();
+    let last = |w: &mut Window| w.find("Properties").unwrap().bottom();
     assert!(last(&mut w) > 360.0, "it is cut off");
-    for _ in 0..16 {
-        w.press(NONE, Key::ArrowDown);
-    }
-    for _ in 0..20 {
-        w.draw(Vec::new(), NONE); // it moves there in steps
-    }
+    down_to_last(&mut w, "Properties");
     assert!(last(&mut w) <= 360.0);
+}
+
+/// Goes down a menu with the arrow until its last entry has the keyboard, and lets it scroll there.
+fn down_to_last(w: &mut Window, entry: &str) {
+    for _ in 0..60 {
+        w.press(NONE, Key::ArrowDown);
+        let at = w.find(entry).unwrap_or_else(|| panic!("no {entry} in {:?}", w.labels));
+        let focused = w.app.ctx.memory(|m| m.focused()).and_then(|id| w.app.ctx.read_response(id));
+        if focused.is_some_and(|focused| at.contains(focused.rect.center())) {
+            for _ in 0..20 {
+                w.draw(Vec::new(), NONE); // it moves there in steps
+            }
+            return;
+        }
+    }
+    panic!("Down does not reach {entry}");
+}
+
+#[test]
+fn the_toolbar_s_menu_scrolls_in_the_lowest_window() {
+    let (mut w, _desktop) = window("open-more", &[]);
+    w.size = vec2(520.0, 360.0);
+    w.click("⋯", PointerButton::Primary, NONE);
+    assert!(w.menu_open());
+    // It has more than there is room for under its button: what is below that is reached with the arrows, and seen.
+    let last = |w: &mut Window| w.find("Settings…").unwrap();
+    assert!(last(&mut w).bottom() > 360.0, "it would be cut off");
+    down_to_last(&mut w, "Settings…");
+    let (settings, button) = (last(&mut w), w.find("⋯").unwrap());
+    assert!(settings.bottom() <= 360.0 && settings.top() > button.bottom(), "{settings:?}");
+    w.press(NONE, Key::Enter);
+    w.draw(Vec::new(), NONE);
+    assert!(matches!(w.app.sheet, Some(sheets::Sheet::Settings(_))) && !w.menu_open());
 }

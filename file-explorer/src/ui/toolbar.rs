@@ -51,7 +51,9 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
         // At the right end, and the location in what is left.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let button = ui.add(egui::Button::new("⋯").min_size(vec2(HEIGHT, HEIGHT))).on_hover_text("More");
-            egui::Popup::menu(&button).show(|ui| menu::show(ui, more, cmds));
+            // It has more than a low window has room for under the button.
+            let room = ui.ctx().content_rect().bottom() - button.rect.bottom() - 24.0;
+            egui::Popup::menu(&button).show(|ui| menu::scrolled_in(ui, room, |ui| menu::show(ui, more, cmds)));
             let narrow = ui.available_width() < search::NARROW;
             if !narrow {
                 search::show(ui, pane, field, false, cmds);

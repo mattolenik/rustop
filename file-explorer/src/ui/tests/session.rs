@@ -490,7 +490,7 @@ fn a_folder_opens_in_a_window_of_its_own() {
     w.press(CTRL, Key::N);
     window(&mut w, Some(home.clone()));
     select(&mut w, &["a.txt"]);
-    assert_eq!(entry(&w), Some(false));
+    assert_eq!(entry(&w), None);
     w.run(Cmd::OpenInNewWindow);
     for _ in 0..5 {
         w.draw(Vec::new(), NONE);
