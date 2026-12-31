@@ -91,3 +91,43 @@ Limits
 - An info file whose path is broken is not listed, so Empty Trash will not delete what it belongs to.
 
 Not checked: another program reading these trashes (`gio trash` asks a daemon of the live session); a real removable volume, NFS or FAT; the fallback of `rename_new`.
+
+## Task 8: The operations
+
+Decisions
+- **One engine for copy, move, link and restore** (`ops/run.rs`): a thing is put at its place, and what is in the way or fails is asked about there. A restore is a move out of the Trash by that engine (conflicts, merging and another file system work as for any move), after which `trash::forget` takes the item's record away if its file is gone. `trash::restore` is not called by a job; it stays the plain form, and shares `trash::with_parents`.
+- **A move across file systems** goes file by file: each original is removed once its copy has its final name, each folder once it is empty (`rmdir`, never a recursive delete). So nothing is ever removed that was not copied, a file that turns up in the source meanwhile stays, and whatever was skipped is still where it was. Cancelled or skipped halfway, the folder is in two halves, both whole; the inverse has its pair, and running it asks to merge them.
+- **A move makes the folder its destination is in** if that is gone (for what the user named, not inside a tree), and takes it away again if the move fails. Without it the inverse of a merged move, whose source folder went once it was empty, could not put anything back.
+- **Replace is one rename**, so it never takes a folder away: a file onto a folder or a folder onto a file is skipped with a reason, also under "for all the rest". Two folders merge. Replace of the same file under another name (a hard link, or one folder mounted at two places) fails with a reason: a move would remove the original and its copy with it, a link would leave a link to itself.
+- **Onto itself** (the same place once links in the folders' paths are followed): a move does nothing; a copy gets `names::copy`; a link gets `names::link`. So Duplicate is `Op::Copy(vec![(p, p)])` and Make link is `Op::Link(vec![(p, p)])`.
+- **Never into another file system**: a copy leaves a folder that something is mounted on as it is and names it in `skipped`; a move across file systems and Delete look through the whole tree first and fail (`Failed`, with where) if one is in it, having touched nothing. What the user named is itself gone into (copying a mounted volume's folder copies it), but not deleted.
+- **What is asked and what is not.** A conflict's Skip is the user's choice and is not in `skipped`; a failure's Skip is. A pipe, socket or device, a mount point in a tree and a file/folder Replace are skipped with their reason and no question: there is nothing to try again. "For all the rest" is kept per kind of question; Retry is never kept.
+- **`Done::made`** is what the user named that is now at its place: new, replaced and merged ones, to select. **`inverse`** has only what is at a place where nothing was, at the highest level this job made (inside a merged folder: the new things in it).
+- **`Progress::files`** counts everything dealt with, folders too, so that it meets `files_total`. A move within a file system counts each thing named as one (it is one rename) and no bytes; if such a move then merges, `files` passes the total. A job that ran to its end waits for the count, so its last report is whole; a cancelled one stops the count.
+- New folder and New file say why they failed in `refused` (there is one thing and nothing to retry). A new file from a template has the template's mode and the time of now; a template that is a link is followed.
+- An error's words are the system's (`io::Error`'s text, with its "(os error 13)"), as for a listing.
+- `Job`: `wake` is called at once for a question, an answer, pause, cancel and the end, and at most every 100 ms for progress. Dropping a `Job` cancels it. If the engine ever panics the job ends with `refused` instead of staying in the window.
+
+Interfaces beyond the plan, or changed
+- **`Question::NoTrash { path }` and `Answer::Delete`.** `trash::put`'s `CrossesDevices` is asked as its own question (Delete for good, Skip, Cancel, each "for all the rest"), since only the engine knows the kind: `ResourceBusy` (something mounted in the folder) stays a plain `Failed`, which offers no Delete. **Undo must answer `NoTrash` with Skip itself** (undoing never deletes) and show `skipped`.
+- `trash::delete(path)`: deletes for good, as `remove` did for an item; `Op::Delete` and `trash::remove` use it. `trash::one_file_system(path)`. `trash::forget(item)` is public. `trash::with_parents(to, put)`.
+- `Control::wait_if_paused` is asked once before each thing and after each piece of a file; a file that is cloned is one piece.
+- `ops/tests.rs` holds the tests. `trash::tests::{namespace, mount, bind, unmount}` are shared with them: `namespace("module::test")` runs the test again in a mount namespace of its own.
+
+Task 7's findings, fixed in `trash.rs`
+- `remove` compares with the device of the folder the item is in, so a mount on the item itself is noticed (before, what was on it was deleted and only the last `rmdir` failed).
+- The walk goes by the open folder (`/proc/self/fd/N/name`), so a tree nested past 4096 bytes is checked and removed; one folder a level is open.
+- `Roots::system` reads the mount table lossily, and `put` compares the folder's lossy path with it: a mount point that is not text refuses more than it must, never less.
+- A failed `restore` takes away the folders it made (those that were missing before and are empty).
+
+Limits
+- `shortcut:` the copy is not synced to the disk before the original of a move across file systems is removed (as `mv`).
+- `shortcut:` holes in a file are filled where it cannot be cloned; extended attributes and ACLs are not copied; the copy belongs to the user; hard links become files of their own; a link's own times are not kept.
+- `shortcut:` (in `trash::walk`) a btrfs subvolume counts as another file system: a tree with one in it is not deleted or moved to another file system, and a copy skips it. statx's mount id would tell it from a mount, and would notice a bind mount too.
+- A copy goes by whole paths: a tree nested past 4096 bytes fails there (asked about, skipped). Deleting does not have this limit.
+- A process killed mid-file leaves its `.<name>.<random>.part`. Nothing waits for jobs when the window closes: whoever closes it should cancel them and wait for `take_done`.
+- `Op::Delete` of a path inside a trash deletes the file and leaves its info file (not listed, but litter). Task 14 should delete trashed items with `trash::remove`, as `EmptyTrash` does.
+- A folder cannot be replaced by a file or the other way round, even when the folder is empty.
+- Moving a tree with a pipe or device in it to another file system leaves those in the source (they are not made anew).
+
+Not checked: FAT, NFS, XFS or a real removable volume; a copy of several GB with Pause on screen (Task 9 draws it); the read-and-write fallback for a kernel that refuses `copy_file_range` (it is the standard library's `io::copy`). Checked beyond the tests: all of them with the temp folder on btrfs, where files are cloned; 508 real files copied and compared with `diff -r`; 64 MiB copied in 8 pieces with 13 read and 9 write calls, so in the kernel.
