@@ -118,6 +118,21 @@ fn make_private(dir: &Path) -> io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
 
+/// The user's trash on a mount, made if need be. None where the user can have none; what else fails,
+/// such as a full disk, is the error.
+fn own_trash(top: &Path, uid: u32) -> io::Result<Option<PathBuf>> {
+    use io::ErrorKind::{AlreadyExists, PermissionDenied, ReadOnlyFilesystem};
+    for trash in trashes_of(top, uid) {
+        match make_private(&trash) {
+            // `AlreadyExists`: a file has the name.
+            Err(e) if !matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem | AlreadyExists) => return Err(e),
+            _ if is_own(&trash, uid) => return Ok(Some(trash)),
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
 /// Moves `path` to the Trash: a link itself, never its target. Nothing is ever copied: what is on a file
 /// system without a trash that can be used is refused with `ErrorKind::CrossesDevices`, and stays.
 pub fn put(path: &Path, roots: &Roots, now: SystemTime) -> io::Result<Item> {
@@ -132,7 +147,12 @@ pub fn put(path: &Path, roots: &Roots, now: SystemTime) -> io::Result<Item> {
     // Joined anew, without a slash at the end, which would have the system follow a link.
     let path = if climbs { real.join(name) } else { parent.join(name) };
     path.symlink_metadata()?;
+    // The system would move the mount along with the folder, and emptying the Trash delete what is on it.
+    if mounts(&roots.mountinfo).any(|(point, _)| point.starts_with(real.join(name))) {
+        return Err(io::Error::new(io::ErrorKind::ResourceBusy, "something is mounted in it"));
+    }
 
+    // shortcut: what is in a btrfs subvolume that is not mounted by itself counts as its mount's, whose trash refuses it (`CrossesDevices`); when that matters, look for a trash at the subvolume's top.
     let points = mount_points(roots);
     let mount = |path: &Path| points.iter().filter(|p| path.starts_with(p)).max_by_key(|p| p.components().count());
     let home = roots.home.ancestors().find_map(|p| fs::canonicalize(p).ok()).unwrap_or_default();
@@ -141,8 +161,8 @@ pub fn put(path: &Path, roots: &Roots, now: SystemTime) -> io::Result<Item> {
         make_private(&roots.home)?;
         (roots.home.clone(), path.clone())
     } else {
-        let own = |top: &PathBuf| trashes_of(top, roots.uid).into_iter().find(|t| make_private(t).is_ok() && is_own(t, roots.uid));
-        let trash = top.and_then(own).ok_or_else(|| io::Error::new(io::ErrorKind::CrossesDevices, "its file system has no Trash that can be used"))?;
+        let own = top.map(|top| own_trash(top, roots.uid)).transpose()?.flatten();
+        let trash = own.ok_or_else(|| io::Error::new(io::ErrorKind::CrossesDevices, "its file system has no Trash that can be used"))?;
         let inside = top.and_then(|top| real.strip_prefix(top).ok()).unwrap_or(&real);
         (trash, inside.join(name))
     };
@@ -285,17 +305,45 @@ fn item(info: &fs::DirEntry, trash: &Path, base: &Path) -> Option<Item> {
 pub fn restore(item: &Item, to: &Path) -> io::Result<()> {
     item.file.symlink_metadata()?;
     if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).map_err(|e| match e.kind() {
+            // A file is where the folder was. Nothing is at `to`, so it is no conflict to ask about.
+            io::ErrorKind::AlreadyExists => io::Error::new(io::ErrorKind::NotADirectory, format!("{} is not a folder", parent.display())),
+            _ => e,
+        })?;
     }
     rename_new(&item.file, to)?;
     forget(item);
     Ok(())
 }
 
-/// Deletes an item for good, never following a link. What fails halfway stays in the Trash.
+/// An error if another file system is mounted somewhere in the folder.
+// shortcut: a folder of the same file system mounted in it (a bind mount) is not noticed; `put` refuses those, so compare statx's mount ids if other programs' items need it.
+fn check_one_file_system(dir: &Path) -> io::Result<()> {
+    let dev = dir.symlink_metadata()?.dev();
+    let mut todo = vec![dir.to_owned()];
+    while let Some(dir) = todo.pop() {
+        if dir.symlink_metadata()?.dev() != dev {
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, format!("another file system is in it, at {}", dir.display())));
+        }
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                todo.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Deletes an item for good, never following a link or going into another file system: with one
+/// mounted in it, nothing is deleted. What fails halfway stays in the Trash.
 pub fn remove(item: &Item) -> io::Result<()> {
-    let folder = item.file.symlink_metadata()?.is_dir();
-    if folder { fs::remove_dir_all(&item.file) } else { fs::remove_file(&item.file) }?;
+    if item.file.symlink_metadata()?.is_dir() {
+        check_one_file_system(&item.file)?;
+        fs::remove_dir_all(&item.file)?;
+    } else {
+        fs::remove_file(&item.file)?;
+    }
     forget(item);
     Ok(())
 }
@@ -473,6 +521,84 @@ mod tests {
         symlink("gone", &path).unwrap();
         assert_eq!(restore(&item, &path).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(list(&t.1), [item]);
+    }
+
+    #[test]
+    fn restore_where_the_folder_is_now_a_file_is_no_conflict() {
+        let t = Dir::new("parent");
+        fs::create_dir(t.0.join("sub")).unwrap();
+        let item = t.put(&t.file("sub/a", "kept"));
+        fs::remove_dir(t.0.join("sub")).unwrap();
+        t.file("sub", "a file");
+        let error = restore(&item, &item.original).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+        assert!(error.to_string().contains(t.0.join("sub").to_str().unwrap()));
+        assert_eq!(list(&t.1), [item]);
+    }
+
+    #[test]
+    fn a_folder_with_a_mount_in_it_is_refused() {
+        let mut t = Dir::new("mounted");
+        fs::create_dir_all(t.0.join("tree/in")).unwrap();
+        for kind in ["ext4", "autofs"] {
+            t.1.mountinfo = format!("2 1 0:2 / {}/tree/in rw - {kind} /dev/y rw\n", t.0.display());
+            for name in ["tree", "tree/in"] {
+                assert_eq!(put(&t.0.join(name), &t.1, SystemTime::now()).unwrap_err().kind(), io::ErrorKind::ResourceBusy);
+            }
+        }
+        assert!(there(&t.0.join("tree/in")) && !there(&t.1.home));
+        fs::create_dir(t.0.join("tree/in 2")).unwrap();
+        t.put(&t.0.join("tree/in 2"));
+    }
+
+    /// Real mounts, in a mount namespace of the test's own: it runs itself again in one.
+    #[test]
+    fn real_mounts() {
+        const INSIDE: &str = "FILE_EXPLORER_TEST_NAMESPACE";
+        if std::env::var_os(INSIDE).is_none() {
+            let unshare = |args: &[&OsStr]| std::process::Command::new("unshare").args(["--user", "--map-root-user", "--mount"]).args(args).env(INSIDE, "1").output();
+            if !unshare(&["true".as_ref()]).is_ok_and(|out| out.status.success()) {
+                eprintln!("skipped: no user namespaces here");
+                return;
+            }
+            let exe = std::env::current_exe().unwrap();
+            let out = unshare(&[exe.as_ref(), "--exact".as_ref(), "trash::tests::real_mounts".as_ref()]).unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let c = |path: &Path| CString::new(path.as_os_str().as_bytes()).unwrap();
+        let mount = |at: &Path, options: &str| {
+            let options = CString::new(options).unwrap();
+            // SAFETY: C strings that outlive the call.
+            let done = unsafe { libc::mount(c"tmpfs".as_ptr(), c(at).as_ptr(), c"tmpfs".as_ptr(), 0, options.as_ptr().cast()) };
+            assert_eq!(done, 0, "{}", io::Error::last_os_error());
+        };
+        // SAFETY: a C string that outlives the call.
+        let unmount = |at: &Path| assert_eq!(unsafe { libc::umount(c(at).as_ptr()) }, 0);
+
+        let mut t = Dir::new("namespace");
+        fs::create_dir_all(t.0.join("tree/in")).unwrap();
+        t.file("tree/own", "");
+        let item = t.put(&t.0.join("tree"));
+        let point = item.file.join("in");
+        mount(&point, "size=1m");
+        fs::write(point.join("far"), "far").unwrap();
+        assert_eq!(remove(&item).unwrap_err().kind(), io::ErrorKind::ResourceBusy);
+        assert!(there(&point.join("far")) && there(&item.file.join("own")) && there(&item.info));
+        unmount(&point);
+        remove(&item).unwrap();
+        assert_eq!(t.held(), (0, 0));
+
+        // A full volume says so: it has no room for a trash, which is not the same as having none.
+        let full = t.0.join("full");
+        fs::create_dir(&full).unwrap();
+        mount(&full, "nr_inodes=2");
+        fs::write(full.join("a"), "").unwrap();
+        t.1.mountinfo = Roots::system().mountinfo;
+        assert_eq!(put(&full.join("a"), &t.1, SystemTime::now()).unwrap_err().kind(), io::ErrorKind::StorageFull);
+        assert!(there(&full.join("a")));
+        unmount(&full);
     }
 
     #[test]
