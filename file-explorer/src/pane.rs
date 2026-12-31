@@ -217,6 +217,8 @@ pub struct Pane {
     pub asked: Instant,
     /// Since when no answer to that has come, while there is none.
     pub unanswered: Option<Instant>,
+    /// It is not even asked: too many others give no answer.
+    pub crowded_out: bool,
     /// The folders the worker was asked to count since the last listing: each once a listing, and
     /// only those that came into view.
     pub counting: HashSet<PathBuf>,
@@ -358,6 +360,7 @@ impl Pane {
             scroll: Scroll::Top,
             asked: Instant::now(),
             unanswered: None,
+            crowded_out: false,
             counting: HashSet::new(),
             filtering: false,
             starting: false,

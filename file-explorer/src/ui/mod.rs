@@ -1100,7 +1100,9 @@ fn unread(ui: &mut egui::Ui, pane: &Pane) -> bool {
             ui.ctx().request_repaint_after(left);
             return false;
         }
-        if pane.silent() { note(ui, "This folder does not answer", t.error) } else { note(ui, "Reading this folder…", t.dim) }
+        if pane.silent() {
+            note(ui, if pane.crowded_out { "Too many folders do not answer: this one waits for them" } else { "This folder does not answer" }, t.error);
+        } else { note(ui, "Reading this folder…", t.dim) }
         return true;
     }
     false
@@ -1149,6 +1151,11 @@ impl App {
             self.ask(Req::Clipboard);
         }
         self.receive();
+        let crowded = |pane: &mut Pane| pane.crowded_out = pane.silent() && self.requests.crowded_out(pane.place());
+        self.tabs.shown_mut().panes.iter_mut().for_each(|pane| {
+            crowded(pane);
+            pane.others.iter_mut().for_each(crowded);
+        });
         self.drop_stray_keys();
         self.drags_begin();
         self.jobs_frame(ui);

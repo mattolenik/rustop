@@ -1668,3 +1668,49 @@ fn a_folder_bookmarked_twice_is_one_row() {
     w.run(Cmd::EditBookmarks(Edit::Move(w.home.join("sub/deep"), 1)));
     w.wait(|app| app.sidebar.listed.bookmarks[0].name == "sub");
 }
+
+#[test]
+fn a_place_that_gives_no_answer_says_so_by_itself() {
+    // When the window is next drawn if nothing happens: egui draws a few frames more after each event, so without any.
+    let due = |w: &mut Window| {
+        let mut delay = Duration::ZERO;
+        for _ in 0..10 {
+            w.time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, w.size)), time: Some(w.time), ..Default::default() };
+            let (ctx, app) = (w.app.ctx.clone(), &mut w.app);
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        assert!(delay > Duration::from_secs(1) && delay <= SILENT, "{delay:?}");
+    };
+    let mut w = Window::new("silent-column", &[]);
+    fs::create_dir(w.home.join("hangs")).unwrap();
+    ops::until(&mut w, "it is listed", |app| app.tabs.pane().entries().len() == 3);
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), hangs);
+    w.app.run(Cmd::SetView(View::Columns));
+    w.app.tabs.pane_mut().click(0, Default::default());
+    w.draw(Vec::new(), Modifiers::NONE);
+    assert_eq!(w.shown().1, ["hangs"]);
+    std::thread::sleep(2 * SLOW);
+    due(&mut w);
+    // A path given at launch.
+    let dead = w.home.join("hangs/x");
+    w.app.tabs.open(Place::Folder(dead.clone()));
+    w.app.tabs.pane_mut().starting = true;
+    w.app.ask(Req::Locate(dead));
+    std::thread::sleep(2 * SLOW);
+    due(&mut w);
+}
+
+#[test]
+fn a_folder_that_cannot_be_asked_says_that_too_many_give_no_answer() {
+    let mut w = Window::new("too-many", &["sub"]);
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), hangs);
+    for n in 0..worker::AT_ONCE {
+        w.app.ask(Req::List(u64::MAX - n as u64, Place::Folder(format!("/hangs/{n}").into()), w.app.tabs.pane().order()));
+    }
+    w.app.run(Cmd::Go(Place::Folder(w.home.join("sub/deep"))));
+    w.app.tabs.pane_mut().unanswered = Instant::now().checked_sub(SILENT);
+    assert!(w.find("Too many folders do not answer: this one waits for them").is_some());
+}

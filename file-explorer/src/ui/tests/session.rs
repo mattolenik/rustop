@@ -376,6 +376,42 @@ fn what_waits_as_the_window_closes_is_shown_by_another() {
     assert_eq!(*passed.lock().unwrap(), [first, second], "each once");
 }
 
+#[test]
+fn what_gives_no_answer_is_not_passed_on_from_window_to_window() {
+    let mut w = Window::new("asked-hangs", &[]);
+    let passed = Arc::new(Mutex::new(Vec::new()));
+    let hand_over = |w: &mut Window| {
+        let into = passed.clone();
+        w.app.session.pass_on = Arc::new(move |request| into.lock().unwrap().push(request));
+        (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), hangs);
+    };
+    let to = asker(&mut w);
+    hand_over(&mut w);
+    // More than are looked at at once: the others wait, which is said.
+    for n in 0..worker::AT_ONCE + 2 {
+        to.send(Request::Select(vec![format!("/hangs/{n}").into()])).unwrap();
+    }
+    w.draw(Vec::new(), NONE);
+    assert_eq!(w.app.waiting(), None);
+    std::thread::sleep(Duration::from_millis(1100));
+    w.draw(Vec::new(), NONE);
+    assert_eq!(w.app.waiting(), Some("Too many folders do not answer: what was asked for waits"));
+    hidden(&mut w, true);
+    assert_eq!(*passed.lock().unwrap(), []);
+    // Nor is what the window was itself started for, answered or not.
+    for (name, path) in [("first-hangs", "/hangs/x"), ("first-answers", "/")] {
+        let mut w = Window::new(name, &[]);
+        hand_over(&mut w);
+        let first = Request::Select(vec![path.into()]);
+        w.app.wait_for(first.clone());
+        if name == "first-answers" {
+            w.app.looked_at(first.clone(), crate::request::look(first));
+        }
+        hidden(&mut w, true);
+        assert_eq!(*passed.lock().unwrap(), [], "{name}");
+    }
+}
+
 /// Clicks beside the name of a setting, `by` from where the names end.
 fn set(w: &mut Window, name: &str, by: f32) {
     // A switch is called as its name is, which is at the left.
