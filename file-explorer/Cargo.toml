@@ -8,3 +8,13 @@ edition = "2024"
 eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts"] }
 # Theme, lock, focus, buttons, folders, command runner. Add features = ["icons"] only to draw app icons.
 rustop-common = { path = "../rustop-common" }
+# Drag and drop: wl_data_device on winit's own Wayland connection (winit 0.30 has none on Wayland).
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+raw-window-handle = "0.6"
+libc = "0.2"
+
+[dev-dependencies]
+# examples/drive.rs: the virtual pointer and keyboard that tests on the off-screen sway are driven with.
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
