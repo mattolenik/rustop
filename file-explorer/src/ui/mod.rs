@@ -600,7 +600,7 @@ impl App {
                 pane.loaded(&place, Err(error.clone()));
             } else {
                 // Restored or deleted, a trashed folder leads to the Trash and not to the folder that keeps it.
-                pane.go(if trash::holds(&self.trash_home, &nearest) { Place::Trash } else { Place::Folder(nearest.clone()) });
+                pane.go(if trash::holds(&self.trash_home)(&nearest) { Place::Trash } else { Place::Folder(nearest.clone()) });
                 left = true;
             }
         }

@@ -711,14 +711,58 @@ fn nothing_is_restored_or_deleted_by_way_of_a_link_in_the_trash() {
     let files = t.1.trash.home.join("files");
     fs::rename(&files, t.path("real")).unwrap();
     symlink(t.path("real"), &files).unwrap();
-    let done = t.run(Op::Restore(items.clone()));
-    assert_eq!((done.made, done.inverse, done.skipped.len(), &done.skipped[0].0), (vec![], None, 1, &t.path("a")));
+    let (done, asked) = t.asked(Op::Restore(items.clone()), &[(Skip, false)]);
+    assert!(matches!(&asked[..], [Question::Failed { error, .. }] if error.contains("is left alone")), "{asked:?}");
+    assert_eq!((done.made, done.inverse, done.skipped.len(), &done.skipped[0].0), (vec![], None, 1, &items[0].file));
     for op in [Op::DeleteTrashed(items.clone()), Op::EmptyTrash(items.clone())] {
         let (done, asked) = t.asked(op, &[(Skip, false)]);
         assert!(matches!(&asked[..], [Question::Failed { error, .. }] if error.contains("is left alone")), "{asked:?}");
         assert_eq!(done.skipped.len(), 1);
     }
     assert_eq!((text(&t.path("real/a")), there(&items[0].info)), ("a".into(), true));
+}
+
+/// Answers the first question with Keep both, having swapped the Trash's `files` for a link to `real/`, and the others with Skip.
+struct Swap<'a>(&'a Dir, RefCell<Vec<Question>>);
+
+impl Control for Swap<'_> {
+    fn progress(&self, p: &Progress) {
+        assert!(!p.current.starts_with("/proc"), "{p:?}");
+    }
+
+    fn ask(&self, q: Question) -> (Answer, bool) {
+        let first = self.1.borrow().is_empty();
+        self.1.borrow_mut().push(q);
+        if first {
+            let files = self.0.1.trash.home.join("files");
+            fs::rename(&files, self.0.path("aside")).unwrap();
+            symlink(self.0.path("real"), &files).unwrap();
+        }
+        (if first { KeepBoth } else { Skip }, false)
+    }
+
+    fn wait_if_paused(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn each_restored_item_s_trash_is_looked_at_when_it_is_its_turn() {
+    let t = Dir::new("restore-turn");
+    let paths = ["a", "b"].map(|name| t.file(name, "thrown away"));
+    let Some(Op::Restore(items)) = t.run(Op::Trash(paths.to_vec())).inverse else { panic!() };
+    t.file("a", "new");
+    for name in ["a", "b"] {
+        t.file(Path::new("real").join(name), "kept");
+    }
+    // The question about the first stands open while its trash is swapped.
+    let swap = Swap(&t, RefCell::default());
+    let done = run(Op::Restore(items.clone()), &t.1, &swap);
+    let asked = swap.1.into_inner();
+    assert!(matches!(&asked[..], [Question::Conflict { from, .. }, Question::Failed { path, error }] if *from == items[0].file && *path == items[1].file && error.contains("is left alone")), "{asked:?}");
+    // The one that was looked at came from there; the other is not taken from where the link leads.
+    assert_eq!((text(&t.path("a 2")), done.made, there(&paths[1])), ("thrown away".into(), vec![t.path("a 2")], false));
+    assert_eq!((names(&t.path("real")), names(&t.path("aside"))), (vec!["a".to_string(), "b".into()], vec!["b".to_string()]));
 }
 
 #[test]

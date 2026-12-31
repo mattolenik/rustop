@@ -16,35 +16,28 @@ use crate::{archive, names, rename, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
-    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None };
+    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None };
     let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();
     match op {
         Op::Copy(pairs) => {
-            run.transfer(How::Copy, pairs, |_| ());
+            run.transfer(How::Copy, pairs, |_| None);
             run.undone_by_trash();
         }
         Op::Link(pairs) => {
-            run.transfer(How::Link, pairs, |_| ());
+            run.transfer(How::Link, pairs, |_| None);
             run.undone_by_trash();
         }
         Op::Move(pairs) => {
-            run.transfer(How::Move, pairs, |_| ());
+            run.transfer(How::Move, pairs, |_| None);
             // The last first: names shifted along (b to c, then a to b) go back without one in the other's way.
             let back: Vec<_> = std::mem::take(&mut run.fresh).into_iter().rev().map(|(from, to)| (to, from)).collect();
             run.done.inverse = (!back.is_empty()).then_some(Op::Move(back));
         }
         Op::Rename(pairs) => run.rename(pairs),
         Op::Restore(items) => {
-            // Not out of a trash that leads elsewhere: what is there was never thrown away.
-            let items: Vec<_> = items.into_iter().filter(|item| trash::in_own_trash(item).inspect_err(|e| run.skip(&item.original, e.to_string())).is_ok()).collect();
             let pairs = items.iter().map(|item| (item.file.clone(), item.original.clone())).collect();
             // A restore is a move out of the Trash: what is left of an item there keeps its record.
-            run.transfer(How::Move, pairs, |i| {
-                let gone = |item: &&trash::Item| item.file.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound);
-                if let Some(item) = items.get(i).filter(gone) {
-                    trash::forget(item);
-                }
-            });
+            run.transfer(How::Move, pairs, |i| items.get(i));
             run.undone_by_trash();
         }
         Op::Trash(paths) => run.trash(&cleaned(paths)),
@@ -150,6 +143,8 @@ struct Run<'a> {
     for_all: [Option<Answer>; 4],
     /// The count, when it is done.
     totals: Option<Receiver<(u64, u64)>>,
+    /// While something is taken out of a trash, which is held open: the way to its folder, and the path that is said for it.
+    held: Option<(PathBuf, PathBuf)>,
 }
 
 fn kind(q: &Question) -> usize {
@@ -167,7 +162,16 @@ impl Run<'_> {
         if let Some((files, bytes)) = self.totals.as_ref().and_then(|totals| totals.try_recv().ok()) {
             (self.progress.files_total, self.progress.bytes_total) = (Some(files), Some(bytes));
         }
-        self.control.progress(&self.progress);
+        match &self.held {
+            None => self.control.progress(&self.progress),
+            Some(_) => self.control.progress(&Progress { current: self.said(&self.progress.current), ..self.progress.clone() }),
+        }
+    }
+
+    /// The path that is said for one: of what is in a trash held open, that in the trash.
+    fn said(&self, path: &Path) -> PathBuf {
+        let inside = self.held.as_ref().and_then(|(way, files)| Some(files.join(path.strip_prefix(way).ok()?)));
+        inside.unwrap_or_else(|| path.into())
     }
 
     /// Waits while paused. False once the job is cancelled.
@@ -182,6 +186,11 @@ impl Run<'_> {
         if let Some(answer) = self.for_all[kind] {
             return answer;
         }
+        let q = match q {
+            Question::Conflict { from, to, merge, mixed } => Question::Conflict { from: self.said(&from), to, merge, mixed },
+            Question::Failed { path, error } => Question::Failed { path: self.said(&path), error: self.worded(error) },
+            q => q,
+        };
         let (answer, all) = self.control.ask(q);
         match answer {
             Answer::Cancel => self.done.cancelled = true,
@@ -193,8 +202,16 @@ impl Run<'_> {
         answer
     }
 
+    /// The same of a path in an error's words.
+    fn worded(&self, text: String) -> String {
+        match &self.held {
+            Some((way, files)) => text.replace(&*way.to_string_lossy(), &files.to_string_lossy()),
+            None => text,
+        }
+    }
+
     fn skip(&mut self, path: &Path, why: String) {
-        self.done.skipped.push((path.into(), why));
+        self.done.skipped.push((self.said(path), self.worded(why)));
     }
 
     /// Asks about what failed. True to try again; skipped, it is on the list.
@@ -209,8 +226,9 @@ impl Run<'_> {
         }
     }
 
-    /// Copies, moves or links each pair, having refused what cannot be. `after` is told each pair dealt with.
-    fn transfer(&mut self, how: How, mut pairs: Vec<(PathBuf, PathBuf)>, after: impl Fn(usize)) {
+    /// Copies, moves or links each pair, having refused what cannot be. `trashed` has
+    /// the item that a pair takes out of a trash: that is looked at, and held open, when it is the pair's turn.
+    fn transfer<'a>(&mut self, how: How, mut pairs: Vec<(PathBuf, PathBuf)>, trashed: impl Fn(usize) -> Option<&'a trash::Item>) {
         self.how = how;
         // Before anything is touched.
         for (from, to) in &mut pairs {
@@ -251,9 +269,12 @@ impl Run<'_> {
                 let folder = from.symlink_metadata().is_ok_and(|m| m.is_dir());
                 let name = |n| if how == How::Copy { names::copy(to.file_name().unwrap_or_default(), n, folder) } else { names::link(to.file_name().unwrap_or_default(), n, folder) };
                 let to = if from == to { names::free(to.parent().unwrap_or(to), name) } else { to.clone() };
-                let at = self.item(from, &to, None);
-                self.done.made.extend(at);
-                after(i);
+                let Some(item) = trashed(i) else {
+                    let at = self.item(from, &to, None);
+                    self.done.made.extend(at);
+                    continue;
+                };
+                self.take_out(item, &to);
             }
             // A job that did all of it waits for the count, which has no more to walk than the job had, to end
             // on the whole of it. One that ends early does not wait for a count of what it never touched.
@@ -262,12 +283,37 @@ impl Run<'_> {
         self.report();
     }
 
+    /// Moves an item out of its trash.
+    fn take_out(&mut self, item: &trash::Item, to: &Path) {
+        let (held, way) = loop {
+            match trash::Held::of(item).and_then(|held| held.files().map(|files| (held, files))) {
+                Ok(held) => break held,
+                Err(e) if self.failed(&item.file, &e) => {}
+                Err(_) => {
+                    self.whole = false;
+                    self.progress.files += 1;
+                    return self.report();
+                }
+            }
+        };
+        let from = way.0.join(item.file.file_name().unwrap_or_default());
+        self.held = Some(way);
+        let at = self.item(&from, to, None);
+        self.done.made.extend(at);
+        // (The last thing it was at is said by its own path, also once the trash is let go.)
+        self.progress.current = self.said(&self.progress.current);
+        self.held = None;
+        if from.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+            held.forget(item);
+        }
+    }
+
     /// Renames each pair in turn, up to the first that cannot be.
     fn rename(&mut self, mut pairs: Vec<(PathBuf, PathBuf)>) {
         self.stops = true;
         pairs.iter_mut().for_each(|(from, to)| (*from, *to) = (clean(from), clean(to)));
         pairs.retain(|(from, to)| from != to); // so that each one done is one in `fresh`
-        self.transfer(How::Move, pairs.clone(), |_| ());
+        self.transfer(How::Move, pairs.clone(), |_| None);
         // Said of the item by the name it had, not by a temporary one.
         if let (Some(why), Some((at, _))) = (&self.done.refused, pairs.get(self.fresh.len())) {
             let at = self.fresh.iter().rev().find(|(_, to)| to == at).map_or(at, |(from, _)| from);
@@ -638,7 +684,7 @@ impl Run<'_> {
             match made {
                 Ok(pairs) => {
                     self.progress = Progress::default();
-                    self.transfer(How::Move, pairs, |_| ());
+                    self.transfer(How::Move, pairs, |_| None);
                     return discard(&part);
                 }
                 Err(e) if self.done.cancelled || !self.failed(path, &e) => return,

@@ -39,13 +39,14 @@ pub fn strip(ui: &mut egui::Ui, pane: &Pane, full: bool, broken: usize, cmds: &m
 impl App {
     /// Whether a place is the Trash, a trashed folder, or a search of one.
     pub(super) fn is_trashed(&self, place: &Place) -> bool {
-        *place == Place::Trash || place.base().is_some_and(|folder| trash::holds(&self.trash_home, folder))
+        *place == Place::Trash || place.base().is_some_and(|folder| trash::holds(&self.trash_home)(folder))
     }
 
     /// Whether the pane shows one of those, or something in a trash is selected among what is from many folders.
     pub(super) fn in_trash(&self) -> bool {
         let pane = self.tabs.pane();
-        let inside = |i: usize| pane.entries()[i].path.parent().is_some_and(|folder| trash::holds(&self.trash_home, folder));
+        let holds = trash::holds(&self.trash_home);
+        let inside = |i: usize| pane.entries()[i].path.parent().is_some_and(&holds);
         self.is_trashed(pane.place()) || pane.place().folder().is_none() && pane.selected().into_iter().any(inside)
     }
 

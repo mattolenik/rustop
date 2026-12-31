@@ -98,13 +98,23 @@ fn file_of(info: &Path) -> Option<PathBuf> {
     Some(info.parent()?.with_file_name("files").join(OsStr::from_bytes(name)))
 }
 
-/// Whether a path is in a trash, `home` being the home trash. By the path alone: the disk is not asked.
-// shortcut: a way in by a link is not noticed; ask the worker for the real path if that is ever met.
-pub fn holds(home: &Path, path: &Path) -> bool {
+/// The user a trash must belong to.
+fn own_uid() -> u32 {
     // SAFETY: only reads the process's own id.
-    let uid = unsafe { libc::geteuid() };
-    let (own, shared) = (format!(".Trash-{uid}"), format!(".Trash/{uid}"));
-    path.starts_with(home) || path.ancestors().any(|above| above.ends_with(&own) || above.ends_with(&shared))
+    unsafe { libc::geteuid() }
+}
+
+/// What a trash at a volume's top is called: the user's own, and the user's part of one that everybody shares.
+fn volume_trashes(uid: u32) -> [PathBuf; 2] {
+    [format!(".Trash-{uid}").into(), format!(".Trash/{uid}").into()]
+}
+
+/// Whether a path is in a trash, `home` being the home trash. By the path alone: the disk is not asked. A function to
+/// ask for many paths, which has the names made once.
+// shortcut: a way in by a link is not noticed; ask the worker for the real path if that is ever met.
+pub fn holds(home: &Path) -> impl Fn(&Path) -> bool {
+    let [own, shared] = volume_trashes(own_uid());
+    move |path| path.starts_with(home) || path.ancestors().any(|above| above.ends_with(&own) || above.ends_with(&shared))
 }
 
 fn encode(path: &Path) -> String {
@@ -170,26 +180,98 @@ fn is_own(trash: &Path, uid: u32) -> bool {
     trash.symlink_metadata().is_ok_and(|m| m.is_dir() && m.uid() == uid)
 }
 
-/// Fails unless what a trash keeps things in, its `files` and its `info`, are folders of its own: real ones of the
-/// user's, on the mount that the trash is on. By a link, or with something mounted there, they could be any folder, whose
-/// contents would be deleted as if they had been thrown away, or which would get what is.
-fn own_folders(trash: &Path) -> io::Result<()> {
-    ["files", "info"].iter().try_for_each(|sub| own_folder(trash, sub))
+/// The way to an open folder that no renaming or link can change.
+fn by_fd(dir: &fs::File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
 }
 
-fn own_folder(trash: &Path, sub: &str) -> io::Result<()> {
-    let dir = trash.join(sub);
-    // SAFETY: only reads the process's own id.
-    if is_own(&dir, unsafe { libc::geteuid() }) && mount_at(&dir)? == mount_of(trash)? {
-        return Ok(());
+/// Holds a folder open without a right to it, only to reach what is in it by `by_fd`. `flags`: `O_NOFOLLOW`, or 0.
+fn hold_dir(path: &Path, flags: libc::c_int) -> io::Result<fs::File> {
+    fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY | flags).open(path)
+}
+
+fn mount_of(dir: &fs::File) -> io::Result<u64> {
+    mount_id(dir.as_raw_fd(), c"", libc::AT_EMPTY_PATH)
+}
+
+/// A trash, looked at once and held open: whatever is put in place of its folders meanwhile, what is done by way of this
+/// is done to those that were looked at. Its `files` and its `info` are folders of its own, real ones of the user's on the
+/// mount it is on; None: not there. By a link, or with something mounted there, they could be any folder, whose contents
+/// would be deleted as if they had been thrown away, or which would get what is.
+pub struct Held {
+    path: PathBuf,
+    trash: fs::File,
+    files: Option<fs::File>,
+    info: Option<fs::File>,
+}
+
+impl Held {
+    /// `ErrorKind::NotFound` if there is no trash. The home trash itself may be reached by a link, which is the user's
+    /// own doing; a volume's may not. `make`: its folders are made if they are not there.
+    fn new(trash: &Path, make: bool) -> io::Result<Held> {
+        let alone = |path: &Path| io::Error::other(format!("{} is a link, a mount or somebody else's, so this Trash is left alone", path.display()));
+        let real = |at: &Path, shown: &Path| hold_dir(at, libc::O_NOFOLLOW).map_err(|e| if matches!(e.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) { alone(shown) } else { e });
+        let own = |dir: &fs::File| io::Result::Ok(dir.metadata()?.uid() == own_uid());
+        let [private, shared] = volume_trashes(own_uid());
+        let dir = if trash.ends_with(&shared) {
+            let above = trash.parent().unwrap_or(trash);
+            real(&by_fd(&real(above, above)?).join(trash.file_name().unwrap_or_default()), trash)?
+        } else if trash.ends_with(&private) {
+            real(trash, trash)?
+        } else {
+            hold_dir(trash, 0)?
+        };
+        if (trash.ends_with(&shared) || trash.ends_with(&private)) && !own(&dir)? {
+            return Err(alone(trash));
+        }
+        let mount = mount_of(&dir)?;
+        let part = |sub: &str| {
+            let at = by_fd(&dir).join(sub);
+            if make && let Err(e) = fs::DirBuilder::new().mode(0o700).create(&at).or_else(|e| if e.kind() == io::ErrorKind::AlreadyExists { Ok(()) } else { Err(e) }) {
+                return Err(e);
+            }
+            match real(&at, &trash.join(sub)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Ok(part) if !own(&part)? || mount_of(&part)? != mount => Err(alone(&trash.join(sub))),
+                part => part.map(Some),
+            }
+        };
+        let (files, info) = (part("files")?, part("info")?);
+        Ok(Held { path: trash.into(), trash: dir, files, info })
     }
-    dir.symlink_metadata()?; // if it is not there, that is what is wrong
-    Err(io::Error::other(format!("{} is a link, a mount or somebody else's, so this Trash is left alone", dir.display())))
-}
 
-/// The same of the trash that an item is in, looked at again: it may be another by now.
-pub fn in_own_trash(item: &Item) -> io::Result<()> {
-    own_folders(item.info.parent().and_then(Path::parent).unwrap_or(Path::new("/")))
+    /// The trash that an item is in, as it is now, for as long as something is done to the item.
+    pub fn of(item: &Item) -> io::Result<Held> {
+        Held::new(item.info.parent().and_then(Path::parent).unwrap_or(Path::new("/")), false)
+    }
+
+    /// Fails if other folders are at its path by now.
+    fn still_there(&self) -> io::Result<()> {
+        let now = Held::new(&self.path, false)?;
+        let id = |dir: &fs::File| dir.metadata().ok().map(|m| (m.dev(), m.ino()));
+        let same = |a: &Option<fs::File>, b: &Option<fs::File>| a.as_ref().map(id) == b.as_ref().map(id);
+        if id(&self.trash) == id(&now.trash) && same(&self.files, &now.files) && same(&self.info, &now.info) {
+            return Ok(());
+        }
+        Err(io::Error::other(format!("{} is another folder by now, so this Trash is left alone", self.path.display())))
+    }
+
+    /// The folder that has what was thrown away, by a way that stays, and its path. `ErrorKind::NotFound` if it is not there.
+    pub fn files(&self) -> io::Result<(PathBuf, PathBuf)> {
+        let files = self.files.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        Ok((by_fd(files), self.path.join("files")))
+    }
+
+    /// Takes out the info file and the size of an item whose file is gone. Failing is no error: an info file without its
+    /// file is not listed.
+    pub fn forget(&self, item: &Item) {
+        if let (Some(info), Some(name)) = (&self.info, item.info.file_name()) {
+            let _ = fs::remove_file(by_fd(info).join(name));
+        }
+        if let Some(file) = file_of(&item.info) {
+            record_size(&by_fd(&self.trash), file.file_name().unwrap_or_default(), None);
+        }
+    }
 }
 
 fn make_private(dir: &Path) -> io::Result<()> {
@@ -204,8 +286,7 @@ fn own_trash(top: &Path, uid: u32) -> io::Result<Option<PathBuf>> {
         match make_private(&trash) {
             // `AlreadyExists`: a file has the name.
             Err(e) if !matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem | AlreadyExists) => return Err(e),
-            // (What is not there yet is made by `place`.)
-            _ if is_own(&trash, uid) && ["files", "info"].iter().all(|sub| own_folder(&trash, sub).map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |()| true)) => return Ok(Some(trash)),
+            _ if is_own(&trash, uid) && Held::new(&trash, false).is_ok() => return Ok(Some(trash)),
             _ => {}
         }
     }
@@ -220,12 +301,15 @@ pub fn put(path: &Path, roots: &Roots, now: SystemTime) -> io::Result<Item> {
     let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Err(invalid("this can't be moved to the Trash"));
     };
-    let real = fs::canonicalize(parent)?;
+    // Held: it is looked at, and moved from, by one way.
+    let folder = hold_dir(parent, 0)?;
+    let real = fs::canonicalize(by_fd(&folder))?;
     // Past a link, `..` is not what its text says.
     let climbs = parent.components().any(|c| c == Component::ParentDir);
     // Joined anew, without a slash at the end, which would have the system follow a link.
     let path = if climbs { real.join(name) } else { parent.join(name) };
-    path.symlink_metadata()?;
+    let source = by_fd(&folder).join(name);
+    source.symlink_metadata()?;
     // The system would move the mount along with the folder, and emptying the Trash delete what is on it.
     // Compared as the table was read: a path that is not text matches more than itself, never less.
     let lossy = PathBuf::from(real.join(name).to_string_lossy().into_owned());
@@ -247,7 +331,8 @@ pub fn put(path: &Path, roots: &Roots, now: SystemTime) -> io::Result<Item> {
         let inside = top.and_then(|top| real.strip_prefix(top).ok()).unwrap_or(&real);
         (trash, inside.join(name))
     };
-    let at = fs::canonicalize(&trash)?;
+    let held = Held::new(&trash, true)?;
+    let at = fs::canonicalize(by_fd(&held.trash))?;
     if real.starts_with(&at) {
         return Err(invalid("it is in the Trash already"));
     }
@@ -255,15 +340,14 @@ pub fn put(path: &Path, roots: &Roots, now: SystemTime) -> io::Result<Item> {
         return Err(invalid("the Trash is in it"));
     }
     let tm = local_time(unix_seconds(now)).ok_or_else(|| invalid("the clock is wrong"))?;
-    place(&path, &trash, &info_text(&stored, &tm))
+    place(&source, path, &held, &info_text(&stored, &tm))
 }
 
-/// Moves `path` into `trash` under a name that is free there, its info file first: that takes the name.
-fn place(path: &Path, trash: &Path, text: &str) -> io::Result<Item> {
-    let (files, infos) = (trash.join("files"), trash.join("info"));
-    make_private(&files)?;
-    make_private(&infos)?;
-    own_folders(trash)?;
+/// Moves what is at `path` into the trash under a name that is free there, its info file first: that takes the name.
+/// `original` is the path that is said of it.
+fn place(path: &Path, original: PathBuf, trash: &Held, text: &str) -> io::Result<Item> {
+    let (Some(files), Some(infos)) = (&trash.files, &trash.info) else { return Err(io::ErrorKind::NotFound.into()) };
+    let (files, infos) = (by_fd(files), by_fd(infos));
     let folder = path.symlink_metadata()?.is_dir();
     let name = path.file_name().unwrap_or_default();
     let mut n = 0;
@@ -289,10 +373,11 @@ fn place(path: &Path, trash: &Path, text: &str) -> io::Result<Item> {
         }
         if folder {
             let made = info.symlink_metadata().map_or(0, |m| m.mtime());
-            record_size(trash, &name, Some(format!("{} {made} {}", disk_size(&file), encode(name.as_ref()))));
+            record_size(&by_fd(&trash.trash), &name, Some(format!("{} {made} {}", disk_size(&file), encode(name.as_ref()))));
         }
         let deleted = parse_info(text).and_then(|(_, date)| time(&date));
-        return Ok(Item { info, file, original: path.into(), deleted });
+        let file = trash.path.join("files").join(&name);
+        return Ok(Item { info: info_of(&file).unwrap_or(info), file, original, deleted });
     }
 }
 
@@ -352,7 +437,7 @@ fn record_size(trash: &Path, name: &OsStr, line: Option<String>) {
     }
 }
 
-/// Every trash there is that has folders of its own (`own_folders`), each with what a relative path in it starts from.
+/// Every trash there is that has folders of its own (`Held`), each with what a relative path in it starts from.
 fn trashes(roots: &Roots) -> Vec<(PathBuf, PathBuf)> {
     let mut all = vec![(roots.home.clone(), roots.home.parent().unwrap_or(&roots.home).to_owned())];
     for top in mount_points(roots) {
@@ -360,7 +445,7 @@ fn trashes(roots: &Roots) -> Vec<(PathBuf, PathBuf)> {
     }
     // A file system can be mounted at two places.
     let mut seen = HashSet::new();
-    all.retain(|(trash, _)| own_folders(trash).is_ok() && fs::metadata(trash).is_ok_and(|m| seen.insert((m.dev(), m.ino()))));
+    all.retain(|(trash, _)| Held::new(trash, false).is_ok_and(|held| held.files.is_some() && held.info.is_some()) && fs::metadata(trash).is_ok_and(|m| seen.insert((m.dev(), m.ino()))));
     all
 }
 
@@ -424,29 +509,28 @@ pub fn with_parents<T>(to: &Path, put: impl FnOnce() -> io::Result<T>) -> io::Re
 /// Puts an item back, at `to`, whose folder is made if it is gone. `ErrorKind::AlreadyExists` when
 /// something is there: nothing is touched then, and the caller asks.
 pub fn restore(item: &Item, to: &Path) -> io::Result<()> {
-    in_own_trash(item)?;
-    item.file.symlink_metadata()?;
-    with_parents(to, || rename_new(&item.file, to))?;
-    forget(item);
+    let held = Held::of(item)?;
+    let file = held.files()?.0.join(item.file.file_name().unwrap_or_default());
+    file.symlink_metadata()?;
+    with_parents(to, || rename_new(&file, to))?;
+    held.forget(item);
     Ok(())
 }
 
 /// Opens the folder at `path`, never by a link. None: it is on another mount than `mount`, and is left alone. If it is
 /// the user's own and its owner lacks any of these `rights`, it is given them first.
 fn enter(path: &Path, mount: u64, rights: u32) -> io::Result<Option<fs::File>> {
-    let open = |path: &Path, flags| fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | flags).open(path);
     // Only held: that needs no right to the folder, and what is done next is done to this very one.
-    let held = open(path, libc::O_PATH | libc::O_NOFOLLOW)?;
-    if mount_id(held.as_raw_fd(), c"", libc::AT_EMPTY_PATH)? != mount {
+    let held = hold_dir(path, libc::O_NOFOLLOW)?;
+    if mount_of(&held)? != mount {
         return Ok(None);
     }
-    let (at, meta) = (PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd())), held.metadata()?);
-    // SAFETY: only reads the process's own id.
-    if meta.mode() & rights != rights && meta.uid() == unsafe { libc::geteuid() } {
+    let (at, meta) = (by_fd(&held), held.metadata()?);
+    if meta.mode() & rights != rights && meta.uid() == own_uid() {
         // If it fails, what needs the right says so.
         let _ = fs::set_permissions(&at, fs::Permissions::from_mode(meta.mode() & 0o7777 | rights));
     }
-    open(&at, 0).map(Some)
+    fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(&at).map(Some)
 }
 
 /// The system's number for the mount something is on: `path` as looked up from the open folder `dir`. It tells
@@ -470,16 +554,11 @@ pub fn mount_at(path: &Path) -> io::Result<u64> {
     mount_id(libc::AT_FDCWD, &CString::new(path.as_os_str().as_bytes())?, libc::AT_SYMLINK_NOFOLLOW)
 }
 
-/// The mount of the folder that `path` leads to.
-fn mount_of(path: &Path) -> io::Result<u64> {
-    mount_id(libc::AT_FDCWD, &CString::new(path.as_os_str().as_bytes())?, 0)
-}
-
 /// Goes through the folder open as `dir`, and deletes what is in it if asked. `ErrorKind::ResourceBusy` at a
 /// folder on another mount than `mount`. Never by a link, and by way of /proc, so that no path is too long
 /// for the system. `rights` as in `enter`. `shown` is the folder's path, for the error.
 fn walk(dir: &fs::File, mount: u64, delete: bool, rights: u32, shown: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
-    let at = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    let at = by_fd(dir);
     // Read whole, so that only one folder a level is open.
     let entries = fs::read_dir(&at)?.map(|entry| entry.and_then(|e| Ok((e.file_name(), e.file_type()?.is_dir())))).collect::<io::Result<Vec<_>>>()?;
     for (name, folder) in entries {
@@ -500,33 +579,41 @@ fn walk(dir: &fs::File, mount: u64, delete: bool, rights: u32, shown: &Path, go_
     Ok(())
 }
 
-/// Looks through a folder, then deletes it if asked. Anything else is deleted as the one thing it is. `unlock`: the
-/// user's own folders in it are made readable to look through them, and writable once they are to be emptied.
-fn tree(path: &Path, delete: bool, unlock: bool, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
+/// Looks through a folder, then deletes it if asked. Anything else is deleted as the one thing it is.
+fn tree(path: &Path, delete: bool, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
     let absolute = std::path::absolute(path)?;
     let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "this can't be deleted"));
     };
-    // Joined anew, without a slash at the end, which would have the system follow a link.
-    let path = parent.join(name);
-    if !path.symlink_metadata()?.is_dir() {
-        return if delete { fs::remove_file(path) } else { Ok(()) };
-    }
-    // The folder it is in, whatever links lead there, tells whether something is mounted on the folder itself.
+    // By its name in the folder, without a slash at the end, which would have the system follow a link.
+    tree_in(&hold_dir(parent, 0)?, name, &absolute, delete.then_some(&|| Ok(())), false, go_on)
+}
+
+/// The same of what is called `name` in an open folder; `shown` is its path. `delete` is asked once it is looked through,
+/// and nothing is deleted if that fails. `unlock`: the user's own folders in it are made readable to look through them, and
+/// writable once they are to be emptied.
+fn tree_in(parent: &fs::File, name: &OsStr, shown: &Path, delete: Option<&dyn Fn() -> io::Result<()>>, unlock: bool, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
+    let path = by_fd(parent).join(name);
+    let folder = path.symlink_metadata()?.is_dir();
+    // The folder it is in tells whether something is mounted on the folder itself.
     let mount = mount_of(parent)?;
     let (look, empty) = if unlock { (0o500, 0o700) } else { (0, 0) };
     let open = |rights| enter(&path, mount, rights)?.ok_or_else(|| io::Error::new(io::ErrorKind::ResourceBusy, "something is mounted on it"));
-    walk(&open(look)?, mount, false, look, &path, go_on)?;
-    if delete {
-        walk(&open(empty)?, mount, true, empty, &path, go_on)?;
-        fs::remove_dir(&path)?;
+    if folder {
+        walk(&open(look)?, mount, false, look, shown, go_on)?;
     }
-    Ok(())
+    let Some(sure) = delete else { return Ok(()) };
+    sure()?;
+    if !folder {
+        return fs::remove_file(path);
+    }
+    walk(&open(empty)?, mount, true, empty, shown, go_on)?;
+    fs::remove_dir(path)
 }
 
 /// `ErrorKind::ResourceBusy` if something is mounted on the folder or anywhere in it. `go_on` is asked as in `delete`.
 pub fn no_mounts(path: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
-    tree(path, false, false, go_on)
+    tree(path, false, go_on)
 }
 
 /// Deletes for good: a link itself, never what it leads to, and never what is mounted.
@@ -534,35 +621,33 @@ pub fn no_mounts(path: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Resul
 /// `go_on` is asked at each thing in a folder, with its path, while the folder is looked through and again as
 /// it is deleted: false stops there (`ErrorKind::Interrupted`), and what is deleted by then stays deleted.
 pub fn delete(path: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
-    tree(path, true, false, go_on)
+    tree(path, true, go_on)
 }
 
 /// Deletes an item for good, as `delete` does, also with folders of the user's in it that may not be written to.
-/// What fails or is stopped halfway stays in the Trash; what is gone already is no failure.
+/// What fails or is stopped halfway stays in the Trash; what is gone already, with all of the Trash too, is no failure.
 pub fn remove(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
-    in_own_trash(item)?;
+    let held = match Held::of(item) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        held => held?,
+    };
     // An info file that was alone when it was listed: the file comes after it, and may have come by now.
-    if item.file == item.info && file_of(&item.info).is_some_and(|file| file.symlink_metadata().is_ok()) {
+    let alone = item.file == item.info;
+    let come = |file: PathBuf| held.files.as_ref().is_some_and(|files| by_fd(files).join(file.file_name().unwrap_or_default()).symlink_metadata().is_ok());
+    if alone && file_of(&item.info).is_some_and(come) {
         return Ok(());
     }
     // The info file last: until then what is left can be restored. (It can be a folder, or a link, if it is broken.)
-    for path in [&item.file, &item.info] {
-        match tree(path, true, true, go_on) {
+    for (dir, path) in [(held.files.as_ref().filter(|_| !alone), &item.file), (held.info.as_ref(), &item.info)] {
+        let (Some(dir), Some(name)) = (dir, path.file_name()) else { continue };
+        match tree_in(dir, name, path, Some(&|| held.still_there()), true, go_on) {
             // `InvalidFilename`: with `INFO` after it the name of a file without one can be too long to be there.
-            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename) && path.symlink_metadata().is_err() => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename) && by_fd(dir).join(name).symlink_metadata().is_err() => {}
             done => done?,
         }
     }
-    forget(item);
+    held.forget(item);
     Ok(())
-}
-
-/// Takes out the info file and the size of an item whose file is gone. Failing is no error: an info file without its file is not listed.
-pub fn forget(item: &Item) {
-    let _ = fs::remove_file(&item.info);
-    if let (Some(trash), Some(file)) = (item.info.parent().and_then(Path::parent), file_of(&item.info)) {
-        record_size(trash, file.file_name().unwrap_or_default(), None);
-    }
 }
 
 #[cfg(test)]
@@ -856,7 +941,8 @@ pub(crate) mod tests {
         fs::create_dir(&full).unwrap();
         mount(&full, "nr_inodes=2");
         fs::write(full.join("a"), "").unwrap();
-        t.1.mountinfo = Roots::system().mountinfo;
+        // (Not `volumes::mount_table`, which can be told of another table.)
+        t.1.mountinfo = String::from_utf8_lossy(&fs::read("/proc/self/mountinfo").unwrap()).into_owned();
         assert_eq!(put(&full.join("a"), &t.1, SystemTime::now()).unwrap_err().kind(), io::ErrorKind::StorageFull);
         assert!(there(&full.join("a")));
         unmount(&full);
@@ -1131,6 +1217,111 @@ pub(crate) mod tests {
         locked(0o755);
     }
 
+    /// A trash like a volume's, with a folder `docs` in it, and `real/`, which has a `docs`, a `docs.trashinfo` and a
+    /// trash's two folders with the same: what a swap leads to, and nothing of which may go.
+    fn with_a_way_out(tag: &str) -> (Dir, Item) {
+        let mut t = Dir::new(tag);
+        t.1.home = t.0.join(format!(".Trash-{}", own_uid()));
+        fs::create_dir(t.0.join("docs")).unwrap();
+        t.file("docs/a", "thrown away");
+        let item = t.put(&t.0.join("docs"));
+        for under in ["real", "real/files", "real/info"] {
+            fs::create_dir_all(t.0.join(under).join("docs")).unwrap();
+            t.file(format!("{under}/docs/a"), "kept");
+            t.file(format!("{under}/docs.trashinfo"), "kept");
+            t.file(format!("{under}/directorysizes"), "1 1 docs\n");
+        }
+        (t, item)
+    }
+
+    #[test]
+    fn a_trash_that_is_swapped_while_it_is_emptied_leads_nowhere() {
+        let outside = |t: &Dir| ["real", "real/files", "real/info"].map(|under| {
+            let at = t.0.join(under);
+            (fs::read_to_string(at.join("docs/a")).ok(), fs::read_to_string(at.join("docs.trashinfo")).ok(), fs::read_to_string(at.join("directorysizes")).ok())
+        });
+        // What is swapped for a link, for what, and at which thing: looked through, then deleted, `a` is gone through twice.
+        for (tag, sub, to, nth) in [("files", "files", "real", 1), ("info", "info", "real", 2), ("whole", "", "real", 1), ("late", "files", "real", 2)] {
+            let (t, item) = with_a_way_out(&format!("swap-{tag}"));
+            let (before, at, aside) = (outside(&t), t.1.home.join(sub), t.0.join("aside"));
+            let mut n = 0;
+            let done = super::remove(&item, &mut |_| {
+                n += 1;
+                if n == nth {
+                    fs::rename(t.0.join(&at), &aside).unwrap();
+                    symlink(t.0.join(to), t.0.join(at.components().collect::<PathBuf>())).unwrap();
+                }
+                true
+            });
+            assert!(n >= nth && done.as_ref().is_err_and(|e| e.to_string().contains("is left alone")), "{tag}: {done:?}");
+            assert_eq!(outside(&t), before, "{tag}");
+            // Before anything is deleted, nothing is.
+            let thrown = if sub == "files" { aside.join("docs/a") } else { aside.join("files/docs/a") };
+            assert_eq!(there(&thrown), nth == 1, "{tag}");
+        }
+        // Swapped since it was listed, by a link or for another folder that is no trash.
+        let (t, item) = with_a_way_out("swap-before");
+        let before = outside(&t);
+        fs::rename(&t.1.home, t.0.join("aside")).unwrap();
+        symlink(t.0.join("real"), &t.1.home).unwrap();
+        for done in [remove(&item), restore(&item, &t.0.join("back"))] {
+            assert!(done.unwrap_err().to_string().contains("is left alone"));
+        }
+        assert!(put(&t.file("new", ""), &t.1, SystemTime::now()).unwrap_err().to_string().contains("is left alone"));
+        assert_eq!((outside(&t), there(&t.0.join("back")), there(&t.0.join("new"))), (before, false, true));
+    }
+
+    #[test]
+    fn what_is_thrown_away_goes_to_the_trash_that_was_looked_at() {
+        let (t, _) = with_a_way_out("swap-put");
+        let (held, new) = (Held::new(&t.1.home, true).unwrap(), t.file("new", "new"));
+        fs::rename(&t.1.home, t.0.join("aside")).unwrap();
+        symlink(t.0.join("real"), &t.1.home).unwrap();
+        place(&new, new.clone(), &held, "[Trash Info]\nPath=/new\n").unwrap();
+        assert!(there(&t.0.join("aside/files/new")) && there(&t.0.join("aside/info/new.trashinfo")));
+        assert!(!there(&t.0.join("real/files/new")) && !there(&t.0.join("real/info/new.trashinfo")));
+    }
+
+    #[test]
+    fn a_shared_trash_is_reached_by_no_link_either() {
+        let mut t = Dir::new("shared");
+        let uid = own_uid().to_string();
+        t.1.home = t.0.join(".Trash").join(&uid);
+        let item = t.put(&t.file("a", "a"));
+        fs::rename(t.0.join(".Trash"), t.0.join("aside")).unwrap();
+        symlink("aside", t.0.join(".Trash")).unwrap();
+        assert!(remove(&item).unwrap_err().to_string().contains("is left alone"));
+        assert!(there(&t.0.join("aside").join(uid).join("files/a")));
+    }
+
+    #[test]
+    fn a_trash_that_another_program_emptied_is_no_failure() {
+        for whole in [false, true] {
+            let t = Dir::new("emptied");
+            let item = t.put(&t.file("a", "a"));
+            fs::remove_dir_all(&t.1.home).unwrap();
+            if !whole {
+                fs::create_dir(&t.1.home).unwrap();
+            }
+            remove(&item).unwrap();
+            assert_eq!(there(&t.1.home), !whole, "nothing is made anew");
+        }
+        // Of one whose files alone are gone the record goes too.
+        let t = Dir::new("emptied");
+        let item = t.put(&t.file("a", "a"));
+        fs::remove_dir_all(t.1.home.join("files")).unwrap();
+        remove(&item).unwrap();
+        assert!(!there(&item.info));
+        // The home trash itself can be a link.
+        let t = Dir::new("linked-home");
+        fs::create_dir(t.0.join("disk")).unwrap();
+        symlink("disk", &t.1.home).unwrap();
+        let item = t.put(&t.file("a", "a"));
+        assert_eq!(list(&t.1), std::slice::from_ref(&item));
+        remove(&item).unwrap();
+        assert_eq!(t.held(), (0, 0));
+    }
+
     #[test]
     fn a_volume_whose_trash_leads_elsewhere_has_none() {
         let shm = Path::new("/dev/shm");
@@ -1185,7 +1376,7 @@ pub(crate) mod tests {
     fn what_is_in_a_trash_by_its_path() {
         // SAFETY: only reads the process's own id.
         let uid = unsafe { libc::geteuid() };
-        let held = |path: &str| holds("/h/.local/share/Trash".as_ref(), path.as_ref());
+        let held = |path: &str| holds("/h/.local/share/Trash".as_ref())(path.as_ref());
         for yes in ["/h/.local/share/Trash/files/a", "/h/.local/share/Trash", &format!("/mnt/.Trash-{uid}/files/a/b"), &format!("/mnt/.Trash/{uid}/files")] {
             assert!(held(yes), "{yes}");
         }
