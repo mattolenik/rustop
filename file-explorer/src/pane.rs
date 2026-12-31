@@ -16,6 +16,10 @@ const HISTORY: usize = 100;
 pub const ZOOMS: usize = 5;
 pub const ZOOM: usize = 1;
 
+/// How many selected entries a place left keeps, to be selected again when it is come back to:
+/// more are forgotten, or a hundred places could each keep a huge folder's names.
+const KEPT: usize = 10_000;
+
 /// How long typed letters add up to a name.
 const TYPING: Duration = Duration::from_secs(1);
 
@@ -40,14 +44,21 @@ pub enum Row {
     Item(usize),
 }
 
+/// What a place was left with, by path: Back and Forward bring it back.
+#[derive(Default)]
+struct Left {
+    selected: Vec<PathBuf>,
+    focus: Option<PathBuf>,
+}
+
 pub struct Pane {
     pub view: View,
     /// Which of the five icon sizes, from the smallest.
     pub zoom: usize,
     place: Place,
-    /// Each place with the entry that had the focus when it was left; the nearest is the last, in both.
-    back: Vec<(Place, Option<PathBuf>)>,
-    forward: Vec<(Place, Option<PathBuf>)>,
+    /// Each place with what it was left with; the nearest is the last, in both.
+    back: Vec<(Place, Left)>,
+    forward: Vec<(Place, Left)>,
     loading: bool,
     error: Option<String>,
     /// The entries shown, in order.
@@ -76,6 +87,8 @@ pub struct Pane {
     found: usize,
     /// Hidden files are shown if one of them is to be selected.
     reveal: bool,
+    /// To have the focus once listed, whether it is selected or not.
+    to_focus: Option<PathBuf>,
     /// What was typed to find a name, and when last.
     typed: Option<(String, Instant)>,
 }
@@ -107,6 +120,7 @@ impl Pane {
             pending: Vec::new(),
             found: 0,
             reveal: false,
+            to_focus: None,
             typed: None,
         }
     }
@@ -118,8 +132,8 @@ impl Pane {
     /// Shows another place, which is empty until `loaded`.
     pub fn go(&mut self, place: Place) {
         if place != self.place {
-            let focus = self.focused_path();
-            self.back.push((std::mem::replace(&mut self.place, place), focus));
+            let left = self.left();
+            self.back.push((std::mem::replace(&mut self.place, place), left));
             if self.back.len() > HISTORY {
                 self.back.remove(0);
             }
@@ -147,32 +161,33 @@ impl Pane {
 
     /// The places Back and Forward lead to, the nearest last in both.
     pub fn history(&self) -> (Vec<&Place>, Vec<&Place>) {
-        fn places(way: &[(Place, Option<PathBuf>)]) -> Vec<&Place> {
+        fn places(way: &[(Place, Left)]) -> Vec<&Place> {
             way.iter().map(|(place, _)| place).collect()
         }
         (places(&self.back), places(&self.forward))
     }
 
-    /// Several steps at once, back if negative; none if there are not as many. What had the focus
-    /// when the place was left is selected once it is listed.
+    /// Several steps at once, back if negative; none if there are not as many. What was selected
+    /// and what had the focus when the place was left are so again once it is listed.
     pub fn jump(&mut self, steps: isize) -> bool {
-        let mut focus = self.focused_path();
+        let mut left = self.left();
         let (from, to) = if steps < 0 { (&mut self.back, &mut self.forward) } else { (&mut self.forward, &mut self.back) };
         let n = steps.unsigned_abs();
         if n == 0 || n > from.len() {
             return false;
         }
         for (place, was) in from.drain(from.len() - n..).rev() {
-            to.push((std::mem::replace(&mut self.place, place), focus));
-            focus = was;
+            to.push((std::mem::replace(&mut self.place, place), left));
+            left = was;
         }
         self.arrive();
-        self.pending.extend(focus);
+        (self.pending, self.to_focus) = (left.selected, left.focus);
         true
     }
 
-    fn focused_path(&self) -> Option<PathBuf> {
-        Some(self.entries.get(self.focus?)?.path.clone())
+    fn left(&self) -> Left {
+        let selected = Some(self.selected_paths()).filter(|paths| paths.len() <= KEPT).unwrap_or_default();
+        Left { selected, focus: self.focus.and_then(|i| Some(self.entries.get(i)?.path.clone())) }
     }
 
     fn arrive(&mut self) {
@@ -396,6 +411,11 @@ impl Pane {
         (0..self.entries.len()).filter(|&i| self.is_selected(i)).collect()
     }
 
+    /// Whether more than one is selected, those not shown counted too: quick, for what is drawn every frame.
+    pub fn several_selected(&self) -> bool {
+        self.selected.len() > 1
+    }
+
     pub fn selected_paths(&self) -> Vec<PathBuf> {
         self.selected().into_iter().map(|i| self.entries[i].path.clone()).collect()
     }
@@ -455,6 +475,15 @@ impl Pane {
     }
 
     fn select_pending(&mut self) {
+        // Once, with the first listing: its entry coming later must not take the focus from where it is by then.
+        let focus = if self.loading { None } else { self.to_focus.take() };
+        self.select_wanted();
+        if let Some(i) = focus.and_then(|path| self.entries.iter().position(|e| e.path == path)) {
+            (self.focus, self.anchor) = (Some(i), Some(i));
+        }
+    }
+
+    fn select_wanted(&mut self) {
         if self.pending.is_empty() {
             return;
         }
@@ -489,7 +518,7 @@ impl Pane {
     fn chosen(&mut self) {
         self.band = None;
         self.pending.clear();
-        (self.found, self.reveal) = (0, false);
+        (self.found, self.reveal, self.to_focus) = (0, false, None);
     }
 
     /// Whether a letter typed now adds to a name being typed.
@@ -587,35 +616,61 @@ mod tests {
     }
 
     #[test]
-    fn back_and_forward_select_what_had_the_focus() {
+    fn back_and_forward_bring_back_the_selection_and_the_focus() {
         let (d, b, e) = (folder("/d"), folder("/d/b"), folder("/e"));
         let sub = |names: &[&str]| names.iter().map(|name| Entry::bare(Path::new("/d/b").join(name), Kind::File)).collect::<Vec<_>>();
-        let mut p = pane(&["a/", "b/", "c"]);
-        p.click(1, NONE);
+        let mut p = pane(&["a/", "b/", "c", "d"]);
+        // Three selected, the focus on the last of them.
+        p.click(0, NONE);
+        p.click(2, CTRL);
+        p.click(1, CTRL);
         p.go(b.clone());
-        p.loaded(&b, Ok(sub(&["x", "y"])));
+        p.loaded(&b, Ok(sub(&["x", "y", "z"])));
+        // One selected, and the focus moved off it.
         p.click(1, NONE);
+        p.step(1, CTRL);
         p.go(e.clone());
         p.loaded(&e, Ok(Vec::new()));
         assert!(p.back());
-        p.loaded(&b, Ok(sub(&["x", "y"])));
-        assert_eq!((p.selected(), p.focused()), (vec![1], Some(1)));
+        p.loaded(&b, Ok(sub(&["x", "y", "z"])));
+        assert_eq!((p.selected(), p.focused()), (vec![1], Some(2)));
+        // Nothing selected there now: coming back selects nothing, and the focus is where it was.
+        p.select_none();
         assert!(p.back());
-        p.loaded(&d, Ok(files(&["a/", "b/", "c"])));
-        assert_eq!((p.selected_paths(), p.focused()), (vec![PathBuf::from("/d/b")], Some(1)));
+        p.loaded(&d, Ok(files(&["a/", "b/", "c", "d", "new"])));
+        assert_eq!((p.selected(), p.focused()), (vec![0, 1, 2], Some(1)));
+        p.step(1, SHIFT); // a range goes on from the focus
+        assert_eq!(p.selected(), [1, 2]);
         // Several steps at once: each place keeps its own.
         assert!(p.jump(2));
         p.loaded(&e, Ok(Vec::new()));
-        assert!(p.jump(-2));
-        p.loaded(&d, Ok(files(&["a/", "b/", "c", "new"])));
-        assert_eq!(p.selected_paths(), [Path::new("/d/b")]);
-        assert!(p.forward());
-        p.loaded(&b, Ok(sub(&["w", "x", "y"])));
-        assert_eq!(p.selected_paths(), [Path::new("/d/b/y")]);
-        // Where nothing had the focus, nothing is selected.
-        assert!(p.forward());
+        assert!(p.jump(-1));
+        p.loaded(&b, Ok(sub(&["w", "x", "y", "z"])));
+        assert_eq!((p.selected(), p.focused()), (vec![], Some(3)), "by path, and none selected");
+        assert!(p.jump(-1));
+        p.loaded(&d, Ok(files(&["a/", "b/", "c", "d"])));
+        assert_eq!((p.selected(), p.focused()), (vec![1, 2], Some(2)));
+        // Where nothing had the focus, there is none; and the focus is put back once, not when its entry comes later.
+        assert!(p.jump(2));
         p.loaded(&e, Ok(files(&["q"])));
         assert_eq!((p.selected(), p.focused()), (vec![], None));
+        assert!(p.back());
+        p.loaded(&b, Ok(sub(&["w", "x"])));
+        p.step(1, CTRL);
+        p.loaded(&b, Ok(sub(&["w", "x", "z"])));
+        assert_eq!(p.focused(), Some(0));
+    }
+
+    #[test]
+    fn a_huge_selection_is_not_kept_for_every_place_left() {
+        let names: Vec<String> = (0..KEPT + 1).map(|i| i.to_string()).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut p = pane(&names);
+        p.select_all();
+        p.go(folder("/e"));
+        assert!(p.back());
+        p.loaded(&folder("/d"), Ok(files(&names)));
+        assert_eq!((p.selected().len(), p.focused()), (0, None));
     }
 
     #[test]

@@ -114,7 +114,6 @@ impl App {
             }
             None => app.list(),
         }
-        app.watch();
         app
     }
 
@@ -212,12 +211,13 @@ impl App {
         // The pane's filter is empty in another place, so its field goes too.
         (self.location, self.starting, self.filter, self.said) = (None, false, false, None);
         self.scroll = Scroll::Top;
-        self.watch();
         self.list();
     }
 
-    /// Reads the place shown, for the first time or again.
+    /// Reads the place shown, for the first time or again, and watches it: a folder that was gone
+    /// and is there again is another one to the watcher, which had let go of it.
     fn list(&mut self) {
+        self.watch();
         self.asked = Instant::now();
         self.ask(Req::List(self.pane.place().clone()));
     }
@@ -683,6 +683,7 @@ mod tests {
         w.press(NONE, Key::Escape);
         assert_eq!(w.shown(), at("", &[]));
     }
+
     #[test]
     fn selecting_with_the_keys_the_filter_and_escape() {
         const NONE: Modifiers = Modifiers::NONE;
@@ -797,6 +798,35 @@ mod tests {
         fs::write(w.home.join("seen"), "").unwrap();
         w.wait(|app| app.pane.entries().len() == 3);
         assert_eq!(w.shown(), at("", &["sub"]));
+    }
+
+    #[test]
+    fn a_folder_made_again_is_watched_again() {
+        let mut w = Window::new("again", &["sub/deep"]);
+        std::thread::sleep(Duration::from_millis(200));
+        let deep = w.home.join("sub/deep");
+        // Deleted and made again before the window looks: as `rm -rf build && mkdir build` does.
+        fs::remove_dir_all(&deep).unwrap();
+        fs::create_dir(&deep).unwrap();
+        w.wait(|app| app.pane.entries().is_empty());
+        assert_eq!((w.shown(), w.app.pane.error(), w.app.said.is_none()), (at("sub/deep", &[]), None, true));
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(deep.join("new"), "").unwrap();
+        w.wait(|app| app.pane.entries().len() == 1);
+        // Made only after the window saw it missing: Reload shows it, and watches it.
+        w.run(Cmd::Up);
+        w.run(Cmd::Back);
+        fs::remove_dir_all(&deep).unwrap();
+        w.wait(|app| app.said.is_some());
+        w.settle();
+        w.run(Cmd::Back);
+        assert!(w.app.pane.error().is_some());
+        fs::create_dir(&deep).unwrap();
+        w.app.run(Cmd::Reload);
+        w.wait(|app| app.pane.error().is_none());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(deep.join("newer"), "").unwrap();
+        w.wait(|app| app.pane.entries().len() == 1);
     }
 
     #[test]

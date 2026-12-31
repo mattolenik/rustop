@@ -85,8 +85,9 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, scroll: &mut Scroll, cmds: &mut 
                 folders.push(e.path.clone());
             }
             let date = e.modified.map(|at| date_text(unix_seconds(at), now)).unwrap_or_default();
-            let hit = row(ui, rect(n), items::id(id, e), e, pane.is_selected(i), [&size, &date, &pane.kind(e)]);
-            drawn.push(Drawn { index: i, rect: rect(n), hit });
+            let kind = pane.kind(e);
+            let hit = row(ui, rect(n), items::id(id, e), e, pane.is_selected(i), [&size, &date, &kind]);
+            drawn.push(Drawn { index: i, rect: rect(n), hit, label: format!("{}, {size}, {date}, {kind}", e.name.to_string_lossy()) });
         }
         let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize };
         cmds.extend(items::interact(ui, &area, &drawn, pane, scroll));

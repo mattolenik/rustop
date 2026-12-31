@@ -48,7 +48,8 @@ impl Watcher {
 
 /// One watched folder.
 struct Watch {
-    path: PathBuf,
+    /// Every path it is watched by: a link to it is the same folder to inotify.
+    paths: Vec<PathBuf>,
     /// When it was last reported.
     last: Option<Instant>,
     /// It has changed since.
@@ -94,7 +95,10 @@ fn run(mut inotify: std::fs::File, mut woken: PipeReader, wanted: &Wanted, on_ch
             }
         }
         if ready > 0 && fds[0].revents != 0 {
-            let Ok(len) = inotify.read(&mut buf) else { return };
+            let len = match inotify.read(&mut buf) {
+                Ok(len) => len,
+                Err(e) => return eprintln!("file-explorer: no longer watching folders: {e}"),
+            };
             let mut at = 0;
             while at + HEADER <= len {
                 // SAFETY: the kernel wrote a whole event at `at`; the read is unaligned-safe.
@@ -108,7 +112,7 @@ fn run(mut inotify: std::fs::File, mut woken: PipeReader, wanted: &Wanted, on_ch
                         // A moved folder keeps its watch until removed; a deleted one has none.
                         // SAFETY: no pointers are passed.
                         unsafe { libc::inotify_rm_watch(fd, event.wd) };
-                        on_change(&gone.path);
+                        gone.paths.iter().for_each(|path| on_change(path));
                     }
                 } else if let Some(w) = watches.get_mut(&event.wd) {
                     w.due = true;
@@ -118,7 +122,7 @@ fn run(mut inotify: std::fs::File, mut woken: PipeReader, wanted: &Wanted, on_ch
         let now = Instant::now();
         for w in watches.values_mut().filter(|w| w.due && w.last.is_none_or(|last| now.duration_since(last) >= EVERY)) {
             (w.last, w.due) = (Some(now), false);
-            on_change(&w.path);
+            w.paths.iter().for_each(|path| on_change(path));
         }
     }
 }
@@ -126,22 +130,23 @@ fn run(mut inotify: std::fs::File, mut woken: PipeReader, wanted: &Wanted, on_ch
 /// Makes `folders` the ones watched. One that cannot be watched (it is not there, or no folder) is left out.
 fn watch(fd: i32, watches: &mut HashMap<i32, Watch>, folders: Vec<PathBuf>) {
     watches.retain(|&wd, w| {
-        let keep = folders.contains(&w.path);
-        if !keep {
+        w.paths.retain(|path| folders.contains(path));
+        if w.paths.is_empty() {
             // SAFETY: no pointers are passed.
             unsafe { libc::inotify_rm_watch(fd, wd) };
         }
-        keep
+        !w.paths.is_empty()
     });
     for path in folders {
-        if watches.values().any(|w| w.path == path) {
+        if watches.values().any(|w| w.paths.contains(&path)) {
             continue;
         }
         let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else { continue };
         // SAFETY: `c_path` is a NUL-terminated string that lives through the call.
         let wd = unsafe { libc::inotify_add_watch(fd, c_path.as_ptr(), CHANGES | libc::IN_ONLYDIR) };
         if wd >= 0 {
-            watches.insert(wd, Watch { path, last: None, due: false });
+            // The descriptor of a folder that is watched already, by another path.
+            watches.entry(wd).or_insert(Watch { paths: Vec::new(), last: None, due: false }).paths.push(path);
         }
     }
 }
@@ -223,6 +228,25 @@ mod tests {
         w.set(vec![w.dir.clone()]);
         fs::write(w.dir.join("c"), "").unwrap();
         assert_eq!(w.next(), Some(w.dir.clone()));
+    }
+
+    #[test]
+    fn two_paths_to_one_folder_are_both_reported() {
+        let w = Watched::new("linked");
+        let link = w.dir.with_extension("link");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&w.dir, &link).unwrap();
+        w.set(vec![w.dir.clone(), link.clone()]);
+        fs::write(w.dir.join("a"), "").unwrap();
+        let mut reported = [w.next(), w.next()];
+        reported.sort();
+        assert_eq!(reported, [Some(w.dir.clone()), Some(link.clone())]);
+        // One of them is no longer wanted: the other still is.
+        w.count(300);
+        w.set(vec![link.clone()]);
+        fs::write(w.dir.join("b"), "").unwrap();
+        assert_eq!((w.next(), w.count(300)), (Some(link.clone()), 0));
+        fs::remove_file(&link).unwrap();
     }
 
     #[test]

@@ -26,6 +26,8 @@ pub struct Drawn {
     pub rect: Rect,
     /// What selects it when clicked: in the list, the icon and the name only.
     pub hit: Rect,
+    /// What a screen reader says of it: all that the view shows.
+    pub label: String,
 }
 
 /// The view's space.
@@ -95,8 +97,9 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         ui.data_mut(|d| d.insert_temp(by_keys, false));
     }
 
-    // The empty space first: the items are over it.
-    let space = ui.interact(area.rect, area.id, Sense::click_and_drag());
+    // The empty space first: the items are over it. Neither is focusable: the arrow keys go
+    // through the items, and Tab past them.
+    let space = ui.interact(area.rect, area.id, Sense::CLICK | Sense::DRAG);
     if space.clicked() && !mods.ctrl {
         pane.select_none();
         changed = true;
@@ -111,8 +114,8 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
     for d in drawn {
         let Some(e) = pane.entries().get(d.index) else { continue };
         // A drag that begins on an item is the item's and no band; nothing is made of it yet.
-        let response = ui.interact(d.hit, id(area.id, e), Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pane.is_selected(d.index), e.name.to_string_lossy()));
+        let response = ui.interact(d.hit, id(area.id, e), Sense::CLICK | Sense::DRAG);
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pane.is_selected(d.index), &d.label));
         if response.clicked() {
             // To egui two quick clicks on one spot are a double click, whatever has moved there in between.
             let again = pane.focused() == Some(d.index) && pane.is_selected(d.index);
@@ -138,9 +141,10 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         changed = true;
     }
 
+    // Where the focus is, is drawn once the keys moved it, unless it is on the one selected item: the fill says that.
     let focused = drawn.iter().find(|d| Some(d.index) == pane.focused());
     if let Some(d) = focused
-        && !pane.is_selected(d.index)
+        && (!pane.is_selected(d.index) || pane.several_selected())
         && ui.data(|d| d.get_temp(by_keys)) == Some(true)
     {
         ui.painter().rect_stroke(d.rect, 5.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
@@ -302,7 +306,7 @@ mod tests {
     const SHIFT: Modifiers = Modifiers::SHIFT;
 
     fn drawn(index: usize, rect: Rect) -> Drawn {
-        Drawn { index, rect, hit: rect }
+        Drawn { index, rect, hit: rect, label: String::new() }
     }
 
     /// A view without a screen: files `f0` to `f9` in rows 20 high and 300 wide from the top left
@@ -350,7 +354,7 @@ mod tests {
                     ui.put(Rect::from_min_size(pos2(0.0, 250.0), vec2(100.0, 20.0)), egui::TextEdit::singleline(&mut text)).request_focus();
                 }
                 let area = Area { id: Id::unique("test view"), rect: screen.with_max_y(240.0), origin: Pos2::ZERO, columns: 1, page: 4 };
-                let rows: Vec<Drawn> = (0..view.pane.entries().len()).map(|i| Drawn { index: i, rect: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(300.0, 20.0)), hit: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(100.0, 20.0)) }).collect();
+                let rows: Vec<Drawn> = (0..view.pane.entries().len()).map(|i| Drawn { index: i, rect: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(300.0, 20.0)), hit: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(100.0, 20.0)), label: String::new() }).collect();
                 let cmds = interact(ui, &area, &rows, &mut view.pane, &mut view.scroll);
                 view.cmds.extend(cmds);
                 view.menu = None;
@@ -554,6 +558,12 @@ mod tests {
         // A held key goes on.
         v.frame(vec![Event::Key { key: Key::ArrowUp, physical_key: None, pressed: true, repeat: true, modifiers: NONE }], NONE);
         assert_eq!(v.selected(), [6]);
+
+        // Tab goes past the items and the space between them: they keep the keys.
+        v.key(NONE, Key::Tab);
+        v.key(NONE, Key::ArrowDown);
+        assert_eq!((v.ctx.memory(|m| m.focused()), v.selected()), (None, vec![7]));
+        v.key(NONE, Key::ArrowUp);
 
         // While a text field has the keyboard the keys are its own.
         v.field = true;
