@@ -63,16 +63,31 @@ pub struct Item {
     pub record: Option<RecordId>,
 }
 
-/// Which file a record is: its device and inode, and when it was written, to the nanosecond. (The number of an inode
-/// that is free is given to the next file.) Not where the item was: a drag out of the Trash says another place.
-// shortcut: a record deleted and another written to the same inode within one tick of the clock (a few milliseconds) are taken for one; nothing a person does is that quick.
+/// Which record one is: when it was written, and its text (where the thing was and when it was deleted, as they are
+/// written; as a number). Not the file's device and inode: FAT numbers its files anew when a stick is put in again, and
+/// btrfs its devices at a mount. And not where the item is to go: a drag out of the Trash says another place.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RecordId(u64, u64, i64, i64);
+pub struct RecordId {
+    written: (i64, i64),
+    text: u64,
+}
 
 impl RecordId {
-    fn of(meta: &fs::Metadata) -> RecordId {
-        RecordId(meta.dev(), meta.ino(), meta.mtime(), meta.mtime_nsec())
+    fn of(meta: &fs::Metadata, text: &[u8]) -> RecordId {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(text, &mut hasher);
+        RecordId { written: (meta.mtime(), meta.mtime_nsec()), text: std::hash::Hasher::finish(&hasher) }
     }
+}
+
+/// What is in a plain file. By a link it could be anything; and a pipe is not waited for, nor read.
+fn read_plain(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let mut bytes = Vec::new();
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    file.read_to_end(&mut bytes).map(|_| bytes)
 }
 
 impl Item {
@@ -252,12 +267,19 @@ impl Held {
     /// The trash that an item is in, as it is now, for as long as something is done to the item. None: the item is not
     /// in it as it was looked at: there is no such trash, or its record is gone or is another one (`GONE`). Everything
     /// that is done to an item begins here.
-    // shortcut: between this look and what is then done by the item's name there is an instant in which the name can become another's; a lock on the trash, which no other program would heed, is all that could close it.
+    /// What can wait after this (a question, a pause, a long look through a folder) is followed by `has` before
+    /// anything is moved or deleted.
     pub fn of(item: &Item) -> io::Result<Option<Held>> {
         match Held::around(item) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            held => held.map(|held| (held.record_id(item) == item.record).then_some(held)),
+            held => held.map(|held| held.has(item).then_some(held)),
         }
+    }
+
+    /// Whether the item is in it still as it was looked at: asked right before it is moved out or deleted.
+    // shortcut: between this and the system's call that then goes by the item's name another program can still change the name's file; a lock on the trash, which no other program would heed, is all that could close that.
+    pub fn has(&self, item: &Item) -> bool {
+        self.record_id(item) == item.record
     }
 
     /// The trash at the place of an item's, whatever has the item's name in it by now.
@@ -303,9 +325,11 @@ impl Held {
     }
 }
 
-/// Which file is at a record's path, if any.
+/// Which record is at a path, if anything is there. What is no plain file of a record's size has no text.
 fn record_at(info: &Path) -> Option<RecordId> {
-    info.symlink_metadata().ok().map(|meta| RecordId::of(&meta))
+    let meta = info.symlink_metadata().ok()?;
+    let text = if meta.is_file() && meta.len() < 1 << 20 { read_plain(info).unwrap_or_default() } else { Vec::new() };
+    Some(RecordId::of(&meta, &text))
 }
 
 /// An item with the record that was at its name when this was looked at, which need not be its own. None: there was none.
@@ -440,8 +464,8 @@ fn place(path: &Path, original: PathBuf, trash: &Held, text: &str) -> io::Result
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             out => out?,
         };
-        // On the disk before the file is moved: after a power cut a thing in the Trash with an empty record could not be put back.
-        let record = out.write_all(text.as_bytes()).and_then(|()| out.sync_all()).and_then(|()| out.metadata()).map(|meta| RecordId::of(&meta));
+        // (Not synced here, which takes some 10 ms each on a disk: `sync` does it for all that a job trashed.)
+        let record = out.write_all(text.as_bytes()).and_then(|()| out.metadata()).map(|meta| RecordId::of(&meta, text.as_bytes()));
         match record.as_ref().map_err(|e| io::Error::new(e.kind(), e.to_string())).and_then(|_| rename_new(path, &file)) {
             Ok(()) => {}
             Err(e) => {
@@ -516,6 +540,18 @@ fn record_size(trash: &Path, name: &OsStr, line: Option<String>) {
     rewrite_sizes(trash, &|of| of == name, line);
 }
 
+/// Has what a job put into these items' trashes on the disk: each trash's file system once, when the job ends. After a
+/// power cut before that, a thing can be in a trash with an empty record: `leftovers` has it then.
+pub fn sync(items: &[Item]) {
+    let (mut trashes, mut systems) = (HashSet::new(), HashSet::new());
+    for trash in items.iter().filter_map(|item| item.info.parent()?.parent()).filter(|trash| trashes.insert(*trash)) {
+        if let Ok(dir) = fs::File::open(trash) && dir.metadata().is_ok_and(|m| systems.insert(m.dev())) {
+            // SAFETY: an open folder.
+            unsafe { libc::syncfs(dir.as_raw_fd()) };
+        }
+    }
+}
+
 /// Takes the lines of what is no longer in these items' trashes out of their `directorysizes`: once for each trash, after
 /// many were deleted (`remove`), where once for each item would read the whole file as often as it has lines.
 pub fn forget_sizes(items: &[Item]) {
@@ -534,16 +570,8 @@ fn rewrite_sizes(trash: &Path, gone: &dyn Fn(&OsStr) -> bool, line: Option<Strin
     let lock = sizes_lock(trash);
     let _held = lock.lock();
     let path = trash.join("directorysizes");
-    // By a link it could be anything; and a pipe is not waited for, nor read. (`write_atomic` follows no link.)
-    let read = || {
-        let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
-        let mut old = Vec::new();
-        if !file.metadata()?.is_file() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        file.read_to_end(&mut old).map(|_| old)
-    };
-    let old = match read() {
+    // (`write_atomic` follows no link either.)
+    let old = match read_plain(&path) {
         Ok(old) => String::from_utf8_lossy(&old).into_owned(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(_) => return,
@@ -605,8 +633,9 @@ fn item(info: &fs::DirEntry, trash: &Path, base: &Path) -> Option<Item> {
     file.symlink_metadata().ok()?;
     // Only a plain file of a sane size: reading a pipe would wait for ever.
     let record = info.metadata().ok().filter(|m| m.is_file() && m.len() < 1 << 20)?;
-    let (stored, date) = parse_info(&fs::read_to_string(info.path()).ok()?)?;
-    Some(Item { info: info.path(), file, original: base.join(stored), deleted: time(&date), record: Some(RecordId::of(&record)) })
+    let text = fs::read_to_string(info.path()).ok()?;
+    let (stored, date) = parse_info(&text)?;
+    Some(Item { info: info.path(), file, original: base.join(stored), deleted: time(&date), record: Some(RecordId::of(&record, text.as_bytes())) })
 }
 
 /// Makes the folder `to` is to be in, then runs `put`. When either fails, the folders made are taken away again.
@@ -778,10 +807,18 @@ pub fn remove(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<b
     if alone && file_of(&item.info).is_some_and(come) {
         return Ok(false);
     }
+    // Looked through, and that can have taken as long as a pause: it is deleted only if it is still the item.
+    let other = std::cell::Cell::new(false);
+    let sure = || {
+        held.still_there()?;
+        other.set(!held.has(item));
+        if other.get() { Err(io::ErrorKind::NotFound.into()) } else { Ok(()) }
+    };
     // The info file last: until then what is left can be restored. (It can be a folder, or a link, if it is broken.)
     for (dir, path) in [(held.files.as_ref().filter(|_| !alone), &item.file), (held.info.as_ref(), &item.info)] {
         let (Some(dir), Some(name)) = (dir, path.file_name()) else { continue };
-        match tree_in(dir, name, path, Some(&|| held.still_there()), true, go_on) {
+        match tree_in(dir, name, path, Some(&sure), true, go_on) {
+            Err(_) if other.get() => return Ok(false),
             // `InvalidFilename`: with `INFO` after it the name of a file without one can be too long to be there.
             Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename) && by_fd(dir).join(name).symlink_metadata().is_err() => {}
             done => done?,
@@ -951,8 +988,7 @@ pub(crate) mod tests {
         fs::rename(&taken.file, t.0.join("elsewhere")).unwrap();
         fs::remove_file(&again.file).unwrap();
         fs::remove_file(&again.info).unwrap();
-        // (A file system that gives the new one the old one's inode tells them apart by when they were written: a tick later.)
-        std::thread::sleep(Duration::from_millis(20));
+        // (Told apart by its text, wherever the file system puts it.)
         fs::write(&again.info, fs::read(&kept.info).unwrap()).unwrap();
         forget_gone(noted, Duration::ZERO);
         assert!(!taken.info.exists(), "its file is gone: forgotten");
@@ -1554,6 +1590,55 @@ pub(crate) mod tests {
         assert_eq!(delete(&t.0.join("tree")).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         mode(0o755);
         assert!(there(&t.0.join("tree/shut/in")) && there(&t.0.join("tree/open")));
+    }
+
+    #[test]
+    fn what_is_deleted_for_good_is_looked_at_again_once_it_is_looked_through() {
+        let t = Dir::new("swap-item");
+        let folder = |file: &str| {
+            fs::create_dir(t.0.join("d")).unwrap();
+            t.file(Path::new("d").join(file), "");
+            t.put(&t.0.join("d"))
+        };
+        let item = folder("mine");
+        // While it is looked through, which a pause makes as long as it likes, another program restores it elsewhere
+        // and throws another folder of its name away.
+        let mut theirs = None;
+        let removed = super::remove(&item, &mut |_| {
+            if theirs.is_none() {
+                fs::rename(&item.file, t.0.join("elsewhere")).unwrap();
+                fs::remove_file(&item.info).unwrap();
+                theirs = Some(folder("theirs"));
+            }
+            true
+        });
+        let theirs = theirs.unwrap();
+        assert!(!removed.unwrap(), "it was not there to delete");
+        assert!(there(&theirs.file.join("theirs")) && there(&theirs.info) && there(&t.0.join("elsewhere/mine")));
+    }
+
+    #[test]
+    fn what_a_power_cut_left_of_a_trashing_is_counted_and_can_be_deleted() {
+        let t = Dir::new("cut");
+        let whole = t.put(&t.file("whole", ""));
+        // A record that never got its text, one with half of it, and a file with none at all.
+        for (name, record) in [("empty", Some("")), ("torn", Some("[Trash Info]\nPa")), ("bare", None)] {
+            t.file(format!("Trash/files/{name}"), "kept");
+            if let Some(text) = record {
+                t.file(format!("Trash/info/{name}.trashinfo"), text);
+            }
+        }
+        // None is listed, since nothing says where it was; each is counted, so that the Trash says how many more there are.
+        assert_eq!(list(&t.1), std::slice::from_ref(&whole));
+        let left = leftovers(&t.1, std::slice::from_ref(&whole));
+        let mut names: Vec<_> = left.iter().map(|item| item.file.file_name().unwrap().to_owned()).collect();
+        names.sort();
+        assert_eq!((names, everything(&t.1).len()), (vec!["bare".into(), "empty".into(), "torn".into()], 4));
+        // And Empty Trash deletes them.
+        for item in &left {
+            assert!(super::remove(item, &mut |_| true).unwrap(), "{:?}", item.file);
+        }
+        assert_eq!((t.held(), list(&t.1)), ((1, 1), vec![whole]));
     }
 
     #[test]

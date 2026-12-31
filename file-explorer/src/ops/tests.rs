@@ -1959,3 +1959,73 @@ fn what_a_job_put_there_is_its_own_whatever_file_is_there_by_now() {
     // "Replace, for all the rest" was about the old file: what was saved since is not the second one's to replace.
     assert_eq!((text(&old), text(&t.path("dest/a 2.txt")), done.replaced, done.kept), ("SAVED".into(), "TWO".into(), 1, 1));
 }
+
+#[test]
+fn a_trashed_item_is_known_again_when_its_record_is_another_file_with_the_same_text() {
+    // As after a stick is taken out and put back, where FAT numbers its files anew: the record says the same, and was
+    // written at the same time.
+    let t = Dir::new("record-inode");
+    let mine = t.file("x/notes.txt", "MINE");
+    let renumber = |info: &Path| {
+        let (was, written) = (fs::metadata(info).unwrap().ino(), fs::metadata(info).unwrap().modified().unwrap());
+        fs::copy(info, t.path("aside")).unwrap();
+        fs::remove_file(info).unwrap();
+        fs::rename(t.path("aside"), info).unwrap();
+        fs::File::options().write(true).open(info).unwrap().set_modified(written).unwrap();
+        assert_ne!(fs::metadata(info).unwrap().ino(), was);
+    };
+    let Some(Op::Restore(items)) = t.run(Op::Trash(vec![mine.clone()])).inverse else { panic!() };
+    renumber(&items[0].info);
+    let done = t.run(Op::Restore(items));
+    assert_eq!((text(&mine), done.skipped.len(), trash::list(&t.1.trash).len()), ("MINE".into(), 0, 0));
+    // Nor does Empty Trash pass it over, and say that it is done.
+    t.run(Op::Trash(vec![mine]));
+    let listed = trash::everything(&t.1.trash);
+    renumber(&listed[0].info);
+    t.run(Op::EmptyTrash(listed));
+    assert_eq!((trash::everything(&t.1.trash).len(), names(&t.1.trash.home.join("files")).len()), (0, 0));
+}
+
+/// Answers every question with one answer, having done something before the first: what another program does meanwhile.
+struct Meanwhile<F: Fn()>(F, Answer, RefCell<Vec<Question>>);
+
+impl<F: Fn()> Control for Meanwhile<F> {
+    fn progress(&self, _: &Progress) {}
+
+    fn ask(&self, q: Question) -> (Answer, bool) {
+        if self.2.borrow().is_empty() {
+            (self.0)();
+        }
+        self.2.borrow_mut().push(q);
+        (self.1, false)
+    }
+
+    fn wait_if_paused(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_trashed_item_that_becomes_another_while_a_question_stands_open_is_not_taken_for_it() {
+    for answer in [KeepBoth, Replace] {
+        let t = Dir::new(&format!("record-asked-{answer:?}"));
+        let mine = t.file("x/notes.txt", "OLD MINE");
+        let Some(Op::Restore(items)) = t.run(Op::Trash(vec![mine.clone()])).inverse else { panic!() };
+        t.file("x/notes.txt", "NEW MINE");
+        // "The name is taken" stands open; another program restores the item elsewhere and throws another of its name away.
+        let theirs = RefCell::new(None);
+        let swap = || {
+            fs::rename(&items[0].file, t.path("elsewhere")).unwrap();
+            fs::remove_file(&items[0].info).unwrap();
+            *theirs.borrow_mut() = Some(trash::put(&t.file("y/notes.txt", "OTHER"), &t.1.trash, SystemTime::now()).unwrap());
+        };
+        let asks = Meanwhile(swap, answer, RefCell::default());
+        let done = run(Op::Restore(items.clone()), &t.1, &asks);
+        let theirs = theirs.borrow_mut().take().unwrap();
+        assert_eq!((asks.2.borrow().len(), &theirs.file), (1, &items[0].file), "{answer:?}");
+        // Neither beside the user's new file nor over it; the other's is in the Trash as it was, with its record; and it is said.
+        assert_eq!((text(&mine), there(&t.path("x/notes 2.txt")), done.made.len(), done.replaced), ("NEW MINE".into(), false, 0, 0), "{answer:?}");
+        assert_eq!((text(&theirs.file), trash::list(&t.1.trash)), ("OTHER".into(), vec![theirs.clone()]), "{answer:?}");
+        assert!(matches!(&done.skipped[..], [(_, why)] if why == trash::GONE), "{answer:?}: {:?}", done.skipped);
+    }
+}

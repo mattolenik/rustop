@@ -18,7 +18,7 @@ use crate::{archive, names, rename, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
-    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), own: HashSet::new(), own_at: HashSet::new(), made: HashSet::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None };
+    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), own: HashSet::new(), own_at: HashSet::new(), made: HashSet::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None, taken: None };
     let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();
     match op {
         Op::Copy(pairs) => {
@@ -186,6 +186,8 @@ struct Run<'a> {
     totals: Option<Receiver<(u64, u64)>>,
     /// While something is taken out of a trash, which is held open: the way to its folder, and the path that is said for it.
     held: Option<(PathBuf, PathBuf)>,
+    /// That trash and the item: looked at again before each thing of it is moved, since a question or a pause comes between.
+    taken: Option<(trash::Held, trash::Item)>,
 }
 
 fn kind(q: &Question) -> usize {
@@ -353,14 +355,15 @@ impl Run<'_> {
             return self.report();
         };
         let from = way.0.join(item.file.file_name().unwrap_or_default());
-        self.held = Some(way);
+        (self.held, self.taken) = (Some(way), Some((held, item.clone())));
         let at = self.item(&from, to, None);
         self.done.made.extend(at);
         // (The last thing it was at is said by its own path, also once the trash is let go.)
         self.progress.current = self.said(&self.progress.current);
         self.held = None;
-        if from.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
-            held.forget(item);
+        // Its record goes if its file has gone, and if it is its record still.
+        if let Some((held, item)) = self.taken.take() && from.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) && held.has(&item) {
+            held.forget(&item);
         }
     }
 
@@ -440,6 +443,10 @@ impl Run<'_> {
             let put = meta.and_then(|meta| {
                 if folder && self.made.contains(&id(&meta)) {
                     return Err(io::Error::new(ErrorKind::Unsupported, "it is a folder that this operation made itself, by another path"));
+                }
+                // Restored or deleted by another program while this waited, its name in the Trash can be another thing's.
+                if self.taken.as_ref().is_some_and(|(held, item)| !held.has(item)) {
+                    return Err(io::Error::new(ErrorKind::Unsupported, trash::GONE));
                 }
                 // A job goes into nothing that is mounted in what it was sent to.
                 if folder && let Some(mount) = above && trash::mount_at(from)? != mount {
@@ -675,6 +682,8 @@ impl Run<'_> {
             },
             Err(e) => Err(e),
         });
+        // On the disk before the job says that it is done.
+        trash::sync(&items);
         self.done.inverse = (!items.is_empty()).then_some(Op::Restore(items));
     }
 
