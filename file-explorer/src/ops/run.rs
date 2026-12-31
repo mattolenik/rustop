@@ -566,7 +566,7 @@ impl Run<'_> {
             // shortcut: between this look and the removal there is still an instant; nothing on Linux removes a file only if it is unchanged.
             let as_it_was = |now: &fs::Metadata| (id(now), now.len(), now.mtime(), now.mtime_nsec()) == (id(meta), meta.len(), meta.mtime(), meta.mtime_nsec());
             match from.symlink_metadata() {
-                Ok(now) if !as_it_was(&now) => self.skip(from, "it changed while it was copied: it stays where it was, and the copy is of what it was before".into()),
+                Ok(now) if !as_it_was(&now) => self.skip(from, "it changed while it was copied: it stays where it was, and the copy is not of what it is now".into()),
                 // shortcut: the folder the copy is in is not synced before the original goes, so a power cut in that moment can still lose the new name; sync the folder too if that must not be.
                 _ => {
                     if let Err(e) = fs::remove_file(from) {
