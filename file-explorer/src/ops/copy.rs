@@ -42,9 +42,15 @@ pub fn special(kind: fs::FileType) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, format!("{what} is not copied"))
 }
 
+/// The mode a copy gets from its original's, which is `owner`'s. The copy is `user`'s: a program that runs as its
+/// owner or its group (setuid, setgid) would run as the user for everybody, so those two are kept only on the user's own.
+pub fn mode(mode: u32, owner: u32, user: u32) -> u32 {
+    mode & if owner == user { 0o7777 } else { 0o1777 }
+}
+
 /// Gives `file` the mode and times of `meta`, where its file system takes them: a copy on FAT is a copy too.
 pub fn keep(file: &fs::File, meta: &fs::Metadata) {
-    let _ = file.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o7777));
+    let _ = file.set_permissions(fs::Permissions::from_mode(mode(meta.mode(), meta.uid(), trash::own_uid())));
     if let (Ok(accessed), Ok(modified)) = (meta.accessed(), meta.modified()) {
         let _ = file.set_times(fs::FileTimes::new().set_accessed(accessed).set_modified(modified));
     }

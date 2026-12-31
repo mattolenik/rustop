@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{CString, OsStr};
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::sync::mpsc::{Receiver, channel};
@@ -1115,8 +1116,11 @@ fn titles() {
 
 /// Waits until `met`, woken by the job.
 fn until(woken: &Receiver<()>, mut met: impl FnMut() -> bool) {
+    // Looked at now and then as well: of two things said within a quarter of a second the window is woken for the first.
+    let begun = std::time::Instant::now();
     while !met() {
-        woken.recv_timeout(Duration::from_secs(20)).expect("the job did not get there");
+        assert!(begun.elapsed() < Duration::from_secs(20), "the job did not get there");
+        let _ = woken.recv_timeout(Duration::from_millis(20));
     }
 }
 
@@ -1409,10 +1413,16 @@ fn what_cannot_be_extracted_leaves_nothing() {
     assert_eq!(names(&out), [""; 0]);
 }
 
-/// How many processes have this text in an argument.
-fn processes(text: &Path) -> usize {
+/// The processes that have this text in an argument.
+fn pids(text: &Path) -> Vec<i32> {
     let has = |args: Vec<u8>| args.split(|&b| b == 0).any(|arg| arg.starts_with(text.as_os_str().as_bytes()));
-    fs::read_dir("/proc").unwrap().flatten().filter(|p| fs::read(p.path().join("cmdline")).is_ok_and(has)).count()
+    let with_it = |p: &fs::DirEntry| fs::read(p.path().join("cmdline")).is_ok_and(has);
+    fs::read_dir("/proc").unwrap().flatten().filter(with_it).filter_map(|p| p.file_name().to_str()?.parse().ok()).collect()
+}
+
+/// How many they are.
+fn processes(text: &Path) -> usize {
+    pids(text).len()
 }
 
 #[test]
@@ -1676,4 +1686,236 @@ fn what_is_done_to_a_trashed_item_is_done_to_the_one_that_was_looked_at() {
     let done = t.run(Op::Restore(listed));
     assert!(kept(&t) && done.made.is_empty());
     assert_eq!(done.skipped, [(mine.clone(), trash::GONE.to_string())]);
+}
+
+#[test]
+fn a_file_saved_again_while_it_is_moved_to_another_file_system_stays() {
+    let Some(far) = elsewhere("saved") else { return };
+    let t = Dir::new("saved");
+    // As an editor saves: a new file under the old name; or more written to the one there. Once a piece of it is copied.
+    let saves: [fn(&Progress) -> bool; 2] = [
+        |p| {
+            if p.bytes > 0 {
+                fs::write(p.current.with_file_name("new"), "saved work").unwrap();
+                fs::rename(p.current.with_file_name("new"), &p.current).unwrap();
+            }
+            false
+        },
+        |p| {
+            if p.bytes > 0 {
+                fs::write(&p.current, "saved work").unwrap();
+            }
+            false
+        },
+    ];
+    for (n, save) in saves.into_iter().enumerate() {
+        let (doc, to) = (t.file("doc.txt", "before"), far.path(format!("doc {n}.txt")));
+        let done = run(Op::Move(vec![(doc.clone(), to.clone())]), &t.1, &Script { stop: Some(save), ..Script::default() });
+        // (Written on while it was read, the copy is neither the one nor the other.)
+        assert_eq!((text(&doc), n == 1 || text(&to) == "before"), ("saved work".into(), true), "{n}");
+        assert!(matches!(&done.skipped[..], [(path, why)] if *path == doc && why.starts_with("it changed while it was copied")), "{n}: {:?}", done.skipped);
+    }
+}
+
+/// So many folders `d`, one in the other, in `top`: made by a loop and by way of the open folder, since no path is that long.
+fn nest(top: &Path, depth: usize) {
+    let mut dir = fs::File::open(top).unwrap();
+    for _ in 0..depth {
+        let next = format!("/proc/self/fd/{}/d", dir.as_raw_fd());
+        fs::create_dir(&next).unwrap();
+        dir = fs::File::open(&next).unwrap();
+    }
+}
+
+/// Takes what is left of such folders away when it goes, by a loop as well: the standard library's way calls itself
+/// for each folder in a folder, as does `Dir`'s, which comes after this.
+struct Nest(PathBuf);
+
+impl Drop for Nest {
+    fn drop(&mut self) {
+        let Ok(mut dir) = fs::File::open(&self.0) else { return };
+        let mut depth = 0;
+        while let Ok(next) = fs::File::open(format!("/proc/self/fd/{}/d", dir.as_raw_fd())) {
+            (dir, depth) = (next, depth + 1);
+        }
+        for _ in 0..depth {
+            let up = fs::File::open(format!("/proc/self/fd/{}/..", dir.as_raw_fd())).unwrap();
+            fs::remove_dir(format!("/proc/self/fd/{}/d", up.as_raw_fd())).unwrap();
+            dir = up;
+        }
+    }
+}
+
+/// Runs it as the window does, on a job's own thread, and answers whatever it asks with Skip.
+fn job(t: &Dir, op: Op) -> Done {
+    let (mut job, woken) = started(t, op);
+    let mut done = None;
+    until(&woken, || {
+        if job.question().is_some() {
+            job.answer(Skip, true);
+        }
+        done = job.take_done();
+        done.is_some()
+    });
+    done.unwrap()
+}
+
+/// Whether so many files may be open at once, having asked for it.
+fn may_open(files: u64) -> bool {
+    let mut open = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: the first call fills in what it is given, and the second reads it.
+    unsafe {
+        libc::getrlimit(libc::RLIMIT_NOFILE, &mut open);
+        open.rlim_cur = open.rlim_cur.max(files.min(open.rlim_max));
+        libc::setrlimit(libc::RLIMIT_NOFILE, &open) == 0 && open.rlim_cur >= files
+    }
+}
+
+#[test]
+fn folders_five_thousand_deep_end_no_program() {
+    let t = Dir::new("deep");
+    let (src, copy) = (Nest(t.folder("s")), Nest(t.path("c")));
+    nest(&src.0, 5000);
+    let said = |done: &Done| done.skipped.iter().map(|(_, why)| why.clone()).collect::<Vec<_>>();
+    // A copy goes by paths, of which the system takes 4096 bytes: so far it gets, and says where it stopped.
+    let copied = job(&t, Op::Copy(vec![(src.0.clone(), copy.0.clone())]));
+    assert!(matches!(&said(&copied)[..], [why] if why.contains("File name too long")), "{:?}", said(&copied));
+    assert_eq!((copied.made, there(&copy.0.join("d/d/d"))), (vec![copy.0.clone()], true));
+    // Deleting goes by way of the open folders, one for each on the way down: all of it goes, if so many may be open.
+    let room = may_open(6000);
+    let deleted = job(&t, Op::Delete(vec![src.0.clone()]));
+    if !room {
+        eprintln!("so many folders can't be open at once here: only that it ended is checked");
+        return;
+    }
+    assert_eq!((said(&deleted), there(&src.0)), (vec![], false));
+    // Deeper than that goes at all, it says so, and nothing of it is gone.
+    if may_open(21_000) {
+        nest(&t.folder("s"), 20_010);
+        let deleted = job(&t, Op::Delete(vec![src.0.clone()]));
+        assert!(matches!(&said(&deleted)[..], [why] if why.starts_with("more than 20000 folders")), "{:?}", said(&deleted));
+        assert!(there(&src.0.join("d/d/d")));
+    }
+}
+
+#[test]
+fn a_move_to_another_file_system_is_cancelled_while_its_folder_is_looked_through() {
+    let Some(far) = elsewhere("walk-cancel") else { return };
+    let t = Dir::new("walk-cancel");
+    for name in ["a", "b", "c"] {
+        t.file(Path::new("d").join(name), name);
+    }
+    // One wait for the folder itself: cancelled at the first thing in it that is looked at, nothing of it is made.
+    let script = Script { waits: Cell::new(Some(1)), ..Script::default() };
+    let done = run(Op::Move(vec![(t.path("d"), far.path("d"))]), &t.1, &script);
+    assert_eq!((done.cancelled, there(&far.path("d")), names(&t.path("d")).len(), done.skipped.len()), (true, false, 3, 0));
+    assert!(script.last.borrow().current.starts_with(t.path("d")) && script.last.borrow().current != t.path("d"), "{:?}", script.last.borrow().current);
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_does_not_keep_the_rest_from_moving_to_another_file_system() {
+    let Some(far) = elsewhere("walk-closed") else { return };
+    // SAFETY: only reads the process's own id.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root reads everything");
+        return;
+    }
+    let t = Dir::new("walk-closed");
+    t.file("d/ok", "ok");
+    t.file("d/shut/x", "x");
+    chmod(&t.path("d/shut"), 0);
+    let (done, asked) = t.asked(Op::Move(vec![(t.path("d"), far.path("d"))]), &[(Skip, false)]);
+    // Asked about the folder that is closed, by its own name; the rest has gone, and it stays where it was.
+    assert!(matches!(&asked[..], [Question::Failed { path, error }] if *path == t.path("d/shut") && error.contains("denied")), "{asked:?}");
+    assert_eq!((text(&far.path("d/ok")), names(&t.path("d")), done.skipped.len()), ("ok".into(), vec!["shut".to_string()], 1));
+}
+
+#[test]
+fn a_copy_of_somebody_else_s_file_runs_as_nobody_else() {
+    let own = trash::own_uid();
+    // The copy is the user's own, whoever the original belongs to: as that one's program it would run with their rights.
+    assert_eq!([copy::mode(0o104755, own + 1, own), copy::mode(0o102750, own + 1, own), copy::mode(0o041777, own + 1, own)], [0o755, 0o750, 0o1777]);
+    assert_eq!(copy::mode(0o106755, own, own), 0o6755);
+    // The user's own keeps what it had.
+    let t = Dir::new("setgid");
+    let from = t.file("a", "");
+    chmod(&from, 0o2750);
+    t.run(Op::Copy(vec![(from, t.path("b"))]));
+    assert_eq!(fs::metadata(t.path("b")).unwrap().mode() & 0o7777, 0o2750);
+}
+
+#[test]
+fn a_move_into_a_folder_that_is_yet_to_be_made_counts_one_thing() {
+    let t = Dir::new("count-rename");
+    for name in ["a", "b", "c"] {
+        t.file(Path::new("d").join(name), name);
+    }
+    // One rename, whatever is in the folder: nothing in it is counted, which a Cancel would have to wait for.
+    let script = Script::default();
+    let done = run(Op::Move(vec![(t.path("d"), t.path("new/deeper/d"))]), &t.1, &script);
+    assert_eq!((done.made, script.last.borrow().files_total, script.last.borrow().bytes_total), (vec![t.path("new/deeper/d")], Some(1), Some(0)));
+}
+
+/// Remembers where the job said it was when it asked.
+#[derive(Default)]
+struct Where(RefCell<PathBuf>, RefCell<Vec<(PathBuf, Question)>>);
+
+impl Control for Where {
+    fn progress(&self, p: &Progress) {
+        *self.0.borrow_mut() = p.current.clone();
+    }
+
+    fn ask(&self, q: Question) -> (Answer, bool) {
+        self.1.borrow_mut().push((self.0.borrow().clone(), q));
+        (Skip, false)
+    }
+
+    fn wait_if_paused(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn where_a_job_is_is_said_before_anything_is_done_there() {
+    let t = Dir::new("where");
+    let sources = [t.file("src/a", "a"), t.file("src/b", "b")];
+    t.file("dst/b", "old");
+    // (What a job that fails on an error of the program's own is said to have stopped at.)
+    let at = Where::default();
+    run(Op::Copy(into(&sources, &t.path("dst"))), &t.1, &at);
+    assert_eq!(at.1.into_inner(), [(sources[1].clone(), conflict(&sources[1], &t.path("dst/b"), false))]);
+}
+
+#[test]
+fn what_lies_in_something_that_goes_too_goes_with_it() {
+    // As a search lists them: a folder, and something in it.
+    for (n, op) in [Op::Trash as fn(Vec<PathBuf>) -> Op, Op::Delete, |paths| Op::Move(into(&paths, &paths[0].with_file_name("to")))].into_iter().enumerate() {
+        let t = Dir::new(&format!("nested-{n}"));
+        let (x, inner, other) = (t.folder("from/x"), t.file("from/x/deep/old", "old"), t.file("from/y", "y"));
+        t.folder("from/to");
+        let done = t.run(op(vec![x.clone(), inner.clone(), other.clone(), x.join("deep")]));
+        assert!(done.skipped.is_empty() && !there(&x) && !there(&other), "{n}: {done:?}");
+        // Undone, all of it is back where it was.
+        if let Some(back) = done.inverse {
+            t.run(back);
+            assert_eq!((text(&inner), text(&other)), ("old".into(), "y".into()), "{n}");
+        }
+    }
+}
+
+#[test]
+fn a_child_does_not_outlive_the_thread_that_runs_it() {
+    // Stopped, as it is while the job is asked whether to go on, and then left by its thread: as when the program is killed.
+    let mark = format!("600.{}", std::process::id());
+    let argv = ["sleep".into(), mark.clone().into()];
+    let left = std::thread::spawn(move || child::run(&argv, child::TEXT, &mut |_| panic!("the thread ends here"))).join();
+    assert!(left.is_err());
+    let begun = std::time::Instant::now();
+    while processes(mark.as_ref()) > 0 && begun.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stays = pids(mark.as_ref());
+    // SAFETY: only sends a signal, to the test's own child.
+    stays.iter().for_each(|&pid| _ = unsafe { libc::kill(pid, libc::SIGKILL) });
+    assert_eq!(stays, []);
 }

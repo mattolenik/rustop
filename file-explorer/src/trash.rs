@@ -10,7 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustop_common::dialog::files::places::{from_uri, mounts, to_uri};
@@ -445,7 +445,8 @@ fn place(path: &Path, original: PathBuf, trash: &Held, text: &str) -> io::Result
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             out => out?,
         };
-        let record = out.write_all(text.as_bytes()).and_then(|()| out.metadata()).map(|meta| RecordId::of(&meta));
+        // On the disk before the file is moved: after a power cut a thing in the Trash with an empty record could not be put back.
+        let record = out.write_all(text.as_bytes()).and_then(|()| out.sync_all()).and_then(|()| out.metadata()).map(|meta| RecordId::of(&meta));
         match record.as_ref().map_err(|e| io::Error::new(e.kind(), e.to_string())).and_then(|_| rename_new(path, &file)) {
             Ok(()) => {}
             Err(e) => {
@@ -499,12 +500,44 @@ fn disk_size(dir: &Path) -> u64 {
     total
 }
 
+type Lock = Arc<Mutex<()>>;
+
+/// The lock of one trash's `directorysizes`: two jobs at once must not lose each other's lines. One for each trash, so
+/// that a volume that does not answer holds up no other's.
+fn sizes_lock(trash: &Path) -> Lock {
+    static LOCKS: Mutex<Vec<((u64, u64), Lock)>> = Mutex::new(Vec::new());
+    // Asked of the disk before the list is held.
+    let id = trash.metadata().map(|m| (m.dev(), m.ino())).unwrap_or_default();
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, lock)) = locks.iter().find(|(of, _)| *of == id) {
+        return lock.clone();
+    }
+    locks.push((id, Arc::default()));
+    locks[locks.len() - 1].1.clone()
+}
+
 /// Replaces the line of the folder `name` in the `directorysizes` of a trash, or takes it out. `trash`: `by_fd`.
-/// The file is only a cache for other programs, so failing to write it is no error.
 fn record_size(trash: &Path, name: &OsStr, line: Option<String>) {
-    // Two jobs at once must not lose each other's lines.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _held = ONE_AT_A_TIME.lock();
+    rewrite_sizes(trash, &|of| of == name, line);
+}
+
+/// Takes the lines of what is no longer in these items' trashes out of their `directorysizes`: once for each trash, after
+/// many were deleted (`remove_of_many`), where once for each item would read the whole file as often as it has lines.
+pub fn forget_sizes(items: &[Item]) {
+    let mut seen = HashSet::new();
+    for item in items.iter().filter(|item| item.info.parent().and_then(Path::parent).is_some_and(|trash| seen.insert(trash))) {
+        let Ok(held) = Held::around(item) else { continue };
+        let files = held.files.as_ref().map(by_fd);
+        let there = |name: &OsStr| files.as_ref().is_some_and(|files| files.join(name).symlink_metadata().is_ok());
+        rewrite_sizes(&by_fd(&held.trash), &|name| !there(name), None);
+    }
+}
+
+/// Writes the `directorysizes` of a trash again without the lines of the folders that `gone` names, and with `line`.
+/// The file is only a cache for other programs, so failing to write it is no error.
+fn rewrite_sizes(trash: &Path, gone: &dyn Fn(&OsStr) -> bool, line: Option<String>) {
+    let lock = sizes_lock(trash);
+    let _held = lock.lock();
     let path = trash.join("directorysizes");
     // By a link it could be anything; and a pipe is not waited for, nor read. (`write_atomic` follows no link.)
     let read = || {
@@ -520,7 +553,7 @@ fn record_size(trash: &Path, name: &OsStr, line: Option<String>) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(_) => return,
     };
-    let other = |line: &&str| line.splitn(3, ' ').nth(2).and_then(decode).is_none_or(|n| n.as_os_str() != name);
+    let other = |line: &&str| line.splitn(3, ' ').nth(2).and_then(decode).is_none_or(|n| !gone(n.as_os_str()));
     let new: String = old.lines().filter(other).chain(line.as_deref()).flat_map(|line| [line, "\n"]).collect();
     if new != old {
         let _ = rustop_common::write_atomic(&path, new);
@@ -636,25 +669,49 @@ pub fn mount_at(path: &Path) -> io::Result<u64> {
     mount_id(libc::AT_FDCWD, &CString::new(path.as_os_str().as_bytes())?, libc::AT_SYMLINK_NOFOLLOW)
 }
 
-/// Goes through the folder open as `dir`, and deletes what is in it if asked. `ErrorKind::ResourceBusy` at a
-/// folder on another mount than `mount`. Never by a link, and by way of /proc, so that no path is too long
-/// for the system. `rights` as in `enter`. `shown` is the folder's path, for the error.
-fn walk(dir: &fs::File, mount: u64, delete: bool, rights: u32, shown: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
+/// So many folders in each other are gone through, and no more: `walk` calls itself for each, on a stack that has an
+/// end (`ops::STACK`, of which this takes a part), and running out of it would end the whole program. Nothing a
+/// person or a program makes by its path is a twentieth as deep; an open folder for each is needed besides.
+const DEEPEST: usize = 20_000;
+
+/// How a folder is gone through.
+struct Walk<'a> {
+    /// A folder on another mount than this one ends it, with `ErrorKind::ResourceBusy`.
+    mount: u64,
+    /// What is in it is deleted.
+    delete: bool,
+    /// As in `enter`.
+    rights: u32,
+    /// A folder that may not be read is passed over, and not an error.
+    pass_closed: bool,
+    go_on: &'a mut dyn FnMut(&Path) -> bool,
+}
+
+/// Goes through the folder open as `dir`, which is so many folders `deep` in what was named, and deletes what is in it if
+/// asked. Never by a link, and by way of /proc, so that no path is too long for the system. `shown` is the folder's
+/// path, for the error.
+fn walk(dir: &fs::File, shown: &Path, deep: usize, how: &mut Walk) -> io::Result<()> {
+    if deep > DEEPEST {
+        return Err(io::Error::other(format!("more than {DEEPEST} folders lie in each other in it, which is deeper than this goes")));
+    }
     let at = by_fd(dir);
     // Read whole, so that only one folder a level is open.
     let entries = fs::read_dir(&at)?.map(|entry| entry.and_then(|e| Ok((e.file_name(), e.file_type()?.is_dir())))).collect::<io::Result<Vec<_>>>()?;
     for (name, folder) in entries {
         let (path, shown) = (at.join(&name), shown.join(&name));
-        if !go_on(&shown) {
+        if !(how.go_on)(&shown) {
             return Err(io::ErrorKind::Interrupted.into());
         }
         if folder {
-            let sub = enter(&path, mount, rights)?.ok_or_else(|| io::Error::new(io::ErrorKind::ResourceBusy, format!("something is mounted in it, at {}", shown.display())))?;
-            walk(&sub, mount, delete, rights, &shown, go_on)?;
-            if delete {
+            let sub = match enter(&path, how.mount, how.rights) {
+                Err(e) if how.pass_closed && e.kind() == io::ErrorKind::PermissionDenied => continue,
+                sub => sub?.ok_or_else(|| io::Error::new(io::ErrorKind::ResourceBusy, format!("something is mounted in it, at {}", shown.display())))?,
+            };
+            walk(&sub, &shown, deep + 1, how)?;
+            if how.delete {
                 fs::remove_dir(&path)?;
             }
-        } else if delete {
+        } else if how.delete {
             fs::remove_file(&path)?;
         }
     }
@@ -674,6 +731,8 @@ fn tree(path: &Path, delete: bool, go_on: &mut dyn FnMut(&Path) -> bool) -> io::
 /// The same of what is called `name` in an open folder; `shown` is its path. `delete` is asked once it is looked through,
 /// and nothing is deleted if that fails. `unlock`: the user's own folders in it are made readable to look through them, and
 /// writable once they are to be emptied.
+/// Where nothing is to be deleted, a folder that may not be read is passed over: whoever then takes the tree apart
+/// cannot read it either, and leaves it where it is.
 fn tree_in(parent: &fs::File, name: &OsStr, shown: &Path, delete: Option<&dyn Fn() -> io::Result<()>>, unlock: bool, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
     let path = by_fd(parent).join(name);
     let folder = path.symlink_metadata()?.is_dir();
@@ -681,19 +740,25 @@ fn tree_in(parent: &fs::File, name: &OsStr, shown: &Path, delete: Option<&dyn Fn
     let mount = mount_of(parent)?;
     let (look, empty) = if unlock { (0o500, 0o700) } else { (0, 0) };
     let open = |rights| enter(&path, mount, rights)?.ok_or_else(|| io::Error::new(io::ErrorKind::ResourceBusy, "something is mounted on it"));
+    let mut how = Walk { mount, delete: false, rights: look, pass_closed: delete.is_none(), go_on };
     if folder {
-        walk(&open(look)?, mount, false, look, shown, go_on)?;
+        match open(look) {
+            Err(e) if how.pass_closed && e.kind() == io::ErrorKind::PermissionDenied => {}
+            dir => walk(&dir?, shown, 1, &mut how)?,
+        }
     }
     let Some(sure) = delete else { return Ok(()) };
     sure()?;
     if !folder {
         return fs::remove_file(path);
     }
-    walk(&open(empty)?, mount, true, empty, shown, go_on)?;
+    (how.delete, how.rights) = (true, empty);
+    walk(&open(empty)?, shown, 1, &mut how)?;
     fs::remove_dir(path)
 }
 
-/// `ErrorKind::ResourceBusy` if something is mounted on the folder or anywhere in it. `go_on` is asked as in `delete`.
+/// `ErrorKind::ResourceBusy` if something is mounted on the folder or anywhere in it, as far as it can be read: a folder
+/// that may not be is passed over. `go_on` is asked as in `delete`.
 pub fn no_mounts(path: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
     tree(path, false, go_on)
 }
@@ -710,6 +775,15 @@ pub fn delete(path: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<(
 /// What fails or is stopped halfway stays in the Trash. False, and no failure: it was not there as it was looked at
 /// (`Held::of`), and nothing was deleted.
 pub fn remove(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<bool> {
+    let removed = remove_of_many(item, go_on)?;
+    if removed && let Ok(held) = Held::around(item) {
+        held.forget_size(item);
+    }
+    Ok(removed)
+}
+
+/// As `remove`, of one of many: the line that says its size stays, for `forget_sizes` to take out with the others'.
+pub fn remove_of_many(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<bool> {
     let Some(held) = Held::of(item)? else { return Ok(false) };
     // An info file that was alone when it was listed: the file comes after it, and may have come by now.
     let alone = item.file == item.info;
@@ -726,8 +800,7 @@ pub fn remove(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<b
             done => done?,
         }
     }
-    // Not `forget`: a record of this name would be a new one by now, of something else.
-    held.forget_size(item);
+    // (Not `forget`, of whoever takes its size out: a record of this name would be a new one by now, of something else.)
     Ok(true)
 }
 
@@ -1436,14 +1509,60 @@ pub(crate) mod tests {
         t.put(&t.file("first", "")); // so that there is a trash
         // (A link at the temporary name is `write_atomic`'s own test.)
         let item = t.put(&folder());
-        assert!(kept() && t.sizes().ends_with(" tree\n"));
+        assert!(t.sizes().ends_with(" tree\n"));
         remove(&item).unwrap();
-        assert!(kept() && t.sizes().is_empty());
+        assert!(t.sizes().is_empty());
         // The file itself as a link: a cache that is not there is no loss, and what it leads to is not read either.
         fs::remove_file(t.1.home.join("directorysizes")).unwrap();
         symlink(&outside, t.1.home.join("directorysizes")).unwrap();
         remove(&t.put(&folder())).unwrap();
         assert!(kept() && fs::read_link(t.1.home.join("directorysizes")).unwrap() == outside);
+    }
+
+    #[test]
+    fn the_sizes_of_many_that_are_deleted_are_taken_out_at_once() {
+        let t = Dir::new("sizes-many");
+        let items = ["a", "b", "c"].map(|name| {
+            fs::create_dir(t.0.join(name)).unwrap();
+            t.put(&t.0.join(name))
+        });
+        let named = |t: &Dir| t.sizes().lines().map(|line| line.rsplit(' ').next().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(named(&t), ["a", "b", "c"]);
+        // One of many leaves its line, and the file unread; then every line of what is gone goes, whoever's it was.
+        assert!(remove_of_many(&items[0], &mut |_| true).unwrap());
+        fs::write(t.1.home.join("directorysizes"), format!("{}4096 1 long%20gone\n", t.sizes())).unwrap();
+        assert_eq!(named(&t), ["a", "b", "c", "long%20gone"]);
+        forget_sizes(&items);
+        assert_eq!(named(&t), ["b", "c"]);
+        // Each trash has a lock of its own for this file, which is the same one every time.
+        let other = Dir::new("sizes-other");
+        assert!(Arc::ptr_eq(&sizes_lock(&t.0), &sizes_lock(&t.0)) && !Arc::ptr_eq(&sizes_lock(&t.0), &sizes_lock(&other.0)));
+    }
+
+    #[test]
+    fn a_folder_that_may_not_be_read_is_passed_over_where_mounts_are_looked_for_only() {
+        // SAFETY: only reads the process's own id. (To root nothing is closed.)
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let t = Dir::new("closed");
+        fs::create_dir_all(t.0.join("tree/shut/in")).unwrap();
+        t.file("tree/open", "");
+        let mode = |mode| fs::set_permissions(t.0.join("tree/shut"), fs::Permissions::from_mode(mode)).unwrap();
+        mode(0);
+        let mut seen = Vec::new();
+        no_mounts(&t.0.join("tree"), &mut |at| {
+            seen.push(at.strip_prefix(&t.0).unwrap().to_owned());
+            true
+        })
+        .unwrap();
+        seen.sort();
+        assert_eq!(seen, [Path::new("tree/open"), Path::new("tree/shut")]);
+        // Itself closed, too; but what is to be deleted has to be seen through first.
+        no_mounts(&t.0.join("tree/shut"), &mut |_| true).unwrap();
+        assert_eq!(delete(&t.0.join("tree")).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        mode(0o755);
+        assert!(there(&t.0.join("tree/shut/in")) && there(&t.0.join("tree/open")));
     }
 
     #[test]

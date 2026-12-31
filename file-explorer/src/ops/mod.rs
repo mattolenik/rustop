@@ -256,12 +256,19 @@ pub struct Job {
     shared: Arc<Shared>,
 }
 
+/// The stack of a job's thread. A copy calls itself for each folder in a folder, as deleting does (`trash::walk`), and
+/// with the usual 2 MiB some 1 600 folders in each other ended the whole program, with every other job in it.
+/// It is only set aside: memory is taken as far as it is used. A copy's paths end at 4096 bytes, long before this
+/// does, and deleting has a limit of its own (`trash::DEEPEST`).
+const STACK: usize = 64 << 20;
+
 /// Runs `op` on a thread of its own. `wake` is called after every change the window can show.
 pub fn start(op: Op, env: Env, wake: impl Fn() + Send + Sync + 'static) -> Job {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let shared = Arc::new(Shared { state: Mutex::default(), changed: Condvar::new(), wake: Box::new(wake) });
     let job = Job { id: NEXT.fetch_add(1, Ordering::Relaxed), title: op.title(), shared: shared.clone() };
-    std::thread::spawn(move || {
+    let ended = shared.clone();
+    let work = move || {
         let work = std::panic::AssertUnwindSafe(|| run(op, &env, &*shared));
         // A job that never ends would stay in the window for ever. Not `refused`: some of it may be done.
         let done = std::panic::catch_unwind(work).unwrap_or_else(|_| {
@@ -269,7 +276,10 @@ pub fn start(op: Op, env: Env, wake: impl Fn() + Send + Sync + 'static) -> Job {
             Done { skipped: vec![(shared.state().progress.current.clone(), why.into())], ..Done::default() }
         });
         shared.set(|state| state.done = Some(done));
-    });
+    };
+    if let Err(e) = std::thread::Builder::new().name("job".into()).stack_size(STACK).spawn(work) {
+        ended.set(|state| state.done = Some(Done { refused: Some(format!("It could not be started: {e}")), ..Done::default() }));
+    }
     job
 }
 

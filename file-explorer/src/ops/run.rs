@@ -29,7 +29,9 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
             run.transfer(How::Link, pairs, |_| None);
             run.undone_by_trash();
         }
-        Op::Move(pairs) => {
+        Op::Move(mut pairs) => {
+            let outer: HashSet<PathBuf> = outermost(pairs.iter().map(|(from, _)| clean(from)).collect()).into_iter().collect();
+            pairs.retain(|(from, _)| outer.contains(&clean(from)));
             run.transfer(How::Move, pairs, |_| None);
             // The last first: names shifted along (b to c, then a to b) go back without one in the other's way.
             let back: Vec<_> = std::mem::take(&mut run.fresh).into_iter().rev().map(|(from, to)| (to, from)).collect();
@@ -42,8 +44,8 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
             run.transfer(How::Move, pairs, |i| items.get(i));
             run.undone_by_trash();
         }
-        Op::Trash(paths) => run.trash(&cleaned(paths)),
-        Op::Delete(paths) => run.each(&cleaned(paths), |path| path, |run, path| trash::delete(path, &mut |at| run.step(at))),
+        Op::Trash(paths) => run.trash(&outermost(cleaned(paths))),
+        Op::Delete(paths) => run.each(&outermost(cleaned(paths)), |path| path, |run, path| trash::delete(path, &mut |at| run.step(at))),
         // What came since it was asked stays, as Empty Trash says; of one thing that was to go, it is said.
         Op::EmptyTrash(items) => run.remove(&items, false),
         Op::DeleteTrashed(items) => run.remove(&items, true),
@@ -60,6 +62,14 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
 /// link leads to for the thing that was named.
 fn clean(path: &Path) -> PathBuf {
     path.components().collect()
+}
+
+/// These without what lies in another of them, which goes where that one goes: among what a search found, a folder
+/// and something in it can both be chosen, and the second would be looked for where it no longer is.
+fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let all: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let outer: Vec<bool> = paths.iter().map(|path| !path.ancestors().skip(1).any(|above| all.contains(above))).collect();
+    paths.into_iter().zip(outer).filter_map(|(path, outer)| outer.then_some(path)).collect()
 }
 
 /// Its name as it is said.
@@ -269,7 +279,8 @@ impl Run<'_> {
         }
 
         // A move within a file system is one rename, whatever is in the folder.
-        let crosses = |from: &Path, to: &Path| from.symlink_metadata().map(|m| m.dev()).ok() != to.parent().and_then(|folder| Some(fs::metadata(folder).ok()?.dev()));
+        // (The folder it goes to may be yet to be made: then the nearest one that is there says which file system it is.)
+        let crosses = |from: &Path, to: &Path| from.symlink_metadata().map(|m| m.dev()).ok() != to.ancestors().skip(1).find_map(|above| fs::metadata(above).ok()).map(|m| m.dev());
         let whole = |(from, to): &(PathBuf, PathBuf)| how == How::Copy || (how == How::Move && crosses(from, to));
         let sources: Vec<(PathBuf, bool)> = pairs.iter().map(|pair| (pair.0.clone(), whole(pair))).collect();
         let (counted, totals) = channel();
@@ -310,11 +321,12 @@ impl Run<'_> {
     fn remove(&mut self, items: &[trash::Item], say_gone: bool) {
         // Told of by where each was: its name in the Trash can be another.
         self.each(items, |item| &item.original, |run, item| {
-            if !trash::remove(item, &mut |at| run.step(at))? && say_gone {
+            if !trash::remove_of_many(item, &mut |at| run.step(at))? && say_gone {
                 run.skip(&item.original, trash::GONE.into());
             }
             Ok(())
         });
+        trash::forget_sizes(items);
     }
 
     /// Moves an item out of its trash.
@@ -413,6 +425,8 @@ impl Run<'_> {
         let (mut to, mut way, mut kept) = (to.to_owned(), Way::Fresh, false);
         loop {
             self.progress.current = from.into();
+            // Said before anything is done to it: a job that fails here on an error of the program's own is said to have stopped here.
+            self.report();
             let meta = from.symlink_metadata();
             let folder = meta.as_ref().is_ok_and(|m| m.is_dir());
             let put = meta.and_then(|meta| {
@@ -498,8 +512,9 @@ impl Run<'_> {
                 match renamed {
                     // Not one of several: a copy asks about each thing in a folder.
                     Err(e) if e.kind() == ErrorKind::CrossesDevices && !self.stops => {
-                        // Its folders are taken away one by one below, which must not reach into a mount.
-                        trash::no_mounts(from, &mut |_| true)?;
+                        // Its folders are taken away one by one below, which must not reach into a mount. All of it is
+                        // looked through before a byte is copied: that can be paused and cancelled like the rest.
+                        trash::no_mounts(from, &mut |at| self.step(at))?;
                         return self.copy(from, meta, to, over);
                     }
                     renamed => renamed?,
@@ -545,9 +560,20 @@ impl Run<'_> {
         } else {
             return Err(copy::special(kind));
         }
-        // shortcut: the folder the copy is in is not synced before the original goes, so a power cut in that moment can still lose the new name; sync the folder too if that must not be.
-        if self.how == How::Move && let Err(e) = fs::remove_file(from) {
-            self.skip(from, format!("it was copied, but the original can't be removed: {e}"));
+        if self.how == How::Move {
+            // Saved again while it was copied (an editor puts a new file there, or writes on), it is no longer what the
+            // copy is of: taken away, the newer one would be gone from both places.
+            // shortcut: between this look and the removal there is still an instant; nothing on Linux removes a file only if it is unchanged.
+            let as_it_was = |now: &fs::Metadata| (id(now), now.len(), now.mtime(), now.mtime_nsec()) == (id(meta), meta.len(), meta.mtime(), meta.mtime_nsec());
+            match from.symlink_metadata() {
+                Ok(now) if !as_it_was(&now) => self.skip(from, "it changed while it was copied: it stays where it was, and the copy is of what it was before".into()),
+                // shortcut: the folder the copy is in is not synced before the original goes, so a power cut in that moment can still lose the new name; sync the folder too if that must not be.
+                _ => {
+                    if let Err(e) = fs::remove_file(from) {
+                        self.skip(from, format!("it was copied, but the original can't be removed: {e}"));
+                    }
+                }
+            }
         }
         self.placed(from, to, over);
         Ok(())

@@ -34,9 +34,12 @@ pub fn run(argv: &[OsString], locale: &str, go_on: &mut dyn FnMut(u64) -> bool) 
 fn run_in(argv: &[OsString], locale: &str, go_on: &mut dyn FnMut(u64) -> bool) -> io::Result<(bool, String)> {
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]).env("LC_ALL", locale).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    // A session of its own: a password is not asked for in the terminal this program was started from.
-    // SAFETY: `setsid` may be called between fork and exec.
-    unsafe { command.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }) };
+    // A session of its own: a password is not asked for in the terminal this program was started from. In that
+    // session no signal reaches it when this program is killed, and stopped as it is while a job is paused it would
+    // stay so for ever: the system kills it when the thread that runs it is gone.
+    // shortcut: a program that it runs itself (for a rare compression) is not killed with it; kill the session from a process that watches this one if that is met.
+    // SAFETY: both may be called between fork and exec.
+    unsafe { command.pre_exec(|| if libc::setsid() < 0 || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }) };
     let mut child = command.spawn().map_err(|e| if e.kind() == ErrorKind::NotFound { io::Error::other("bsdtar is not installed") } else { e })?;
 
     let said = Arc::new(Mutex::new(Vec::new()));
