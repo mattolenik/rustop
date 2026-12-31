@@ -175,7 +175,11 @@ impl App {
                     self.filter = false;
                     self.pane.set_filter("");
                 }
-                (None, false) => self.pane.select_none(),
+                // A button that Tab reached lets go of the keyboard.
+                (None, false) => match self.ctx.memory(|m| m.focused()).filter(|_| !self.ctx.text_edit_focused()) {
+                    Some(button) => self.ctx.memory_mut(|m| m.surrender_focus(button)),
+                    None => self.pane.select_none(),
+                },
             },
         }
     }
@@ -317,7 +321,7 @@ impl App {
         if egui::Popup::is_any_open(&self.ctx) {
             return;
         }
-        // A text field being typed in, or a button reached with Tab, has keys of its own.
+        // A text field being typed in has keys of its own; a button reached with Tab only those that press it.
         let held = self.ctx.memory(|m| m.focused().is_some());
         let typing = self.ctx.text_edit_focused();
         let (mut cmds, mut path) = (Vec::new(), None);
@@ -334,7 +338,7 @@ impl App {
                     false
                 }
                 // No name has a `/` in it and few start with `~`: typed in the view, they begin a path.
-                Event::Text(text) if !held && path.is_none() && text.starts_with(['/', '~']) => {
+                Event::Text(text) if !typing && path.is_none() && text.starts_with(['/', '~']) => {
                     path = Some(text.clone());
                     false
                 }
@@ -434,6 +438,15 @@ impl App {
             part(ui, "view", middle.shrink2(vec2(INSET, 0.0)), |ui| self.view(ui, &mut cmds));
             part(ui, "status", bottom, |ui| status::show(ui, &self.pane, self.said.as_ref().map(|(what, _)| what.as_str())));
         });
+        // While a button has the keyboard the arrows are still the view's, and Escape is a command:
+        // egui would move the focus to the next button with the one and drop it with the other,
+        // before anything here saw the key. (A text field says what it keeps by itself.)
+        if let Some(button) = ui.memory(|m| m.focused()).filter(|_| !ui.ctx().text_edit_focused()) {
+            // Not in an open menu, which is gone through with the arrows.
+            let keep = !egui::Popup::is_any_open(ui.ctx());
+            let keys = egui::EventFilter { horizontal_arrows: keep, vertical_arrows: keep, escape: keep, tab: false };
+            ui.memory_mut(|m| m.set_focus_lock_filter(button, keys));
+        }
         // Over everything, and after the view, which asks for it.
         items::menu(ui, |ui, on_item| menu::show(ui, &menu::context(self, on_item), &mut cmds));
         if !cmds.is_empty() {
@@ -685,6 +698,36 @@ mod tests {
     }
 
     #[test]
+    fn a_focused_button_leaves_the_view_its_keys() {
+        const NONE: Modifiers = Modifiers::NONE;
+        let focused = |w: &Window| w.app.ctx.memory(|m| m.focused());
+        let mut w = Window::new("tabbed", &["sub"]);
+        w.draw(Vec::new(), NONE);
+        w.press(NONE, Key::Tab);
+        let button = focused(&w);
+        assert!(button.is_some(), "Tab reaches the toolbar");
+        // The arrows and typing are still the view's, and the focus stays on the button.
+        w.press(NONE, Key::ArrowDown);
+        w.press(Modifiers::SHIFT, Key::ArrowDown);
+        assert_eq!((w.shown(), focused(&w)), (at("sub", &["deep", "f.txt"]), button));
+        w.type_text("d");
+        assert_eq!((w.shown(), focused(&w)), (at("sub", &["deep"]), button));
+        // So are the commands: Backspace is Back, not the button's.
+        w.run(Cmd::Open);
+        w.draw(Vec::new(), NONE);
+        w.press(NONE, Key::Backspace);
+        assert_eq!((w.shown(), focused(&w)), (at("sub", &["deep"]), button));
+        // Space presses the button, and selects nothing: the first stop is Up.
+        w.press(NONE, Key::Space);
+        assert_eq!((w.shown(), focused(&w)), (at("", &["sub"]), button));
+        // Escape lets go of the button first, then of the selection.
+        w.press(NONE, Key::Escape);
+        assert_eq!((focused(&w), w.shown()), (None, at("", &["sub"])));
+        w.press(NONE, Key::Escape);
+        assert_eq!(w.shown(), at("", &[]));
+    }
+
+    #[test]
     fn selecting_with_the_keys_the_filter_and_escape() {
         const NONE: Modifiers = Modifiers::NONE;
         const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
@@ -805,6 +848,21 @@ mod tests {
         let mut w = Window::new("again", &["sub/deep"]);
         std::thread::sleep(Duration::from_millis(200));
         let deep = w.home.join("sub/deep");
+        // The same while something holds the old folder open, a shell in it say: nothing tells of
+        // its end then, and reading it again finds the new one.
+        let held = fs::File::open(&deep).unwrap();
+        fs::remove_dir_all(&deep).unwrap();
+        fs::create_dir(&deep).unwrap();
+        w.app.run(Cmd::Reload);
+        w.wait(|app| app.pane.entries().is_empty());
+        // Until nothing more is told of the old folder's files: the next listing is the new one's doing.
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_millis(400));
+            w.app.receive();
+        }
+        fs::write(deep.join("in the new one"), "").unwrap();
+        w.wait(|app| app.pane.entries().len() == 1);
+        drop(held);
         // Deleted and made again before the window looks: as `rm -rf build && mkdir build` does.
         fs::remove_dir_all(&deep).unwrap();
         fs::create_dir(&deep).unwrap();

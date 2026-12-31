@@ -20,8 +20,9 @@ const CHANGES: u32 = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | l
 /// The folders to watch from now on, until the thread has taken them.
 type Wanted = Arc<Mutex<Option<Vec<PathBuf>>>>;
 
-// shortcut: a folder whose parent is renamed or moved is not told (inotify says so only of the folder itself), and neither
-// is a change in the instant between a listing and the watch being in place; Reload reads either again.
+// shortcut: a folder whose parent is renamed or moved is not told (inotify says so only of the folder itself), nor one
+// deleted while something holds it open, nor a change in the instant between a listing and the watch being in place;
+// Reload reads again, and `set` then finds the folder that is at the path now.
 pub struct Watcher {
     wanted: Wanted,
     /// Wakes the thread, and ends it when it is dropped. None if there is no thread.
@@ -127,27 +128,35 @@ fn run(mut inotify: std::fs::File, mut woken: PipeReader, wanted: &Wanted, on_ch
     }
 }
 
-/// Makes `folders` the ones watched. One that cannot be watched (it is not there, or no folder) is left out.
+/// Makes `folders` the ones watched. Each is asked for anew, one that is watched too: the folder
+/// at a path may be another by now (deleted and made again), and while something holds the old one
+/// open the kernel does not say that it ended. The same folder answers with the descriptor it has.
+/// One that cannot be watched now stays as it was: watched, if its permissions were only taken
+/// away, and else not at all (it is not there, or no folder).
 fn watch(fd: i32, watches: &mut HashMap<i32, Watch>, folders: Vec<PathBuf>) {
-    watches.retain(|&wd, w| {
-        w.paths.retain(|path| folders.contains(path));
-        if w.paths.is_empty() {
-            // SAFETY: no pointers are passed.
-            unsafe { libc::inotify_rm_watch(fd, wd) };
-        }
-        !w.paths.is_empty()
-    });
+    let mut wanted: HashMap<i32, Vec<PathBuf>> = HashMap::new();
     for path in folders {
-        if watches.values().any(|w| w.paths.contains(&path)) {
-            continue;
-        }
         let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else { continue };
         // SAFETY: `c_path` is a NUL-terminated string that lives through the call.
-        let wd = unsafe { libc::inotify_add_watch(fd, c_path.as_ptr(), CHANGES | libc::IN_ONLYDIR) };
-        if wd >= 0 {
-            // The descriptor of a folder that is watched already, by another path.
-            watches.entry(wd).or_insert(Watch { paths: Vec::new(), last: None, due: false }).paths.push(path);
+        let new = unsafe { libc::inotify_add_watch(fd, c_path.as_ptr(), CHANGES | libc::IN_ONLYDIR) };
+        let old = || watches.iter().find(|(_, w)| w.paths.contains(&path)).map(|(wd, _)| *wd);
+        let Some(wd) = Some(new).filter(|wd| *wd >= 0).or_else(old) else { continue };
+        // Two paths to one folder (a link) have one descriptor.
+        let paths = wanted.entry(wd).or_default();
+        if !paths.contains(&path) {
+            paths.push(path);
         }
+    }
+    watches.retain(|wd, _| {
+        let keep = wanted.contains_key(wd);
+        if !keep {
+            // SAFETY: no pointers are passed.
+            unsafe { libc::inotify_rm_watch(fd, *wd) };
+        }
+        keep
+    });
+    for (wd, paths) in wanted {
+        watches.entry(wd).or_insert(Watch { paths: Vec::new(), last: None, due: false }).paths = paths;
     }
 }
 
@@ -247,6 +256,24 @@ mod tests {
         fs::write(w.dir.join("b"), "").unwrap();
         assert_eq!((w.next(), w.count(300)), (Some(link.clone()), 0));
         fs::remove_file(&link).unwrap();
+    }
+
+    #[test]
+    fn a_folder_made_again_while_the_old_one_is_held_open() {
+        let w = Watched::new("held");
+        // As a shell whose working folder it is: the kernel says nothing of its end until that lets go.
+        let held = fs::File::open(&w.dir).unwrap();
+        fs::remove_dir(&w.dir).unwrap();
+        fs::create_dir(&w.dir).unwrap();
+        w.count(300);
+        w.set(vec![w.dir.clone()]); // as the window does whenever it reads the folder
+        fs::write(w.dir.join("a"), "").unwrap();
+        assert_eq!(w.next(), Some(w.dir.clone()), "the new folder is the one watched");
+        w.count(300);
+        drop(held);
+        assert_eq!(w.count(500), 0, "the old one's end is not this folder's");
+        fs::write(w.dir.join("b"), "").unwrap();
+        assert_eq!(w.next(), Some(w.dir.clone()));
     }
 
     #[test]

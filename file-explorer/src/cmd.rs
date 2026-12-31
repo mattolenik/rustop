@@ -42,7 +42,8 @@ pub enum Cmd {
     Filter,
     /// The menu of what is selected, or of the folder: at the focused item, for the keyboard.
     ContextMenu,
-    /// Back one level: the path field, then the filter, then the selection. (An open menu closes itself.)
+    /// Back one level: the path field, then the filter, then a button that has the keyboard, then
+    /// the selection. (An open menu closes itself.)
     Escape,
 }
 
@@ -80,16 +81,21 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
     })
 }
 
-/// Whether a key is the widget's that has the keyboard, and so no command. A button reached with
-/// Tab has the keys without Ctrl or Alt; a text field (`typing`) also has the Ctrl keys that egui's
-/// fields edit with. Escape and the function keys are never a widget's.
+/// Whether a key is the widget's that has the keyboard, and so no command. A text field (`typing`)
+/// has the keys without Ctrl or Alt, and the Ctrl keys that egui's fields edit with. A button
+/// reached with Tab has only what presses it and what leaves it: Enter, Space and Tab; every other
+/// key is a command or the view's, as if nothing had the keyboard. Escape and the function keys
+/// are never a widget's.
 pub fn for_widget(key: Key, mods: Modifiers, typing: bool) -> bool {
     use Key::*;
     if key == Escape || (F1..=F35).contains(&key) || mods.alt {
         return false;
     }
+    if !typing {
+        return !mods.ctrl && matches!(key, Enter | Space | Tab);
+    }
     let edits = matches!(key, A | C | H | K | U | V | W | X | Y | Z | ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Home | End | Backspace | Delete);
-    !mods.ctrl || (typing && edits)
+    !mods.ctrl || edits
 }
 
 #[cfg(test)]
@@ -103,9 +109,12 @@ mod tests {
         const ALT: Modifiers = Modifiers::ALT;
         // (the key, a text field's own, a focused button's own)
         for (key, mods, field, button) in [
-            (Key::Backspace, NONE, true, true),
-            (Key::Enter, NONE, true, true),
-            (Key::A, Modifiers::SHIFT, true, true),
+            (Key::Backspace, NONE, true, false), // Back, with a button focused
+            (Key::Enter, NONE, true, true),      // presses the button
+            (Key::Space, NONE, true, true),
+            (Key::A, Modifiers::SHIFT, true, false), // a letter for the view
+            (Key::Tab, NONE, true, true),
+            (Key::Tab, Modifiers::SHIFT, true, true),
             (Key::H, CTRL, true, false), // deletes a character in a field
             (Key::A, CTRL, true, false),
             (Key::Z, CTRL | Modifiers::SHIFT, true, false),
@@ -113,10 +122,12 @@ mod tests {
             (Key::L, CTRL, false, false),
             (Key::I, CTRL, false, false), // the filter, from the path field too
             (Key::Enter, CTRL, false, false),
-            (Key::Menu, NONE, true, true),
+            (Key::Menu, NONE, true, false),
             (Key::F10, Modifiers::SHIFT, false, false),
-            (Key::ArrowDown, NONE, true, true),
-            (Key::Space, NONE, true, true),
+            (Key::ArrowDown, NONE, true, false), // the view's
+            (Key::ArrowDown, Modifiers::SHIFT, true, false),
+            (Key::Home, NONE, true, false),
+            (Key::PageDown, NONE, true, false),
             (Key::Num0, CTRL, false, false),
             (Key::Plus, CTRL, false, false),
             (Key::ArrowLeft, ALT, false, false), // a word to egui, Back here

@@ -134,8 +134,8 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         }
     }
 
-    // The keys are the view's only while nothing else has the keyboard, and no menu is open.
-    if ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx()) && keys(ui, area, pane) {
+    // The keys are the view's unless a text field has the keyboard, or a menu is open.
+    if !ui.ctx().text_edit_focused() && !egui::Popup::is_any_open(ui.ctx()) && keys(ui, area, pane) {
         ui.data_mut(|d| d.insert_temp(by_keys, true));
         *scroll = Scroll::Focus;
         changed = true;
@@ -222,6 +222,8 @@ fn band_hits(band: Rect, drawn: &[Drawn]) -> Vec<usize> {
 /// The keys that move the focus and select, and typing a name. True if any did something.
 fn keys(ui: &egui::Ui, area: &Area, pane: &mut Pane) -> bool {
     let now = Instant::now();
+    // A button that Tab reached is pressed by Space.
+    let button = ui.memory(|m| m.focused().is_some());
     let mut any = false;
     ui.input(|i| {
         for event in &i.events {
@@ -230,7 +232,7 @@ fn keys(ui: &egui::Ui, area: &Area, pane: &mut Pane) -> bool {
                     if let Some(by) = arrow_steps(*key, area.columns, area.page) {
                         pane.step(by, Mods { ctrl: modifiers.ctrl, shift: modifiers.shift });
                         any = true;
-                    } else if *key == Key::Space && !pane.typing(now) {
+                    } else if *key == Key::Space && !button && !pane.typing(now) {
                         // After Ctrl with an arrow: the focused one on or off. In a name being typed it is a letter.
                         pane.toggle_focused();
                         any = true;
