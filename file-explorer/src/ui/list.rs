@@ -261,7 +261,7 @@ fn short_date(date: &str, today: &str) -> String {
 }
 
 /// A folder's path as it is typed: what is in the home folder from `~` on.
-fn folder_text(folder: &Path, home: &Path) -> String {
+pub(super) fn folder_text(folder: &Path, home: &Path) -> String {
     match folder.strip_prefix(home) {
         Ok(inside) if inside.as_os_str().is_empty() => "~".into(),
         Ok(inside) if home != Path::new("/") => format!("~/{}", inside.display()),

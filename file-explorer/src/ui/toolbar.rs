@@ -96,6 +96,15 @@ fn views(ui: &mut egui::Ui, pane: &Pane, cmds: &mut Vec<Cmd>) {
     }
 }
 
+fn select_id() -> egui::Id {
+    egui::Id::unique("file-explorer the path is to be selected")
+}
+
+/// Whether the path that is typed from now on is selected, all of it, as its field is drawn.
+pub fn select_location(ctx: &egui::Context, select: bool) {
+    ctx.data_mut(|d| d.insert_temp(select_id(), select));
+}
+
 /// The way to the place as buttons, or the path being typed.
 fn location(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<PathField>, inside: &mut Option<FoldersIn>, cmds: &mut Vec<Cmd>) {
     let Some(path) = location else {
@@ -128,6 +137,10 @@ fn location(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
     };
     frame::outline(ui);
     let (field, key) = path.show(ui);
+    if ui.data_mut(|d| d.remove_temp(select_id())) == Some(true) {
+        files::select_text(ui.ctx(), field.id, 0, path.text.chars().count());
+        ui.ctx().request_repaint();
+    }
     match key {
         Some(PathKey::Tab) => cmds.push(Cmd::Complete(path.text.clone())),
         Some(PathKey::Enter) => cmds.push(Cmd::GoTo(path.text.clone())),

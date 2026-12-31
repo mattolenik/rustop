@@ -68,3 +68,29 @@ fn a_row_of_the_list_is_one_thing_to_click() {
     }
     until(&mut w, "the folder is shown", |app| app.tabs.pane().place().folder().is_some_and(|folder| folder.ends_with("sub")));
 }
+
+#[test]
+fn ctrl_l_selects_the_path_which_is_typed_over() {
+    let mut w = Window::new("looks-path", &["sub"]);
+    let typed = |w: &Window| w.app.location.as_ref().map(|path| path.text.clone());
+    w.press(CTRL, Key::L);
+    assert_eq!(typed(&w).as_deref(), Some("~/sub/"), "with ~ for Home");
+    w.type_text("~/s");
+    assert_eq!(typed(&w).as_deref(), Some("~/s"), "only what was typed");
+    w.type_text("ub/deep");
+    w.press(NONE, Key::Enter);
+    until(&mut w, "the path is gone to", |app| app.location.is_none());
+    assert_eq!(w.shown(), at("sub/deep", &[]));
+    // An arrow first, and what is typed goes on from the folder; in Home the path is `~/`.
+    w.run(Cmd::Home);
+    w.press(CTRL, Key::L);
+    assert_eq!(typed(&w).as_deref(), Some("~/"));
+    w.press(NONE, Key::ArrowRight);
+    w.type_text("sub");
+    assert_eq!(typed(&w).as_deref(), Some("~/sub"));
+    // A path that is begun by typing it is not selected: the next letter follows the first.
+    w.press(NONE, Key::Escape);
+    w.type_text("/");
+    w.type_text("tmp");
+    assert_eq!(typed(&w).as_deref(), Some("/tmp"));
+}

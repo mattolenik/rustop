@@ -314,8 +314,9 @@ impl App {
             }
             Cmd::EditLocation => {
                 // A name that is not UTF-8 can't be typed.
-                let shown = self.tabs.pane().place().base().and_then(Path::to_str).unwrap_or("/").trim_end_matches('/');
-                self.edit_location(format!("{shown}/"));
+                let shown = self.tabs.pane().place().base().filter(|folder| folder.to_str().is_some()).map_or("/".into(), |folder| list::folder_text(folder, &self.roots.home));
+                // All of it selected, to be typed over; an arrow puts the caret at its end, to go on from the folder.
+                self.edit_location(format!("{}/", shown.trim_end_matches('/')), true);
             }
             Cmd::Go(place) => self.go(place),
             Cmd::GoTo(text) if text.is_empty() => self.location = None,
@@ -729,7 +730,9 @@ impl App {
         }
     }
 
-    fn edit_location(&mut self, text: String) {
+    /// `select`: all of it, as its field is drawn; else the caret is at its end.
+    fn edit_location(&mut self, text: String, select: bool) {
+        toolbar::select_location(&self.ctx, select);
         self.location = Some(PathField::open(&self.ctx, text));
     }
 
@@ -863,7 +866,7 @@ impl App {
         });
         cmds.into_iter().for_each(|cmd| self.obey(cmd));
         if let Some(path) = path {
-            self.edit_location(path);
+            self.edit_location(path, false);
         }
         side
     }
