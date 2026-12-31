@@ -121,9 +121,8 @@ fn arrows_in_the_columns_are_done_in_their_order() {
     let mut w = window("burst-columns");
     w.press(CTRL, Key::Num3);
     w.app.tabs.pane_mut().click(0, Default::default());
-    w.draw(Vec::new(), NONE);
-    w.settle();
-    w.draw(Vec::new(), NONE);
+    // Until the column of `sub` is listed, which `settle` does not wait for: keys that come before that choose nothing in it.
+    columns(&mut w);
     burst(&mut w, vec![key(Key::ArrowRight, NONE), key(Key::ArrowDown, NONE)]);
     assert_eq!(w.shown(), at("sub", &["f.txt"]));
 }
