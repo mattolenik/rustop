@@ -85,8 +85,9 @@ pub enum Cmd {
     QuickLook,
     /// Gives the toolbar's search field the keyboard.
     Search,
-    /// Looks for this under the folder shown: in the names, or in the files (true). Empty: back to the folder.
-    SearchFor(String, bool),
+    /// Looks for this text under the folder that the pane shows, in the names and, with `contents`, in the files too.
+    /// Empty: back to the folder. Nothing if the pane is gone or shows another place than `from` by now.
+    SearchFor { pane: u64, from: Place, text: String, contents: bool },
     GroupBy(GroupBy),
     /// The folder that the one selected thing is in, with it selected there.
     OpenContaining,

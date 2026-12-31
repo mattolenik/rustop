@@ -240,7 +240,7 @@ impl Pane {
             self.others.clear();
         }
         if self.place == Place::Recent {
-            self.sort = Sort { key: SortKey::Modified, descending: true, ..self.sort };
+            self.sort = Sort { key: SortKey::Deleted, descending: true, ..self.sort }; // last used first
         }
     }
 
@@ -443,6 +443,7 @@ impl Pane {
         self.filter.clear();
         self.typed = None;
         self.counts.clear();
+        self.counting.clear(); // a search is not `loaded`, which does it for a folder
         self.select_none();
         (self.focus, self.anchor) = (None, None);
         self.arrange(Some(Vec::new()), false);

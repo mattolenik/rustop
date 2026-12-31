@@ -50,13 +50,16 @@ enum When {
     /// By itself: among files of many folders, and in the Trash.
     Gathered,
     Trashed,
+    /// In Recent.
+    Used,
 }
 
 /// From left to right: where there is no room for all, the last go first.
-const COLUMNS: [Column; 9] = [
+const COLUMNS: [Column; 10] = [
     Column { title: "Location", key: SortKey::Location, width: 220.0, when: When::Gathered },
     Column { title: "From", key: SortKey::Location, width: 220.0, when: When::Trashed },
     Column { title: "Deleted", key: SortKey::Deleted, width: 104.0, when: When::Trashed },
+    Column { title: "Used", key: SortKey::Deleted, width: 104.0, when: When::Used },
     // Room for `200000 items`.
     Column { title: "Size", key: SortKey::Size, width: 86.0, when: When::AtFirst },
     Column { title: "Modified", key: SortKey::Modified, width: 104.0, when: When::AtFirst },
@@ -103,6 +106,7 @@ fn shown(saved: &Saved, place: &Place) -> Vec<(&'static Column, f32)> {
         When::AtFirst | When::Chosen => chosen && width_of(saved, c.title).is_some(),
         When::Gathered => matches!(place, Place::Search { .. } | Place::Recent),
         When::Trashed => *place == Place::Trash,
+        When::Used => *place == Place::Recent,
     };
     COLUMNS.iter().filter(|c| on(c)).map(|c| (c, width_of(saved, c.title).unwrap_or(c.width))).collect()
 }
@@ -380,7 +384,7 @@ mod tests {
         assert_eq!(titles(&shown(&saved, &folder())), "Size Modified Kind");
         assert_eq!(titles(&shown(&saved, &Place::Trash)), "From Deleted Size Modified Kind");
         let search = Place::Search { root: "/".into(), text: "x".into(), contents: false };
-        assert_eq!([titles(&shown(&saved, &Place::Recent)), titles(&shown(&saved, &search))], ["Location Size Modified Kind"; 2]);
+        assert_eq!([titles(&shown(&saved, &Place::Recent)), titles(&shown(&saved, &search))], ["Location Used Size Modified Kind", "Location Size Modified Kind"]);
         toggle(&mut saved, "Owner");
         toggle(&mut saved, "Created");
         toggle(&mut saved, "Size");

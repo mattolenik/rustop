@@ -441,13 +441,13 @@ Decisions: the search
 - **A search is the pane's** (`Pane::search`: a number and the `Search`): dropped, and so stopped, by `Pane::arrive` and with the pane. Everything found comes with the number, and `App::searched` drops what is of no pane's present search (a batch just after `stop()`).
 - `App::list` begins a search only where the pane has none: going to another tab and back, or reading the pane beside it, leaves it as it is. Reload and Ctrl+H begin it again (`Pane::again`; whether hidden files are looked at is said at the start), and so does coming back to it with Back. A search in a tab that is not shown goes on.
 - **Order: entries are added as they come (the nearest first), without headings, and put in order and in groups once, when the search ends.** An order chosen meanwhile sorts what is there; what comes later stands after it until the end. What is selected stays selected, and in view.
-- **The field**: 250 ms without a key, Enter, or a click elsewhere begins the search. Another text takes the place of the search shown, without a step of the history. Emptying it, Escape (in the field, or in the view after the filter) go back to where the search was begun, with what was selected there; Forward finds again. From Recent or the Trash, which have no folder, Home is searched. A window with less than 480 px at the toolbar's right (about 640 px wide) has the icon; the field then opens in the location's place until Enter, Escape or a click elsewhere.
-- **Contents** is a check box beside the field while the field is in use, and absent without `rg` (looked up once, on a thread). It finds files with the text in them *in place of* names, as `search.rs` does; a new search is for names again.
+- **The field**: 250 ms without a key, Enter, or a click elsewhere begins the search, and so do the keys that go to another pane or tab. It begins in the pane it was typed for (`Cmd::SearchFor` names that and its place), in a tab no longer shown once that is shown again; not if that pane is gone or shows another place by then, as after a click on Up. Another text takes the place of the search shown, without a step of the history. Emptying it, Escape (in the field, or in the view after the filter) go back to where the search was begun, with what was selected there; Forward finds again. From Recent or the Trash, which have no folder, Home is searched. A window with less than 480 px at the toolbar's right (about 640 px wide) has the icon; the field then opens in the location's place until Enter, Escape or a click elsewhere.
+- **Contents** is a check box beside the field while the field is in use, and absent without `rg` (looked up once, on a thread). It adds the files with the text in them to those with it in their names: `search.rs` runs both walks and hands over each path once. If either fails, that is what is said, beside what the other found. A new search is for names alone again.
 - The status row: "Searching… 148 items", then the count, with "more than 10 000 were found…" beside it. A search that fails with nothing found has its reason in the view.
 - "Open containing folder" is for one selected item, in a search and in Recent.
 
 Decisions: places that are no folder (a search, Recent, the Trash)
-- **They begin as a list, in an order of their own, and leaving restores the folders' view and order** (`Pane::dress`). The icon view can be chosen there. The column view can't: its button is greyed and Ctrl+3 does nothing. Recent begins with the newest Modified, which is the file's own time; which 200 files there are goes by when they were used.
+- **They begin as a list, in an order of their own, and leaving restores the folders' view and order** (`Pane::dress`). The icon view can be chosen there. The column view can't: its button is greyed and Ctrl+3 does nothing. Recent begins with the file used last, in a column Used: that time is `Entry::deleted`, the Trash's "when", and the order is `SortKey::Deleted`. Modified is the file's own. The 200 are of those that still exist.
 - What acts on "the folder shown" there: Ctrl+D adds only a selected folder (greyed in the ⋯ menu without one); Up leads from a search to the folder searched, and is off in Recent and the Trash; a typed path starts at the folder searched, else at Home. They are not watched, nor kept in the session. Reload reads Recent again.
 - The Location column writes the home folder as `~`. A path too long for it loses its end; the column can be made wider.
 
@@ -458,7 +458,7 @@ Decisions: groups
 - For the merge, Group by and Search… are at the end of the ⋯ menu; Group by belongs beside Sort by.
 
 Interfaces beyond the plan, or changed
-- `Cmd::{Search, SearchFor(text, contents), GroupBy, OpenContaining}`. `ui/search.rs`: `Searches`, `Field`. `toolbar::show` takes the field.
+- `Cmd::{Search, SearchFor { pane, from, text, contents }, GroupBy, OpenContaining}`. `ui/search.rs`: `Searches`, `Field`. `toolbar::show` takes the field.
 - `Pane::{again, found, ended, searching, remark}`; `Pane::loading` is true for as long as a search runs. `Place::base` (the folder shown, or the one searched). `recent::list(xbel)`. `apps::installed` is public.
 - `rustop-common`: `dialog::files::select_text` is public.
 
@@ -466,7 +466,7 @@ For the merge with Task 9: what a job renames, trashes or deletes stays in a sea
 
 Limits
 - Enter on a file does nothing yet (`Cmd::Open` is Task 13's).
-- A Recent file on a mount that hangs holds up the listings.
+- `shortcut:` a Recent file on a mount that hangs holds up the listings.
 - Up to 10 000 results are put in order on the UI's thread, once.
 
 Looked at off screen, dark and light: names under `/usr/share` (8 820 in under a second) and `/` (streaming, the limit, Escape: CPU 0), contents with the real `rg`, Recent from a sample, each grouping in the list and the icon view, at 5120 px, 1300, 700 and 560 px. 100 MB, 0 % idle with results shown.

@@ -1,8 +1,8 @@
-//! Walking a folder for names, or for text in files. It runs on threads of its own.
+//! Walking a folder for names, and for text in files too if that is asked. It runs on threads of its own.
 //! Both look at the same files, whatever a `.gitignore` says. Text in a binary file is not found: `rg`
 //! gives up on a file as it meets a NUL in it.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
@@ -62,30 +62,36 @@ impl Drop for Search {
     }
 }
 
-/// Looks under `root` for names that pass `text` as the filter does, or for files with `text` in them. Links are
-/// never followed; hidden names are passed over unless `hidden`. `done` comes once, last, with what there is to
-/// say: why it failed, or that there is more.
+/// Looks under `root` for names that pass `text` as the filter does and, with `contents`, for files with `text` in
+/// them too; what is both comes once. Links are never followed; hidden names are passed over unless `hidden`. `done`
+/// comes once, last, with what there is to say: why either of the two failed, or else that there is more.
 pub fn start(root: PathBuf, text: String, contents: bool, hidden: bool, found: impl Fn(Vec<Entry>) + Send + 'static, done: impl Fn(Option<String>) + Send + 'static) -> Search {
     let shared = Arc::new(Shared::default());
     let (send, entries) = sync_channel(BATCH);
-    let looking = shared.clone();
-    std::thread::spawn(move || {
-        let looked = if contents { in_files(&root, rg(&root, &text, hidden), &looking, &send) } else { in_names(&root, &text, hidden, &looking, &send) };
-        if let Err(why) = looked {
-            let _ = send.send(Err(why));
-        }
-    });
+    for contents in std::iter::once(false).chain(contents.then_some(true)) {
+        let (root, text, looking, send) = (root.clone(), text.clone(), shared.clone(), send.clone());
+        std::thread::spawn(move || {
+            let looked = if contents { in_files(&root, rg(&root, &text, hidden), &looking, &send) } else { in_names(&root, &text, hidden, &looking, &send) };
+            if let Err(why) = looked {
+                let _ = send.send(Err(why));
+            }
+        });
+    }
+    drop(send); // the last of the two to end ends it
     let search = Search(shared.clone());
     std::thread::spawn(move || {
-        let (mut batch, mut total, mut due) = (Vec::new(), 0, Instant::now() + EVERY);
-        let say = loop {
+        let (mut batch, mut seen, mut due) = (Vec::new(), HashSet::new(), Instant::now() + EVERY);
+        let mut failed = None;
+        let more = loop {
             match entries.recv_timeout(due.saturating_duration_since(Instant::now())) {
-                Ok(Ok(_)) if total == MAX => break Some("more than 10 000 were found, and only the first are shown".into()),
+                Ok(Ok(entry)) if seen.contains(&entry.path) => {}
+                Ok(Ok(_)) if seen.len() == MAX => break Some("more than 10 000 were found, and only the first are shown".into()),
                 Ok(Ok(entry)) => {
-                    total += 1;
+                    seen.insert(entry.path.clone());
                     batch.push(entry);
                 }
-                Ok(Err(why)) => break Some(why),
+                // The other may still find something.
+                Ok(Err(why)) => failed = failed.or(Some(why)),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break None,
             }
@@ -106,7 +112,7 @@ pub fn start(root: PathBuf, text: String, contents: bool, hidden: bool, found: i
             found(batch);
         }
         shared.end();
-        done(say);
+        done(failed.or(more));
     });
     search
 }
@@ -336,9 +342,31 @@ mod tests {
         t.file("needle.*", "nothing");
         let odd = OsStr::from_bytes(b"-\xff\n%");
         t.file(odd, "needle.*");
-        // As it is written, not as a pattern.
-        assert_eq!(paths(&t.0, "needle.*", true, false), [Path::new(odd), Path::new("a")]);
+        // As it is written, not as a pattern; in a name it is one, and that file is found by its name alone.
+        assert_eq!(paths(&t.0, "needle.*", true, false), [Path::new(odd), Path::new("a"), Path::new("needle.*")]);
         is(paths(&t.0, "--files", true, false), &[]);
+    }
+
+    #[test]
+    fn names_and_contents_each_once() {
+        if no_rg() {
+            return;
+        }
+        let t = Dir::new("both");
+        t.file("plan.txt", "nothing");
+        t.file("sub/notes", "the plan");
+        t.file("sub/plan of it", "a plan");
+        t.file("other", "nothing");
+        is(paths(&t.0, "plan", true, false), &["plan.txt", "sub/notes", "sub/plan of it"]);
+        is(paths(&t.0, "plan", false, false), &["plan.txt", "sub/plan of it"]);
+        // What `rg` can't look for is said beside what the names gave.
+        t.file("a\nb", "");
+        let (_search, heard) = begin(&t.0, "a\nb", true, false);
+        let (all, say) = end(&heard);
+        assert!(all.len() == 1 && say.as_ref().is_some_and(|say| say.contains("not allowed")), "{say:?}");
+        // A folder that is not there fails both, and is said once.
+        let (_search, heard) = begin(&t.0.join("gone"), "plan", true, false);
+        assert!(end(&heard).1.unwrap().contains("No such file"));
     }
 
     #[test]

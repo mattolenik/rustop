@@ -19,6 +19,7 @@ pub enum SortKey {
     Kind,
     /// The folder it is in; in the Trash, the one it was in.
     Location,
+    /// In Recent, when it was last used.
     Deleted,
     Permissions,
     Owner,

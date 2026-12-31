@@ -328,7 +328,7 @@ impl App {
                 self.location = None;
                 self.field.focus(&self.ctx, self.tabs.pane());
             }
-            Cmd::SearchFor(text, contents) => self.search(text, contents),
+            Cmd::SearchFor { pane, from, text, contents } => self.search(pane, &from, text, contents),
             Cmd::GroupBy(by) => {
                 let pane = self.tabs.pane_mut();
                 pane.set_group(by);
@@ -352,7 +352,8 @@ impl App {
             pane.set_filter("");
             return self.describe_kinds();
         }
-        if self.leave_search() || typing {
+        let id = pane.id();
+        if self.leave_search(id) || typing {
             return;
         }
         let pane = self.tabs.pane_mut();
@@ -427,10 +428,10 @@ impl App {
     }
 
     /// Another pane has the focus: the path being typed was the other one's, and so was the
-    /// keyboard, whatever had it.
+    /// keyboard, whatever had it. What was typed to be searched for is, there.
     fn elsewhere(&mut self) {
         self.location = None;
-        self.field = Default::default();
+        self.leave_field();
         if let Some(widget) = self.ctx.memory(|m| m.focused()) {
             self.ctx.memory_mut(|m| m.surrender_focus(widget));
         }
@@ -743,7 +744,8 @@ impl App {
         // Tab goes from one pane into the other: the pane's focus follows the keyboard.
         if let Some(i) = self.pane_with_keyboard(ui.layer_id()).filter(|i| *i != self.tabs.shown().focused) {
             self.tabs.focus_pane(i);
-            (self.location, self.field) = (None, Default::default());
+            self.location = None;
+            self.leave_field();
             ui.ctx().request_repaint(); // the toolbar and the headers were drawn before
         }
         if self.panes.len() > 1 {

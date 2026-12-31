@@ -189,7 +189,7 @@ fn nothing(pane: &Pane) -> Option<String> {
     match pane.place() {
         _ if !pane.filter().is_empty() => Some(format!("No names contain “{}”", pane.filter())),
         Place::Search { text, contents: false, .. } => Some(format!("No names contain “{text}”")),
-        Place::Search { text, .. } => Some(format!("No files have “{text}” in them")),
+        Place::Search { text, .. } => Some(format!("No names or files contain “{text}”")),
         Place::Recent => Some("No recent files".into()),
         _ => None,
     }

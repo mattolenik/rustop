@@ -20,9 +20,16 @@ fn status(w: &Window) -> String {
     status::text(w.app.tabs.pane())
 }
 
-/// As long as nothing is to be typed for a search to begin, and until it has ended.
+/// As if it were typed in the pane with the focus.
+fn look_for(w: &mut Window, text: &str) {
+    let pane = w.app.tabs.pane();
+    let cmd = Cmd::SearchFor { pane: pane.id(), from: pane.place().clone(), text: text.into(), contents: false };
+    w.run(cmd);
+}
+
+/// As long as nothing is to be typed for a search to begin (the field goes by the frames' time), and until it has ended.
 fn pause(w: &mut Window) {
-    std::thread::sleep(Duration::from_millis(260));
+    w.time += 0.25;
     w.draw(Vec::new(), NONE);
     w.settle();
     w.draw(Vec::new(), NONE);
@@ -61,7 +68,7 @@ fn a_search_from_the_field() {
     assert_eq!(w.shown().0, "");
     // From Recent, which has no folder, Home is searched, and Escape goes back there.
     w.run(Cmd::Go(Place::Trash));
-    w.run(Cmd::SearchFor("tx".into(), false));
+    look_for(&mut w, "tx");
     assert_eq!(place(&w), &search(&w, "tx"));
     w.run(Cmd::Escape);
     assert_eq!(place(&w), &Place::Trash);
@@ -82,11 +89,11 @@ fn what_comes_from_a_search_that_was_left_is_dropped() {
         w.app.searches.send(number, new);
         w.app.receive();
     };
-    w.run(Cmd::SearchFor("f.txt".into(), false));
+    look_for(&mut w, "f.txt");
     let first = number(&w).unwrap();
     late(&mut w, first);
     assert_eq!(w.names(), ["f.txt", "late"], "its own");
-    w.run(Cmd::SearchFor("a.txt".into(), false));
+    look_for(&mut w, "a.txt");
     late(&mut w, first);
     assert_eq!(w.names(), ["a.txt"]);
     let second = number(&w).unwrap();
@@ -103,7 +110,7 @@ fn what_comes_from_a_search_that_was_left_is_dropped() {
 #[test]
 fn when_a_search_is_begun_again() {
     let mut w = Window::new("search-again", &["sub"]);
-    w.run(Cmd::SearchFor("ot".into(), false));
+    look_for(&mut w, "ot");
     assert_eq!(w.names(), Vec::<String>::new());
     let first = number(&w);
     w.run(Cmd::ToggleHidden);
@@ -118,7 +125,7 @@ fn when_a_search_is_begun_again() {
     assert_eq!((number(&w), w.names()), (second, vec![".dot".into()]));
     // Coming back to it does, also in one step from itself to itself.
     w.run(Cmd::Up);
-    w.run(Cmd::SearchFor("ot".into(), false));
+    look_for(&mut w, "ot");
     w.run(Cmd::Jump(-2));
     assert_eq!(w.names(), [".dot"]);
 }
@@ -145,10 +152,12 @@ fn the_field_folds_in_a_narrow_window() {
 #[test]
 fn a_search_in_files() {
     if !apps::installed("rg") {
+        eprintln!("skipped: rg is not installed");
         return;
     }
     let mut w = Window::new("contents", &[]);
     fs::write(w.home.join("sub/f.txt"), "some a.txt here").unwrap();
+    fs::write(w.home.join("a.txt"), "a.txt itself").unwrap();
     while !crate::ui::search::contents_offered() {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -158,13 +167,13 @@ fn a_search_in_files() {
     pause(&mut w);
     assert_eq!(w.names(), ["a.txt"]);
     w.click("Contents", PointerButton::Primary, NONE);
-    assert_eq!((w.names(), w.app.ctx.text_edit_focused()), (vec!["f.txt".to_string()], true), "and the field has the keyboard again");
+    assert_eq!((w.names(), w.app.ctx.text_edit_focused()), (vec!["a.txt".to_string(), "f.txt".into()], true), "each once, and the field has the keyboard again");
     w.type_text("xt"); // it holds for what is typed on
     pause(&mut w);
     assert!(matches!(place(&w), Place::Search { contents: true, text, .. } if text == "a.txt"), "{:?}", place(&w));
     w.press(NONE, Key::Escape);
     w.run(Cmd::Search);
-    w.find("Contents");
+    assert!(w.find("Contents").is_some());
     w.type_text("a.t");
     pause(&mut w);
     assert_eq!(w.names(), ["a.txt"], "a new search is for names");
@@ -180,33 +189,36 @@ fn places_that_are_no_folder_have_a_view_and_an_order_of_their_own() {
         }
     }
     let mut w = Window::new("recent", &["sub"]);
-    let mark = |name: &str| format!("<bookmark href='file://{}/{name}' modified='2026-01-01T00:00:00Z'/>", w.home.display());
-    fs::write(w.home.join("xbel"), ["a.txt", "gone", "sub/f.txt"].map(mark).concat()).unwrap();
+    let mark = |(name, day)| format!("<bookmark href='file://{}/{name}' modified='2026-01-0{day}T00:00:00Z'/>", w.home.display());
+    fs::write(w.home.join("xbel"), [("sub/f.txt", 1), ("gone", 2), ("a.txt", 3)].map(mark).concat()).unwrap();
+    // The older file is the one used last.
     let old = fs::File::options().write(true).open(w.home.join("a.txt")).unwrap();
     old.set_modified(std::time::SystemTime::now() - Duration::from_secs(90_000)).unwrap();
     (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), recent);
     let look = |w: &Window| (w.app.tabs.pane().view, w.app.tabs.pane().sort().key);
     w.press(CTRL, Key::Num3);
     w.run(Cmd::Go(Place::Recent));
-    assert_eq!((w.names(), look(&w)), (vec!["f.txt".into(), "a.txt".into()], (View::List, SortKey::Modified)));
+    assert_eq!((w.names(), look(&w)), (vec!["a.txt".into(), "f.txt".into()], (View::List, SortKey::Deleted)));
+    assert!(w.find("Used").is_some() && w.find("Deleted").is_none());
     w.press(CTRL, Key::Num3);
     assert_eq!(look(&w).0, View::List, "columns are of folders");
     // What is chosen there is for as long as it is shown.
     w.run(Cmd::SortBy(SortKey::Name));
+    w.run(Cmd::SortBy(SortKey::Name));
     w.run(Cmd::SetView(View::Icons));
-    assert_eq!(w.names(), ["a.txt", "f.txt"]);
+    assert_eq!(w.names(), ["f.txt", "a.txt"]);
     w.run(Cmd::Reload);
     assert_eq!(look(&w), (View::Icons, SortKey::Name));
     // To the folder of what is selected there.
     let items = |w: &Window, on_item| menu::context(&w.app, on_item).iter().any(|item| matches!(item, menu::MenuItem::Cmd { cmd: Cmd::OpenContaining, enabled: true, .. }));
     assert!(!items(&w, true), "nothing is selected");
-    w.app.tabs.pane_mut().click(1, Default::default());
+    w.app.tabs.pane_mut().click(0, Default::default());
     assert!(items(&w, true) && !items(&w, false));
     w.run(Cmd::OpenContaining);
     assert_eq!((w.shown(), look(&w)), (at("sub", &["f.txt"]), (View::Columns, SortKey::Name)));
     assert!(!items(&w, true));
     w.run(Cmd::OpenTab(Place::Recent));
-    assert_eq!(look(&w), (View::List, SortKey::Modified));
+    assert_eq!(look(&w), (View::List, SortKey::Deleted));
 }
 
 #[test]
@@ -219,7 +231,7 @@ fn groups_have_their_kinds_described() {
     assert!(w.app.described.contains(&text));
     // Of what a search finds too, once it has ended.
     w.app.described.remove(&text);
-    w.run(Cmd::SearchFor("f.txt".into(), false));
+    look_for(&mut w, "f.txt");
     assert!(w.app.described.contains(&text));
 }
 
@@ -291,4 +303,50 @@ fn groups_in_the_icon_view() {
     }
     w.press(NONE, Key::ArrowUp);
     assert_eq!(w.shown(), at("sub", &["f.txt"]));
+}
+
+#[test]
+fn what_is_typed_is_searched_for_where_it_was_typed() {
+    let mut w = Window::new("typed-where", &["sub"]);
+    let sub = Place::Folder(w.home.join("sub"));
+    let in_sub = |text: &str| Place::Search { root: sub.folder().unwrap().into(), text: text.into(), contents: false };
+    w.run(Cmd::OpenTab(Place::Folder(w.home.clone())));
+    w.run(Cmd::PreviousTab);
+    // Another tab, before the search has begun: not that one's folder is searched.
+    w.press(CTRL, Key::F);
+    w.type_text("f");
+    w.click("Home", PointerButton::Primary, NONE); // the tab's name comes first
+    assert_eq!((w.app.tabs.active(), place(&w).folder()), (1, Some(&*w.home)));
+    pause(&mut w);
+    assert_eq!(place(&w).folder(), Some(&*w.home));
+    w.run(Cmd::PreviousTab);
+    assert_eq!((place(&w), w.names()), (&in_sub("f"), vec!["f.txt".to_string()]));
+    // Up at once: what was typed was for the folder left.
+    w.run(Cmd::Escape);
+    w.press(CTRL, Key::F);
+    w.type_text("f");
+    w.click("Up (Alt+Up)", PointerButton::Primary, NONE);
+    pause(&mut w);
+    assert_eq!(w.shown(), at("", &["sub"]));
+    // The other pane: the search begins in the one it was typed for.
+    w.run(Cmd::Back);
+    w.run(Cmd::Split);
+    w.press(CTRL, Key::F);
+    w.type_text("f");
+    let other = w.app.panes[1].center();
+    w.click_at(other, PointerButton::Primary, NONE);
+    let places: Vec<&Place> = w.app.tabs.shown().panes.iter().map(Pane::place).collect();
+    assert_eq!((w.app.tabs.shown().focused, places), (1, vec![&in_sub("f"), &sub]));
+    assert_eq!(w.app.tabs.shown().panes[0].entries().len(), 1);
+}
+
+#[test]
+fn folders_found_again_are_counted_again() {
+    let mut w = Window::new("counted-again", &[]);
+    look_for(&mut w, "sub");
+    for _ in 0..2 {
+        w.draw(Vec::new(), NONE);
+        w.wait(|app| app.tabs.pane().items(&app.roots.home.join("sub")).is_some());
+        w.run(Cmd::Reload);
+    }
 }

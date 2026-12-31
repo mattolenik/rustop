@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui::{self, Align, Key, Layout, vec2};
 use rustop_common::dialog::files::{arrow, select_text};
@@ -18,8 +18,8 @@ use crate::place::Place;
 /// With less room than this at the toolbar's right the field is only its icon, until it is asked for.
 pub const NARROW: f32 = 480.0;
 const WIDTH: f32 = 180.0;
-/// How long nothing is typed before the search begins.
-const PAUSE: Duration = Duration::from_millis(250);
+/// For so many seconds nothing is typed before the search begins.
+const PAUSE: f64 = 0.25;
 
 enum Heard {
     Found(Vec<Entry>),
@@ -80,12 +80,21 @@ pub fn contents_offered() -> bool {
     RG.get() == Some(&true)
 }
 
+/// What is typed and not looked for yet.
+struct Typed {
+    text: String,
+    /// By egui's clock.
+    since: f64,
+    /// For which pane, and what that showed.
+    pane: u64,
+    from: Place,
+}
+
 /// The field in the toolbar. It shows what the pane with the focus searches for, or what is typed.
 #[derive(Default)]
 pub struct Field {
-    /// What is typed and not looked for yet, and since when.
-    typed: Option<(String, Instant)>,
-    /// To look in the files. Of a search that is shown its own counts.
+    typed: Option<Typed>,
+    /// To look in the files too. Of a search that is shown its own counts.
     contents: bool,
     /// In a narrow window: it is shown, in place of the location.
     pub open: bool,
@@ -99,9 +108,9 @@ fn field_id() -> egui::Id {
     egui::Id::unique("file-explorer search")
 }
 
-/// What the pane searches for, and whether in the files.
-fn searched(pane: &Pane) -> Option<(&str, bool)> {
-    match pane.place() {
+/// What a search is for, and whether in the files too.
+fn searched(place: &Place) -> Option<(&str, bool)> {
+    match place {
         Place::Search { text, contents, .. } => Some((text, *contents)),
         _ => None,
     }
@@ -111,9 +120,24 @@ impl Field {
     /// Gives it the keyboard, with all that is in it selected.
     pub fn focus(&mut self, ctx: &egui::Context, pane: &Pane) {
         self.open = true;
-        let text = self.typed.as_ref().map(|(text, _)| text.as_str()).or(searched(pane).map(|(text, _)| text)).unwrap_or_default();
+        let text = self.text(pane);
         select_text(ctx, field_id(), 0, text.chars().count());
         ctx.memory_mut(|m| m.request_focus(field_id()));
+    }
+
+    fn text<'a>(&'a self, pane: &'a Pane) -> &'a str {
+        self.typed.as_ref().map(|typed| typed.text.as_str()).or(searched(pane.place()).map(|(text, _)| text)).unwrap_or_default()
+    }
+
+    fn contents(&self, place: &Place) -> bool {
+        searched(place).map_or(self.contents, |(_, contents)| contents)
+    }
+
+    /// The search for what is typed, at once.
+    fn pending(&mut self) -> Option<Cmd> {
+        let Typed { text, pane, from, .. } = self.typed.take()?;
+        let contents = self.contents(&from);
+        Some(Cmd::SearchFor { pane, from, text, contents })
     }
 
     /// Takes the keyboard from it, and drops what was typed since the last search. False if it had neither.
@@ -136,10 +160,8 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, field: &mut Field, fill: bool, cmds:
     if std::mem::take(&mut field.back) {
         ui.memory_mut(|m| m.request_focus(field_id()));
     }
-    let shown = searched(pane);
-    let mut text = field.typed.as_ref().map(|(text, _)| text.as_str()).or(shown.map(|(text, _)| text)).unwrap_or_default().to_owned();
-    let was = shown.map_or(field.contents, |(_, contents)| contents);
-    let mut contents = was;
+    let mut text = field.text(pane).to_owned();
+    let mut contents = field.contents(pane.place());
     let used = fill || !text.is_empty() || ui.memory(|m| m.has_focus(field_id()) || field.switch.is_some_and(|id| m.has_focus(id)));
     let switch = used && RG.get() == Some(&true);
 
@@ -155,7 +177,7 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, field: &mut Field, fill: bool, cmds:
     let check = |ui: &mut egui::Ui, contents: &mut bool| switch.then(|| {
         ui.scope(|ui| {
             frame::outline(ui);
-            ui.checkbox(contents, "Contents").on_hover_text("Find files with this text in them, not in their names")
+            ui.checkbox(contents, "Contents").on_hover_text("Find files with this text in them too, not only in their names")
         })
         .inner
     });
@@ -173,7 +195,7 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, field: &mut Field, fill: bool, cmds:
 
     field.switch = checked.as_ref().map(|checked| checked.id);
     if typed.changed() {
-        field.typed = Some((text.clone(), Instant::now()));
+        field.typed = Some(Typed { text: text.clone(), since: ui.input(|i| i.time), pane: pane.id(), from: pane.place().clone() });
     }
     let entered = typed.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     let switched = checked.is_some_and(|checked| checked.clicked());
@@ -182,17 +204,17 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, field: &mut Field, fill: bool, cmds:
         field.contents = contents;
         field.back = true;
         ui.ctx().request_repaint();
-    }
-    if let Some((_, since)) = &field.typed {
-        let wait = PAUSE.saturating_sub(since.elapsed());
-        if text.is_empty() || switched || entered || left || wait.is_zero() {
-            field.typed = None;
-            cmds.push(Cmd::SearchFor(text, contents));
-        } else {
-            ui.ctx().request_repaint_after(wait);
+        field.typed = None;
+        if !text.is_empty() {
+            cmds.push(Cmd::SearchFor { pane: pane.id(), from: pane.place().clone(), text, contents });
         }
-    } else if switched && !text.is_empty() {
-        cmds.push(Cmd::SearchFor(text, contents));
+    } else if let Some(typed) = &field.typed {
+        let wait = typed.since + PAUSE - ui.input(|i| i.time);
+        if typed.text.is_empty() || entered || left || wait <= 0.0 {
+            cmds.extend(field.pending());
+        } else {
+            ui.ctx().request_repaint_after(Duration::from_secs_f64(wait));
+        }
     }
     if entered || left {
         field.open = false;
@@ -200,15 +222,32 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, field: &mut Field, fill: bool, cmds:
 }
 
 impl App {
-    pub(super) fn search(&mut self, text: String, contents: bool) {
+    /// What was typed is searched for where it was typed, and the field is another pane's.
+    pub(super) fn leave_field(&mut self) {
+        let pending = self.field.pending();
+        self.field = Default::default();
+        if let Some(cmd) = pending {
+            self.run(cmd);
+        }
+    }
+
+    /// The pane shows another place: it is read, now if the tab is shown, and else once it is.
+    fn went(&mut self, id: u64) {
+        if self.tabs.pane().id() == id { self.arrived() } else { self.list(Pane::loading) }
+    }
+
+    pub(super) fn search(&mut self, id: u64, from: &Place, text: String, contents: bool) {
+        let focused = self.tabs.pane().id() == id;
+        let Some(pane) = self.tabs.panes_mut().find(|pane| pane.id() == id && pane.place() == from) else { return };
         if text.is_empty() {
-            self.leave_search();
-            // Another text may be typed next.
-            let open = self.ctx.memory(|m| m.has_focus(field_id()));
-            self.field = Field { contents, open, ..Default::default() };
+            self.leave_search(id);
+            if focused {
+                // Another text may be typed next.
+                let open = self.ctx.memory(|m| m.has_focus(field_id()));
+                self.field = Field { contents, open, ..Default::default() };
+            }
             return;
         }
-        let pane = self.tabs.pane_mut();
         let root = pane.place().base().unwrap_or(&self.roots.home).to_owned();
         let place = Place::Search { root, text, contents };
         match pane.place() {
@@ -216,19 +255,19 @@ impl App {
             Place::Search { .. } => pane.again(place),
             _ => pane.go(place),
         }
-        self.arrived();
+        self.went(id);
     }
 
-    /// Back to where the search was begun, if one is shown.
-    pub(super) fn leave_search(&mut self) -> bool {
-        let pane = self.tabs.pane_mut();
+    /// The pane goes back to where its search was begun, if it shows one.
+    pub(super) fn leave_search(&mut self, id: u64) -> bool {
+        let Some(pane) = self.tabs.panes_mut().find(|pane| pane.id() == id) else { return false };
         let Place::Search { root, .. } = pane.place() else { return false };
         let root = Place::Folder(root.clone());
         // (Without a history, as in a tab that was opened with it, that is the folder searched.)
         if !pane.back() {
             pane.go(root);
         }
-        self.arrived();
+        self.went(id);
         true
     }
 

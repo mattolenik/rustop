@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use rustop_common::dialog::files::places::from_uri;
 use rustop_common::dialog::markup;
@@ -11,20 +12,24 @@ use crate::entry::{self, Entry};
 
 const MAX: usize = 200;
 
-/// The files that this `recently-used.xbel` names and that are still there. It blocks.
+/// The files used last of those that this `recently-used.xbel` names and that are still there, each with when that was. It blocks.
+// shortcut: a file on a mount that hangs holds up every listing, on the worker's one thread; read these on a thread of their own if that is met.
 pub fn list(xbel: &Path) -> Result<Vec<Entry>, String> {
     let text = match std::fs::read(xbel) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()), // nothing was opened yet
         read => read.map_err(|e| e.to_string())?,
     };
-    Ok(parse(&String::from_utf8_lossy(&text)).iter().filter_map(|(path, _)| entry::read(path).ok()).collect())
+    let used = |(path, at): (PathBuf, i64)| {
+        let at = u64::try_from(at).ok().and_then(|at| UNIX_EPOCH.checked_add(Duration::from_secs(at)));
+        Some(Entry { deleted: at, ..entry::read(&path).ok()? })
+    };
+    Ok(parse(&String::from_utf8_lossy(&text)).into_iter().filter_map(used).take(MAX).collect())
 }
 
 /// The local files and when each was used last, in seconds, newest first. Whether they still exist is not looked at.
 pub fn parse(xbel: &str) -> Vec<(PathBuf, i64)> {
     let mut files: Vec<_> = xbel.split("<bookmark").skip(1).filter_map(bookmark).collect();
     files.sort_by_key(|&(_, modified)| Reverse(modified));
-    files.truncate(MAX);
     files
 }
 
@@ -94,6 +99,7 @@ mod tests {
         let mark = |name: &str| format!("<bookmark href='file://{}/{name}' modified='2026-01-01T00:00:00Z'/>", dir.display());
         std::fs::write(&xbel, ["f", "gone", "a%20folder"].map(mark).concat()).unwrap();
         let found: Vec<_> = list(&xbel).unwrap().into_iter().map(|e| (e.path, e.kind, e.size > 0)).collect();
+        assert_eq!(list(&xbel).unwrap()[0].deleted, Some(UNIX_EPOCH + Duration::from_secs(1_767_225_600)));
         assert_eq!((&found[0], &found[1].0, found.len()), (&(dir.join("f"), entry::Kind::File, true), &dir.join("a folder"), 2));
         std::fs::remove_file(&xbel).unwrap();
         std::fs::create_dir(&xbel).unwrap();
@@ -103,9 +109,16 @@ mod tests {
 
     #[test]
     fn the_newest_two_hundred() {
-        let text: String = (0..250).map(|i| format!("<bookmark modified='2026-01-01T00:{:02}:{:02}Z' href='file:///{i}'/>", i / 60, i % 60)).collect();
-        let files = parse(&text);
-        assert_eq!((files.len(), &files[0].0, &files[199].0), (200, &PathBuf::from("/249"), &PathBuf::from("/50")));
+        let dir = std::env::temp_dir().join(format!("file-explorer-recent-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = |i: u32| format!("<bookmark modified='2026-01-01T00:{:02}:{:02}Z' href='file://{}/{i}'/>", i / 60, i % 60, dir.display());
+        std::fs::write(dir.join("xbel"), (0..250).map(mark).collect::<String>()).unwrap();
+        // The newest thirty are gone: they take no older one's place.
+        (0..220).for_each(|i| std::fs::write(dir.join(i.to_string()), "").unwrap());
+        let files = list(&dir.join("xbel")).unwrap();
+        assert_eq!((files.len(), &files[0].path, &files[199].path), (200, &dir.join("219"), &dir.join("20")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

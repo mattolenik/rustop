@@ -52,8 +52,9 @@ pub struct Entry {
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
-    /// In the Trash: where it was, and when it was deleted.
+    /// In the Trash: where it was.
     pub origin: Option<PathBuf>,
+    /// When it came to be in the place that lists it: in the Trash, when it was deleted; in Recent, when it was last used.
     pub deleted: Option<SystemTime>,
 }
 
