@@ -3,6 +3,7 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 fn env_dir(var: &str) -> Option<PathBuf> {
     std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute())
@@ -45,16 +46,20 @@ pub fn cache_dir() -> PathBuf {
 /// Replaces `path` by writing a temporary file beside it and renaming that, so a reader
 /// never sees half a file; creates the folder if needed. A link at `path` is itself replaced by
 /// the file, and one at the temporary name too: nothing is ever written through a link.
+/// Two threads that write at once take turns: the temporary name is one for the whole process.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut temp = path.as_os_str().to_owned();
     temp.push(format!(".{}.tmp", std::process::id()));
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _turn = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     // What is there already is a killed program's, or somebody's link to a file they want written over.
     _ = std::fs::remove_file(&temp);
-    let new = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp);
-    let done = new.and_then(|mut file| file.write_all(contents.as_ref())).and_then(|()| std::fs::rename(&temp, path));
+    // If this fails the file there is not this call's to remove.
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let done = file.write_all(contents.as_ref()).and_then(|()| std::fs::rename(&temp, path));
     if done.is_err() {
         _ = std::fs::remove_file(&temp);
     }
@@ -85,6 +90,31 @@ mod tests {
         std::fs::write(&temp, "half of it, and longer").unwrap();
         write_atomic(&path, "new").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn two_threads_that_write_one_file_both_do_and_a_reader_sees_one_of_them_whole() {
+        let dir = std::env::temp_dir().join(format!("rustop-common-dirs-threads-{}", std::process::id()));
+        let path = dir.join("file");
+        let texts = ["a", "b", "c", "d"].map(|letter| letter.repeat(100_000));
+        write_atomic(&path, &texts[0]).unwrap();
+        std::thread::scope(|scope| {
+            let path = &path;
+            let writers: Vec<_> = texts.iter().map(|text| scope.spawn(move || (0..200).try_for_each(|_| write_atomic(path, text)))).collect();
+            while writers.iter().any(|writer| !writer.is_finished()) {
+                let read = std::fs::read_to_string(path).unwrap();
+                assert!(texts.contains(&read), "{} bytes", read.len());
+            }
+            for writer in writers {
+                writer.join().unwrap().unwrap();
+            }
+        });
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // A name that can't be made: what is at the temporary one is not this call's, and stays.
+        let temp = dir.join(format!("file.{}.tmp", std::process::id()));
+        std::fs::create_dir(&temp).unwrap();
+        assert!(write_atomic(&path, "x").is_err() && temp.is_dir());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
