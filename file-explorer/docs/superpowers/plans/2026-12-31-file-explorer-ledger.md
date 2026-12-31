@@ -25,3 +25,39 @@ Limits
 - `selected()` walks every entry (28 ms with 200 000 selected): keep its answer for a frame rather than call it per row.
 
 Not checked: nothing on screen, since nothing draws this yet.
+
+## Task 2: A window that browses
+
+Decisions
+- **A path at launch** is looked at by the worker, not before the window: `Req::Find` with an empty text asks what `from` itself is, whatever bytes it has. A folder is shown; a file's folder is shown with the file selected; a path that is not there is shown as the folder it would be, with its listing's error. `--select` needs no look (the parent, and the name to select). Such a start has no history: Back does not lead to the file. Only the first path is used until there are tabs.
+- `--new-window` and `--service` are parsed and not yet acted on; the lock is the template's (a second launch focuses the window). Task 19.
+- **Keys.** A held key's repeats are no commands. While a widget has the keyboard (the path field, a button reached with Tab), keys without Ctrl or Alt are its own, except Escape and F5. An open menu takes every key. `/` or `~` typed while nothing has the keyboard opens the path field with it.
+- **The path field** closes on a click anywhere else and on Escape. Enter on a path that is wrong keeps the field, focused, with the error under it; an answer for a text that was typed on or given up is dropped. A typed name that starts with a dot turns hidden files on, so that it can be selected.
+- **Rows.** Only the icon and the name select (the spec), the fill is the whole row's; a click on empty space selects nothing. The hover fill goes by the frame before (the name's width is known only once it is laid out).
+- **Columns** have fixed widths for now; the name has the rest, between 150 and 560 px: in a window 5120 px wide the other cells would be four thousand pixels from the names, and in one narrower than all of them the last cells are cut off. Task 5 makes them draggable.
+- **Counts.** The list names the folders in view; each is asked of the worker once a listing, so a reload counts again while the old number stays shown. The worker counts one folder between two looks at its requests, and a new listing drops what was still to count. A folder that cannot be counted has no size.
+- **Scroll.** A place arrived at starts at the top; the first listing that has a focus (after Up, a typed file, a launch) scrolls to it; a reload stays. Back does not bring back where the view was.
+- An error reads `<path> can't be shown: <the system's words>`. The status row is empty while a place is read or cannot be.
+- The status row's size is the selected files' (a folder's content is not known), and is left out when only folders are selected.
+- A history menu lists the twelve nearest places. A long press is one that egui no longer takes for a click (0.8 s), so letting go does not also go back.
+- A header clicked again reverses; another header starts ascending.
+
+Interfaces beyond the plan, or changed
+- **`Entry::items` is gone.** A folder's count is the pane's: `Pane::counted(dir, n)` is one insert into a map by path and `Pane::items(dir)` reads it. The map is emptied on arriving elsewhere and keeps, across a reload, the paths still listed. (Task 1's review: a scan per count, and counts dropped by a reload.)
+- `Pane::kind(&Entry)`: the words the Kind column shows, the ones its order goes by. `pane::ZOOMS`, `pane::ZOOM`.
+- `Cmd` also has `Jump(isize)` (the history menus), `GoTo(String)` (a typed path) and `Complete(String)` (Tab in the path field): the views only ever answer with commands.
+- `worker::coalesce`: the last `List`, `Complete` and `Find` of a burst; the `Count`s asked after that `List`, as one. A request that must never be dropped (a write) needs a rule there when it comes.
+- `ui::Scroll { Stay, Top, Focus }`; `list::show(ui, pane, scroll, cmds) -> Vec<PathBuf>` (the folders in view); `toolbar::show(ui, pane, home, location, cmds)`; `status::{text, show, HEIGHT}`.
+- `App::with(ctx, home, launch)` is `new` without the theme, for tests: `ui/mod.rs` has a `Window` there that runs commands against a home of its own and waits for the worker, with no screen.
+- `App::listed` is the one place a listing is handed to the pane (which still sorts there, on the UI's thread).
+- `rustop-common`, published: `home_dir()`; `dialog::files::{PathField, PathKey, arrow, crumbs, parts, part, icon, date_text, bytes_text, items_text, find, Found}`; `dialog::list::{header, cell, row_height}`. The picker's crumbs and path field are now `crumbs` and `PathField`, and `arrow` answers the button's response. `rustop-skill/SKILL.md`'s table of shared code does not name them yet (Task 20 edits it).
+- `examples/drive.rs` has `b CODE` and `B CODE` for other buttons (273 right, 275 and 276 the side buttons).
+- `main.rs` still has `#[allow(dead_code)]` on all four model modules: each has parts nothing calls yet (`entry::read`; sort keys and groups; the pane's selection, filter and type-ahead; the places that are not folders).
+
+Limits
+- `shortcut:` only the first path of a launch; every view is the list; Open goes into one folder and does nothing for files; one window, by the template's lock.
+- The status row calls `Pane::selected()` once a frame, which walks every entry whenever something is selected.
+- Measured off screen, release build: 95 MB at Home, 176 MB with 203 000 entries, 447 MB with a million; 0.0 % idle; a million files took long enough to see "Reading this folder…".
+- The row under a pointer that does not move keeps its old hover fill for a frame after the entries change.
+
+Not checked: a place that is no folder on screen (nothing leads to one yet; a test runs `Go(Trash)` to its "not built yet"); a touch screen's long press; a mount that hangs; the side buttons of a real mouse (the virtual pointer's were Back and Forward).
