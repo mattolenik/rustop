@@ -254,6 +254,7 @@ fn what_makes_or_changes_things_is_not_offered_where_it_cannot_be() {
     let labels = |items: &[menu::MenuItem]| -> Vec<String> {
         let label = |item: &menu::MenuItem| match item {
             menu::MenuItem::Cmd { label, enabled, .. } => format!("{label}{}", if *enabled { "" } else { " (off)" }),
+            menu::MenuItem::App { name, .. } => name.clone(),
             menu::MenuItem::Separator => "-".into(),
             menu::MenuItem::Sub(label, _) => format!("{label} ▸"),
         };
@@ -265,7 +266,7 @@ fn what_makes_or_changes_things_is_not_offered_where_it_cannot_be() {
     // Among what a search found nothing is made: there is no folder to make it in. What is found can be renamed, cut and trashed.
     assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸", "Group by ▸"]);
     select(&mut w, &["a.txt"]);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open containing folder", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "-", "Move to Trash", "Delete…"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸", "Open in new tab (off)", "Open containing folder", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "Copy to…", "Move to…", "-", "Move to Trash", "Delete…", "-", "E-mail…"]);
     let main = labels(&menu::main(&w.app));
     assert!(!main.contains(&"New folder".to_string()) && main.contains(&"Add to bookmarks (off)".to_string()) && !main.windows(2).any(|pair| pair[0] == "-" && pair[1] == "-"), "{main:?}");
     // The keys make nothing there either.

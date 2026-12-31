@@ -1,5 +1,7 @@
 //! A question with two buttons, asked before something that is not undone, or that stops work.
 
+use std::path::PathBuf;
+
 use eframe::egui;
 use rustop_common::cur;
 use rustop_common::dialog::frame::Icon;
@@ -23,6 +25,8 @@ pub enum Then {
     Start(Op),
     /// Stops the jobs, and closes the window once they have ended.
     Close,
+    /// Opens these files; or, if true, has the person choose the application for each.
+    Open(Vec<PathBuf>, bool),
 }
 
 /// Some(true) when it is answered with yes. Nothing is an answer until the sheet is `ready`.

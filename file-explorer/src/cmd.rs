@@ -124,6 +124,22 @@ pub enum Cmd {
     Paste,
     /// The paths of what is selected, as text.
     CopyPath,
+    /// What is selected, with this application, a desktop id.
+    OpenWith(String),
+    /// With one that the desktop's dialog asks for.
+    OpenWithOther,
+    /// In the folder shown.
+    OpenTerminal,
+    /// What is selected, into a folder that the desktop's dialog asks for.
+    CopyTo,
+    MoveTo,
+    /// A new e-mail with the selected files attached.
+    Email,
+    /// The one selected PDF.
+    Print,
+    /// The selected folder. Does nothing until Task 19, which sends it.
+    #[allow(dead_code)]
+    OpenInNewWindow,
 }
 
 /// The command a key sends, if any.
@@ -181,6 +197,7 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (CTRL, Key::X) | (PLAIN, Key::Cut) => Cmd::Cut,
         (CTRL, Key::C) | (PLAIN, Key::Copy) => Cmd::Copy,
         (CTRL, Key::V) | (PLAIN, Key::Paste) => Cmd::Paste,
+        (SHIFT, Key::F4) => Cmd::OpenTerminal,
         _ => return None,
     })
 }
@@ -262,6 +279,7 @@ mod tests {
             (Key::C, CTRL, true, false),
             (Key::V, CTRL, true, false),
             (Key::Paste, NONE, true, false),
+            (Key::F4, Modifiers::SHIFT, false, false),
         ] {
             assert_eq!((for_widget(key, mods, true), for_widget(key, mods, false)), (field, button), "{key:?} {mods:?}");
         }
@@ -328,6 +346,7 @@ mod tests {
             (Key::Cut, NONE, Cmd::Cut),
             (Key::Copy, NONE, Cmd::Copy),
             (Key::Paste, NONE, Cmd::Paste),
+            (Key::F4, Modifiers::SHIFT, Cmd::OpenTerminal),
         ] {
             assert_eq!(for_key(key, mods), Some(cmd), "{key:?} {mods:?}");
         }

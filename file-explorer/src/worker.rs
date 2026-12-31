@@ -265,7 +265,7 @@ fn serve(ctx: &egui::Context, requests: &Receiver<Req>, replies: &Sender<Reply>,
 }
 
 /// Breeze's set for the scheme, and what other programs bring.
-fn themes(dark: bool) -> [&'static str; 3] {
+pub(crate) fn themes(dark: bool) -> [&'static str; 3] {
     if dark { ["breeze-dark", "breeze", "hicolor"] } else { ["breeze", "breeze-dark", "hicolor"] }
 }
 

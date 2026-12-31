@@ -81,6 +81,15 @@ struct Spots {
     corner: Pos2,
 }
 
+fn single_click_id() -> Id {
+    Id::unique("file-explorer opens with one click")
+}
+
+/// Whether one click opens an item: for the views, which have no other way of knowing.
+pub fn set_single_click(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(single_click_id(), on));
+}
+
 fn menu_id() -> Id {
     Id::unique("file-explorer context menu")
 }
@@ -124,6 +133,7 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         (menu, changed) = (Some(false), true);
     }
     changed |= band(ui, area, drawn, pane, &space, mods.ctrl);
+    let single = ui.data(|d| d.get_temp(single_click_id())).unwrap_or(false);
 
     for d in drawn {
         let Some(e) = pane.entries().get(d.index) else { continue };
@@ -135,7 +145,9 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
             // To egui two quick clicks on one spot are a double click, whatever has moved there in between.
             let again = pane.focused() == Some(d.index) && pane.is_selected(d.index);
             pane.click(d.index, mods);
-            if response.double_clicked() && again && !mods.ctrl && !mods.shift {
+            // The second of two quick clicks opens nothing more, whatever the first has put there.
+            let opens = if single { !response.double_clicked() && !response.triple_clicked() } else { response.double_clicked() && again };
+            if opens && !mods.ctrl && !mods.shift {
                 cmds.push(Cmd::Open);
             }
             changed = true;
@@ -347,6 +359,11 @@ pub fn open_menu_at_focus(ctx: &egui::Context, pane: &Pane) {
     open_menu(ctx, focused.unwrap_or(spots.corner), !pane.selected().is_empty());
 }
 
+/// Whether the selection's menu is about to be drawn for the first time since it was asked for.
+pub fn menu_opens(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<Menu>(menu_id())).is_some_and(|menu| menu.new && menu.on_item)
+}
+
 /// Draws the context menu while it is open: `content` gets whether it is the selection's.
 pub fn menu(ui: &egui::Ui, content: impl FnOnce(&mut egui::Ui, bool)) {
     let id = menu_id();
@@ -360,7 +377,7 @@ pub fn menu(ui: &egui::Ui, content: impl FnOnce(&mut egui::Ui, bool)) {
         .layout(egui::Layout::top_down_justified(egui::Align::Min))
         .style(egui::containers::menu::menu_style)
         .open_memory(open)
-        .show(|ui| content(ui, menu.on_item));
+        .show(|ui| super::menu::scrolled(ui, |ui| content(ui, menu.on_item)));
 }
 
 #[cfg(test)]
@@ -511,6 +528,21 @@ mod tests {
         v.pane.click(4, Mods::default()); // as if the list had changed under the pointer
         v.click(name(2), PointerButton::Primary, NONE);
         assert_eq!((v.selected(), &v.cmds), (vec![2], &vec![]));
+    }
+
+    #[test]
+    fn one_click_opens_if_that_is_set() {
+        let mut v = View::new();
+        set_single_click(&v.ctx, true);
+        v.click(name(2), PointerButton::Primary, NONE);
+        assert_eq!((v.selected(), &v.cmds), (vec![2], &vec![Cmd::Open]));
+        // Not once more with the second click of a double click.
+        v.click(name(2), PointerButton::Primary, NONE);
+        assert_eq!(v.cmds.len(), 1);
+        // With a key held it selects, as ever.
+        v.click(name(4), PointerButton::Primary, CTRL);
+        v.click(name(6), PointerButton::Primary, SHIFT);
+        assert_eq!((v.selected(), v.cmds.len()), (vec![4, 5, 6], 1));
     }
 
     #[test]

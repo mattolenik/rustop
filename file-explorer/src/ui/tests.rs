@@ -428,19 +428,20 @@ fn the_menus() {
     let labels = |items: &[menu::MenuItem]| -> Vec<String> {
         let label = |item: &menu::MenuItem| match item {
             menu::MenuItem::Cmd { label, enabled, on, .. } => format!("{label}{}{}", if *enabled { "" } else { " (off)" }, on.map_or("", |on| if on { " ✓" } else { " ·" })),
+            menu::MenuItem::App { name, .. } => name.clone(),
             menu::MenuItem::Separator => "-".into(),
             menu::MenuItem::Sub(label, items) => format!("{label} ▸ {}", items.len()),
         };
         items.iter().map(label).collect()
     };
     let mut w = Window::new("menus", &[]);
-    assert_eq!(labels(&menu::context(&w.app, false)), ["New folder", "New file ▸ 1", "-", "Paste (off)", "-", "Select all", "-", "Sort by ▸ 4", "Group by ▸ 4"]);
+    assert_eq!(labels(&menu::context(&w.app, false)), ["New folder", "New file ▸ 1", "-", "Paste (off)", "-", "Select all", "-", "Sort by ▸ 4", "Group by ▸ 4", "-", "Open terminal here"]);
     w.app.tabs.pane_mut().click(0, Default::default());
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "Duplicate", "Make link", "-", "Move to Trash", "Delete…", "-", "Add to bookmarks"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Open in new tab", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "Duplicate", "Make link", "Copy to…", "Move to…", "-", "Move to Trash", "Delete…", "-", "Add to bookmarks"]);
     w.app.tabs.pane_mut().click(1, Default::default()); // a file
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "Duplicate", "Make link", "-", "Move to Trash", "Delete…"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Open in new tab (off)", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "Duplicate", "Make link", "Copy to…", "Move to…", "-", "Move to Trash", "Delete…", "-", "E-mail…"]);
     w.run(Cmd::Split);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open in the other pane (off)", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "Duplicate", "Make link", "Copy to the other pane", "Move to the other pane", "-", "Move to Trash", "Delete…"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Open in new tab (off)", "Open in the other pane (off)", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "Duplicate", "Make link", "Copy to…", "Move to…", "Copy to the other pane", "Move to the other pane", "-", "Move to Trash", "Delete…", "-", "E-mail…"]);
     // Several are not renamed in place, and nothing is made where there is no folder.
     w.app.tabs.pane_mut().click(0, crate::pane::Mods { ctrl: true, shift: false });
     assert!(labels(&menu::context(&w.app, true)).contains(&"Rename (off)".to_string()));
@@ -1509,3 +1510,4 @@ fn a_column_that_can_t_be_read_leaves_the_others_to_be_scrolled() {
 mod search;
 mod devices;
 mod merged;
+mod open;

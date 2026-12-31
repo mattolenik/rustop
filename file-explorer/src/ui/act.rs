@@ -11,7 +11,7 @@ use crate::ops::{self, Op};
 use crate::place::Place;
 
 /// "“a.txt”", or "3 items".
-fn counted(paths: &[PathBuf]) -> String {
+pub(super) fn counted(paths: &[PathBuf]) -> String {
     match paths {
         [one] => format!("“{}”", shown(one)),
         _ => format!("{} items", paths.len()),

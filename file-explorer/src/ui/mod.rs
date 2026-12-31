@@ -20,6 +20,7 @@ mod status;
 mod tabs;
 mod textures;
 mod toolbar;
+mod open;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -133,6 +134,8 @@ pub struct App {
     /// How often a text was asked for to paste into a field, and the one that is under way.
     texts_asked: u64,
     field_paste: Option<clip::FieldPaste>,
+    /// The applications, the terminal and the desktop's dialogs.
+    opening: open::Opening,
 }
 
 /// Of a pane.
@@ -156,6 +159,7 @@ impl App {
         let roots = Roots { home: rustop_common::home_dir(), config: rustop_common::config_dir(), state: rustop_common::state_dir() };
         let mut app = App::with(cc.egui_ctx.clone(), roots, rustop_common::cache_dir(), launch);
         app.devices.start(); // not in `with`: a test never gets near the computer's own
+        app.opening.start(); // nor starts an application
         app
     }
 
@@ -209,7 +213,7 @@ impl App {
         let devices = devices::Devices::new(&ctx);
         let saver = Saver::new(roots.state.clone());
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), trash: Box::new(trash::Roots::system), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), trash: Box::new(trash::Roots::system), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, opening: open::Opening::new() };
         app.ask(Req::Sidebar); // first: a folder can take long
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
@@ -280,12 +284,7 @@ impl App {
                 self.describe_kinds();
             }
             Cmd::ToggleColumn(title) => list::toggle(&mut self.state.columns, title),
-            // shortcut: only into one folder; opening files is Task 13.
-            Cmd::Open => {
-                if let Some(folder) = self.chosen_folder() {
-                    self.go(Place::Folder(folder));
-                }
-            }
+            Cmd::Open => self.open_entries(&self.tabs.pane().selected()),
             Cmd::OpenInNewTab => {
                 if let Some(folder) = self.chosen_folder() {
                     self.run(Cmd::OpenTab(Place::Folder(folder)));
@@ -404,6 +403,14 @@ impl App {
             Cmd::Copy => self.hold(false),
             Cmd::Paste => self.paste(),
             Cmd::CopyPath => self.copy_path(),
+            Cmd::OpenWith(app) => self.open_with(Some(app)),
+            Cmd::OpenWithOther => self.open_with(None),
+            Cmd::OpenTerminal => self.open_terminal(),
+            Cmd::CopyTo => self.send_to("Copy", Op::Copy),
+            Cmd::MoveTo => self.send_to("Move", Op::Move),
+            Cmd::Email => self.email(),
+            Cmd::Print => self.print(),
+            Cmd::OpenInNewWindow => {}
         }
     }
 
@@ -680,6 +687,7 @@ impl App {
         }
         self.searched();
         self.hear_devices();
+        self.hear_opening();
         // What is in the order of the kinds is put in order again, once for all of them.
         if described {
             self.tabs.panes_mut().filter(|pane| pane.by_kind()).for_each(|pane| pane.set_kind(mime::kind));
@@ -971,6 +979,7 @@ impl App {
         }
         self.receive();
         self.jobs_frame(ui);
+        items::set_single_click(ui.ctx(), self.settings.single_click);
         let mut cmds = Vec::new();
         if self.quick.is_none() {
             self.focus_pressed();
@@ -1029,6 +1038,9 @@ impl App {
             let keep = !egui::Popup::is_any_open(ui.ctx());
             let keys = egui::EventFilter { horizontal_arrows: keep, vertical_arrows: keep, escape: keep, tab: false };
             ui.memory_mut(|m| m.set_focus_lock_filter(button, keys));
+        }
+        if items::menu_opens(ui.ctx()) {
+            self.offer_apps();
         }
         // Over everything, and after the view, which asks for it.
         items::menu(ui, |ui, on_item| menu::show(ui, &menu::context(self, on_item), &mut cmds));
