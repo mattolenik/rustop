@@ -253,7 +253,7 @@ fn nothing(pane: &Pane) -> Option<String> {
     match pane.place() {
         _ if !pane.filter().is_empty() => Some(format!("No names contain “{}”", pane.filter())),
         Place::Search { text, contents: false, .. } => Some(format!("No names contain “{text}”")),
-        Place::Search { text, .. } => Some(format!("No files contain “{text}”")),
+        Place::Search { text, .. } => Some(format!("No names or files contain “{text}”")),
         Place::Recent => Some("No recent files".into()),
         // (There may be broken things in it, which the strip over it tells of.)
         Place::Trash => Some("Nothing to restore".into()),
@@ -752,7 +752,7 @@ mod tests {
     fn a_search_that_could_not_read_everything_has_still_ended() {
         let mut pane = Pane::new(Place::Search { root: "/d".into(), text: "zzz".into(), contents: true });
         pane.ended(Ok(Some("2 folders could not be read".into())));
-        assert_eq!((nothing(&pane).as_deref(), pane.remark(), pane.error()), (Some("No files contain “zzz”"), Some("2 folders could not be read"), None));
+        assert_eq!((nothing(&pane).as_deref(), pane.remark(), pane.error()), (Some("No names or files contain “zzz”"), Some("2 folders could not be read"), None));
     }
 
     #[test]

@@ -187,6 +187,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, launch: Launch, first: Option<Request>, asked: Receiver<Request>, closing: Arc<AtomicBool>) -> App {
         // Font, visuals, and a repaint on every theme change. Once per process.
         rustop_common::init(&cc.egui_ctx);
+        // A name can be in any script.
+        rustop_common::system_fonts(&cc.egui_ctx);
         let roots = Roots { home: rustop_common::home_dir(), config: rustop_common::config_dir(), state: rustop_common::state_dir() };
         let mut app = App::with(cc.egui_ctx.clone(), roots, rustop_common::cache_dir(), launch);
         app.devices.start(); // not in `with`: a test never gets near the computer's own
