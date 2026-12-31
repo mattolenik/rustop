@@ -137,7 +137,7 @@ fn started_for_a_call_the_window_has_no_tab_of_its_own() {
 
 /// The worker has looked at this request, and the next frame hears of it.
 fn arrives(w: &mut Window, request: Request) {
-    w.app.session.found.push_back(crate::request::look(request));
+    w.app.session.found.push_back((request.clone(), crate::request::look(request)));
 }
 
 fn key(key: Key) -> Vec<Event> {
@@ -348,6 +348,7 @@ fn a_hidden_window_is_not_closed_over_its_jobs() {
 fn what_is_held_while_the_window_closes_does_not_have_it_drawn_again_and_again() {
     let mut w = Window::new("asked-closing", &[]);
     let to = asker(&mut w);
+    waiting_copy(&mut w); // until it ends the window stays
     w.app.closing = true;
     to.send(Request::Open(at_home(&w, &["sub"]))).unwrap();
     until(&mut w, "it is looked at", |app| !app.session.found.is_empty());
@@ -356,6 +357,27 @@ fn what_is_held_while_the_window_closes_does_not_have_it_drawn_again_and_again()
     }
     assert!(!drawn_again(&mut w), "{:?}", w.app.ctx.repaint_causes());
     assert_eq!(w.tabs(), "[Home]");
+}
+
+#[test]
+fn what_waits_as_the_window_closes_is_shown_by_another() {
+    let mut w = Window::new("asked-passed-on", &[]);
+    let to = asker(&mut w);
+    let passed = Arc::new(Mutex::new(Vec::new()));
+    let into = passed.clone();
+    w.app.session.pass_on = Arc::new(move |request| into.lock().unwrap().push(request));
+    let request = |w: &Window, name: &str| Request::Open(at_home(w, &[name]));
+    // One waits for the user to finish typing, and one has not been looked at yet.
+    let first = request(&w, "sub");
+    let second = Request::Select(at_home(&w, &["a.txt"]));
+    w.press(CTRL, Key::I);
+    to.send(first.clone()).unwrap();
+    until(&mut w, "it is looked at", |app| !app.session.found.is_empty());
+    to.send(second.clone()).unwrap();
+    assert!(passed.lock().unwrap().is_empty());
+    hidden(&mut w, true);
+    hidden(&mut w, false);
+    assert_eq!(*passed.lock().unwrap(), [first, second], "each once");
 }
 
 /// Clicks beside the name of a setting, `by` from where the names end.

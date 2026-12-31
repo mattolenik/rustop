@@ -40,7 +40,7 @@ use rustop_common::{MARGIN, cur};
 
 use crate::args::Launch;
 use crate::cmd::{self, Cmd};
-use crate::entry::{Entry, Kind};
+use crate::entry::Entry;
 use crate::mime;
 use crate::names;
 use crate::ops::Op;
@@ -71,6 +71,8 @@ const INSET: f32 = 4.0;
 const HEADER: f32 = 25.0;
 /// How long a folder may take before that is said.
 const SLOW: Duration = Duration::from_millis(300);
+/// After so long it is said to give no answer: a mount can hang for ever. It is still listed if it does.
+pub const SILENT: Duration = Duration::from_secs(10);
 /// How long the status row says what just happened.
 const NEWS: Duration = Duration::from_secs(2);
 /// How long it says why something could not be done to a volume: UDisks2's sentences are long.
@@ -630,6 +632,7 @@ impl App {
                     self.searches.start(&self.ctx, pane);
                 } else {
                     pane.asked = Instant::now();
+                    pane.unanswered.get_or_insert(pane.asked);
                     self.requests.send(Req::List(pane.id(), pane.place().clone(), pane.order()));
                 }
             };
@@ -773,7 +776,7 @@ impl App {
                 Reply::Names(sheet, found) => self.names_looked_at(sheet, found),
                 Reply::InTrash(count) => self.trash_count = count,
                 Reply::ToEmpty(items) => self.empty_trash(items),
-                Reply::Shown(found) => self.session.found.push_back(found),
+                Reply::Shown(request, found) => self.looked_at(request, found),
                 Reply::Landing(from, to, met) => self.landed(from, to, met),
             }
         }
@@ -1053,13 +1056,13 @@ fn unread(ui: &mut egui::Ui, pane: &Pane) -> bool {
     }
     // (What a search has found so far is shown, and the status row says that it goes on.)
     if pane.loading() && !pane.searching() {
-        match SLOW.checked_sub(pane.asked.elapsed()) {
-            Some(left) => ui.ctx().request_repaint_after(left),
-            None => {
-                note(ui, "Reading this folder…", t.dim);
-                return true;
-            }
+        let waited = pane.waited();
+        if let Some(left) = SLOW.checked_sub(waited) {
+            ui.ctx().request_repaint_after(left);
+            return false;
         }
+        if pane.silent() { note(ui, "This folder does not answer", t.error) } else { note(ui, "Reading this folder…", t.dim) }
+        return true;
     }
     false
 }
@@ -1199,6 +1202,10 @@ impl App {
         self.icons.thumbs.frame_done();
         self.remember();
         self.leave_given_names();
+        // Until it can be said that one does not answer.
+        if let Some(left) = self.tabs.shown().panes.iter().flat_map(Pane::all).filter_map(|pane| SILENT.checked_sub(pane.unanswered?.elapsed())).min() {
+            self.ctx.request_repaint_after(left);
+        }
         self.names_frame_ends();
         if self.keys_left() {
             self.ctx.request_repaint();

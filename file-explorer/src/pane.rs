@@ -210,6 +210,8 @@ pub struct Pane {
     pub scroll: Scroll,
     /// When the place shown was last asked for.
     pub asked: Instant,
+    /// Since when no answer to that has come, while there is none.
+    pub unanswered: Option<Instant>,
     /// The folders the worker was asked to count since the last listing: each once a listing, and
     /// only those that came into view.
     pub counting: HashSet<PathBuf>,
@@ -350,6 +352,7 @@ impl Pane {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             scroll: Scroll::Top,
             asked: Instant::now(),
+            unanswered: None,
             counting: HashSet::new(),
             filtering: false,
             starting: false,
@@ -641,6 +644,7 @@ impl Pane {
 
     fn arrive(&mut self) {
         self.loading = true;
+        self.unanswered = None;
         self.error = None;
         self.scroll = Scroll::Top;
         self.fresh = true;
@@ -663,6 +667,16 @@ impl Pane {
         self.loading
     }
 
+    /// How long the place has been asked for, without an answer. (A column is asked for as it is made.)
+    pub fn waited(&self) -> Duration {
+        self.unanswered.unwrap_or(self.asked).elapsed()
+    }
+
+    /// Whether the place was asked for so long ago that it seems to give no answer at all.
+    pub fn silent(&self) -> bool {
+        (self.loading && !self.searching() || self.unanswered.is_some()) && self.waited() >= crate::ui::SILENT
+    }
+
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -682,6 +696,7 @@ impl Pane {
             return;
         }
         let first = std::mem::take(&mut self.loading);
+        self.unanswered = None;
         self.counting.clear(); // a folder may hold more by now
         self.taken.clear(); // read anew, it is as the disk has it
         let entries = match result {

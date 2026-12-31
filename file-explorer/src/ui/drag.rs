@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Id, Pos2, Rect, Stroke, StrokeKind};
 use rustop_common::cur;
@@ -25,6 +25,8 @@ use crate::worker::{Edit, Landing, Req};
 const START: f32 = 6.0;
 /// How long a drag is held over a folder or a tab before that opens, in seconds.
 const HOLD: f64 = 0.7;
+/// How long a drop waits to hear what it meets where it was let go: on a mount that hangs, for ever.
+const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 /// Why a drop was a copy where a move is the rule, after "Copied x, ".
 const UNSEEN: &str = "not moved: the keys held could not be seen";
 const AGREED: &str = "not moved: a copy was agreed on";
@@ -118,7 +120,8 @@ fn judge(target: &Target, paths: &[PathBuf], from_trash: bool, keys: Option<(boo
     let to = match target {
         // What is there already is not moved there; and to the source it is a move, so not where a copy was agreed on.
         Target::Trash => return if actions.contains(DndAction::Move) && !from_trash && !matches!(agreed, Some(Drop::Copy | Drop::Link)) { Ok(Does::Trash) } else { Err(None) },
-        Target::Bookmarks => return Ok(Does::Bookmark),
+        // To the source it is a copy.
+        Target::Bookmarks => return if actions.contains(DndAction::Copy) { Ok(Does::Bookmark) } else { Err(None) },
         target => target.folder().ok_or(None)?,
     };
     // Not into itself, nor into anything inside it.
@@ -198,7 +201,7 @@ struct Out {
 }
 
 /// What was let go over the window, until it is known what becomes of it.
-struct Dropped {
+pub(super) struct Dropped {
     id: DropId,
     target: Target,
     pos: Pos2,
@@ -235,8 +238,8 @@ pub struct Drags {
     /// The drops that were let go here and whose files and keys are still to come, each by its own number: another
     /// drag can be let go here before a slow source has sent the files of the one before.
     let_go: Vec<(DropId, LetGo)>,
-    /// The drops that wait for the worker to say what they meet.
-    waiting: Vec<Dropped>,
+    /// The drops that wait for the worker to say what they meet, and since when.
+    pub(super) waiting: Vec<(Instant, Dropped)>,
     asking: Option<Asking>,
     /// What the status row says while a drag is held over something.
     pub says: Option<String>,
@@ -405,6 +408,7 @@ impl App {
             }
             self.show_dragged();
         }
+        self.give_up_unanswered();
         // The views say where their targets are only while there is a drag to drop on them.
         self.ctx.data_mut(|d| match self.drags.over {
             Some(_) => drop(d.insert_temp(spots_id(), Spots::default())),
@@ -459,9 +463,9 @@ impl App {
 
     /// The worker's answer: for the drag that is held there, and for a drop that waits for it.
     pub(super) fn landed(&mut self, from: Option<PathBuf>, to: PathBuf, met: Landing) {
-        let (met_now, waiting): (Vec<Dropped>, Vec<Dropped>) = std::mem::take(&mut self.drags.waiting).into_iter().partition(|let_go| let_go.target.folder() == Some(to.as_path()) && folder_of(&let_go.paths) == from);
+        let (met_now, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.drags.waiting).into_iter().partition(|(_, let_go)| let_go.target.folder() == Some(to.as_path()) && folder_of(&let_go.paths) == from);
         self.drags.waiting = waiting;
-        met_now.into_iter().for_each(|let_go| self.land(let_go, met));
+        met_now.into_iter().for_each(|(_, let_go)| self.land(let_go, met));
         if let Some(known) = self.drags.landings.get_mut(&(from, to)) {
             *known = Some(met);
         }
@@ -581,10 +585,23 @@ impl App {
             None => self.land(let_go, Landing { same_fs: false, writable: true }),
             Some(to) => match self.landing(folder_of(&let_go.paths), &to) {
                 Some(met) => self.land(let_go, met),
-                // shortcut: a drop into a folder on a mount that does not answer waits for ever, and the program
-                // it came from with it; give it up after a time if such a mount is ever dropped on.
-                None => self.drags.waiting.push(let_go),
+                None => self.drags.waiting.push((Instant::now(), let_go)),
             },
+        }
+    }
+
+    /// A drop is not taken where the folder it was let go over gives no answer: its source and the window would wait with it.
+    fn give_up_unanswered(&mut self) {
+        let (late, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.drags.waiting).into_iter().partition(|(since, _)| since.elapsed() >= ANSWER_WITHIN);
+        if let Some(left) = waiting.iter().map(|(since, _)| ANSWER_WITHIN.saturating_sub(since.elapsed())).min() {
+            self.ctx.request_repaint_after(left);
+        }
+        self.drags.waiting = waiting;
+        for (_, let_go) in late {
+            self.finish_drop(let_go.id, None);
+            let to = let_go.target.folder().map(shown).unwrap_or_default();
+            self.say(format!("Nothing was dropped: “{to}” does not answer"));
+            self.news = FAILED;
         }
     }
 
@@ -659,7 +676,13 @@ impl App {
             // A restore to another place than each was in: a plain move would leave its record in the Trash.
             Does::Restore(to) => {
                 let items = restored(&trashed, &paths, &to);
-                if items.is_empty() { 0 } else { self.start(Op::Restore(items)) }
+                if items.is_empty() {
+                    self.say("Nothing was restored: it is no longer in the Trash".into());
+                    self.news = FAILED;
+                    0
+                } else {
+                    self.start(Op::Restore(items))
+                }
             }
             Does::Trash => self.trash_these(paths),
             Does::Bookmark => {
@@ -782,6 +805,7 @@ mod tests {
         assert_eq!(on(Target::Trash, UNSEEN, ALL, HERE), Ok(Does::Trash));
         assert_eq!(on(Target::Trash, NO_KEYS, DndAction::Copy, HERE), Err(None));
         assert_eq!(on(Target::Bookmarks, NO_KEYS, DndAction::Copy, HERE), Ok(Does::Bookmark));
+        assert_eq!(on(Target::Bookmarks, NO_KEYS, DndAction::Move, HERE), Err(None), "nor what may only be moved");
 
         // Out of the Trash's listing things are restored to where they are dropped, whatever the keys and the disk;
         // and not put into it again.

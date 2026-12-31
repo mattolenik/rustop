@@ -1461,12 +1461,12 @@ fn a_zoom_is_for_all_columns() {
 
 #[test]
 fn a_column_left_before_it_was_read_is_read() {
-    // Reads the folder `busy` for as long as `closed` is in it, and nothing else meanwhile.
+    // Does not answer for `other` as long as `closed` is in `busy`.
     fn held(req: Req, roots: &Roots) -> Vec<Reply> {
         if let Req::List(_, Place::Folder(dir), _) = &req
-            && dir.ends_with("busy")
+            && dir.ends_with("other")
         {
-            while dir.join("closed").exists() {
+            while dir.join("../../busy/closed").exists() {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -1482,7 +1482,6 @@ fn a_column_left_before_it_was_read_is_read() {
     columns(&mut w);
     for by_key in [false, true] {
         fs::write(busy.join("closed"), "").unwrap();
-        w.app.ask(Req::List(u64::MAX, Place::Folder(busy.clone()), w.app.tabs.pane().order()));
         w.app.run(Cmd::Go(other.clone()));
         w.draw(Vec::new(), NONE);
         if by_key {
@@ -1562,4 +1561,43 @@ fn a_huge_folder_is_put_in_order_without_the_window() {
     fs::rename(&huge, w.home.join("moved")).unwrap();
     w.wait(|app| app.tabs.pane().place().folder() == Some(&app.roots.home) && !app.tabs.pane().loading());
     assert_eq!((w.app.said.as_ref().map(|(what, _)| what.as_str()), w.app.tabs.pane().sorting()), (Some("huge is gone"), false));
+}
+
+/// As on a mount that hangs: whatever is asked about the folder `hangs` is never answered.
+fn hangs(req: Req, roots: &Roots) -> Vec<Reply> {
+    if format!("{req:?}").contains("/hangs") {
+        loop {
+            std::thread::park();
+        }
+    }
+    worker::answer(req, roots)
+}
+
+#[test]
+fn a_folder_that_gives_no_answer_says_so_and_holds_up_no_other() {
+    let mut w = Window::new("silent", &["sub"]);
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), hangs);
+    fs::create_dir(w.home.join("hangs")).unwrap();
+    let long_ago = || Instant::now().checked_sub(SILENT);
+    let dead = Place::Folder(w.home.join("hangs"));
+    w.app.run(Cmd::OpenTab(dead.clone()));
+    assert!(w.find("This folder does not answer").is_none());
+    w.app.tabs.pane_mut().unanswered = long_ago();
+    assert!(w.find("This folder does not answer").is_some());
+    // Asked again, also when a job has ended, it says so still.
+    w.app.run(Cmd::Reload);
+    assert!(w.find("This folder does not answer").is_some());
+    // Every other place is read as ever, the Trash too.
+    for place in [Place::Folder(w.home.join("sub/deep")), Place::Trash, Place::Folder(w.home.clone())] {
+        w.run(Cmd::Go(place));
+    }
+    assert_eq!(w.shown(), at("", &[]));
+    // One that was listed keeps what it shows, and the status row says that this may be old.
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), |req, roots| if matches!(req, Req::List(..)) { hangs(Req::Locate("/hangs".into()), roots) } else { worker::answer(req, roots) });
+    w.app.run(Cmd::Reload);
+    assert_eq!(w.app.waiting(), None);
+    w.app.tabs.pane_mut().unanswered = long_ago();
+    w.draw(Vec::new(), NONE);
+    assert_eq!(w.app.waiting(), Some("This folder does not answer: what is shown may be old"));
+    assert!(w.names().contains(&"a.txt".to_string()));
 }

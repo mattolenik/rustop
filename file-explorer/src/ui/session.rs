@@ -16,7 +16,7 @@ use crate::ipc::Request;
 use crate::pane::{Pane, Renaming};
 use crate::place::Place;
 use crate::portal;
-use crate::request::Found;
+use crate::request::{self, Found};
 use crate::settings::Settings;
 use crate::thumbs::Thumbs;
 use crate::worker::Req;
@@ -27,6 +27,9 @@ const SOON: Duration = Duration::from_millis(300);
 /// The thumbnails' size limit holds once nothing has been typed for so long: they are all made anew for it.
 const PAUSE: Duration = Duration::from_millis(500);
 
+/// So long what was asked for is shown in the order it was asked for in; then one on a mount that hangs is passed over.
+const IN_TURN: Duration = Duration::from_secs(1);
+
 /// What is held for as long as it lives.
 type Held = Option<Box<dyn Any>>;
 /// Given a notification's id, its title and its text.
@@ -35,8 +38,12 @@ type Notify = dyn Fn(&str, &str, &str) + Send + Sync;
 pub struct Session {
     /// What is asked for, as it comes.
     pub asked: Receiver<Request>,
-    /// What that came to, until no sheet is over the window.
-    pub(super) found: VecDeque<Found>,
+    /// What the worker is looking at, since when, and what it came to if something asked for before it is still looked at.
+    looking: Vec<(Request, Instant, Option<Found>)>,
+    /// What each came to, until no sheet is over the window.
+    pub(super) found: VecDeque<(Request, Found)>,
+    /// Starts another window for what this one was asked for and can no longer show.
+    pub(super) pass_on: Arc<dyn Fn(Request)>,
     /// Whether the window is closing: what is asked for then is refused.
     closing: Arc<AtomicBool>,
     /// When something asked for was shown last, by egui's clock.
@@ -55,7 +62,7 @@ pub struct Session {
 impl Session {
     /// One that asks nothing of the desktop.
     pub fn new() -> Session {
-        Session { asked: channel().1, found: VecDeque::new(), closing: Default::default(), shown: None, thumbs_due: None, waits: None, awake: None, inhibit: Arc::new(|| None), notify: Arc::new(|_, _, _| {}) }
+        Session { asked: channel().1, looking: Vec::new(), found: VecDeque::new(), pass_on: Arc::new(|_| {}), closing: Default::default(), shown: None, thumbs_due: None, waits: None, awake: None, inhibit: Arc::new(|| None), notify: Arc::new(|_, _, _| {}) }
     }
 
     /// From now on it does.
@@ -63,6 +70,11 @@ impl Session {
         (self.asked, self.closing) = (asked, closing);
         self.inhibit = Arc::new(|| portal::inhibit("Copying files").map(|held| Box::new(held) as Box<dyn Any>));
         self.notify = Arc::new(portal::notify);
+        self.pass_on = Arc::new(|request| {
+            if let Err(e) = request::pass_on(request) {
+                eprintln!("file-explorer: {e}");
+            }
+        });
     }
 
     /// Holds off sleep while something is `busy`, once.
@@ -94,14 +106,53 @@ impl App {
         let pane = self.tabs.pane_mut();
         pane.starting = true;
         self.session.waits = Some(pane.id());
-        self.ask(Req::Show(first));
+        self.look_at(first);
+    }
+
+    fn look_at(&mut self, request: Request) {
+        self.session.looking.push((request.clone(), Instant::now(), None));
+        self.ask(Req::Show(request));
+    }
+
+    /// The worker has looked at it.
+    pub(super) fn looked_at(&mut self, request: Request, found: Found) {
+        let looking = &mut self.session.looking;
+        // (One answer is for all who asked for the same.)
+        let mut found = Some(found);
+        looking.retain_mut(|(other, _, answer)| {
+            let asked = *other == request && answer.is_none();
+            if asked && found.is_some() {
+                *answer = found.take();
+                return true;
+            }
+            !asked
+        });
+        self.in_turn();
+    }
+
+    fn in_turn(&mut self) {
+        let session = &mut self.session;
+        while let Some(i) = session.looking.iter().position(|(_, since, found)| found.is_some() || since.elapsed() < IN_TURN) {
+            if session.looking[i].2.is_none() {
+                self.ctx.request_repaint_after(IN_TURN.saturating_sub(session.looking[i].1.elapsed()));
+                return;
+            }
+            let (request, _, found) = session.looking.remove(i);
+            session.found.extend(found.map(|found| (request, found)));
+        }
     }
 
     /// Whether later launches are to go elsewhere. `going`: the window closes now.
-    pub(super) fn refuse(&self, going: bool) {
+    pub(super) fn refuse(&mut self, going: bool) {
         // Asked whether to stop the jobs and close, the user may say yes: what waits under that would be lost.
         let asks = matches!(self.sheet, Some(Sheet::Confirm(Confirm { then: Then::Close, .. })));
         self.session.closing.store(going || asks || self.closing, Ordering::Relaxed);
+        // Whoever asked for these was told that they are taken.
+        if going {
+            let session = &mut self.session;
+            let waiting: Vec<Request> = session.found.drain(..).map(|(request, _)| request).chain(session.looking.drain(..).map(|(request, ..)| request)).chain(session.asked.try_iter()).collect();
+            waiting.into_iter().for_each(|request| (self.session.pass_on)(request));
+        }
     }
 
     /// Something is typed, or will be in a moment: a field has the keyboard, or a name's is about to have it (again).
@@ -113,9 +164,14 @@ impl App {
         self.ctx.text_edit_focused() || name || self.sidebar.renaming.as_ref().is_some_and(soon) || self.to_rename.is_some() || self.jobs.iter().any(|row| row.names())
     }
 
-    /// Said for as long as something asked for waits until the user has finished typing.
+    /// Said for as long as something asked for waits until the user has finished typing, or the folder shown does not answer.
     pub(super) fn waiting(&self) -> Option<&'static str> {
-        (!self.session.found.is_empty() && self.sheet.is_none() && self.types()).then_some("A folder is waiting to be shown: finish typing")
+        if !self.session.found.is_empty() && self.sheet.is_none() && self.types() {
+            return Some("A folder is waiting to be shown: finish typing");
+        }
+        // (One that has shown nothing yet says so in place of its entries.)
+        let pane = self.tabs.pane();
+        (pane.silent() && !pane.loading()).then_some("This folder does not answer: what is shown may be old")
     }
 
     /// A key pressed just as something asked for was shown was meant for what was there before.
@@ -132,14 +188,15 @@ impl App {
     /// and while something is typed, since the next key would act on what is selected instead.
     pub(super) fn hear_requests(&mut self) {
         while let Ok(request) = self.session.asked.try_recv() {
-            self.ask(Req::Show(request));
+            self.look_at(request);
         }
+        self.in_turn();
         // Nor while something is dragged: the drop would land on what is shown in place of what it was held over.
         while self.sheet.is_none()
             && !self.closing
             && !self.types()
             && !self.drags.busy()
-            && let Some(found) = self.session.found.pop_front()
+            && let Some((_, found)) = self.session.found.pop_front()
         {
             self.show(found);
         }

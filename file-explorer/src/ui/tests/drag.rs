@@ -1179,3 +1179,38 @@ fn two_drops_let_go_one_after_the_other_each_go_where_they_were_let_go() {
     hears(&mut w, dropped(3, sub, &[], None, all()));
     assert_eq!((w.app.drags.busy(), told(&mut w).iter().filter(|told| matches!(told, Told::Finish(..))).count()), (false, 0));
 }
+
+#[test]
+fn a_drop_on_a_mount_that_gives_no_answer_is_given_up_and_holds_up_nothing() {
+    let mut w = window("drag-silent");
+    fs::create_dir(w.home.join("hangs")).unwrap();
+    until(&mut w, "it is listed", |app| app.tabs.pane().entries().iter().any(|e| e.name == "hangs"));
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), hangs);
+    let (dead, alive) = (item(&mut w, "hangs").center(), item(&mut w, "other").center());
+    let a = w.home.join("a.txt");
+    let heard = |w: &mut Window, heard: Heard| {
+        w.app.drags.dnd.as_mut().unwrap().feed(heard);
+        w.draw(Vec::new(), NONE);
+    };
+    let file = |at| Heard::Over { pos: at, own: false, files: true, actions: all() };
+    // Held over the one that is dead, and then over another: what a drop there meets is known.
+    heard(&mut w, file(alive));
+    heard(&mut w, Heard::Files(vec![a.clone()]));
+    until(&mut w, "the other is known", |app| app.drags.says.is_some());
+    heard(&mut w, file(dead));
+    heard(&mut w, Heard::LetGo { id: DropId(1), pos: dead, own: false, agreed: DndAction::Move });
+    heard(&mut w, dropped(1, dead, &[a], Some((false, false)), all()));
+    assert!(w.app.drags.busy() && w.app.drags.waiting.len() == 1);
+    let asked = super::session::asker(&mut w);
+    asked.send(crate::ipc::Request::Open(vec![w.home.join("sub")])).unwrap();
+    told(&mut w);
+    let since = &mut w.app.drags.waiting[0].0;
+    *since = since.checked_sub(Duration::from_secs(5)).unwrap();
+    w.draw(Vec::new(), NONE);
+    assert_eq!((told(&mut w), said(&w)), (vec![Told::Finish(DropId(1), None)], Some("Nothing was dropped: “hangs” does not answer")));
+    // What another launch asks for is shown, though a path that hangs was asked for before.
+    asked.send(crate::ipc::Request::Open(vec![w.home.join("hangs/x")])).unwrap();
+    asked.send(crate::ipc::Request::Open(vec![w.home.join("other")])).unwrap();
+    super::session::tabs(&mut w, "Home sub [other]");
+    assert!(w.home.join("a.txt").exists() && !w.app.drags.busy());
+}

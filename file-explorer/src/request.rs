@@ -85,17 +85,36 @@ pub fn look(request: Request) -> Found {
     found
 }
 
-/// This program, to be started for a window of its own at `place`.
-fn window(exe: &Path, place: Option<PathBuf>) -> Vec<OsString> {
+/// This program, to be started for a window of its own with these arguments.
+fn window(exe: &Path, args: Vec<OsString>) -> Vec<OsString> {
     // Installed anew while it runs, what it was started from is gone, and what is there now is the new one.
     let exe = exe.to_str().and_then(|exe| exe.strip_suffix(" (deleted)")).map_or(exe, Path::new);
-    [exe.into(), "--new-window".into()].into_iter().chain(place.map(PathBuf::into_os_string)).collect()
+    [exe.into(), "--new-window".into()].into_iter().chain(args).collect()
+}
+
+/// What a window of its own is started with to show what was asked for.
+fn args(request: Request) -> Vec<OsString> {
+    let (select, paths) = match request {
+        Request::Open(paths) => (false, paths),
+        // (Nothing on the command line asks for properties: what they are of is at least shown.)
+        Request::Select(paths) | Request::Properties(paths) => (true, paths),
+    };
+    select.then(|| "--select".into()).into_iter().chain(paths.into_iter().map(PathBuf::into_os_string)).collect()
 }
 
 /// Starts another window, which outlives this one.
 pub fn new_window(place: Option<PathBuf>) -> Result<(), String> {
+    start(place.map(PathBuf::into_os_string).into_iter().collect())
+}
+
+/// The same for what was asked of this one, which is closing.
+pub fn pass_on(request: Request) -> Result<(), String> {
+    start(args(request))
+}
+
+fn start(args: Vec<OsString>) -> Result<(), String> {
     let failed = |e: io::Error| format!("A new window can't be opened: {e}");
-    let argv = window(&std::env::current_exe().map_err(failed)?, place);
+    let argv = window(&std::env::current_exe().map_err(failed)?, args);
     let mut command = Command::new(&argv[0]);
     // A group of its own: Ctrl+C in the terminal this was started from is not for it.
     command.args(&argv[1..]).process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -173,8 +192,13 @@ mod tests {
 
     #[test]
     fn another_window_is_this_program_s() {
-        let argv = |exe: &str, place: Option<&str>| window(exe.as_ref(), place.map(PathBuf::from)).join(" ".as_ref());
-        assert_eq!(argv("/bin/file-explorer", Some("/a b")), "/bin/file-explorer --new-window /a b");
-        assert_eq!(argv("/bin/file-explorer (deleted)", None), "/bin/file-explorer --new-window");
+        let argv = |exe: &str, args: Vec<OsString>| window(exe.as_ref(), args).join(" ".as_ref());
+        assert_eq!(argv("/bin/file-explorer", vec!["/a b".into()]), "/bin/file-explorer --new-window /a b");
+        assert_eq!(argv("/bin/file-explorer (deleted)", vec![]), "/bin/file-explorer --new-window");
+        // What was asked of one that closes.
+        let paths = || vec!["/a".into(), "/b c".into()];
+        assert_eq!(argv("fe", args(Request::Open(paths()))), "fe --new-window /a /b c");
+        assert_eq!(argv("fe", args(Request::Select(paths()))), "fe --new-window --select /a /b c");
+        assert_eq!(argv("fe", args(Request::Properties(paths()))), "fe --new-window --select /a /b c");
     }
 }
