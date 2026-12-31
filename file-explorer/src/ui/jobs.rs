@@ -58,8 +58,9 @@ pub struct Row {
     samples: VecDeque<(Instant, u64)>,
     /// How it ended, if with anything left out or refused: it stays to say so, until dismissed.
     ended: Option<Ended>,
-    /// Of an undo or a redo: the operation itself, which goes back on its stack if it is given up before it did anything.
-    again: Option<Op>,
+    /// Of an undo or a redo: the operation itself and where it was on its stack, to which it goes back if it is
+    /// given up before it did anything.
+    again: Option<(Op, usize)>,
     /// A new operation began while this one ran: what would do an undo again is no longer kept.
     outdated: bool,
 }
@@ -92,7 +93,8 @@ impl App {
             // Nor does an undo that still runs put anything there when it ends.
             self.jobs.iter_mut().for_each(|row| row.outdated = true);
         }
-        let again = (whose != Whose::New).then(|| op.clone());
+        let was_at = if whose == Whose::Undo { self.undo.len() } else { self.redo.len() };
+        let again = (whose != Whose::New).then(|| (op.clone(), was_at));
         let (past, trashes) = (op.past(), matches!(op, Op::Trash(_)));
         let makes = matches!(op, Op::Copy(_) | Op::Move(_) | Op::Link(_) | Op::Restore(_));
         let ctx = self.ctx.clone();
@@ -121,6 +123,10 @@ impl App {
         // One at a time: the next may need what this one is still putting back.
         if self.jobs.iter().any(|row| row.ended.is_none() && row.whose != Whose::New) {
             return self.say("Still busy with the last one".into());
+        }
+        // Nothing begins while the window waits to close: the operation stays where it is.
+        if self.closing {
+            return;
         }
         let (stack, nothing) = if whose == Whose::Undo { (&mut self.undo, "Nothing to undo") } else { (&mut self.redo, "Nothing to redo") };
         match stack.pop() {
@@ -210,18 +216,22 @@ impl App {
         if row.rename && let [made] = &done.made[..] {
             self.to_rename = Some((made.clone(), Instant::now()));
         }
-        // An undo's own inverse does it again, and the other way round.
         let back = row.again.take().filter(|_| given_up);
         let (whose, outdated) = (row.whose, row.outdated);
-        let (to_undo, to_redo) = match whose {
-            Whose::Undo => (back, done.inverse.take()),
-            Whose::New | Whose::Redo => (done.inverse.take(), back),
-        };
+        let inverse = done.inverse.take();
         // The status row offers to undo what the user just did.
-        let undoable = whose == Whose::New && to_undo.is_some();
-        // Nothing is done again once a new operation has begun.
-        for (stack, op) in [(&mut self.undo, to_undo), (&mut self.redo, to_redo.filter(|_| !outdated))] {
-            stack.extend(op);
+        let undoable = whose == Whose::New && inverse.is_some();
+        // An undo's own inverse does it again, and the other way round. Given up, it goes back where it was on its
+        // own stack: under whatever was done since, which is to be undone before it.
+        let (own, other) = if whose == Whose::Undo { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        // Nothing is to be done again once a new operation has begun.
+        if whose != Whose::Undo || !outdated {
+            other.extend(inverse);
+        }
+        if let Some((op, at)) = back.filter(|_| whose == Whose::Undo || !outdated) {
+            own.insert(at.min(own.len()), op);
+        }
+        for stack in [own, other] {
             if stack.len() > KEPT {
                 stack.remove(0);
             }

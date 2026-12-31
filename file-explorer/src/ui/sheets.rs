@@ -102,6 +102,9 @@ impl App {
         }
         self.sheet_opened = (self.sheet_opened.0 + 1, self.ctx.input(|i| i.time));
         self.sheet = Some(sheet);
+        // Said at once: a sheet can come before the panes of this frame are drawn (the window is asked to close,
+        // or Ctrl+Q), and a name's field must not take the keyboard's going for its being left.
+        self.ctx.data_mut(|d| d.insert_temp(over_id(), true));
         self.ctx.request_repaint();
     }
 
@@ -152,7 +155,17 @@ impl App {
         let (ctx, t) = (ui.ctx(), cur());
         let (nth, opened) = self.sheet_opened;
         let id = egui::Id::unique(("file-explorer sheet", nth));
-        let ready = ctx.input(|i| i.time) - opened >= GRACE;
+        let mut ready = ctx.input(|i| i.time) - opened >= GRACE;
+        // Nor does a press that began in that moment answer it, whenever it is let go.
+        let early = id.with("pressed too early");
+        let (pressed, released) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_released()));
+        if pressed {
+            ctx.data_mut(|d| d.insert_temp(early, !ready));
+        }
+        ready &= !ctx.data(|d| d.get_temp(early)).unwrap_or(false);
+        if released {
+            ctx.data_mut(|d| d.remove::<bool>(early));
+        }
         // What is under it has no keyboard either: egui lets Tab reach nothing there, but a field that asks
         // for the keyboard by itself would get it.
         let layer = egui::LayerId::new(egui::Order::Foreground, id);

@@ -297,11 +297,18 @@ fn duplicates_links_the_trash_and_deleting() {
     assert_eq!(sheet(&w).as_deref(), Some("Move “f copy.txt” to Trash?"));
     // In its first moment a sheet takes no answer: not an Enter or a click that was on its way to what was there before.
     w.press(NONE, Key::Enter);
-    w.press(NONE, Key::Escape);
+    assert_eq!((sheet(&w).is_some(), w.app.running()), (true, 0));
+    // Nor a press made in that moment, though it is let go after it: the second click of a slow double click.
     let yes = w.find("Move to Trash").unwrap().center();
     w.button(yes, PointerButton::Primary, true, NONE);
+    w.time += 0.5;
     w.button(yes, PointerButton::Primary, false, NONE);
+    w.draw(Vec::new(), NONE);
     assert_eq!((sheet(&w).is_some(), w.app.running()), (true, 0));
+    // A press after it is the sheet's again.
+    w.click("Cancel", PointerButton::Primary, NONE);
+    assert_eq!(sheet(&w), None);
+    w.press(NONE, Key::Delete);
     ready(&mut w);
     w.press(NONE, Key::Escape);
     assert_eq!((sheet(&w), w.app.running(), w.shown()), (None, 0, at("sub", &["f copy.txt"])));
@@ -850,6 +857,33 @@ fn an_undo_that_is_given_up_is_still_to_be_undone() {
 }
 
 #[test]
+fn an_undo_given_up_goes_back_under_what_was_done_since() {
+    let mut w = two_panes("undo-order");
+    fs::write(w.home.join("c.txt"), "c").unwrap();
+    until(&mut w, "c.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    select(&mut w, &["c.txt"]);
+    w.run(Cmd::MoveToOther);
+    ends(&mut w);
+    fs::write(w.home.join("c.txt"), "another").unwrap();
+    // The undo waits to be answered; a folder is made meanwhile, and then the undo is given up.
+    w.press(CTRL, Key::Z);
+    asks(&mut w);
+    w.app.start(Op::NewFolder(w.home.join("meanwhile")));
+    until(&mut w, "the folder is made", |app| app.running() == 1 && app.undo.len() == 1);
+    w.press(NONE, Key::Escape);
+    ends(&mut w);
+    assert_eq!((w.app.undo.len(), w.app.redo.len()), (2, 0));
+    // The next undo is of the folder, which came last; then the move's.
+    w.press(CTRL, Key::Z);
+    until(&mut w, "the folder is trashed", |app| app.running() == 0 && !app.roots.home.join("meanwhile").exists());
+    assert_eq!((w.app.undo.len(), w.home.join("sub/c.txt").is_file(), sheet(&w)), (1, true, None));
+    fs::remove_file(w.home.join("c.txt")).unwrap();
+    w.press(CTRL, Key::Z);
+    until(&mut w, "the move is undone", |app| app.running() == 0 && app.roots.home.join("c.txt").is_file());
+    assert_eq!((w.app.undo.len(), w.home.join("sub/c.txt").exists()), (0, false));
+}
+
+#[test]
 fn a_new_operation_while_an_undo_runs_leaves_nothing_to_redo() {
     let mut w = two_panes("outdated");
     fs::write(w.home.join("c.txt"), "c").unwrap();
@@ -868,4 +902,40 @@ fn a_new_operation_while_an_undo_runs_leaves_nothing_to_redo() {
     assert_eq!((w.app.undo.len(), w.app.redo.len()), (1, 0));
     w.press(CTRL, Key::Y);
     assert_eq!((said(&w), w.home.join("c 2.txt").is_file()), ("Nothing to redo", true));
+}
+
+#[test]
+fn closing_over_a_name_being_typed_leaves_it_as_it_is() {
+    for by_key in [false, true] {
+        let mut w = Window::new(if by_key { "covered-quit" } else { "covered-close" }, &[]);
+        let tree = w.home.join("many");
+        fs::create_dir(&tree).unwrap();
+        for i in 0..300 {
+            fs::write(tree.join(format!("{i}")), "x").unwrap();
+        }
+        until(&mut w, "the tree is listed", |app| app.tabs.pane().entries().len() == 3);
+        // A job that runs: paused as it begins.
+        w.app.start(Op::Copy(vec![(tree.clone(), w.home.join("copy"))]));
+        w.app.jobs.last().unwrap().job.set_paused(true);
+        select(&mut w, &["a.txt"]);
+        w.press(NONE, Key::F2);
+        w.type_text("hal");
+        // The sheet comes before the panes are drawn: from a key, or from sway.
+        if by_key {
+            w.press(CTRL, Key::Q);
+        } else {
+            close(&mut w);
+        }
+        for _ in 0..3 {
+            w.draw(Vec::new(), NONE);
+        }
+        assert!(sheet(&w).is_some_and(|title| title.starts_with("1 operation is still running")), "{by_key}");
+        assert_eq!((typed(&w), w.home.join("a.txt").is_file(), w.home.join("hal.txt").exists(), w.app.running()), (Some("hal.txt"), true, false, 1), "{by_key}");
+        // Kept working, the field has the keyboard again.
+        ready(&mut w);
+        w.press(NONE, Key::Enter);
+        w.draw(Vec::new(), NONE);
+        w.type_text("f");
+        assert_eq!((typed(&w), sheet(&w)), (Some("half.txt"), None), "{by_key}");
+    }
 }
