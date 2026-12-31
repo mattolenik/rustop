@@ -335,6 +335,15 @@ fn archives_are_extracted_into_a_folder_that_is_chosen() {
     assert_eq!(desktop.asked(&mut w, 1), [asked]);
     until(&mut w, "both are unpacked", |app| app.running() == 0 && app.roots.home.join("out/a.txt").is_file() && app.roots.home.join("out/sub/f.txt").is_file());
     assert!(!w.home.join("out/one").exists() && !w.home.join("one").exists());
+    // A folder in a trash is chosen: nothing is unpacked into it.
+    let trashed = super::trashed::trash_folder(&w).join("files/kept");
+    fs::create_dir_all(&trashed).unwrap();
+    *desktop.answer.lock().unwrap() = Ok(Some(trashed.clone()));
+    w.app.said = None;
+    w.run(Cmd::ExtractTo);
+    desktop.asked(&mut w, 1);
+    until(&mut w, "it is refused", |app| app.said.as_ref().is_some_and(|(said, _)| said == "What is in the Trash can't be changed: restore it first"));
+    assert_eq!((w.app.jobs.len(), fs::read_dir(&trashed).unwrap().count()), (0, 0));
 }
 
 /// Whether the selection's menu has Open with ▸.

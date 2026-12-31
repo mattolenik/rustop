@@ -273,6 +273,12 @@ impl Held {
         self.forget_size(item);
     }
 
+    /// Which file an item's record is, if it has one: its device and inode.
+    fn record_id(&self, item: &Item) -> Option<(u64, u64)> {
+        let record = by_fd(self.info.as_ref()?).join(item.info.file_name()?).symlink_metadata().ok()?;
+        Some((record.dev(), record.ino()))
+    }
+
     fn forget_size(&self, item: &Item) {
         if let Some(file) = file_of(&item.info) {
             record_size(&by_fd(&self.trash), file.file_name().unwrap_or_default(), None);
@@ -280,22 +286,45 @@ impl Held {
     }
 }
 
-/// Forgets the records of those of these whose file is gone from its trash, looking again for so long: a program that
-/// took them out moves them in its own time. What is still there by then keeps its record. It blocks.
-pub fn forget_gone(mut items: Vec<Item>, patience: Duration) {
-    let gone = |item: &Item| {
-        let Ok(held) = Held::of(item) else { return false };
-        let Ok((files, _)) = held.files() else { return false };
-        let gone = files.join(item.file.file_name().unwrap_or_default()).symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-        if gone {
-            held.forget(item);
-        }
-        gone
-    };
+/// An item with its record as that was when it was looked at: its info file's device and inode. None: it had none.
+pub struct Record {
+    item: Item,
+    id: Option<(u64, u64)>,
+}
+
+/// The trash of an item, held for as long as the items that follow are in the same one.
+fn held_for<'a>(held: &'a mut Option<Held>, item: &Item) -> Option<&'a Held> {
+    let trash = item.info.parent().and_then(Path::parent)?;
+    if held.as_ref().is_none_or(|held| held.path != trash) {
+        *held = Held::of(item).ok();
+    }
+    held.as_ref()
+}
+
+/// Which record each of these has now. It blocks.
+pub fn records(items: Vec<Item>) -> Vec<Record> {
+    let mut held = None;
+    let noted = |item: Item| Record { id: held_for(&mut held, &item).and_then(|held| held.record_id(&item)), item };
+    items.into_iter().map(noted).collect()
+}
+
+/// Forgets those of these records whose file is gone from its trash, looking again for so long: a program that took
+/// the files out moves them in its own time. What is still there by then keeps its record; and a record of the same
+/// name that is another file by now is a new one, of something trashed since, and is left alone. It blocks.
+pub fn forget_gone(mut records: Vec<Record>, patience: Duration) {
     let until = std::time::Instant::now() + patience;
     loop {
-        items.retain(|item| !gone(item));
-        if items.is_empty() || std::time::Instant::now() >= until {
+        let mut held = None;
+        records.retain(|Record { item, id }| {
+            let Some(held) = held_for(&mut held, item) else { return true };
+            let Ok((files, _)) = held.files() else { return true };
+            let gone = files.join(item.file.file_name().unwrap_or_default()).symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            if gone && id.is_some() && held.record_id(item) == *id {
+                held.forget(item);
+            }
+            !gone
+        });
+        if records.is_empty() || std::time::Instant::now() >= until {
             return;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -799,6 +828,32 @@ pub(crate) mod tests {
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
             fs::remove_file(&path).unwrap();
         }
+    }
+
+    #[test]
+    fn of_what_was_taken_away_only_its_very_record_is_forgotten() {
+        let t = Dir::new("forget-gone");
+        let [taken, kept, again] = ["taken", "kept", "again"].map(|name| t.put(&t.file(name, name)));
+        let noted = records(vec![taken.clone(), kept.clone(), again.clone()]);
+        assert!(noted.iter().all(|record| record.id.is_some()));
+        // Another program moves one away. A second one went another way, and something of its name was trashed since,
+        // whose record is there before its file is: that one is a new record, and stays.
+        fs::rename(&taken.file, t.0.join("elsewhere")).unwrap();
+        fs::remove_file(&again.file).unwrap();
+        fs::remove_file(&again.info).unwrap();
+        fs::write(&again.info, fs::read(&kept.info).unwrap()).unwrap();
+        forget_gone(noted, Duration::ZERO);
+        assert!(!taken.info.exists(), "its file is gone: forgotten");
+        assert!(kept.info.exists() && kept.file.exists(), "its file is still there");
+        assert!(again.info.exists(), "a new record of the same name");
+        // One that had no record as the drag began has none to forget, whatever is there later.
+        let late = t.put(&t.file("late", ""));
+        fs::remove_file(&late.info).unwrap();
+        let noted = records(vec![late.clone()]);
+        fs::write(&late.info, "new").unwrap();
+        fs::remove_file(&late.file).unwrap();
+        forget_gone(noted, Duration::ZERO);
+        assert!(late.info.exists());
     }
 
     #[test]
