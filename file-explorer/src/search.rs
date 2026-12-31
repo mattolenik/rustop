@@ -265,33 +265,14 @@ fn in_files(root: &Path, mut rg: Command, shared: &Shared, found: &Found) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::Dir;
     use std::ffi::OsStr;
     use std::os::unix::fs::symlink;
     use std::sync::mpsc::{Receiver, channel};
 
-    /// An empty folder, removed on drop.
-    struct Dir(PathBuf);
-
-    impl Dir {
-        fn new(tag: &str) -> Dir {
-            let dir = std::env::temp_dir().join(format!("file-explorer-search-{tag}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Dir(dir)
-        }
-
-        fn file(&self, name: impl AsRef<Path>, text: &str) -> PathBuf {
-            let path = self.0.join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, text).unwrap();
-            path
-        }
-    }
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    /// A folder of this module's tests.
+    fn dir(tag: &str) -> Dir {
+        Dir::new(&format!("search-{tag}"))
     }
 
     /// A batch, or what `done` said.
@@ -342,7 +323,7 @@ mod tests {
 
     #[test]
     fn finds_names_under_the_root() {
-        let t = Dir::new("names");
+        let t = dir("names");
         for name in ["Report.txt", "sub/deep/my report", "reports/other", "sub/no"] {
             t.file(name, "");
         }
@@ -358,7 +339,7 @@ mod tests {
 
     #[test]
     fn does_not_follow_links_or_loops() {
-        let t = Dir::new("links");
+        let t = dir("links");
         t.file("a/x", "text");
         symlink(&t.0, t.0.join("a/x-root")).unwrap();
         symlink("x-loop", t.0.join("x-loop")).unwrap();
@@ -370,7 +351,7 @@ mod tests {
 
     #[test]
     fn skips_hidden_folders_unless_asked() {
-        let t = Dir::new("hidden");
+        let t = dir("hidden");
         for name in [".config/x", "a/.x", "a/x"] {
             t.file(name, "text");
         }
@@ -388,7 +369,7 @@ mod tests {
         if no_rg() {
             return;
         }
-        let t = Dir::new("contents");
+        let t = dir("contents");
         t.file("a", "one\nThe Needle.*\n");
         t.file("needle.*", "nothing");
         let odd = OsStr::from_bytes(b"-\xff\n%");
@@ -403,7 +384,7 @@ mod tests {
         if no_rg() {
             return;
         }
-        let t = Dir::new("both");
+        let t = dir("both");
         t.file("plan.txt", "nothing");
         t.file("sub/notes", "the plan");
         t.file("sub/plan of it", "a plan");
@@ -422,7 +403,7 @@ mod tests {
 
     #[test]
     fn an_ignore_file_hides_nothing() {
-        let t = Dir::new("ignore");
+        let t = dir("ignore");
         fs::create_dir_all(t.0.join(".git")).unwrap();
         for name in [".gitignore", ".ignore", ".rgignore"] {
             t.file(name, "*.log\nbuild/\n");
@@ -440,7 +421,7 @@ mod tests {
         if no_rg() {
             return;
         }
-        let t = Dir::new("stream");
+        let t = dir("stream");
         let (tree, slow) = (t.0.join("tree"), t.0.join("slow"));
         let file = t.file("tree/a", "text");
         let c = std::ffi::CString::new(slow.as_os_str().as_bytes()).unwrap();
@@ -462,7 +443,7 @@ mod tests {
 
     #[test]
     fn stops() {
-        let t = Dir::new("stop-walk");
+        let t = dir("stop-walk");
         for i in 0..200 {
             t.file(format!("{}/x{i}", i % 10), "");
         }
@@ -484,7 +465,7 @@ mod tests {
         if no_rg() {
             return;
         }
-        let t = Dir::new("rg-fails");
+        let t = dir("rg-fails");
         t.file("a", "text");
         let said = |text: &str| {
             let (_search, heard) = begin(&t.0, text, true, false);
@@ -509,7 +490,7 @@ mod tests {
 
     #[test]
     fn what_rg_could_not_read_is_counted_and_is_no_failure() {
-        let t = Dir::new("rg-standin");
+        let t = dir("rg-standin");
         t.file("closed/x", "");
         t.file("secret", "");
         let ends = |says: &str| {
@@ -547,7 +528,7 @@ mod tests {
 
     #[test]
     fn a_stopped_search_says_done() {
-        let t = Dir::new("stop");
+        let t = dir("stop");
         for folder in 0..200 {
             for file in 0..50 {
                 t.file(format!("{folder}/{file}"), "");
@@ -584,7 +565,7 @@ mod tests {
 
     #[test]
     fn caps_at_ten_thousand() {
-        let t = Dir::new("cap");
+        let t = dir("cap");
         for i in 0..MAX {
             t.file(format!("x{i}"), "");
         }

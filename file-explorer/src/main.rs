@@ -168,10 +168,20 @@ pub(crate) mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             Dir(dir)
         }
+
+        /// A file in it, in folders that are made for it.
+        pub(crate) fn file(&self, name: impl AsRef<std::path::Path>, text: &str) -> std::path::PathBuf {
+            let path = self.0.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        }
     }
 
     impl Drop for Dir {
         fn drop(&mut self) {
+            // (A test may have closed it.)
+            let _ = std::fs::set_permissions(&self.0, std::os::unix::fs::PermissionsExt::from_mode(0o700));
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }

@@ -182,27 +182,14 @@ fn hidden_names(dir: &Path) -> HashSet<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::Dir;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    /// An empty folder, removed on drop.
-    struct Dir(PathBuf);
-
-    impl Dir {
-        fn new(tag: &str) -> Dir {
-            let dir = std::env::temp_dir().join(format!("file-explorer-entry-{tag}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Dir(dir)
-        }
-    }
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    /// A folder of this module's tests.
+    fn dir(tag: &str) -> Dir {
+        Dir::new(&format!("entry-{tag}"))
     }
 
     fn fifo(path: &Path) {
@@ -221,7 +208,7 @@ mod tests {
 
     #[test]
     fn lists_what_is_there() {
-        let t = Dir::new("kinds");
+        let t = dir("kinds");
         let dir = &t.0;
         fs::write(dir.join("file"), "12345").unwrap();
         fs::set_permissions(dir.join("file"), fs::Permissions::from_mode(0o640)).unwrap();
@@ -259,7 +246,7 @@ mod tests {
 
     #[test]
     fn hidden_by_dot_and_by_the_hidden_file() {
-        let t = Dir::new("hidden");
+        let t = dir("hidden");
         for name in [".a", "named", "shown"] {
             fs::write(t.0.join(name), "").unwrap();
         }
@@ -272,14 +259,14 @@ mod tests {
 
     #[test]
     fn a_hidden_file_that_is_a_pipe_is_not_waited_for() {
-        let t = Dir::new("pipe");
+        let t = dir("pipe");
         fifo(&t.0.join(".hidden"));
         assert_eq!(list(&t.0).unwrap().len(), 1);
     }
 
     #[test]
     fn names_that_are_not_text() {
-        let t = Dir::new("bytes");
+        let t = dir("bytes");
         let long = "x".repeat(255);
         for name in [&b"\xff\n%-x"[..], b"-rf", long.as_bytes()] {
             let name = OsStr::from_bytes(name);
@@ -292,7 +279,7 @@ mod tests {
 
     #[test]
     fn a_folder_that_cannot_be_read_is_an_error() {
-        let t = Dir::new("closed");
+        let t = dir("closed");
         assert!(list(&t.0.join("missing")).is_err());
         // SAFETY: only reads the process's own id.
         if unsafe { libc::geteuid() } == 0 {
@@ -310,7 +297,7 @@ mod tests {
 
     #[test]
     fn count_is_the_entries() {
-        let t = Dir::new("count");
+        let t = dir("count");
         assert_eq!(count(&t.0), Some(0));
         fs::write(t.0.join(".a"), "").unwrap();
         fs::create_dir_all(t.0.join("b/c")).unwrap();
