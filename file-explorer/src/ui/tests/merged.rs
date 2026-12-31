@@ -528,6 +528,13 @@ fn a_name_in_a_column_follows_the_one_rule() {
     begin(&mut w, "g1.txt", "gone");
     w.press(NONE, Key::Escape);
     assert_eq!((column_name(&w), said(&w), w.app.undo.len()), (None, None, 3));
+    // A command that gives another column the focus leaves the field waiting, as any command does.
+    begin(&mut w, "g1.txt", "up");
+    w.press(Modifiers::ALT, Key::ArrowUp);
+    columns(&mut w);
+    w.type_text("x");
+    ends(&mut w);
+    assert_eq!((shown_columns(&mut w).as_str(), column_name(&w), w.home.join("sub/g1.txt").is_file(), w.app.undo.len()), ("[Home:sub] sub:", Some(("up.txt".into(), false)), true, 3));
 }
 
 #[test]
