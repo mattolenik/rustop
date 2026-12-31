@@ -67,9 +67,9 @@ impl Window {
         panic!("the worker does not answer");
     }
 
-    /// Until the place shown is listed.
+    /// Until the place shown is listed, and watched: a change before that would be told by nothing.
     fn settle(&mut self) {
-        self.wait(|app| app.tabs.shown().panes.iter().all(|pane| !pane.starting && !pane.loading()));
+        self.wait(|app| app.watcher.in_place() && app.tabs.shown().panes.iter().all(|pane| !pane.starting && !pane.loading()));
     }
 
     fn run(&mut self, cmd: Cmd) {

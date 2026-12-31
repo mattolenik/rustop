@@ -17,8 +17,16 @@ const GONE: u32 = libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_UNMOUNT;
 /// times a second; its size is read again when it is closed.
 const CHANGES: u32 = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE | libc::IN_ATTRIB | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
 
-/// The folders to watch from now on, until the thread has taken them.
-type Wanted = Arc<Mutex<Option<Vec<PathBuf>>>>;
+#[derive(Default)]
+struct Asked {
+    /// The folders to watch from now on, until the thread has taken them.
+    folders: Option<Vec<PathBuf>>,
+    /// How often that was asked, and the last of them that is in place.
+    count: u64,
+    in_place: u64,
+}
+
+type Wanted = Arc<Mutex<Asked>>;
 
 // shortcut: a folder whose parent is renamed or moved is not told (inotify says so only of the folder itself), nor one
 // deleted while something holds it open, nor a change in the instant between a listing and the watch being in place;
@@ -42,8 +50,19 @@ impl Watcher {
     /// a folder on a mount that hangs would make this wait.
     pub fn set(&self, folders: Vec<PathBuf>) {
         let Some(mut wake) = self.wake.as_ref() else { return };
-        *self.wanted.lock().unwrap_or_else(|e| e.into_inner()) = Some(folders);
+        {
+            let mut wanted = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+            wanted.folders = Some(folders);
+            wanted.count += 1;
+        }
         let _ = wake.write(&[0]);
+    }
+
+    /// Whether what was asked for last is watched by now.
+    #[cfg(test)]
+    pub fn in_place(&self) -> bool {
+        let wanted = self.wanted.lock().unwrap();
+        self.wake.is_none() || wanted.in_place == wanted.count
     }
 }
 
@@ -90,9 +109,13 @@ fn run(mut inotify: std::fs::File, mut woken: PipeReader, wanted: &Wanted, on_ch
                 Ok(0) | Err(_) => return, // the watcher is gone
                 Ok(_) => {}
             }
-            let folders = wanted.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let (folders, count) = {
+                let mut wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
+                (wanted.folders.take(), wanted.count)
+            };
             if let Some(folders) = folders {
-                watch(fd, &mut watches, folders);
+                watch(fd, &mut watches, folders); // without the lock: a mount that hangs would hold up `set`
+                wanted.lock().unwrap_or_else(|e| e.into_inner()).in_place = count;
             }
         }
         if ready > 0 && fds[0].revents != 0 {
@@ -147,6 +170,10 @@ fn watch(fd: i32, watches: &mut HashMap<i32, Watch>, folders: Vec<PathBuf>) {
             paths.push(path);
         }
     }
+    // Another folder at a path that was watched: what was still to be said of the old one, and what is in the new one by
+    // now, nobody would hear of.
+    let replaced = |wd: i32, paths: &[PathBuf]| watches.iter().any(|(old, w)| *old != wd && w.paths.iter().any(|path| paths.contains(path)));
+    let due: Vec<i32> = wanted.iter().filter(|(wd, paths)| !watches.contains_key(wd) && replaced(**wd, paths)).map(|(wd, _)| *wd).collect();
     watches.retain(|wd, _| {
         let keep = wanted.contains_key(wd);
         if !keep {
@@ -156,7 +183,7 @@ fn watch(fd: i32, watches: &mut HashMap<i32, Watch>, folders: Vec<PathBuf>) {
         keep
     });
     for (wd, paths) in wanted {
-        watches.entry(wd).or_insert(Watch { paths: Vec::new(), last: None, due: false }).paths = paths;
+        watches.entry(wd).or_insert(Watch { paths: Vec::new(), last: None, due: due.contains(&wd) }).paths = paths;
     }
 }
 
@@ -270,6 +297,8 @@ mod tests {
         fs::create_dir(&w.dir).unwrap();
         w.count(300);
         w.set(vec![w.dir.clone()]); // as the window does whenever it reads the folder
+        assert_eq!(w.next(), Some(w.dir.clone()), "another folder than the one last read");
+        assert_eq!(w.count(300), 0);
         fs::write(w.dir.join("a"), "").unwrap();
         assert_eq!(w.next(), Some(w.dir.clone()), "the new folder is the one watched");
         w.count(300);
