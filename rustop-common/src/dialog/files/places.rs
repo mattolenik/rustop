@@ -122,10 +122,10 @@ pub fn mounts(mountinfo: &str) -> impl Iterator<Item = (PathBuf, &str)> {
 }
 
 /// The types of file systems that are another computer's.
-pub const NETWORK: [&str; 5] = ["cifs", "nfs", "nfs4", "sshfs", "fuse.sshfs"];
+pub const NETWORK: [&str; 10] = ["cifs", "smb3", "nfs", "nfs4", "sshfs", "fuse.sshfs", "fuse.rclone", "davfs", "9p", "ceph"];
 
 /// Mounted volumes a user expects to see, from the text of /proc/self/mountinfo:
-/// mount points under /run/media, /media and /mnt, and file systems of type cifs, nfs, nfs4, sshfs (fuse.sshfs).
+/// mount points under /run/media, /media and /mnt, and file systems of another computer (`NETWORK`).
 pub fn devices(mountinfo: &str) -> Vec<Place> {
     const PSEUDO: [&str; 8] = ["autofs", "proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "ramfs", "overlay"];
     let mut found: Vec<Place> = Vec::new();
@@ -236,8 +236,10 @@ mod tests {
             "42 28 0:42 / /home rw - nfs4 nas:/home rw\n",
             "43 28 0:43 / /mnt/ram rw - tmpfs tmpfs rw\n",
             "44 28 0:44 / /media/My\\040Disk rw - exfat /dev/sdc1 rw\n",
+            "45 28 0:45 / /home/m/cloud rw - fuse.rclone remote: rw\n",
+            "46 28 0:46 / /srv/share rw - smb3 //nas/y rw\n",
         ));
-        assert_eq!(d.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["backup", "nas", "My Disk"]);
+        assert_eq!(d.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["backup", "nas", "My Disk", "cloud", "share"]);
         assert_eq!(d[2].path, std::path::Path::new("/media/My Disk"));
 
         let g = "# c\n50:image/png:*.png\n50:image/jpeg:*.jpg\n50:image/jpeg:*.jpeg\n50:text/plain:*.txt\n40:image/png:*.png:cs\n";

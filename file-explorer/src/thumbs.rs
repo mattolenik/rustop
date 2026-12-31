@@ -615,9 +615,9 @@ mod tests {
 
     #[test]
     fn another_computer_s_files() {
-        let table = "1 0 0:1 / / rw - btrfs /dev/x rw\n2 1 0:2 / /srv/nas rw - cifs //nas rw\n3 2 0:3 / /srv/nas/disk rw - ext4 /dev/y rw\n4 1 0:4 / /srv/my\\040ssh rw - fuse.sshfs h: rw\n";
+        let table = "1 0 0:1 / / rw - btrfs /dev/x rw\n2 1 0:2 / /srv/nas rw - cifs //nas rw\n3 2 0:3 / /srv/nas/disk rw - ext4 /dev/y rw\n4 1 0:4 / /srv/my\\040ssh rw - fuse.sshfs h: rw\n5 1 0:5 / /srv/cloud rw - fuse.rclone r: rw\n";
         let far = |path: &str| far(table, path.as_ref());
-        assert!(far("/srv/nas/a") && far("/srv/my ssh/a") && far("/run/user/1000/gvfs/smb/a"));
+        assert!(far("/srv/nas/a") && far("/srv/my ssh/a") && far("/run/user/1000/gvfs/smb/a") && far("/srv/cloud/a"));
         assert!(!far("/srv/nasty/a") && !far("/srv/nas/disk/a") && !far("/run/user/1000/a") && !far("/a"));
     }
 
