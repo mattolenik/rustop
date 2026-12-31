@@ -232,3 +232,31 @@ Limits
 - Extract does not look at how much room the contents need before it starts.
 
 Not checked: rar, iso and lzip archives; an archive in several parts; an old zip from Windows with names in a code page; a disk that fills up while unpacking.
+
+## Tasks 16, 18 and 19, the modules
+
+`volumes.rs`, `ipc.rs`, `fm1.rs`, and in `portal.rs` `inhibit`, `notify`, `worth_notifying`, `transfer_key`, `transfer_files`, without anything in the window that uses them yet.
+
+Decisions beyond the plan: volumes
+- **`Act::Eject` takes the whole drive only if the drive can be ejected or turned off, and `/` is not on it.** Else it unmounts, and locks, this one volume: ⏏ on a data partition of a fixed disk would otherwise also unmount that disk's other partitions.
+- `Act::Unlock` also mounts what is inside and says where. None if that has no file system UDisks2 can mount within 3 s (LVM, say).
+- `act` asks UDisks2 anew for what there is and plans its calls from that (`plan`, pure): what is mounted or unlocked already is no error, and its mount point is the answer. It stops at the first call that fails, so nothing is ejected that is still in use. A failed `PowerOff` after an `Eject` that worked is not an error.
+- An unlocked device's `drive`, `ejectable` and `can_power_off` are those of the encrypted partition's drive; it names none itself. `mount` is the first of its mount points. The order is by device name.
+- A device with a partition table is left out also when it has a file system itself (an installer's stick); its partitions are listed.
+- `watch` calls `changed` once as it begins to listen too, so nothing is missed between a first `snapshot` and then. One stick gives several calls: the window has to coalesce.
+- `Act` has no `Debug`, since it can hold a password. An empty password means to UDisks2 "the one in the system's configuration": the sheet should not send one.
+- The limit is 25 s to look and 10 min to act (writing out a slow stick, polkit's question).
+
+Decisions beyond the plan: hand-over and FileManager1
+- `encode` gives the line without its newline; `send` adds it. `Open` without paths is a line too: only "come forward".
+- `send` tries for 2 s while nobody listens, since the first process has the lock a moment before it listens. A line with one bad URI is dropped whole, as is one that ends without a newline. The paths must be absolute.
+- FileManager1: URIs that are not local files are left out, and a call with none left asks for nothing. The names are asked for without queueing, so a file manager that had the name first and ends does not leave it to this one.
+
+Decisions beyond the plan: the portal
+- `Inhibited` closes its request without waiting for an answer, so the window's thread may drop it; `inhibit`, `notify` and the transfers block.
+- The rule for a notification is `worth_notifying(took, focused)`: more than 10 s, and not focused.
+- `transfer_key` uses the one kept connection: the portal ends a transfer when its connection closes. It fails as a whole if one file cannot be opened, a broken link among them, and stops the transfer then. A link is followed.
+- `transfer_files` takes zeros and newlines off the key's end: GTK may send the zero.
+- The tests' bus is declared once, as `portal::bus`.
+
+Not checked: **no `Mount`, `Unmount`, `Unlock`, `Lock`, `Eject` or `PowerOff` was ever called**; only their plan is tested, and the calls were read against the introspection. The real `snapshot` was read once (`real_volumes`, ignored by default). No real portal, session bus or FileManager1. In the Rustop session `Inhibit` goes to the GTK backend (`wm`'s portal configuration): whether that holds off sleep under sway is to be tried there.
