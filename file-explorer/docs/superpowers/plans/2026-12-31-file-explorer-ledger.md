@@ -683,3 +683,36 @@ After the review of this merge
 - **Tests**: 413. `a_name_in_a_column_follows_the_one_rule` was one test of ten steps that built on each other; it is four that stand alone (`a_name_in_a_column_is_given_by_its_keys`, `a_name_that_waits_in_a_column_is_given_by_no_press_and_lets_no_other_begin`, `a_click_in_a_name_that_waits_beside_the_focused_column_gives_its_column_the_focus`, `a_name_whose_column_goes_is_given_up_and_said_if_it_was_another`), with the same assertions. New: a press on the hidden part of a field in a split tab with columns, the side button, two for a name among results whose folder moves, a typed path, a folder gone, Enter in Quick Look, a search begun or left, a tab closed behind the one shown (`ui/tests/merged.rs`), and a volume mounted and a mount gone (with the devices').
 - Limit: a file that another program takes away while half a name is typed for it loses its field as before, with nothing said: nothing was left, and there is nothing to rename.
 - Looked at off screen after this: Solarized light floating 700×500, a name typed and the mouse's Back button pressed beside the field (given, then back).
+
+## Task 13: Opening in the window
+
+Decisions
+- **None of it is the worker's.** Each thing asked runs on a thread of its own (`App::aside`) and tells the window over one channel (`Told`, read by `App::hear_opening` in `receive`): `launch` waits up to 5 s for `gio`, which would hold up the listings, and a dialog waits for a person.
+- **`ui/open.rs` has all of it.** `Opening::desktop` is what asks the desktop (`Ask`), the applications for a type, and an application's name. Until `start`, which only `App::new` calls, it refuses everything, as `Devices::act` does: a test can start nothing by accident.
+- **One dialog of each kind at a time** (choosing an application, choosing a folder, e-mail, print). Copy to… and Move to… are one kind. Asked for again, the status row says "A dialog for that is open already".
+- **Open** gives each application all the files it is the default of, also when they are of several types. What has no default is asked about in the portal's dialog, one file after the other; without a session bus it is `gio open`. More than ten files are asked about first, for Other… too; Enter is Open there.
+- **The type** is the name's, else the first 512 bytes' (`mime::to_open`). An empty file whose name tells nothing is opened as a text: New file makes such files. A pipe or a device is refused, not read. What could run (the executable bit, a script, a `.desktop` file) is opened like any file.
+- **Of several selected, the files are opened and the folders left alone**; folders only: "Folders are opened one at a time".
+- **Enter in Quick Look** opens the one shown, not what else is selected.
+- **Open with ▸** has the applications that open all that is selected, the first type's default first. Folders have it too (`inode/directory`). It is looked up as the selection's menu opens (`items::menu_opens`), and an answer for an earlier menu is dropped. An application whose entry is not found is not listed.
+- **Copy to… and Move to…** take what was selected when they were asked for. The dialog begins in the folder shown, or the one searched.
+- **Shift+F4** in a search opens the terminal in the folder searched; in Recent it does nothing.
+- E-mail… is there only when all that is selected is files; Print… only for one PDF, by its name.
+- **One click** (`Settings::single_click`): the second click of a double click opens nothing more, whatever the first has put under the pointer.
+- **The context menu and its submenus scroll** where the window is too low (`menu::scrolled`), and an entry reached with an arrow is brought into view: an item's menu is as high as a window of 500 now. The ⋯ menu is as it was; the same function would do for it.
+- **`icons::icon_roots` is a `Vec`** and follows `$XDG_DATA_DIRS` as `app_dirs` does; `/usr/share/icons` is always among them.
+- `Pane::became`: a name's field left as it was has the item's new name, in `was` and in the text.
+- `a_name_is_changed_in_place` waits with `lists`, not `settle`: a folder that is read again is not `loading`, so `settle` does not wait for it.
+
+Interfaces beyond the plan, or changed
+- `Cmd::OpenInNewWindow` is there and does nothing until Task 19; nothing sends it.
+- `apps::{open, look_up}`, `mime::to_open`, `sheets::Then::Open(files, choose)`, `App::open_entries(&[usize])`, `MenuItem::App`, `items::{set_single_click, menu_opens}`, `worker::themes` is `pub(crate)`.
+
+Limits
+- `shortcut:` a portal that dies with its dialog open never answers, and that kind of dialog is not opened again by this window.
+- `shortcut:` of several selected, folders are not opened (each in a tab, say).
+- Nothing is said while an application starts. No activation token is passed on, so sway decides whether its window gets the focus.
+
+Looked at off screen (release build, stand-ins for `gio` and the terminals first in `PATH`, a stand-in portal on the test bus): Gruvbox dark floating 700×500 and tiled 5120 wide, Solarized light floating 700×500 and 700×360, tiled (the empty space's menu). A double click; five files of two types (two launches); a file without an application (the portal, with `ask`); Shift+F4; Open with ▸ with its icons, Firefox and Other… clicked; Copy to… held open, Move to… refused meanwhile, then the copy made; E-mail…, Print…; Enter in Quick Look; 16 files asked about and opened; without a bus `gio open`, and the error of Copy to…; the low menu gone through with the arrows. 0.0 % idle, 104 MB.
+
+Not checked: any real application, terminal or portal dialog, on purpose; whether the real portal takes a folder in Other…; a Flatpak application's icon (none is installed here; a test has the folders); one click on screen (tests only).
