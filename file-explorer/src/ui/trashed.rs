@@ -75,8 +75,8 @@ impl App {
             // (Open itself is `open_entries`'s to refuse, to which Quick Look's Enter comes too. A drag out of the
             // listing is a restore, and out of a trashed folder a copy: `App::drag`. Copy to… copies out.)
             Cmd::OpenWith(_) | Cmd::OpenWithOther | Cmd::Email | Cmd::Print => return self.kept_shut(self.tabs.pane().selected().len()),
+            // (Among what a search found in a folder that is none, it opens in that folder.)
             Cmd::OpenTerminal if self.is_trashed(self.tabs.pane().place()) => self.say("A terminal is not opened in the Trash".into()),
-            Cmd::OpenTerminal => return false,
             Cmd::Trash | Cmd::Delete if listing => self.delete_trashed(),
             // To another place than it was in: that is what Restore is for.
             Cmd::MoveTo if listing => self.say("Use Restore to move it out of the Trash".into()),
