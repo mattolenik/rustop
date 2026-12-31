@@ -1,6 +1,7 @@
 //! Run a command with a time limit.
 use std::ffi::OsStr;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -11,7 +12,8 @@ use std::time::{Duration, Instant};
 pub fn run(argv: &[impl AsRef<OsStr>], limit: Duration) -> Result<String, String> {
     let deadline = Instant::now() + limit;
     let name = argv[0].as_ref().display();
-    let mut child = Command::new(&argv[0])
+    let mut command = Command::new(&argv[0]);
+    command
         .args(&argv[1..])
         .env("LC_MESSAGES", "C")
         .env("LANGUAGE", "C")
@@ -19,9 +21,12 @@ pub fn run(argv: &[impl AsRef<OsStr>], limit: Duration) -> Result<String, String
         .env_remove("LC_ALL")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{name}: {e}"))?;
+        .stderr(Stdio::piped());
+    // The system kills it when the thread that runs it is gone, which waits for it below: closed or killed, the
+    // program leaves no command running.
+    // SAFETY: `prctl` may be called between fork and exec.
+    unsafe { command.pre_exec(|| if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
+    let mut child = command.spawn().map_err(|e| format!("{name}: {e}"))?;
     // Readers report over a channel, so a grandchild holding a pipe open can't outlast the limit.
     let (tx, rx) = mpsc::channel();
     let pipes: [Option<Box<dyn Read + Send>>; 2] =
@@ -91,6 +96,40 @@ fn last_line(s: &str) -> Option<String> {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_command_dies_with_the_program_that_runs_it() {
+        const INSIDE: &str = "RUSTOP_COMMON_TEST_RUNS";
+        // This test once more, as a program of its own that is killed while its command runs.
+        if let Ok(mark) = std::env::var(INSIDE) {
+            let _ = run(&["sleep", &mark], Duration::from_secs(600));
+            return;
+        }
+        let mark = format!("600.{}", std::process::id());
+        let has = |args: Vec<u8>| args.split(|&b| b == 0).any(|arg| arg == mark.as_bytes());
+        let sleeps = || -> Vec<i32> {
+            let all = std::fs::read_dir("/proc").unwrap().flatten();
+            all.filter(|p| std::fs::read(p.path().join("cmdline")).is_ok_and(has)).filter_map(|p| p.file_name().to_str()?.parse().ok()).filter(|&pid| pid != std::process::id() as i32).collect()
+        };
+        let name = "run::tests::a_command_dies_with_the_program_that_runs_it";
+        let mut inside = Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env(INSIDE, &mark).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        // (The program itself has the mark too, in its environment, not in its arguments.)
+        let until = |there: bool| {
+            let begun = Instant::now();
+            while sleeps().is_empty() == there && begun.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        until(true);
+        assert_eq!(sleeps().len(), 1, "the command runs");
+        inside.kill().unwrap();
+        inside.wait().unwrap();
+        until(false);
+        let left = sleeps();
+        // SAFETY: only sends a signal, to the test's own command.
+        left.iter().for_each(|&pid| _ = unsafe { libc::kill(pid, libc::SIGKILL) });
+        assert_eq!(left, Vec::<i32>::new(), "it was left running");
+    }
 
     #[test]
     fn run_returns_stdout() {
