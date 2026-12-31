@@ -130,6 +130,12 @@ pub enum Cmd {
     Restore,
     /// All that is in the Trash, for good, once it is asked.
     EmptyTrash,
+    /// Shows what is known of what is selected, or of the folder shown, with the permissions, which can be changed there.
+    Properties,
+    /// Asks for the name of an archive, and packs what is selected into it.
+    Compress,
+    /// Unpacks the archives selected, each beside itself.
+    ExtractHere,
 }
 
 /// The command a key sends, if any.
@@ -187,6 +193,7 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (CTRL, Key::X) | (PLAIN, Key::Cut) => Cmd::Cut,
         (CTRL, Key::C) | (PLAIN, Key::Copy) => Cmd::Copy,
         (CTRL, Key::V) | (PLAIN, Key::Paste) => Cmd::Paste,
+        (ALT, Key::Enter) => Cmd::Properties,
         _ => return None,
     })
 }
@@ -268,6 +275,7 @@ mod tests {
             (Key::C, CTRL, true, false),
             (Key::V, CTRL, true, false),
             (Key::Paste, NONE, true, false),
+            (Key::Enter, ALT, false, false), // Properties, and does not press the button
         ] {
             assert_eq!((for_widget(key, mods, true), for_widget(key, mods, false)), (field, button), "{key:?} {mods:?}");
         }
@@ -334,11 +342,12 @@ mod tests {
             (Key::Cut, NONE, Cmd::Cut),
             (Key::Copy, NONE, Cmd::Copy),
             (Key::Paste, NONE, Cmd::Paste),
+            (Key::Enter, ALT, Cmd::Properties),
         ] {
             assert_eq!(for_key(key, mods), Some(cmd), "{key:?} {mods:?}");
         }
         // A bare letter is for the view, and a key with other modifiers is another key.
-        for (key, mods) in [(Key::L, NONE), (Key::H, NONE), (Key::ArrowLeft, NONE), (Key::ArrowLeft, CTRL), (Key::L, CTRL | ALT), (Key::Backspace, CTRL), (Key::Enter, ALT), (Key::A, NONE), (Key::I, CTRL | Modifiers::SHIFT), (Key::F10, NONE), (Key::Num0, ALT), (Key::T, NONE), (Key::ArrowDown, NONE), (Key::Space, CTRL)] {
+        for (key, mods) in [(Key::L, NONE), (Key::H, NONE), (Key::ArrowLeft, NONE), (Key::ArrowLeft, CTRL), (Key::L, CTRL | ALT), (Key::Backspace, CTRL), (Key::Enter, ALT | CTRL), (Key::A, NONE), (Key::I, CTRL | Modifiers::SHIFT), (Key::F10, NONE), (Key::Num0, ALT), (Key::T, NONE), (Key::ArrowDown, NONE), (Key::Space, CTRL)] {
             assert_eq!(for_key(key, mods), None, "{key:?} {mods:?}");
         }
     }

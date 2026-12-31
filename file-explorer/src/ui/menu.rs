@@ -83,7 +83,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     if !on_item {
         let paste = if here { vec![item_if(app.can_paste(), "Paste", Cmd::Paste)] } else { Vec::new() };
         let empty = if *pane.place() == Place::Trash { vec![item_if(app.trash_count > 0, "Empty Trash", Cmd::EmptyTrash)] } else { Vec::new() };
-        return parts(vec![new_items(app), paste, empty, vec![item("Select all", Cmd::SelectAll), item("Select matching…", Cmd::SelectMatching)], vec![sort_by(app), group_by(app)]]);
+        return parts(vec![new_items(app), paste, empty, vec![item("Select all", Cmd::SelectAll), item("Select matching…", Cmd::SelectMatching)], vec![sort_by(app), group_by(app)], if pane.place().folder().is_some() { vec![item("Properties", Cmd::Properties)] } else { Vec::new() }]);
     }
     // shortcut: Open is only into one folder, as `Cmd::Open` is; files open with Task 13.
     let folder = app.chosen_folder().is_some();
@@ -113,13 +113,16 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
         if here {
             change.extend([item("New folder with selection", Cmd::NewFolderWithSelection), item("Duplicate", Cmd::Duplicate), item("Make link", Cmd::MakeLink)]);
         }
+        change.push(item_if(app.one_folder().is_some(), "Compress…", Cmd::Compress));
+        // shortcut: no "Extract to…", which needs the portal's folder chooser in the window (Task 13); it goes after this one once that is merged.
+        change.extend(app.chosen_archives().map(|_| item("Extract here", Cmd::ExtractHere)));
         if other {
             change.extend([item("Copy to the other pane", Cmd::CopyToOther), item("Move to the other pane", Cmd::MoveToOther)]);
         }
         remove = vec![item("Move to Trash", Cmd::Trash), item("Delete…", Cmd::Delete)];
     }
     let bookmark = if folder && !trashed { vec![item("Add to bookmarks", Cmd::Bookmark)] } else { Vec::new() };
-    parts(vec![open, clip, change, remove, bookmark])
+    parts(vec![open, clip, change, remove, bookmark, vec![item("Properties", Cmd::Properties)]])
 }
 
 /// The toolbar's ⋯ menu: everything that has no button.

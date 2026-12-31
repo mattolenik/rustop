@@ -84,6 +84,8 @@ fn sheet(w: &Window) -> Option<String> {
         Sheet::RenameMany(many) => Some(many.summary().0),
         Sheet::Pattern(pattern) => Some(format!("Select matching {pattern}")),
         Sheet::Unlock(unlock) => Some(format!("{} is locked", unlock.volume.name)),
+        Sheet::Compress(compress) => Some(format!("Compress into {}", compress.name)),
+        Sheet::Properties(of) => Some(format!("{:?}", of.lines())),
     }
 }
 

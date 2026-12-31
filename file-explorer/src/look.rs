@@ -43,9 +43,9 @@ pub enum Look {
 /// What is in a folder, as far as it has been counted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sum {
-    /// Right in it; None until that is known, or if it can't be read.
+    /// Right in it; None until that is known, or if it can't be read. Of several things, how many they are.
     pub items: Option<u64>,
-    /// In it and in the folders in it, and the bytes of the files.
+    /// In it and in the folders in it, and the bytes of the files; several things themselves are among them.
     pub all: u64,
     pub bytes: u64,
     /// The folders not gone into: another volume is mounted there, or they can't be read.
@@ -107,7 +107,7 @@ fn serve(ctx: &egui::Context, asked: &Receiver<(u64, Ask)>, found: &Sender<(u64,
 
 fn look(ctx: &egui::Context, ask: &Ask, go_on: &dyn Fn() -> bool, say: &dyn Fn(Look)) {
     if ask.folder {
-        return sum(&ask.path, go_on, &mut |sum| say(Look::Folder(sum.clone())));
+        return sum(std::slice::from_ref(&ask.path), go_on, &mut |sum| say(Look::Folder(sum.clone())));
     }
     // Reading a pipe or a device could go on for ever.
     let Some(facts) = fs::metadata(&ask.path).ok().filter(fs::Metadata::is_file) else { return say(Look::Nothing(None)) };
@@ -135,13 +135,25 @@ fn load(ctx: &egui::Context, path: &Path, room: Vec2, go_on: &dyn Fn() -> bool) 
     Ok(Some(Look::Picture(size, Tiles::new(ctx, &image))))
 }
 
-/// Counts what is in a folder, and says how far it is now and then, and at the end. It follows no
-/// link and goes into no other mount. A file with several names in it counts once.
-fn sum(folder: &Path, go_on: &dyn Fn() -> bool, say: &mut dyn FnMut(&Sum)) {
-    let mut sum = Sum::default();
-    let mount = trash::mount_at(folder).ok();
-    let (mut todo, mut seen, mut said) = (vec![folder.to_owned()], HashSet::new(), Instant::now());
-    while let Some(dir) = todo.pop() {
+/// Counts what is in a folder, or several things with what is in the folders among them, and says how far it is
+/// now and then, and at the end. It follows no link and goes into no other mount than each is on. A file with
+/// several names counts once.
+pub fn sum(things: &[PathBuf], go_on: &dyn Fn() -> bool, say: &mut dyn FnMut(&Sum)) {
+    let several = things.len() as u64;
+    let mut sum = if several == 1 { Sum::default() } else { Sum { items: Some(several), all: several, ..Sum::default() } };
+    let (mut todo, mut seen, mut said) = (Vec::new(), HashSet::new(), Instant::now());
+    let mut bytes = |facts: &fs::Metadata| if facts.nlink() < 2 || seen.insert((facts.dev(), facts.ino())) { facts.len() } else { 0 };
+    for thing in things {
+        if !go_on() {
+            return;
+        }
+        match thing.symlink_metadata() {
+            Ok(facts) if !facts.is_dir() => sum.bytes += bytes(&facts),
+            // (What is not there can't be read below.)
+            _ => todo.push((thing.clone(), trash::mount_at(thing).ok())),
+        }
+    }
+    while let Some((dir, mount)) = todo.pop() {
         let Ok(found) = fs::read_dir(&dir) else {
             sum.left_out += 1;
             continue;
@@ -154,14 +166,12 @@ fn sum(folder: &Path, go_on: &dyn Fn() -> bool, say: &mut dyn FnMut(&Sum)) {
             let path = entry.path();
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 if mount.is_some() && trash::mount_at(&path).ok() == mount {
-                    todo.push(path);
+                    todo.push((path, mount));
                 } else {
                     sum.left_out += 1;
                 }
-            } else if let Ok(facts) = path.symlink_metadata()
-                && (facts.nlink() < 2 || seen.insert((facts.dev(), facts.ino())))
-            {
-                sum.bytes += facts.len();
+            } else if let Ok(facts) = path.symlink_metadata() {
+                sum.bytes += bytes(&facts);
             }
             if said.elapsed() >= EVERY {
                 said = Instant::now();
@@ -200,7 +210,7 @@ mod tests {
 
     fn summed(folder: &Path) -> Sum {
         let mut last = Sum::default();
-        sum(folder, &|| true, &mut |sum| last = sum.clone());
+        sum(&[folder.into()], &|| true, &mut |sum| last = sum.clone());
         last
     }
 
@@ -229,7 +239,12 @@ mod tests {
         assert_eq!(summed(&dir.0.join("empty")), Sum { items: Some(0), done: true, ..Sum::default() });
         // No longer wanted: it stops there, and says nothing more.
         let left = std::cell::Cell::new(2);
-        sum(&a, &|| left.replace(left.get() - 1) > 0, &mut |_| panic!("it went on"));
+        sum(std::slice::from_ref(&a), &|| left.replace(left.get() - 1) > 0, &mut |_| panic!("it went on"));
+        // Several things: they are counted too, a file under two of their names once, and a link is itself.
+        let mut last = Sum::default();
+        sum(&["a", "a/ten", "a/deep/up", "beside", "missing"].map(|name| dir.0.join(name)), &|| true, &mut |sum| last = sum.clone());
+        // (A link that is chosen and also in a folder that is chosen counts for both.)
+        assert_eq!(last, Sum { items: Some(5), all: 5 + 6 + 1, bytes: 21 + 2 + 1000, left_out: 1, done: true });
     }
 
     #[test]

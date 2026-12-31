@@ -9,6 +9,7 @@ mod clip;
 mod ops;
 mod names;
 mod trashed;
+mod properties;
 
 /// A window without a screen, in a home of its own with `sub/` (`deep/`, `f.txt`, `.dot`) and
 /// `a.txt`; in `sub/deep/`, `listed`, which its `.hidden` file names, and `broken`, a link to nowhere.
@@ -433,13 +434,13 @@ fn the_menus() {
         items.iter().map(label).collect()
     };
     let mut w = Window::new("menus", &[]);
-    assert_eq!(labels(&menu::context(&w.app, false)), ["New folder", "New file ▸ 1", "-", "Paste (off)", "-", "Select all", "Select matching…", "-", "Sort by ▸ 4", "Group by ▸ 4"]);
+    assert_eq!(labels(&menu::context(&w.app, false)), ["New folder", "New file ▸ 1", "-", "Paste (off)", "-", "Select all", "Select matching…", "-", "Sort by ▸ 4", "Group by ▸ 4", "-", "Properties"]);
     w.app.tabs.pane_mut().click(0, Default::default());
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "New folder with selection", "Duplicate", "Make link", "-", "Move to Trash", "Delete…", "-", "Add to bookmarks"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "New folder with selection", "Duplicate", "Make link", "Compress…", "-", "Move to Trash", "Delete…", "-", "Add to bookmarks", "-", "Properties"]);
     w.app.tabs.pane_mut().click(1, Default::default()); // a file
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "New folder with selection", "Duplicate", "Make link", "-", "Move to Trash", "Delete…"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "New folder with selection", "Duplicate", "Make link", "Compress…", "-", "Move to Trash", "Delete…", "-", "Properties"]);
     w.run(Cmd::Split);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open in the other pane (off)", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "New folder with selection", "Duplicate", "Make link", "Copy to the other pane", "Move to the other pane", "-", "Move to Trash", "Delete…"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open in the other pane (off)", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Rename", "New folder with selection", "Duplicate", "Make link", "Compress…", "Copy to the other pane", "Move to the other pane", "-", "Move to Trash", "Delete…", "-", "Properties"]);
     // Several are renamed in a sheet, and nothing is made where there is no folder.
     w.app.tabs.pane_mut().click(0, crate::pane::Mods { ctrl: true, shift: false });
     assert!(labels(&menu::context(&w.app, true)).contains(&"Rename…".to_string()));

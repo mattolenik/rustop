@@ -169,10 +169,10 @@ fn what_is_in_the_trash_is_not_changed() {
     let main = |w: &Window| labels(&menu::main(&w.app)).contains(&"New folder".to_string());
     assert!(!main(&w));
     select(&mut w, &["a.txt"]);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look", "-", "Copy", "Copy path", "-", "Restore", "-", "Delete…"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look", "-", "Copy", "Copy path", "-", "Restore", "-", "Delete…", "-", "Properties"]);
     w.press(NONE, Key::Enter);
     assert_eq!(said(&w), "Restore it to open it");
-    let refused = [Cmd::NewFolder, Cmd::NewFile(None), Cmd::NewFolderWithSelection, Cmd::Rename, Cmd::Duplicate, Cmd::MakeLink, Cmd::MoveToOther, Cmd::Cut, Cmd::Paste];
+    let refused = [Cmd::NewFolder, Cmd::NewFile(None), Cmd::NewFolderWithSelection, Cmd::Rename, Cmd::Duplicate, Cmd::MakeLink, Cmd::MoveToOther, Cmd::Cut, Cmd::Paste, Cmd::Compress, Cmd::ExtractHere];
     let refuses = |w: &mut Window, cmds: &[Cmd]| {
         for cmd in cmds {
             w.app.said = None;
@@ -193,9 +193,9 @@ fn what_is_in_the_trash_is_not_changed() {
     assert!(labels(&menu::main(&w.app)).contains(&mark));
     w.run(Cmd::Bookmark);
     assert_eq!((said(&w), w.bookmarks()), ("What is in the Trash can't be a bookmark", String::new()));
-    assert_eq!(labels(&menu::context(&w.app, false)), sort);
+    assert_eq!(labels(&menu::context(&w.app, false)), [&sort[..], &["-", "Properties"]].concat());
     select(&mut w, &["f.txt"]);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look", "-", "Copy", "Copy path"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look", "-", "Copy", "Copy path", "-", "Properties"]);
     refuses(&mut w, &refused);
     refuses(&mut w, &[Cmd::Trash, Cmd::Delete]);
     assert!(w.app.jobs.is_empty() && trash_folder(&w).join("files/sub/f.txt").is_file());

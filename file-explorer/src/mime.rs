@@ -9,7 +9,7 @@ use crate::entry::{Entry, Kind};
 use crate::order::by_extension;
 
 /// The type of a file whose name tells nothing.
-const UNKNOWN: &str = "application/octet-stream";
+pub const UNKNOWN: &str = "application/octet-stream";
 
 /// A pattern's weight and type.
 type Weighed = (u32, String);
@@ -173,7 +173,11 @@ pub fn described(mime: String, text: String) {
 /// What kind of thing an entry is, in words: its type's description, or the type itself until that
 /// has been read; by the extension if there is no such type.
 pub fn kind(e: &Entry) -> String {
-    let mime = of(e);
+    kind_as(e, of(e))
+}
+
+/// The same of one whose type is known better than by its name.
+pub fn kind_as(e: &Entry, mime: String) -> String {
     let what = if e.kind == Kind::File && mime != UNKNOWN {
         DESCRIBED.read().unwrap_or_else(|e| e.into_inner()).get(&mime).cloned().unwrap_or(mime)
     } else {

@@ -1,6 +1,5 @@
 #[allow(dead_code)]
 mod apps;
-#[allow(dead_code)]
 mod archive;
 mod args;
 mod clipboard;
@@ -28,6 +27,7 @@ mod tabs;
 mod thumbs;
 #[allow(dead_code)]
 mod portal;
+mod properties;
 mod recent;
 #[allow(dead_code)]
 mod rename;

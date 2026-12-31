@@ -1,12 +1,15 @@
 //! What is asked over the window, one sheet at a time, while the rest is dimmed and takes nothing:
 //! what a job asks (`conflict`), whether to go on with something (`confirm`), a locked volume's password (`unlock`),
-//! new names for several (`rename_many`), and a pattern to select by (`pattern`).
+//! new names for several (`rename_many`), a pattern to select by (`pattern`), and an
+//! archive's name (`compress`); and what is known of files, with their permissions (`properties`).
 
 mod confirm;
 mod conflict;
 mod unlock;
 mod pattern;
 mod rename_many;
+mod compress;
+mod properties;
 
 use std::path::Path;
 
@@ -23,6 +26,8 @@ pub use confirm::{Confirm, Then};
 pub use conflict::Asked;
 pub use unlock::Unlock;
 pub use rename_many::RenameMany;
+pub use compress::Compress;
+pub use properties::Properties;
 
 pub enum Sheet {
     Asked(Asked),
@@ -31,6 +36,8 @@ pub enum Sheet {
     RenameMany(RenameMany),
     /// With the pattern typed so far.
     Pattern(String),
+    Compress(Compress),
+    Properties(Properties),
 }
 
 /// A sheet's width, where the window has it, and the space around what is in it.
@@ -290,6 +297,28 @@ impl App {
                     Some(true) => self.select_matching(&pattern),
                     Some(false) => {}
                     None => self.sheet = Some(Sheet::Pattern(pattern)),
+                }
+            }
+            Sheet::Compress(mut compress) => {
+                let answered = modal.show(ctx, |ui| {
+                    ui.set_width(width);
+                    compress::show(ui, &mut compress, ready)
+                });
+                match answered.inner {
+                    Some(true) => self.make_archive(&compress),
+                    Some(false) => {}
+                    None => self.sheet = Some(Sheet::Compress(compress)),
+                }
+            }
+            Sheet::Properties(mut of) => {
+                let answered = modal.show(ctx, |ui| {
+                    ui.set_width(width);
+                    properties::show(ui, &mut of, &mut self.icons, ready)
+                });
+                match answered.inner {
+                    Some(true) => self.apply(&of),
+                    Some(false) => {}
+                    None => self.sheet = Some(Sheet::Properties(of)),
                 }
             }
         }

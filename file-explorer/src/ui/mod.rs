@@ -414,6 +414,9 @@ impl App {
             Cmd::NewFolderWithSelection => self.new_folder_with(),
             Cmd::Restore => self.restore(),
             Cmd::EmptyTrash => self.ask(Req::ToEmpty),
+            Cmd::Properties => self.properties(),
+            Cmd::Compress => self.compress(),
+            Cmd::ExtractHere => self.extract_here(),
         }
     }
 

@@ -116,6 +116,16 @@ pub fn owner(uid: u32) -> String {
     users().name(uid)
 }
 
+/// The same of a group.
+pub fn group(gid: u32) -> String {
+    groups().name(gid)
+}
+
+fn groups() -> &'static Users {
+    static GROUPS: OnceLock<Users> = OnceLock::new();
+    GROUPS.get_or_init(Users::groups)
+}
+
 /// As `ls` writes them: `rwxr-xr-x`.
 pub fn permissions(mode: u32) -> String {
     let mut text: Vec<char> = (0..9).map(|i| if mode & 0o400 >> i != 0 { ['r', 'w', 'x'][i % 3] } else { '-' }).collect();

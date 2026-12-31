@@ -60,7 +60,7 @@ impl QuickLook {
 }
 
 /// What is said of a folder: how much it holds, as far as that is known.
-fn sum_lines(sum: &Sum) -> Vec<String> {
+pub(super) fn sum_lines(sum: &Sum) -> Vec<String> {
     let mut lines: Vec<String> = sum.items.map(items_text).into_iter().collect();
     // Without a folder in it that is all there is.
     let deep = sum.items.is_none_or(|items| items != sum.all);

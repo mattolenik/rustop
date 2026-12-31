@@ -99,7 +99,7 @@ fn file_of(info: &Path) -> Option<PathBuf> {
 }
 
 /// The user a trash must belong to.
-fn own_uid() -> u32 {
+pub fn own_uid() -> u32 {
     // SAFETY: only reads the process's own id.
     unsafe { libc::geteuid() }
 }
