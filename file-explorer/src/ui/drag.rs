@@ -76,6 +76,16 @@ impl Does {
         }
     }
 
+    /// What is agreed on with it while the drag is held: let go, the drop takes no more from its source than this. To
+    /// ask is to agree that it may be a move.
+    fn agreed(&self) -> Drop {
+        match self {
+            Does::Into(drop, ..) => *drop,
+            Does::Trash | Does::Ask(_) => Drop::Move,
+            Does::Bookmark => Drop::Copy,
+        }
+    }
+
     /// For the status row, while the drag is held there.
     fn says(&self, paths: &[PathBuf], home: &Path) -> String {
         let what = counted(paths);
@@ -92,11 +102,12 @@ impl Does {
 }
 
 /// What a drop of `paths` on a target does, from a source that allows `actions`; or why it does nothing, where that is
-/// worth saying. `keys` are Ctrl and Shift as it is let go: None if they cannot be known.
-fn judge(target: &Target, paths: &[PathBuf], from_trash: bool, keys: Option<(bool, bool)>, actions: DndAction, met: Landing) -> Result<Does, Option<String>> {
+/// worth saying. `keys` are Ctrl and Shift as it is let go: None if they cannot be known. `agreed` is None while the
+/// drag is held, and once it is let go what was agreed on until then (`dnd::decide`).
+fn judge(target: &Target, paths: &[PathBuf], from_trash: bool, keys: Option<(bool, bool)>, actions: DndAction, met: Landing, agreed: Option<Drop>) -> Result<Does, Option<String>> {
     let to = match target {
-        // What is there already is not moved there; and to the source it is a move.
-        Target::Trash => return if actions.contains(DndAction::Move) && !from_trash { Ok(Does::Trash) } else { Err(None) },
+        // What is there already is not moved there; and to the source it is a move, so not where a copy was agreed on.
+        Target::Trash => return if actions.contains(DndAction::Move) && !from_trash && !matches!(agreed, Some(Drop::Copy | Drop::Link)) { Ok(Does::Trash) } else { Err(None) },
         Target::Bookmarks => return Ok(Does::Bookmark),
         target => target.folder().ok_or(None)?,
     };
@@ -108,7 +119,7 @@ fn judge(target: &Target, paths: &[PathBuf], from_trash: bool, keys: Option<(boo
         return Err(Some(format!("Nothing can be put into “{}”: it can't be written to", shown(to))));
     }
     // What is in the Trash is only ever moved out of it, and its drag allows nothing else.
-    let decision = if from_trash { Decision::Do(Drop::Move) } else { dnd::decide(keys, met.same_fs, actions) };
+    let decision = if from_trash { Decision::Do(Drop::Move) } else { dnd::decide(keys, met.same_fs, actions, agreed) };
     // Where the things are already, a move does nothing: none is made, and none is asked about or made up for by copies.
     let there = paths.iter().all(|path| path.parent() == Some(to));
     match decision {
@@ -148,6 +159,8 @@ struct Over {
 struct LetGo {
     target: Option<Target>,
     from_trash: bool,
+    /// What was agreed on with its source until then, if anything.
+    agreed: Option<Drop>,
 }
 
 /// What was let go over the window, until it is known what becomes of it.
@@ -159,6 +172,7 @@ struct Dropped {
     from_trash: bool,
     keys: Option<(bool, bool)>,
     actions: DndAction,
+    agreed: Drop,
 }
 
 /// A drop whose menu is open.
@@ -175,8 +189,9 @@ pub struct Drags {
     pub dnd: Option<Dnd>,
     own: Option<Own>,
     over: Option<Over>,
-    /// What the compositor was last told a drop would do.
+    /// What the compositor was last told a drop would do, and what that is to the window.
     answered: Option<Option<DndAction>>,
+    agreed: Option<Drop>,
     /// What can open that the drag is held over, and since when by egui's clock; None once it has opened.
     held: Option<(Target, Option<f64>)>,
     /// What a drop from one folder into another meets, as far as the worker has said, for as long as the drag lasts.
@@ -294,7 +309,7 @@ impl App {
                 // the keys are there, and nothing opens any more for being held.
                 Event::LetGo { pos, own } => {
                     let from_trash = own && self.drags.own.as_ref().is_some_and(|own| own.from_trash);
-                    self.drags.let_go = Some(LetGo { target: self.target_at(pos), from_trash });
+                    self.drags.let_go = Some(LetGo { target: self.target_at(pos), from_trash, agreed: self.drags.agreed.take() });
                     let drags = &mut self.drags;
                     (drags.over, drags.answered, drags.held, drags.says) = (None, None, None, None);
                 }
@@ -318,7 +333,7 @@ impl App {
 
     fn drag_left(&mut self) {
         let drags = &mut self.drags;
-        (drags.over, drags.answered, drags.held, drags.says, drags.let_go) = (None, None, None, None, None);
+        (drags.over, drags.answered, drags.agreed, drags.held, drags.says, drags.let_go) = (None, None, None, None, None, None);
         drags.landings.clear();
     }
 
@@ -416,10 +431,11 @@ impl App {
                     },
                     None => Landing { same_fs: false, writable: true },
                 };
-                judge(target, &paths, from_trash, keys, actions, met)
+                judge(target, &paths, from_trash, keys, actions, met, None)
             }
         };
         let answer = verdict.as_ref().ok().map(Does::told);
+        self.drags.agreed = verdict.as_ref().ok().map(Does::agreed);
         if self.drags.answered != Some(answer) {
             self.drags.answered = Some(answer);
             if let Some(dnd) = &mut self.drags.dnd {
@@ -455,10 +471,11 @@ impl App {
 
     /// What was let go over the window is there, with its files and the keys.
     fn dropped(&mut self, id: DropId, pos: Pos2, paths: Vec<PathBuf>, keys: Option<(bool, bool)>, actions: DndAction) {
-        // It goes to what it was let go over then, whatever is at that place now.
-        let Some(LetGo { target: Some(target), from_trash }) = self.drags.let_go.take() else { return self.finish_drop(id, None) };
+        // It goes to what it was let go over then, whatever is at that place now; and only if something was agreed on
+        // with its source by then.
+        let Some(LetGo { target: Some(target), from_trash, agreed: Some(agreed) }) = self.drags.let_go.take() else { return self.finish_drop(id, None) };
         let to = target.folder().map(Path::to_owned);
-        let let_go = Dropped { id, target, pos, paths, from_trash, keys, actions };
+        let let_go = Dropped { id, target, pos, paths, from_trash, keys, actions, agreed };
         match to {
             None => self.land(let_go, Landing { same_fs: false, writable: true }),
             Some(to) => match self.landing(folder_of(&let_go.paths), &to) {
@@ -476,7 +493,7 @@ impl App {
 
     /// What a drop is for, now that it is known what it meets: done, asked about in a menu, or refused.
     fn land(&mut self, let_go: Dropped, met: Landing) {
-        match judge(&let_go.target, &let_go.paths, let_go.from_trash, let_go.keys, let_go.actions, met) {
+        match judge(&let_go.target, &let_go.paths, let_go.from_trash, let_go.keys, let_go.actions, met, Some(let_go.agreed)) {
             Err(why) => {
                 self.finish_drop(let_go.id, None);
                 why.into_iter().for_each(|why| self.say(why));
@@ -579,7 +596,7 @@ mod tests {
     #[test]
     fn what_a_drop_does() {
         let dragged = paths(&["/a/f", "/a/d"]);
-        let on = |target: Target, keys, actions, met| judge(&target, &dragged, false, keys, actions, met);
+        let on = |target: Target, keys, actions, met| judge(&target, &dragged, false, keys, actions, met, None);
         // Whatever kind of target a folder is: a move on its own file system, a copy onto another.
         for target in [Target::Item(1, "/b".into()), Target::Crumb("/b".into()), Target::Place("/b".into()), Target::Tab(2, Some("/b".into())), Target::Pane("/b".into())] {
             assert_eq!(on(target.clone(), NO_KEYS, ALL, HERE), into(Drop::Move, "/b"), "{target:?}");
@@ -629,9 +646,23 @@ mod tests {
         // Out of the Trash things are moved, whatever the keys and the disk; and not into it again.
         let trashed = paths(&["/t/files/f"]);
         for keys in [CTRL, NO_KEYS, UNSEEN] {
-            assert_eq!(judge(&pane(), &trashed, true, keys, DndAction::Move, AWAY), into(Drop::Move, "/b"));
+            assert_eq!(judge(&pane(), &trashed, true, keys, DndAction::Move, AWAY, None), into(Drop::Move, "/b"));
         }
-        assert_eq!(judge(&Target::Trash, &trashed, true, NO_KEYS, ALL, HERE), Err(None));
+        assert_eq!(judge(&Target::Trash, &trashed, true, NO_KEYS, ALL, HERE, None), Err(None));
+
+        // Once it is let go, no more is taken from its source than was agreed on while it was held: where that was a
+        // copy, it is one whatever keys come then, and the Trash takes nothing.
+        let let_go = |target: Target, keys, agreed| judge(&target, &dragged, false, keys, DndAction::Copy | DndAction::Move, HERE, Some(agreed));
+        for keys in [NO_KEYS, Some((false, true)), UNSEEN] {
+            assert_eq!(let_go(pane(), keys, Drop::Copy), Ok(Does::Into(Drop::Copy, "/b".into(), true)), "{keys:?}");
+            assert_eq!(let_go(Target::Trash, keys, Drop::Copy), Err(None));
+            assert_eq!(let_go(Target::Trash, keys, Drop::Link), Err(None));
+            assert_eq!(let_go(Target::Trash, keys, Drop::Move), Ok(Does::Trash));
+        }
+        // A move that was agreed on can still be less: a copy, if Ctrl is seen then.
+        assert_eq!(let_go(pane(), NO_KEYS, Drop::Move), into(Drop::Move, "/b"));
+        assert_eq!(let_go(pane(), CTRL, Drop::Move), into(Drop::Copy, "/b"));
+        assert_eq!(let_go(Target::Bookmarks, NO_KEYS, Drop::Move), Ok(Does::Bookmark));
     }
 
     #[test]
@@ -645,8 +676,9 @@ mod tests {
         assert_eq!(said(Does::Ask("/b".into()), &["/a/f", "/a/g"]), "Dropping 2 items into “b”…");
         assert_eq!(said(Does::Trash, &["/a/f", "/a/g"]), "Moving 2 items to Trash");
         assert_eq!(said(Does::Bookmark, &["/a/d"]), "Adding “d” to Bookmarks");
-        let told = [into(Drop::Copy, "/b"), into(Drop::Move, "/b"), into(Drop::Link, "/b"), Does::Ask("/b".into()), Does::Trash, Does::Bookmark].map(|does| does.told());
-        assert_eq!(told, [DndAction::Copy, DndAction::Move, DndAction::Copy, DndAction::Move, DndAction::Move, DndAction::Copy]);
+        let all = || [into(Drop::Copy, "/b"), into(Drop::Move, "/b"), into(Drop::Link, "/b"), Does::Ask("/b".into()), Does::Trash, Does::Bookmark];
+        assert_eq!(all().map(|does| does.told()), [DndAction::Copy, DndAction::Move, DndAction::Copy, DndAction::Move, DndAction::Move, DndAction::Copy]);
+        assert_eq!(all().map(|does| does.agreed()), [Drop::Copy, Drop::Move, Drop::Link, Drop::Move, Drop::Move, Drop::Copy]);
     }
 
     #[test]

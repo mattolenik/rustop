@@ -81,7 +81,8 @@ impl Drop {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Decision {
     Do(Drop),
-    /// A copy where a move is the rule: no key could be seen, and the source has no way of being asked.
+    /// A copy where a move is the rule, or what the keys ask for: no key could be seen while it could still be agreed
+    /// with the source, which has no way of being asked.
     CopyUnseen,
     /// The user is asked, in a menu where it was let go.
     Ask,
@@ -92,7 +93,19 @@ pub enum Decision {
 /// What a drop does: by the keys held as it is let go, which are None where they cannot be known (the window does not
 /// have the keyboard); by whether it stays on its file system; and within what its source allows. Nothing is ever moved
 /// without the keys being known, unless the source allows nothing else; and what a key asks for is not done another way.
-pub fn decide(keys: Option<(bool, bool)>, same_fs: bool, actions: DndAction) -> Decision {
+///
+/// `agreed` is what the source was told, and the status row said, while the drag was held: None while that is still
+/// being made up. Once it is let go, no more is done than that: a copy or a link that was agreed on is never a move,
+/// whatever keys arrive then.
+pub fn decide(keys: Option<(bool, bool)>, same_fs: bool, actions: DndAction, agreed: Option<Drop>) -> Decision {
+    match (by_keys(keys, same_fs, actions), agreed) {
+        (Decision::Do(Drop::Move) | Decision::Ask, Some(Drop::Copy)) => Decision::CopyUnseen,
+        (Decision::Do(Drop::Move) | Decision::Ask, Some(Drop::Link)) => Decision::Do(Drop::Link),
+        (decision, _) => decision,
+    }
+}
+
+fn by_keys(keys: Option<(bool, bool)>, same_fs: bool, actions: DndAction) -> Decision {
     let (copy, moved, ask) = (actions.contains(DndAction::Copy), actions.contains(DndAction::Move), actions.contains(DndAction::Ask));
     match keys {
         Some((ctrl, shift)) if ctrl || shift => match action(same_fs, ctrl, shift) {
@@ -873,7 +886,41 @@ mod tests {
             (CTRL, true, ask, Refuse(None)),
             (UNSEEN, true, ask, Refuse(None)),
         ] {
-            assert_eq!(decide(keys, same_fs, actions), becomes, "keys {keys:?}, same file system: {same_fs}, allowed {actions:?}");
+            assert_eq!(decide(keys, same_fs, actions, None), becomes, "keys {keys:?}, same file system: {same_fs}, allowed {actions:?}");
+            // Let go, with a move agreed on, it is the same: a move may become anything.
+            assert_eq!(decide(keys, same_fs, actions, Some(Drop::Move)), becomes, "a move agreed; keys {keys:?}, same file system: {same_fs}, allowed {actions:?}");
+        }
+        // Let go with a copy or a link agreed on, it is never a move, whatever keys arrive then and whatever the rule:
+        // the copy is made, and said to be one; where the keys ask for a copy or a link, that.
+        for (keys, same_fs, actions, agreed, becomes) in [
+            (NONE, true, copy | moved, Drop::Copy, CopyUnseen),
+            (NONE, true, all, Drop::Copy, CopyUnseen),
+            (SHIFT, true, copy | moved, Drop::Copy, CopyUnseen),
+            (SHIFT, false, all, Drop::Copy, CopyUnseen),
+            (UNSEEN, true, all, Drop::Copy, CopyUnseen),
+            (UNSEEN, true, copy | moved, Drop::Copy, CopyUnseen),
+            (NONE, true, all, Drop::Link, Do(Drop::Link)),
+            (SHIFT, true, all, Drop::Link, Do(Drop::Link)),
+            (NONE, false, all, Drop::Copy, Do(Drop::Copy)),
+            (CTRL, true, all, Drop::Copy, Do(Drop::Copy)),
+            (BOTH, true, all, Drop::Copy, Do(Drop::Link)),
+            (CTRL, true, all, Drop::Link, Do(Drop::Copy)),
+            (NONE, true, copy, Drop::Copy, Do(Drop::Copy)),
+            (SHIFT, true, copy, Drop::Copy, only_copied),
+            (NONE, true, DndAction::empty(), Drop::Copy, Refuse(None)),
+        ] {
+            assert_eq!(decide(keys, same_fs, actions, Some(agreed)), becomes, "agreed {agreed:?}; keys {keys:?}, same file system: {same_fs}, allowed {actions:?}");
+        }
+        // So whatever is agreed on, and whatever comes after: only an agreed move is ever a move.
+        for agreed in [Drop::Copy, Drop::Link] {
+            for keys in [NONE, CTRL, SHIFT, BOTH, UNSEEN] {
+                for same_fs in [true, false] {
+                    for actions in [all, copy | moved, copy, moved, moved | ask, copy | ask] {
+                        assert_ne!(decide(keys, same_fs, actions, Some(agreed)), Do(Drop::Move), "{agreed:?} {keys:?} {same_fs} {actions:?}");
+                        assert_ne!(decide(keys, same_fs, actions, Some(agreed)), Ask, "{agreed:?} {keys:?} {same_fs} {actions:?}");
+                    }
+                }
+            }
         }
         assert_eq!([Drop::Copy, Drop::Move, Drop::Link].map(|drop| drop.told()), [copy, moved, copy]);
         // What a drag of ours allows: the keys held as it starts.
@@ -905,6 +952,11 @@ mod tests {
             (none, all, Some(none), Finish::NotTaken),
         ] {
             assert_eq!(finishing(agreed, allowed, done), sent, "agreed {agreed:?}, allowed {allowed:?}, done {done:?}");
+        }
+        // `decide` never makes a move of what was agreed on as a copy: so a move that was made is always said to its
+        // source, and what it hears as not taken has lost nothing.
+        for (agreed, allowed) in [(moved, moved), (moved, copy | moved), (moved, all), (ask, all), (ask, moved | ask)] {
+            assert_ne!(finishing(agreed, allowed, Some(moved)), Finish::NotTaken, "agreed {agreed:?}, allowed {allowed:?}");
         }
     }
 
