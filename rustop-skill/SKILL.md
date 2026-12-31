@@ -121,6 +121,7 @@ Used as `rustop_common::…`:
 | `dialog::calendar::show`, `dialog::progress::bar` | a month grid; a progress bar, `None` pulses |
 | `dialog::picture::{load, size}` | a picture file scaled down to a side, with a memory limit. Blocks |
 | `dialog::files::…` | the file picker: `Picker` is the view, `Model` its rules without egui |
+| `portal::{choose_folder, request, session}` (feature `portal`) | the desktop's folder chooser; any other portal request and its answer. They block |
 | `layer::…` (feature `layer`) | pointer input and dma-buf capture for layer-shell programs |
 
 A change to `rustop-common` reaches every program: run `make test` at the root, not only in your

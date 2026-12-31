@@ -76,7 +76,7 @@ off-screen sway with sample data.
 |---|---|---|
 | Rust and Cargo | `rust` | 1.95 at the least, which egui 0.38 asks for; built and tested here with 1.100.1 |
 | `make` | `make` | For the Makefiles; plain `cargo` works too |
-| `dbus-daemon` | `dbus` | Only for `make test`: the tests of `themed` and `file-preview` start private buses with it |
+| `dbus-daemon` | `dbus` | Only for `make test`: the tests of `themed`, `rustop-common` and `file-explorer` start private buses with it |
 | A C compiler and linker | `gcc` | The TLS libraries contain C code |
 | `pkg-config` | `pkgconf` | Finds the Wayland libraries for statusbar, notifications and woodhouse |
 | Wayland and xkbcommon libraries | `wayland`, `libxkbcommon` | statusbar, notifications and woodhouse link them |

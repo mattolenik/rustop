@@ -1371,7 +1371,6 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "rustop-common",
- "zbus",
 ]
 
 [[package]]
@@ -3957,6 +3956,7 @@ dependencies = [
  "resvg",
  "serde_json",
  "smithay-client-toolkit 0.21.1",
+ "zbus",
 ]
 
 [[package]]

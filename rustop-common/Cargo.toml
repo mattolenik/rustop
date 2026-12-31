@@ -12,6 +12,7 @@ egui_glow = { version = "0.38", optional = true }
 khronos-egl = { version = "6", features = ["dynamic"], optional = true }
 serde_json = { version = "1", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"], optional = true }
+zbus = { version = "5.19", optional = true }
 
 [features]
 # statusbar's layout file (`bar`), for the bar and the settings app.
@@ -20,5 +21,7 @@ bar = ["dep:serde_json"]
 icons = ["dep:resvg"]
 # What the dialogs are drawn with (`dialog`).
 dialogs = ["dep:image", "icons"]
+# Requests to the desktop's portal over D-Bus (`portal`); "dialogs" for reading the URIs it answers with.
+portal = ["dep:zbus", "dialogs"]
 # What the layer-shell programs share (`layer`); needs the Wayland and GL libraries.
 layer = ["dep:smithay-client-toolkit", "dep:egui_glow", "dep:khronos-egl"]
