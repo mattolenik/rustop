@@ -17,7 +17,16 @@ pub fn is_archive(mime: &str, name: &OsStr) -> bool {
     known.contains(&kind) || kind.ends_with("-compressed-tar") || ext.starts_with(b".tar.") || named.contains(&ext)
 }
 
-/// Packs the sources, in the format that the archive's name ends in. None when they are not all in one folder.
+/// The endings an archive can be made with. `bsdtar` knows them in small letters only, and makes a plain tar for any other.
+pub const FORMATS: [&str; 8] = [".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.zst", ".tar.xz", ".tar.bz2"];
+
+/// Which of `FORMATS` a name ends in, in letters of any size.
+pub fn format(name: &OsStr) -> Option<&'static str> {
+    let ending = names::split(name).1.to_ascii_lowercase();
+    FORMATS.into_iter().find(|format| ending == *format)
+}
+
+/// Packs the sources, in the format that the archive's name ends in, one of `FORMATS`. None when they are not all in one folder.
 // shortcut: the names are arguments, which the system limits to 2 MB together, about 30 000 names; pass them by `--null -T -` if anyone selects more.
 pub fn compress(sources: &[PathBuf], archive: &Path) -> Option<Vec<OsString>> {
     let folder = sources.first()?.parent()?;
@@ -31,22 +40,10 @@ pub fn compress(sources: &[PathBuf], archive: &Path) -> Option<Vec<OsString>> {
     Some(argv)
 }
 
-/// Prints the names in it, one a line. No `--`: `-f` would take it for the archive.
-pub fn list(archive: &Path) -> Vec<OsString> {
-    ["bsdtar".as_ref(), "-tf".as_ref(), archive.as_os_str()].map(OsStr::to_owned).into()
-}
-
 /// Unpacks it into a folder that is there. Nothing gets outside of that: without `-P` `bsdtar` refuses a name
 /// with `..`, takes the `/` off an absolute one, and writes nothing by way of a link that the archive made.
 pub fn extract(archive: &Path, into: &Path) -> Vec<OsString> {
     ["bsdtar".as_ref(), "-xf".as_ref(), archive.as_os_str(), "-C".as_ref(), into.as_os_str()].map(OsStr::to_owned).into()
-}
-
-/// The one name at the top that everything in a listing is under.
-pub fn single_top(listing: &str) -> Option<String> {
-    let mut tops = listing.lines().filter_map(|line| line.split('/').find(|part| !matches!(*part, "" | ".")));
-    let top = tops.next()?;
-    tops.all(|other| other == top).then(|| top.into())
 }
 
 /// The folder an archive is unpacked into: `a.tar.gz` into `a`.
@@ -64,8 +61,14 @@ mod tests {
         assert_eq!(compress(&[a.clone(), b], zip).unwrap(), ["bsdtar", "-a", "-cf", "/d/x.zip", "-C", "/d", "--", "a", "b c"]);
         assert_eq!(compress(&[a, "/e/a".into()], zip), None);
         assert_eq!((compress(&[], zip), compress(&["/".into()], zip)), (None, None));
-        assert_eq!(list(zip), ["bsdtar", "-tf", "/d/x.zip"]);
         assert_eq!(extract(zip, "/e".as_ref()), ["bsdtar", "-xf", "/d/x.zip", "-C", "/e"]);
+    }
+
+    #[test]
+    fn formats() {
+        for (name, ending) in [("a.zip", Some(".zip")), ("a.b.TAR.Gz", Some(".tar.gz")), ("A.7Z", Some(".7z")), ("a.txt", None), ("a.gz", None), ("a", None), (".zip", None)] {
+            assert_eq!(format(name.as_ref()), ending, "{name}");
+        }
     }
 
     #[test]
@@ -78,15 +81,8 @@ mod tests {
     }
 
     #[test]
-    fn single_tops() {
-        for (listing, top) in [("a/\na/b\na/c/d\n", Some("a")), ("a\nb\n", None), ("./a/x\n", Some("a")), ("./\n./a/\n./a/x\n", Some("a")), ("a\n", Some("a")), ("a/x\nab/x\n", None), ("", None), ("./\n", None)] {
-            assert_eq!(single_top(listing).as_deref(), top, "{listing:?}");
-        }
-    }
-
-    #[test]
     fn folder_names() {
-        for (archive, folder) in [("a.tar.gz", "a"), ("a.zip", "a"), ("a.b.7z", "a.b"), ("a", "a"), (".zip", ".zip")] {
+        for (archive, folder) in [("a.tar.gz", "a"), ("A.TAR.GZ", "A"), ("a.zip", "a"), ("a.b.7z", "a.b"), ("a", "a"), (".zip", ".zip")] {
             assert_eq!(folder_name(archive.as_ref()), folder);
         }
         assert_eq!(folder_name(OsStr::from_bytes(b"\xff.zip")).as_bytes(), b"\xff");

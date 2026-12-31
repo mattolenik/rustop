@@ -155,37 +155,54 @@ fn rg(root: &Path, text: &str, hidden: bool) -> Command {
     let mut rg = Command::new("rg");
     rg.args(["-c", "-m1", "--null", "--line-buffered", "--no-ignore", "-F", "-i"]).args(hidden.then_some("--hidden")).args(["--", text]).arg(root);
     // The user's own defaults could change what is printed.
-    rg.env_remove("RIPGREP_CONFIG_PATH").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    rg.env_remove("RIPGREP_CONFIG_PATH").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     rg
 }
 
 fn in_files(root: &Path, mut rg: Command, shared: &Shared, found: &Found) -> Result<(), String> {
     fs::read_dir(root).map_err(|e| e.to_string())?;
-    let paths = {
+    let (paths, errors) = {
         let mut held = shared.child();
         if shared.stopped() {
             return Ok(());
         }
         let started = rg.spawn();
         let child = held.insert(started.map_err(|e| if e.kind() == ErrorKind::NotFound { "rg is not installed".into() } else { format!("rg: {e}") })?);
-        child.stdout.take()
+        (child.stdout.take(), child.stderr.take())
     };
+    // The first line says why; the rest is read too, or `rg` would wait for it to be.
+    let why = std::thread::spawn(move || {
+        let (mut errors, mut first) = (BufReader::new(errors?), Vec::new());
+        let _ = errors.read_until(b'\n', &mut first);
+        let _ = std::io::copy(&mut errors, &mut std::io::sink());
+        Some(String::from_utf8_lossy(&first).trim().to_owned()).filter(|first| !first.is_empty())
+    });
+    let (mut any, mut whole) = (false, false);
     let mut out = paths.map(BufReader::new);
     while let Some(out) = &mut out {
         let (mut path, mut count) = (Vec::new(), Vec::new());
         // Up to the NUL first: a name can have a newline.
         let read = out.read_until(0, &mut path).and_then(|_| out.read_until(b'\n', &mut count));
-        if read.is_err() || path.pop() != Some(0) || shared.stopped() || !hand_over(&PathBuf::from(OsString::from_vec(path)), found) {
+        if read.is_err() || path.pop() != Some(0) {
+            whole = true;
             break;
         }
+        if shared.stopped() || !hand_over(&PathBuf::from(OsString::from_vec(path)), found) {
+            break;
+        }
+        any = true;
     }
-    // Its files are all named, or nobody wants more.
     let child = shared.child().take();
-    if let Some(mut child) = child {
-        let _ = child.kill();
-        let _ = child.wait();
+    let Some(mut child) = child else { return Ok(()) };
+    if !whole {
+        let _ = child.kill(); // nobody wants more
     }
-    Ok(())
+    let failed = child.wait().is_ok_and(|status| status.code() == Some(2));
+    // It fails too where one folder of many cannot be read: said only when there is nothing else to show.
+    match why.join().ok().flatten() {
+        Some(why) if failed && !any && !shared.stopped() => Err(why),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -366,6 +383,53 @@ mod tests {
 
     #[test]
     fn stops() {
+        let t = Dir::new("stop-walk");
+        for i in 0..200 {
+            t.file(format!("{}/x{i}", i % 10), "");
+        }
+        let search = Search(Arc::default());
+        let (send, entries) = sync_channel(1);
+        let (root, looking) = (t.0.clone(), search.0.clone());
+        let looked = std::thread::spawn(move || in_names(&root, "x", false, &looking, &send));
+        // It is among them, and gets no further than the full channel lets it.
+        entries.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+        search.stop();
+        // One was in the channel, and one waited to get in.
+        let more = entries.iter().count();
+        assert!(more <= 2, "{more} more came");
+        assert_eq!(looked.join().unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn why_rg_failed_is_said_when_nothing_was_found() {
+        if no_rg() {
+            return;
+        }
+        let t = Dir::new("rg-fails");
+        t.file("a", "text");
+        let said = |text: &str| {
+            let (_search, heard) = begin(&t.0, text, true, false);
+            let (all, say) = end(&heard);
+            (all.len(), say)
+        };
+        let (found, say) = said("a\nb");
+        assert!(found == 0 && say.as_ref().is_some_and(|say| say.contains("not allowed")), "{say:?}");
+        assert_eq!(said("nothing"), (0, None));
+        // SAFETY: only reads the process's own id.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root reads everything
+        }
+        let closed = t.file("closed/b", "text").parent().unwrap().to_owned();
+        let mode = |mode| fs::set_permissions(&closed, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        mode(0);
+        let results = (said("text"), said("nothing"));
+        mode(0o700);
+        assert_eq!(results.0, (1, None));
+        assert!(results.1.0 == 0 && results.1.1.as_ref().is_some_and(|say| say.contains("closed")), "{results:?}");
+    }
+
+    #[test]
+    fn a_stopped_search_says_done() {
         let t = Dir::new("stop");
         for folder in 0..200 {
             for file in 0..50 {

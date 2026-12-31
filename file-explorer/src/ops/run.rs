@@ -499,16 +499,19 @@ impl Run<'_> {
 
     fn compress(&mut self, sources: &[PathBuf], to: &Path) {
         let name = to.file_name().unwrap_or_default();
+        let Some(format) = archive::format(name) else {
+            self.done.refused = Some(format!("{} can't be made: its name must end in {}", name.display(), archive::FORMATS.join(", ")));
+            return;
+        };
         if archive::compress(sources, to).is_none() {
             self.done.refused = Some("Only what is in one folder can be compressed together".into());
             return;
         }
         self.by_way_of(to, to, |run, part| {
             // Counted, and nothing mounted gone into, before `bsdtar` goes through it all.
-            let (mut files, mut bytes, mut text) = (0, 0, true);
+            let (mut bytes, mut text) = (0, true);
             for source in sources {
                 let mut seen = |at: &Path| {
-                    files += 1;
                     text &= at.file_name().is_none_or(|name| name.to_str().is_some());
                     bytes += at.symlink_metadata().map_or(0, |m| if m.is_file() { m.len() } else { 0 });
                     run.step(at)
@@ -517,10 +520,10 @@ impl Run<'_> {
                     trash::no_mounts(source, &mut seen).map_err(|e| io::Error::other(format!("{}: {e}", source.file_name().unwrap_or_default().display())))?;
                 }
             }
-            (run.progress.files_total, run.progress.bytes_total) = (Some(files), Some(bytes));
-            let made = part.join(name);
+            run.progress.bytes_total = Some(bytes);
+            let made = part.join(format!("archive{format}"));
             // A zip says of a name that it is UTF-8, and cannot be unpacked where that is not true.
-            let locale = if !text && to.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) { child::BYTES } else { child::TEXT };
+            let locale = if !text && format == ".zip" { child::BYTES } else { child::TEXT };
             for left_out in run.bsdtar(&archive::compress(sources, &made).unwrap_or_default(), locale)? {
                 run.skip(to, left_out);
             }
@@ -533,7 +536,9 @@ impl Run<'_> {
         let name = archive::folder_name(from.file_name().unwrap_or_default());
         self.by_way_of(from, &into.join(&name), |run, part| {
             run.progress.bytes_total = Some(fs::metadata(from)?.len());
-            run.bsdtar(&archive::extract(from, part), child::TEXT)?;
+            for warning in run.bsdtar(&archive::extract(from, part), child::TEXT)? {
+                run.skip(from, warning);
+            }
             open_up(part)?;
             let found = copy::names_in(part)?;
             for name in &found {

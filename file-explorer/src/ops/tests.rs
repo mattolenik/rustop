@@ -963,6 +963,39 @@ fn compress_then_extract_round_trips() {
 }
 
 #[test]
+fn an_archive_is_what_its_name_says() {
+    if no_bsdtar() {
+        return;
+    }
+    let t = Dir::new("formats");
+    let a = t.file("a", "alpha");
+    let starts: [(&str, usize, &[u8]); 11] = [
+        ("u.zip", 0, b"PK\x03\x04"),
+        ("u 2.ZIP", 0, b"PK\x03\x04"),
+        ("u.7Z", 0, b"7z\xbc\xaf"),
+        ("u.tar", 257, b"ustar"),
+        ("u.tar.gz", 0, b"\x1f\x8b"),
+        ("u 2.TAR.GZ", 0, b"\x1f\x8b"),
+        ("u.Tgz", 0, b"\x1f\x8b"),
+        ("u.tar.zst", 0, b"\x28\xb5\x2f\xfd"),
+        ("u.tar.XZ", 0, b"\xfd7zXZ"),
+        ("u.tar.bz2", 0, b"BZh"),
+        ("u 2.tar.ZST", 0, b"\x28\xb5\x2f\xfd"),
+    ];
+    for (name, at, start) in starts {
+        let archive = t.path(name);
+        assert_eq!(t.run(compress(std::slice::from_ref(&a), &archive)).made, std::slice::from_ref(&archive));
+        assert!(fs::read(&archive).unwrap()[at..].starts_with(start), "{name}");
+    }
+    let before = names(&t.0);
+    for name in ["u.txt", "u", "u.gz", ".zip"] {
+        let done = t.run(compress(std::slice::from_ref(&a), &t.path(name)));
+        assert!(done.made.is_empty() && done.refused.is_some_and(|why| why.contains(".tar.zst")), "{name}");
+    }
+    assert_eq!(names(&t.0), before);
+}
+
+#[test]
 fn compress_takes_no_name_and_leaves_nothing_out_unsaid() {
     if no_bsdtar() {
         return;

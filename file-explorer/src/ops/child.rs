@@ -19,11 +19,7 @@ const KEPT: usize = 64 << 10;
 /// (`ErrorKind::Interrupted`), and it stands still for as long as the answer takes. A failure is its last error
 /// line; a success comes with what it warned of.
 pub fn run(argv: &[OsString], locale: &str, go_on: &mut dyn FnMut(u64) -> bool) -> io::Result<Vec<String>> {
-    let (success, said) = match run_in(argv, locale, go_on)? {
-        // Such as an old zip with its names in some code page.
-        (false, said) if said.contains("to current locale") => run_in(argv, BYTES, go_on)?,
-        ended => ended,
-    };
+    let (success, said) = run_in(argv, locale, go_on)?;
     // Each begins with its name, but not all of those about a file being unpacked; a name in one can have a newline.
     let lines = format!("\n{said}").split("\nbsdtar: ").map(|line| line.trim().to_owned()).filter(|line| !line.is_empty()).collect::<Vec<_>>();
     if success {

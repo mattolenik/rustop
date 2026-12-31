@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use rustop_common::icons::{app_dirs, app_name, find_desktop};
+use rustop_common::icons::{app_dirs, app_name};
 
 /// How long `gio` gets.
 const LIMIT: Duration = Duration::from_secs(5);
@@ -54,11 +54,11 @@ pub fn launch(app: &str, paths: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-/// The file of a desktop id. Its name must be the id: `find_desktop` also finds one by its window's class, another application.
+/// The file of a desktop id, by its name alone: `icons::find_desktop` also takes other capitals and a window's class, another application's.
 // shortcut: an entry in a folder below `applications` (`wine-Programs-x.desktop`) is not found; look for its `-` as `/` if one is wanted.
 fn entry_of(app: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    let id = app.strip_suffix(".desktop").unwrap_or(app);
-    find_desktop(id, dirs).filter(|file| file.file_stem() == Some(id.as_ref()))
+    let name = format!("{}.desktop", app.strip_suffix(".desktop").unwrap_or(app));
+    dirs.iter().map(|dir| dir.join(&name)).find(|file| file.is_file())
 }
 
 fn launch_argv(file: &Path, paths: &[PathBuf]) -> Vec<OsString> {
@@ -163,6 +163,14 @@ mod tests {
         let dirs = [dir.clone()];
         assert_eq!(entry_of("org.x.One.desktop", &dirs), Some(dir.join("org.x.One.desktop")));
         assert_eq!(entry_of("two.desktop", &dirs), None);
+        // Two that differ in capitals are two applications, whichever is listed first.
+        for name in ["Foo.desktop", "foo.desktop"] {
+            std::fs::write(dir.join(name), "[Desktop Entry]\n").unwrap();
+        }
+        for name in ["Foo.desktop", "foo.desktop"] {
+            assert_eq!(entry_of(name, &dirs), Some(dir.join(name)));
+        }
+        assert_eq!(entry_of("FOO.desktop", &dirs), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

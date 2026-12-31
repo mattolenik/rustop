@@ -15,7 +15,7 @@ pub fn split(name: &OsStr) -> (OsString, OsString) {
         Some(dot) if dot > 0 && dot + 1 < bytes.len() => dot,
         _ => bytes.len(),
     };
-    if at < bytes.len() && at > 4 && bytes[..at].ends_with(b".tar") {
+    if at < bytes.len() && at > 4 && bytes[at - 4..at].eq_ignore_ascii_case(b".tar") {
         at -= 4;
     }
     (OsStr::from_bytes(&bytes[..at]).into(), OsStr::from_bytes(&bytes[at..]).into())
@@ -104,6 +104,7 @@ mod tests {
         is("a.txt", "a", ".txt");
         is("x.tar.gz", "x", ".tar.gz");
         is("x.tar.zst", "x", ".tar.zst");
+        is("x.TAR.Gz", "x", ".TAR.Gz");
         is("x.tar", "x", ".tar");
         is(".tar.gz", ".tar", ".gz");
         is(".bashrc", ".bashrc", "");

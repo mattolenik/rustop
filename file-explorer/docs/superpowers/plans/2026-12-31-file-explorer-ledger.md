@@ -202,28 +202,28 @@ Decisions beyond the plan: search and recent
 - **Without `hidden`, hidden files are passed over too**, not only what is in hidden folders: `rg` does the same. Only a dot makes a name hidden here, not a folder's `.hidden` file; each `Entry` still says so in `hidden`.
 - The nearest first: all names of a folder before those in the folders in it. A folder that cannot be read is passed over; the root itself is an error in `done`. A search goes into what is mounted under the root (a search from `/` finds what is in `/home`), so from `/` also into `/proc` and `/sys`.
 - `done` comes once and last, also after `stop`, then with `None`. It says "more than 10 000" only when there is one more. A batch on its way as `stop` is called can still arrive: the window should drop what is not of its present search.
-- **The command is `rg -c -m1 --null --line-buffered --no-ignore -F -i [--hidden] -- <text> <root>`**, not the plan's `rg -l --null -F -i`. Each find is the path, a NUL, `1` and a newline, and comes as soon as its file matches; with `-l --null` there is no newline, and `rg` keeps names back until it has 1 KB of them. No ignore file applies (`--no-ignore`), and `--hidden` is there only when hidden files are shown, so names and contents are looked for in the same files. The user's `RIPGREP_CONFIG_PATH` is not read. Binary files are not searched: `rg` gives up on one as it meets a NUL.
+- **The command is `rg -c -m1 --null --line-buffered --no-ignore -F -i [--hidden] -- <text> <root>`**, not the plan's `rg -l --null -F -i`. Each find is the path, a NUL, `1` and a newline, and comes as soon as its file matches; with `-l --null` there is no newline, and `rg` keeps names back until it has 1 KB of them. No ignore file applies (`--no-ignore`), and `--hidden` is there only when hidden files are shown, so names and contents are looked for in the same files. The user's `RIPGREP_CONFIG_PATH` is not read. Binary files are not searched: `rg` gives up on one as it meets a NUL. What `rg` says when it fails is in `done`, but only when nothing was found: it also fails where one folder of many cannot be read.
 - `recent::parse` leaves out an entry without a readable time. `markup::decode` in rustop-common is public for its entities.
 
 Decisions beyond the plan: archives
-- **`list` is `bsdtar -tf <archive>`**, not `-tf -- <archive>`, which opens a file called `--`.
+- **The name's ending decides the format, in letters of any size**, and one that is not in `archive::FORMATS` is refused with the formats named: `bsdtar -a` knows small letters only, and silently makes a plain tar for `.ZIP` or `.txt`. The sheet can offer `FORMATS`. `names::split` takes `.TAR.GZ` for one extension too.
 - **A name that starts with `-` or `@` is packed as `./name`**: also after `--`, `bsdtar` takes `-C` for its option and `@x` for an archive whose contents to add.
 - **Both work in a hidden folder `.<name>.<random>.part`** beside where the result goes, and what is whole is then moved from it by the engine's own Move. So a cancelled or failed one leaves nothing, a taken name is asked about like any other, and nothing is overwritten unasked. An archive that fails anywhere gives nothing at all: `Question::Failed` with `bsdtar`'s last error line, where Retry starts over and Skip gives up on it. `bsdtar` leaves wrong contents under the right names when it fails, so what came out is not offered.
-- **`own_folder: true` looks at what came out, not at a listing**: one item goes into `into` by itself, else the folder is named after the archive; both get a free name (`a 2`). It reads the archive once, and any name works. `list` and `single_top` are therefore not used by the engine. `false` puts everything straight into `into` and asks about what is in the way.
+- **`own_folder: true` looks at what came out, not at a listing**: one item goes into `into` by itself, else the folder is named after the archive; both get a free name (`a 2`). It reads the archive once, and any name works, so the plan's `list` and `single_top` do not exist: **`own_folder` is how the window asks for either behaviour**. `false` puts everything straight into `into` and asks about what is in the way.
 - **Nothing gets outside**: `-P` is never given. Without it `bsdtar` refuses `..` and names by way of a link that the archive made, and takes the `/` off absolute names. There is no flag for it: it is the default, and the test has all three. The first two fail the whole archive.
 - **Cancel kills `bsdtar` with its session; Pause stops it (`SIGSTOP`)** within 20 ms, and it goes on with `SIGCONT`.
-- **Progress is in bytes**: what the process has read (`/proc/<pid>/io`), of the archive's size or of the sources' together. No `-v`, whose lines run together with the errors. While the result is moved to its place, at the end, the numbers start again from nothing.
+- **Progress is in bytes**: what the process has read (`/proc/<pid>/io`), of the archive's size or of the sources' together; `files_total` stays None meanwhile. No `-v`, whose lines run together with the errors. While the result is moved to its place, at the end, the numbers start again from nothing.
 - A password is not asked for (`bsdtar` would, in the terminal the program was started from): it is a failure that says so.
-- What `bsdtar` warned of and yet succeeded (a pipe in a zip, a name a 7z cannot hold) is in `skipped`.
+- What `bsdtar` warned of and yet succeeded (a pipe in a zip, a name a 7z cannot hold) is in `skipped`, in both directions.
 - Compress refuses items of several folders, and fails if something is mounted in one of them.
-- `bsdtar` runs in `C.UTF-8`, so names do not hang on the user's locale. Names that are not UTF-8: a zip with one is packed, and an old zip unpacked, in `C`, which takes bytes as they are. Such a zip's other names are then not marked as UTF-8.
+- `bsdtar` runs in `C.UTF-8`, so names do not hang on the user's locale. A zip with a name that is not UTF-8 is packed in `C`, which takes bytes as they are; its other names are then not marked as UTF-8. A zip that marks such a name as UTF-8 cannot be unpacked.
 - An unpacked folder at the top that its owner may not write to becomes writable to them, or it could not be moved.
 - `child::run` is only for `bsdtar`. `trash::no_mounts` takes a `go_on` like `delete`; `copy::part` is shared within `ops`.
 
 Decisions beyond the plan: permissions
 - A link is skipped with a reason, without a question; the call itself (`AT_SYMLINK_NOFOLLOW`) does not follow one put there meanwhile. The inverse has the last first.
 
-The two fixes: `portal::bus` makes a new connection when the bus has closed the one it kept (asked before use, with zbus's `is_closed`, so not even one request fails); `apps::launch` takes only the desktop file whose name is the id, capitals and all.
+The two fixes: `portal::bus` makes a new connection when the bus has closed the one it kept (asked before use, with zbus's `is_closed`, so not even one request fails); `apps::launch` looks for `<id>.desktop` itself in each application folder, capitals and all.
 
 Limits
 - `shortcut:` the names to compress are arguments, 2 MB together.
@@ -231,4 +231,4 @@ Limits
 - A link in an archive cannot be unpacked onto FAT, and then the whole archive is not.
 - Extract does not look at how much room the contents need before it starts.
 
-Not checked: rar, iso and lzip archives; an archive in several parts; an old zip from Windows with names in a code page (only one with a single name that is not UTF-8); a disk that fills up while unpacking.
+Not checked: rar, iso and lzip archives; an archive in several parts; an old zip from Windows with names in a code page; a disk that fills up while unpacking.
