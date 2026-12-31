@@ -38,14 +38,17 @@ pub fn request<B: Serialize + DynamicType>(bus: &Connection, interface: &str, me
         // for before the call is made and cannot be missed.
         let caller = bus.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
         let request = format!("{PATH}/request/{caller}/{token}");
-        // And that the portal's name is nobody's any more: one that ends with its dialog open never answers.
+        // And that the portal's name is no longer its own: one that ends with its dialog open never answers.
         let signal = || MatchRule::builder().msg_type(Type::Signal);
         let answered = signal().interface("org.freedesktop.portal.Request")?.member("Response")?.path(request.as_str())?.build();
         let owned = signal().sender(BUS)?.interface(BUS)?.member("NameOwnerChanged")?.arg(0, NAME)?.build();
         // The bus sends both for as long as these two live; they are read from all that comes, in the order it comes.
         let asked = (MessageIterator::for_match_rule(answered, bus, None)?, MessageIterator::for_match_rule(owned, bus, None)?);
         let all = MessageIterator::from(bus);
-        bus.call_method(Some(NAME), PATH, Some(interface), method, &body(&token))?;
+        let taken = bus.call_method(Some(NAME), PATH, Some(interface), method, &body(&token))?;
+        // Which program took the request: only its answer counts (anybody can send a signal at this path), and it is
+        // gone when the name is no longer that program's, whether nobody's or another's.
+        let portal = taken.header().sender().map(|sender| sender.to_string()).unwrap_or_default();
 
         let wait = move || {
             let _asked = asked;
@@ -53,10 +56,11 @@ pub fn request<B: Serialize + DynamicType>(bus: &Connection, interface: &str, me
                 let message = message?;
                 let header = message.header();
                 let is = |from: &str, member: &str| header.message_type() == Type::Signal && header.interface().is_some_and(|i| i.as_str() == from) && header.member().is_some_and(|m| m.as_str() == member);
-                if is("org.freedesktop.portal.Request", "Response") && header.path().is_some_and(|path| path.as_str() == request) {
+                let from_it = header.sender().is_some_and(|sender| sender.as_str() == portal);
+                if is("org.freedesktop.portal.Request", "Response") && from_it && header.path().is_some_and(|path| path.as_str() == request) {
                     return Ok(message);
                 }
-                let gone = |(name, _, owner): (String, String, String)| name == NAME && owner.is_empty();
+                let gone = |(name, was, _): (String, String, String)| name == NAME && was == portal;
                 if is(BUS, "NameOwnerChanged") && message.body().deserialize().is_ok_and(gone) {
                     return Err(zbus::Error::Failure("the portal went away".into()));
                 }
@@ -201,6 +205,46 @@ mod tests {
         drop(portal);
         let answer = answered.recv_timeout(Duration::from_secs(5)).expect("it waits for a portal that is gone");
         assert!(answer.unwrap_err().contains("went away"));
+    }
+
+    /// A portal that may be replaced and never answers, a caller that waits for its folder, and the request's path.
+    fn waiting(bus: &Bus) -> (Connection, std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>, String) {
+        let seen = Seen::default();
+        let portal = Builder::address(bus.1.as_str()).unwrap().serve_at(PATH, Portal { code: NEVER, uris: vec![], seen: seen.clone() }).unwrap().build().unwrap();
+        portal.request_name_with_flags(NAME, zbus::fdo::RequestNameFlags::AllowReplacement.into()).unwrap();
+        let (ours, (done, answered)) = (bus.connect(), channel());
+        let caller = ours.unique_name().unwrap().trim_start_matches(':').replace('.', "_");
+        std::thread::spawn(move || done.send(folder_on(&ours, "Open a folder", None)));
+        let begun = std::time::Instant::now();
+        while seen.lock().unwrap().is_empty() {
+            assert!(begun.elapsed() < Duration::from_secs(5), "it was never asked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let token = String::try_from(seen.lock().unwrap()[0].1["handle_token"].try_clone().unwrap()).unwrap();
+        (portal, answered, format!("{PATH}/request/{caller}/{token}"))
+    }
+
+    #[test]
+    fn a_portal_that_another_takes_the_place_of_ends_the_wait() {
+        let bus = Bus::new();
+        let (_portal, answered, _) = waiting(&bus);
+        // The name goes from the one straight to the other: it is never nobody's.
+        let other = bus.connect();
+        other.request_name_with_flags(NAME, zbus::fdo::RequestNameFlags::ReplaceExisting.into()).unwrap();
+        let answer = answered.recv_timeout(Duration::from_secs(5)).expect("it waits for a portal that is no longer the portal");
+        assert!(answer.unwrap_err().contains("went away"));
+    }
+
+    #[test]
+    fn only_the_portal_answers_a_request() {
+        let bus = Bus::new();
+        let (portal, answered, request) = waiting(&bus);
+        // Anybody on the bus can send a signal at the request's path.
+        let (other, picked) = (bus.connect(), HashMap::from([("uris", Value::from(vec!["file:///theirs"]))]));
+        other.emit_signal(None::<&str>, request.as_str(), "org.freedesktop.portal.Request", "Response", &(0u32, &picked)).unwrap();
+        assert!(answered.recv_timeout(Duration::from_millis(300)).is_err(), "somebody else's answer was taken");
+        portal.emit_signal(None::<&str>, request.as_str(), "org.freedesktop.portal.Request", "Response", &(0u32, HashMap::from([("uris", Value::from(vec!["file:///its%20own"]))]))).unwrap();
+        assert_eq!(answered.recv_timeout(Duration::from_secs(5)).unwrap(), Ok(Some("/its own".into())));
     }
 
     /// Asks the stand-in, which always answers, with this token instead of the one given.
