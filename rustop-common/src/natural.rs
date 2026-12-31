@@ -16,7 +16,7 @@ pub fn natural(a: &str, b: &str) -> Ordering {
             m.len().cmp(&n.len()).then_with(|| m.cmp(n))
         } else {
             (x, y) = (&x[p.len_utf8()..], &y[q.len_utf8()..]);
-            p.to_lowercase().cmp(q.to_lowercase())
+            if p == q { Ordering::Equal } else { p.to_lowercase().cmp(q.to_lowercase()) }
         };
         if order.is_ne() {
             return order;

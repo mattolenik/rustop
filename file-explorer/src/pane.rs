@@ -1,0 +1,734 @@
+//! A pane's state: where it is and was, what it lists, what is selected.
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::entry::Entry;
+use crate::order::{self, GroupBy, KindOf, Sort, SortKey};
+use crate::place::Place;
+
+/// How many places the history holds.
+const HISTORY: usize = 100;
+
+/// How long typed letters add up to a name.
+const TYPING: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum View {
+    Icons,
+    List,
+    Columns,
+}
+
+/// The keys held during a click or a step.
+#[derive(Clone, Copy, Default)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    Header(String),
+    /// An index into `Pane::entries`, as every index here.
+    Item(usize),
+}
+
+pub struct Pane {
+    pub view: View,
+    /// Which of the five icon sizes, from the smallest.
+    pub zoom: usize,
+    place: Place,
+    /// The nearest place is the last, in both.
+    back: Vec<Place>,
+    forward: Vec<Place>,
+    loading: bool,
+    error: Option<String>,
+    /// The entries shown, in order.
+    entries: Vec<Entry>,
+    /// Of each of them, its place among all, those not shown included.
+    ranks: Vec<usize>,
+    /// The hidden and filtered-out ones, each with its place among all.
+    rest: Vec<(usize, Entry)>,
+    rows: Vec<Row>,
+    sort: Sort,
+    group: GroupBy,
+    kind: KindOf,
+    hidden: bool,
+    filter: String,
+    /// By path, and also of entries not shown: they count again when they are.
+    selected: HashSet<PathBuf>,
+    focus: Option<usize>,
+    /// Where a range starts.
+    anchor: Option<usize>,
+    /// What was selected when the rubber band began, while there is one.
+    band: Option<HashSet<PathBuf>>,
+    /// To be selected once listed.
+    pending: Vec<PathBuf>,
+    /// What was typed to find a name, and when last.
+    typed: Option<(String, Instant)>,
+}
+
+impl Pane {
+    pub fn new(place: Place) -> Pane {
+        Pane {
+            view: View::List,
+            zoom: 1,
+            place,
+            back: Vec::new(),
+            forward: Vec::new(),
+            loading: true,
+            error: None,
+            entries: Vec::new(),
+            ranks: Vec::new(),
+            rest: Vec::new(),
+            rows: Vec::new(),
+            sort: Sort { key: SortKey::Name, descending: false, folders_first: true },
+            group: GroupBy::None,
+            kind: order::by_extension,
+            hidden: false,
+            filter: String::new(),
+            selected: HashSet::new(),
+            focus: None,
+            anchor: None,
+            band: None,
+            pending: Vec::new(),
+            typed: None,
+        }
+    }
+
+    pub fn place(&self) -> &Place {
+        &self.place
+    }
+
+    /// Shows another place, which is empty until `loaded`.
+    pub fn go(&mut self, place: Place) {
+        if place != self.place {
+            self.back.push(std::mem::replace(&mut self.place, place));
+            if self.back.len() > HISTORY {
+                self.back.remove(0);
+            }
+            self.forward.clear();
+        }
+        self.arrive();
+    }
+
+    pub fn back(&mut self) -> bool {
+        self.jump(-1)
+    }
+
+    pub fn forward(&mut self) -> bool {
+        self.jump(1)
+    }
+
+    /// To the place above, where the folder left is selected once listed.
+    pub fn up(&mut self) -> bool {
+        let Some(parent) = self.place.parent() else { return false };
+        let from = self.place.folder().map(Path::to_owned);
+        self.go(parent);
+        self.pending.extend(from);
+        true
+    }
+
+    /// The places Back and Forward lead to, the nearest last in both.
+    pub fn history(&self) -> (&[Place], &[Place]) {
+        (&self.back, &self.forward)
+    }
+
+    /// Several steps at once, back if negative; none if there are not as many.
+    pub fn jump(&mut self, steps: isize) -> bool {
+        let (from, to) = if steps < 0 { (&mut self.back, &mut self.forward) } else { (&mut self.forward, &mut self.back) };
+        let n = steps.unsigned_abs();
+        if n == 0 || n > from.len() {
+            return false;
+        }
+        for place in from.drain(from.len() - n..).rev() {
+            to.push(std::mem::replace(&mut self.place, place));
+        }
+        self.arrive();
+        true
+    }
+
+    fn arrive(&mut self) {
+        self.loading = true;
+        self.error = None;
+        self.filter.clear();
+        self.typed = None;
+        self.select_none();
+        (self.focus, self.anchor) = (None, None);
+        self.arrange(Some(Vec::new()), false);
+    }
+
+    pub fn loading(&self) -> bool {
+        self.loading
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The listing of `place`, the first or a later one; dropped if another place is shown by now.
+    pub fn loaded(&mut self, place: &Place, result: Result<Vec<Entry>, String>) {
+        if *place != self.place {
+            return;
+        }
+        self.loading = false;
+        let entries = match result {
+            Ok(entries) => {
+                self.error = None;
+                entries
+            }
+            Err(e) => {
+                self.error = Some(e);
+                Vec::new()
+            }
+        };
+        if !self.selected.is_empty() {
+            let there: HashSet<&Path> = entries.iter().map(|e| e.path.as_path()).collect();
+            self.selected.retain(|path| there.contains(path.as_path()));
+        }
+        self.arrange(Some(entries), true);
+        self.select_pending();
+    }
+
+    /// How many entries a listed folder has.
+    pub fn counted(&mut self, dir: &Path, items: u64) {
+        // As text, which is much faster than part by part.
+        if let Some(e) = self.entries.iter_mut().chain(self.rest.iter_mut().map(|(_, e)| e)).find(|e| e.path.as_os_str() == dir.as_os_str()) {
+            e.items = Some(items);
+        }
+    }
+
+    /// The entries shown, in order.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// The same, with the groups' headers.
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub fn sort(&self) -> Sort {
+        self.sort
+    }
+
+    pub fn set_sort(&mut self, by: Sort) {
+        self.sort = by;
+        self.arrange(None, true);
+    }
+
+    pub fn group(&self) -> GroupBy {
+        self.group
+    }
+
+    pub fn set_group(&mut self, by: GroupBy) {
+        self.group = by;
+        self.arrange(None, true);
+    }
+
+    /// Whether hidden files are shown.
+    pub fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    pub fn set_hidden(&mut self, show: bool) {
+        self.hidden = show;
+        self.arrange(None, false);
+    }
+
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    pub fn set_filter(&mut self, text: &str) {
+        self.filter = text.into();
+        self.arrange(None, false);
+    }
+
+    pub fn set_kind(&mut self, kind: KindOf) {
+        self.kind = kind;
+        self.arrange(None, true);
+    }
+
+    /// Lists these entries, or again the ones there are, with the focus and the anchor on the
+    /// entries they were on. Without `sort` they are in order already.
+    // shortcut: sorts on the caller's thread, for as long as the `huge` test prints; sort in the worker first if that is felt.
+    fn arrange(&mut self, new: Option<Vec<Entry>>, sort: bool) {
+        let path = |i: Option<usize>| Some(self.entries.get(i?)?.path.clone());
+        let (focus, anchor) = (path(self.focus), path(self.anchor));
+
+        let old = self.ranks.drain(..).zip(self.entries.drain(..)).chain(self.rest.drain(..));
+        let mut all = new.unwrap_or_else(|| {
+            let mut old: Vec<(usize, Entry)> = old.collect();
+            old.sort_by_key(|(rank, _)| *rank);
+            old.into_iter().map(|(_, e)| e).collect()
+        });
+        let now = SystemTime::now();
+        if sort {
+            order::sort(&mut all, self.sort, self.kind);
+            if self.group != GroupBy::None {
+                all.sort_by_cached_key(|e| order::group(e, self.group, now, self.kind));
+            }
+        }
+        for (rank, e) in all.into_iter().enumerate() {
+            if (self.hidden || !e.hidden) && order::passes(&self.filter, &e.name) {
+                self.ranks.push(rank);
+                self.entries.push(e);
+            } else {
+                self.rest.push((rank, e));
+            }
+        }
+
+        self.rows.clear();
+        let mut last = None;
+        for (i, e) in self.entries.iter().enumerate() {
+            if self.group != GroupBy::None {
+                let group = Some(order::group(e, self.group, now, self.kind));
+                if group != last {
+                    self.rows.extend(group.clone().map(|(_, title)| Row::Header(title)));
+                    last = group;
+                }
+            }
+            self.rows.push(Row::Item(i));
+        }
+
+        let find = |path: Option<PathBuf>| path.and_then(|p| self.entries.iter().position(|e| e.path.as_os_str() == p.as_os_str()));
+        (self.focus, self.anchor) = (find(focus), find(anchor));
+    }
+
+    /// Plain: only this one. Ctrl: this one on or off. Shift: from the anchor to this one, with
+    /// Ctrl beside what is selected.
+    pub fn click(&mut self, i: usize, mods: Mods) {
+        let Some(path) = self.entries.get(i).map(|e| e.path.clone()) else { return };
+        self.chosen();
+        if mods.shift {
+            let from = *self.anchor.get_or_insert(self.focus.unwrap_or(i));
+            if !mods.ctrl {
+                self.selected.clear();
+            }
+            self.selected.extend(self.entries[from.min(i)..=from.max(i)].iter().map(|e| e.path.clone()));
+        } else {
+            if !mods.ctrl {
+                self.selected.clear();
+            }
+            if !self.selected.remove(&path) {
+                self.selected.insert(path);
+            }
+            self.anchor = Some(i);
+        }
+        self.focus = Some(i);
+    }
+
+    /// The keyboard: moves the focus, not past either end, and selects as a click there would;
+    /// Ctrl alone moves only the focus.
+    pub fn step(&mut self, by: isize, mods: Mods) {
+        let Some(last) = self.entries.len().checked_sub(1) else { return };
+        // Without a focus the first step down is onto the first entry.
+        let to = self.focus.map_or(by.saturating_sub(1), |i| (i as isize).saturating_add(by));
+        let to = (to.max(0) as usize).min(last);
+        if mods.ctrl && !mods.shift {
+            self.focus = Some(to);
+        } else {
+            self.click(to, mods);
+        }
+    }
+
+    pub fn toggle_focused(&mut self) {
+        if let Some(i) = self.focus {
+            self.click(i, Mods { ctrl: true, shift: false });
+        }
+    }
+
+    pub fn focused(&self) -> Option<usize> {
+        self.focus
+    }
+
+    pub fn is_selected(&self, i: usize) -> bool {
+        self.entries.get(i).is_some_and(|e| self.selected.contains(&e.path))
+    }
+
+    /// The selected entries that are shown.
+    pub fn selected(&self) -> Vec<usize> {
+        (0..self.entries.len()).filter(|&i| self.is_selected(i)).collect()
+    }
+
+    pub fn selected_paths(&self) -> Vec<PathBuf> {
+        self.selected().into_iter().map(|i| self.entries[i].path.clone()).collect()
+    }
+
+    pub fn select_all(&mut self) {
+        self.chosen();
+        self.selected.extend(self.entries.iter().map(|e| e.path.clone()));
+    }
+
+    pub fn select_none(&mut self) {
+        self.chosen();
+        self.selected.clear();
+    }
+
+    pub fn invert(&mut self) {
+        self.chosen();
+        for e in &self.entries {
+            if !self.selected.remove(&e.path) {
+                self.selected.insert(e.path.clone());
+            }
+        }
+    }
+
+    /// Selects only the names that pass as they would the filter, and says how many; an empty
+    /// pattern is no name's.
+    pub fn select_matching(&mut self, pattern: &str) -> usize {
+        self.select_only(|e| !pattern.is_empty() && order::passes(pattern, &e.name))
+    }
+
+    /// The items a rubber band covers now; `add` keeps what was selected when it began.
+    pub fn band(&mut self, hit: &[usize], add: bool) {
+        let before = self.band.take().unwrap_or_else(|| self.selected.clone());
+        self.chosen();
+        self.selected = if add { before.clone() } else { HashSet::new() };
+        self.selected.extend(hit.iter().filter_map(|&i| self.entries.get(i)).map(|e| e.path.clone()));
+        self.band = Some(before);
+    }
+
+    /// The rubber band was let go: the next `band` is another one.
+    pub fn band_end(&mut self) {
+        self.band = None;
+    }
+
+    /// Selects only these, as soon as a listing has them; until then the selection stays.
+    pub fn select_paths(&mut self, paths: &[PathBuf]) {
+        self.pending = paths.to_vec();
+        self.select_pending();
+    }
+
+    fn select_pending(&mut self) {
+        let wanted: HashSet<PathBuf> = self.pending.iter().cloned().collect();
+        if !self.entries.iter().any(|e| wanted.contains(&e.path)) {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        if self.select_only(|e| wanted.contains(&e.path)) < wanted.len() {
+            self.pending = pending; // the rest may be in the next listing
+        }
+    }
+
+    fn select_only(&mut self, which: impl Fn(&Entry) -> bool) -> usize {
+        self.chosen();
+        let found: Vec<usize> = (0..self.entries.len()).filter(|&i| which(&self.entries[i])).collect();
+        self.selected = found.iter().map(|&i| self.entries[i].path.clone()).collect();
+        if let Some(&first) = found.first() {
+            (self.focus, self.anchor) = (Some(first), Some(first));
+        }
+        found.len()
+    }
+
+    /// A choice was made: it ends a rubber band, and what was still to be selected no longer is.
+    fn chosen(&mut self) {
+        self.band = None;
+        self.pending.clear();
+    }
+
+    /// Selects the first name that starts with what was typed, in any case; letters less than a
+    /// second apart add up.
+    pub fn type_ahead(&mut self, typed: &str, now: Instant) -> Option<usize> {
+        let before = self.typed.take().filter(|(_, last)| now.duration_since(*last) <= TYPING);
+        let text = before.map_or_else(String::new, |(text, _)| text) + &typed.to_lowercase();
+        let starts = |name: &OsStr| name.to_string_lossy().to_lowercase().starts_with(&text);
+        let found = self.entries.iter().position(|e| starts(&e.name));
+        self.typed = Some((text, now));
+        if let Some(i) = found {
+            self.click(i, Mods::default());
+        }
+        found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entry::Kind;
+
+    const NONE: Mods = Mods { ctrl: false, shift: false };
+    const CTRL: Mods = Mods { ctrl: true, shift: false };
+    const SHIFT: Mods = Mods { ctrl: false, shift: true };
+    const BOTH: Mods = Mods { ctrl: true, shift: true };
+
+    fn folder(path: &str) -> Place {
+        Place::Folder(path.into())
+    }
+
+    /// Files in `/d`; a name that ends in `/` is a folder's.
+    fn files(names: &[&str]) -> Vec<Entry> {
+        let entry = |name: &&str| {
+            let kind = if name.ends_with('/') { Kind::Folder } else { Kind::File };
+            let path = Path::new("/d").join(name.trim_end_matches('/'));
+            Entry { hidden: name.starts_with('.'), ..Entry::bare(path, kind) }
+        };
+        names.iter().map(entry).collect()
+    }
+
+    fn pane(names: &[&str]) -> Pane {
+        let mut p = Pane::new(folder("/d"));
+        p.loaded(&folder("/d"), Ok(files(names)));
+        p
+    }
+
+    fn shown(p: &Pane) -> Vec<&str> {
+        p.entries().iter().map(|e| e.name.to_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn history() {
+        let mut p = Pane::new(folder("/a"));
+        assert!(!p.back() && !p.forward());
+        p.go(folder("/b"));
+        p.go(folder("/c"));
+        p.go(folder("/c")); // again: no step
+        assert!(p.back() && p.back() && !p.back());
+        assert_eq!(p.place(), &folder("/a"));
+        assert!(p.forward());
+        assert_eq!(p.place(), &folder("/b"));
+        assert_eq!(p.history(), (&[folder("/a")][..], &[folder("/c")][..]));
+        p.set_filter("x");
+        p.go(folder("/d"));
+        assert_eq!((p.filter(), p.loading()), ("", true));
+        assert!(!p.forward());
+        assert_eq!(p.history(), (&[folder("/a"), folder("/b")][..], &[][..]));
+        assert!(!p.jump(-3) && !p.jump(0) && p.jump(-2));
+        assert_eq!(p.place(), &folder("/a"));
+        assert!(p.jump(2));
+        assert_eq!(p.place(), &folder("/d"));
+        for i in 0..150 {
+            p.go(folder(&format!("/{i}")));
+        }
+        assert_eq!(p.history().0.len(), 100);
+        assert_eq!(p.history().0[99], folder("/148"));
+    }
+
+    #[test]
+    fn up_selects_where_it_came_from() {
+        let mut p = Pane::new(folder("/d/sub"));
+        assert!(p.up());
+        assert_eq!(p.place(), &folder("/d"));
+        p.loaded(&folder("/d"), Ok(files(&["a/", "sub/", "z"])));
+        assert_eq!((p.selected(), p.focused()), (vec![1], Some(1)));
+        assert!(p.up() && !p.up());
+        assert_eq!(p.place(), &folder("/"));
+    }
+
+    #[test]
+    fn an_answer_for_another_place_is_dropped() {
+        let mut p = Pane::new(folder("/d"));
+        p.go(folder("/e"));
+        p.loaded(&folder("/d"), Ok(files(&["a"])));
+        assert!(p.entries().is_empty() && p.loading());
+    }
+
+    #[test]
+    fn a_reload_keeps_selection_and_focus_by_path() {
+        let mut p = pane(&["b", "c", "d"]);
+        p.click(0, NONE);
+        p.click(2, CTRL);
+        p.loaded(&folder("/d"), Ok(files(&["a", "b", "c", "d"])));
+        assert_eq!((p.selected(), p.focused()), (vec![1, 3], Some(3)));
+        p.click(2, SHIFT); // from the anchor, d
+        assert_eq!(p.selected(), [2, 3]);
+        p.loaded(&folder("/d"), Ok(files(&["a", "d"])));
+        assert_eq!((p.selected(), p.focused()), (vec![1], None));
+        // What was gone is not selected when it comes back.
+        p.loaded(&folder("/d"), Ok(files(&["c", "d"])));
+        assert_eq!(p.selected_paths(), [Path::new("/d/d")]);
+    }
+
+    #[test]
+    fn an_error_is_kept_and_shown() {
+        let mut p = pane(&["a"]);
+        p.loaded(&folder("/d"), Err("No permission".into()));
+        assert_eq!((p.error(), p.loading()), (Some("No permission"), false));
+        assert!(p.entries().is_empty() && p.rows().is_empty());
+        p.loaded(&folder("/d"), Ok(files(&["a"])));
+        assert_eq!((p.error(), p.entries().len()), (None, 1));
+    }
+
+    #[test]
+    fn click_ctrl_shift() {
+        let mut p = pane(&["a", "b", "c", "d", "e"]);
+        p.click(1, NONE);
+        p.click(2, NONE);
+        assert_eq!(p.selected(), [2]);
+        p.click(4, SHIFT);
+        assert_eq!(p.selected(), [2, 3, 4]);
+        p.click(0, SHIFT);
+        assert_eq!((p.selected(), p.focused()), (vec![0, 1, 2], Some(0)));
+        p.click(1, CTRL);
+        assert_eq!(p.selected(), [0, 2]);
+        p.click(4, CTRL);
+        p.click(3, BOTH);
+        assert_eq!(p.selected(), [0, 2, 3, 4]);
+        p.click(99, NONE); // not there: nothing happens
+        assert_eq!(p.selected(), [0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn step_and_extend() {
+        let mut p = pane(&["a", "b", "c", "d"]);
+        p.step(1, NONE);
+        assert_eq!(p.selected(), [0]);
+        p.step(1, SHIFT);
+        p.step(1, SHIFT);
+        assert_eq!(p.selected(), [0, 1, 2]);
+        p.step(1, CTRL);
+        assert_eq!((p.selected(), p.focused()), (vec![0, 1, 2], Some(3)));
+        p.toggle_focused();
+        assert_eq!(p.selected(), [0, 1, 2, 3]);
+        p.step(isize::MAX, NONE);
+        assert_eq!(p.selected(), [3]);
+        p.step(isize::MIN, NONE);
+        assert_eq!(p.selected(), [0]);
+        p.step(-1, NONE);
+        assert_eq!(p.focused(), Some(0));
+        let mut end = pane(&["a", "b", "c"]);
+        end.step(isize::MAX, NONE);
+        assert_eq!(end.focused(), Some(2));
+        let mut empty = pane(&[]);
+        empty.step(1, NONE);
+        empty.toggle_focused();
+        assert_eq!(empty.focused(), None);
+    }
+
+    #[test]
+    fn band_adds_or_replaces() {
+        let mut p = pane(&["a", "b", "c", "d"]);
+        p.click(0, NONE);
+        p.band(&[1, 2], true);
+        assert_eq!(p.selected(), [0, 1, 2]);
+        p.band(&[2], true); // drawn back
+        assert_eq!(p.selected(), [0, 2]);
+        p.band_end();
+        p.band(&[3], true); // another band keeps the first one's
+        assert_eq!(p.selected(), [0, 2, 3]);
+        p.band_end();
+        p.band(&[1], false);
+        assert_eq!(p.selected(), [1]);
+        p.band(&[], false);
+        assert!(p.selected().is_empty());
+    }
+
+    #[test]
+    fn all_none_invert_and_matching() {
+        let mut p = pane(&["a.rs", "b.txt", "C.RS"]);
+        p.click(1, NONE);
+        p.invert();
+        assert_eq!(p.selected(), [0, 2]);
+        p.select_all();
+        assert_eq!(p.selected().len(), 3);
+        assert_eq!(p.select_matching("*.rs"), 2);
+        assert_eq!(p.selected(), [0, 2]);
+        assert_eq!(p.select_matching(""), 0);
+        assert!(p.selected().is_empty());
+        p.select_all();
+        p.select_none();
+        assert!(p.selected().is_empty());
+    }
+
+    #[test]
+    fn select_paths_now_or_with_the_next_listing() {
+        let mut p = pane(&["a", "b"]);
+        p.select_paths(&["/d/b".into()]);
+        assert_eq!((p.selected(), p.focused()), (vec![1], Some(1)));
+        p.select_paths(&["/d/new".into()]);
+        p.loaded(&folder("/d"), Ok(files(&["a", "b"]))); // read before it was made
+        assert_eq!(p.selected(), [1]);
+        p.loaded(&folder("/d"), Ok(files(&["a", "b", "new"])));
+        assert_eq!(p.selected(), [2]);
+        // The user's own choice in the meantime wins.
+        p.select_paths(&["/d/later".into()]);
+        p.click(0, NONE);
+        p.loaded(&folder("/d"), Ok(files(&["a", "later"])));
+        assert_eq!(p.selected(), [0]);
+    }
+
+    #[test]
+    fn type_ahead() {
+        let mut p = pane(&["alpha", "README", "rust"]);
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        assert_eq!(p.type_ahead("r", at(0)), Some(1));
+        assert_eq!(p.type_ahead("u", at(500)), Some(2));
+        assert_eq!(p.type_ahead("re", at(2000)), Some(1));
+        assert_eq!(p.type_ahead("a", at(2900)), Some(1));
+        assert_eq!((p.selected(), p.focused()), (vec![1], Some(1)));
+        assert_eq!(p.type_ahead("a", at(4000)), Some(0));
+        assert_eq!(p.type_ahead("zz", at(6000)), None);
+        assert_eq!(p.selected(), [0]);
+    }
+
+    #[test]
+    fn hidden_and_filter_change_what_is_shown_not_what_is_selected_elsewhere() {
+        let mut p = pane(&[".h", "a", "b"]);
+        assert_eq!(shown(&p), ["a", "b"]);
+        p.set_hidden(true);
+        assert_eq!(shown(&p), [".h", "a", "b"]);
+        p.select_all();
+        p.set_filter("a");
+        assert_eq!((shown(&p), p.selected_paths()), (vec!["a"], vec![PathBuf::from("/d/a")]));
+        p.set_hidden(false);
+        p.set_filter("");
+        assert_eq!((shown(&p), p.selected()), (vec!["a", "b"], vec![0, 1]));
+        p.set_hidden(true);
+        assert_eq!(p.selected(), [0, 1, 2]);
+        // What comes back is in its place in the order.
+        p.set_sort(Sort { descending: true, ..p.sort() });
+        p.set_filter("a");
+        p.set_filter("");
+        assert_eq!(shown(&p), ["b", "a", ".h"]);
+    }
+
+    #[test]
+    fn rows_have_headers_only_when_grouped() {
+        let mut p = pane(&["a.rs", "b.txt", "c.rs", "d/"]);
+        assert_eq!(p.rows(), [0, 1, 2, 3].map(Row::Item));
+        p.click(1, NONE);
+        assert_eq!(p.entries()[1].name, "a.rs");
+        p.set_group(GroupBy::Kind);
+        let header = |s: &str| Row::Header(s.into());
+        assert_eq!(p.rows(), [header("Folder"), Row::Item(0), header("RS file"), Row::Item(1), Row::Item(2), header("TXT file"), Row::Item(3)]);
+        assert_eq!((shown(&p), p.focused()), (vec!["d", "a.rs", "c.rs", "b.txt"], Some(1)));
+        p.set_sort(Sort { descending: true, ..p.sort() });
+        assert_eq!((shown(&p), p.focused(), p.selected()), (vec!["d", "c.rs", "a.rs", "b.txt"], Some(2), vec![2]));
+    }
+
+    #[test]
+    fn a_folder_s_count_is_kept_with_it() {
+        let mut p = pane(&["a/", "b/"]);
+        p.counted("/d/b".as_ref(), 7);
+        p.counted("/d/gone".as_ref(), 7);
+        assert_eq!([p.entries()[0].items, p.entries()[1].items], [None, Some(7)]);
+    }
+
+    /// How long the window waits for a huge folder: `cargo test --release -p file-explorer huge -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn huge() {
+        let entries: Vec<Entry> = (0..200_000u64).map(|i| Entry { size: i * 7919 % 100_003, ..Entry::bare(format!("/d/Picture {}.jpg", i * 7919 % 200_003).into(), Kind::File) }).collect();
+        let mut p = Pane::new(folder("/d"));
+        let timed = |what: &str, p: &mut Pane, f: &mut dyn FnMut(&mut Pane)| {
+            let t = Instant::now();
+            f(p);
+            println!("{what}: {:?}", t.elapsed());
+        };
+        let mut all = Some(entries);
+        timed("loaded", &mut p, &mut |p| p.loaded(&folder("/d"), Ok(all.take().unwrap())));
+        timed("filter", &mut p, &mut |p| p.set_filter("99"));
+        timed("filter off", &mut p, &mut |p| p.set_filter(""));
+        timed("by size", &mut p, &mut |p| p.set_sort(Sort { key: order::SortKey::Size, ..p.sort() }));
+        timed("filter by size", &mut p, &mut |p| p.set_filter("99"));
+        timed("group", &mut p, &mut |p| p.set_group(GroupBy::Kind));
+        p.set_filter("");
+        timed("select all", &mut p, &mut |p| p.select_all());
+        timed("selected", &mut p, &mut |p| assert_eq!(p.selected().len(), 200_000));
+    }
+}

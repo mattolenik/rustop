@@ -6,8 +6,8 @@ edition = "2024"
 [dependencies]
 # glow, not eframe's default wgpu: about 200 MB less GPU memory. Add "clipboard" if there are text fields.
 eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "default_fonts"] }
-# Theme, lock, focus, buttons, folders, command runner. Add features = ["icons"] only to draw app icons.
-rustop-common = { path = "../rustop-common" }
+# Theme, lock, focus, buttons, folders, command runner; the picker's parts (`dialogs`).
+rustop-common = { path = "../rustop-common", features = ["dialogs"] }
 # Drag and drop: wl_data_device on winit's own Wayland connection (winit 0.30 has none on Wayland).
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }

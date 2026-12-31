@@ -1,3 +1,12 @@
+// The window uses these from the next task on.
+#[allow(dead_code)]
+mod entry;
+#[allow(dead_code)]
+mod order;
+#[allow(dead_code)]
+mod pane;
+#[allow(dead_code)]
+mod place;
 mod ui;
 
 /// The popup's window: its sway rule, the toggle script and the bar find it by this id.

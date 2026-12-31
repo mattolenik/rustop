@@ -43,6 +43,7 @@ mod dnd {
 
     /// What the UI thread hears. Positions are surface-local (logical pixels): divide by egui's zoom factor.
     #[derive(Debug)]
+    #[allow(dead_code)] // read only by the printing of an event
     pub enum Event {
         /// A drag is over the window (enter and every motion). `own`: it is the drag we started.
         Over { pos: (f64, f64), mimes: Vec<String>, own: bool },

@@ -624,18 +624,28 @@ fn parts(path: &Path, home: &Path) -> Vec<Place> {
     parts
 }
 
+/// The local calendar's reading of a time in seconds since 1970.
+pub fn local_time(seconds: i64) -> Option<libc::tm> {
+    // SAFETY: all zeros is a `tm`; `localtime_r` only writes to it, or answers null.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        (!libc::localtime_r(&seconds, &mut tm).is_null()).then_some(tm)
+    }
+}
+
+/// Seconds since 1970, negative before it.
+pub fn unix_seconds(t: std::time::SystemTime) -> i64 {
+    match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
+        Err(before) => i64::try_from(before.duration().as_secs()).map_or(i64::MIN, |s| -s),
+    }
+}
+
 /// `Dec 27 14:02`, or `Dec 27 2024` when that is more than a year from `now`; both in seconds.
 fn date_text(time: i64, now: i64) -> String {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const YEAR: u64 = 365 * 24 * 3600;
-    // SAFETY: all zeros is a `tm`; `localtime_r` only writes to it, or answers null.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&time, &mut tm).is_null() {
-            return String::new();
-        }
-        tm
-    };
+    let Some(tm) = local_time(time) else { return String::new() };
     let month = MONTHS[tm.tm_mon.rem_euclid(12) as usize];
     if time.abs_diff(now) > YEAR {
         format!("{month} {:02} {}", tm.tm_mday, i64::from(tm.tm_year) + 1900)
@@ -646,11 +656,7 @@ fn date_text(time: i64, now: i64) -> String {
 
 /// When an entry was changed, as text.
 fn modified(e: &super::Entry) -> String {
-    let seconds = |t: std::time::SystemTime| match t.duration_since(std::time::UNIX_EPOCH) {
-        Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
-        Err(before) => i64::try_from(before.duration().as_secs()).map_or(i64::MIN, |s| -s),
-    };
-    e.modified.map(|t| date_text(seconds(t), seconds(std::time::SystemTime::now()))).unwrap_or_default()
+    e.modified.map(|t| date_text(unix_seconds(t), unix_seconds(std::time::SystemTime::now()))).unwrap_or_default()
 }
 
 #[cfg(test)]

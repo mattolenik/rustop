@@ -6,7 +6,7 @@ mod view;
 mod worker;
 
 pub use model::{Entry, Filter, Mode, Model, SortKey, list, matches, size_text};
-pub use view::{Picked, Picker};
+pub use view::{Picked, Picker, local_time, unix_seconds};
 
 use std::path::{Component, Path, PathBuf};
 
