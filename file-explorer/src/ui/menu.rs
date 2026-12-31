@@ -1,9 +1,11 @@
 //! The menus: what is in the context menu and in the toolbar's ⋯, and drawing either.
 
-use eframe::egui;
+use eframe::egui::{self, Atom, Color32, IdSalt, Stroke, pos2, vec2};
+use rustop_common::cur;
 
 use super::App;
-use crate::cmd::Cmd;
+use super::marks::{self, Mark};
+use crate::cmd::{self, Cmd};
 use crate::order::{GroupBy, SortKey};
 use crate::place::Place;
 
@@ -15,6 +17,8 @@ pub enum MenuItem {
         enabled: bool,
         /// Of a switch, or of one of a choice: whether it is on.
         on: Option<bool>,
+        /// It is one of a choice, of which one is always on.
+        one: bool,
     },
     /// An application, with its icon if it has one.
     App { name: String, icon: Option<egui::TextureId>, cmd: Cmd },
@@ -23,20 +27,25 @@ pub enum MenuItem {
 }
 
 pub fn item(label: &str, cmd: Cmd) -> MenuItem {
-    MenuItem::Cmd { label: label.into(), cmd, enabled: true, on: None }
+    MenuItem::Cmd { label: label.into(), cmd, enabled: true, on: None, one: false }
 }
 
 fn item_if(enabled: bool, label: &str, cmd: Cmd) -> MenuItem {
-    MenuItem::Cmd { label: label.into(), cmd, enabled, on: None }
+    MenuItem::Cmd { label: label.into(), cmd, enabled, on: None, one: false }
 }
 
 pub fn switch(on: bool, label: &str, cmd: Cmd) -> MenuItem {
-    MenuItem::Cmd { label: label.into(), cmd, enabled: true, on: Some(on) }
+    MenuItem::Cmd { label: label.into(), cmd, enabled: true, on: Some(on), one: false }
+}
+
+/// One of a choice.
+fn one_of(on: bool, label: &str, cmd: Cmd) -> MenuItem {
+    MenuItem::Cmd { label: label.into(), cmd, enabled: true, on: Some(on), one: true }
 }
 
 fn sort_by(app: &App) -> MenuItem {
     let key = app.tabs.pane().sort().key;
-    let by = |label: &str, k: SortKey| switch(key == k, label, Cmd::SortBy(k));
+    let by = |label: &str, k: SortKey| one_of(key == k, label, Cmd::SortBy(k));
     // The key that only such a place has, by the name of its column.
     let own = match app.tabs.pane().place() {
         Place::Recent => Some(by("Used", SortKey::Deleted)),
@@ -49,7 +58,7 @@ fn sort_by(app: &App) -> MenuItem {
 
 fn group_by(app: &App) -> MenuItem {
     let group = app.tabs.pane().group();
-    let by = |label: &str, g: GroupBy| switch(group == g, label, Cmd::GroupBy(g));
+    let by = |label: &str, g: GroupBy| one_of(group == g, label, Cmd::GroupBy(g));
     MenuItem::Sub("Group by".into(), vec![by("None", GroupBy::None), by("Kind", GroupBy::Kind), by("Modified", GroupBy::Modified), by("Size", GroupBy::Size)])
 }
 
@@ -87,7 +96,7 @@ fn parts(parts: Vec<Vec<MenuItem>>) -> Vec<MenuItem> {
 /// The menu of what is selected (`on_item`), or of the folder shown. An entry is there only where it applies to
 /// that; greyed out is one that only has nothing to do now (Paste).
 ///
-/// Of the selection, in this order: what opens it or shows it; the clipboard; where it is copied, moved or sent to;
+/// Of the selection, in this order: what opens it or shows it, and keeps it as a bookmark; the clipboard; where it is copied, moved or sent to;
 /// what changes it or makes something of it; what removes it; what is known of it. Of the folder: what is made in it;
 /// Paste; what is selected; how it is shown; the terminal; what is known of it.
 pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
@@ -114,6 +123,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     open.extend(then(folder, "Open in new tab", Cmd::OpenInNewTab));
     open.extend(then(folder, "Open in new window", Cmd::OpenInNewWindow));
     open.extend(then(folder && other.is_some(), "Open in the other pane", Cmd::OpenInOther));
+    open.extend(then(folder && !trashed, "Add to bookmarks", Cmd::Bookmark));
     open.extend(then(found && pane.selected().len() == 1, "Open containing folder", Cmd::OpenContaining));
     open.push(item("Quick Look", Cmd::QuickLook));
 
@@ -136,11 +146,12 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
         change.push(item(if pane.several_selected() { "Rename…" } else { "Rename" }, Cmd::Rename));
         // A copy or a link beside it is made in the folder shown: among what a search found there is none.
         if here {
-            change.extend([item("New folder with selection", Cmd::NewFolderWithSelection), item("Duplicate", Cmd::Duplicate), item("Make link", Cmd::MakeLink)]);
+            change.extend([item("Duplicate", Cmd::Duplicate), item("Make link", Cmd::MakeLink)]);
         }
         // (An archive is made in the one folder that all of them are in.)
         let packs = app.packs.unwrap_or_else(|| app.packs());
         change.extend(then(packs.one_folder, "Compress…", Cmd::Compress));
+        change.extend(then(here, "New folder with selection", Cmd::NewFolderWithSelection));
         if packs.archives {
             change.extend([item("Extract here", Cmd::ExtractHere), item("Extract to…", Cmd::ExtractTo)]);
         }
@@ -148,21 +159,21 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     } else if listing {
         remove = vec![item("Restore", Cmd::Restore), item("Delete…", Cmd::Delete)];
     }
-    let mut known: Vec<MenuItem> = then(folder && !trashed, "Add to bookmarks", Cmd::Bookmark).into_iter().collect();
-    known.push(item("Properties", Cmd::Properties));
-    parts(vec![open, clip, send, change, remove, known])
+    parts(vec![open, clip, send, change, remove, vec![item("Properties", Cmd::Properties)]])
 }
 
-/// The toolbar's ⋯ menu: everything that has no button.
+/// The toolbar's ⋯ menu: everything that has no button. (The search has its field.)
 pub fn main(app: &App) -> Vec<MenuItem> {
     let pane = app.tabs.pane();
+    let select = vec![item("All", Cmd::SelectAll), item("Invert", Cmd::Invert), item("Matching…", Cmd::SelectMatching)];
+    let show = vec![switch(app.state.sidebar, "Sidebar", Cmd::ToggleSidebar), switch(app.state.preview, "Preview pane", Cmd::TogglePreview), switch(app.tabs.other().is_some(), "Split view", Cmd::Split)];
     parts(vec![
-        vec![item("New tab", Cmd::NewTab), item("New window", Cmd::NewWindow), switch(app.tabs.other().is_some(), "Split view", Cmd::Split), item("Reload", Cmd::Reload), item("Search…", Cmd::Search)],
+        vec![item("New tab", Cmd::NewTab), item("New window", Cmd::NewWindow)],
         new_items(app),
         vec![item_if(!app.undo.is_empty(), "Undo", Cmd::Undo), item_if(!app.redo.is_empty(), "Redo", Cmd::Redo)],
-        vec![item("Select all", Cmd::SelectAll), item("Invert selection", Cmd::Invert), item("Select matching…", Cmd::SelectMatching)],
-        vec![sort_by(app), group_by(app), switch(pane.hidden(), "Show hidden files", Cmd::ToggleHidden), item("Filter…", Cmd::Filter)],
-        vec![switch(app.state.sidebar, "Sidebar", Cmd::ToggleSidebar), switch(app.state.preview, "Preview pane", Cmd::TogglePreview)],
+        vec![MenuItem::Sub("Select".into(), select)],
+        vec![sort_by(app), group_by(app), switch(pane.hidden(), "Show hidden files", Cmd::ToggleHidden), item("Filter…", Cmd::Filter), item("Reload", Cmd::Reload)],
+        vec![MenuItem::Sub("Show".into(), show)],
         // The one selected, or the one shown, if that is a folder.
         vec![item_if((app.tabs.pane().chosen_folder().is_some() || pane.place().folder().is_some()) && !app.in_trash(), "Add to bookmarks", Cmd::Bookmark)],
         vec![item("Settings…", Cmd::Settings)],
@@ -178,19 +189,62 @@ pub fn scrolled(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
 
 /// The same for a menu that hangs from its button: within the `room` under that.
 pub fn scrolled_in(ui: &mut egui::Ui, room: f32, content: impl FnOnce(&mut egui::Ui)) {
-    egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, content);
+    let out = egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, content);
+    let (above, below) = (out.state.clamped_offset().y, out.content_size.y - out.inner_rect.height() - out.state.clamped_offset().y);
+    more(ui, out.inner_rect, above > 1.0, below > 1.0);
 }
 
-/// Draws a menu's items; the commands of those clicked go to `cmds`.
+/// Says that there is more of what is scrolled in `rect` over it or under it: its edge fades, with an arrow in it.
+pub fn more(ui: &egui::Ui, rect: egui::Rect, above: bool, below: bool) {
+    const FADE: f32 = 22.0;
+    let t = cur();
+    for (cut, edge, to) in [(above, rect.top(), 1.0), (below, rect.bottom(), -1.0)] {
+        if !cut {
+            continue;
+        }
+        let mut fade = egui::Mesh::default();
+        for (y, ink) in [(edge, t.bg), (edge + to * FADE, Color32::TRANSPARENT)] {
+            fade.colored_vertex(pos2(rect.left(), y), ink);
+            fade.colored_vertex(pos2(rect.right(), y), ink);
+        }
+        fade.add_triangle(0, 1, 2);
+        fade.add_triangle(1, 2, 3);
+        ui.painter().add(fade);
+        let at = pos2(rect.center().x, edge + to * 6.0);
+        ui.painter().line(vec![at + vec2(-4.0, to * 2.0), at + vec2(0.0, -to * 2.0), at + vec2(4.0, to * 2.0)], Stroke::new(1.5, t.subtle));
+    }
+}
+
+/// Draws a menu's items; the commands of those clicked go to `cmds`. An entry says the key that sends its command,
+/// and where any has a mark all begin after its place.
 pub fn show(ui: &mut egui::Ui, items: &[MenuItem], cmds: &mut Vec<Cmd>) {
+    let t = cur();
+    let marked = items.iter().any(|item| matches!(item, MenuItem::Cmd { on: Some(_), .. }));
+    let place = IdSalt::new("mark");
+    let begun = |label: &str| {
+        let mut atoms = egui::Atoms::new(label.to_owned());
+        if marked {
+            atoms.push_left(Atom::custom(place, vec2(marks::SIDE, marks::SIDE)));
+        }
+        atoms
+    };
     for item in items {
         let (response, cmd) = match item {
-            MenuItem::Cmd { label, cmd, enabled, on } => {
-                let response = match *on {
-                    Some(mut on) => ui.add_enabled(*enabled, egui::Checkbox::new(&mut on, label)),
-                    None => ui.add_enabled(*enabled, egui::Button::new(label)),
-                };
-                (response, Some(cmd))
+            MenuItem::Cmd { label, cmd, enabled, on, one } => {
+                let mut button = egui::Button::new(begun(label));
+                if let Some(key) = cmd::key_text(cmd) {
+                    // (With room before it, where the name is the longest of the menu.)
+                    let room = Atom::custom(IdSalt::new("before the key"), vec2(10.0, 1.0));
+                    button = button.shortcut_text((room, egui::RichText::new(key).color(t.on(t.raised, t.dim))));
+                }
+                let drawn = ui.add_enabled_ui(*enabled, |ui| button.atom_ui(ui)).inner;
+                if let (Some(on), Some(rect)) = (on, drawn.rect(place)) {
+                    let fill = if drawn.response.hovered() || drawn.response.has_focus() { t.raised } else { t.bg };
+                    marks::paint(ui.painter(), rect, Mark::from(*on), *one, fill);
+                }
+                let role = if *one { egui::Role::RadioButton } else { egui::Role::CheckBox };
+                drawn.response.widget_info(|| on.map_or_else(|| egui::WidgetInfo::labeled(egui::Role::Button, *enabled, label), |on| egui::WidgetInfo::selected(role, *enabled, on, label)));
+                (drawn.response, Some(cmd))
             }
             MenuItem::App { name, icon, cmd } => {
                 let button = match icon {
@@ -203,7 +257,7 @@ pub fn show(ui: &mut egui::Ui, items: &[MenuItem], cmds: &mut Vec<Cmd>) {
                 ui.separator();
                 continue;
             }
-            MenuItem::Sub(label, items) => (ui.menu_button(label, |ui| scrolled(ui, |ui| show(ui, items, cmds))).response, None),
+            MenuItem::Sub(label, items) => (ui.menu_button(begun(label), |ui| scrolled(ui, |ui| show(ui, items, cmds))).response, None),
         };
         // Reached with an arrow, in a menu that is scrolled.
         if response.gained_focus() {

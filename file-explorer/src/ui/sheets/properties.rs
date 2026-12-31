@@ -3,13 +3,14 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use eframe::egui::{self, Checkbox, Key, Label, RichText, ScrollArea, UiBuilder, Vec2, vec2};
+use eframe::egui::{self, Key, Label, RichText, ScrollArea, UiBuilder, Vec2, vec2};
 use rustop_common::cur;
 use rustop_common::dialog::files::{bytes_text, date_text, items_text, unix_seconds};
 use rustop_common::dialog::frame::Icon;
 use rustop_common::dialog::progress;
 
 use super::super::App;
+use super::super::marks::{self, Mark};
 use super::super::menu::{self, MenuItem};
 use super::super::open::{self, OpensWith};
 use super::super::quicklook::sum_lines;
@@ -329,7 +330,9 @@ fn permissions(ui: &mut egui::Ui, of: &mut Properties, ready: bool) {
                     let was = boxes[nth];
                     let now = of.clicked[nth].or(was);
                     let mut on = now.unwrap_or(false);
-                    let response = ui.add_enabled(fixed.is_none(), Checkbox::new(&mut on, what).indeterminate(now.is_none()));
+                    let mark = now.map_or(Mark::Some, Mark::from);
+                    let response = ui.add_enabled_ui(fixed.is_none(), |ui| marks::labelled(ui, mark, false, what)).inner;
+                    on ^= response.clicked();
                     // The three rows' boxes are not all called the same to a screen reader.
                     let label = format!("{who}: {what}");
                     response.widget_info(|| match now {

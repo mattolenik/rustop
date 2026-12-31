@@ -588,13 +588,13 @@ fn down_to_last(w: &mut Window, entry: &str) {
 fn the_toolbar_s_menu_scrolls_in_the_lowest_window() {
     let (mut w, _desktop) = window("open-more", &[]);
     w.size = vec2(520.0, 360.0);
-    w.click("⋯", PointerButton::Primary, NONE);
+    w.click("More", PointerButton::Primary, NONE);
     assert!(w.menu_open());
     // It has more than there is room for under its button: what is below that is reached with the arrows, and seen.
     let last = |w: &mut Window| w.find("Settings…").unwrap();
     assert!(last(&mut w).bottom() > 360.0, "it would be cut off");
     down_to_last(&mut w, "Settings…");
-    let (settings, button) = (last(&mut w), w.find("⋯").unwrap());
+    let (settings, button) = (last(&mut w), w.find("More").unwrap());
     assert!(settings.bottom() <= 360.0 && settings.top() > button.bottom(), "{settings:?}");
     w.press(NONE, Key::Enter);
     w.draw(Vec::new(), NONE);

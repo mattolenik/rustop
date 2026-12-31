@@ -703,7 +703,7 @@ impl App {
         let does = |label: &str, how: Drop| item(label, Cmd::DropAs(Some(how)));
         // Where "here" is: the folder it was let go over, whatever the window shows by now.
         let into = format!("Into “{}”", title(&Place::Folder(asking.to.clone()), &self.roots.home));
-        let heading = MenuItem::Cmd { label: into, cmd: Cmd::DropAs(None), enabled: false, on: None };
+        let heading = MenuItem::Cmd { label: into, cmd: Cmd::DropAs(None), enabled: false, on: None, one: false };
         let items = [heading, MenuItem::Separator, does("Move here", Drop::Move), does("Copy here", Drop::Copy), does("Link here", Drop::Link), MenuItem::Separator, item("Cancel", Cmd::DropAs(None))];
         let before = cmds.len();
         egui::Popup::new(id, ui.ctx().clone(), asking.let_go.pos, ui.layer_id())

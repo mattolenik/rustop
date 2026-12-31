@@ -10,6 +10,7 @@ mod items;
 mod jobs;
 mod keys;
 mod list;
+mod marks;
 mod menu;
 mod preview;
 mod quicklook;

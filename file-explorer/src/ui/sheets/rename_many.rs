@@ -167,7 +167,7 @@ fn fields(ui: &mut egui::Ui, many: &mut RenameMany) -> bool {
                 entered | super::field(&mut ui[1], with, "Replace with").1
             });
             ui.add_space(4.0);
-            ui.checkbox(case, "Match case");
+            crate::ui::marks::check(ui, case, "Match case");
             entered
         }
         Rule::Add { text, before } => {
@@ -175,8 +175,8 @@ fn fields(ui: &mut egui::Ui, many: &mut RenameMany) -> bool {
             super::keyboard(ui, &first);
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.radio_value(before, true, "Before the name");
-                ui.radio_value(before, false, "After the name");
+                crate::ui::marks::radio(ui, before, true, "Before the name");
+                crate::ui::marks::radio(ui, before, false, "After the name");
             });
             entered
         }

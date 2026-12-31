@@ -75,7 +75,7 @@ pub fn show(ui: &mut egui::Ui, asked: &mut Asked, ready: bool) -> Option<(Answer
     };
     ui.add_space(8.0);
     let mut for_all = asked.for_all;
-    ui.checkbox(&mut for_all, "For all the rest");
+    crate::ui::marks::check(ui, &mut for_all, "For all the rest");
     if ready {
         asked.for_all = for_all;
     }

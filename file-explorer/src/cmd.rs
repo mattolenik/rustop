@@ -226,6 +226,15 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
     })
 }
 
+/// The key that sends a command, as a menu says it: "Ctrl+Shift+N". Looked up in `for_key`, so that no menu
+/// shows a key that the program does not take.
+pub fn key_text(cmd: &Cmd) -> Option<String> {
+    // Of several the first found is said, those with Ctrl first: Cut is Ctrl+X, not the key Cut.
+    const MODS: [(Modifiers, &str); 5] = [(Modifiers::CTRL, "Ctrl+"), (Modifiers::CTRL.plus(Modifiers::SHIFT), "Ctrl+Shift+"), (Modifiers::ALT, "Alt+"), (Modifiers::SHIFT, "Shift+"), (Modifiers::NONE, "")];
+    let name = |key: Key| if key == Key::Comma { "," } else { key.name() };
+    MODS.iter().find_map(|(mods, with)| Key::ALL.iter().find(|key| for_key(**key, *mods).as_ref() == Some(cmd)).map(|key| format!("{with}{}", name(*key))))
+}
+
 /// Whether a key is the widget's that has the keyboard, and so no command. A text field (`typing`)
 /// has the keys without Ctrl or Alt, and the Ctrl keys that egui's fields edit with. A button
 /// reached with Tab has only what presses it and what leaves it: Enter, Space and Tab; every other
@@ -309,6 +318,34 @@ mod tests {
             (Key::F4, Modifiers::SHIFT, false, false),
         ] {
             assert_eq!((for_widget(key, mods, true), for_widget(key, mods, false)), (field, button), "{key:?} {mods:?}");
+        }
+    }
+
+    #[test]
+    fn a_command_s_key_is_one_that_sends_it() {
+        for (cmd, want) in [
+            (Cmd::NewTab, Some("Ctrl+T")),
+            (Cmd::NewFolder, Some("Ctrl+Shift+N")),
+            (Cmd::Cut, Some("Ctrl+X")), // not the key Cut
+            (Cmd::Redo, Some("Ctrl+Y")),
+            (Cmd::Trash, Some("Delete")),
+            (Cmd::Delete, Some("Shift+Delete")),
+            (Cmd::Properties, Some("Alt+Enter")),
+            (Cmd::TogglePreview, Some("Alt+P")),
+            (Cmd::Settings, Some("Ctrl+,")),
+            (Cmd::QuickLook, Some("Space")),
+            (Cmd::Reload, Some("F5")),
+            (Cmd::Tab(2), Some("Alt+3")),
+            (Cmd::Compress, None),
+            (Cmd::SortBy(SortKey::Size), None),
+        ] {
+            assert_eq!(key_text(&cmd).as_deref(), want, "{cmd:?}");
+        }
+        // Every key of the table is said of its command, or another that sends the same.
+        for mods in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT, Modifiers::ALT] {
+            for cmd in Key::ALL.iter().filter_map(|key| for_key(*key, mods)) {
+                assert!(key_text(&cmd).is_some(), "{cmd:?}");
+            }
         }
     }
 

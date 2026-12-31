@@ -178,7 +178,7 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, field: &mut Field, fill: bool, cmds:
     let check = |ui: &mut egui::Ui, contents: &mut bool| switch.then(|| {
         ui.scope(|ui| {
             frame::outline(ui);
-            ui.checkbox(contents, "Contents").on_hover_text("Find files with this text in them too, not only in their names")
+            super::marks::check(ui, contents, "Contents").on_hover_text("Find files with this text in them too, not only in their names")
         })
         .inner
     });
