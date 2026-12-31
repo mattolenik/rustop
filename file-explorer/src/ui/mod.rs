@@ -718,6 +718,12 @@ mod tests {
         assert_eq!((w.app.pane.filter(), w.names(), w.shown()), ("*.rs", vec!["c.rs".into(), "d.rs".into()], at("", &["c.rs"])));
         w.press(NONE, Key::ArrowDown); // the field's, not the view's
         assert_eq!(w.shown(), at("", &["c.rs"]));
+        // Enter gives the keyboard back to the view, and the filter stays.
+        w.press(NONE, Key::Enter);
+        w.press(NONE, Key::ArrowDown);
+        assert_eq!((w.shown(), w.app.pane.filter()), (at("", &["d.rs"]), "*.rs"));
+        w.press(Modifiers::SHIFT, Key::ArrowUp);
+        w.press(CTRL, Key::I);
         w.type_text("x");
         assert!(w.names().is_empty());
 
@@ -726,7 +732,7 @@ mod tests {
         w.press(NONE, Key::Escape);
         assert_eq!((w.app.location.is_none(), w.app.filter, w.app.pane.filter()), (true, true, "*.rsx"));
         w.press(NONE, Key::Escape);
-        assert_eq!((w.app.filter, w.app.pane.filter(), w.names().len(), w.shown()), (false, "", 5, at("", &["c.rs"])));
+        assert_eq!((w.app.filter, w.app.pane.filter(), w.names().len(), w.shown()), (false, "", 5, at("", &["c.rs", "d.rs"])));
         w.press(NONE, Key::Escape);
         assert_eq!(w.shown(), at("", &[]));
 
