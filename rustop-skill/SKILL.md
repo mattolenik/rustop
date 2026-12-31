@@ -106,6 +106,7 @@ Used as `rustop_common::…`:
 | `windows::{Windows, load, save, file}` | how the windows are set up (space between them, corner radius, space under the bar, drag delay) and the sway commands for it: saved by system-settings, sent to sway by it and by themed at start |
 | `sway_settings::{SETTINGS, Values, load, save, file}` | the table of sway's other settings on system-settings' Windows page: to offer another, add a row to `SETTINGS`. The windows' border is not one of them: `border_commands`, sent by themed, is their one look |
 | `sway::run_now(&socket, &cmds, limit)` | send sway commands and wait for the answers, in a program about to exit |
+| `natural(a, b)` | the order of names: without case, numbers as numbers |
 | `write_atomic(&path, contents)` | write a file through a temporary one and a rename. It **replaces** what is there |
 | `watch_path(path, f)` | call `f`, on another thread, when a file is written, replaced or deleted |
 | `power::{LOCK, SUSPEND, …}`, `power::can_hibernate()` | the session and power commands, and logind's answer on hibernation (blocks) |

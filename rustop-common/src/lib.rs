@@ -18,6 +18,7 @@ pub mod launch;
 #[cfg(feature = "layer")]
 pub mod layer;
 pub mod lock;
+pub mod natural;
 pub mod palette;
 /// Not re-exported from the root, like `bt`.
 pub mod power;
@@ -37,6 +38,7 @@ pub use dirs::*;
 pub use focus::*;
 pub use launch::launch_env;
 pub use lock::*;
+pub use natural::natural;
 pub use palette::*;
 pub use run::run;
 pub use scheme::*;

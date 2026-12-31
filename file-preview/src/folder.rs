@@ -3,6 +3,8 @@
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
+use rustop_common::natural;
+
 /// The pictures to move through, and the one to show first.
 #[derive(Debug, PartialEq)]
 pub struct Listing {
@@ -15,37 +17,6 @@ pub struct Listing {
 pub fn is_picture(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else { return false };
     ext == "svg" || ["png", "jpg", "jpeg", "webp", "gif"].contains(&ext.to_ascii_lowercase().as_str())
-}
-
-/// The order of a file manager: capitals count for nothing, and a number counts as a number
-/// (img2 before img10).
-pub fn natural(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
-    loop {
-        let order = match (x.peek().copied(), y.peek().copied()) {
-            (None, None) => return a.cmp(b), // the same but for capitals or leading zeros: any fixed order
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(p), Some(q)) if p.is_ascii_digit() && q.is_ascii_digit() => {
-                let (m, n) = (number(&mut x), number(&mut y));
-                m.len().cmp(&n.len()).then_with(|| m.cmp(&n))
-            }
-            (Some(p), Some(q)) => {
-                x.next();
-                y.next();
-                p.to_lowercase().cmp(q.to_lowercase())
-            }
-        };
-        if order != Ordering::Equal {
-            return order;
-        }
-    }
-}
-
-/// The digits at the front, without leading zeros: of two such, the longer is the larger number.
-fn number(chars: &mut std::iter::Peekable<std::str::Chars>) -> String {
-    let digits: String = std::iter::from_fn(|| chars.next_if(char::is_ascii_digit)).collect();
-    digits.trim_start_matches('0').to_owned()
 }
 
 fn by_name(a: &Path, b: &Path) -> Ordering {
@@ -122,16 +93,6 @@ mod tests {
         for no in ["a.txt", "a", "png", ".png", "a.SVG", "a.png.bak", "a.bmp"] {
             assert!(!is_picture(Path::new(no)), "{no}");
         }
-    }
-
-    #[test]
-    fn names_sort_as_in_a_file_manager() {
-        let mut names = vec!["img10.png", "b.png", "IMG2.png", "img1.png", "a2b10.png", "a2b9.png", "A.png", "img02.png", "10.png", "9.png", "img.png"];
-        names.sort_by(|a, b| natural(a, b));
-        assert_eq!(names, ["9.png", "10.png", "A.png", "a2b9.png", "a2b10.png", "b.png", "img.png", "img1.png", "IMG2.png", "img02.png", "img10.png"]);
-        // A number of any length neither overflows nor panics.
-        assert_eq!(natural("a99999999999999999999999999", "a100000000000000000000000000"), Ordering::Less);
-        assert_eq!(natural("é2", "É10"), Ordering::Less);
     }
 
     #[test]

@@ -7,6 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::natural;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Open,
@@ -152,28 +154,6 @@ pub fn size_text(e: &Entry) -> String {
                 unit += 1;
             }
             format!("{value:.1} {}", ["MB", "GB", "TB", "PB", "EB"][unit])
-        }
-    }
-}
-
-/// Without case (the caller lowercases), and a run of digits as the number it writes.
-fn natural(mut a: &str, mut b: &str) -> Ordering {
-    fn digits(s: &str) -> (&str, &str) {
-        let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-        (s[..end].trim_start_matches('0'), &s[end..])
-    }
-    loop {
-        let (Some(x), Some(y)) = (a.chars().next(), b.chars().next()) else { return a.len().cmp(&b.len()) };
-        let order = if x.is_ascii_digit() && y.is_ascii_digit() {
-            let ((n, rest_a), (m, rest_b)) = (digits(a), digits(b));
-            (a, b) = (rest_a, rest_b);
-            n.len().cmp(&m.len()).then_with(|| n.cmp(m))
-        } else {
-            (a, b) = (&a[x.len_utf8()..], &b[y.len_utf8()..]);
-            x.cmp(&y)
-        };
-        if order.is_ne() {
-            return order;
         }
     }
 }
@@ -446,7 +426,7 @@ impl Model {
         if found.is_empty() {
             found = starting(str::to_lowercase);
         }
-        found.sort_by(|(a, _), (b, _)| natural(&a.to_lowercase(), &b.to_lowercase()).then_with(|| a.cmp(b)));
+        found.sort_by(|(a, _), (b, _)| natural(a, b));
         let candidates: Vec<String> = found.iter().map(|(name, dir)| if *dir { format!("{name}/") } else { name.clone() }).collect();
         let Some(first) = candidates.first() else { return unchanged() };
         let common = candidates.iter().fold(first.as_str(), |common, other| {
