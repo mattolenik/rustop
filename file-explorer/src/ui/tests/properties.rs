@@ -316,8 +316,16 @@ fn what_a_type_opens_with_is_said_and_changed() {
     w.click("Change…", PointerButton::Primary, NONE);
     w.click("The viewor", PointerButton::Primary, NONE);
     desktop.asked(&mut w, 1);
-    until(&mut w, "it is said", |app| app.said.as_ref().is_some_and(|(said, _)| said == "gio could not write mimeapps.list"));
+    // In the sheet, under the line, and not under the sheet in the status row.
+    until(&mut w, "it is said", |app| matches!(&app.sheet, Some(Sheet::Properties(of)) if of.unset.is_some()));
+    assert!(w.find("gio could not write mimeapps.list").is_some() && w.app.said.is_none(), "{:?}", w.app.said);
     assert_eq!(line(&w.app, "Opens with").as_deref(), Some("The editor"));
+    // The next pick takes it away again.
+    *desktop.answer.lock().unwrap() = Ok(None);
+    w.click("Change…", PointerButton::Primary, NONE);
+    w.click("The viewor", PointerButton::Primary, NONE);
+    desktop.asked(&mut w, 1);
+    until(&mut w, "it is gone", |app| matches!(&app.sheet, Some(Sheet::Properties(of)) if of.unset.is_none()));
     w.press(NONE, Key::Escape);
     assert!(w.app.sheet.is_none());
 

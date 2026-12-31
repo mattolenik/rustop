@@ -206,13 +206,17 @@ pub enum Event {
     Files(Vec<PathBuf>),
     Left,
     /// It was let go over the window, there: said at once, before its files and the keys are known. `agreed` is what
-    /// the compositor had agreed on with its source by then, which can be older than the window's last answer.
-    LetGo { pos: egui::Pos2, own: bool, agreed: DndAction },
-    /// What was let go: its files, and the keys held (Ctrl, Shift) as they arrive right after that. None if they do not:
-    /// the window does not have the keyboard.
+    /// the compositor had agreed on with its source by then, which can be older than the window's last answer. `id` is
+    /// the drop's, whose `Dropped` follows: another drag can be let go here before that.
+    LetGo { id: DropId, pos: egui::Pos2, own: bool, agreed: DndAction },
+    /// What was let go: its files (none: it had none after all, and is over), and the keys held (Ctrl, Shift) as they
+    /// arrive right after that. None if they do not: the window does not have the keyboard.
     Dropped { id: DropId, pos: egui::Pos2, paths: Vec<PathBuf>, keys: Option<(bool, bool)>, actions: DndAction },
     /// Our own drag is no longer in flight: it was let go somewhere, or given up.
     Ended,
+    /// The source of a drag of ours with these files has ended, which can be long after the drag: whoever took its
+    /// drop has finished, and if `moved` says that it moves the files away; or nobody took it.
+    Finished { paths: Vec<PathBuf>, moved: bool },
 }
 
 /// What a test's stand-in was asked to tell the compositor.
@@ -288,7 +292,7 @@ impl Dnd {
             Event::Left => (self.moved, self.gone) = (None, true),
             // (Let go over the window, the pointer is still there, and the compositor says so itself.)
             Event::LetGo { .. } => self.moved = None,
-            Event::Files(_) | Event::Dropped { .. } | Event::Ended => {}
+            Event::Files(_) | Event::Dropped { .. } | Event::Ended | Event::Finished { .. } => {}
         }
         self.events.push_back(event);
     }
@@ -428,7 +432,7 @@ impl Live {
         }
         let Some(serial) = sh.press.take() else { return false };
         let Some(wl) = &sh.wl else { return false };
-        let source = wl.manager.create_data_source(&wl.qh, Source { paths: paths.to_vec(), flying: AtomicBool::new(true), ended: AtomicBool::new(false) });
+        let source = wl.manager.create_data_source(&wl.qh, Source { paths: paths.to_vec(), flying: AtomicBool::new(true), ended: AtomicBool::new(false), moved: AtomicBool::new(false) });
         OFFERED.iter().for_each(|mime| source.offer((*mime).into()));
         // Once: a second time is a protocol error.
         source.set_actions(offered(ctrl, shift));
@@ -721,7 +725,12 @@ impl Dispatch<WlDataDevice, ()> for State {
                     return state.emit(Event::Left);
                 };
                 // Where it was let go is said at once: what is under that place may change before the rest is known.
-                state.emit(Event::LetGo { pos: inc.pos, own: inc.own, agreed: action });
+                let id = {
+                    let mut sh = lock(&state.shared);
+                    sh.drops += 1;
+                    sh.drops
+                };
+                state.emit(Event::LetGo { id: DropId(id), pos: inc.pos, own: inc.own, agreed: action });
                 // Read now if it was let go before its files were.
                 let known = inc.paths.take();
                 let reads = if known.is_none() { state.receive(&inc.offer, mime, conn) } else { None };
@@ -741,19 +750,16 @@ impl Dispatch<WlDataDevice, ()> for State {
                     if sh.wl.is_none() {
                         return;
                     }
-                    let event = if paths.is_empty() {
+                    // Without files it is over, which the window hears as a drop of none.
+                    if paths.is_empty() {
                         inc.offer.destroy();
                         sh.wl.iter().for_each(|wl| drop(wl.conn.flush()));
-                        Event::Left
                     } else {
-                        sh.drops += 1;
-                        let id = sh.drops;
-                        let keys = held.map(|held| (held & CTRL != 0, held & SHIFT != 0));
                         sh.parked.push(Parked { id, offer: inc.offer, action, actions: inc.actions });
-                        Event::Dropped { id: DropId(id), pos: inc.pos, paths, keys, actions: inc.actions }
-                    };
+                    }
+                    let keys = held.map(|held| (held & CTRL != 0, held & SHIFT != 0));
                     drop(sh);
-                    let _ = tx.send(event);
+                    let _ = tx.send(Event::Dropped { id: DropId(id), pos: inc.pos, paths, keys, actions: inc.actions });
                     ctx.request_repaint();
                 });
             }
@@ -776,6 +782,8 @@ struct Source {
     paths: Vec<PathBuf>,
     flying: AtomicBool,
     ended: AtomicBool,
+    /// The action it was last told of is a move.
+    moved: AtomicBool,
 }
 
 impl Source {
@@ -803,14 +811,19 @@ impl Dispatch<WlDataSource, Source> for State {
             // Let go over something that takes it: whoever that is may take its time to finish, and may still ask
             // for the files, so the source lives on; the drag is over.
             wl_data_source::Event::DndDropPerformed => data.landed(state),
+            wl_data_source::Event::Action { dnd_action } => data.moved.store(known(dnd_action) == DndAction::Move, Ordering::SeqCst),
             // wlroots sends `cancelled` after `dnd_finished`: the first of them is the source's end, and nothing is
             // sent after it.
-            wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled => {
+            end @ (wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled) => {
                 if data.ended.swap(true, Ordering::SeqCst) {
                     return;
                 }
                 source.destroy();
                 data.landed(state);
+                // Finished, and as a move: the files are whoever took them's to move away. Which drag it was is said
+                // by its files: another may have begun since.
+                let moved = matches!(end, wl_data_source::Event::DndFinished) && data.moved.load(Ordering::SeqCst);
+                state.emit(Event::Finished { paths: data.paths.clone(), moved });
             }
             _ => {}
         }

@@ -1,7 +1,7 @@
 //! The Trash as a place: what can be done there, and the strip over it. What is in it is restored, deleted or copied
 //! out, and changed in no other way, nor is what is in a trashed folder.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Layout, vec2};
 use rustop_common::cur;
@@ -16,6 +16,9 @@ use crate::pane::Pane;
 use crate::place::Place;
 use crate::trash::{self, Item};
 use crate::worker::Req;
+
+/// What is said of everything that would change what is in a trash.
+pub(super) const UNCHANGED: &str = "What is in the Trash can't be changed: restore it first";
 
 /// The row over the Trash's entries. `broken`: so many things more are in it that are not listed.
 pub fn strip(ui: &mut egui::Ui, pane: &Pane, full: bool, broken: usize, cmds: &mut Vec<Cmd>) {
@@ -40,6 +43,11 @@ impl App {
     /// Whether a place is the Trash, a trashed folder, or a search of one.
     pub(super) fn is_trashed(&self, place: &Place) -> bool {
         *place == Place::Trash || place.base().is_some_and(|folder| trash::holds(&self.trash_home)(folder))
+    }
+
+    /// Whether a path is in a trash: a folder that nothing is put into, however it is named, or a thing that lies there.
+    pub(super) fn holds(&self, path: &Path) -> bool {
+        trash::holds(&self.trash_home)(path)
     }
 
     /// Whether the pane shows one of those, or something in a trash is selected among what is from many folders.
@@ -81,7 +89,7 @@ impl App {
             // To another place than it was in: that is what Restore is for.
             Cmd::MoveTo if listing => self.say("Use Restore to move it out of the Trash".into()),
             Cmd::NewFolder | Cmd::NewFile(_) | Cmd::NewFolderWithSelection | Cmd::Rename | Cmd::Duplicate | Cmd::MakeLink | Cmd::MoveToOther | Cmd::MoveTo | Cmd::Cut | Cmd::Paste | Cmd::Trash | Cmd::Delete | Cmd::Compress | Cmd::ExtractHere | Cmd::ExtractTo => {
-                self.say("What is in the Trash can't be changed: restore it first".into());
+                self.say(UNCHANGED.into());
             }
             Cmd::Bookmark => self.say("What is in the Trash can't be a bookmark".into()),
             _ => return false,

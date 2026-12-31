@@ -24,10 +24,13 @@ fn said(w: &Window) -> &str {
     w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
 }
 
-/// Whether the window itself asked to be drawn again in the frame before the last: what is held to be shown must
-/// not have it drawn for ever. (The frames of a test always ask, for the events they bring.)
-pub(super) fn drawn_again(w: &Window) -> bool {
-    w.app.ctx.repaint_causes().iter().any(|cause| cause.file.ends_with("ui/mod.rs"))
+/// Whether the window itself asks to be drawn again frame after frame: what is held to be shown must not have it
+/// drawn for ever. (A test's frames always ask, for the events they bring; and a folder that changed asks once.)
+pub(super) fn drawn_again(w: &mut Window) -> bool {
+    (0..5).all(|_| {
+        w.draw(Vec::new(), NONE);
+        w.app.ctx.repaint_causes().iter().any(|cause| cause.file.ends_with("ui/mod.rs"))
+    })
 }
 
 /// Until the tabs are these.
@@ -351,7 +354,7 @@ fn what_is_held_while_the_window_closes_does_not_have_it_drawn_again_and_again()
     for _ in 0..3 {
         w.draw(Vec::new(), NONE);
     }
-    assert!(!drawn_again(&w), "{:?}", w.app.ctx.repaint_causes());
+    assert!(!drawn_again(&mut w), "{:?}", w.app.ctx.repaint_causes());
     assert_eq!(w.tabs(), "[Home]");
 }
 

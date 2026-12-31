@@ -126,6 +126,8 @@ enum Told {
     Offered(u64, Vec<Choice>),
     /// For the sheet with this number.
     OpensWith(u64, Option<OpensWith>),
+    /// The application picked in that sheet could not be made the default, and why.
+    NotSet(u64, String),
 }
 
 pub struct Opening {
@@ -278,6 +280,11 @@ impl App {
                 }
                 Told::Undecided(files) => self.choose_app(files),
                 Told::Closed(which) => drop(self.opening.open.remove(&which)),
+                // Chosen by its path, a folder in a trash takes nothing either.
+                Told::Into(_, folder) if self.holds(&folder) => {
+                    self.say(super::trashed::UNCHANGED.into());
+                    self.news = FAILED;
+                }
                 Told::Into(ops, folder) => {
                     for op in ops(&folder) {
                         self.start(op);
@@ -287,9 +294,17 @@ impl App {
                 Told::Offered(..) => {}
                 Told::OpensWith(sheet, found) => {
                     if let (Some(Sheet::Properties(of)), true) = (&mut self.sheet, sheet == self.sheet_opened.0) {
-                        of.opens = found;
+                        (of.opens, of.unset) = (found, None);
                     }
                 }
+                // Said where it was asked for, if that sheet is still there.
+                Told::NotSet(sheet, why) => match (&mut self.sheet, sheet == self.sheet_opened.0) {
+                    (Some(Sheet::Properties(of)), true) => of.unset = Some(why),
+                    _ => {
+                        self.say(why);
+                        self.news = FAILED;
+                    }
+                },
             }
         }
     }
@@ -391,7 +406,7 @@ impl App {
         let (sheet, ctx) = (self.sheet_opened.0, self.ctx.clone());
         self.aside(move |desktop, tell| match (desktop.ask)(Ask::SetDefault(mime.clone(), app)) {
             Ok(_) => tell(Told::OpensWith(sheet, opens_with(desktop, &ctx, mime))),
-            Err(e) => tell(Told::Failed(e)),
+            Err(e) => tell(Told::NotSet(sheet, e)),
         });
     }
 
@@ -418,9 +433,14 @@ impl App {
         self.choose_folder(title, move |folder| vec![op(paths.into_iter().zip(names).map(|(path, name)| (path, folder.join(name))).collect())]);
     }
 
-    /// Asks for a folder in the desktop's dialog, which begins in the folder shown or searched; `ops` are then started.
+    /// Asks for a folder in the desktop's dialog, which begins in the folder shown or searched; `ops` are then started,
+    /// unless the folder chosen is in a trash (`hear_opening`).
     pub(super) fn choose_folder(&mut self, title: String, ops: impl FnOnce(&Path) -> Vec<Op> + Send + 'static) {
-        let start = self.tabs.pane().place().base().map(ToOwned::to_owned);
+        // Not in a trashed folder, where nothing can be put: at Home then.
+        let start = match self.tabs.pane().place().base() {
+            Some(folder) if self.holds(folder) => Some(self.roots.home.clone()),
+            folder => folder.map(ToOwned::to_owned),
+        };
         self.dialog(Dialog::Folder, move |desktop, tell| match (desktop.ask)(Ask::Folder(title, start)) {
             Ok(Some(folder)) => tell(Told::Into(Box::new(ops), folder)),
             Ok(None) => {}

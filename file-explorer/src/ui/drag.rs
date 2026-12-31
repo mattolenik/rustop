@@ -12,7 +12,8 @@ use rustop_common::cur;
 use super::act::counted;
 use super::jobs::shown;
 use super::menu::{self, MenuItem, item};
-use super::{App, title};
+use super::trashed::UNCHANGED;
+use super::{App, FAILED, title};
 use crate::cmd::Cmd;
 use crate::dnd::{self, Decision, Dnd, DndAction, Drop, DropId, Event};
 use crate::ops::{self, Op};
@@ -27,6 +28,8 @@ const HOLD: f64 = 0.7;
 /// Why a drop was a copy where a move is the rule, after "Copied x, ".
 const UNSEEN: &str = "not moved: the keys held could not be seen";
 const AGREED: &str = "not moved: a copy was agreed on";
+/// How long another program has to move away what it took out of the Trash, for the records to go with it.
+const GONE_WITHIN: Duration = Duration::from_secs(10);
 
 /// Where things can be dropped.
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +145,13 @@ fn judge(target: &Target, paths: &[PathBuf], from_trash: bool, keys: Option<(boo
     }
 }
 
+/// The trashed things among `trashed` that are dragged, each with the place it gets in `to` under the name it had.
+fn restored(trashed: &[Item], dragged: &[PathBuf], to: &Path) -> Vec<Item> {
+    let dragged: HashSet<&PathBuf> = dragged.iter().collect();
+    let there = |item: &Item| Item { original: to.join(item.original.file_name().unwrap_or_default()), ..item.clone() };
+    trashed.iter().filter(|item| dragged.contains(&item.file)).map(there).collect()
+}
+
 /// The folder that all of these are in: the first one's, unless another is elsewhere, as what a search found can be.
 fn folder_of(paths: &[PathBuf]) -> Option<PathBuf> {
     let folder = paths.first()?.parent()?;
@@ -154,6 +164,8 @@ struct Own {
     /// The keys held as it began: none is seen again until it is let go.
     keys: (bool, bool),
     from_trash: bool,
+    /// Something of it lies in a trash: looked at once, not in every frame.
+    lying: bool,
 }
 
 /// A drag that is over the window.
@@ -162,8 +174,9 @@ struct Over {
     own: bool,
     files: bool,
     actions: DndAction,
-    /// Which files it has, once its source has said.
+    /// Which files it has, once its source has said; and whether any of them lies in a trash.
     paths: Option<Arc<[PathBuf]>>,
+    lying: bool,
 }
 
 /// Where a drag was let go, as the window was then: its files and the keys come a moment later.
@@ -172,6 +185,16 @@ struct LetGo {
     from_trash: bool,
     /// What was agreed on with its source until then, if anything.
     agreed: Option<Drop>,
+    /// What it took out of the Trash's listing, if it is this window's own drag out of that.
+    trashed: Vec<Item>,
+}
+
+/// A drag of ours out of the Trash's listing, from its start until its source has ended or it is let go over this
+/// window: what it took, with where each was, and which record each had as it began (read on a thread of its own).
+struct Out {
+    paths: Arc<[PathBuf]>,
+    items: Vec<Item>,
+    records: std::thread::JoinHandle<Vec<trash::Record>>,
 }
 
 /// What was let go over the window, until it is known what becomes of it.
@@ -184,6 +207,8 @@ struct Dropped {
     keys: Option<(bool, bool)>,
     actions: DndAction,
     agreed: Drop,
+    lying: bool,
+    trashed: Vec<Item>,
 }
 
 /// A drop whose menu is open.
@@ -207,26 +232,36 @@ pub struct Drags {
     held: Option<(Target, Option<f64>)>,
     /// What a drop from one folder into another meets, as far as the worker has said, for as long as the drag lasts.
     landings: HashMap<(Option<PathBuf>, PathBuf), Option<Landing>>,
-    let_go: Option<LetGo>,
-    /// A drop that waits for the worker to say what it meets.
-    waiting: Option<Dropped>,
+    /// The drops that were let go here and whose files and keys are still to come, each by its own number: another
+    /// drag can be let go here before a slow source has sent the files of the one before.
+    let_go: Vec<(DropId, LetGo)>,
+    /// The drops that wait for the worker to say what they meet.
+    waiting: Vec<Dropped>,
     asking: Option<Asking>,
     /// What the status row says while a drag is held over something.
     pub says: Option<String>,
-    /// What our own drag took out of the Trash's listing, with where each was.
-    trashed: Vec<Item>,
+    /// Our drags out of the Trash's listing whose sources have not ended, the oldest first: one can still wait for
+    /// whoever took it while the next is in flight.
+    out: Vec<Out>,
 }
 
 impl Drags {
-    /// A drag is in flight or over the window, or one that was let go here is not yet done with.
+    /// A drag is in flight or over the window, or one that was let go here is not yet done with: its files, its keys
+    /// or the worker are still to come, or its menu is still to be answered.
     pub(super) fn busy(&self) -> bool {
-        self.own.is_some() || self.over.is_some() || self.let_go.is_some() || self.waiting.is_some()
+        self.own.is_some() || self.over.is_some() || !self.let_go.is_empty() || !self.waiting.is_empty() || self.asking.is_some()
+    }
+
+    /// No drag out of the Trash waits for its source to end.
+    #[cfg(test)]
+    pub(super) fn out_is_empty(&self) -> bool {
+        self.out.is_empty()
     }
 
     /// Nothing is asked of the worker that it has not answered, and no drop waits for it.
     #[cfg(test)]
     pub(super) fn settled(&self) -> bool {
-        self.waiting.is_none() && self.landings.values().all(Option::is_some)
+        self.waiting.is_empty() && self.landings.values().all(Option::is_some)
     }
 }
 
@@ -296,10 +331,19 @@ impl App {
             (false, true) => (true, false),
             (false, false) => self.ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift)),
         };
+        // (All that is selected in a Trash of thousands can be dragged: each is looked up, not looked for.)
+        let dragged: HashSet<&PathBuf> = paths.iter().collect();
         let listed = self.tabs.shown().panes.iter().filter(|pane| from_trash && *pane.place() == Place::Trash).flat_map(|pane| pane.entries());
-        self.drags.trashed = listed.filter(|e| paths.contains(&e.path)).filter_map(Item::of).collect();
+        let items: Vec<Item> = listed.filter(|e| dragged.contains(&e.path)).filter_map(Item::of).collect();
+        let lying = from_trash || paths.iter().any(|path| self.holds(path));
         if self.drags.dnd.as_mut().is_some_and(|dnd| dnd.start(&paths, keys.0, keys.1)) {
-            self.drags.own = Some(Own { paths: paths.into(), keys, from_trash });
+            let paths: Arc<[PathBuf]> = paths.into();
+            if !items.is_empty() {
+                let noted = items.clone();
+                let records = std::thread::spawn(move || trash::records(noted));
+                self.drags.out.push(Out { paths: paths.clone(), items, records });
+            }
+            self.drags.own = Some(Own { paths, keys, from_trash, lying });
             self.show_dragged();
             self.ctx.request_repaint();
         }
@@ -321,24 +365,31 @@ impl App {
             match event {
                 // (Where it goes says nothing new of which files it has.)
                 Event::Over { pos, own, files, actions } => {
-                    let paths = self.drags.over.take().and_then(|over| over.paths);
-                    self.drags.over = Some(Over { pos, own, files, actions, paths });
+                    let (paths, lying) = self.drags.over.take().map_or((None, false), |over| (over.paths, over.lying));
+                    self.drags.over = Some(Over { pos, own, files, actions, paths, lying });
                     continue;
                 }
                 Event::Files(paths) => {
+                    let lying = paths.iter().any(|path| self.holds(path));
                     if let Some(over) = &mut self.drags.over {
-                        over.paths = Some(paths.into());
+                        (over.paths, over.lying) = (Some(paths.into()), lying);
                     }
                 }
                 Event::Left => self.drag_left(),
                 // What it was let go over is settled now: the window may change under that place before the files and
                 // the keys are there, and nothing opens any more for being held.
-                Event::LetGo { pos, own, agreed } => {
-                    let from_trash = own && self.drags.own.as_ref().is_some_and(|own| own.from_trash);
+                Event::LetGo { id, pos, own, agreed } => {
+                    // Ours is still the one in flight: its end is said after this.
+                    let ours = self.drags.own.as_ref().filter(|_| own);
+                    let from_trash = ours.is_some_and(|own| own.from_trash);
+                    // Let go here, what it took out of the Trash is restored by this drop, and its source's end is
+                    // nothing more to wait for.
+                    let out = ours.and_then(|own| self.drags.out.iter().rposition(|out| Arc::ptr_eq(&out.paths, &own.paths)));
+                    let trashed = out.map(|at| self.drags.out.remove(at).items).unwrap_or_default();
                     // The compositor's word counts: the window's last answer may not have reached the source, and
                     // where that still had a copy agreed on, no move was.
                     let narrowed = |ours: Drop| if agreed == DndAction::Copy && ours == Drop::Move { Drop::Copy } else { ours };
-                    self.drags.let_go = Some(LetGo { target: self.target_at(pos), from_trash, agreed: self.drags.agreed.take().map(narrowed) });
+                    self.drags.let_go.push((id, LetGo { target: self.target_at(pos), from_trash, agreed: self.drags.agreed.take().map(narrowed), trashed }));
                     let drags = &mut self.drags;
                     (drags.over, drags.answered, drags.held, drags.says) = (None, None, None, None);
                 }
@@ -350,6 +401,7 @@ impl App {
                     }
                 }
                 Event::Ended => self.drags.own = None,
+                Event::Finished { paths, moved } => self.source_ended(&paths, moved),
             }
             self.show_dragged();
         }
@@ -360,9 +412,24 @@ impl App {
         });
     }
 
+    /// The source of our drag with these files has ended. If that was a drag out of the Trash's listing which another
+    /// program took as a move, the files leave their records behind as it moves them away: those are forgotten once
+    /// their files are gone, so that the Trash counts nothing that is not there. (Let go over this window it was a
+    /// restore, which takes the record with it, and is no longer among `out`.)
+    fn source_ended(&mut self, paths: &[PathBuf], moved: bool) {
+        // The oldest with these files: the sources end in the order of their drags, if two are of the same files.
+        let Some(at) = self.drags.out.iter().position(|out| *out.paths == *paths) else { return };
+        let out = self.drags.out.remove(at);
+        if moved {
+            // shortcut: a program that takes longer than this to move them leaves the records, which Empty Trash clears; watch the trash's `files` if that is met.
+            std::thread::spawn(move || trash::forget_gone(out.records.join().unwrap_or_default(), GONE_WITHIN));
+        }
+    }
+
+    /// The drag that was over the window has left it. (Drops that were let go here go on: `let_go`.)
     fn drag_left(&mut self) {
         let drags = &mut self.drags;
-        (drags.over, drags.answered, drags.agreed, drags.held, drags.says, drags.let_go) = (None, None, None, None, None, None);
+        (drags.over, drags.answered, drags.agreed, drags.held, drags.says) = (None, None, None, None, None);
         drags.landings.clear();
     }
 
@@ -392,9 +459,9 @@ impl App {
 
     /// The worker's answer: for the drag that is held there, and for a drop that waits for it.
     pub(super) fn landed(&mut self, from: Option<PathBuf>, to: PathBuf, met: Landing) {
-        if let Some(let_go) = self.drags.waiting.take_if(|let_go| let_go.target.folder() == Some(to.as_path()) && folder_of(&let_go.paths) == from) {
-            self.land(let_go, met);
-        }
+        let (met_now, waiting): (Vec<Dropped>, Vec<Dropped>) = std::mem::take(&mut self.drags.waiting).into_iter().partition(|let_go| let_go.target.folder() == Some(to.as_path()) && folder_of(&let_go.paths) == from);
+        self.drags.waiting = waiting;
+        met_now.into_iter().for_each(|let_go| self.land(let_go, met));
         if let Some(known) = self.drags.landings.get_mut(&(from, to)) {
             *known = Some(met);
         }
@@ -416,11 +483,11 @@ impl App {
         let ours = self.drags.own.as_ref().filter(|_| over.own);
         // Whether it is known yet which files they are.
         let known = ours.is_some() || over.paths.is_some();
-        let (paths, from_trash, keys) = match ours {
-            Some(own) => (own.paths.clone(), own.from_trash, Some(own.keys)),
+        let (paths, from_trash, keys, lying) = match ours {
+            Some(own) => (own.paths.clone(), own.from_trash, Some(own.keys), own.lying),
             // Another program's: no key is seen while it is held, and whether any will be when it is let go is
             // whether this window has the keyboard, which does not change while a drag lasts.
-            None => (over.paths.clone().unwrap_or_default(), false, self.ctx.input(|i| i.focused).then_some((false, false))),
+            None => (over.paths.clone().unwrap_or_default(), false, self.ctx.input(|i| i.focused).then_some((false, false)), over.lying),
         };
         let spot = self.spot_at(pos).filter(|_| files);
         let hold = spot.as_ref().map(|(_, target)| target).filter(|target| match target {
@@ -460,7 +527,7 @@ impl App {
                     },
                     None => Landing { same_fs: false, writable: true },
                 };
-                self.verdict(target, &paths, from_trash, keys, actions, met, None)
+                self.verdict(target, &paths, (from_trash, lying), keys, actions, met, None)
             }
         };
         let answer = verdict.as_ref().ok().map(Does::told);
@@ -501,65 +568,79 @@ impl App {
     /// What was let go over the window is there, with its files and the keys.
     fn dropped(&mut self, id: DropId, pos: Pos2, paths: Vec<PathBuf>, keys: Option<(bool, bool)>, actions: DndAction) {
         // It goes to what it was let go over then, whatever is at that place now; and only if something was agreed on
-        // with its source by then.
-        let Some(LetGo { target: Some(target), from_trash, agreed: Some(agreed) }) = self.drags.let_go.take() else { return self.finish_drop(id, None) };
+        // with its source by then. (Without files it is over, and nothing waits to be finished.)
+        let let_go = self.drags.let_go.iter().position(|(drop, _)| *drop == id).map(|at| self.drags.let_go.remove(at).1);
+        if paths.is_empty() {
+            return;
+        }
+        let Some(LetGo { target: Some(target), from_trash, agreed: Some(agreed), trashed }) = let_go else { return self.finish_drop(id, None) };
         let to = target.folder().map(Path::to_owned);
-        let let_go = Dropped { id, target, pos, paths, from_trash, keys, actions, agreed };
+        let lying = from_trash || paths.iter().any(|path| self.holds(path));
+        let let_go = Dropped { id, target, pos, paths, from_trash, keys, actions, agreed, lying, trashed };
         match to {
             None => self.land(let_go, Landing { same_fs: false, writable: true }),
             Some(to) => match self.landing(folder_of(&let_go.paths), &to) {
                 Some(met) => self.land(let_go, met),
                 // shortcut: a drop into a folder on a mount that does not answer waits for ever, and the program
                 // it came from with it; give it up after a time if such a mount is ever dropped on.
-                None => {
-                    if let Some(earlier) = self.drags.waiting.replace(let_go) {
-                        self.finish_drop(earlier.id, None);
-                    }
-                }
+                None => self.drags.waiting.push(let_go),
             },
         }
     }
 
     /// `judge`, and the Trash's rules: nothing is put into a trashed folder, nothing in a trash is a bookmark, and what
     /// lies in one is restored by the drag that took it out of the listing, or copied, and moved in no other way.
+    /// `lying`: something of what is dragged lies in a trash, which is looked at once for a drag and not here.
     #[allow(clippy::too_many_arguments)]
-    fn verdict(&self, target: &Target, paths: &[PathBuf], from_trash: bool, keys: Option<(bool, bool)>, actions: DndAction, met: Landing, agreed: Option<Drop>) -> Result<Does, Option<String>> {
-        let holds = trash::holds(&self.trash_home);
-        let lying = paths.iter().any(|path| holds(path));
-        if target.folder().is_some_and(&holds) {
-            return Err(Some("What is in the Trash can't be changed: restore it first".into()));
+    fn verdict(&self, target: &Target, paths: &[PathBuf], (from_trash, lying): (bool, bool), keys: Option<(bool, bool)>, actions: DndAction, met: Landing, agreed: Option<Drop>) -> Result<Does, Option<String>> {
+        if target.folder().is_some_and(|folder| self.holds(folder)) {
+            return Err(Some(UNCHANGED.into()));
         }
         if lying && *target == Target::Bookmarks {
             return Err(Some("What is in the Trash can't be a bookmark".into()));
         }
         match judge(target, paths, from_trash, keys, actions, met, agreed)? {
-            // shortcut: so a drag out of another window's Trash is refused: only the window it began in knows where the things were; read their records here if that is missed.
-            Does::Into(Drop::Move, ..) | Does::Ask(_) if lying => Err(Some("What is in the Trash is moved by Restore, or by a drag in the window that shows it".into())),
+            // shortcut: so a drag out of another window's Trash is refused, onto this one's Trash too: only the window it began in knows where the things were; read their records here if that is missed.
+            Does::Into(Drop::Move, ..) | Does::Ask(_) | Does::Trash if lying => Err(Some("What is in the Trash is moved by Restore, or by a drag in the window that shows it".into())),
             does => Ok(does),
         }
     }
 
     /// What a drop is for, now that it is known what it meets: done, asked about in a menu, or refused.
     fn land(&mut self, let_go: Dropped, met: Landing) {
-        match self.verdict(&let_go.target, &let_go.paths, let_go.from_trash, let_go.keys, let_go.actions, met, Some(let_go.agreed)) {
+        // A sheet came after it was let go, while its files, its keys or the worker were awaited: nothing is done
+        // under it, no other question takes its place, and no menu opens over it.
+        if self.sheet.is_some() || self.quick.is_some() {
+            return self.give_up(let_go.id);
+        }
+        match self.verdict(&let_go.target, &let_go.paths, (let_go.from_trash, let_go.lying), let_go.keys, let_go.actions, met, Some(let_go.agreed)) {
             Err(why) => {
                 self.finish_drop(let_go.id, None);
                 why.into_iter().for_each(|why| self.say(why));
             }
             Ok(Does::Ask(to)) => {
-                // One menu at a time.
+                // One menu at a time: the one before is given up, and that is said.
                 if let Some(earlier) = self.drags.asking.replace(Asking { let_go, to, new: true }) {
-                    self.finish_drop(earlier.let_go.id, None);
+                    self.give_up(earlier.let_go.id);
                 }
                 self.ctx.request_repaint();
             }
-            Ok(does) => self.carry_out(let_go.id, does, let_go.paths),
+            Ok(does) => self.carry_out(does, let_go),
         }
+    }
+
+    /// A drop is not taken because something else took its place: a sheet over the window, or the menu of the next
+    /// drop. Its source hears that it was not taken, and the status row says so.
+    fn give_up(&mut self, id: DropId) {
+        self.finish_drop(id, None);
+        self.say("Nothing was dropped: something else came up first".into());
+        self.news = FAILED;
     }
 
     /// Does it as a job like any command's. Its source hears that it was taken only if a job has begun: not while the
     /// Trash still asks first, nor when the window is closing and starts none.
-    fn carry_out(&mut self, id: DropId, does: Does, paths: Vec<PathBuf>) {
+    fn carry_out(&mut self, does: Does, let_go: Dropped) {
+        let Dropped { id, paths, trashed, .. } = let_go;
         let told = does.told();
         let job = match does {
             Does::Into(how, to, why) => {
@@ -577,8 +658,7 @@ impl App {
             }
             // A restore to another place than each was in: a plain move would leave its record in the Trash.
             Does::Restore(to) => {
-                let there = |item: &Item| Item { original: to.join(item.original.file_name().unwrap_or_default()), ..item.clone() };
-                let items: Vec<Item> = self.drags.trashed.iter().filter(|item| paths.contains(&item.file)).map(there).collect();
+                let items = restored(&trashed, &paths, &to);
                 if items.is_empty() { 0 } else { self.start(Op::Restore(items)) }
             }
             Does::Trash => self.trash_these(paths),
@@ -598,7 +678,10 @@ impl App {
         let id = Id::unique("file-explorer drop menu");
         let open = std::mem::take(&mut asking.new).then_some(egui::SetOpenCommand::Bool(true));
         let does = |label: &str, how: Drop| item(label, Cmd::DropAs(Some(how)));
-        let items = [does("Move here", Drop::Move), does("Copy here", Drop::Copy), does("Link here", Drop::Link), MenuItem::Separator, item("Cancel", Cmd::DropAs(None))];
+        // Where "here" is: the folder it was let go over, whatever the window shows by now.
+        let into = format!("Into “{}”", title(&Place::Folder(asking.to.clone()), &self.roots.home));
+        let heading = MenuItem::Cmd { label: into, cmd: Cmd::DropAs(None), enabled: false, on: None };
+        let items = [heading, MenuItem::Separator, does("Move here", Drop::Move), does("Copy here", Drop::Copy), does("Link here", Drop::Link), MenuItem::Separator, item("Cancel", Cmd::DropAs(None))];
         let before = cmds.len();
         egui::Popup::new(id, ui.ctx().clone(), asking.let_go.pos, ui.layer_id())
             .kind(egui::PopupKind::Menu)
@@ -616,7 +699,9 @@ impl App {
     pub(super) fn drop_as(&mut self, how: Option<Drop>) {
         let Some(Asking { let_go, to, .. }) = self.drags.asking.take() else { return };
         match how {
-            Some(how) => self.carry_out(let_go.id, Does::Into(how, to, None), let_go.paths),
+            Some(how) => self.carry_out(Does::Into(how, to, None), let_go),
+            // Closed by a sheet that came, as every menu is: nobody said Cancel, so it is said.
+            None if self.sheet.is_some() => self.give_up(let_go.id),
             None => self.finish_drop(let_go.id, None),
         }
     }
@@ -738,6 +823,18 @@ mod tests {
         let all = || [into(Drop::Copy, "/b"), into(Drop::Move, "/b"), into(Drop::Link, "/b"), Does::Ask("/b".into()), Does::Trash, Does::Bookmark, Does::Restore("/b".into())];
         assert_eq!(all().map(|does| does.told()), [DndAction::Copy, DndAction::Move, DndAction::Copy, DndAction::Move, DndAction::Move, DndAction::Copy, DndAction::Move]);
         assert_eq!(all().map(|does| does.agreed()), [Drop::Copy, Drop::Move, Drop::Link, Drop::Move, Drop::Move, Drop::Copy, Drop::Move]);
+    }
+
+    #[test]
+    fn what_a_drag_out_of_the_trash_restores() {
+        let item = |n: u32| Item { info: format!("/t/info/{n}.trashinfo").into(), file: format!("/t/files/{n}").into(), original: format!("/was/in {n}/name {n}").into(), deleted: None };
+        // Those that are dragged, each to the folder under the name it had; and twenty thousand of them at once.
+        let trashed: Vec<Item> = (0..20_000).map(item).collect();
+        let dragged: Vec<PathBuf> = trashed.iter().skip(1).map(|item| item.file.clone()).chain(["/t/files/other".into()]).collect();
+        let begun = std::time::Instant::now();
+        let items = restored(&trashed, &dragged, Path::new("/to"));
+        assert_eq!((items.len(), &items[0]), (19_999, &Item { original: "/to/name 1".into(), ..item(1) }));
+        assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
     }
 
     #[test]
