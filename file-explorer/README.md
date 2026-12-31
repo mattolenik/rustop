@@ -1,0 +1,388 @@
+# file-explorer
+
+The desktop's file manager, which the launcher calls **Files**: three views of a folder, tabs and split view, a
+preview and Quick Look, search, the Trash, and copying, moving and renaming with progress, questions and Undo. It is
+what "Show in folder" of other programs opens, and what a folder opens in.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/list-dark.png"><img alt="A folder as a list, with the sidebar at the left and the preview of the selected picture at the right" src="docs/screenshots/list-light.png"></picture>
+
+| Icons | Split view, with a copy running |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/icons-dark.png"><img alt="A folder of pictures as icons with thumbnails" src="docs/screenshots/icons-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/split-dark.png"><img alt="Two folders side by side, and under them a copy with its progress, Pause and Cancel" src="docs/screenshots/split-light.png"></picture> |
+| **Quick Look** | **Properties** |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-look-dark.png"><img alt="One picture over the whole window" src="docs/screenshots/quick-look-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/properties-dark.png"><img alt="The Properties sheet: type, location, size, dates, the application it opens with, and permissions" src="docs/screenshots/properties-light.png"></picture> |
+
+## Starting it
+
+```sh
+file-explorer                     # Home, or the last tabs (a setting)
+file-explorer ~/Downloads /tmp    # each folder in a tab
+file-explorer notes.txt           # its folder, with it selected
+file-explorer --select ~/Music    # the same for a folder
+file-explorer --new-window [PATH] # a window of its own
+```
+
+Super+Shift+F starts it in the [Rustop session](../README.md#the-rustop-session). There is one window unless you ask
+for another (Ctrl+N, or `--new-window`): a later launch hands its paths to the open window, which shows them in tabs
+and comes forward. While you type, drag something or answer a question, what was asked for waits, and the status row
+says so. At most 20 folders are opened at once. `--service` is how D-Bus starts it.
+
+## The window
+
+- **Tabs** have a row once there are two. The middle button or × closes one, + opens the folder shown again, and
+  dragging puts them in another order.
+- **The toolbar**: Back, Forward (hold either, or right-click it, for the history), Up, the location, the three views,
+  Search, and **⋯** with everything that has no button.
+- **The location** is a row of buttons, one a folder. The arrow after each lists the folders in it. A click beside them,
+  Ctrl+L, or typing `/` or `~` turns it into a path field, where Tab completes.
+- **The sidebar** (F9): your folders, Recent and the Trash; the bookmarks, which are GTK's and so shared with
+  [rustop-dialog](../dialog/README.md)'s file picker and other programs; and the [devices](#devices). Drag its edge to
+  make it wider. Right-click a bookmark to rename or remove it, drag it to move it.
+- **Split view** (F3) puts two folders side by side. The toolbar and the keys act on the one with the focus, whose name
+  is in the accent; F6 or a click changes that. F3 again closes the other one.
+- **The preview pane** (F11) shows the selected file large, or the start of a text, with its facts.
+- **The jobs' strip** has a row for each copy, move or other operation that takes longer than a moment.
+- **The status row** counts what is shown and selected, says what just happened, with **Undo** beside it, and has the
+  free space at its right.
+
+A window narrower than 900 px has no preview pane and one narrower than 620 px no sidebar; both come back with the
+width. The search field folds to its icon, and the list drops columns from the right.
+
+### The three views
+
+| View | What it shows |
+|---|---|
+| Icons (Ctrl+1) | Thumbnails or type icons over the names, in five sizes from 48 to 256 px |
+| List (Ctrl+2) | A table. Click a heading to sort and again to reverse, drag the lines between headings to change the widths, and right-click a heading to choose columns: Size, Modified, Kind, Created, Permissions, Owner. A search and Recent add Location, Recent adds Used, and the Trash has From and Deleted |
+| Columns (Ctrl+3) | A column for each folder on the way, and at the end what is selected: the folder's contents, or the file's preview. ← and → go between them |
+
+Names are in natural order (`img2` before `img10`), folders first unless the settings say otherwise. **Group by** in the
+menus puts headings between kinds, dates or sizes. Ctrl+H shows hidden files: those whose name starts with a dot, and
+those that the folder's `.hidden` file names. A folder's size is the number of items in it.
+
+A folder is read again by itself when something in it changes. One with more than 5 000 entries is put in another order
+in the background; the status row says "Sorting…" and the old order stays until then.
+
+**Thumbnails** of pictures are made here, and those of other types by the installed thumbnailers
+(`/usr/share/thumbnailers`). They are kept in the cache that all programs share. Files over 100 MB (a setting) and files
+on network mounts get none.
+
+**Quick Look** (Space) covers the window with the selected item: a picture at the window's size, the first 256 kB of a
+text, a thumbnailer's picture of anything else, or a folder's size, which is counted as you look. ← and → go on to the
+next item, Enter opens it, Space or Escape closes.
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| **Moving around** | |
+| Enter, double click | Open: a folder here, a file with its application |
+| Ctrl+Enter, middle click on a folder | Open the folder in a new tab |
+| Alt+←, Backspace, the mouse's Back button | Back |
+| Alt+→, the mouse's Forward button | Forward |
+| Alt+↑ | The folder above |
+| Alt+Home | Home |
+| Ctrl+L, or type `/` or `~` | Type a path |
+| F5 | Read the folder again; in a search, search again |
+| Escape | Back one level: a name being typed, the path field, the search field, the filter, the search, the selection. It never closes the window |
+| **Selecting** | |
+| Arrows, Page Up, Page Down, Home, End | Move, and select where you land; with Shift extend the selection; with Ctrl only move |
+| Ctrl+Space, or Space after Ctrl and an arrow | Select the focused item, or no longer |
+| A letter | The first name that starts with it; letters typed within a second add up |
+| Click, Ctrl+click, Shift+click | One, one more or less, a range |
+| Drag from an empty spot | Select what the rectangle covers; with Ctrl beside what is selected |
+| Ctrl+A, Ctrl+Shift+A | Select all, invert the selection |
+| **Finding** | |
+| Ctrl+I | Filter: only the names that contain the text; `*` and `?` stand for anything |
+| Ctrl+F | Search this folder and those in it |
+| **Files** | |
+| F2 | Rename; with several selected, a sheet for all of them |
+| Ctrl+X, Ctrl+C, Ctrl+V | Cut, copy, paste |
+| Ctrl+Shift+C | Copy the path, as text |
+| Ctrl+Shift+D | Duplicate |
+| Ctrl+Shift+N | New folder |
+| Delete | Move to the Trash |
+| Shift+Delete | Delete for good, always asked first |
+| Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y | Undo; redo |
+| Space | Quick Look |
+| Alt+Enter | Properties |
+| Shift+F4 | A terminal in this folder |
+| Menu, Shift+F10 | The context menu |
+| **The window** | |
+| Ctrl+1, Ctrl+2, Ctrl+3 | Icons, list, columns |
+| Ctrl++, Ctrl+−, Ctrl+0; Ctrl and the wheel | Larger icons, smaller, the usual size |
+| Ctrl+H | Show hidden files |
+| Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close it (the last one closes the window), open a closed one again |
+| Ctrl+Tab, Ctrl+Shift+Tab, Alt+1 … Alt+9 | The next tab, the one before, by number |
+| Ctrl+N | New window |
+| F3, F6 | Split view, the other pane |
+| F9; F11 or Alt+P | The sidebar; the preview pane |
+| Ctrl+D | Add the selected folder, else the one shown, to the bookmarks |
+| Ctrl+, | Settings |
+| Ctrl+Q | Close the window |
+
+In a text field the keys that edit text are the field's (Ctrl+A, C, X, V, Z, the arrows, Delete and so on). In a sheet,
+Enter presses the outlined button, which is never one that cannot be taken back, and Escape gives up.
+
+## The menus
+
+A right click on an item selects it and has what applies to all that is selected:
+
+- **Open**, **Open with ▸** (the applications for it, and **Other…**), in a new tab, a new window or the other pane;
+  **Open containing folder** in a search and in Recent; Quick Look.
+- **Cut, Copy, Paste, Copy path.**
+- **Copy to…, Move to…**, copy or move to the other pane, **E-mail…**, **Print…** (one PDF).
+- **Rename**, **New folder with selection**, **Duplicate**, **Make link**, **Compress…**, and for archives
+  **Extract here** and **Extract to…**.
+- **Move to Trash**, **Delete…**.
+- **Add to bookmarks**, **Properties**.
+
+An empty spot has New folder, **New file ▸** (an empty one, or a copy of a file of your Templates folder), Paste, Select
+all, **Select matching…**, Sort by, Group by, **Open terminal here** and Properties. In the list an empty spot is
+anything beside the icon and the name.
+
+## Opening files
+
+A file opens at once with its type's default application. Several selected files are opened together, each application
+getting its own; more than ten are asked about first. The desktop's "Open with" dialog comes for **Other…** and for a
+type that has no default. Properties shows what a type **opens with**, and **Change…** makes another application the
+default. A type goes by the file's name, and by its first bytes where the name says nothing.
+
+## Copying, moving and the rest
+
+Every operation runs beside the window, which goes on working. Its row in the strip has how far it is, the speed, the
+time left, **Pause** and **Cancel**. While one runs, sleep is held off, and one that took more than ten seconds and ends
+while you are in another window sends a notification. Closing the window while something runs asks first.
+
+- **Nothing half done.** A file is copied under a temporary name and gets its own once it is whole. Across file systems
+  a move removes each original only after its copy is whole. Cancelled, what was done stays and nothing half is left.
+- **A name that is taken** stops the job with a question that shows both sides and which is newer: **Replace**,
+  **Skip**, **Keep both** (`name 2.ext`), or Cancel; for two folders **Merge**. "For all the rest" answers for the
+  others of the same kind: merging folders does not allow replacing files. A folder never replaces a file, nor a file a
+  folder.
+- **An error** (no permission, a full disk) asks for Retry, Skip or Cancel. What was left out is listed in the job's row
+  until you dismiss it.
+- **What is mounted in a folder** is not copied with it, and a folder with something mounted in it is not deleted.
+- Links are copied as links. Times and permissions are kept. Pipes, sockets and devices are left out and named.
+
+**Undo** takes back copying, moving, linking, renaming, new folders and files, moving to the Trash, restoring,
+compressing and changed permissions: the last fifty, for this window. It never deletes: what a copy made goes to the
+Trash. It does **not** bring back a file that Replace overwrote (the status row says how many there were), nor take back
+Delete, Empty Trash or extracting.
+
+**Renaming.** F2 turns the name into a field with everything but the extension selected. Enter gives the name; so does Tab, which
+goes on to the next item, and a click elsewhere while you type. Escape leaves it as it was. A name that is empty, has a
+`/` in it or is taken is refused, with the reason under the field. One name is typed at a time in the window.
+
+**Renaming several** (F2 with more than one selected): replace text, add text before or after, or a new name with a
+number. Every old and new name is shown, and clashes are marked before anything happens. If it has to stop half-way it
+says where, and leaves no file under a temporary name.
+
+**Cut, copy and paste** work with Dolphin, Nautilus, Thunar and other programs through the system clipboard. Cut items
+are faint until they are moved. Paste goes into the folder shown, or into the one selected folder. What was copied here
+goes from the clipboard when the window closes, unless a clipboard manager keeps it.
+
+**Archives.** Compress… makes zip, 7z, tar, tar.gz (or .tgz), tar.zst, tar.xz or tar.bz2, by the ending of the name.
+Extract here makes a folder named after the archive, unless there is a single thing in it; Extract to… unpacks straight
+into a folder that you choose. An archive that is damaged or asks for a password gives nothing at all.
+
+**Properties** (Alt+Enter): type, location, size (a folder's is counted while you look), dates, a link's target, what it
+opens with, a volume's space, and the owner, group and permissions. Click the permission boxes and **Apply**; of several
+items only the boxes you clicked change. The name is only shown there: F2 renames.
+
+### Drag and drop
+
+Drag items onto a folder, a part of the location, a place or a bookmark in the sidebar, a tab, or an empty spot of a view; from
+and to other programs too. Held over a folder or a tab for a moment, it opens.
+
+- On the same file system it is a **move**, across file systems a **copy**. Ctrl copies, Shift moves, both make a link.
+  The status row says what would happen.
+- sway tells a program which keys are held only if its window has the keyboard. In another window than the one you
+  dragged from, a drop that would be a move asks in a small menu: Move here, Copy here, Link here, Cancel. From programs
+  that cannot be asked that way it is a copy, and the status row says so.
+- A drop takes no more from where it came from than was said while you held it.
+- Onto the Trash it trashes; onto the **Bookmarks** heading a folder becomes a bookmark. Out of the Trash's list it
+  restores to the folder you drop it on.
+
+## The Trash
+
+Move to Trash follows the freedesktop Trash specification, in the program itself: your home's Trash, or the volume's own
+for a file on another file system, so other file managers see the same Trash. Where a volume has none, you are asked
+whether to delete instead.
+
+The Trash in the sidebar lists all of them, the last deleted first, with where each thing was. **Restore** puts it back
+there, and asks if the name is taken by now. **Delete** and **Empty Trash** are for good; Empty Trash deletes exactly
+what was counted when it asked. Things whose record is lost cannot be restored: the strip counts them, and Empty Trash
+deletes them too.
+
+What is in the Trash is not opened or changed where it is: restore it, or copy it out. A trashed folder can be looked
+into.
+
+## Search and Recent
+
+**Search** (Ctrl+F) looks for names under the folder shown and lists them as they are found, the nearest first; when it
+ends they are put in order. **Contents**, beside the field, adds the files that have the text in them (it needs `rg`). Hidden files
+are looked at only while they are shown. It stops at 10 000. Escape goes back to the folder. From Recent and the Trash it
+searches Home.
+
+**Recent** has the last 200 files that your programs say they used (`recently-used.xbel`), the last used first. It is only
+read: opening a file here does not add it, the application does.
+
+## Devices
+
+The system's own disk is first, and has no ⏏. Then come the volumes that UDisks2 knows, removable ones first, also the computer's own
+that the system does not use, and what else is mounted. The line under a name is the space used. A click on a volume
+that is not mounted mounts and shows it; a locked one asks for its password. ⏏ unmounts it, and lets go of the drive if
+that can be ejected: only when the status row says "is safe to remove" is it. Without UDisks2 only what is mounted is
+listed.
+
+## Settings
+
+Ctrl+, : what a new window shows, one click or two to open, folders first, hidden files, the view and icon size of
+folders, whether each folder remembers its own, thumbnails and their size limit, asking before trashing and before
+emptying the Trash, and the terminal's command. With none set the terminal is `$TERMINAL`, else the first installed of
+`xdg-terminal-exec`, ghostty, alacritty, foot and kitty.
+
+## What it reads and writes
+
+| Where | What |
+|---|---|
+| `~/.config/file-explorer/settings` | The settings. Lines it does not know, and comments, stay |
+| `~/.local/state/file-explorer/window` | The sidebar, the preview pane, the columns, the open folders |
+| `~/.local/state/file-explorer/views` | How each folder was looked at, if that is remembered |
+| `~/.config/gtk-3.0/bookmarks` | GTK's bookmarks, written when you change one |
+| `~/.cache/thumbnails/` | The shared thumbnails |
+| `~/.local/share/Trash/`; `.Trash/<uid>` or `.Trash-<uid>` at the top of other volumes | The Trash |
+| `~/.config/mimeapps.list` | By `gio mime`, when you change what a type opens with |
+| `~/.local/share/recently-used.xbel`, `~/.config/user-dirs.dirs`, `/usr/share/mime/` | Only read |
+| `$XDG_RUNTIME_DIR/file-explorer.lock`, `file-explorer.sock` | One window, and the paths of later launches |
+
+A file being copied is `.<name>.<random>.part` in its destination until it is whole; if the program is killed, that file
+stays and can be deleted.
+
+## Its place in the desktop
+
+| For | It uses |
+|---|---|
+| Opening files | `gio mime` and `gio launch`; the portal's OpenURI for Other… |
+| Copy to…, Move to…, Extract to… | The portal's folder chooser, which is [rustop-dialog](../dialog/README.md)'s after its portal steps |
+| E-mail…, Print… | The portal's Email and Print |
+| Holding off sleep, notifications | The portal's Inhibit and Notification |
+| Files for sandboxed (Flatpak) programs | The portal's FileTransfer, in drags |
+| Volumes | UDisks2 on the system bus |
+| Archives, contents, thumbnails | `bsdtar`, `rg` (optional), the installed thumbnailers |
+
+It needs none of them to start; what is missing is said when you ask for it. It owns `org.freedesktop.FileManager1`, by which
+browsers and others show a file in its folder, and installs a service file so that D-Bus starts it for that.
+
+`make install` also makes it the program for folders in the Rustop session, with
+`inode/directory=me.olenik.file-explorer.desktop` in `~/.config/rustop-mimeapps.list`. If that file is there already it
+is left alone, and the line to add is printed.
+
+## What is yours to do
+
+- **Install it**: `make install-file-explorer` and `make install-wm` at the repository's root, then Super+Shift+C, which
+  reloads sway's config, for the key.
+- After the first install the session bus has to read the new service file: log in again, or run
+  `busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig`.
+- **In other sessions** (KDE, plain sway) folders keep opening in their file manager. To change that everywhere:
+  `xdg-mime default me.olenik.file-explorer.desktop inode/directory`. "Show in folder" goes to Files in every session
+  from the install on, unless another file manager is running and has the name.
+
+Everything here was tried on an off-screen sway, never on the live desktop. **Still to be tried there**:
+
+- the real portals: the dialog for Other…, choosing a folder, e-mail, print, the notification, and whether holding off
+  sleep works under sway;
+- "Show in folder" from a browser while Files is not running, so that D-Bus starts it;
+- Super+Shift+F;
+- mounting, unlocking and ejecting real volumes, with polkit's question;
+- the clipboard, and drag and drop, with Dolphin, Nautilus, Firefox and other programs, Flatpaks among them;
+- FAT, exFAT and network volumes.
+
+## Limits
+
+Left out on purpose:
+
+- No servers of its own (`sftp://`, `smb://`, `mtp://`). What is mounted, by the kernel, sshfs or gvfs, is browsed as the
+  folder it is.
+- No index, tags, ratings or saved searches; no terminal in the window; no looking into archives; no plugins, version
+  control marks or cloud status; no editor for the toolbar, the keys or the menus; no folders that unfold in the list, no
+  compact or gallery view; no working as root, no ACLs, no checksums; no menu bar.
+
+Known, and small enough to live with (each is a `shortcut:` comment in the code):
+
+*Files and operations*
+
+- Extended attributes and ACLs are not copied, and holes in a file are filled where the file system cannot share blocks.
+  A copy belongs to you.
+- A power cut in the moment after a move to another file system can lose the new name of the last file.
+- On FAT and exFAT a name cannot be changed only from small letters to capitals. Where a file system cannot rename
+  without replacing (NFS, some FUSE), a file that another program puts there in that same moment can be lost.
+- A merge or copy goes by path: a folder that is swapped for another while a question stands open has the other's things
+  copied or moved.
+- A name that is not valid text can be used like any other, but editing it, or copying its path, makes the unreadable
+  letters `�`.
+- An undo that is cancelled part-way cannot be gone on with, except one of a rename.
+- Several archives are unpacked all at once, and about 30 000 items are the most that can be compressed together.
+- The Trash of a btrfs subvolume that is not mounted by itself is not found: you are asked about deleting. A folder of the
+  Trash that you reach through a link is not known to be the Trash's. A drag out of another window's Trash is refused.
+- Before Linux 5.8 a folder mounted a second time is not noticed.
+
+*What the window knows*
+
+- A folder whose parent is renamed is not told; F5 reads it again. Other volumes' trashes are looked at when the window
+  gets the focus or a job ends.
+- In a search's results, a thing renamed together with the folder it is in is missing until F5. Nothing new is added to
+  results.
+- The rubber band in the icon view, made smaller again, keeps items that have scrolled away.
+- Special folder icons go by the English names (`Downloads`).
+- On a mount that hangs, some things wait for as long as it does: the next items in Quick Look until it is opened again,
+  what later launches ask for, Recent, a drop into it.
+
+*Other programs*
+
+- Several selected folders are not opened at once. An application whose entry is in a folder below `applications`
+  (Wine's) is not offered. The terminal's command is split at spaces, without quotes. In a name's field in a column
+  beside the focused one, the first click only gives it the keyboard.
+- If a portal dies with its dialog open, that kind of dialog does not come again until the window is closed; one that was
+  restarted no longer knows the program's name.
+- Paste into a Flatpak program that cannot see the folder does not work; a drag does. A program that never hands over
+  what it copied keeps one thread until it ends.
+- Properties asked of tens of thousands of files goes on looking for their application after it is closed.
+- Only the first seat's pointer can drag.
+- If another file manager was running when this one started, "Show in folder" stays that one's, and works again only once
+  this window is opened anew.
+- In Quick Look, rows of rare wide letters may be cut off.
+
+## Size and speed
+
+Measured on this machine, off screen: see the last section of
+[the ledger](docs/superpowers/plans/2026-12-31-file-explorer-ledger.md). Bounds: 96 MiB of thumbnails, 100 places of history a
+tab, 50 undos, 10 closed tabs, 10 000 found files. Idle it uses no CPU.
+
+## Working on it
+
+```sh
+cargo test -p file-explorer
+cargo test --release -p file-explorer huge -- --ignored --nocapture   # what a folder of 200 000 costs
+```
+
+Windows are only opened off screen. Begin **every** shell call with the first line: it points the shell at a sway, a home
+folder and a bus address of the checkout's own, and ends the shell if any of them would be the live session's.
+
+```sh
+. /path/to/rustop/file-explorer/dev/offscreen.sh
+target/release/file-explorer ~ >/dev/null 2>&1 &
+file-explorer/dev/scheme solarized-light               # switches the colours, with a themed of its own there
+grim /tmp/shot.png
+```
+
+`offscreen.sh` sets `FILE_EXPLORER_MOUNTS=/dev/null`. The program reads its table of mounts from the file that this
+names, in place of `/proc/self/mountinfo`; with an empty one it knows no volume's Trash but that of the off-screen
+home, so Empty Trash cannot reach a real one. The devices in the sidebar are still the computer's own: do not click them.
+
+`examples/drive.rs` is a pointer and a keyboard for that sway (`cargo build --release -p file-explorer --example drive`;
+the operations are listed at its top). `statusbar/scripts/headless` has `click` and `wheel`, and `bus` for a test bus, on
+which a stand-in answers for the portal.
+
+The design, the plan and the ledger of every decision are in [docs/superpowers/](docs/superpowers/).

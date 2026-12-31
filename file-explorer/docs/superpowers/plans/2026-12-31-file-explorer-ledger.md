@@ -997,3 +997,47 @@ Limits
 Looked at off screen (release build; stand-ins for `gio` and the terminals first in `PATH`, a stand-in portal on the test bus; `FILE_EXPLORER_MOUNTS=/dev/null`, the off-screen home's own Trash): Gruvbox dark floating 900×600: a file dragged and held over a folder (faint, the folder outlined, "Moving “a.txt” to “other”"), over the sidebar's Trash ("Moving “a.txt” to Trash") and let go there; in the Trash's listing a file dragged over the listing (nothing) and onto Home in the sidebar ("Restoring “c.txt” to “Home”", then "Restored c.txt · Undo", its record gone and the file in the home folder, not where it was); Enter on a file and a double click (the stand-in `gio launch`); an archive's menu, Extract to… (the stand-in chooser was asked "Extract “pack.tar” to" and the two files were in the folder it named); Properties of a text file with "Opens with Kate", Change… with four applications and their icons, Micro picked (`gio mime text/plain micro.desktop`, the line then Micro), Escape closing the menu and then the sheet; the settings: one click switched on and a terminal typed, both holding at once (one click launched, Shift+F4 ran the stand-in `foot -e` in the folder); a second launch with a folder while a drag was held for three seconds (nothing shown until it was let go; then the drop in its folder and the new tab). Solarized light floating 700×500: the archive's and a folder's menu (scrolled), the folder's own menu, Properties; at 520×360 the ⋯ menu gone through with the arrows to Settings…, and Enter. Gruvbox dark tiled 5120 wide: a held drag, an item's menu, Properties of a script ("Shell script", text/x-shellscript). The Trash's item menu and Enter on a trashed file ("Restore it to open it", nothing launched), dark at 700×500 and light tiled. 0.0 % idle, 106 MB.
 
 Not checked on screen: a drag from or to another program or a second window (tests have the stand-in compositor); the menu of a drop; the compositor agreeing on a copy against the window's last answer (a test feeds it); a drag out of a trashed folder; Copy to… out of the Trash; a request arriving while the window closes; any real application, terminal, `gio` or portal, on purpose; no device entry or ⏏ was clicked, and nothing was emptied.
+
+## Task 20: Sizes, speed, memory, the manual
+
+Measured off screen, release build, 1100×700, a folder of 200 000 empty files of eight types. It was on a tmpfs, so reading it is fast here: a cold disk takes longer, but not the window. "Frame" is how long one frame held the window's thread.
+
+| | Before | After |
+|---|---|---|
+| First frame after the launch | 43 ms | 38 ms |
+| The listing on screen after the launch | 0.77 s, of which the window stood still 0.39 s | 0.74 s, 17 ms |
+| The folder changed, and is read again | 384 ms | 12 ms |
+| The same with all selected | 607 ms | 137 ms |
+| Ctrl+A | 136 ms, and then 86 ms every frame | 110 ms once, then under 4 ms |
+| Scrolling, hovering with anything selected | 77 to 89 ms a frame | under 4 ms |
+| The context menu of 200 000 selected | 395 ms to open, 255 ms a frame | 64 ms, then 5 ms |
+| An arrow key | 77 ms a frame | under 4 ms |
+| Another order: size, modified, name | 165, 165, 268 ms | 37 to 63 ms (the copy for the thread), then 12 to 14 ms when it is done |
+| By kind | 692 ms | the same as the others; done after 0.6 s |
+| By kind, the folder changed | 790 ms | 40 ms |
+| A letter in the filter | 114 ms | 58 ms |
+| Memory with the folder shown; after many changes of order; after leaving it | 185 MB; 288 MB; not measured | 175 MB; 168 MB; 110 MB (once 127 MB) |
+
+After real use (a script, three times over: twenty folders in tabs and closed, 2 000 thumbnails scrolled through, fifty pictures in Quick Look, a copy of 6 GB cancelled twice, two searches with 10 000 results): 103 MB at first, 114, 116 and 118 MB after each round; 0.0 % CPU after each part; 35 threads at first and 37 at the end of each round, the two being the portals' one kept connection. Nothing was found that grows without bound.
+
+Decisions
+- **Entries come from the worker in the pane's order** (`Req::List` has it, `Reply::Listed` how they were put in it: `order::Ordered`). A pane whose order is another by then puts up to 5 000 (`pane::HUGE`) in order itself, as before, and more on a thread of its own (`Pane::keep_ordered`, called each frame): the old order stays until then, and the status row says "Sorting…". One thread a pane; an order asked for meanwhile comes after it; other entries drop it.
+- **A huge folder is not put in order again as its types' descriptions come**: the thread that orders by kind reads them first (`mime::learn`). `Pane::by_kind`, which asks for them from the window, is only true of a small one.
+- **The headings are kept with the order** (`Ordered::heads`), not worked out again from each entry; so they cannot change after midnight either, and `the_groups_are_as_of_the_last_order` says that now.
+- **What is selected is worked out once** after it or the entries have changed (`pane::Selected`), with the files' bytes (`Pane::selected_bytes`, in place of `status::files_size`).
+- **Memory goes back to the system.** With the orders on threads and nothing else done it grew to 453 MB in 20 changes of order, and stayed there after the folder was left: glibc raises its own limits with each large piece freed, so `main` sets one (`M_MMAP_THRESHOLD`), and a huge folder's entries are freed on a thread that then calls `malloc_trim`. Both are needed: without the first 220 MB stay, without the second 160 to 180.
+- Thumbnails: the mipmaps are counted, so the 96 MiB hold.
+- The preview's icon waits 0.3 s for the worker, and not for ever.
+- A date that its column is too narrow for is today's time, this year's day, or an older one's month and year. Size is 98 px at first (it was 86, too narrow for "200000 items").
+
+Sizes: 520×360, 619, 620, 700×500, 899, 900 and tiled at 5120 px: the sidebar and the preview pane go and come back, the search folds, nothing overlaps. At 520×360 the three views, split, Properties, the settings, Rename several, Delete, a conflict, the jobs' strip and an item's menu fit or scroll.
+
+A huge folder made unreadable, readable again, and moved away while a thread put it in order: the error, the listing, "huge is gone" in the folder above (`a_huge_folder_is_put_in_order_without_the_window`).
+
+The warning about `wayland-protocols-misc` in `cargo test` did not come any more, with either way of calling it: nothing was changed for it.
+
+Limits
+- Copying 200 000 entries for the thread holds the window for about 50 ms, each letter of the filter for as long, and Ctrl+A, or a reading with all selected, for a little over 0.1 s.
+- Two panes at one huge folder in two orders: one of them shows it unordered for a moment after each reading.
+
+Not checked: a cold disk; the textures' memory, which is the graphics driver's and not in these numbers; the wait of the preview's icon on a mount that hangs, on screen (a test has it).
