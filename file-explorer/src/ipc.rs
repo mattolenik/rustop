@@ -1,0 +1,187 @@
+//! The socket on which the first process takes what later launches were asked to open.
+
+use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+use rustop_common::dialog::files::places::{from_uri, to_uri};
+
+/// How long a launch waits for the first process to listen, and each side for the other to go on.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// What to show. The paths are absolute.
+#[derive(Debug, PartialEq)]
+pub enum Request {
+    Open(Vec<PathBuf>),
+    Select(Vec<PathBuf>),
+    Properties(Vec<PathBuf>),
+}
+
+/// The line for a request, without its newline: the verb, then the paths as URIs, which hold neither space nor newline.
+pub fn encode(r: &Request) -> String {
+    let (verb, paths) = match r {
+        Request::Open(paths) => ("open", paths),
+        Request::Select(paths) => ("select", paths),
+        Request::Properties(paths) => ("properties", paths),
+    };
+    std::iter::once(verb.to_owned()).chain(paths.iter().map(|path| to_uri(path))).collect::<Vec<_>>().join(" ")
+}
+
+/// None for a line that is no request.
+pub fn decode(line: &str) -> Option<Request> {
+    let mut words = line.split_ascii_whitespace();
+    let verb = words.next()?;
+    let paths = words.map(from_uri).collect::<Option<_>>()?;
+    match verb {
+        "open" => Some(Request::Open(paths)),
+        "select" => Some(Request::Select(paths)),
+        "properties" => Some(Request::Properties(paths)),
+        _ => None,
+    }
+}
+
+pub fn socket() -> PathBuf {
+    rustop_common::runtime_dir().join("file-explorer.sock")
+}
+
+/// Takes requests from now on, on a thread of its own. Only the lock's holder may: a socket that is there already
+/// is then a dead process's, and is replaced.
+pub fn listen(to: Sender<Request>, wake: impl Fn() + Send + 'static) -> io::Result<()> {
+    listen_at(&socket(), to, wake)
+}
+
+fn listen_at(path: &Path, to: Sender<Request>, wake: impl Fn() + Send + 'static) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let listener = UnixListener::bind(path)?;
+    std::thread::spawn(move || {
+        // One after another: a launch writes at once and goes, and one that hangs is left after `PATIENCE`.
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else {
+                // Out of descriptors, say: not again at once.
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            };
+            let _ = stream.set_read_timeout(Some(PATIENCE));
+            let mut stream = BufReader::new(stream);
+            let mut line = Vec::new();
+            // A last line without its newline was cut short, and could name another file.
+            while stream.read_until(b'\n', &mut line).is_ok() && line.ends_with(b"\n") {
+                if let Some(request) = std::str::from_utf8(&line).ok().and_then(decode) {
+                    if to.send(request).is_err() {
+                        return;
+                    }
+                    wake();
+                }
+                line.clear();
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Hands a request to the process that listens. Blocks, for two seconds if none does: the first process has the lock
+/// a moment before it listens.
+pub fn send(r: &Request) -> io::Result<()> {
+    send_to(&socket(), r)
+}
+
+fn send_to(path: &Path, r: &Request) -> io::Result<()> {
+    let begun = Instant::now();
+    let mut stream = loop {
+        match UnixStream::connect(path) {
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) && begun.elapsed() < PATIENCE => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => break result?,
+        }
+    };
+    stream.set_write_timeout(Some(PATIENCE))?;
+    stream.write_all(format!("{}\n", encode(r)).as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::fs;
+    use std::os::unix::ffi::OsStringExt;
+    use std::sync::mpsc::{Receiver, channel};
+
+    /// A runtime folder of the test's own, and the socket in it.
+    fn runtime(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("file-explorer-ipc-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("file-explorer.sock");
+        (dir, socket)
+    }
+
+    fn next(requests: &Receiver<Request>) -> Request {
+        requests.recv_timeout(Duration::from_secs(5)).expect("a request")
+    }
+
+    #[test]
+    fn a_round_trip_of_each_request() {
+        let odd = [&b"/a b/100%"[..], b"/new\nline", b"/\xff\xfe", b"/-rf", b"/tab\t%20", "/ü".as_bytes()];
+        let odd = || odd.iter().map(|name| PathBuf::from(OsString::from_vec(name.to_vec()))).collect::<Vec<_>>();
+        for request in [Request::Open(odd()), Request::Select(odd()), Request::Properties(odd()), Request::Open(vec![])] {
+            let line = encode(&request);
+            assert!(!line.contains('\n'));
+            assert_eq!(decode(&line), Some(request));
+        }
+        assert_eq!(encode(&Request::Select(vec!["/a b".into(), "/c".into()])), "select file:///a%20b file:///c");
+    }
+
+    #[test]
+    fn two_senders_at_once_lose_nothing() {
+        let (dir, socket) = runtime("two");
+        let senders = ["a", "b"].map(|who| {
+            let socket = socket.clone();
+            std::thread::spawn(move || (0..50).for_each(|n| send_to(&socket, &Request::Open(vec![format!("/{who}/{n}").into()])).unwrap()))
+        });
+        // Only now, as when the first process has the lock and does not listen yet.
+        std::thread::sleep(Duration::from_millis(50));
+        let ((to, requests), (woken, wakes)) = (channel(), channel());
+        listen_at(&socket, to, move || woken.send(()).unwrap()).unwrap();
+        let mut got: Vec<_> = (0..100).map(|_| encode(&next(&requests))).collect();
+        senders.into_iter().for_each(|sender| sender.join().unwrap());
+        got.sort();
+        let mut sent: Vec<_> = ["a", "b"].iter().flat_map(|who| (0..50).map(move |n| format!("open file:///{who}/{n}"))).collect();
+        sent.sort();
+        assert_eq!(got, sent);
+        assert!((0..100).all(|_| wakes.recv_timeout(Duration::from_secs(5)).is_ok()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stale_socket_is_replaced() {
+        let (dir, socket) = runtime("stale");
+        drop(UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists());
+        let (to, requests) = channel();
+        listen_at(&socket, to, || {}).unwrap();
+        send_to(&socket, &Request::Open(vec!["/a".into()])).unwrap();
+        assert_eq!(next(&requests), Request::Open(vec!["/a".into()]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn nonsense_lines_are_dropped() {
+        for line in ["", " ", "close file:///a", "file:///a", "open /a", "open file:///a http://b/c", "select file:///%zz"] {
+            assert_eq!(decode(line), None, "{line:?}");
+        }
+        let (dir, socket) = runtime("nonsense");
+        let (to, requests) = channel();
+        listen_at(&socket, to, || {}).unwrap();
+        // The good ones among them arrive; the last is cut short.
+        UnixStream::connect(&socket).unwrap().write_all(b"what\n\xff\n\nopen file:///a\nselect file:///b\nopen file:///cu").unwrap();
+        send_to(&socket, &Request::Open(vec![])).unwrap();
+        assert_eq!([next(&requests), next(&requests), next(&requests)], [Request::Open(vec!["/a".into()]), Request::Select(vec!["/b".into()]), Request::Open(vec![])]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
