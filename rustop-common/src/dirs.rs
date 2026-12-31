@@ -3,7 +3,7 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn env_dir(var: &str) -> Option<PathBuf> {
     std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute())
@@ -46,22 +46,26 @@ pub fn cache_dir() -> PathBuf {
 /// Replaces `path` by writing a temporary file beside it and renaming that, so a reader
 /// never sees half a file; creates the folder if needed. A link at `path` is itself replaced by
 /// the file, and one at the temporary name too: nothing is ever written through a link.
-/// Two threads that write at once take turns: the temporary name is one for the whole process.
+/// Of two threads that write at once each has a temporary file of its own, and the last one's stays.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut temp = path.as_os_str().to_owned();
-    temp.push(format!(".{}.tmp", std::process::id()));
-    static WRITING: Mutex<()> = Mutex::new(());
-    let _turn = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    temp.push(format!(".{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    write_by(path, Path::new(&temp), contents.as_ref())
+}
+
+/// The same by way of `temp`, which nothing else that runs uses.
+fn write_by(path: &Path, temp: &Path, contents: &[u8]) -> io::Result<()> {
     // What is there already is a killed program's, or somebody's link to a file they want written over.
-    _ = std::fs::remove_file(&temp);
+    _ = std::fs::remove_file(temp);
     // If this fails the file there is not this call's to remove.
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
-    let done = file.write_all(contents.as_ref()).and_then(|()| std::fs::rename(&temp, path));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(temp)?;
+    let done = file.write_all(contents).and_then(|()| std::fs::rename(temp, path));
     if done.is_err() {
-        _ = std::fs::remove_file(&temp);
+        _ = std::fs::remove_file(temp);
     }
     done
 }
@@ -76,19 +80,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (path, outside) = (dir.join("file"), dir.join("outside"));
-        let temp = dir.join(format!("file.{}.tmp", std::process::id()));
+        let temp = dir.join("file.tmp");
         std::fs::write(&outside, "kept").unwrap();
         // At the temporary name, and at the file's own, which is replaced.
         for link in [&temp, &path] {
             std::os::unix::fs::symlink(&outside, link).unwrap();
-            write_atomic(&path, "new").unwrap();
+            write_by(&path, &temp, b"new").unwrap();
             assert_eq!((std::fs::read_to_string(&outside).unwrap(), std::fs::read_to_string(&path).unwrap()), ("kept".into(), "new".into()));
             assert!(path.symlink_metadata().unwrap().is_file() && temp.symlink_metadata().is_err());
             std::fs::remove_file(&path).unwrap();
         }
         // What a program that was killed left there is in nobody's way.
         std::fs::write(&temp, "half of it, and longer").unwrap();
-        write_atomic(&path, "new").unwrap();
+        write_by(&path, &temp, b"new").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -112,9 +116,9 @@ mod tests {
         });
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         // A name that can't be made: what is at the temporary one is not this call's, and stays.
-        let temp = dir.join(format!("file.{}.tmp", std::process::id()));
+        let temp = dir.join("file.tmp");
         std::fs::create_dir(&temp).unwrap();
-        assert!(write_atomic(&path, "x").is_err() && temp.is_dir());
+        assert!(write_by(&path, &temp, b"x").is_err() && temp.is_dir());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

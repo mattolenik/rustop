@@ -1304,11 +1304,9 @@ pub(crate) mod tests {
             t.0.join("tree")
         };
         t.put(&t.file("first", "")); // so that there is a trash
-        let temp = t.1.home.join(format!("directorysizes.{}.tmp", std::process::id()));
-        symlink(&outside, &temp).unwrap();
+        // (A link at the temporary name is `write_atomic`'s own test.)
         let item = t.put(&folder());
         assert!(kept() && t.sizes().ends_with(" tree\n"));
-        symlink(&outside, &temp).unwrap();
         remove(&item).unwrap();
         assert!(kept() && t.sizes().is_empty());
         // The file itself as a link: a cache that is not there is no loss, and what it leads to is not read either.
