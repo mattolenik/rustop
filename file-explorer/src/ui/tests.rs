@@ -1401,3 +1401,76 @@ fn quick_look_covers_the_window_and_goes_to_the_neighbours() {
     w.draw(Vec::new(), NONE);
     assert!(w.app.quick.is_none());
 }
+
+#[test]
+fn a_zoom_is_for_all_columns() {
+    let mut w = Window::new("column-zoom", &["sub/deep"]);
+    w.press(CTRL, Key::Num3);
+    columns(&mut w);
+    let zooms = |w: &Window| w.app.tabs.pane().all().map(|pane| pane.zoom).collect::<Vec<_>>();
+    w.press(CTRL, Key::Plus);
+    assert_eq!(zooms(&w), [pane::ZOOM + 1; 3]);
+    w.press(NONE, Key::ArrowLeft);
+    w.press(CTRL, Key::Num2);
+    assert_eq!(zooms(&w), [pane::ZOOM + 1]);
+}
+
+#[test]
+fn a_column_left_before_it_was_read_is_read() {
+    // Reads the folder `busy` for as long as `closed` is in it, and nothing else meanwhile.
+    fn held(req: Req, roots: &Roots) -> Vec<Reply> {
+        if let Req::List(_, Place::Folder(dir)) = &req
+            && dir.ends_with("busy")
+        {
+            while dir.join("closed").exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        worker::answer(req, roots)
+    }
+    let mut w = Window::new("left-unread", &["sub/deep"]);
+    let (busy, other) = (w.home.join("busy"), Place::Folder(w.home.join("sub/other")));
+    fs::create_dir(&busy).unwrap();
+    fs::create_dir(other.folder().unwrap()).unwrap();
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), held);
+    w.press(CTRL, Key::Num3);
+    w.press(NONE, Key::F5);
+    columns(&mut w);
+    for by_key in [false, true] {
+        fs::write(busy.join("closed"), "").unwrap();
+        w.app.ask(Req::List(u64::MAX, Place::Folder(busy.clone())));
+        w.app.run(Cmd::Go(other.clone()));
+        w.draw(Vec::new(), NONE);
+        if by_key {
+            w.draw(vec![Event::Key { key: Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: NONE }], NONE);
+            // The folder it is in now has changed.
+            let id = w.app.tabs.pane().id();
+            w.app.list(|pane| pane.id() == id);
+        } else {
+            w.app.run(Cmd::Up);
+        }
+        w.draw(Vec::new(), NONE);
+        assert!(w.app.tabs.pane_mut().column(&other).unwrap().loading());
+        fs::remove_file(busy.join("closed")).unwrap();
+        w.wait(|app| app.tabs.pane().all().all(|pane| !pane.loading()));
+        assert_eq!(shown_columns(&mut w), "Home:sub [sub:other] other:");
+        w.run(Cmd::Go(Place::Folder(w.home.join("sub/deep"))));
+        columns(&mut w);
+    }
+}
+
+#[test]
+fn a_column_that_can_t_be_read_leaves_the_others_to_be_scrolled() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut w = Window::new("unreadable-column", &["sub"]);
+    let deep = w.home.join("sub/deep");
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o000)).unwrap();
+    w.press(CTRL, Key::Num3);
+    w.press(NONE, Key::ArrowDown);
+    columns(&mut w);
+    w.press(NONE, Key::ArrowRight);
+    columns(&mut w);
+    let pane = w.app.tabs.pane();
+    assert_eq!((pane.place().folder(), pane.error().is_some(), pane.scroll == Scroll::Focus), (Some(&*deep), true, false));
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o755)).unwrap();
+}

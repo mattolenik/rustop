@@ -178,7 +178,7 @@ pub fn spawn(ctx: egui::Context, roots: Roots) -> (Requests, Receiver<Reply>) {
     start(ctx, roots, answer)
 }
 
-fn start(ctx: egui::Context, roots: Roots, answer: fn(Req, &Roots) -> Vec<Reply>) -> (Requests, Receiver<Reply>) {
+pub(crate) fn start(ctx: egui::Context, roots: Roots, answer: fn(Req, &Roots) -> Vec<Reply>) -> (Requests, Receiver<Reply>) {
     let (reply_tx, replies) = channel();
     let thread = || {
         let (requests, waiting) = channel();
@@ -214,7 +214,7 @@ fn themes(dark: bool) -> [&'static str; 3] {
     if dark { ["breeze-dark", "breeze", "hicolor"] } else { ["breeze", "breeze-dark", "hicolor"] }
 }
 
-fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
+pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
     let located = |text: &str, from: &Path| find(text, from, &roots.home, false).map(|found| (found.folder, found.name));
     match req {
         Req::List(_, place) => {

@@ -331,6 +331,8 @@ impl App {
     fn zoom(&mut self, to: impl Fn(usize) -> usize) {
         let pane = self.tabs.pane_mut();
         pane.zoom = to(pane.zoom);
+        let zoom = pane.zoom;
+        pane.others.iter_mut().for_each(|other| other.zoom = zoom);
     }
 
     /// The folder that is all there is selected.
@@ -401,9 +403,11 @@ impl App {
         self.list(|_| true);
     }
 
+    /// The place of the pane with the focus, and every column still to be read: `Pane::focus_column`
+    /// may have given its id, which the worker keeps one listing for, to another.
     fn list_focused(&mut self) {
         let id = self.tabs.pane().id();
-        self.list(|pane| pane.id() == id);
+        self.list(|pane| pane.id() == id || pane.loading());
     }
 
     /// Reads the places of these panes of the active tab, for the first time or again, and watches

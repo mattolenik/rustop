@@ -43,6 +43,8 @@ impl QuickLook {
 
     /// Asks about `e` if it is another than before or has changed, and a picture again for another `room`, in pixels.
     fn follow(&mut self, e: &Entry, room: Vec2) {
+        // First: a picture that comes now may be of a room that the window no longer has.
+        self.look = self.looker.found().or(self.look.take());
         let was = self.asked.as_ref();
         let same = was.is_some_and(|(was, ..)| was.path == e.path);
         let resized = was.is_some_and(|(_, had, _)| *had != room) && matches!(self.look, Some(Look::Picture(..)));
@@ -54,7 +56,6 @@ impl QuickLook {
             self.looker.ask(Ask { path: e.path.clone(), mime: mime::of(e), folder: e.kind == Kind::Folder && e.link.is_none(), room });
             self.asked = Some((e.clone(), room, Instant::now()));
         }
-        self.look = self.looker.found().or(self.look.take());
     }
 }
 
@@ -273,6 +274,22 @@ mod tests {
         assert_eq!(rows("abcdefgh ij", 3), ["abc", "def", "gh ", "ij"]);
         assert_eq!(rows("a\tbc\n漢字漢字ü", 5), ["a\t", "bc", "漢字", "漢字ü"]);
         assert_eq!(rows("ab\n", 0), ["a", "b", ""], "a window with no room");
+    }
+
+    #[test]
+    fn a_picture_is_asked_for_again_as_soon_as_it_comes_too_small() {
+        let file = std::env::temp_dir().join(format!("file-explorer-quicklook-{}.png", std::process::id()));
+        crate::thumbs::write(&file, &egui::ColorImage::filled([300, 200], egui::Color32::RED), &crate::thumbs::Meta { uri: String::new(), mtime: 0, size: None }).unwrap();
+        let e = crate::entry::read(&file).unwrap();
+        let mut quick = QuickLook::new(&egui::Context::default());
+        quick.follow(&e, vec2(30.0, 30.0));
+        // The window is larger before the picture has come.
+        while quick.look.is_none() {
+            std::thread::sleep(Duration::from_millis(1));
+            quick.follow(&e, vec2(90.0, 90.0));
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(quick.asked.map(|(_, room, _)| room), Some(vec2(90.0, 90.0)));
     }
 
     #[test]

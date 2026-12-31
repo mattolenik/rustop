@@ -129,6 +129,7 @@ impl App {
             }
         }
         if moved {
+            self.list(Pane::loading); // each by the id that it has now
             self.describe_kinds();
             ui.ctx().request_repaint(); // they were drawn before
         }
@@ -139,6 +140,10 @@ impl App {
 /// view across: a row that is scrolled to says it is there, or the columns would be scrolled sideways too.
 fn show(ui: &mut egui::Ui, pane: &mut Pane, id: Id, middle: f32, keys: bool, own: bool, icons: &mut Icons) -> Vec<Cmd> {
     if unread(ui, pane) {
+        // There is nothing to scroll to, and the columns would be held where they are for it.
+        if pane.scroll == Scroll::Focus {
+            pane.scroll = Scroll::Stay;
+        }
         return Vec::new();
     }
     ui.spacing_mut().item_spacing.y = 0.0;
