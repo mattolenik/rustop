@@ -1095,7 +1095,7 @@ Outside the program
 - **D-1:** the launcher entry has no `MimeType`. **D-6:** `make install` writes `rustop-mimeapps.list` only where there is none and `PREFIX` is `~/.local`.
 - **D-2:** `trash::restore` is gone; its tests run `Op::Restore` (a helper in the Trash's tests answers every question with Skip). The one about folders left behind now fails its restore with a pipe that is to be copied to another file system.
 - **D-3:** `allow(dead_code)` stays only on `pane` and `volumes`, for the window's fixes. `portal::register` is called by `main` on a thread.
-- **D-8:** one test folder type (`crate::tests::Dir`) for `look`, `thumbs` and `properties`; `parse_passwd` is private; `wayland-client`'s `system` in place of the `wayland-backend` line.
+- **D-8:** one test folder type (`crate::tests::Dir`) for `look`, `thumbs` and `properties` (since changed: the merge, below: for `entry` and `search` too); `parse_passwd` is private; `wayland-client`'s `system` in place of the `wayland-backend` line.
 - **T20-6:** a fresh build of the crate and its example, by `cargo test -p file-explorer` and by `make test`, prints no warning; nothing was changed for it.
 
 Touched in the window's files, each because a type or a result of this side's changed: `entry.rs` (the field `Entry::record` and its `None` in `bare`), `ui/drag.rs` (`record: None` in a test's `Item`), `ui/jobs.rs` (the three lines that say `Done::kept`).
@@ -1104,7 +1104,7 @@ Limits that remain (each also in the manual, or a `shortcut:`)
 - Between the look at a record, or at a moved file, and what is then done by its name there is an instant in which another program can change it.
 - Two records written to one reused inode within one tick of the clock are taken for one. (since changed: fix round 2, below: inodes are no longer looked at. What remains: the same path trashed twice within one second, on a file system whose times are coarser than the two lie apart, two seconds on FAT, gives two records with one text and one time, which are taken for one.)
 - Deleting needs an open file for each folder on the way down, so the limit of open files (often 1024) ends it before 20 000 does, with an error.
-- A program that `bsdtar` starts itself is not killed with it; `rg` (in `search.rs`) has no such signal yet.
+- A program that `bsdtar` starts itself is not killed with it; `rg` (in `search.rs`) has no such signal yet. (since changed: the merge, below, gave `rg` the signal.)
 - A PNG named by a desktop file's `Icon=` is decoded at whatever size it claims.
 - Undo entries of what Empty Trash removed stay, and say "it is no longer in the Trash" when run.
 
@@ -1189,9 +1189,43 @@ What a review of every screen found (V-1 to V-15), and what was built for each. 
 - **V-15.** Tabs at least 112 wide, the strip fading where it is cut. The columns scroll to a column's edge (what is left over is empty at the right). A group's heading is `subtle`, lower in its row, over a line (`items::heading`). The header's menu stays open (`menu::show_kept`). Of two places of one name in a history's menu each says where it is. Places, Recent and the Trash have menus (`Cmd::OpenWindow`; Empty Trash is the Trash's). Sheets that ask nothing have no icon. No `tgz` among Compress's choices. The settings' names are a column of their own, a long one on two lines. Properties has dates with the year and breaks a path at its slashes. With 760 px of room the search field keeps the room of its switch, so nothing moves when that comes; in a narrower window it comes as before. ⋯ is painted.
 
 Left
-- **V-9, the job's sheet names the source when the destination could not be written**: the engine asks with the source's path (`ops/run.rs`, `Run::failed`), which another line of work is changing; and its own refusals ("sub can't be copied into itself") are without “ ”.
+- **V-9, the job's sheet names the source when the destination could not be written**: the engine asks with the source's path (`ops/run.rs`, `Run::failed`), which another line of work is changing; and its own refusals ("sub can't be copied into itself") are without “ ”. (since changed: the merge, below, did both.)
 - A selected row in Solarized light is still 3.1:1: to raise it the palette's floor or `raised` would have to change, for every program.
 - 🎉 and other emoji that only a colour font has: `epaint` has a feature `color_fonts` for them, which is a new dependency (`vello_cpu`'s PNG and text).
-- The manual's text (the other line of work's): the menus' order, "an empty spot is anything beside the icon and the name", the sidebar's menus and the mark of the focused pane are as they were written before this.
+- The manual's text (the other line of work's): the menus' order, "an empty spot is anything beside the icon and the name", the sidebar's menus and the mark of the focused pane are as they were written before this. (since changed: the merge, below, went through the manual.)
 
 Measured (release, 1100×700, off screen): resident memory at rest in a folder of 32 Latin names 102.6 to 103.0 MB before the round and 103.5 to 104.2 MB after, no font file mapped; in a folder of 600 CJK names 113.1 MB, 117.6 MB after scrolling through it (one file mapped: WenQuanYi Zen Hei); 0.0 % CPU idle in both.
+
+## Review round 1: the merge
+
+`file-explorer-ui` (the window, and how it looks) merged into `file-explorer-ops` (the operations, the Trash, the shared library), and what each line of work had to leave because it lay in the other's files.
+
+What conflicted
+- **This ledger**: both sides appended sections. All three are kept, the operations' first, then the window's, then how it looks.
+- **`ops/tests.rs`, `titles`**: one line each side. The trashed item's literal has this side's `record: None`, and the title is the other side's “a” (`ops::what` quotes one name).
+- Nothing else: `main.rs`, where both sides took `allow(dead_code)` lines away, merged by itself and has none left.
+
+What merged without a conflict, and was looked at
+- **Tests**: 626 pass after the merge, which is 553 + 30 (this side) + 43 (the other). By name, every test of either side is there but three that the other side itself replaced or deleted (`items::band_hits`, `preview::the_icon_waits_…`, `worker::a_listing_waits_for_no_count_and_no_type`). `rustop-common`: 205.
+- **`Entry::record`** reaches the engine wherever a trashed entry does (`trash::Item::of` and `entry`); the window's new code makes no entry of the Trash another way. **`Done::kept`**'s line in `jobs::news` stands after the reworded sentences, and is said after "replaced" and before "left out".
+- **The new sentences of this side** ("it is no longer in the Trash", "it changed while it was copied…") begin small, as reasons after a colon, and go through `names::plain` where they are shown (`App::say`, the sheet, the strip).
+- **`icons::data_dirs`, `run` and `run_tied`**: the fonts ask `fc-match` with plain `run`, which is right: it ends by itself, and nothing of the user's hangs on it.
+- **Threads**: the worker's threads (16 of a kind at the most, the usual stack) run nothing that calls itself for each folder: `trash::walk`, the copy and the deletion are the job's alone, on its 64 MiB. `look::sum`, `copy::count` and the search are loops.
+
+What was left across the split
+1. **`rg` has the parent-death signal** (`search::read_from`, which the tests' stand-in is made with too): the thread that starts it is the one that waits for it.
+2. **One test `Dir`** for `entry` and `search` as well. It has `file` now, and opens a folder that a test closed before it removes it (`entry`'s did).
+3. **A trashed folder restored to another file system** is asked for again (`Run::held_still`, the one check now) after the look through it for mounts and before each `remove_dir` that follows what is in it, merged or not. And before a thing in it is looked at, not after: of what is gone from a trash the reason said is `trash::GONE`, not "No such file", and nothing is asked. One test, three waits (`a_trashed_folder_that_becomes_another_while_it_is_looked_through_or_emptied_is_not_taken_for_it`); with each check taken out in turn it fails.
+4. **`RecordId`'s limit** is a `shortcut:` and a line of the manual: one path, trashed twice within a second, where times are kept more coarsely than the two lie apart.
+5. **A job says which side failed.** `copy::there` marks an error of the place something goes to (the temporary file, giving it its name, a link, a folder made there, a full disk, which `io::copy` says of neither side: only the kinds that writing alone has; a rename that is refused where `access` says the folder there can't be written to). `Run::failed_there` then asks about that place, with the sentence "“backup” can't be written to: read-only file system" (`names::reason`), and leaves the thing out with the same words. The sheet needed no change. The engine's refusals name things in “ ” and by their names, not their paths. Three expectations changed for it: `ops::tests::real_mounts` (the full disk is asked about at the place, by the folder's name), `looks::what_went_wrong_…` (the sheet's sentence), `ui::tests::ops` ("“sub” can't be copied into itself").
+6. **`ui/open.rs`**: the `shortcut:` about a portal that dies with its dialog open is gone; the manual had no line of it left.
+7. **`rustop_common::icons::themes(dark)`** is the one function, for notifications and file-explorer; its test moved with it.
+8. **The manual** was gone through against the code: the menus, a click in a list's row, the sidebar's menus, the marks of the view and of the pane, names in other scripts, several folders, keys in their order, the search's note, the Trash's buttons, btrfs parts, and what a mount that hangs holds up, by the table of threads. Limits now has a line for every `shortcut:` (new: a drag out of the Trash into a slow program, pasted text and early keys, emoji and the first moment of other scripts). `recent.rs`'s comment said "the worker's one thread", which is no longer so. The `shortcut:` in `rustop-common/src/portal.rs` (a request with a time limit keeps a thread) has no line: no program gives a limit, only its test.
+
+Limits that remain
+- A move within one file system that is refused for the folder it takes from and the one it goes to alike names the place it goes to.
+- `worker::landing` and `copy::writable` ask `access` the same question in two places: `worker.rs` was being changed elsewhere while this was written.
+- `a_name_that_waits_in_the_columns_…`, which failed once before the merge, did not fail again: 200 times alone, 800 times alone with 32 at once, 10 whole runs in a row and 40 whole runs with four at once. A listing that arrives in the frame it measures costs no look (tried). Nothing was changed for it.
+- With four whole runs at once three other tests of the window failed, each on time that the machine did not have: `session::sleep_is_held_off_once_while_jobs_run` (6 of 40: New folder took long enough to hold sleep off), `keys::arrows_in_the_columns_are_done_in_their_order` (2: the limit "keys before a folder is listed"), `merged::what_is_in_a_folder_follows_it_among_the_results` (1). In a row none fails.
+
+Not checked: a real read-only or full file system through the window (a folder without the write bit, off screen; a 1 MB tmpfs and `/dev/full` in the tests); FAT; real portals, devices and applications, none of which was run.
