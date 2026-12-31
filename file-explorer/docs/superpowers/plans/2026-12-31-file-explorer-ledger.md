@@ -417,7 +417,7 @@ Decisions
 
 Interfaces beyond the plan, or changed
 - **`items::Drawn` has `name: Rect`**, where a rename's field goes: **the column view has to set it** (it does not build without). A name in the middle of its item (the grid) is typed in the middle.
-- `Cmd::Renamed(isize)`: the field was left (0), or Tab (1) or Shift+Tab (-1) was pressed in it. It gives its pane no focus.
+- `Cmd::Renamed(isize)` (since Task 10 with the pane's id before it): the field was left (0), or Tab (1) or Shift+Tab (-1) was pressed in it. It gives its pane no focus.
 - `App::start(op) -> u64` (the job's id), `App::running()`, `App::confirm(Confirm { title, detail, no, yes, enter_is_yes, then })` with `Then::{Start(Op), Close}`: Empty Trash and "open more than ten" can use it with a `Then` of their own. `App::trash` makes the `trash::Roots` of each job; the tests' `Window` has a Trash of its own there, with an empty mount table.
 - `ops`: `Op::past()`; **`Job::answer` takes the question away at once**, so `Job::question()` is None from the answer on.
 - `worker`: `Req::{Templates, Sides(from, to)}`, `Reply::{Templates, Sides}`, `Side { folder, size, modified }`.
@@ -452,7 +452,7 @@ Decisions
 
 Findings of Task 9's review, fixed
 - A running undo's place on its stack goes down with the rest when the oldest entry is dropped.
-- **A name being typed whose row goes out of view is kept, and gives no name to anything.** The field stays alive out of sight with the keyboard: else the next Delete or Enter would be a command to the item. A key goes into the field and brings the row back; Enter and Tab only bring it back. This also holds when the user scrolls it away. If the item is no longer listed, the field goes. Seen again, it has the keyboard back only if nothing else has it and its pane has the focus; else it waits for that, or for a click in it, and names nothing meanwhile.
+- **A name being typed whose row goes out of view is kept, and gives no name to anything.** The field stays alive out of sight with the keyboard: else the next Delete or Enter would be a command to the item. A key goes into the field and brings the row back; Enter and Tab only bring it back. This also holds when the user scrolls it away. If the item is no longer listed, the field goes. **A name's field takes the keyboard from nothing**, in one place (`rename::take_keyboard`): new, seen again, or back with an error, it gets it only if nothing else has it, its pane has the focus and no button of the mouse is held; else `Renaming::covered` stays, and it waits for that or for a click in it, and names nothing meanwhile. F2 and New folder or file take the keyboard from whatever has it as they are asked for (`App::elsewhere`). So both panes of a split can have a name waiting: **`Cmd::Renamed(pane, step)` says whose was left**.
 - A bookmark's name under a sheet is left alone and has the keyboard again afterwards. "For all the rest" takes no click in a sheet's first moment.
 
 Interfaces beyond the plan, or changed
