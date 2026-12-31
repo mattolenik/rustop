@@ -162,6 +162,15 @@ fn where_things_can_be_dropped() {
     w.run(Cmd::Delete);
     w.draw(Vec::new(), NONE);
     assert_eq!((target(&mut w, sub), told(&mut w)), (None, vec![Told::Accept(None)]));
+    // Nor under Quick Look, out of which nothing is dragged either.
+    asks(&mut w);
+    w.press(NONE, Key::Escape);
+    assert_eq!((target(&mut w, sub), told(&mut w)), (Some(Target::Item(pane, home.join("sub"))), vec![Told::Accept(Some(DndAction::Copy))]));
+    w.run(Cmd::QuickLook);
+    w.draw(Vec::new(), NONE);
+    assert!(w.app.quick.is_some());
+    w.app.run(Cmd::Drag(vec![home.join("a.txt")], false));
+    assert_eq!((target(&mut w, sub), told(&mut w)), (None, vec![Told::Accept(None)]));
     // When the drag has left, the views say nothing more.
     w.press(NONE, Key::Escape);
     hears(&mut w, Heard::Left);
