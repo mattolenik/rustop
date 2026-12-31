@@ -13,7 +13,8 @@ use crate::{names, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
-    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), inside: 0, for_all: [None; 3], totals: None };
+    let mut run = Run { env, control, how: How::Copy, parents: false, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), inside: 0, whole: true, for_all: [None; 3], totals: None };
+    let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();
     match op {
         Op::Copy(pairs) => {
             run.transfer(How::Copy, pairs, |_| ());
@@ -25,26 +26,41 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
         }
         Op::Move(pairs) => {
             run.transfer(How::Move, pairs, |_| ());
-            let back: Vec<_> = std::mem::take(&mut run.fresh).into_iter().map(|(from, to)| (to, from)).collect();
+            // The last first: names shifted along (b to c, then a to b) go back without one in the other's way.
+            let back: Vec<_> = std::mem::take(&mut run.fresh).into_iter().rev().map(|(from, to)| (to, from)).collect();
             run.done.inverse = (!back.is_empty()).then_some(Op::Move(back));
         }
         Op::Restore(items) => {
             let pairs = items.iter().map(|item| (item.file.clone(), item.original.clone())).collect();
-            // A restore is a move out of the Trash: what is left of an item there keeps its record.
+            // A restore is a move out of the Trash, to where the folder may be gone. What is left of an item
+            // there keeps its record.
+            run.parents = true;
             run.transfer(How::Move, pairs, |i| {
-                if let Some(item) = items.get(i).filter(|item| item.file.symlink_metadata().is_err()) {
+                let gone = |item: &&trash::Item| item.file.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound);
+                if let Some(item) = items.get(i).filter(gone) {
                     trash::forget(item);
                 }
             });
             run.undone_by_trash();
         }
-        Op::Trash(paths) => run.trash(&paths),
-        Op::Delete(paths) => run.each(&paths, |path| path, |_, path| trash::delete(path)),
-        Op::EmptyTrash => run.each(&trash::list(&env.trash), |item| &item.file, |_, item| trash::remove(item)),
-        Op::NewFolder(path) => run.made(&path, fs::create_dir(&path)),
-        Op::NewFile { path, template } => run.made(&path, new_file(&path, template.as_deref())),
+        Op::Trash(paths) => run.trash(&cleaned(paths)),
+        Op::Delete(paths) => run.each(&cleaned(paths), |path| path, |run, path| trash::delete(path, &mut |at| run.step(at))),
+        Op::EmptyTrash => run.each(&trash::list(&env.trash), |item| &item.file, |run, item| trash::remove(item, &mut |at| run.step(at))),
+        Op::NewFolder(path) => run.made(&clean(&path), fs::create_dir(clean(&path))),
+        Op::NewFile { path, template } => run.made(&clean(&path), new_file(&clean(&path), template.as_deref())),
     }
     run.done
+}
+
+/// The path without a slash or a dot at its end: with either the system follows a link, and takes what the
+/// link leads to for the thing that was named.
+fn clean(path: &Path) -> PathBuf {
+    path.components().collect()
+}
+
+/// Whether the two are one thing, by whatever paths.
+fn same(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
 /// An empty file, or the template's copy, new as of now. Never over what is there.
@@ -53,7 +69,7 @@ fn new_file(path: &Path, template: Option<&Path>) -> io::Result<()> {
         return fs::OpenOptions::new().write(true).create_new(true).open(path).map(drop);
     };
     // A template can be a link to one.
-    copy::file(&fs::canonicalize(template)?, path, false, &mut |_| true)?;
+    copy::file(&fs::canonicalize(template)?, path, false, false, &mut |_| true)?;
     let _ = fs::OpenOptions::new().write(true).open(path).and_then(|file| file.set_modified(SystemTime::now()));
     Ok(())
 }
@@ -80,6 +96,8 @@ struct Run<'a> {
     env: &'a Env,
     control: &'a dyn Control,
     how: How,
+    /// Whether the folder a thing goes to is made if it is gone: for a restore.
+    parents: bool,
     progress: Progress,
     done: Done,
     /// (from, to) of what is at a place where nothing was, and is not in a folder that is itself in here:
@@ -87,6 +105,8 @@ struct Run<'a> {
     fresh: Vec<(PathBuf, PathBuf)>,
     /// How many folders that this job made the work is in.
     inside: u32,
+    /// Whether everything so far got to its place.
+    whole: bool,
     /// The answers given "for all the rest", by `kind`.
     for_all: [Option<Answer>; 3],
     /// The count, when it is done.
@@ -153,10 +173,13 @@ impl Run<'_> {
         self.how = how;
         // Before anything is touched.
         for (from, to) in &mut pairs {
+            (*from, *to) = (clean(from), clean(to));
             let (real_from, real_to) = (copy::real(from), copy::real(to));
+            // The folder itself among those `to` is in, by inode: two mounts of one folder have two paths.
+            let within = |folder: fs::Metadata| folder.is_dir() && real_to.ancestors().skip(1).any(|above| fs::metadata(above).is_ok_and(|above| same(&above, &folder)));
             if real_from == real_to {
                 *to = from.clone(); // told apart by this below
-            } else if how != How::Link && real_to.starts_with(&real_from) && from.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            } else if how != How::Link && from.symlink_metadata().is_ok_and(within) {
                 let verb = if how == How::Copy { "copied" } else { "moved" };
                 self.done.refused = Some(format!("{} can't be {verb} into itself", from.file_name().unwrap_or_default().to_string_lossy()));
                 return;
@@ -191,8 +214,9 @@ impl Run<'_> {
                 self.done.made.extend(at);
                 after(i);
             }
-            // A job that ran to its end waits for the count, to end on the whole of it.
-            stop.store(self.done.cancelled, Ordering::Relaxed);
+            // A job that did all of it waits for the count, which has no more to walk than the job had, to end
+            // on the whole of it. One that ends early does not wait for a count of what it never touched.
+            stop.store(self.done.cancelled || !self.whole, Ordering::Relaxed);
         });
         self.report();
     }
@@ -207,6 +231,7 @@ impl Run<'_> {
     /// `above` is the mount of the folder it is in; none for what the user named.
     fn item(&mut self, from: &Path, to: &Path, above: Option<u64>) -> Option<PathBuf> {
         let at = self.go_on().then(|| self.place(from, to, above)).flatten();
+        self.whole &= at.is_some();
         self.progress.files += 1;
         self.report();
         at
@@ -225,10 +250,10 @@ impl Run<'_> {
                     return Err(io::Error::new(ErrorKind::Unsupported, "something is mounted here, which is left alone"));
                 }
                 match way {
+                    // shortcut: a rename that only changes the case of letters, where both are one name (FAT, exFAT), finds itself in the way and is asked about; tell that case by the inode when such volumes matter.
                     Way::Fresh if to.symlink_metadata().is_ok() => Err(ErrorKind::AlreadyExists.into()),
-                    Way::Merge => self.merge(from, &to),
-                    // What undoes a move puts things back where their folder may be gone.
-                    _ if above.is_none() && self.how == How::Move => trash::with_parents(&to, || self.put(from, &meta, &to, way == Way::Over)),
+                    Way::Merge => self.merge(from, &meta, &to),
+                    _ if above.is_none() && self.parents => trash::with_parents(&to, || self.put(from, &meta, &to, way == Way::Over)),
                     _ => self.put(from, &meta, &to, way == Way::Over),
                 }
             });
@@ -267,7 +292,7 @@ impl Run<'_> {
     /// Puts one thing where nothing is, or over the file there if `over`.
     fn put(&mut self, from: &Path, meta: &fs::Metadata, to: &Path, over: bool) -> io::Result<()> {
         // One file by two names or two mounts: a link over it, or its original removed, would take the file away.
-        if over && to.symlink_metadata().is_ok_and(|at| (at.dev(), at.ino()) == (meta.dev(), meta.ino())) {
+        if over && to.symlink_metadata().is_ok_and(|at| same(&at, meta)) {
             return Err(io::Error::other("it is this file itself, by another path"));
         }
         match self.how {
@@ -306,7 +331,8 @@ impl Run<'_> {
         } else if kind.is_symlink() {
             copy::link(&fs::read_link(from)?, to, over)?;
         } else if kind.is_file() {
-            copy::file(from, to, over, &mut |bytes| {
+            // In a move the original goes next: its copy is on the disk first.
+            copy::file(from, to, over, self.how == How::Move, &mut |bytes| {
                 self.progress.bytes += bytes;
                 self.report();
                 self.go_on()
@@ -314,7 +340,7 @@ impl Run<'_> {
         } else {
             return Err(copy::special(kind));
         }
-        // shortcut: the copy is not synced to the disk before the original goes, as with mv; sync it if a power cut in that moment must lose nothing.
+        // shortcut: the folder the copy is in is not synced before the original goes, so a power cut in that moment can still lose the new name; sync the folder too if that must not be.
         if self.how == How::Move && let Err(e) = fs::remove_file(from) {
             self.skip(from, format!("it was copied, but the original can't be removed: {e}"));
         }
@@ -343,7 +369,11 @@ impl Run<'_> {
     }
 
     /// Puts what is in `from` into the folder that is at `to`.
-    fn merge(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+    fn merge(&mut self, from: &Path, meta: &fs::Metadata, to: &Path) -> io::Result<()> {
+        // One folder by two paths: emptied into itself, a move would then take its empty folders away.
+        if to.symlink_metadata().is_ok_and(|at| same(&at, meta)) {
+            return Err(io::Error::other("it is this folder itself, by another path"));
+        }
         let (names, mount) = (copy::names_in(from)?, trash::mount_at(from)?);
         self.children(from, to, &names, mount);
         if self.how == How::Move && !self.done.cancelled {
@@ -359,6 +389,13 @@ impl Run<'_> {
             }
             self.item(&from.join(name), &to.join(name), Some(mount));
         }
+    }
+
+    /// Says where a long deletion is, and waits while paused. False once the job is cancelled.
+    fn step(&mut self, at: &Path) -> bool {
+        self.progress.current = at.into();
+        self.report();
+        self.go_on()
     }
 
     /// Does `act` to each thing, asking about what fails.
@@ -391,7 +428,7 @@ impl Run<'_> {
             // Never copied to a trash elsewhere: the user says whether it goes for good. Not what has
             // something mounted in it (`ResourceBusy`): that fails like anything else.
             Err(e) if e.kind() == ErrorKind::CrossesDevices => match run.ask(Question::NoTrash { path: path.clone() }) {
-                Answer::Delete => trash::delete(path),
+                Answer::Delete => trash::delete(path, &mut |at| run.step(at)),
                 Answer::Cancel => Ok(()),
                 _ => {
                     run.skip(path, "its file system has no Trash".into());

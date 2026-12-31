@@ -5,12 +5,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, IntoRawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-
-use rustop_common::dialog::files::absolute;
 
 use crate::{names, trash};
 
@@ -54,8 +52,9 @@ pub fn keep(file: &fs::File, meta: &fs::Metadata) {
 
 /// Copies a file to `to` by way of a temporary name beside it, with its mode and times. `piece` is told the
 /// bytes of each piece as it is done, and answers false to stop: nothing is left then, as after any failure.
+/// `sync` has the copy on the disk before it has its name: for a move, which then removes the original.
 // shortcut: holes are filled where the file system cannot share blocks, and extended attributes are not copied; seek for the data (`SEEK_DATA`) and list the attributes when files need them.
-pub fn file(from: &Path, to: &Path, over: bool, piece: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+pub fn file(from: &Path, to: &Path, over: bool, sync: bool, piece: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
     // Not by a link put there meanwhile, and not waiting for a pipe's other end.
     let source = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(from)?;
     let meta = source.metadata()?;
@@ -69,11 +68,22 @@ pub fn file(from: &Path, to: &Path, over: bool, piece: &mut dyn FnMut(u64) -> bo
             copy => break (part, copy?),
         }
     };
-    if let Err(e) = fill(&source, &copy, meta.len(), piece) {
+    let whole = fill(&source, &copy, meta.len(), piece).and_then(|()| {
+        keep(&copy, &meta);
+        if sync {
+            copy.sync_all()?;
+        }
+        // A network file system may say only now that the disk is full: dropping the file would not hear it.
+        // SAFETY: the file is given up to this call, which is the one that closes it.
+        if unsafe { libc::close(copy.into_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    });
+    if let Err(e) = whole {
         let _ = fs::remove_file(&part);
         return Err(e);
     }
-    keep(&copy, &meta);
     finish(&part, to, over)
 }
 
@@ -115,7 +125,8 @@ pub fn names_in(dir: &Path) -> io::Result<Vec<OsString>> {
 
 /// Where a path really is: the links in what there is of its folder followed, its own name as it is.
 pub fn real(path: &Path) -> PathBuf {
-    let path = absolute(path);
+    // `..` stays for the system to follow: after a link it is not what its text says.
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return path };
     let real = folder.ancestors().find_map(|above| Some(fs::canonicalize(above).ok()?.join(folder.strip_prefix(above).ok()?)));
     real.unwrap_or_else(|| folder.into()).join(name)

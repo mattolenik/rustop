@@ -201,8 +201,11 @@ pub fn start(op: Op, env: Env, wake: impl Fn() + Send + Sync + 'static) -> Job {
     let job = Job { id: NEXT.fetch_add(1, Ordering::Relaxed), title: op.title(), shared: shared.clone() };
     std::thread::spawn(move || {
         let work = std::panic::AssertUnwindSafe(|| run(op, &env, &*shared));
-        // A job that never ends would stay in the window for ever.
-        let done = std::panic::catch_unwind(work).unwrap_or_else(|_| Done { refused: Some("It stopped on an error of the program's own".into()), ..Done::default() });
+        // A job that never ends would stay in the window for ever. Not `refused`: some of it may be done.
+        let done = std::panic::catch_unwind(work).unwrap_or_else(|_| {
+            let why = "the operation stopped here on an error of the program's own; what it had done is not undone";
+            Done { skipped: vec![(shared.state().progress.current.clone(), why.into())], ..Done::default() }
+        });
         shared.set(|state| state.done = Some(done));
     });
     job

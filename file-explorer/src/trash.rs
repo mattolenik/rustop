@@ -358,18 +358,21 @@ pub fn mount_at(path: &Path) -> io::Result<u64> {
 /// Goes through the folder open as `dir`, and deletes what is in it if asked. `ErrorKind::ResourceBusy` at a
 /// folder on another mount than `mount`. Never by a link, and by way of /proc, so that no path is too long
 /// for the system. `shown` is the folder's path, for the error.
-fn walk(dir: &fs::File, mount: u64, delete: bool, shown: &Path) -> io::Result<()> {
+fn walk(dir: &fs::File, mount: u64, delete: bool, shown: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
     let at = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
     // Read whole, so that only one folder a level is open.
     let entries = fs::read_dir(&at)?.map(|entry| entry.and_then(|e| Ok((e.file_name(), e.file_type()?.is_dir())))).collect::<io::Result<Vec<_>>>()?;
     for (name, folder) in entries {
-        let path = at.join(&name);
+        let (path, shown) = (at.join(&name), shown.join(&name));
+        if !go_on(&shown) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         if folder {
-            let (sub, shown) = (open_dir(&path)?, shown.join(&name));
+            let sub = open_dir(&path)?;
             if mount_id(sub.as_raw_fd(), c"", libc::AT_EMPTY_PATH)? != mount {
                 return Err(io::Error::new(io::ErrorKind::ResourceBusy, format!("something is mounted in it, at {}", shown.display())));
             }
-            walk(&sub, mount, delete, &shown)?;
+            walk(&sub, mount, delete, &shown, go_on)?;
             if delete {
                 fs::remove_dir(&path)?;
             }
@@ -381,7 +384,7 @@ fn walk(dir: &fs::File, mount: u64, delete: bool, shown: &Path) -> io::Result<()
 }
 
 /// Looks through a folder, then deletes it if asked. Anything else is deleted as the one thing it is.
-fn tree(path: &Path, delete: bool) -> io::Result<()> {
+fn tree(path: &Path, delete: bool, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
     let absolute = std::path::absolute(path)?;
     let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "this can't be deleted"));
@@ -397,9 +400,9 @@ fn tree(path: &Path, delete: bool) -> io::Result<()> {
     if mount_id(dir.as_raw_fd(), c"", libc::AT_EMPTY_PATH)? != mount {
         return Err(io::Error::new(io::ErrorKind::ResourceBusy, "something is mounted on it"));
     }
-    walk(&dir, mount, false, &path)?;
+    walk(&dir, mount, false, &path, go_on)?;
     if delete {
-        walk(&dir, mount, true, &path)?;
+        walk(&dir, mount, true, &path, go_on)?;
         fs::remove_dir(&path)?;
     }
     Ok(())
@@ -407,18 +410,20 @@ fn tree(path: &Path, delete: bool) -> io::Result<()> {
 
 /// `ErrorKind::ResourceBusy` if something is mounted on the folder or anywhere in it.
 pub fn no_mounts(path: &Path) -> io::Result<()> {
-    tree(path, false)
+    tree(path, false, &mut |_| true)
 }
 
 /// Deletes for good: a link itself, never what it leads to, and never what is mounted.
 /// With something mounted on a folder or in it (`ErrorKind::ResourceBusy`) nothing is deleted.
-pub fn delete(path: &Path) -> io::Result<()> {
-    tree(path, true)
+/// `go_on` is asked at each thing in a folder, with its path, while the folder is looked through and again as
+/// it is deleted: false stops there (`ErrorKind::Interrupted`), and what is deleted by then stays deleted.
+pub fn delete(path: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
+    tree(path, true, go_on)
 }
 
-/// Deletes an item for good, as `delete` does. What fails halfway stays in the Trash.
-pub fn remove(item: &Item) -> io::Result<()> {
-    delete(&item.file)?;
+/// Deletes an item for good, as `delete` does. What fails or is stopped halfway stays in the Trash.
+pub fn remove(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
+    delete(&item.file, go_on)?;
     forget(item);
     Ok(())
 }
@@ -436,6 +441,14 @@ pub(crate) mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn remove(item: &Item) -> io::Result<()> {
+        super::remove(item, &mut |_| true)
+    }
+
+    fn delete(path: &Path) -> io::Result<()> {
+        super::delete(path, &mut |_| true)
+    }
 
     /// A folder with a home trash of its own, removed on drop. Never the real Trash.
     struct Dir(PathBuf, Roots);

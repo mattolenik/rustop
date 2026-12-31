@@ -1,5 +1,5 @@
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{CString, OsStr};
 use std::fs;
@@ -74,6 +74,8 @@ struct Script {
     asked: RefCell<Vec<Question>>,
     last: RefCell<Progress>,
     stop: Option<fn(&Progress) -> bool>,
+    /// How many more times it may go on before it is cancelled, if that is counted.
+    waits: Cell<Option<usize>>,
 }
 
 impl Control for Script {
@@ -88,7 +90,9 @@ impl Control for Script {
     }
 
     fn wait_if_paused(&self) -> bool {
-        !self.stop.is_some_and(|stop| stop(&self.last.borrow()))
+        let left = self.waits.get();
+        self.waits.set(left.map(|left| left.saturating_sub(1)));
+        left != Some(0) && !self.stop.is_some_and(|stop| stop(&self.last.borrow()))
     }
 }
 
@@ -177,6 +181,13 @@ fn copies_a_tree() {
     assert_eq!(names(&t.path("dst")), ["src"]);
     assert_eq!((done.made, done.inverse), (vec![copy.clone()], Some(Op::Trash(vec![copy]))));
     assert!(done.skipped.is_empty() && !done.cancelled && done.refused.is_none() && done.replaced == 0);
+
+    // A path with a slash at the end is the link still, not the folder it leads to; so is one with a dot.
+    for (n, from) in ["to-folder/", "to-folder/."].iter().enumerate() {
+        let to = t.folder(format!("links {n}")).join("to-folder");
+        let done = t.run(Op::Copy(vec![(src.join(from), to.clone())]));
+        assert_eq!((fs::read_link(&to).unwrap(), done.made), (PathBuf::from("sub"), vec![to]), "{from}");
+    }
 }
 
 #[test]
@@ -259,9 +270,32 @@ fn a_merged_move_goes_back() {
     let (done, asked) = t.asked(Op::Move(vec![(from.clone(), to.clone())]), &[(Replace, false)]);
     assert_eq!(asked, [conflict(&from, &to, true)]);
     assert_eq!((names(&to), there(&from)), (vec!["sub".to_string(), "x".into(), "z".into()], false));
-    // The folder it came from is made again.
-    t.run(done.inverse.unwrap());
+    // A move makes no folders, so it cannot put back into the one that went when it was empty: that is asked
+    // about, and nothing is lost. With the folder there again, it goes back.
+    let inverse = done.inverse.unwrap();
+    let (back, asked) = t.asked(inverse.clone(), &[(Skip, true)]);
+    assert!(matches!(&asked[..], [Question::Failed { .. }]), "{asked:?}");
+    assert_eq!((back.skipped.len(), there(&from), names(&to).len()), (2, false, 3));
+    fs::create_dir(&from).unwrap();
+    t.run(inverse);
     assert_eq!((tree(&t.path("src")), names(&to)), (before, vec!["z".to_string()]));
+}
+
+#[test]
+fn a_move_makes_no_folders_and_a_restore_does() {
+    let t = Dir::new("parents");
+    let a = t.file("a", "a");
+    let (done, asked) = t.asked(Op::Move(vec![(a.clone(), t.path("new/deeper/a"))]), &[(Skip, false)]);
+    assert!(matches!(&asked[..], [Question::Failed { .. }]), "{asked:?}");
+    assert_eq!((names(&t.0), done.made.len(), done.inverse), (vec!["a".to_string()], 0, None));
+    // Where a trashed thing was, the folder may be gone.
+    let sub = t.file("sub/deeper/b", "b");
+    let Some(restore) = t.run(Op::Trash(vec![t.path("sub")])).inverse else { panic!() };
+    let Some(Op::Restore(mut items)) = t.run(Op::Trash(vec![a.clone()])).inverse else { panic!() };
+    items[0].original = t.path("was/here/a");
+    t.run(Op::Restore(items));
+    t.run(restore);
+    assert_eq!((text(&t.path("was/here/a")), text(&sub)), ("a".into(), "b".into()));
 }
 
 #[test]
@@ -313,9 +347,11 @@ fn into_itself_is_refused() {
     t.file("t/a/b/f", "f");
     t.file("t/other", "other");
     symlink("a", t.path("t/l")).unwrap();
-    let before = tree(&t.0);
     let other = (t.path("t/other"), t.path("t/a/other"));
-    for to in ["t/a/b/a", "t/a/a", "t/l/b/a", "t/a/b/../b/a", "t/a/new/deeper/a"] {
+    // `k/..` is the folder `a`, though its text says `t`.
+    symlink("a/b", t.path("t/k")).unwrap();
+    let before = tree(&t.0);
+    for to in ["t/a/b/a", "t/a/a", "t/l/b/a", "t/a/b/../b/a", "t/a/new/deeper/a", "t/k/../inside"] {
         for op in [Op::Copy, Op::Move] {
             // Nothing of it is done: not the pair that could be, either.
             let done = t.run(op(vec![other.clone(), (a.clone(), t.path(to))]));
@@ -375,7 +411,19 @@ fn a_move_across_file_systems_copies_then_removes() {
     assert_eq!((text(&onto), there(&one), done.replaced, names(&far.0)), ("new".into(), false, 1, vec!["moved".to_string(), "one".into()]));
     // And back.
     t.run(Op::Move(vec![(to.clone(), src.clone())]));
-    assert_eq!((tree(&src), there(&to)), (before, false));
+    assert_eq!((tree(&src), there(&to)), (before.clone(), false));
+    // A link with a slash at its end: the link moves, and what it leads to is not emptied.
+    symlink(&src, t.path("l")).unwrap();
+    let done = t.run(Op::Move(vec![(t.path("l/"), far.path("l"))]));
+    assert_eq!((tree(&src), fs::read_link(far.path("l")).unwrap(), there(&t.path("l"))), (before.clone(), src.clone(), false));
+    assert!(done.skipped.is_empty());
+    // The same slash on what is deleted, trashed and linked to.
+    symlink(&src, t.path("l")).unwrap();
+    t.run(Op::Link(vec![(t.path("l/"), t.path("to-l/"))]));
+    assert_eq!(fs::read_link(t.path("to-l")).unwrap(), t.path("l"));
+    t.run(Op::Trash(vec![t.path("to-l/")]));
+    t.run(Op::Delete(vec![t.path("l/")]));
+    assert_eq!((names(&t.0), tree(&src)), (vec!["Trash".to_string(), "src".into()], before));
 }
 
 #[test]
@@ -462,6 +510,8 @@ fn the_inverse_of_each() {
         Op::Copy(vec![(a.clone(), a.clone())]),
         Op::Move(into(std::slice::from_ref(&a), &b)),
         Op::Move(vec![(a.join("f"), a.join("renamed"))]),
+        // Names shifted along: undone in the other order, or the first would find its place taken.
+        Op::Move(vec![(b.clone(), work.join("c")), (a.clone(), b.clone())]),
         Op::Link(vec![(a.join("f"), work.join("f link"))]),
         Op::NewFolder(work.join("New folder")),
         Op::NewFile { path: work.join("new.txt"), template: None },
@@ -512,6 +562,28 @@ fn delete_does_not_follow_links() {
     // What is not there is asked about.
     let (done, asked) = t.asked(Op::Delete(vec![t.path("missing")]), &[(Skip, false)]);
     assert_eq!((asked.len(), done.skipped.len()), (1, 1));
+}
+
+#[test]
+fn a_delete_is_cancelled_inside_a_folder() {
+    let t = Dir::new("delete-cancel");
+    for name in ["a", "b", "c"] {
+        t.file(Path::new("big").join(name), "");
+    }
+    // Looked through, nothing is gone yet: one wait for the folder, three for what is in it.
+    let script = Script { waits: Cell::new(Some(3)), ..Script::default() };
+    let done = run(Op::Delete(vec![t.path("big"), t.path("outside")]), &t.1, &script);
+    assert_eq!((done.cancelled, names(&t.path("big")).len()), (true, 3));
+    // Cancelled while deleting: what is gone is gone, the rest stays.
+    let script = Script { waits: Cell::new(Some(5)), ..Script::default() };
+    let done = run(Op::Delete(vec![t.path("big")]), &t.1, &script);
+    assert_eq!((done.cancelled, names(&t.path("big")).len(), done.skipped.len()), (true, 2, 0));
+    assert!(script.last.borrow().current.starts_with(t.path("big")) && script.last.borrow().current != t.path("big"));
+    // The same in the Trash.
+    t.run(Op::Trash(vec![t.path("big")]));
+    let script = Script { waits: Cell::new(Some(4)), ..Script::default() };
+    let done = run(Op::EmptyTrash, &t.1, &script);
+    assert_eq!((done.cancelled, trash::list(&t.1.trash).len(), names(&t.1.trash.home.join("files/big")).len()), (true, 1, 1));
 }
 
 #[test]
@@ -670,12 +742,20 @@ fn real_mounts() {
     // One folder at two places: a file moved over itself is not copied and then removed.
     let (real, alias) = (t.folder("real"), t.folder("alias"));
     let same = t.file("real/same", "same");
+    t.folder("real/empty");
     bind(&real, &alias);
     let one = vec![(same.clone(), alias.join("same"))];
     for op in [Op::Move(one.clone()), Op::Move(vec![(real.clone(), alias.clone())]), Op::Link(one.clone()), Op::Copy(one)] {
         let (done, asked) = t.asked(op.clone(), &[(Replace, true), (Skip, false)]);
         assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { .. }]), "{op:?}: {asked:?}");
         assert_eq!((text(&same), done.skipped.len(), done.replaced), ("same".into(), 1, 0), "{op:?}");
+        // The folder merged with itself keeps its empty folders.
+        assert_eq!(names(&real), ["empty", "same"], "{op:?}");
+    }
+    // Into itself by the other path is refused like any other.
+    for to in [alias.join("inner"), alias.join("empty/inner")] {
+        let done = t.run(Op::Copy(vec![(real.clone(), to)]));
+        assert!(done.refused.is_some() && names(&real) == ["empty", "same"], "{done:?}");
     }
     unmount(&alias);
 
