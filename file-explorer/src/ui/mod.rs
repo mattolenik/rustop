@@ -422,7 +422,7 @@ impl App {
             return self.describe_kinds();
         }
         let id = pane.id();
-        if self.leave_search(id) || typing {
+        if self.or_say_not_given(|app| app.leave_search(id)) || typing {
             return;
         }
         let pane = self.tabs.pane_mut();
@@ -642,7 +642,8 @@ impl App {
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
                 Reply::Listed(place, result) => self.listed(&place, result),
-                Reply::Gone(place, error, nearest) => self.gone(place, error, nearest),
+                // (By these a pane leaves its folder, as by a command.)
+                Reply::Gone(place, error, nearest) => self.or_say_not_given(|app| app.gone(place, error, nearest)),
                 Reply::Counted(dir, items) => {
                     self.tabs.panes_mut().filter(|pane| pane.counting.contains(&dir)).for_each(|pane| pane.counted(&dir, items));
                 }
@@ -656,7 +657,7 @@ impl App {
                         path.completed(&self.ctx, &text, full, candidates);
                     }
                 }
-                Reply::Found(text, result) => self.found(text, result),
+                Reply::Found(text, result) => self.or_say_not_given(|app| app.found(text, result)),
                 Reply::Located(path, result) => self.located(path, result),
                 Reply::Folders(of, folders) => {
                     if let Some(inside) = self.inside.as_mut().filter(|inside| inside.of == of) {
@@ -707,22 +708,23 @@ impl App {
         }
     }
 
-    /// Does what the keys and the mouse's side buttons pressed since the last frame ask for.
-    fn keys(&mut self) {
+    /// Does what the keys pressed since the last frame ask for. The answer is what the mouse's side buttons ask for,
+    /// to be done with what the drawn window asks for: theirs is a press, which a name's field is to see first.
+    fn keys(&mut self) -> Vec<Cmd> {
         self.field_clip();
         // An open menu takes the keys, Escape too; and so does a sheet, under which nothing does anything.
         if egui::Popup::is_any_open(&self.ctx) || self.sheet.is_some() {
-            return;
+            return Vec::new();
         }
         // A text field being typed in has keys of its own; a button reached with Tab only those that press it.
         let held = self.ctx.memory(|m| m.focused().is_some());
         let typing = self.ctx.text_edit_focused();
-        let (mut cmds, mut path) = (Vec::new(), None);
+        let (mut cmds, mut side, mut path) = (Vec::new(), Vec::new(), None);
         // After Ctrl with an arrow Space puts the focused item into the selection, and in a name being typed it is a letter.
         let space = !self.tabs.pane().roaming() && !self.tabs.pane().typing(Instant::now());
         self.ctx.input_mut(|i| {
-            cmds.extend(i.pointer.button_pressed(PointerButton::Extra1).then_some(Cmd::Back));
-            cmds.extend(i.pointer.button_pressed(PointerButton::Extra2).then_some(Cmd::Forward));
+            side.extend(i.pointer.button_pressed(PointerButton::Extra1).then_some(Cmd::Back));
+            side.extend(i.pointer.button_pressed(PointerButton::Extra2).then_some(Cmd::Forward));
             i.events.retain(|event| match event {
                 Event::Key { key, pressed: true, repeat, modifiers, .. } => {
                     let theirs = held && cmd::for_widget(*key, *modifiers, typing);
@@ -744,6 +746,7 @@ impl App {
         if let Some(path) = path {
             self.edit_location(path);
         }
+        side
     }
 
     /// One pane of the active tab: its name if there are two, its filter, and its view.
@@ -968,9 +971,10 @@ impl App {
         }
         self.receive();
         self.jobs_frame(ui);
+        let mut cmds = Vec::new();
         if self.quick.is_none() {
             self.focus_pressed();
-            self.keys();
+            cmds = self.keys();
         }
         // Quick Look is drawn in place of the window. A sheet lies over it as over the window, and comes first: it
         // has the keys, of which Quick Look would leave none.
@@ -982,7 +986,6 @@ impl App {
             }
         }
         let t = cur();
-        let mut cmds = Vec::new();
         let more = menu::main(self);
         if self.said.as_ref().is_some_and(|(_, when)| when.elapsed() >= self.news) {
             self.said = None;

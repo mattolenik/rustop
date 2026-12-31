@@ -227,7 +227,7 @@ impl App {
         let pending = self.field.pending();
         self.field = Default::default();
         if let Some(cmd) = pending {
-            self.run(cmd);
+            self.obey(cmd);
         }
     }
 

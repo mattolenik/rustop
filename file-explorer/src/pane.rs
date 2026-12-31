@@ -619,6 +619,12 @@ impl Pane {
                     if self.selected.remove(&e.path) {
                         self.selected.insert(new.path.clone());
                     }
+                    // A name being typed is still this item's, and so is the one that Tab goes on to.
+                    if let Some(name) = &mut self.renaming {
+                        for path in [Some(&mut name.path), name.then.as_mut()].into_iter().flatten().filter(|path| **path == e.path) {
+                            path.clone_from(&new.path);
+                        }
+                    }
                     kept.push(new);
                     moved = true;
                 }

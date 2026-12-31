@@ -148,7 +148,7 @@ impl App {
                 Key::Space | Key::Escape if !repeat => self.quick = None,
                 Key::Enter if !repeat => {
                     self.quick = None;
-                    self.run(Cmd::Open);
+                    self.obey(Cmd::Open);
                 }
                 _ => {}
             }
