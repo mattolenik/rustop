@@ -129,6 +129,25 @@ pub struct Pane {
     to_focus: Option<PathBuf>,
     /// What was typed to find a name, and when last.
     typed: Option<(String, Instant)>,
+    /// The name of one entry is a text field.
+    pub renaming: Option<Renaming>,
+}
+
+/// A name being changed in place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Renaming {
+    /// Whose name.
+    pub path: PathBuf,
+    /// As typed so far.
+    pub text: String,
+    /// Why it cannot have that name: said under the field, which stays.
+    pub error: Option<String>,
+    /// The field is new: it gets the keyboard, with the name selected up to its extension.
+    pub fresh: bool,
+    /// The job that renames it, while that runs.
+    pub job: Option<u64>,
+    /// The entry whose name is changed next, once this one has its name: Tab.
+    pub then: Option<PathBuf>,
 }
 
 impl Pane {
@@ -173,6 +192,7 @@ impl Pane {
             reveal: false,
             to_focus: None,
             typed: None,
+            renaming: None,
         }
     }
 
@@ -253,6 +273,7 @@ impl Pane {
         (self.filtering, self.starting) = (false, false);
         self.filter.clear();
         self.typed = None;
+        self.renaming = None;
         self.counts.clear();
         self.select_none();
         (self.focus, self.anchor) = (None, None);
@@ -586,6 +607,11 @@ impl Pane {
         self.band = None;
         self.pending.clear();
         (self.found, self.reveal, self.to_focus) = (0, false, None);
+    }
+
+    /// Whether anything listed has this name, shown or not.
+    pub fn has_name(&self, name: &OsStr) -> bool {
+        self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).any(|e| e.name == name)
     }
 
     /// Whether a letter typed now adds to a name being typed.

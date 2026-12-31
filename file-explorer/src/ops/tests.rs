@@ -812,6 +812,10 @@ fn titles() {
     assert_eq!(Op::Compress { sources: paths(&["/a/x", "/a/y"]), archive: "/a/z.zip".into() }.title(), "Compressing 2 items");
     assert_eq!(Op::Extract { archive: "/a/z.zip".into(), into: "/a".into(), own_folder: true }.title(), "Extracting z.zip");
     assert_eq!(Op::Chmod(vec![("/a/x".into(), 0o644)]).title(), "Changing the permissions of x");
+    // And what is said of each once it is done.
+    assert_eq!(Op::Move(vec![("/a/x".into(), "/a/y".into())]).past(), "Renamed x");
+    assert_eq!(Op::Trash(paths(&["/a/x", "/a/y"])).past(), "Moved 2 items to Trash");
+    assert_eq!(Op::EmptyTrash.past(), "Emptied Trash");
     assert_eq!(into(&paths(&["/a/x", "/"]), "/b".as_ref()), [("/a/x".into(), "/b/x".into())]);
 }
 

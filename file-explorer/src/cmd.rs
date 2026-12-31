@@ -81,6 +81,27 @@ pub enum Cmd {
     /// Back one level: a bookmark's rename, then the path field, then the filter, then a button that has the keyboard, then
     /// the selection. (An open menu closes itself.)
     Escape,
+    /// Made at once in the folder shown, and put into rename.
+    NewFolder,
+    /// As a copy of this template, or empty.
+    NewFile(Option<PathBuf>),
+    /// The one selected item's name becomes a text field.
+    Rename,
+    /// What was typed there is to be its name; then the same for the item so many further on, unless 0: Tab is 1.
+    Renamed(isize),
+    /// A copy of each selected item, beside it.
+    Duplicate,
+    /// A link to each selected item, beside it.
+    MakeLink,
+    /// What is selected, to the Trash.
+    Trash,
+    /// For good, once it is asked.
+    Delete,
+    Undo,
+    Redo,
+    /// What is selected, into the folder of the pane without the focus.
+    CopyToOther,
+    MoveToOther,
 }
 
 /// The command a key sends, if any.
@@ -125,6 +146,13 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (CTRL, Key::D) => Cmd::Bookmark,
         (CTRL, Key::Q) => Cmd::Quit,
         (PLAIN, Key::Escape) => Cmd::Escape,
+        (CTRL_SHIFT, Key::N) => Cmd::NewFolder,
+        (PLAIN, Key::F2) => Cmd::Rename,
+        (CTRL_SHIFT, Key::D) => Cmd::Duplicate,
+        (PLAIN, Key::Delete) => Cmd::Trash,
+        (SHIFT, Key::Delete) => Cmd::Delete,
+        (CTRL, Key::Z) => Cmd::Undo,
+        (CTRL_SHIFT, Key::Z) | (CTRL, Key::Y) => Cmd::Redo,
         _ => return None,
     })
 }
@@ -194,6 +222,12 @@ mod tests {
             (Key::F6, NONE, false, false),
             (Key::F11, NONE, false, false),
             (Key::P, ALT, false, false),
+            (Key::Delete, NONE, true, false), // a character in a field, and else to the Trash
+            (Key::Delete, Modifiers::SHIFT, true, false),
+            (Key::Z, CTRL, true, false), // what was typed, and else what was done to files
+            (Key::Y, CTRL, true, false),
+            (Key::N, CTRL | Modifiers::SHIFT, false, false),
+            (Key::D, CTRL | Modifiers::SHIFT, false, false),
         ] {
             assert_eq!((for_widget(key, mods, true), for_widget(key, mods, false)), (field, button), "{key:?} {mods:?}");
         }
@@ -243,6 +277,14 @@ mod tests {
             (Key::D, CTRL, Cmd::Bookmark),
             (Key::Q, CTRL, Cmd::Quit),
             (Key::Escape, NONE, Cmd::Escape),
+            (Key::N, CTRL | Modifiers::SHIFT, Cmd::NewFolder),
+            (Key::F2, NONE, Cmd::Rename),
+            (Key::D, CTRL | Modifiers::SHIFT, Cmd::Duplicate),
+            (Key::Delete, NONE, Cmd::Trash),
+            (Key::Delete, Modifiers::SHIFT, Cmd::Delete),
+            (Key::Z, CTRL, Cmd::Undo),
+            (Key::Z, CTRL | Modifiers::SHIFT, Cmd::Redo),
+            (Key::Y, CTRL, Cmd::Redo),
         ] {
             assert_eq!(for_key(key, mods), Some(cmd), "{key:?} {mods:?}");
         }

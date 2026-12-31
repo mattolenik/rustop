@@ -174,9 +174,11 @@ fn entry(ui: &mut egui::Ui, name: &str) -> egui::Response {
 fn held(ui: &egui::Ui, button: &egui::Response) -> bool {
     let click = ui.ctx().options(|o| o.input_options.max_click_duration);
     // egui forgets which widget is pressed as soon as it can be no click: go by where the pointer went down and is.
+    // Not through a sheet that lies over it.
+    let reached = ui.memory(|m| m.allows_interaction(button.layer_id));
     let left = ui.input(|i| {
         let on = |at: Option<egui::Pos2>| at.is_some_and(|at| button.rect.contains(at));
-        let pressed = button.enabled() && i.pointer.primary_down() && on(i.pointer.press_origin()) && on(i.pointer.latest_pos());
+        let pressed = reached && button.enabled() && i.pointer.primary_down() && on(i.pointer.press_origin()) && on(i.pointer.latest_pos());
         i.pointer.press_start_time().filter(|_| pressed).map(|start| start + click - i.time)
     });
     let Some(left) = left else { return false };

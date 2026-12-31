@@ -5,6 +5,8 @@ use eframe::egui::{Key, Modifiers};
 use std::ffi::OsString;
 use std::fs;
 
+mod ops;
+
 /// A window without a screen, in a home of its own with `sub/` (`deep/`, `f.txt`, `.dot`) and
 /// `a.txt`; in `sub/deep/`, `listed`, which its `.hidden` file names, and `broken`, a link to nowhere.
 struct Window {
@@ -48,8 +50,12 @@ impl Window {
         let home = dir.join("home");
         let launch = crate::args::parse(args.iter().map(OsString::from), &home);
         let roots = Roots { home: home.clone(), config: dir.join("config"), state: dir.join("state") };
-        let app = App::with(egui::Context::default(), roots, dir.join("cache"), launch);
+        let mut app = App::with(egui::Context::default(), roots, dir.join("cache"), launch);
         app.ctx.enable_accesskit();
+        // A Trash of its own, and for whatever file system the files are on: never the real one, nor one at a mount's top.
+        let trash = dir.join("Trash");
+        // SAFETY: only reads the process's own id.
+        app.trash = Box::new(move || trash::Roots { home: trash.clone(), mountinfo: String::new(), uid: unsafe { libc::geteuid() } });
         let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), asked: Vec::new(), labels: Vec::new(), _dir: Dir(dir) };
         window.settle();
         window
@@ -413,17 +419,24 @@ fn the_menus() {
         items.iter().map(label).collect()
     };
     let mut w = Window::new("menus", &[]);
-    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸ 4"]);
+    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸ 4", "-", "New folder", "New file ▸ 1"]);
     w.app.tabs.pane_mut().click(0, Default::default());
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab", "-", "Add to bookmarks"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab", "-", "Add to bookmarks", "-", "Rename", "Duplicate", "Make link", "-", "Move to Trash", "Delete…"]);
     w.app.tabs.pane_mut().click(1, Default::default()); // a file
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "-", "Rename", "Duplicate", "Make link", "-", "Move to Trash", "Delete…"]);
     w.run(Cmd::Split);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open in the other pane (off)"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open in the other pane (off)", "-", "Rename", "Duplicate", "Make link", "Copy to the other pane", "Move to the other pane", "-", "Move to Trash", "Delete…"]);
+    // Several are not renamed in place, and nothing is made where there is no folder.
+    w.app.tabs.pane_mut().click(0, crate::pane::Mods { ctrl: true, shift: false });
+    assert!(labels(&menu::context(&w.app, true)).contains(&"Rename (off)".to_string()));
+    w.run(Cmd::Go(Place::Recent));
+    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸ 4"]);
+    w.run(Cmd::Back);
+    w.app.tabs.pane_mut().click(1, Default::default());
     w.run(Cmd::Split);
     w.run(Cmd::ToggleHidden);
     w.run(Cmd::SortBy(crate::order::SortKey::Size));
-    assert_eq!(labels(&menu::main(&w.app)), ["Sort by ▸ 4", "Show hidden files ✓", "Filter…", "-", "New tab", "Split view ·", "Sidebar ✓", "Preview pane ·", "Add to bookmarks", "-", "Select all", "Invert selection", "Select matching… (off)", "-", "Reload"]);
+    assert_eq!(labels(&menu::main(&w.app)), ["Sort by ▸ 4", "Show hidden files ✓", "Filter…", "-", "New tab", "Split view ·", "Sidebar ✓", "Preview pane ·", "Add to bookmarks", "-", "Select all", "Invert selection", "Select matching… (off)", "-", "Reload", "-", "New folder", "New file ▸ 1", "-", "Undo (off)", "Redo (off)"]);
     let menu::MenuItem::Sub(_, by) = &menu::main(&w.app)[0] else { panic!("no Sort by") };
     assert_eq!(labels(by), ["Name ·", "Size ✓", "Modified ·", "Kind ·"]);
 

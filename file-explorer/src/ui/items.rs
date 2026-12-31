@@ -28,6 +28,8 @@ pub struct Drawn {
     pub hit: Rect,
     /// What a screen reader says of it: all that the view shows.
     pub label: String,
+    /// Where its name is: a text field goes there while it is renamed.
+    pub name: Rect,
 }
 
 /// The view's space.
@@ -165,6 +167,7 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
     if let Some(on_item) = menu {
         open_menu(ui.ctx(), pointer.unwrap_or(corner), on_item);
     }
+    cmds.extend(super::rename::field(ui, drawn, pane));
 
     if pane.entries().is_empty() && !pane.filter().is_empty() && !pane.loading() {
         let size = egui::TextStyle::Body.resolve(ui.style()).size;
@@ -317,7 +320,7 @@ mod tests {
     const SHIFT: Modifiers = Modifiers::SHIFT;
 
     fn drawn(index: usize, rect: Rect) -> Drawn {
-        Drawn { index, rect, hit: rect, label: String::new() }
+        Drawn { index, rect, hit: rect, label: String::new(), name: rect }
     }
 
     /// A view without a screen: files `f0` to `f9` in rows 20 high and 300 wide from the top left
@@ -371,7 +374,7 @@ mod tests {
                     ui.put(Rect::from_min_size(pos2(0.0, 250.0), vec2(100.0, 20.0)), egui::Button::new("")).request_focus();
                 }
                 let area = Area { id: Id::unique("test view"), rect: screen.with_max_y(240.0), origin: Pos2::ZERO, columns: 1, page: 4, keys: view.keys };
-                let rows: Vec<Drawn> = (0..view.pane.entries().len()).map(|i| Drawn { index: i, rect: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(300.0, 20.0)), hit: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(100.0, 20.0)), label: String::new() }).collect();
+                let rows: Vec<Drawn> = (0..view.pane.entries().len()).map(|i| Drawn { index: i, rect: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(300.0, 20.0)), hit: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(100.0, 20.0)), label: String::new(), name: Rect::from_min_size(pos2(0.0, i as f32 * 20.0), vec2(100.0, 20.0)) }).collect();
                 let cmds = interact(ui, &area, &rows, &mut view.pane);
                 view.cmds.extend(cmds);
                 view.menu = None;

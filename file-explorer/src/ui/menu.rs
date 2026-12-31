@@ -5,6 +5,7 @@ use eframe::egui;
 use super::App;
 use crate::cmd::Cmd;
 use crate::order::SortKey;
+use crate::place::Place;
 
 pub enum MenuItem {
     Cmd {
@@ -37,10 +38,22 @@ fn sort_by(app: &App) -> MenuItem {
     MenuItem::Sub("Sort by".into(), vec![by("Name", SortKey::Name), by("Size", SortKey::Size), by("Modified", SortKey::Modified), by("Kind", SortKey::Kind)])
 }
 
+/// New folder and New file ▸, where things can be made: in a folder, not in the Trash, in Recent or among what a search found.
+fn new_items(app: &App) -> Vec<MenuItem> {
+    if app.tabs.pane().place().folder().is_none() {
+        return Vec::new();
+    }
+    let template = |file: &std::path::PathBuf| item(&super::jobs::shown(file), Cmd::NewFile(Some(file.clone())));
+    let files = std::iter::once(item("Empty file", Cmd::NewFile(None))).chain(app.templates.iter().map(template)).collect();
+    vec![MenuItem::Separator, item("New folder", Cmd::NewFolder), MenuItem::Sub("New file".into(), files)]
+}
+
 /// The menu of what is selected (`on_item`), or of the folder shown.
 pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     if !on_item {
-        return vec![item("Select all", Cmd::SelectAll), MenuItem::Separator, sort_by(app)];
+        let mut items = vec![item("Select all", Cmd::SelectAll), MenuItem::Separator, sort_by(app)];
+        items.extend(new_items(app));
+        return items;
     }
     // shortcut: Open is only into one folder, as `Cmd::Open` is; files open with Task 13.
     let folder = app.chosen_folder().is_some();
@@ -50,6 +63,19 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     }
     if folder {
         items.extend([MenuItem::Separator, item("Add to bookmarks", Cmd::Bookmark)]);
+    }
+    // What changes the files. In the Trash none of it does: what is there is restored or deleted there.
+    let pane = app.tabs.pane();
+    if *pane.place() != Place::Trash {
+        // shortcut: only one at a time, until the sheet for several is built (Task 11).
+        items.extend([MenuItem::Separator, item_if(!pane.several_selected(), "Rename", Cmd::Rename)]);
+        if pane.place().folder().is_some() {
+            items.extend([item("Duplicate", Cmd::Duplicate), item("Make link", Cmd::MakeLink)]);
+        }
+        if app.tabs.other().is_some_and(|other| other.place().folder().is_some()) {
+            items.extend([item("Copy to the other pane", Cmd::CopyToOther), item("Move to the other pane", Cmd::MoveToOther)]);
+        }
+        items.extend([MenuItem::Separator, item("Move to Trash", Cmd::Trash), item("Delete…", Cmd::Delete)]);
     }
     items
 }
@@ -74,6 +100,10 @@ pub fn main(app: &App) -> Vec<MenuItem> {
         MenuItem::Separator,
         item("Reload", Cmd::Reload),
     ]
+    .into_iter()
+    .chain(new_items(app))
+    .chain([MenuItem::Separator, item_if(!app.undo.is_empty(), "Undo", Cmd::Undo), item_if(!app.redo.is_empty(), "Redo", Cmd::Redo)])
+    .collect()
 }
 
 /// Draws a menu's items; the commands of those clicked go to `cmds`.

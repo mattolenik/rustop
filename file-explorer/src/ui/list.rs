@@ -227,9 +227,9 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
                 seen.types.push(mime::of(e));
             }
             let texts: Vec<String> = layout.columns.iter().map(|(column, _)| text(column, e, pane, now)).collect();
-            let hit = row(ui, rect(n), side, items::id(id, e), e, pane.is_selected(i), &layout, &texts, icons);
+            let (hit, name) = row(ui, rect(n), side, items::id(id, e), e, pane.is_selected(i), &layout, &texts, icons);
             let label = std::iter::once(e.name.to_string_lossy().into_owned()).chain(texts).collect::<Vec<_>>().join(", ");
-            drawn.push(Drawn { index: i, rect: rect(n), hit, label });
+            drawn.push(Drawn { index: i, rect: rect(n), hit, label, name });
         }
         let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize, keys };
         cmds.extend(items::interact(ui, &area, &drawn, pane));
@@ -324,9 +324,9 @@ fn choices(saved: &Saved) -> Vec<MenuItem> {
 }
 
 /// Paints one entry in `rect`, with the texts of its other cells. The answer is what selects it:
-/// only the icon and the name, the rest of a row is empty space.
+/// only the icon and the name, the rest of a row is empty space; and all the room the name has.
 #[allow(clippy::too_many_arguments)]
-fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: bool, layout: &Layout, texts: &[String], icons: &mut Icons) -> Rect {
+fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: bool, layout: &Layout, texts: &[String], icons: &mut Icons) -> (Rect, Rect) {
     let t = cur();
     // How wide the name is, is known once it is laid out, so the row is filled as the pointer was
     // in the frame before.
@@ -343,14 +343,15 @@ fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: 
     let ink = if folder { t.accent } else if selected { t.text } else { t.subtle };
     let square = Rect::from_min_size(pos2(first.left(), first.center().y - side / 2.0), vec2(side, side));
     icons.entry(ui, e, square, t.on(fill, ink));
-    let (drawn, elided) = cell(ui, first.with_min_x((square.right() + GAP).min(first.right())), &name, t.on(fill, t.text), false);
+    let room = first.with_min_x((square.right() + GAP).min(first.right()));
+    let (drawn, elided) = cell(ui, room, &name, t.on(fill, t.text), false);
     for (((column, _), text), rect) in layout.columns.iter().zip(texts).zip(&cells[1..]) {
         cell(ui, *rect, text, t.on(fill, t.subtle), column.key == SortKey::Size);
     }
     if elided && let Some(response) = before {
         response.on_hover_text(name);
     }
-    Rect::from_x_y_ranges(first.left()..=drawn.right(), rect.y_range())
+    (Rect::from_x_y_ranges(first.left()..=drawn.right(), rect.y_range()), room)
 }
 
 #[cfg(test)]
