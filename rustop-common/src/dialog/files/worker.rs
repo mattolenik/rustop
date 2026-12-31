@@ -171,7 +171,8 @@ pub fn find(text: &str, folder: &Path, home: &Path, new: bool) -> Result<Found, 
         _ => folder.join(text),
     };
     let path = absolute(&path);
-    let there = std::fs::metadata(&path);
+    // A link that leads nowhere is there too: an item of its folder like any other.
+    let there = std::fs::metadata(&path).or_else(|e| std::fs::symlink_metadata(&path).map_err(|_| e));
     if there.as_ref().is_ok_and(|m| m.is_dir()) {
         return Ok(Found { folder: path, name: None });
     }
@@ -246,6 +247,12 @@ mod tests {
         for (text, new) in [("~/sub/new.txt", false), ("~/nope/new.txt", true), ("~/new/", true), ("~nobody", false)] {
             assert!(found(text, new).is_err(), "{text}");
         }
+        // A link is an item of its folder wherever it leads: nowhere, or to a folder, which is gone into.
+        std::os::unix::fs::symlink("nowhere", root.join("sub/broken")).unwrap();
+        std::os::unix::fs::symlink("deep", root.join("sub/to-deep")).unwrap();
+        assert_eq!(found("broken", false), is("sub", Some("broken")));
+        assert_eq!(found("to-deep", false), is("sub/to-deep", None));
+        assert!(found("broken/x", false).is_err());
 
         let file = root.join("config/gtk-3.0/bookmarks");
         bookmark(&file, "/a b".as_ref(), true).unwrap();
