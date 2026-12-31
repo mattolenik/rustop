@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -190,11 +191,21 @@ fn in_names(root: &Path, text: &str, hidden: bool, shared: &Shared, found: &Foun
 /// Prints each file with a match as its path, a NUL, `1` and a newline. The count is for the newline, at which `rg`
 /// hands over what it has: with `-l --null` it would keep names back until it has 1 KB of them.
 fn rg(root: &Path, text: &str, hidden: bool) -> Command {
-    let mut rg = Command::new("rg");
+    let mut rg = read_from("rg");
     rg.args(["-c", "-m1", "--null", "--line-buffered", "--no-ignore", "-F", "-i"]).args(hidden.then_some("--hidden")).args(["--", text]).arg(root);
     // The user's own defaults could change what is printed.
-    rg.env_remove("RIPGREP_CONFIG_PATH").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    rg.env_remove("RIPGREP_CONFIG_PATH");
     rg
+}
+
+/// A command that `in_files` reads. The system kills it when the thread that started it is gone, which waits for it:
+/// when this program is killed no search is left running.
+fn read_from(program: &str) -> Command {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // SAFETY: it may be called between fork and exec.
+    unsafe { command.pre_exec(|| if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
+    command
 }
 
 fn in_files(root: &Path, mut rg: Command, shared: &Shared, found: &Found) -> Result<(), String> {
@@ -502,8 +513,8 @@ mod tests {
         t.file("closed/x", "");
         t.file("secret", "");
         let ends = |says: &str| {
-            let mut rg = Command::new("sh");
-            rg.args(["-c", "printf '%s' \"$1\" >&2; exit 2", "rg", says]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let mut rg = read_from("sh");
+            rg.args(["-c", "printf '%s' \"$1\" >&2; exit 2", "rg", says]);
             let (shared, (send, _entries)) = (Shared::default(), sync_channel(BATCH));
             let ended = in_files(&t.0, rg, &shared, &send);
             (ended, shared.unread.lock().unwrap().said())
@@ -516,6 +527,22 @@ mod tests {
         assert_eq!(ends(&[denied("closed"), gone].concat()).1.unwrap(), "1 folder could not be read");
         // It could not run at all.
         assert_eq!(ends("rg: the literal \"\\n\" is not allowed\n\nConsider\n"), (Err("rg: the literal \"\\n\" is not allowed".into()), None));
+    }
+
+    #[test]
+    fn what_is_read_from_does_not_outlive_the_thread_that_started_it() {
+        use std::os::unix::process::ExitStatusExt;
+        // The thread ends with it still running, as when the program is killed.
+        let mut left = std::thread::spawn(|| read_from("sleep").arg("600").spawn().unwrap()).join().unwrap();
+        let begun = Instant::now();
+        let ended = loop {
+            match left.try_wait().unwrap() {
+                None if begun.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(10)),
+                ended => break ended,
+            }
+        };
+        let _ = left.kill();
+        assert_eq!(ended.and_then(|status| status.signal()), Some(libc::SIGKILL));
     }
 
     #[test]
