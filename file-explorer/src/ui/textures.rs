@@ -1,4 +1,5 @@
-//! The icon theme's pictures as textures: asked of the worker when they are first drawn, and kept.
+//! What an entry is drawn with: its thumbnail, or its type's icon from the icon theme. The icons are
+//! asked of the worker when they are first drawn, and kept.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -7,9 +8,11 @@ use eframe::egui::emath::GuiRounding;
 use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureId, TextureOptions, pos2};
 use rustop_common::cur;
 use rustop_common::dialog::files::icon_in;
+use rustop_common::dialog::picture::fit;
 
 use crate::entry::{Entry, Kind};
 use crate::mime::{self, Db};
+use crate::thumbs::Thumbs;
 use crate::worker::{IconKey, Req, Requests};
 
 /// More than this, and those that are not drawn now go.
@@ -20,6 +23,7 @@ pub struct Icons {
     /// The scheme's kind that they are all for.
     dark: bool,
     known: HashMap<IconKey, Icon>,
+    pub thumbs: Thumbs,
 }
 
 struct Icon {
@@ -30,8 +34,8 @@ struct Icon {
 }
 
 impl Icons {
-    pub fn new(requests: Requests) -> Icons {
-        Icons { requests, dark: cur().dark, known: HashMap::new() }
+    pub fn new(requests: Requests, thumbs: Thumbs) -> Icons {
+        Icons { requests, dark: cur().dark, known: HashMap::new(), thumbs }
     }
 
     /// The first of `names` that a theme has, `px` pixels a side; None until the worker has loaded
@@ -70,6 +74,23 @@ impl Icons {
         match self.get(ui.ctx(), names, (square.width() * scale).round() as u32) {
             Some(texture) => drop(ui.painter().image(texture, square, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE)),
             None => icon_in(ui.painter(), square, folder, ink),
+        }
+    }
+
+    /// Paints an entry's thumbnail in the middle of `room`, in its own shape and no larger than it
+    /// is; false if it has none, or none yet.
+    pub fn thumbnail(&mut self, ui: &egui::Ui, e: &Entry, room: Rect) -> bool {
+        let scale = ui.ctx().pixels_per_point();
+        let Some(picture) = self.thumbs.get(e, &mime::of(e), (room.size().max_elem() * scale).round() as u32) else { return false };
+        let rect = Rect::from_center_size(room.center(), fit(picture.size / scale, room.size())).round_to_pixels(scale);
+        ui.painter().image(picture.id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        true
+    }
+
+    /// Paints an entry in `square`: its thumbnail, or else its icon.
+    pub fn entry(&mut self, ui: &egui::Ui, e: &Entry, square: Rect, ink: Color32) {
+        if !self.thumbnail(ui, e, square) {
+            self.paint(ui, &of(e), square, e.kind == Kind::Folder, ink);
         }
     }
 }
@@ -122,8 +143,8 @@ mod tests {
     fn an_icon_is_asked_for_once_and_not_all_are_kept() {
         let ctx = egui::Context::default();
         let nowhere = std::path::PathBuf::from("/nonexistent");
-        let (requests, replies) = crate::worker::spawn(ctx.clone(), rustop_common::dialog::files::Roots { home: nowhere.clone(), config: nowhere.clone(), state: nowhere });
-        let mut icons = Icons::new(requests);
+        let (requests, replies) = crate::worker::spawn(ctx.clone(), rustop_common::dialog::files::Roots { home: nowhere.clone(), config: nowhere.clone(), state: nowhere.clone() });
+        let mut icons = Icons::new(requests, Thumbs::new(ctx.clone(), nowhere, &Default::default()));
         let get = |icons: &mut Icons, name: &str, px| icons.get(&ctx, &[format!("/nonexistent/{name}")], px);
         assert_eq!([get(&mut icons, "a", 16), get(&mut icons, "a", 16), get(&mut icons, "a", 32)], [None; 3]);
         for px in [16, 32] {

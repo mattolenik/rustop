@@ -4,12 +4,15 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::io::Read;
 use std::mem::discriminant;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui;
 use rustop_common::icons;
+use rustop_common::dialog::picture;
 use rustop_common::dialog::files::{Model, Roots, Sidebar, bookmark, edit_bookmarks, find, places, sidebar};
 
 use crate::entry::{self, Entry, Kind};
@@ -37,6 +40,8 @@ pub enum Req {
     Locate(PathBuf),
     /// The folders in a folder.
     Folders(PathBuf),
+    /// What the preview pane says of a file or folder beyond what is listed.
+    Preview(PathBuf),
     Sidebar,
     Bookmarks(Edit),
 }
@@ -75,9 +80,67 @@ pub enum Reply {
     Located(PathBuf, Found),
     /// The folders in this one, by name.
     Folders(PathBuf, Result<Vec<Entry>, String>),
+    Previewed(PathBuf, Facts),
     Sidebar(Sidebar),
     /// The bookmarks could not be changed.
     Failed(String),
+}
+
+/// Of a file: how it begins, if it is text, and a picture's size. Of a folder: how many entries it
+/// has, and the bytes free on its volume.
+#[derive(Debug, Default, PartialEq)]
+pub struct Facts {
+    pub text: Option<String>,
+    pub pixels: Option<[u32; 2]>,
+    pub items: Option<u64>,
+    pub free: Option<u64>,
+}
+
+/// So much of a text is shown.
+const START: u64 = 4096;
+
+fn facts(path: &Path) -> Facts {
+    let Ok(meta) = std::fs::metadata(path) else { return Facts::default() };
+    if meta.is_dir() {
+        return Facts { items: entry::count(path), free: free(path), ..Facts::default() };
+    }
+    // Reading a pipe or a device could go on for ever.
+    if !meta.is_file() {
+        return Facts::default();
+    }
+    let mime = path.file_name().and_then(|name| mime::Db::system().of_name(name)).unwrap_or_default();
+    if mime.starts_with("image/") {
+        // An svg has no size of its own here. (`f32` has every whole number that a side can be.)
+        let pixels = (mime != "image/svg+xml").then(|| picture::size(path, u32::MAX).ok()).flatten();
+        return Facts { pixels: pixels.map(|size| size.map(|side| side.round() as u32)), ..Facts::default() };
+    }
+    let mut head = Vec::new();
+    let read = std::fs::File::open(path).and_then(|file| file.take(START).read_to_end(&mut head));
+    let text = match mime::sniff(&head) {
+        "text/plain" | "application/x-shellscript" => true,
+        // By its name a video (`.ts`) can be a text.
+        "application/octet-stream" => mime.starts_with("text/") && !head.contains(&0),
+        _ => false,
+    };
+    Facts { text: (read.is_ok() && text).then(|| start_of(&head)), ..Facts::default() }
+}
+
+/// As it can be drawn: without a letter cut in half at the end, and without control characters.
+fn start_of(head: &[u8]) -> String {
+    let whole = match std::str::from_utf8(head) {
+        Err(e) if e.error_len().is_none() => &head[..e.valid_up_to()],
+        _ => head,
+    };
+    String::from_utf8_lossy(whole).replace(|c: char| c.is_control() && c != '\n' && c != '\t', "")
+}
+
+/// The bytes the user can still write to the volume a folder is on.
+fn free(folder: &Path) -> Option<u64> {
+    let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    let mut volume = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: a C string that outlives the call, and room for the answer, which is read only if it was written.
+    let volume = unsafe { (libc::statvfs(folder.as_ptr(), volume.as_mut_ptr()) == 0).then(|| volume.assume_init()) }?;
+    Some(volume.f_bavail * volume.f_frsize)
 }
 
 /// The way to the threads.
@@ -87,6 +150,7 @@ pub struct Requests {
     first: Sender<Req>,
     counts: Sender<Req>,
     types: Sender<Req>,
+    previews: Sender<Req>,
 }
 
 impl Requests {
@@ -94,6 +158,7 @@ impl Requests {
         let to = match &req {
             Req::Count(..) | Req::Uncount(_) => &self.counts,
             Req::Describe(_) | Req::Icon(..) => &self.types,
+            Req::Preview(_) => &self.previews,
             _ => &self.first,
         };
         if let Req::List(pane, _) = &req {
@@ -116,7 +181,7 @@ fn start(ctx: egui::Context, roots: Roots, answer: fn(Req, &Roots) -> Vec<Reply>
         std::thread::spawn(move || serve(&ctx, &waiting, &replies, |req| answer(req, &roots)));
         requests
     };
-    (Requests { first: thread(), counts: thread(), types: thread() }, replies)
+    (Requests { first: thread(), counts: thread(), types: thread(), previews: thread() }, replies)
 }
 
 /// Answers until the window is gone.
@@ -190,6 +255,11 @@ fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
                 entries
             });
             vec![Reply::Folders(dir, folders)]
+        }
+        Req::Preview(path) => {
+            // As with an icon: a picture that makes the decoder panic.
+            let facts = std::panic::catch_unwind(|| facts(&path)).unwrap_or_default();
+            vec![Reply::Previewed(path, facts)]
         }
         Req::Sidebar => vec![Reply::Sidebar(sidebar(roots))],
         Req::Bookmarks(edit) => {
@@ -360,6 +430,28 @@ mod tests {
         std::fs::create_dir(dir.join(".hidden")).unwrap();
         let Reply::Folders(of, Ok(folders)) = ask(Req::Folders(dir.clone())) else { panic!("no folders") };
         assert_eq!((of, folders.iter().map(|e| (e.name.to_str().unwrap(), e.hidden)).collect::<Vec<_>>()), (dir.clone(), vec![(".hidden", true), ("Other", false), ("sub", false)]));
+
+        // The preview: a text's start, a picture's size, a folder's count and its volume.
+        let about = |name: &str| match ask(Req::Preview(dir.join(name))) {
+            Reply::Previewed(path, facts) if path == dir.join(name) => facts,
+            _ => panic!("no facts"),
+        };
+        let text = |text: &str| Facts { text: Some(text.into()), ..Facts::default() };
+        std::fs::write(dir.join("t.rs"), format!("a\r\n\tb{}ü", "x".repeat(4090))).unwrap(); // the ü is cut in half
+        assert_eq!(about("t.rs"), text(&format!("a\n\tb{}", "x".repeat(4090))));
+        std::fs::write(dir.join("script"), "#!/bin/sh").unwrap();
+        assert_eq!(about("script"), text("#!/bin/sh"));
+        std::fs::write(dir.join("latin.txt"), b"gr\xfc\xdfe\x01").unwrap();
+        assert_eq!(about("latin.txt"), text("gr\u{fffd}\u{fffd}e"));
+        std::fs::write(dir.join("video.ts"), b"G\0\x11").unwrap();
+        std::fs::write(dir.join("p.pdf"), "%PDF-1.7").unwrap();
+        for none in ["video.ts", "p.pdf", "a", "missing", "i.svg"] {
+            assert_eq!(about(none), Facts::default(), "{none}");
+        }
+        crate::thumbs::write(&dir.join("p.png"), &egui::ColorImage::filled([30, 20], egui::Color32::RED), &crate::thumbs::Meta { uri: String::new(), mtime: 0, size: None }).unwrap();
+        assert_eq!(about("p.png").pixels, Some([30, 20]));
+        let folder = about("sub");
+        assert_eq!((folder.items, folder.free.is_some(), folder.text), (Some(2), true, None));
 
         // Bookmarks: every edit answers with the sidebar as it is then.
         let edit = |edit| match ask(Req::Bookmarks(edit)) {

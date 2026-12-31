@@ -18,6 +18,7 @@ mod pane;
 mod place;
 mod settings;
 mod tabs;
+mod thumbs;
 #[allow(dead_code)]
 mod rename;
 #[allow(dead_code)]

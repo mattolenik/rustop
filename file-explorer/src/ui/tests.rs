@@ -48,7 +48,7 @@ impl Window {
         let home = dir.join("home");
         let launch = crate::args::parse(args.iter().map(OsString::from), &home);
         let roots = Roots { home: home.clone(), config: dir.join("config"), state: dir.join("state") };
-        let app = App::with(egui::Context::default(), roots, launch);
+        let app = App::with(egui::Context::default(), roots, dir.join("cache"), launch);
         app.ctx.enable_accesskit();
         let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), asked: Vec::new(), labels: Vec::new(), _dir: Dir(dir) };
         window.settle();
@@ -423,7 +423,7 @@ fn the_menus() {
     w.run(Cmd::Split);
     w.run(Cmd::ToggleHidden);
     w.run(Cmd::SortBy(crate::order::SortKey::Size));
-    assert_eq!(labels(&menu::main(&w.app)), ["Sort by ▸ 4", "Show hidden files ✓", "Filter…", "-", "New tab", "Split view ·", "Sidebar ✓", "Add to bookmarks", "-", "Select all", "Invert selection", "Select matching… (off)", "-", "Reload"]);
+    assert_eq!(labels(&menu::main(&w.app)), ["Sort by ▸ 4", "Show hidden files ✓", "Filter…", "-", "New tab", "Split view ·", "Sidebar ✓", "Preview pane ·", "Add to bookmarks", "-", "Select all", "Invert selection", "Select matching… (off)", "-", "Reload"]);
     let menu::MenuItem::Sub(_, by) = &menu::main(&w.app)[0] else { panic!("no Sort by") };
     assert_eq!(labels(by), ["Name ·", "Size ✓", "Modified ·", "Kind ·"]);
 
@@ -1086,4 +1086,58 @@ fn a_filter_taken_away_has_the_kinds_described() {
         w.press(NONE, Key::Backspace);
     }
     assert_eq!((w.names().len(), w.app.described.contains(&png)), (4, true));
+}
+
+#[test]
+fn the_preview_follows_the_selection() {
+    const NONE: Modifiers = Modifiers::NONE;
+    let mut w = Window::new("preview", &[]);
+    w.size = vec2(1000.0, 600.0);
+    fs::write(w.home.join("a.txt"), "how it begins").unwrap();
+    crate::thumbs::write(&w.home.join("p.png"), &egui::ColorImage::filled([300, 200], egui::Color32::RED), &crate::thumbs::Meta { uri: String::new(), mtime: 0, size: None }).unwrap();
+    std::os::unix::fs::symlink("a.txt", w.home.join("z")).unwrap();
+    w.wait(|app| app.tabs.pane().entries().len() == 4 && app.tabs.pane().entries()[1].size == 13);
+    // The lines once the worker has answered; `with` is in the last of them to come.
+    let lines = |w: &mut Window, with: &str| {
+        for _ in 0..1000 {
+            w.draw(Vec::new(), NONE);
+            let pane = w.app.tabs.pane();
+            let (name, lines) = w.app.preview.lines(pane, &pane.selected(), "Home");
+            let lines: Vec<String> = lines.into_iter().filter(|line| !line.starts_with("Modified") && !line.starts_with("Created")).collect();
+            if lines.iter().any(|line| line.contains(with)) {
+                return format!("{name}: {}", lines.join(", "));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no {with}");
+    };
+    let view = |w: &mut Window| {
+        w.draw(Vec::new(), NONE);
+        w.app.panes[0].width()
+    };
+    let wide = view(&mut w);
+    w.press(NONE, Key::F11);
+    assert_eq!(view(&mut w), wide - preview::width(1000.0));
+    assert!(lines(&mut w, "free").starts_with("Home: 4 items, "));
+    let select = |w: &mut Window, i: usize| w.app.tabs.pane_mut().click(i, Default::default());
+    select(&mut w, 0);
+    assert_eq!(lines(&mut w, "items"), "sub: Folder · 3 items");
+    select(&mut w, 1);
+    assert!(lines(&mut w, "13 B").starts_with("a.txt: "));
+    select(&mut w, 2);
+    assert!(lines(&mut w, "pixels").ends_with(", 300 × 200 pixels"));
+    select(&mut w, 3);
+    assert!(lines(&mut w, "Points").ends_with("Points to a.txt"));
+    w.press(Modifiers::CTRL, Key::A);
+    assert!(w.app.preview.follow(w.app.tabs.pane(), &w.app.tabs.pane().selected()).is_none());
+    // The folder has no size, the link its own.
+    assert!(lines(&mut w, "B").starts_with("4 items: "));
+    // Remembered, but not drawn where there is no room.
+    w.size.x = 899.0;
+    let narrow = view(&mut w);
+    assert!(w.app.state.preview);
+    w.press(Modifiers::ALT, Key::P);
+    assert_eq!((view(&mut w), w.app.state.preview), (narrow, false));
+    // The thumbnails went to the cache of its own.
+    assert!(w.home.parent().unwrap().join("cache/thumbnails/normal").is_dir());
 }

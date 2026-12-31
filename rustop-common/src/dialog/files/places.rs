@@ -118,11 +118,13 @@ pub fn mounts(mountinfo: &str) -> impl Iterator<Item = (PathBuf, &str)> {
     })
 }
 
+/// The types of file systems that are another computer's.
+pub const NETWORK: [&str; 5] = ["cifs", "nfs", "nfs4", "sshfs", "fuse.sshfs"];
+
 /// Mounted volumes a user expects to see, from the text of /proc/self/mountinfo:
 /// mount points under /run/media, /media and /mnt, and file systems of type cifs, nfs, nfs4, sshfs (fuse.sshfs).
 pub fn devices(mountinfo: &str) -> Vec<Place> {
     const PSEUDO: [&str; 8] = ["autofs", "proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "ramfs", "overlay"];
-    const NETWORK: [&str; 5] = ["cifs", "nfs", "nfs4", "sshfs", "fuse.sshfs"];
     let mut found: Vec<Place> = Vec::new();
     for (path, kind) in mounts(mountinfo) {
         let removable = ["/run/media", "/media", "/mnt"].iter().any(|base| path.starts_with(base) && path != Path::new(base));

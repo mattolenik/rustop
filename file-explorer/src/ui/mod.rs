@@ -5,6 +5,7 @@ mod grid;
 mod items;
 mod list;
 mod menu;
+mod preview;
 mod sidebar;
 mod status;
 mod tabs;
@@ -30,6 +31,7 @@ use crate::pane::{self, Pane, Scroll, View};
 use crate::place::Place;
 use crate::settings::{self, Saver, Settings, State};
 use crate::tabs::Tabs;
+use crate::thumbs::Thumbs;
 use crate::watch::Watcher;
 use crate::worker::{self, Edit, Found, Reply, Req, Requests};
 
@@ -72,6 +74,7 @@ pub struct App {
     /// What a crumb's menu shows.
     inside: Option<toolbar::FoldersIn>,
     sidebar: sidebar::Sidebar,
+    preview: preview::Preview,
     /// How the window is left, and what of that the saver has.
     state: State,
     saved: State,
@@ -98,10 +101,11 @@ impl App {
         // Font, visuals, and a repaint on every theme change. Once per process.
         rustop_common::init(&cc.egui_ctx);
         let roots = Roots { home: rustop_common::home_dir(), config: rustop_common::config_dir(), state: rustop_common::state_dir() };
-        App::with(cc.egui_ctx.clone(), roots, launch)
+        App::with(cc.egui_ctx.clone(), roots, rustop_common::cache_dir(), launch)
     }
 
-    fn with(ctx: egui::Context, roots: Roots, launch: Launch) -> App {
+    /// `cache` is where the thumbnails are.
+    fn with(ctx: egui::Context, roots: Roots, cache: PathBuf, launch: Launch) -> App {
         // Ctrl with +, − and 0 are the icons' size, not egui's zoom of the whole window.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let settings = Settings::load(&roots.config);
@@ -146,7 +150,8 @@ impl App {
         tabs.activate(0);
 
         let saver = Saver::new(roots.state.clone());
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons: textures::Icons::new(requests.clone()), requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed };
+        let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed };
         app.ask(Req::Sidebar); // first: a folder can take long
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
@@ -267,6 +272,7 @@ impl App {
                 self.elsewhere();
             }
             Cmd::ToggleSidebar => self.state.sidebar = !self.state.sidebar,
+            Cmd::TogglePreview => self.state.preview = !self.state.preview,
             Cmd::Bookmark => {
                 let folder = self.chosen_folder().or_else(|| self.tabs.pane().place().folder().map(Path::to_owned));
                 if let Some(folder) = folder {
@@ -498,6 +504,7 @@ impl App {
                         inside.folders = Some(folders);
                     }
                 }
+                Reply::Previewed(path, facts) => self.preview.found(&path, facts),
                 Reply::Sidebar(listed) => self.sidebar.listed = listed,
                 Reply::Failed(error) => self.say(error),
             }
@@ -699,6 +706,27 @@ impl App {
         rest.with_min_x(rest.left() + 3.0)
     }
 
+    /// The preview in the right of `area`, unless it is hidden or the window is too narrow. What is left for the panes.
+    fn previewed(&mut self, ui: &mut egui::Ui, area: Rect, window: f32) -> Rect {
+        if !self.state.preview || window < preview::NARROW {
+            self.preview = Default::default(); // read anew when it is there again
+            return area;
+        }
+        let pane = self.tabs.pane();
+        let selected = pane.selected();
+        let kind = selected.first().map(|&i| mime::of(&pane.entries()[i]));
+        if let Some(path) = self.preview.follow(pane, &selected) {
+            self.ask(Req::Preview(path));
+        }
+        self.describe(kind);
+        let (rest, side) = area.split_left_right_at_x(area.right() - preview::width(window));
+        let pane = self.tabs.pane();
+        let title = title(pane.place(), &self.roots.home);
+        part(ui, "preview", side.shrink(MARGIN), |ui| self.preview.show(ui, pane, &selected, &title, &mut self.icons));
+        ui.painter().vline(side.left(), side.y_range(), Stroke::new(1.0, cur().surface));
+        rest
+    }
+
     /// Has the saver write how the window is now, if that is not what it has.
     fn remember(&mut self) {
         let tabs = &self.tabs;
@@ -762,6 +790,8 @@ impl App {
             let (middle, bottom) = rest.split_top_bottom_at_y((rest.bottom() - status::HEIGHT).max(rest.top()));
             part(ui, "toolbar", top.shrink2(vec2(MARGIN, PAD)), |ui| toolbar::show(ui, self.tabs.pane(), &self.roots.home, &mut self.location, &mut self.inside, &more, &mut cmds));
             let area = self.side(ui, middle, &mut cmds);
+            // Before the panes, so that its thumbnail is the first to be made.
+            let area = self.previewed(ui, area, all.width());
             self.panes(ui, area, &mut cmds);
             ui.painter().hline(all.x_range(), middle.top(), line);
             ui.painter().hline(all.x_range(), middle.bottom(), line);
@@ -782,6 +812,7 @@ impl App {
             ui.ctx().request_repaint(); // what they change was drawn before
         }
         cmds.into_iter().for_each(|cmd| self.run(cmd));
+        self.icons.thumbs.frame_done();
         self.remember();
     }
 }

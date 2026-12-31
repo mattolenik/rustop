@@ -8,7 +8,7 @@ use rustop_common::cur;
 use rustop_common::dialog::list::{cell, row_height};
 
 use super::items::{self, Area, Drawn};
-use super::textures::{self, Icons};
+use super::textures::Icons;
 use crate::cmd::Cmd;
 use crate::entry::Kind;
 use crate::pane::{Pane, Row, Scroll, ZOOMS};
@@ -112,7 +112,7 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
                 let side = size.min(tile.width() - 2.0 * PAD);
                 let square = Rect::from_min_size(pos2(tile.center().x - side / 2.0, tile.top() + PAD), vec2(side, side));
                 let folder = e.kind == Kind::Folder;
-                icons.paint(ui, &textures::of(e), square, folder, t.on(fill, if folder { t.accent } else { t.subtle }));
+                icons.entry(ui, e, square, t.on(fill, if folder { t.accent } else { t.subtle }));
                 let name = e.name.to_string_lossy();
                 let (galley, whole) = label(ui, &name, tile.width() - 2.0 * PAD, t.on(fill, t.text));
                 let at = pos2(tile.center().x, square.bottom() + GAP);

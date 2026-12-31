@@ -64,6 +64,7 @@ pub fn main(app: &App) -> Vec<MenuItem> {
         item("New tab", Cmd::NewTab),
         switch(app.tabs.other().is_some(), "Split view", Cmd::Split),
         switch(app.state.sidebar, "Sidebar", Cmd::ToggleSidebar),
+        switch(app.state.preview, "Preview pane", Cmd::TogglePreview),
         item("Add to bookmarks", Cmd::Bookmark),
         MenuItem::Separator,
         item("Select all", Cmd::SelectAll),

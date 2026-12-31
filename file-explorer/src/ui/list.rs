@@ -10,7 +10,7 @@ use rustop_common::dialog::list::{cell, header, row_height};
 
 use super::items::{self, Area, Drawn};
 use super::menu::{self, MenuItem};
-use super::textures::{self, Icons};
+use super::textures::Icons;
 use crate::cmd::Cmd;
 use crate::entry::{self, Entry, Kind};
 use crate::mime;
@@ -342,7 +342,7 @@ fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: 
     let first = cells[0];
     let ink = if folder { t.accent } else if selected { t.text } else { t.subtle };
     let square = Rect::from_min_size(pos2(first.left(), first.center().y - side / 2.0), vec2(side, side));
-    icons.paint(ui, &textures::of(e), square, folder, t.on(fill, ink));
+    icons.entry(ui, e, square, t.on(fill, ink));
     let (drawn, elided) = cell(ui, first.with_min_x((square.right() + GAP).min(first.right())), &name, t.on(fill, t.text), false);
     for (((column, _), text), rect) in layout.columns.iter().zip(texts).zip(&cells[1..]) {
         cell(ui, *rect, text, t.on(fill, t.subtle), column.key == SortKey::Size);

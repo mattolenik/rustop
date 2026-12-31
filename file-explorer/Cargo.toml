@@ -15,6 +15,9 @@ raw-window-handle = "0.6"
 libc = "0.2"
 # Files on the clipboard: egui's own holds only text.
 wl-clipboard-rs = "0.9"
+# The shared thumbnails: their text fields, which `image` cannot write, and their names.
+png = "0.18"
+md5 = "0.8"
 
 [dev-dependencies]
 # examples/drive.rs: the virtual pointer and keyboard that tests on the off-screen sway are driven with.

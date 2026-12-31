@@ -59,6 +59,7 @@ pub enum Cmd {
     /// Gives the focus to the other pane.
     OtherPane,
     ToggleSidebar,
+    TogglePreview,
     /// The selected folder, or the one shown, among the bookmarks.
     Bookmark,
     /// A bookmark's name becomes a text field.
@@ -120,6 +121,7 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (PLAIN, Key::F3) => Cmd::Split,
         (PLAIN, Key::F6) => Cmd::OtherPane,
         (PLAIN, Key::F9) => Cmd::ToggleSidebar,
+        (PLAIN, Key::F11) | (ALT, Key::P) => Cmd::TogglePreview,
         (CTRL, Key::D) => Cmd::Bookmark,
         (CTRL, Key::Q) => Cmd::Quit,
         (PLAIN, Key::Escape) => Cmd::Escape,
@@ -190,6 +192,8 @@ mod tests {
             (Key::D, CTRL, false, false),
             (Key::Q, CTRL, false, false),
             (Key::F6, NONE, false, false),
+            (Key::F11, NONE, false, false),
+            (Key::P, ALT, false, false),
         ] {
             assert_eq!((for_widget(key, mods, true), for_widget(key, mods, false)), (field, button), "{key:?} {mods:?}");
         }
@@ -234,6 +238,8 @@ mod tests {
             (Key::F3, NONE, Cmd::Split),
             (Key::F6, NONE, Cmd::OtherPane),
             (Key::F9, NONE, Cmd::ToggleSidebar),
+            (Key::F11, NONE, Cmd::TogglePreview),
+            (Key::P, ALT, Cmd::TogglePreview),
             (Key::D, CTRL, Cmd::Bookmark),
             (Key::Q, CTRL, Cmd::Quit),
             (Key::Escape, NONE, Cmd::Escape),

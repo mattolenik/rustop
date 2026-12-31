@@ -1,4 +1,5 @@
 //! Run a command with a time limit.
+use std::ffi::OsStr;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -7,9 +8,10 @@ use std::time::{Duration, Instant};
 /// Runs `argv` with C-locale messages, so its output reads the same on every machine, and
 /// kills it at `limit`. Stdout on success. `Err` is "timed out" or the command's last line
 /// of output.
-pub fn run(argv: &[&str], limit: Duration) -> Result<String, String> {
+pub fn run(argv: &[impl AsRef<OsStr>], limit: Duration) -> Result<String, String> {
     let deadline = Instant::now() + limit;
-    let mut child = Command::new(argv[0])
+    let name = argv[0].as_ref().display();
+    let mut child = Command::new(&argv[0])
         .args(&argv[1..])
         .env("LC_MESSAGES", "C")
         .env("LANGUAGE", "C")
@@ -19,7 +21,7 @@ pub fn run(argv: &[&str], limit: Duration) -> Result<String, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("{}: {e}", argv[0]))?;
+        .map_err(|e| format!("{name}: {e}"))?;
     // Readers report over a channel, so a grandchild holding a pipe open can't outlast the limit.
     let (tx, rx) = mpsc::channel();
     let pipes: [Option<Box<dyn Read + Send>>; 2] =
@@ -61,7 +63,7 @@ pub fn run(argv: &[&str], limit: Duration) -> Result<String, String> {
     if status.success() {
         return Ok(stdout);
     }
-    Err(last_line(&stderr).or_else(|| last_line(&stdout)).unwrap_or_else(|| format!("{} failed", argv[0])))
+    Err(last_line(&stderr).or_else(|| last_line(&stdout)).unwrap_or_else(|| format!("{name} failed")))
 }
 
 /// The line tagged `ERROR]` (sunsetr's style), else the last line with any text; no ANSI colour escapes.

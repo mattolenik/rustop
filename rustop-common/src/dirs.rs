@@ -37,6 +37,11 @@ pub fn data_dir() -> PathBuf {
     under_home("XDG_DATA_HOME", ".local/share")
 }
 
+/// `$XDG_CACHE_HOME`, or `~/.cache`.
+pub fn cache_dir() -> PathBuf {
+    under_home("XDG_CACHE_HOME", ".cache")
+}
+
 /// Replaces `path` by writing a temporary file beside it and renaming that, so a reader
 /// never sees half a file; creates the folder if needed.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {

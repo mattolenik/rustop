@@ -120,7 +120,6 @@ impl Db {
 }
 
 /// The type of a file by its first bytes: a few signatures, else text or not.
-#[allow(dead_code)] // reading a file for its type is for the tasks that open or preview one
 pub fn sniff(head: &[u8]) -> &'static str {
     const SIGNATURES: [(&[u8], &str); 8] = [
         (b"#!", "application/x-shellscript"),

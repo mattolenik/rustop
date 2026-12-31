@@ -1,0 +1,134 @@
+//! The pane at the right: what is selected, large, and its facts; with nothing selected the folder's.
+
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime};
+
+use eframe::egui::{self, FontId, Label, RichText, ScrollArea, vec2};
+use rustop_common::cur;
+use rustop_common::dialog::files::{bytes_text, date_text, items_text, unix_seconds};
+
+use super::status;
+use super::textures::{self, Icons};
+use crate::entry::{Entry, Kind};
+use crate::pane::Pane;
+use crate::worker::Facts;
+
+/// A narrower window has no preview.
+pub const NARROW: f32 = 900.0;
+/// The icon's side, where there is no picture.
+const ICON: f32 = 96.0;
+/// How much of the pane's height is for the picture or the text.
+const UPPER: f32 = 0.55;
+
+/// How wide the pane is in a window of this width.
+pub fn width(window: f32) -> f32 {
+    (window * 0.24).round().clamp(240.0, 420.0)
+}
+
+/// What the worker found out about what is shown.
+#[derive(Default)]
+pub struct Preview {
+    /// The path, and the listing it was asked with: a folder that is read again has its facts read again.
+    asked: Option<(PathBuf, Instant)>,
+    facts: Option<Facts>,
+}
+
+/// The one entry that is selected. `selected` is everywhere `Pane::selected`, which is asked once a frame.
+fn chosen<'a>(pane: &'a Pane, selected: &[usize]) -> Option<&'a Entry> {
+    match selected {
+        [i] => Some(&pane.entries()[*i]),
+        _ => None,
+    }
+}
+
+impl Preview {
+    /// The path to ask the worker about, if it is another one than before.
+    pub fn follow(&mut self, pane: &Pane, selected: &[usize]) -> Option<PathBuf> {
+        let path = if selected.len() > 1 { None } else { chosen(pane, selected).map(|e| e.path.as_path()).or(pane.place().folder()) };
+        let Some(path) = path else {
+            *self = Preview::default();
+            return None;
+        };
+        if self.asked.as_ref().is_some_and(|(was, when)| was == path && *when == pane.asked) {
+            return None;
+        }
+        if self.asked.as_ref().is_none_or(|(was, _)| was != path) {
+            self.facts = None;
+        }
+        self.asked = Some((path.into(), pane.asked));
+        Some(path.into())
+    }
+
+    /// The worker's answer; dropped if something else is shown by now.
+    pub fn found(&mut self, path: &PathBuf, facts: Facts) {
+        if self.asked.as_ref().is_some_and(|(asked, _)| asked == path) {
+            self.facts = Some(facts);
+        }
+    }
+
+    /// The name, and the lines under it.
+    pub fn lines(&self, pane: &Pane, selected: &[usize], title: &str) -> (String, Vec<String>) {
+        let facts = self.facts.as_ref();
+        if selected.len() > 1 {
+            return (items_text(selected.len() as u64), status::files_size(pane, selected).into_iter().collect());
+        }
+        let Some(e) = chosen(pane, selected) else {
+            let items = (!pane.loading() && pane.error().is_none()).then(|| items_text(pane.entries().len() as u64));
+            let free = facts.and_then(|f| f.free).map(|free| format!("{} free", bytes_text(free)));
+            return (title.into(), items.into_iter().chain(free).collect());
+        };
+        let size = match e.kind {
+            Kind::Folder => facts.and_then(|f| f.items).map(items_text),
+            // A link's own is that of the path in it.
+            Kind::File if e.link.is_none() => Some(bytes_text(e.size)),
+            _ => None,
+        };
+        let now = unix_seconds(SystemTime::now());
+        let date = |what: &str, at: Option<SystemTime>| at.map(|at| format!("{what} {}", date_text(unix_seconds(at), now)));
+        let mut lines = vec![std::iter::once(pane.kind(e)).chain(size).collect::<Vec<_>>().join(" · ")];
+        lines.extend(facts.and_then(|f| f.pixels).map(|[w, h]| format!("{w} × {h} pixels")));
+        lines.extend(date("Modified", e.modified));
+        lines.extend(date("Created", e.created));
+        lines.extend(e.link.as_ref().map(|to| format!("Points to {}", to.display())));
+        (e.name.to_string_lossy().into_owned(), lines)
+    }
+
+    /// `title` is what the folder is called.
+    pub fn show(&self, ui: &mut egui::Ui, pane: &Pane, selected: &[usize], title: &str, icons: &mut Icons) {
+        let t = cur();
+        let most = vec2(ui.available_width(), (ui.available_height() * UPPER).min(ui.available_width()));
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if selected.len() < 2 {
+                self.picture(ui, pane, chosen(pane, selected), most, icons);
+                ui.add_space(10.0);
+            }
+            let (name, lines) = self.lines(pane, selected, title);
+            ui.add(Label::new(RichText::new(name).color(t.text)).wrap());
+            ui.add_space(2.0);
+            for line in lines {
+                ui.add(Label::new(RichText::new(line).size(12.0).color(t.subtle)).wrap());
+            }
+        });
+    }
+
+    /// The start of a text, else the thumbnail, else the icon.
+    fn picture(&self, ui: &mut egui::Ui, pane: &Pane, chosen: Option<&Entry>, most: egui::Vec2, icons: &mut Icons) {
+        let t = cur();
+        let (rect, _) = ui.allocate_exact_size(most, egui::Sense::hover());
+        if let Some(text) = self.facts.as_ref().and_then(|facts| facts.text.as_ref()) {
+            ui.painter().rect_filled(rect, 5.0, t.surface);
+            let inside = rect.shrink(8.0);
+            let galley = ui.painter().layout(text.clone(), FontId::monospace(11.0), t.on(t.surface, t.text), inside.width());
+            ui.painter().with_clip_rect(inside.intersect(ui.clip_rect())).galley(inside.min, galley, t.text);
+            return;
+        }
+        let square = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(ICON.min(rect.size().min_elem())));
+        match chosen {
+            Some(e) if icons.thumbnail(ui, e, rect) => {}
+            // Not before it is known that there is no text to show.
+            Some(e) if self.facts.is_some() => icons.paint(ui, &textures::of(e), square, e.kind == Kind::Folder, if e.kind == Kind::Folder { t.accent } else { t.subtle }),
+            Some(_) => {}
+            None => icons.paint(ui, &pane.place().folder().map_or_else(|| vec!["folder".into()], textures::folder_icon), square, true, t.accent),
+        }
+    }
+}

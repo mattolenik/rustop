@@ -9,6 +9,12 @@ use crate::pane::Pane;
 /// The row's height.
 pub const HEIGHT: f32 = 26.0;
 
+/// The size of the files among these entries; None if there are only folders.
+pub fn files_size(pane: &Pane, chosen: &[usize]) -> Option<String> {
+    let files: Vec<u64> = chosen.iter().map(|&i| &pane.entries()[i]).filter(|e| e.kind == Kind::File).map(|e| e.size).collect();
+    (!files.is_empty()).then(|| bytes_text(files.iter().sum()))
+}
+
 /// "24 items", or "24 items · 3 selected, 4.1 MB": the size is the selected files', since what is
 /// in a folder is not known.
 pub fn text(pane: &Pane) -> String {
@@ -20,8 +26,7 @@ pub fn text(pane: &Pane) -> String {
     if chosen.is_empty() {
         return all;
     }
-    let files: Vec<u64> = chosen.iter().map(|&i| &pane.entries()[i]).filter(|e| e.kind == Kind::File).map(|e| e.size).collect();
-    let size = if files.is_empty() { String::new() } else { format!(", {}", bytes_text(files.iter().sum())) };
+    let size = files_size(pane, &chosen).map(|size| format!(", {size}")).unwrap_or_default();
     format!("{all} · {} selected{size}", chosen.len())
 }
 

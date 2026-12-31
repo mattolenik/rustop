@@ -261,3 +261,34 @@ Limits
 Measured off screen, release build: 100 MB with 2 000 files after all five zooms and scrolling, 107 MB with the window 5120 px wide; 0.0 % idle. 200 000 entries grouped by the types' names: 1.0 s on the UI's thread, twice what the extensions take (Task 1's limit).
 
 Not checked: Location, From and Deleted on screen (no such place is built yet; a test has them); a touchpad; a screen scaled other than 1; a mount that hangs (a test stands in for it).
+
+## Task 6: Thumbnails and the preview pane
+
+Decisions
+- **`;` is escaped in a thumbnail's URI** (`%3B`), against the plan's list: `GLib.filename_to_uri` and `Gio.File.get_uri` do so, and the names are only shared if they agree. (Qt leaves it: a file with `;` in its name has another thumbnail in KDE.)
+- A thumbnail is named by the path as shown, a link's too, and goes by the target's time and size. `gio info -a 'thumbnail::*'` finds ours and calls them valid, for a video and for a link.
+- **What is no failure** and leaves no fail file: a file that cannot be opened, one over the limit, one on a network mount, one of the cache's own, a type that nothing draws. A picture that the loader cannot read is tried with the thumbnailer for its type before it counts as failed. A file written to meanwhile has nothing stored for it.
+- Fail files have `Thumb::Size` too, so a file that failed half-written and is finished within the same second is tried again.
+- Thumbnailers are read once, from `$XDG_DATA_HOME/thumbnailers` and then `/usr/share/thumbnailers`. Without a `TryExec`, `Exec`'s own program must be there.
+- A thumbnailer writes into `<cache>/thumbnails/.rustop-file-explorer-<pid>.png`; what it wrote is scaled down if it is larger than was asked for.
+- A thumbnail is never drawn larger than it is. The textures have mipmaps: the list draws 128 px at 16 to 32.
+- **The preview** is 24 % of the window wide, 240 to 420 px, and is not dragged. A text is wrapped and cut off at the bottom. A link has no size there (its own is that of the path in it), and an svg no pixels. `thumbnail_limit_mb` counts 1 000 000 bytes.
+- A text is what its first 4 kB are, not only what its name says: `*.ts` is a text type in the database, and mostly a video.
+- The preview's facts are read again with each listing of the folder, on a **fourth worker thread** (`Requests::previews`): a file on a mount that hangs holds up only other previews.
+
+Interfaces beyond the plan, or changed
+- `Thumbs::new(ctx, cache, &Settings)`. **Task 19: make a new `Thumbs` when the thumbnail settings change** (`App::icons.thumbs`); dropping the old one ends its thread. `Thumbs::get` answers a `SizedTexture`.
+- `textures::Icons` owns the `Thumbs`: `Icons::entry(ui, e, square, ink)` paints a thumbnail or else the icon, `Icons::thumbnail(ui, e, room) -> bool` only the thumbnail. Any new view should use them.
+- `App::with(ctx, roots, cache, launch)`; `App::previewed` lays the pane out. `Cmd::TogglePreview` (F11, Alt+P). `Req::Preview(path)`, `Reply::Previewed(path, Facts)`. `worker::free(folder)` is private; Task 16's `free` should replace it. `status::files_size`.
+- `rustop-common`: `run` takes any `&[impl AsRef<OsStr>]`, since a name need not be text; `cache_dir()`; `places::NETWORK`.
+
+Limits
+- A link whose target alone changes keeps its thumbnail until the window is started again: its entry has the link's own time.
+- One size is not made from another in the cache, and while the new size is made after a change of zoom the icon stands in.
+- `run` kills only the thumbnailer itself at the time limit, not programs that it started.
+- A file without an extension has no thumbnail, even if it is a picture: its type goes by the name.
+- A file whose permissions are changed so that it can be read gets its thumbnail in the next window, or once it changes.
+
+Measured off screen, release build, 2 000 JPEGs of 1000 × 750: 114 MB RSS after scrolling through all of them at 64 px, 115 MB after scrolling most of them at 256 px, also 5120 px wide; 0.0 % idle. (The textures, 96 MiB at most, are the graphics driver's and may not be counted in RSS.)
+
+Not checked: a real network mount (a test has the mount table's text); a PDF's thumbnail (no thumbnailer for it is installed here, so it has its icon); the office, exe and glycin thumbnailers; a thumbnailer that runs into the time limit; a screen scaled other than 1; KDE reading our thumbnails.
