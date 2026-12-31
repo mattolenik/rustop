@@ -289,3 +289,120 @@ fn a_click_that_leads_elsewhere_gives_the_name_first() {
     renamed_to(&mut w, "sub/q.txt");
     assert_eq!(w.shown().0, "");
 }
+
+fn look_for(w: &mut Window, text: &str) {
+    let pane = w.app.tabs.pane();
+    w.run(Cmd::SearchFor { pane: pane.id(), from: pane.place().clone(), text: text.into(), contents: false });
+}
+
+/// The paths listed in the pane with the focus, from home on.
+fn paths(app: &App) -> Vec<String> {
+    app.tabs.pane().entries().iter().map(|e| e.path.strip_prefix(&app.roots.home).unwrap().display().to_string()).collect()
+}
+
+#[test]
+fn what_was_moved_beside_another_is_the_one_selected_among_the_results() {
+    let mut w = Window::new("merged-keep-both", &[]);
+    for file in ["one/qq.txt", "two/qq.txt"] {
+        fs::create_dir_all(w.home.join(file).parent().unwrap()).unwrap();
+        fs::write(w.home.join(file), file).unwrap();
+    }
+    look_for(&mut w, "qq");
+    assert_eq!(paths(&w.app), ["one/qq.txt", "two/qq.txt"]);
+    w.app.tabs.pane_mut().click(0, Default::default());
+    w.app.start(Op::Move(vec![(w.home.join("one/qq.txt"), w.home.join("two/qq.txt"))]));
+    asks(&mut w);
+    w.click("Keep both", PointerButton::Primary, NONE);
+    until(&mut w, "it is listed where it is", |app| app.running() == 0 && paths(app) == ["two/qq 2.txt", "two/qq.txt"]);
+    assert_eq!(w.app.tabs.pane().selected_paths(), [w.home.join("two/qq 2.txt")]);
+    // So Delete is of the file that was moved, not of the one that was in its way.
+    w.press(NONE, Key::Delete);
+    until(&mut w, "it is trashed", |app| app.running() == 0 && paths(app) == ["two/qq.txt"]);
+    assert_eq!((fs::read_to_string(w.home.join("two/qq.txt")).unwrap().as_str(), w.home.join("two/qq 2.txt").exists()), ("two/qq.txt", false));
+}
+
+#[test]
+fn what_is_in_a_folder_follows_it_among_the_results() {
+    let mut w = Window::new("merged-folders", &[]);
+    fs::write(w.home.join("sub/subtle.txt"), "").unwrap();
+    look_for(&mut w, "sub");
+    assert_eq!(paths(&w.app), ["sub", "sub/subtle.txt"]);
+    // The folder to the Trash: what was found in it is gone with it. Undo: both are back.
+    select(&mut w, &["sub"]);
+    w.press(NONE, Key::Delete);
+    until(&mut w, "neither is listed", |app| app.running() == 0 && paths(app).is_empty());
+    w.press(CTRL, Key::Z);
+    until(&mut w, "both are listed again", |app| app.running() == 0 && paths(app) == ["sub", "sub/subtle.txt"]);
+    // The folder by another name: what is in it is listed there, and a command on it finds it.
+    w.app.start(Op::Move(vec![(w.home.join("sub"), w.home.join("top"))]));
+    until(&mut w, "both have the new path", |app| app.running() == 0 && paths(app) == ["top", "top/subtle.txt"]);
+    select(&mut w, &["subtle.txt"]);
+    w.press(NONE, Key::Delete);
+    until(&mut w, "it is trashed", |app| app.running() == 0 && paths(app) == ["top"]);
+    assert!(!w.home.join("top/subtle.txt").exists());
+}
+
+#[test]
+fn a_key_that_answers_a_sheet_over_quick_look_does_nothing_else() {
+    let mut w = Window::new("merged-look-keys", &[]);
+    fs::write(w.home.join("sub/a.txt"), "in the way").unwrap();
+    // Tab, until the button so called has the keyboard.
+    let tab_to = |w: &mut Window, label: &str| {
+        let button = w.find(label).unwrap();
+        for _ in 0..8 {
+            w.press(NONE, Key::Tab);
+            let focused = w.app.ctx.memory(|m| m.focused()).and_then(|id| w.app.ctx.read_response(id));
+            if focused.is_some_and(|focused| button.contains(focused.rect.center())) {
+                return;
+            }
+        }
+        panic!("Tab never reaches {label}");
+    };
+    // Space would close Quick Look, and Enter would close it and go into the folder looked at.
+    for key in [Key::Space, Key::Enter] {
+        select(&mut w, &["sub"]);
+        w.press(NONE, Key::Space);
+        assert!(w.app.quick.is_some());
+        w.app.start(Op::Copy(vec![(w.home.join("a.txt"), w.home.join("sub/a.txt"))]));
+        asks(&mut w);
+        tab_to(&mut w, "Skip");
+        w.press(NONE, key);
+        ends(&mut w);
+        assert_eq!((w.app.sheet.is_none(), w.app.quick.is_some(), w.shown()), (true, true, at("", &["sub"])), "{key:?}");
+        w.press(NONE, Key::Escape);
+        assert!(w.app.quick.is_none());
+    }
+}
+
+#[test]
+fn a_name_that_is_refused_and_goes_with_its_place_is_said_why() {
+    let said = |w: &Window| w.app.said.as_ref().map(|(what, _)| what.clone());
+    let mut w = Window::new("merged-refused", &["sub"]);
+    fs::write(w.home.join("sub/g.txt"), "").unwrap();
+    w.wait(|app| app.tabs.pane().entries().len() == 3);
+    let rename = |w: &mut Window| {
+        columns(w);
+        select(w, &["f.txt"]);
+        w.press(NONE, Key::F2);
+        w.draw(Vec::new(), NONE);
+        w.type_text("g");
+    };
+    // The list: a click on a place leads away, and the name that is taken was not given.
+    rename(&mut w);
+    w.click("Home", PointerButton::Primary, NONE);
+    assert_eq!((w.shown().0.as_str(), said(&w).as_deref(), w.home.join("sub/f.txt").is_file()), ("", Some("f.txt was not renamed: “g.txt” is taken"), true));
+    // The columns: a press on a file of another column, with which the name's column goes.
+    w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
+    w.press(CTRL, Key::Num3);
+    rename(&mut w);
+    w.click("a.txt", PointerButton::Primary, NONE);
+    columns(&mut w);
+    assert_eq!((shown_columns(&mut w).as_str(), said(&w).as_deref()), ("[Home:a.txt]", Some("f.txt was not renamed: “g.txt” is taken")));
+    // Given up with Escape, nothing is said.
+    w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
+    rename(&mut w);
+    w.press(NONE, Key::Enter);
+    w.app.said = None;
+    w.press(NONE, Key::Escape);
+    assert_eq!((w.app.tabs.pane().renaming.is_none(), said(&w)), (true, None));
+}

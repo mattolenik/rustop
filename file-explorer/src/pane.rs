@@ -146,9 +146,9 @@ pub struct Pane {
     ordered: SystemTime,
     /// The name of one entry is a text field.
     pub renaming: Option<Renaming>,
-    /// In a place that nothing watches: what a job took away of the entries, each with where it stood among them. Its
-    /// undo brings it back.
-    taken: Vec<(usize, Entry)>,
+    /// In a place that nothing watches: what a job took away of the entries, each with where it stood among them and
+    /// with the path that went, its own or that of a folder it is in. That path being there again brings it back.
+    taken: Vec<(usize, Entry, PathBuf)>,
 }
 
 /// A name being changed in place.
@@ -565,50 +565,59 @@ impl Pane {
     }
 
     /// In a place that nothing watches (a search, Recent): what became of things that a job took from their places
-    /// or put there, each by the path it had. One that is gone is no longer listed; one that has another path is
-    /// listed by that; and one that was taken out so and is there again is listed again, where it stood.
+    /// or put there, each by the path it had. One that is gone is no longer listed, nor is what was in it; one that
+    /// has another path is listed by that, and what is in it under that; and what was taken out so is listed again,
+    /// where it stood, once the thing that went is there again. Paths alone are compared: the disk is not asked here.
     pub fn became(&mut self, changes: &[(PathBuf, Option<Entry>)]) {
         if !matches!(self.place, Place::Search { .. } | Place::Recent) {
             return;
         }
-        // The last said of a path counts.
+        // The last said of a path counts, for all that follows: a move is told of twice if it ended elsewhere than planned.
         let now: HashMap<&Path, Option<&Entry>> = changes.iter().map(|(was, now)| (was.as_path(), now.as_ref())).collect();
-        let is_back = |e: &Entry| now.get(e.path.as_path()).is_some_and(|now| now.is_some_and(|now| now.path == e.path));
-        let is_changed = |e: &Entry| now.get(e.path.as_path()).is_some_and(|now| now.is_none_or(|now| now.path != e.path));
-        if !self.taken.iter().any(|(_, e)| is_back(e)) && !self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).any(is_changed) {
+        let there = |path: &Path| now.get(path).is_some_and(|now| now.is_some_and(|now| now.path == path));
+        // Of a listed path: the thing that went, which is itself or a folder above it, and what that is now.
+        let went = |path: &'_ Path| -> Option<(PathBuf, Option<&Entry>)> {
+            path.ancestors().find_map(|above| now.get(above).filter(|now| now.is_none_or(|now| now.path != above)).map(|now| (above.to_owned(), *now)))
+        };
+        if !self.taken.iter().any(|(_, _, by)| there(by)) && !self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).any(|e| went(&e.path).is_some()) {
             return;
         }
-        let (back, taken): (Vec<_>, Vec<_>) = std::mem::take(&mut self.taken).into_iter().partition(|(_, e)| is_back(e));
+        let (back, taken): (Vec<_>, Vec<_>) = std::mem::take(&mut self.taken).into_iter().partition(|(_, _, by)| there(by));
         self.taken = taken;
         let mut all: Vec<(usize, Entry)> = self.ranks.iter().copied().zip(self.entries.iter().cloned()).chain(self.rest.iter().cloned()).collect();
         all.sort_by_key(|(rank, _)| *rank);
         let mut kept = Vec::with_capacity(all.len());
         let mut moved = false;
         for (rank, e) in all {
-            match now.get(e.path.as_path()) {
-                Some(None) => self.taken.push((rank, e)),
-                Some(Some(new)) if new.path != e.path => {
-                    // When it was used last, in Recent, is not the file's own to tell.
-                    kept.push(Entry { deleted: e.deleted, ..(*new).clone() });
+            match went(&e.path) {
+                None => kept.push(e),
+                Some((by, None)) => {
+                    self.selected.remove(&e.path);
+                    self.taken.push((rank, e, by));
+                }
+                Some((was, Some(new))) => {
+                    let new = match e.path.strip_prefix(&was) {
+                        // In a folder that moved: under the folder's new path.
+                        Ok(rest) if !rest.as_os_str().is_empty() => Entry { path: new.path.join(rest), ..e.clone() },
+                        // When it was used last, in Recent, is not the file's own to tell.
+                        _ => Entry { deleted: e.deleted, ..new.clone() },
+                    };
+                    // Selected it stays, and nothing else is for it.
+                    if self.selected.remove(&e.path) {
+                        self.selected.insert(new.path.clone());
+                    }
+                    kept.push(new);
                     moved = true;
                 }
-                _ => kept.push(e),
             }
         }
-        for (rank, e) in back {
+        for (rank, e, _) in back {
             kept.insert(rank.min(kept.len()), e);
         }
         // One that took the place of another listed one is listed once.
         if moved {
             let mut seen = HashSet::new();
             kept.retain(|e| seen.insert(e.path.clone()));
-        }
-        for (was, now) in changes {
-            if self.selected.remove(was)
-                && let Some(now) = now
-            {
-                self.selected.insert(now.path.clone());
-            }
         }
         self.arrange(Some(kept), false);
     }
@@ -1665,6 +1674,23 @@ mod tests {
         p.loaded(&Place::Recent, Ok(vec![used("b", 3)]));
         p.became(&[(at("z"), Some(used("z", 1)))]);
         assert_eq!(shown(&p), ["b"]);
+        // Told twice of one path, the last counts, for what is selected too: a move that ended beside what was in its way.
+        p.loaded(&Place::Recent, Ok(vec![used("b", 3), used("in/b", 2)]));
+        p.click(0, NONE);
+        p.became(&[(at("b"), Some(Entry::bare(at("in/b"), Kind::File))), (at("b"), Some(Entry::bare(at("in/b 2"), Kind::File))), (at("in/b 2"), Some(Entry::bare(at("in/b 2"), Kind::File)))]);
+        assert_eq!(p.selected_paths(), [at("in/b 2")]);
+        assert_eq!(p.entries().iter().map(|e| e.path.clone()).collect::<Vec<_>>(), [at("in/b 2"), at("in/b")]);
+        // What is in a folder goes with it, comes back with it, and has its new path when it has one.
+        p.loaded(&Place::Recent, Ok(vec![used("f/x", 5), used("f", 4), used("f/deep/y", 3), used("fz", 2)]));
+        p.click(2, NONE);
+        p.became(&[(at("f"), None)]);
+        assert_eq!((shown(&p), p.selected()), (vec!["fz"], vec![]));
+        p.became(&[(at("f"), Some(used("f", 9)))]);
+        assert_eq!(shown(&p), ["x", "f", "y", "fz"]);
+        p.click(2, NONE);
+        p.became(&[(at("f"), Some(Entry::bare(at("g"), Kind::Folder)))]);
+        assert_eq!(p.entries().iter().map(|e| e.path.clone()).collect::<Vec<_>>(), [at("g/x"), at("g"), at("g/deep/y"), at("fz")]);
+        assert_eq!((p.selected_paths(), p.entries()[2].deleted), (vec![at("g/deep/y")], day(3)));
         // A folder is watched, and told nothing so.
         let mut p = pane(&["a", "b"]);
         p.became(&[(at("a"), None)]);

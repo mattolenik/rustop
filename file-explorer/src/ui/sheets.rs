@@ -153,7 +153,13 @@ impl App {
     /// Draws the sheet, if there is one, over all that was drawn, and does what it is answered with.
     pub(super) fn sheet(&mut self, ui: &egui::Ui) {
         self.asked();
+        let was = self.sheet.is_some();
         self.draw(ui);
+        // Answered: the key that did it is nothing else's, whatever is drawn after the sheet in this frame. A button
+        // that has the keyboard is pressed by Enter and Space without taking them from the frame's keys.
+        if was && self.sheet.is_none() {
+            ui.input_mut(|i| i.events.retain(|event| !matches!(event, Event::Key { .. } | Event::Text(_))));
+        }
         let over = self.sheet.is_some();
         ui.data_mut(|d| d.insert_temp(over_id(), over));
     }

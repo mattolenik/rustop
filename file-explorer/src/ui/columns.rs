@@ -44,9 +44,12 @@ impl App {
     /// Draws the pane `i` in columns; as `list::show`.
     pub(super) fn columns(&mut self, ui: &mut egui::Ui, i: usize, focused: bool, cmds: &mut Vec<Cmd>) {
         let t = cur();
+        // A column that goes may take with it a name that was refused.
+        let refused = self.refused();
         let pane = &mut self.tabs.shown_mut().panes[i];
         // Of one that is starting it is not known yet what it shows.
         let wanted = if pane.starting { Vec::new() } else { pane.wanted(&self.roots.home) };
+        self.say_refused(refused);
         if !wanted.is_empty() {
             wanted.into_iter().for_each(|(id, place)| self.requests.send(Req::List(id, place)));
             self.watch();

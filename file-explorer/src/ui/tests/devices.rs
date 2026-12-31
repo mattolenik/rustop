@@ -218,6 +218,30 @@ fn a_locked_volume_asks_for_its_password() {
         }
         assert_eq!((w.app.sheet.is_none(), udisks.asked(), w.app.devices.busy.len()), (true, vec![], 0));
     }
+    // Unlocked, but what is in it could not be mounted: the password is not asked for again, and why is in the status
+    // row. Whichever is heard of first: that it failed, or that the volume is no longer a locked one.
+    let locked = || vec![Volume { locked: true, ..volume("secret", None) }];
+    for failure_first in [true, false] {
+        plug(&mut w, locked(), &[]);
+        open(&mut w);
+        w.type_text("right");
+        w.press(NONE, Key::Enter);
+        if failure_first {
+            udisks.answer(&mut w, Err("It has no file system that is known".into()));
+            w.draw(Vec::new(), NONE);
+            assert!(w.app.sheet.is_some() && w.find("It has no file system that is known").is_some());
+            // UDisks2 not answering for a moment says nothing of it.
+            plug(&mut w, vec![], &[]);
+            assert!(w.app.sheet.is_some());
+        }
+        plug(&mut w, vec![volume("inside secret", None)], &[]);
+        assert!(w.app.sheet.is_none(), "failure first: {failure_first}");
+        if !failure_first {
+            udisks.answer(&mut w, Err("It has no file system that is known".into()));
+        }
+        assert_eq!((said(&w), udisks.asked().len()), (Some("It has no file system that is known"), 1));
+    }
+    plug(&mut w, locked(), &[]);
     // Given up while UDisks2 has it: what comes of it is said where it is seen.
     open(&mut w);
     w.type_text("late");

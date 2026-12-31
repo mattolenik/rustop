@@ -244,6 +244,21 @@ impl App {
     /// The sidebar was read again.
     pub(super) fn sidebar_read(&mut self, listed: files::Sidebar) {
         self.sidebar.listed = listed;
+        // A volume that is no longer locked is not asked for its password, also one that was unlocked and could then
+        // not be mounted: why it is not shown is for the status row. (Unlocked, it is listed as what is in it, by
+        // another id. No volumes at all: UDisks2 did not answer, and nothing is known.)
+        let volumes = &self.devices.volumes;
+        if let Some(Sheet::Unlock(sheet)) = &self.sheet
+            && !volumes.is_empty()
+            && !volumes.iter().any(|volume| volume.id == sheet.volume.id && volume.locked)
+        {
+            let failed = sheet.error().map(str::to_owned);
+            self.sheet = None;
+            if let Some(error) = failed {
+                self.say(error);
+                self.news = FAILED;
+            }
+        }
         // (A volume that UDisks2 does not tell of for a moment is still among the mounts.)
         let now = devices(&self.devices.volumes, &self.sidebar.listed.devices);
         let before = std::mem::replace(&mut self.devices.listed, now);

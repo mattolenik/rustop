@@ -38,6 +38,11 @@ impl Unlock {
         Some(std::mem::replace(&mut self.password, String::with_capacity(ROOM)))
     }
 
+    /// Why the last password sent did not lead to the volume being shown.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// It was not unlocked: the sheet says why, and its field is empty for another.
     pub fn failed(&mut self, error: String) {
         (self.error, self.waiting) = (Some(error), false);
