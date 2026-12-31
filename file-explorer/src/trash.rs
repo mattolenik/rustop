@@ -7,7 +7,8 @@ use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,7 +24,7 @@ const INFO: &str = ".trashinfo";
 pub struct Roots {
     /// The home trash, `$XDG_DATA_HOME/Trash`.
     pub home: PathBuf,
-    /// The text of /proc/self/mountinfo.
+    /// The text of /proc/self/mountinfo. Read lossily: one mount point that is not text must not empty the table.
     pub mountinfo: String,
     pub uid: u32,
 }
@@ -32,7 +33,7 @@ impl Roots {
     pub fn system() -> Roots {
         Roots {
             home: rustop_common::data_dir().join("Trash"),
-            mountinfo: fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(),
+            mountinfo: String::from_utf8_lossy(&fs::read("/proc/self/mountinfo").unwrap_or_default()).into_owned(),
             // SAFETY: only reads the process's own id.
             uid: unsafe { libc::getuid() },
         }
@@ -148,7 +149,9 @@ pub fn put(path: &Path, roots: &Roots, now: SystemTime) -> io::Result<Item> {
     let path = if climbs { real.join(name) } else { parent.join(name) };
     path.symlink_metadata()?;
     // The system would move the mount along with the folder, and emptying the Trash delete what is on it.
-    if mounts(&roots.mountinfo).any(|(point, _)| point.starts_with(real.join(name))) {
+    // Compared as the table was read: a path that is not text matches more than itself, never less.
+    let lossy = PathBuf::from(real.join(name).to_string_lossy().into_owned());
+    if mounts(&roots.mountinfo).any(|(point, _)| point.starts_with(&lossy)) {
         return Err(io::Error::new(io::ErrorKind::ResourceBusy, "something is mounted in it"));
     }
 
@@ -300,56 +303,108 @@ fn item(info: &fs::DirEntry, trash: &Path, base: &Path) -> Option<Item> {
     Some(Item { info: info.path(), file, original: base.join(stored), deleted: time(&date) })
 }
 
+/// Makes the folder `to` is to be in, then runs `put`. When either fails, the folders made are taken away again.
+/// `ErrorKind::NotADirectory` when a file is where a folder would be.
+pub fn with_parents<T>(to: &Path, put: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let parent = to.parent().unwrap_or(to);
+    // The deepest first.
+    let missing: Vec<&Path> = parent.ancestors().take_while(|dir| dir.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)).collect();
+    let made = fs::create_dir_all(parent).map_err(|e| match e.kind() {
+        // Nothing is at `to`, so it is no conflict to ask about.
+        io::ErrorKind::AlreadyExists => io::Error::new(io::ErrorKind::NotADirectory, format!("{} is not a folder", parent.display())),
+        _ => e,
+    });
+    made.and_then(|()| put()).inspect_err(|_| {
+        for dir in &missing {
+            let _ = fs::remove_dir(dir); // only an empty one goes
+        }
+    })
+}
+
 /// Puts an item back, at `to`, whose folder is made if it is gone. `ErrorKind::AlreadyExists` when
 /// something is there: nothing is touched then, and the caller asks.
 pub fn restore(item: &Item, to: &Path) -> io::Result<()> {
     item.file.symlink_metadata()?;
-    if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).map_err(|e| match e.kind() {
-            // A file is where the folder was. Nothing is at `to`, so it is no conflict to ask about.
-            io::ErrorKind::AlreadyExists => io::Error::new(io::ErrorKind::NotADirectory, format!("{} is not a folder", parent.display())),
-            _ => e,
-        })?;
-    }
-    rename_new(&item.file, to)?;
+    with_parents(to, || rename_new(&item.file, to))?;
     forget(item);
     Ok(())
 }
 
-/// An error if another file system is mounted somewhere in the folder.
-// shortcut: a folder of the same file system mounted in it (a bind mount) is not noticed; `put` refuses those, so compare statx's mount ids if other programs' items need it.
-fn check_one_file_system(dir: &Path) -> io::Result<()> {
-    let dev = dir.symlink_metadata()?.dev();
-    let mut todo = vec![dir.to_owned()];
-    while let Some(dir) = todo.pop() {
-        if dir.symlink_metadata()?.dev() != dev {
-            return Err(io::Error::new(io::ErrorKind::ResourceBusy, format!("another file system is in it, at {}", dir.display())));
-        }
-        for entry in fs::read_dir(&dir)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                todo.push(entry.path());
+fn open_dir(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)
+}
+
+/// Goes through the folder open as `dir`, and deletes what is in it if asked. `ErrorKind::ResourceBusy` at a
+/// folder on another file system than `dev`. Never by a link, and by way of /proc, so that no path is too long
+/// for the system. `shown` is the folder's path, for the error.
+// shortcut: a folder of the same file system mounted in it (a bind mount) is not noticed, and a btrfs subvolume counts as a mount; statx's mount id tells both apart, when that matters.
+fn walk(dir: &fs::File, dev: u64, delete: bool, shown: &Path) -> io::Result<()> {
+    let at = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    // Read whole, so that only one folder a level is open.
+    let entries = fs::read_dir(&at)?.map(|entry| entry.and_then(|e| Ok((e.file_name(), e.file_type()?.is_dir())))).collect::<io::Result<Vec<_>>>()?;
+    for (name, folder) in entries {
+        let path = at.join(&name);
+        if folder {
+            let (sub, shown) = (open_dir(&path)?, shown.join(&name));
+            if sub.metadata()?.dev() != dev {
+                return Err(io::Error::new(io::ErrorKind::ResourceBusy, format!("another file system is in it, at {}", shown.display())));
             }
+            walk(&sub, dev, delete, &shown)?;
+            if delete {
+                fs::remove_dir(&path)?;
+            }
+        } else if delete {
+            fs::remove_file(&path)?;
         }
     }
     Ok(())
 }
 
-/// Deletes an item for good, never following a link or going into another file system: with one
-/// mounted in it, nothing is deleted. What fails halfway stays in the Trash.
-pub fn remove(item: &Item) -> io::Result<()> {
-    if item.file.symlink_metadata()?.is_dir() {
-        check_one_file_system(&item.file)?;
-        fs::remove_dir_all(&item.file)?;
-    } else {
-        fs::remove_file(&item.file)?;
+/// Looks through a folder, then deletes it if asked. Anything else is deleted as the one thing it is.
+fn tree(path: &Path, delete: bool) -> io::Result<()> {
+    let absolute = std::path::absolute(path)?;
+    let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "this can't be deleted"));
+    };
+    // Joined anew, without a slash at the end, which would have the system follow a link.
+    let path = parent.join(name);
+    if !path.symlink_metadata()?.is_dir() {
+        return if delete { fs::remove_file(path) } else { Ok(()) };
     }
+    let dir = open_dir(&path)?;
+    // The folder it is in tells whether something is mounted on the folder itself.
+    let dev = fs::metadata(parent)?.dev();
+    if dir.metadata()?.dev() != dev {
+        return Err(io::Error::new(io::ErrorKind::ResourceBusy, "it is another file system"));
+    }
+    walk(&dir, dev, false, &path)?;
+    if delete {
+        walk(&dir, dev, true, &path)?;
+        fs::remove_dir(&path)?;
+    }
+    Ok(())
+}
+
+/// `ErrorKind::ResourceBusy` if another file system is mounted on the folder or somewhere in it.
+pub fn one_file_system(path: &Path) -> io::Result<()> {
+    tree(path, false)
+}
+
+/// Deletes for good: a link itself, never what it leads to, and never what is on another file system.
+/// With one mounted on a folder or in it (`ErrorKind::ResourceBusy`) nothing is deleted.
+pub fn delete(path: &Path) -> io::Result<()> {
+    tree(path, true)
+}
+
+/// Deletes an item for good, as `delete` does. What fails halfway stays in the Trash.
+pub fn remove(item: &Item) -> io::Result<()> {
+    delete(&item.file)?;
     forget(item);
     Ok(())
 }
 
 /// Takes out the info file and the size of an item whose file is gone. Failing is no error: an info file without its file is not listed.
-fn forget(item: &Item) {
+pub fn forget(item: &Item) {
     let _ = fs::remove_file(&item.info);
     if let (Some(trash), Some(name)) = (item.info.parent().and_then(Path::parent), item.file.file_name()) {
         record_size(trash, name, None);
@@ -357,8 +412,9 @@ fn forget(item: &Item) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     /// A folder with a home trash of its own, removed on drop. Never the real Trash.
@@ -551,32 +607,52 @@ mod tests {
         t.put(&t.0.join("tree/in 2"));
     }
 
-    /// Real mounts, in a mount namespace of the test's own: it runs itself again in one.
+    /// Whether this is the test `name` run again in a mount namespace of its own, where it can mount. If not,
+    /// it is run so here, and has passed if this returns: the caller has nothing left to do.
+    pub(crate) fn namespace(name: &str) -> bool {
+        const INSIDE: &str = "FILE_EXPLORER_TEST_NAMESPACE";
+        if std::env::var_os(INSIDE).is_some() {
+            return true;
+        }
+        let unshare = |args: &[&OsStr]| std::process::Command::new("unshare").args(["--user", "--map-root-user", "--mount"]).args(args).env(INSIDE, "1").output();
+        if !unshare(&["true".as_ref()]).is_ok_and(|out| out.status.success()) {
+            eprintln!("skipped: no user namespaces here");
+            return false;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let out = unshare(&[exe.as_ref(), "--exact".as_ref(), name.as_ref()]).unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+        false
+    }
+
+    /// A tmpfs at `at`. Only in `namespace`.
+    pub(crate) fn mount(at: &Path, options: &str) {
+        let (at, options) = (CString::new(at.as_os_str().as_bytes()).unwrap(), CString::new(options).unwrap());
+        // SAFETY: C strings that outlive the call.
+        let done = unsafe { libc::mount(c"tmpfs".as_ptr(), at.as_ptr(), c"tmpfs".as_ptr(), 0, options.as_ptr().cast()) };
+        assert_eq!(done, 0, "{}", io::Error::last_os_error());
+    }
+
+    /// The folder `from` at `at` as well. Only in `namespace`.
+    pub(crate) fn bind(from: &Path, at: &Path) {
+        let (from, at) = (CString::new(from.as_os_str().as_bytes()).unwrap(), CString::new(at.as_os_str().as_bytes()).unwrap());
+        // SAFETY: C strings that outlive the call.
+        let done = unsafe { libc::mount(from.as_ptr(), at.as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null()) };
+        assert_eq!(done, 0, "{}", io::Error::last_os_error());
+    }
+
+    pub(crate) fn unmount(at: &Path) {
+        let at = CString::new(at.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a C string that outlives the call.
+        assert_eq!(unsafe { libc::umount(at.as_ptr()) }, 0);
+    }
+
     #[test]
     fn real_mounts() {
-        const INSIDE: &str = "FILE_EXPLORER_TEST_NAMESPACE";
-        if std::env::var_os(INSIDE).is_none() {
-            let unshare = |args: &[&OsStr]| std::process::Command::new("unshare").args(["--user", "--map-root-user", "--mount"]).args(args).env(INSIDE, "1").output();
-            if !unshare(&["true".as_ref()]).is_ok_and(|out| out.status.success()) {
-                eprintln!("skipped: no user namespaces here");
-                return;
-            }
-            let exe = std::env::current_exe().unwrap();
-            let out = unshare(&[exe.as_ref(), "--exact".as_ref(), "trash::tests::real_mounts".as_ref()]).unwrap();
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+        if !namespace("trash::tests::real_mounts") {
             return;
         }
-        let c = |path: &Path| CString::new(path.as_os_str().as_bytes()).unwrap();
-        let mount = |at: &Path, options: &str| {
-            let options = CString::new(options).unwrap();
-            // SAFETY: C strings that outlive the call.
-            let done = unsafe { libc::mount(c"tmpfs".as_ptr(), c(at).as_ptr(), c"tmpfs".as_ptr(), 0, options.as_ptr().cast()) };
-            assert_eq!(done, 0, "{}", io::Error::last_os_error());
-        };
-        // SAFETY: a C string that outlives the call.
-        let unmount = |at: &Path| assert_eq!(unsafe { libc::umount(c(at).as_ptr()) }, 0);
-
         let mut t = Dir::new("namespace");
         fs::create_dir_all(t.0.join("tree/in")).unwrap();
         t.file("tree/own", "");
@@ -587,6 +663,17 @@ mod tests {
         assert_eq!(remove(&item).unwrap_err().kind(), io::ErrorKind::ResourceBusy);
         assert!(there(&point.join("far")) && there(&item.file.join("own")) && there(&item.info));
         unmount(&point);
+        remove(&item).unwrap();
+        assert_eq!(t.held(), (0, 0));
+
+        // One mounted on the item itself is another file system than the Trash it is in.
+        fs::create_dir(t.0.join("on")).unwrap();
+        let item = t.put(&t.0.join("on"));
+        mount(&item.file, "size=1m");
+        fs::write(item.file.join("far"), "far").unwrap();
+        assert_eq!(remove(&item).unwrap_err().kind(), io::ErrorKind::ResourceBusy);
+        assert!(there(&item.file.join("far")) && there(&item.info));
+        unmount(&item.file);
         remove(&item).unwrap();
         assert_eq!(t.held(), (0, 0));
 
@@ -614,6 +701,66 @@ mod tests {
         }
         assert_eq!((t.held(), t.sizes()), ((0, 0), String::new()));
         assert!(there(&t.0.join("kept/a")));
+    }
+
+    #[test]
+    fn remove_reaches_past_the_longest_path() {
+        let t = Dir::new("deep");
+        fs::create_dir(t.0.join("deep")).unwrap();
+        // 30 folders of 200 bytes: a path of 6000, and the system takes 4096. Made by way of the open folder.
+        let mut dir = fs::File::open(t.0.join("deep")).unwrap();
+        for _ in 0..30 {
+            let next = PathBuf::from(format!("/proc/self/fd/{}/{}", dir.as_raw_fd(), "d".repeat(200)));
+            fs::create_dir(&next).unwrap();
+            fs::write(next.join("file"), "").unwrap();
+            dir = fs::File::open(&next).unwrap();
+        }
+        assert_eq!(fs::metadata(format!("/proc/self/fd/{}/file", dir.as_raw_fd())).unwrap().len(), 0);
+        drop(dir);
+        remove(&t.put(&t.0.join("deep"))).unwrap();
+        assert_eq!(t.held(), (0, 0));
+    }
+
+    #[test]
+    fn delete_takes_a_link_and_not_what_it_leads_to() {
+        let t = Dir::new("delete");
+        fs::create_dir_all(t.0.join("kept/in")).unwrap();
+        fs::create_dir_all(t.0.join("tree/deep")).unwrap();
+        symlink(t.0.join("kept"), t.0.join("tree/deep/link")).unwrap();
+        symlink("kept", t.0.join("link")).unwrap();
+        // A slash at the end would have the system follow the link.
+        for name in ["tree", "link/"] {
+            delete(&t.0.join(name)).unwrap();
+        }
+        assert!(there(&t.0.join("kept/in")) && !there(&t.0.join("tree")) && !there(&t.0.join("link")));
+        assert_eq!(delete(&t.0.join("missing")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_mount_point_that_is_not_text_still_guards() {
+        let mut t = Dir::new("lossy");
+        let odd = t.0.join(OsStr::from_bytes(b"\xff"));
+        fs::create_dir_all(odd.join("tree/in")).unwrap();
+        // As `Roots::system` reads the table: a byte that is no text is U+FFFD there.
+        t.1.mountinfo = format!("2 1 0:2 / {}/\u{fffd}/tree/in rw - ext4 /dev/y rw\n", t.0.display());
+        assert_eq!(put(&odd.join("tree"), &t.1, SystemTime::now()).unwrap_err().kind(), io::ErrorKind::ResourceBusy);
+        assert!(there(&odd.join("tree/in")));
+    }
+
+    #[test]
+    fn a_failed_restore_leaves_no_folders_behind() {
+        let shm = Path::new("/dev/shm");
+        let dev = |path: &Path| fs::metadata(path).map(|m| m.dev()).ok();
+        if dev(shm).is_none() || dev(shm) == dev(&std::env::temp_dir()) {
+            eprintln!("skipped: /dev/shm is not another file system than the temp folder");
+            return;
+        }
+        let (t, other) = (Dir::new("tidy"), Dir::under(shm, "tidy"));
+        let item = t.put(&t.file("a", "kept"));
+        fs::create_dir(other.0.join("was")).unwrap();
+        assert_eq!(restore(&item, &other.0.join("was/new/deeper/a")).unwrap_err().kind(), io::ErrorKind::CrossesDevices);
+        assert!(there(&other.0.join("was")) && !there(&other.0.join("was/new")));
+        assert_eq!(list(&t.1), [item]);
     }
 
     #[test]
