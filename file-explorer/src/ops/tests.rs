@@ -1931,3 +1931,31 @@ fn what_a_job_has_before_it_is_counted_to_the_largest_number_and_no_further() {
     }
     assert_eq!(copy::count(&[(src, true)], &std::sync::atomic::AtomicBool::new(false)), Some((4, u64::MAX)));
 }
+
+#[test]
+fn what_lies_in_something_that_stays_where_it_is_still_goes() {
+    // `A` and `A/x` are cut and pasted where `A` is: the folder goes nowhere, and takes nothing along.
+    let t = Dir::new("nested-stays");
+    let (a, x) = (t.folder("p/A"), t.file("p/A/x", "x"));
+    let done = t.run(Op::Move(into(&[a.clone(), x.clone()], &t.path("p"))));
+    assert_eq!((text(&t.path("p/x")), there(&x), there(&a), done.made), ("x".into(), false, true, vec![t.path("p/x")]));
+}
+
+#[test]
+fn what_a_job_put_there_is_its_own_whatever_file_is_there_by_now() {
+    // The first is at its place, and another program saves over it (a new file under the name) before the second comes.
+    let t = Dir::new("own-saved");
+    let (one, two, old) = (t.file("one/a.txt", "ONE"), t.file("two/a.txt", "TWO"), t.file("dest/a.txt", "OLD"));
+    let save: fn(&Progress) -> bool = |p| {
+        if p.files == 1 && p.current.ends_with("one/a.txt") {
+            let dest = p.current.ancestors().nth(2).unwrap().join("dest");
+            fs::write(dest.join("new"), "SAVED").unwrap();
+            fs::rename(dest.join("new"), dest.join("a.txt")).unwrap();
+        }
+        false
+    };
+    let script = Script { answers: RefCell::new([(Replace, true)].into()), stop: Some(save), ..Script::default() };
+    let done = run(Op::Move(into(&[one, two], &t.path("dest"))), &t.1, &script);
+    // "Replace, for all the rest" was about the old file: what was saved since is not the second one's to replace.
+    assert_eq!((text(&old), text(&t.path("dest/a 2.txt")), done.replaced, done.kept), ("SAVED".into(), "TWO".into(), 1, 1));
+}

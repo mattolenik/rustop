@@ -18,7 +18,7 @@ use crate::{archive, names, rename, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
-    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), fresh_at: HashSet::new(), own: HashSet::new(), made: HashSet::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None };
+    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), own: HashSet::new(), own_at: HashSet::new(), made: HashSet::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None };
     let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();
     match op {
         Op::Copy(pairs) => {
@@ -30,8 +30,10 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
             run.undone_by_trash();
         }
         Op::Move(mut pairs) => {
-            let outer: HashSet<PathBuf> = outermost(pairs.iter().map(|(from, _)| clean(from)).collect()).into_iter().collect();
-            pairs.retain(|(from, _)| outer.contains(&clean(from)));
+            // (What stays where it is takes nothing in it along.)
+            let going = |(from, to): &(PathBuf, PathBuf)| Some(clean(from)).filter(|from| copy::real(from) != copy::real(&clean(to)));
+            let going: HashSet<PathBuf> = pairs.iter().filter_map(going).collect();
+            pairs.retain(|(from, _)| !lies_in(&clean(from), &going));
             run.transfer(How::Move, pairs, |_| None);
             // The last first: names shifted along (b to c, then a to b) go back without one in the other's way.
             let back: Vec<_> = std::mem::take(&mut run.fresh).into_iter().rev().map(|(from, to)| (to, from)).collect();
@@ -64,12 +66,16 @@ fn clean(path: &Path) -> PathBuf {
     path.components().collect()
 }
 
-/// These without what lies in another of them, which goes where that one goes: among what a search found, a folder
-/// and something in it can both be chosen, and the second would be looked for where it no longer is.
+/// Whether it lies in one of these, and so goes where that one goes: among what a search found, a folder and something
+/// in it can both be chosen, and the second would be looked for where it no longer is.
+fn lies_in(path: &Path, outer: &HashSet<PathBuf>) -> bool {
+    path.ancestors().skip(1).any(|above| outer.contains(above))
+}
+
+/// These without what lies in another of them.
 fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    let all: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    let outer: Vec<bool> = paths.iter().map(|path| !path.ancestors().skip(1).any(|above| all.contains(above))).collect();
-    paths.into_iter().zip(outer).filter_map(|(path, outer)| outer.then_some(path)).collect()
+    let all: HashSet<PathBuf> = paths.iter().cloned().collect();
+    paths.into_iter().filter(|path| !lies_in(path, &all)).collect()
 }
 
 /// Its name as it is said.
@@ -87,10 +93,10 @@ fn same(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     id(a) == id(b)
 }
 
-/// A path as a number, for a set of many.
-fn hashed(path: &Path) -> u64 {
+/// A path as a number, for a set of many, and in small letters: where capitals make no other name (FAT, exFAT), nor here.
+fn folded(path: &Path) -> u64 {
     let mut hasher = DefaultHasher::new();
-    path.hash(&mut hasher);
+    path.to_string_lossy().to_lowercase().hash(&mut hasher);
     hasher.finish()
 }
 
@@ -158,11 +164,13 @@ struct Run<'a> {
     /// (from, to) of what is at a place where nothing was, and is not in a folder that is itself in here:
     /// what undoing takes back.
     fresh: Vec<(PathBuf, PathBuf)>,
-    /// Where those are, `hashed`: something is taken out of `fresh` so rarely that it is not looked through for each.
-    fresh_at: HashSet<u64>,
-    /// What this job put where the user's things go (`id`). None of it is replaced or merged into by the rest of the
-    /// job, whatever was answered "for all the rest": that was said of what was there before.
+    /// What this job put where the user's things go (`id`), and where (`folded`). None of it is replaced or merged
+    /// into by the rest of the job, whatever was answered "for all the rest": that was said of what was there before.
+    /// By its place, since the file there can be another by now (saved over by its program), and since some file
+    /// systems give a file another number when they read it again (FAT); by what it is, for another name of it.
+    // shortcut: a name in other capitals than one the job placed counts as that one also where capitals make another name, so it gets a second name unasked; ask the folder whether it folds them if that is ever met.
     own: HashSet<(u64, u64)>,
+    own_at: HashSet<u64>,
     /// The folders this job made. None is gone into as something to copy: by another path to it (a mount of a
     /// folder in what is copied) the copy would be copied into itself without end.
     made: HashSet<(u64, u64)>,
@@ -470,7 +478,7 @@ impl Run<'_> {
                     let mixed = !merge && (onto || (folder && self.how != How::Link));
                     // In the way is what this job put there: two of one name, from two folders or in other capitals.
                     // Both are the user's, so both are kept, and that is said at the end; nothing is asked.
-                    kept = there.is_ok_and(|there| self.own.contains(&id(&there)));
+                    kept = self.own_at.contains(&folded(&to)) || there.is_ok_and(|there| self.own.contains(&id(&there)));
                     let answer = if kept { Answer::KeepBoth } else { self.ask(Question::Conflict { from: from.into(), to: to.clone(), merge, mixed }) };
                     match answer {
                         Answer::Replace if merge => way = Way::Merge,
@@ -530,15 +538,12 @@ impl Run<'_> {
         // (In a folder that it made nothing is in anything's way.)
         if self.inside == 0 {
             self.own.extend(to.symlink_metadata().map(|at| id(&at)));
+            self.own_at.insert(folded(to));
         }
+        // (Nothing in `fresh` is ever replaced by the job: its place is the job's own, so what comes there is kept beside it.)
         if over {
             self.done.replaced += 1;
-            // What it put at this place before is no longer what is there: undoing does not take this one back for it.
-            if self.fresh_at.contains(&hashed(to)) {
-                self.fresh.retain(|(_, at)| at != to);
-            }
         } else if self.inside == 0 {
-            self.fresh_at.insert(hashed(to));
             self.fresh.push((from.into(), to.into()));
         }
     }
