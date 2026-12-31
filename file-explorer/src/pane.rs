@@ -28,7 +28,7 @@ pub const ZOOM: usize = 1;
 const KEPT: usize = 10_000;
 
 /// More entries than this are put in order on a thread: the window would stand still for it.
-const HUGE: usize = 5_000;
+pub const HUGE: usize = 5_000;
 
 /// How long typed letters add up to a name.
 const TYPING: Duration = Duration::from_secs(1);

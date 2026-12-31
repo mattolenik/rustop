@@ -15,9 +15,10 @@ use crate::pane::{Pane, Row, Scroll, ZOOMS};
 
 /// The icons' sides, for each zoom.
 pub const SIZES: [f32; ZOOMS] = [48.0, 64.0, 96.0, 128.0, 256.0];
-/// A cell is this much wider than its icon, and has room for a name at least.
+/// A cell is this much wider than its icon, and has room for a name at least: fourteen letters, a camera's
+/// `IMG_2041.jpg` on one line.
 const BESIDE: f32 = 32.0;
-const NARROWEST: f32 = 104.0;
+const NARROWEST: f32 = 132.0;
 /// Around the tile in a cell, around what is in the tile, and between the icon and the name.
 const MARGIN: f32 = 3.0;
 const PAD: f32 = 6.0;
@@ -67,7 +68,9 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
     let id = ui.scope_id().with("grid");
     let space = ui.available_rect_before_wrap();
     let to = std::mem::replace(&mut pane.scroll, Scroll::Stay);
-    let columns = ((space.width() / (size + BESIDE).max(NARROWEST)) as usize).max(1);
+    // What room is left over is between the cells: they are no wider for it, and a name is cut where it was.
+    let cell_width = (size + BESIDE).max(NARROWEST);
+    let columns = ((space.width() / cell_width) as usize).max(1);
     let width = space.width() / columns as f32;
     let lines = lines(pane.rows(), columns, height, row_height(ui));
     let line_of = |item: usize| lines.iter().find(|line| line.items.contains(&item));
@@ -104,7 +107,7 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
             }
             for (n, i) in line.items.clone().enumerate() {
                 let e = &pane.entries()[i];
-                let tile = Rect::from_min_size(pos2(row.left() + n as f32 * width, row.top()), vec2(width, height)).shrink(MARGIN);
+                let tile = Rect::from_center_size(pos2(row.left() + (n as f32 + 0.5) * width, row.center().y), vec2(cell_width.min(width), height)).shrink(MARGIN);
                 let before = ui.ctx().read_response(items::id(id, e));
                 let selected = pane.is_selected(i);
                 let fill = if selected { t.raised } else if before.as_ref().is_some_and(|r| r.hovered()) { t.surface } else { t.bg };
@@ -115,16 +118,16 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
                 let square = Rect::from_min_size(pos2(tile.center().x - side / 2.0, tile.top() + PAD), vec2(side, side));
                 let folder = e.kind == Kind::Folder;
                 icons.entry(ui, e, square, t.on(fill, if folder { t.accent } else { t.subtle }));
-                let name = e.name.to_string_lossy();
+                let name = crate::names::one_line(&e.name);
                 let (galley, whole) = label(ui, &name, tile.width() - 2.0 * PAD, t.on(fill, t.text));
                 let at = pos2(tile.center().x, square.bottom() + GAP);
                 let words = galley.rect.translate(at.to_vec2());
                 ui.painter().galley(at, galley, t.text);
                 if !whole && let Some(response) = before {
-                    response.on_hover_text(&*name);
+                    response.on_hover_text(&name);
                 }
                 let line = Rect::from_min_size(pos2(tile.left() + PAD, at.y), vec2(tile.width() - 2.0 * PAD, text));
-                drawn.push(Drawn { index: i, rect: tile, hit: square.union(words), whole: false, label: name.into_owned(), name: line });
+                drawn.push(Drawn { index: i, rect: tile, hit: square.union(words), whole: false, label: name, name: line });
             }
         }
         let page = (space.height() / height) as usize * columns;
@@ -133,20 +136,40 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
     });
 }
 
-/// A name in the middle of its cell, on two lines at most, and whether that is all of it.
+/// A name in the middle of its cell, on two lines at most, and whether that is all of it. It is broken between words
+/// (`split`), and inside one only if that is longer than the cell.
 fn label(ui: &egui::Ui, name: &str, width: f32, ink: Color32) -> (Arc<Galley>, bool) {
-    let lay = |text: &str, anywhere: bool| {
-        let mut job = egui::text::LayoutJob::simple(text.to_owned(), egui::TextStyle::Body.resolve(ui.style()), ink, width);
-        (job.halign, job.break_on_newline) = (Align::Center, false);
+    let lay = |text: &str, wrap: f32, anywhere: bool| {
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), egui::TextStyle::Body.resolve(ui.style()), ink, wrap);
+        job.halign = Align::Center;
         job.wrap.break_anywhere = anywhere;
         ui.fonts_mut(|f| f.layout_job(job))
     };
-    let whole = lay(name, false);
+    let line = |text: &str| lay(text, f32::INFINITY, false);
+    let fits = |text: &str| line(text).size().x <= width;
+    if fits(name) {
+        return (line(name), true);
+    }
+    if let Some(at) = split(name, fits) {
+        let (first, second) = (name[..at].trim_end(), &name[at..]);
+        let whole = fits(second);
+        let second = if whole { second.to_owned() } else { cut(second, fits) };
+        return (line(&format!("{first}\n{second}")), whole);
+    }
+    let whole = lay(name, width, true);
     if whole.rows.len() <= 2 {
         return (whole, true);
     }
-    // Both lines full: broken between words, long names that begin alike would look the same.
-    (lay(&cut(name, |text| lay(text, true).rows.len() <= 2), true), false)
+    // Both lines full: long names that begin alike would else look the same.
+    (lay(&cut(name, |text| lay(text, width, true).rows.len() <= 2), width, true), false)
+}
+
+/// Where the second line of a name begins that is too long for one: after a space, a hyphen or an underscore, or before
+/// the dot of its extension; of these the last that leaves a first line that `fits`. None if a word is longer than that.
+fn split(name: &str, fits: impl Fn(&str) -> bool) -> Option<usize> {
+    let dot = name.rfind('.').filter(|dot| *dot > 0 && name.len() - dot <= 9);
+    let after = name.char_indices().filter(|(_, c)| matches!(c, ' ' | '-' | '_')).map(|(at, c)| at + c.len_utf8());
+    after.chain(dot).filter(|at| *at < name.len() && fits(name[..*at].trim_end())).max()
 }
 
 /// As much of a name as fits, with … in place of its middle: the extension, and a little before it, stay.
@@ -177,6 +200,20 @@ mod tests {
         assert_eq!(cut("v1.2 a title with a dot early", 12), "v1.2 … early");
         assert_eq!(cut("abc", 0), "…abc", "nothing fits: the end is still there");
         assert_eq!(cut(&"x".repeat(255), 40).chars().count(), 40);
+    }
+
+    #[test]
+    fn a_name_is_broken_between_its_words() {
+        fn split(name: &str, most: usize) -> Option<(&str, &str)> {
+            super::split(name, |text| text.chars().count() <= most).map(|at| (name[..at].trim_end(), &name[at..]))
+        }
+        assert_eq!(split("IMG_2041.jpg", 10), Some(("IMG_2041", ".jpg")), "before the extension, not inside the number");
+        assert_eq!(split("IMG_2041.jpg", 6), Some(("IMG_", "2041.jpg")));
+        assert_eq!(split("a wide panorama (edited).jpg", 12), Some(("a wide", "panorama (edited).jpg")));
+        assert_eq!(split("letter-from-anna.txt", 12), Some(("letter-from-", "anna.txt")));
+        assert_eq!(split("grüße aus der ferne.jpeg", 13), Some(("grüße aus der", "ferne.jpeg")));
+        // A word longer than the line has no such place, nor has a name that is all extension or ends in its only space.
+        assert_eq!((split("panorama.jpg", 6), split(".profile", 3), split("abc ", 3), split("", 3)), (None, None, None, None));
     }
 
     #[test]

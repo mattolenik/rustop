@@ -171,6 +171,21 @@ pub struct App {
     drags: drag::Drags,
 }
 
+/// The colours of egui's that this program has of its own, put back whenever the house has set its own anew, which it
+/// does at every change of scheme: a scroll handle is `dim` as it can be read on `bg`, and stronger under the pointer.
+/// (egui takes them from the fills of sliders and of its own check boxes, of which the program has none.)
+fn own_colours(ui: &egui::Ui) {
+    let (ctx, t) = (ui.ctx(), cur());
+    let handle = t.on(t.bg, t.dim);
+    if ui.visuals().widgets.inactive.bg_fill != handle {
+        ctx.all_styles_mut(|style| {
+            let widgets = &mut style.visuals.widgets;
+            (widgets.inactive.bg_fill, widgets.hovered.bg_fill, widgets.active.bg_fill) = (handle, t.subtle, t.text);
+        });
+        ctx.request_repaint(); // this frame has the house's
+    }
+}
+
 /// Of a pane.
 fn filter_id(pane: u64) -> egui::Id {
     egui::Id::unique(("file-explorer filter", pane))
@@ -212,10 +227,10 @@ impl App {
             // The only text to mark is a field's: with none focused Ctrl+C is the files'.
             style.interaction.selectable_labels = false;
             // Where a view is scrolled to is seen without the pointer over it: the house's handle shows only then, and
-            // of thousands of entries it is a dot. (The text's colour, thinned: 3:1 on `bg` in the light schemes too.)
+            // of thousands of entries it is a dot. Its colours are `own_colours`'.
             let scroll = &mut style.spacing.scroll;
-            (scroll.handle_min_length, scroll.floating_width) = (HANDLE, 4.0);
-            (scroll.dormant_handle_opacity, scroll.active_handle_opacity) = (0.8, 0.8);
+            (scroll.handle_min_length, scroll.floating_width, scroll.foreground_color) = (HANDLE, 4.0, false);
+            (scroll.dormant_handle_opacity, scroll.active_handle_opacity) = (1.0, 1.0);
         });
         let settings = Settings::load(&roots.config);
         let state = State::load(&roots.state);
@@ -1120,6 +1135,7 @@ impl eframe::App for App {
 impl App {
     /// One frame: the worker's answers, the keys, and the window drawn.
     fn frame(&mut self, ui: &mut egui::Ui) {
+        own_colours(ui);
         // Bookmarks, mounts and the clipboard may have changed while the user was elsewhere.
         if ui.input(|i| i.events.contains(&Event::WindowFocused(true))) {
             self.ask(Req::Sidebar);
