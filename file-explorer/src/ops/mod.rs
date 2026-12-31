@@ -37,8 +37,9 @@ pub enum Op {
     /// `own_folder`: what is in it goes into a new folder named after it, unless that is one thing. Else it goes
     /// straight into `into`, and what is in the way is asked about.
     Extract { archive: PathBuf, into: PathBuf, own_folder: bool },
-    /// The permission bits each gets, `0o7777` at the most.
-    Chmod(Vec<(PathBuf, u32)>),
+    /// (path, which permission bits to change, what they are to be), within `0o7777`: every other bit stays as the file
+    /// has it when its turn comes.
+    Chmod(Vec<(PathBuf, u32, u32)>),
     /// Several at once, each in its folder and in this order (`rename::order`). It asks nothing and ends at the first
     /// that fails: the next may need the name that one was to leave, and would find the file still there. Ended early,
     /// it takes back the ring it was in, so that nothing is left under a temporary name.
@@ -79,7 +80,7 @@ impl Op {
             Op::Compress { sources, .. } => ("Compressing", "Compressed", what(sources.iter())),
             Op::Extract { archive, .. } => ("Extracting", "Extracted", what([archive].into_iter())),
             Op::Rename(pairs) => ("Renaming", "Renamed", what(rename::items(pairs).into_iter())),
-            Op::Chmod(modes) => ("Changing the permissions of", "Changed the permissions of", what(modes.iter().map(|(path, _)| path))),
+            Op::Chmod(changes) => ("Changing the permissions of", "Changed the permissions of", what(changes.iter().map(|(path, ..)| path))),
         }
     }
 

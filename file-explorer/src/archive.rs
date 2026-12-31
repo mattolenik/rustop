@@ -20,10 +20,12 @@ pub fn is_archive(mime: &str, name: &OsStr) -> bool {
 /// The endings an archive can be made with. `bsdtar` knows them in small letters only, and makes a plain tar for any other.
 pub const FORMATS: [&str; 8] = [".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.zst", ".tar.xz", ".tar.bz2"];
 
-/// Which of `FORMATS` a name ends in, in letters of any size.
+/// Which of `FORMATS` a name ends in, in letters of any size: the longest, so that `a.tar.gz` is not another's, and
+/// `a.tar.zip`, a zip of a tar, is a zip.
 pub fn format(name: &OsStr) -> Option<&'static str> {
-    let ending = names::split(name).1.to_ascii_lowercase();
-    FORMATS.into_iter().find(|format| ending == *format)
+    let name = name.to_ascii_lowercase();
+    let ends = |format: &&str| name.len() > format.len() && name.as_bytes().ends_with(format.as_bytes());
+    FORMATS.into_iter().filter(ends).max_by_key(|format| format.len())
 }
 
 /// Packs the sources, in the format that the archive's name ends in, one of `FORMATS`. None when they are not all in one folder.
@@ -66,7 +68,7 @@ mod tests {
 
     #[test]
     fn formats() {
-        for (name, ending) in [("a.zip", Some(".zip")), ("a.b.TAR.Gz", Some(".tar.gz")), ("A.7Z", Some(".7z")), ("a.txt", None), ("a.gz", None), ("a", None), (".zip", None)] {
+        for (name, ending) in [("a.zip", Some(".zip")), ("a.b.TAR.Gz", Some(".tar.gz")), ("A.7Z", Some(".7z")), ("backup.tar.zip", Some(".zip")), ("backup.tar.7z", Some(".7z")), ("a.tar.gz", Some(".tar.gz")), ("a.tar", Some(".tar")), ("a.txt", None), ("a.gz", None), ("a", None), (".zip", None)] {
             assert_eq!(format(name.as_ref()), ending, "{name}");
         }
     }

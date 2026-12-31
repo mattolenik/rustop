@@ -106,6 +106,12 @@ pub fn read(path: &Path) -> io::Result<Entry> {
     entry(path.into(), &path.parent().map(hidden_names).unwrap_or_default())
 }
 
+/// The same without the folder's `.hidden` file, which is not read for each of many: `hidden` goes by the dot alone.
+pub fn read_itself(path: &Path) -> io::Result<Entry> {
+    users();
+    entry(path.into(), &HashSet::new())
+}
+
 fn users() -> &'static Users {
     static USERS: OnceLock<Users> = OnceLock::new();
     USERS.get_or_init(Users::load)

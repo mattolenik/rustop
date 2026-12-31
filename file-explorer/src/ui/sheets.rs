@@ -26,7 +26,7 @@ pub use confirm::{Confirm, Then};
 pub use conflict::Asked;
 pub use unlock::Unlock;
 pub use rename_many::RenameMany;
-pub use compress::Compress;
+pub use compress::{Compress, Packs};
 pub use properties::Properties;
 
 pub enum Sheet {

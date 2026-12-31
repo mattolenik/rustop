@@ -18,7 +18,7 @@ use crate::look::Sum;
 use crate::names::one_line;
 use crate::ops::Op;
 use crate::place::Place;
-use crate::properties::{Boxes, Facts, Found, Reader, Volume, shared, with_boxes};
+use crate::properties::{Boxes, Facts, Found, Reader, Volume, clicked_bits, shared};
 use crate::trash;
 
 const ICON: f32 = 48.0;
@@ -37,71 +37,114 @@ pub struct Properties {
     reader: Reader,
     /// As listed, until they are read anew (`read`).
     facts: Facts,
-    read: bool,
+    pub(in super::super) read: bool,
     sum: Option<Sum>,
     clicked: Boxes,
+    all: All,
+}
+
+/// What all of them come to, worked out when they are read and not in every frame: they can be very many.
+struct All {
+    /// The folder they are in, or were in.
+    place: Option<String>,
+    /// How many are links.
+    links: usize,
+    permissions: Option<Permissions>,
+    /// Why the permissions are only to be looked at, if they are.
+    fixed: Option<String>,
+}
+
+/// What they have in common; None: some have it and some not.
+struct Permissions {
+    boxes: Boxes,
+    owner: Option<u32>,
+    group: Option<u32>,
+}
+
+/// Those that have permissions: a link has none of its own.
+fn having(facts: &Facts) -> impl Iterator<Item = &Entry> {
+    facts.entries.iter().filter(|e| e.link.is_none())
+}
+
+/// The folder it is in; in the Trash, the one it was in.
+fn place(e: &Entry) -> Option<&Path> {
+    e.origin.as_ref().unwrap_or(&e.path).parent()
+}
+
+impl All {
+    fn of(facts: &Facts, trashed: bool) -> All {
+        let own = trash::own_uid();
+        let foreign = having(facts).filter(|e| e.uid != own).count();
+        // (mode, owner, group) of each, or of what one link leads to.
+        let mut whose: Vec<(u32, u32, u32)> = having(facts).map(|e| (e.mode, e.uid, e.gid)).collect();
+        let links = facts.entries.len() - whose.len();
+        let fixed = match whose.len() {
+            _ if trashed => Some("What is in the Trash can't be changed: restore it first.".into()),
+            0 if facts.target.is_some() => Some("A link has no permissions of its own: these are of what it leads to.".into()),
+            _ if foreign == 0 => None,
+            1 => Some("Only its owner can change them.".into()),
+            all => Some(format!("Only the owner can change them, and {foreign} of the {all} are not yours.")),
+        };
+        if whose.is_empty() {
+            whose.extend(facts.target);
+        }
+        let permissions = whose.first().map(|&(_, uid, gid)| Permissions {
+            boxes: std::array::from_fn(|nth| shared(whose.iter().map(|w| w.0), nth)),
+            owner: whose.iter().all(|w| w.1 == uid).then_some(uid),
+            group: whose.iter().all(|w| w.2 == gid).then_some(gid),
+        });
+        let first = facts.entries.first().and_then(place);
+        let one = facts.entries.iter().all(|e| place(e) == first);
+        let place = if one { first.map(|folder| one_line(folder.as_os_str())) } else { Some("Several folders".into()) };
+        All { place, links, permissions, fixed }
+    }
 }
 
 impl Properties {
     fn new(listed: Vec<Entry>, trashed: bool, ctx: &egui::Context) -> Properties {
         let ctx = ctx.clone();
         let reader = Reader::new(listed.clone(), move || ctx.request_repaint());
-        Properties { count: listed.len(), trashed, reader, facts: Facts::listed(listed), read: false, sum: None, clicked: Boxes::default() }
+        let count = listed.len();
+        let facts = Facts::listed(listed);
+        let all = All::of(&facts, trashed);
+        Properties { count, trashed, reader, facts, read: false, sum: None, clicked: Boxes::default(), all }
     }
 
     fn hear(&mut self) {
         for found in self.reader.found.try_iter() {
             match found {
-                Found::Facts(facts) => (self.facts, self.read) = (*facts, true),
+                Found::Facts(facts) => {
+                    (self.facts, self.read) = (*facts, true);
+                    self.all = All::of(&self.facts, self.trashed);
+                }
                 Found::Sum(sum) => self.sum = Some(sum),
             }
         }
     }
 
-    /// Those that have permissions: a link has none of its own.
-    fn having(&self) -> impl Iterator<Item = &Entry> {
-        self.facts.entries.iter().filter(|e| e.link.is_none())
+    /// Something was clicked that the files do not all have so.
+    fn changed(&self) -> bool {
+        self.clicked.iter().any(Option::is_some)
     }
 
-    /// Why the permissions are only to be looked at, if they are.
-    fn fixed(&self) -> Option<String> {
-        let own = trash::own_uid();
-        let foreign = self.having().filter(|e| e.uid != own).count();
-        match self.having().count() {
-            _ if self.trashed => Some("What is in the Trash can't be changed: restore it first.".into()),
-            0 if self.facts.target.is_some() => Some("A link has no permissions of its own: these are of what it leads to.".into()),
-            _ if foreign == 0 => None,
-            1 => Some("Only its owner can change them.".into()),
-            all => Some(format!("Only the owner can change them, and {foreign} of the {all} are not yours.")),
-        }
-    }
-
-    /// Each file that gets another mode by what was clicked, with that.
-    // shortcut: from the mode it had when the sheet read it, so a change by another program since is overwritten; have `Op::Chmod` take the clicked bits if that is met.
-    pub(in super::super) fn changes(&self) -> Vec<(PathBuf, u32)> {
-        if !self.read || self.fixed().is_some() {
+    /// The bits that were clicked, for each file: what else it has then is not touched.
+    fn changes(&self) -> Vec<(PathBuf, u32, u32)> {
+        if !self.read || !self.changed() || self.all.fixed.is_some() {
             return Vec::new();
         }
-        let changed = self.having().map(|e| (e, with_boxes(e.mode, &self.clicked))).filter(|(e, mode)| e.mode & 0o7777 != *mode);
-        changed.map(|(e, mode)| (e.path.clone(), mode)).collect()
+        let (mask, bits) = clicked_bits(&self.clicked);
+        having(&self.facts).map(|e| (e.path.clone(), mask, bits)).collect()
     }
 
     /// The lines: what each is called, and what it says.
     pub(in super::super) fn lines(&self) -> Vec<(&'static str, String)> {
         let sum = |none: &Sum| sum_lines(self.sum.as_ref().unwrap_or(none)).join(" · ");
         let Facts { entries, mime, .. } = &self.facts;
-        // The folder it is in; in the Trash, the one it was in.
-        fn place(e: &Entry) -> Option<&Path> {
-            e.origin.as_ref().unwrap_or(&e.path).parent()
-        }
-        let shown = |place: &Path| one_line(place.as_os_str());
-        let place_name = if entries.iter().any(|e| e.origin.is_some()) { "Was in" } else { "Location" };
+        let place_name = if entries.first().is_some_and(|e| e.origin.is_some()) { "Was in" } else { "Location" };
         let mut lines = Vec::new();
         let mut line = |name, text: Option<String>| lines.extend(text.map(|text| (name, text)));
         if self.count > 1 {
-            let first = entries.first().and_then(place);
-            let one = entries.iter().all(|e| place(e) == first);
-            line(place_name, if one { first.map(shown) } else { Some("Several folders".into()) });
+            line(place_name, self.all.place.clone());
             line("Size", Some(sum(&Sum::default())));
             return lines;
         }
@@ -109,7 +152,7 @@ impl Properties {
         let now = unix_seconds(SystemTime::now());
         let date = |at: Option<SystemTime>| at.map(|at| date_text(unix_seconds(at), now));
         line("Type", (!e.broken && e.kind != Kind::Special).then(|| mime.clone()));
-        line(place_name, place(e).map(shown));
+        line(place_name, self.all.place.clone());
         line("Deleted", date(e.deleted));
         line("Points to", e.link.as_ref().map(|to| one_line(to.as_os_str())));
         // A link's own is that of the path in it.
@@ -156,8 +199,8 @@ pub fn show(ui: &mut egui::Ui, of: &mut Properties, icons: &mut Icons, ready: bo
         }
         permissions(ui, of, ready);
     });
-    let changed = !of.changes().is_empty();
-    let pressed = match of.fixed().is_some() || of.having().next().is_none() {
+    let changed = of.changed();
+    let pressed = match of.all.fixed.is_some() || of.all.permissions.is_none() {
         true => super::buttons(ui, &["Close"], 0, ready),
         // Enter closes it while there is nothing to apply.
         false => super::buttons_if(ui, &["Close", "Apply"], &[true, changed], usize::from(changed), ready),
@@ -211,25 +254,19 @@ fn capacity(ui: &mut egui::Ui, volume: &Volume) {
 /// The owner, the group and the nine boxes.
 fn permissions(ui: &mut egui::Ui, of: &mut Properties, ready: bool) {
     let t = cur();
-    // What they are of: (mode, owner, group) of each, or of what one link leads to.
-    let mut whose: Vec<(u32, u32, u32)> = of.having().map(|e| (e.mode, e.uid, e.gid)).collect();
-    let links = of.facts.entries.len() - whose.len();
-    if whose.is_empty() {
-        whose.extend(of.facts.target);
-    }
+    let All { links, permissions, fixed, .. } = &of.all;
+    let links = *links;
     ui.add_space(8.0);
-    let Some(&(_, uid, gid)) = whose.first() else {
+    let Some(Permissions { boxes, owner, group }) = permissions else {
         if links > 0 {
             super::note(ui, if links == 1 { "A link has no permissions of its own, and this one leads nowhere." } else { "Links have no permissions of their own." }, t.subtle);
         }
         return;
     };
     ui.label(RichText::new("Permissions").color(t.strong));
-    let fixed = of.fixed();
-    let several = || "several".to_owned();
     // Who is asked for by name only once the names are read, which is with the facts.
-    let named = |all_one: bool, name: fn(u32) -> String, id: u32| if !of.read { String::new() } else if all_one { name(id) } else { several() };
-    let rows = [("Owner", named(whose.iter().all(|w| w.1 == uid), entry::owner, uid)), ("Group", named(whose.iter().all(|w| w.2 == gid), entry::group, gid)), ("Others", String::new())];
+    let named = |id: Option<u32>, name: fn(u32) -> String| if of.read { id.map_or("several".into(), name) } else { String::new() };
+    let rows = [("Owner", named(*owner, entry::owner)), ("Group", named(*group, entry::group)), ("Others", String::new())];
     // Of its own, so that a line that comes over it does not take the keyboard from its box.
     let id = ui.scope_id().with("permissions");
     ui.scope_builder(UiBuilder::new().scope_id(id), |ui| {
@@ -243,7 +280,7 @@ fn permissions(ui: &mut egui::Ui, of: &mut Properties, ready: bool) {
                 }
                 for (column, what) in ["Read", "Write", "Execute"].into_iter().enumerate() {
                     let nth = row * 3 + column;
-                    let was = shared(whose.iter().map(|w| w.0), nth);
+                    let was = boxes[nth];
                     let now = of.clicked[nth].or(was);
                     let mut on = now.unwrap_or(false);
                     let response = ui.add_enabled(fixed.is_none(), Checkbox::new(&mut on, what).indeterminate(now.is_none()));
@@ -257,8 +294,9 @@ fn permissions(ui: &mut egui::Ui, of: &mut Properties, ready: bool) {
                         response.scroll_to_me(None);
                     }
                     if response.clicked() && ready && of.read {
-                        // Mixed, set, cleared, and mixed again: left as each has it.
-                        of.clicked[nth] = if now == Some(false) && was.is_none() { None } else { Some(on) };
+                        // Back at what they all have, or once round (mixed, set, cleared, mixed): left as each has it.
+                        let back = was == Some(on) || (now == Some(false) && was.is_none());
+                        of.clicked[nth] = (!back).then_some(on);
                     }
                 }
                 ui.end_row();
@@ -266,7 +304,7 @@ fn permissions(ui: &mut egui::Ui, of: &mut Properties, ready: bool) {
         });
     });
     if let Some(why) = fixed {
-        super::note(ui, &why, t.subtle);
+        super::note(ui, why, t.subtle);
     } else if links > 0 {
         super::note(ui, &format!("Without {links} of them: a link has no permissions of its own."), t.subtle);
     }
@@ -288,9 +326,9 @@ impl App {
 
     /// Apply was pressed.
     pub(super) fn apply(&mut self, of: &Properties) {
-        let modes = of.changes();
-        if !modes.is_empty() {
-            self.start(Op::Chmod(modes));
+        let changes = of.changes();
+        if !changes.is_empty() {
+            self.start(Op::Chmod(changes));
         }
     }
 }

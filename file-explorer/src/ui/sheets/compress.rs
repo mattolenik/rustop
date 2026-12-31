@@ -11,7 +11,7 @@ use super::super::App;
 use super::super::act::counted;
 use super::Sheet;
 use crate::archive;
-use crate::entry::Kind;
+use crate::entry::{Entry, Kind};
 use crate::mime;
 use crate::names;
 use crate::ops::Op;
@@ -34,6 +34,15 @@ impl Compress {
     fn op(&self) -> Op {
         Op::Compress { sources: self.sources.clone(), archive: self.folder.join(&self.name) }
     }
+}
+
+/// What can be done with what is selected.
+#[derive(Clone, Copy)]
+pub struct Packs {
+    /// It is all in one folder, so it can be packed together.
+    pub one_folder: bool,
+    /// It is all archives.
+    pub archives: bool,
 }
 
 /// The name without the ending that says a format, if it has one.
@@ -69,11 +78,14 @@ pub fn show(ui: &mut egui::Ui, compress: &mut Compress, ready: bool) -> Option<b
 }
 
 impl App {
-    /// The folder that all of what is selected is in, if there is one.
-    pub(in super::super) fn one_folder(&self) -> Option<PathBuf> {
-        let paths = self.tabs.pane().selected_paths();
-        let folder = paths.first()?.parent()?;
-        paths.iter().all(|path| path.parent() == Some(folder)).then(|| folder.to_owned())
+    /// Goes through all that is selected: once for a menu, not in every frame.
+    pub(in super::super) fn packs(&self) -> Packs {
+        let pane = self.tabs.pane();
+        let selected = pane.selected();
+        let chosen = || selected.iter().map(|&i| &pane.entries()[i]);
+        let folder = chosen().next().and_then(|e| e.path.parent());
+        let archive = |e: &Entry| e.kind == Kind::File && !e.broken && archive::is_archive(&mime::of(e), &e.name);
+        Packs { one_folder: folder.is_some() && chosen().all(|e| e.path.parent() == folder), archives: !selected.is_empty() && chosen().all(archive) }
     }
 
     pub(in super::super) fn compress(&mut self) {
@@ -82,7 +94,8 @@ impl App {
         if sources.is_empty() {
             return;
         }
-        let Some(folder) = self.one_folder() else { return self.say("Only what is in one folder can be compressed together".into()) };
+        let folder = sources[0].parent().filter(|folder| sources.iter().all(|path| path.parent() == Some(folder))).map(Path::to_owned);
+        let Some(folder) = folder else { return self.say("Only what is in one folder can be compressed together".into()) };
         let like = match &sources[..] {
             [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             _ => "Archive".into(),
@@ -97,18 +110,11 @@ impl App {
         self.start(compress.op());
     }
 
-    /// The archives that are selected, if all that is selected are such.
-    pub(in super::super) fn chosen_archives(&self) -> Option<Vec<PathBuf>> {
-        let pane = self.tabs.pane();
-        let chosen: Vec<_> = pane.selected().into_iter().map(|i| &pane.entries()[i]).collect();
-        let all = !chosen.is_empty() && chosen.iter().all(|e| e.kind == Kind::File && !e.broken && archive::is_archive(&mime::of(e), &e.name));
-        all.then(|| chosen.iter().map(|e| e.path.clone()).collect())
-    }
-
     /// Unpacks each beside itself: what is in it, if that is one thing, else a folder named after it.
     // shortcut: a job each, all at once; one after the other if anyone unpacks dozens.
     pub(in super::super) fn extract_here(&mut self) {
-        for archive in self.chosen_archives().unwrap_or_default() {
+        let archives = if self.packs().archives { self.tabs.pane().selected_paths() } else { Vec::new() };
+        for archive in archives {
             if let Some(into) = archive.parent().map(Path::to_owned) {
                 self.start(Op::Extract { archive, into, own_folder: true });
             }
@@ -122,7 +128,7 @@ mod tests {
 
     #[test]
     fn a_name_without_its_format() {
-        for (name, want) in [("a.zip", "a"), ("ü.b.TAR.GZ", "ü.b"), ("a.txt", "a.txt"), ("a", "a"), (".zip", ".zip"), ("", "")] {
+        for (name, want) in [("a.zip", "a"), ("ü.b.TAR.GZ", "ü.b"), ("backup.tar.zip", "backup.tar"), ("a.tar.gz", "a"), ("a.txt", "a.txt"), ("a", "a"), (".zip", ".zip"), ("", "")] {
             assert_eq!(stem(name), want);
         }
     }

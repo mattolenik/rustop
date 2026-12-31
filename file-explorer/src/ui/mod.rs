@@ -135,6 +135,8 @@ pub struct App {
     /// The home trash, and how many things all the trashes have, as far as is known.
     trash_home: PathBuf,
     trash_count: usize,
+    /// What the open context menu offers of archives.
+    packs: Option<sheets::Packs>,
 }
 
 /// Of a pane.
@@ -212,7 +214,7 @@ impl App {
         let saver = Saver::new(roots.state.clone());
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
         let trash_home = trash::Roots::of(&roots).home;
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0 };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None };
         app.ask(Req::Sidebar); // first: a folder can take long
         app.ask(Req::InTrash);
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
@@ -1063,6 +1065,11 @@ impl App {
             ui.memory_mut(|m| m.set_focus_lock_filter(button, keys));
         }
         // Over everything, and after the view, which asks for it.
+        if items::menu_opens(ui.ctx()) {
+            self.packs = Some(self.packs());
+        } else if !egui::Popup::is_any_open(ui.ctx()) {
+            self.packs = None;
+        }
         items::menu(ui, |ui, on_item| menu::show(ui, &menu::context(self, on_item), &mut cmds));
         if !cmds.is_empty() {
             ui.ctx().request_repaint(); // what they change was drawn before

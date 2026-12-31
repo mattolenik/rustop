@@ -48,7 +48,7 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
         Op::NewFile { path, template } => run.made(&clean(&path), new_file(&clean(&path), template.as_deref())),
         Op::Compress { sources, archive } => run.compress(&cleaned(sources), &clean(&archive)),
         Op::Extract { archive, into, own_folder } => run.extract(&clean(&archive), &clean(&into), own_folder),
-        Op::Chmod(modes) => run.chmod(modes),
+        Op::Chmod(changes) => run.chmod(changes),
     }
     run.done
 }
@@ -600,17 +600,17 @@ impl Run<'_> {
         }
     }
 
-    fn chmod(&mut self, modes: Vec<(PathBuf, u32)>) {
-        let modes: Vec<_> = modes.iter().map(|(path, mode)| (clean(path), *mode)).collect();
+    fn chmod(&mut self, changes: Vec<(PathBuf, u32, u32)>) {
+        let changes: Vec<_> = changes.iter().map(|(path, mask, bits)| (clean(path), *mask, *bits)).collect();
         let mut old = Vec::new();
-        self.each(&modes, |(path, _)| path, |run, (path, mode)| {
+        self.each(&changes, |(path, ..)| path, |run, (path, mask, bits)| {
             let meta = path.symlink_metadata()?;
             if meta.is_symlink() {
                 run.skip(path, "a link has no permissions of its own".into());
                 return Ok(());
             }
-            chmod(path, *mode)?;
-            old.push((path.clone(), meta.mode() & 0o7777));
+            chmod(path, meta.mode() & !mask | bits & mask)?;
+            old.push((path.clone(), *mask, meta.mode() & mask));
             Ok(())
         });
         // The last first: what is in a folder can be out of reach until the folder has its old mode.

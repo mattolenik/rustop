@@ -744,10 +744,11 @@ Not checked: a real volume's own trash in the window (tests have one, by a made-
 ## Task 17: Properties, permissions and archives in the window
 
 Decisions: Properties
+- What all of a selection come to (`All`) is worked out when the facts come, not in every frame.
 - **Alt+Enter, and last in an item's and a folder's menu**, for what is selected or, with nothing selected, the folder shown (in the Trash, in Recent and in a search: nothing then). Not in ⋯, which is too long already. The name is shown, not edited: renaming stays F2.
 - **`properties.rs` reads on a thread of the sheet's own** (`Reader`): each thing anew, one's type by its first bytes where its name does not tell, a link's target, what is mounted there; then the size, by `look::sum`, which now takes several things. The thread ends at the next file once the sheet is gone. Until it has answered the sheet shows what was listed, and takes no click on a box.
 - **Several things** are counted with what is in the folders among them; a file with several names counts once. A link counts as itself; one link alone shows no size.
-- **Permissions.** Nine boxes; a mixed one goes mixed, set, cleared, mixed. Apply changes only the bits that were clicked, only in those the sheet was opened for, and only where that makes a difference; setuid, setgid and sticky stay. It closes the sheet and is one undo. Enter is Apply while there is something to apply, else Close.
+- **Permissions.** Nine boxes; a mixed one goes mixed, set, cleared, mixed. Apply changes only the bits that were clicked, in those the sheet was opened for. **`Op::Chmod` has (path, mask, bits)**, and the job puts the bits into the mode each file has when its turn comes, so what another job or program changed meanwhile stays, setuid, setgid and sticky too; its inverse has the same mask with the bits each had. A box clicked back to what all have is as if it was not clicked. It closes the sheet and is one undo. Enter is Apply while there is something to apply, else Close.
 - **Only to be looked at**, with the reason under the boxes: in the Trash; a link (its target's, or none if it leads nowhere); as soon as one of several is not the user's own. Links among several are left out, and that is said.
 - **A volume** is a folder on another mount than the one above it (`trash::mount_at`), so it is known also where the table of mounts is not; only the file system's name comes from the table.
 - In the Trash: "Was in" and Deleted. A thing inside a trashed folder has its real path as Location.
@@ -755,17 +756,18 @@ Decisions: Properties
 Decisions: archives
 - **Compress…**: one field with the whole name, and a button for each format: picking a format changes the ending, typing an ending picks the format. At first `<the one item's name>.zip` or `Archive.zip`, numbered if the listing has it; a name that is taken after all is the job's question. Among a search's results it is offered if all that is selected is in one folder, and is made there.
 - **Extract here** is offered if everything selected is an archive, by `archive::is_archive`; each is a job, beside its archive, with `own_folder: true`.
+- `archive::format` takes the longest known ending: `backup.tar.zip` is a zip.
 - Compress and Extract here are refused in the Trash (`run_in_trash`); Apply is not there at all.
 
 Interfaces
-- `Cmd::{Properties, Compress, ExtractHere}` (no `ExtractTo` yet); `Sheet::{Properties, Compress}`; `App::{one_folder, chosen_archives}`; `look::sum(things, …)`; `mime::{UNKNOWN, kind_as}`; `entry::group`; `trash::own_uid`, `quicklook::sum_lines` for others; `users::Users::groups`.
-- **`rustop_common::write_atomic`: threads take turns.** That a loser no longer removes the winner's temporary file (it returns when it can't make its own) was not enough: each also removes what is at the temporary name before it makes its own, so one could take the other's half-written file away. A lock for the process closes that; both writes succeed.
+- `Cmd::{Properties, Compress, ExtractHere}` (no `ExtractTo` yet); `Sheet::{Properties, Compress}`; `App::packs()` (what the item's menu offers of archives, worked out once as it opens: `App::packs`, `items::menu_opens`); `look::sum(things, …)`; `mime::{UNKNOWN, kind_as}`; `entry::group`; `trash::own_uid`, `quicklook::sum_lines` for others; `users::Users::groups`.
+- **`rustop_common::write_atomic`** has a number of its own in each call's temporary name (`file.<pid>.<n>.tmp`). That a loser no longer removes the winner's temporary file was not enough: each call also removes what is at that name before it makes its own, so two threads could take each other's half-written file away.
 
 Limits
 - **Not there yet: "Extract to…" and Properties' "Opens with" with Change…**: they need the folder chooser and the choosing of applications from the other line of work. A `shortcut:` comment stands where each goes (`ui/menu.rs`, `ui/sheets/properties.rs`).
 - `shortcut:` several archives are unpacked all at once.
 - `mime::sniff` calls a script `application/x-shellscript`, which the MIME database here calls `text/x-shellscript`: a script without an extension shows the bare type and has no description. The other line of work has tests with that name, so it is to be changed after the merge.
-- The mode a file has when the sheet reads it is what its unclicked boxes keep: a change by another program while the sheet is open is overwritten.
+- Permissions applied to a folder that is still being copied are replaced by the original's when its copy ends.
 - In a search's results the Permissions column shows the old mode after Apply, until Reload.
 - An item's menu is about 440 px high, so in a window 360 high its end (Delete…, Properties) is cut off, as ⋯'s is.
 - Groups and users are those of /etc/group and /etc/passwd; others show their number.

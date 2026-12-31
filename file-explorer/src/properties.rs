@@ -98,9 +98,9 @@ fn facts(listed: Vec<Entry>, go_on: &dyn Fn() -> bool) -> Option<Facts> {
         if !go_on() {
             return None;
         }
-        match entry::read(&was.path) {
+        match entry::read_itself(&was.path) {
             // In the Trash it is called what it was, and only the listing knows where that was.
-            Ok(now) => entries.push(Entry { name: was.name, origin: was.origin, deleted: was.deleted, ..now }),
+            Ok(now) => entries.push(Entry { name: was.name, hidden: was.hidden, origin: was.origin, deleted: was.deleted, ..now }),
             Err(e) => {
                 lost += 1;
                 error.get_or_insert(e.to_string());
@@ -161,13 +161,11 @@ pub fn shared(modes: impl IntoIterator<Item = u32>, nth: usize) -> Option<bool> 
     has.all(|other| other == first).then_some(first)
 }
 
-/// A file's mode with the boxes that were clicked. What has no box (setuid, setgid, sticky) stays.
-pub fn with_boxes(mode: u32, clicked: &Boxes) -> u32 {
-    clicked.iter().enumerate().fold(mode & 0o7777, |mode, (nth, set)| match set {
-        Some(true) => mode | bit(nth),
-        Some(false) => mode & !bit(nth),
-        None => mode,
-    })
+/// The bits of the boxes that were clicked, and those of them that are to be set. What has no box (setuid, setgid,
+/// sticky) is never among them.
+pub fn clicked_bits(clicked: &Boxes) -> (u32, u32) {
+    let bits = |which: fn(&Option<bool>) -> bool| (0..9).filter(|&nth| which(&clicked[nth])).map(bit).sum();
+    (bits(Option::is_some), bits(|set| *set == Some(true)))
 }
 
 #[cfg(test)]
@@ -204,9 +202,9 @@ mod tests {
         assert_eq!([0, 1, 2, 3, 8].map(|nth| shared([0o644, 0o755], nth)), [Some(true), Some(true), None, Some(true), None]);
         assert_eq!(shared([], 0), None);
         let mut clicked = Boxes::default();
-        assert_eq!(with_boxes(0o104755, &clicked), 0o4755, "without the kind of file");
+        assert_eq!(clicked_bits(&clicked), (0, 0));
         (clicked[2], clicked[6]) = (Some(true), Some(false));
-        assert_eq!([0o644, 0o2755, 0o600].map(|mode| with_boxes(mode, &clicked)), [0o740, 0o2751, 0o700]);
+        assert_eq!(clicked_bits(&clicked), (0o104, 0o100));
     }
 
     #[test]

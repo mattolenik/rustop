@@ -349,6 +349,11 @@ pub fn open_menu_at_focus(ctx: &egui::Context, pane: &Pane) {
     open_menu(ctx, focused.unwrap_or(spots.corner), !pane.selected().is_empty());
 }
 
+/// Whether the context menu is to be drawn for the first time since it was opened.
+pub fn menu_opens(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<Menu>(menu_id())).is_some_and(|menu| menu.new)
+}
+
 /// Draws the context menu while it is open: `content` gets whether it is the selection's.
 pub fn menu(ui: &egui::Ui, content: impl FnOnce(&mut egui::Ui, bool)) {
     let id = menu_id();

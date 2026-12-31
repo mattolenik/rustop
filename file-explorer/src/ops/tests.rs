@@ -1100,7 +1100,7 @@ fn titles() {
     assert_eq!(Op::NewFolder("/a/New folder".into()).title(), "Making New folder");
     assert_eq!(Op::Compress { sources: paths(&["/a/x", "/a/y"]), archive: "/a/z.zip".into() }.title(), "Compressing 2 items");
     assert_eq!(Op::Extract { archive: "/a/z.zip".into(), into: "/a".into(), own_folder: true }.title(), "Extracting z.zip");
-    assert_eq!(Op::Chmod(vec![("/a/x".into(), 0o644)]).title(), "Changing the permissions of x");
+    assert_eq!(Op::Chmod(vec![("/a/x".into(), 0o777, 0o644)]).title(), "Changing the permissions of x");
     // And what is said of each once it is done.
     assert_eq!(Op::Move(vec![("/a/x".into(), "/a/y".into())]).past(), "Renamed x");
     assert_eq!(Op::Trash(paths(&["/a/x", "/a/y"])).past(), "Moved 2 items to Trash");
@@ -1452,6 +1452,7 @@ fn a_cancelled_extract_kills_the_child_and_says_so() {
 
 #[test]
 fn chmod_and_its_inverse() {
+    const ALL: u32 = 0o7777;
     let t = Dir::new("chmod");
     let (dir, file) = (t.folder("d"), t.file("d/a", "a"));
     chmod(&dir, 0o755);
@@ -1459,20 +1460,42 @@ fn chmod_and_its_inverse() {
     symlink("a", dir.join("link")).unwrap();
     let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode() & 0o7777;
     // The folder last: nothing in it can be reached after.
-    let done = t.run(Op::Chmod(vec![(file.clone(), 0o4000), (dir.clone(), 0)]));
+    let done = t.run(Op::Chmod(vec![(file.clone(), ALL, 0o4000), (dir.clone(), ALL, 0)]));
     assert_eq!(mode(&dir), 0);
-    assert_eq!(done.inverse, Some(Op::Chmod(vec![(dir.clone(), 0o755), (file.clone(), 0o640)])));
+    assert_eq!(done.inverse, Some(Op::Chmod(vec![(dir.clone(), ALL, 0o755), (file.clone(), ALL, 0o640)])));
     let done = t.run(done.inverse.unwrap());
-    assert_eq!((mode(&dir), mode(&file), done.inverse), (0o755, 0o640, Some(Op::Chmod(vec![(file.clone(), 0o4000), (dir.clone(), 0)]))));
+    assert_eq!((mode(&dir), mode(&file), done.inverse), (0o755, 0o640, Some(Op::Chmod(vec![(file.clone(), ALL, 0o4000), (dir.clone(), ALL, 0)]))));
     // Not what a link leads to, nor by a slash after it.
     for link in ["link", "to-d", "to-d/"] {
         let _ = symlink("d", t.path("to-d"));
         let link = if link == "link" { dir.join(link) } else { t.path(link) };
-        let done = t.run(Op::Chmod(vec![(link, 0o777)]));
+        let done = t.run(Op::Chmod(vec![(link, ALL, 0o777)]));
         assert_eq!((done.skipped.len(), done.inverse), (1, None));
     }
     assert_eq!((mode(&dir), mode(&file)), (0o755, 0o640));
     // One that is gone is asked about, and the rest go on.
-    let (done, asked) = t.asked(Op::Chmod(vec![(t.path("gone"), 0o600), (file.clone(), 0o600)]), &[(Skip, false)]);
-    assert_eq!((asked.len(), mode(&file), done.inverse), (1, 0o600, Some(Op::Chmod(vec![(file, 0o640)]))));
+    let (done, asked) = t.asked(Op::Chmod(vec![(t.path("gone"), ALL, 0o600), (file.clone(), ALL, 0o600)]), &[(Skip, false)]);
+    assert_eq!((asked.len(), mode(&file), done.inverse), (1, 0o600, Some(Op::Chmod(vec![(file, ALL, 0o640)]))));
+}
+
+#[test]
+fn chmod_changes_only_the_bits_it_is_for() {
+    let t = Dir::new("chmod-bits");
+    let (one, two) = (t.file("one", ""), t.file("two", ""));
+    let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode() & 0o7777;
+    chmod(&one, 0o4755);
+    chmod(&two, 0o600);
+    let op = Op::Chmod([&one, &two].map(|path| (path.clone(), 0o022, 0o020)).into());
+    // Changed since: what the operation is not for stays so, setuid among it.
+    chmod(&one, 0o644);
+    chmod(&two, 0o4711);
+    let done = t.run(op);
+    assert_eq!((mode(&one), mode(&two)), (0o664, 0o4731));
+    assert_eq!(done.inverse, Some(Op::Chmod(vec![(two.clone(), 0o022, 0o000), (one.clone(), 0o022, 0o000)])));
+    // And so does what is changed before it is undone.
+    chmod(&one, 0o2775);
+    let done = t.run(done.inverse.unwrap());
+    assert_eq!((mode(&one), mode(&two)), (0o2755, 0o4711));
+    t.run(done.inverse.unwrap());
+    assert_eq!((mode(&one), mode(&two)), (0o2775, 0o4731));
 }

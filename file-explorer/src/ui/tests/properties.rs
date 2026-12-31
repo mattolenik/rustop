@@ -30,9 +30,7 @@ fn line(app: &App, name: &str) -> Option<String> {
 fn properties(w: &mut Window) {
     w.press(ALT, Key::Enter);
     asks(w);
-    std::thread::sleep(Duration::from_millis(50));
-    w.draw(Vec::new(), NONE);
-    w.draw(Vec::new(), NONE);
+    until(w, "the facts are read", |app| matches!(&app.sheet, Some(Sheet::Properties(of)) if of.read));
 }
 
 fn sheet_name(w: &Window) -> &str {
@@ -142,6 +140,22 @@ fn permissions_are_changed_where_they_were_clicked_and_undone() {
     ends(&mut w);
     assert_eq!(modes(&w), [0o660, 0o771, 0o600]);
 
+    // Changed by another job or program while the sheet is open: only what was clicked is changed, in each file,
+    // also in one that had it so when it was read.
+    select(&mut w, &["one", "two"]);
+    properties(&mut w);
+    set(&w, "sub/one", 0o4604);
+    set(&w, "sub/two", 0o700);
+    w.click("Others: Read", PointerButton::Primary, NONE);
+    w.click("Others: Read", PointerButton::Primary, NONE);
+    w.click("Others: Execute", PointerButton::Primary, NONE);
+    w.click("Apply", PointerButton::Primary, NONE);
+    ends(&mut w);
+    assert_eq!(modes(&w), [0o4605, 0o701, 0o600]);
+    w.press(CTRL, Key::Z);
+    ends(&mut w);
+    assert_eq!(modes(&w), [0o4604, 0o700, 0o600]);
+
     // By the keyboard, and Escape changes nothing.
     select(&mut w, &["other"]);
     properties(&mut w);
@@ -229,6 +243,22 @@ fn several_are_compressed_and_extracted() {
     assert!(!offered(&w));
     w.run(Cmd::ExtractHere);
     assert!(w.app.jobs.is_empty());
+}
+
+#[test]
+fn a_tar_is_compressed_by_the_name_it_is_offered() {
+    let mut w = Window::new("archives-tar", &["sub"]);
+    fs::write(w.home.join("sub/backup.tar"), "").unwrap();
+    lists(&mut w, &["deep", "backup.tar", "f.txt"]);
+    select(&mut w, &["backup.tar"]);
+    w.run(Cmd::Compress);
+    asks(&mut w);
+    let problem = |w: &Window| if let Some(Sheet::Compress(compress)) = &w.app.sheet { compress.problem() } else { panic!("no sheet") };
+    assert_eq!((sheet_name(&w), problem(&w)), ("backup.tar.zip", None));
+    for (format, name) in [("7z", "backup.tar.7z"), ("tar.gz", "backup.tar.tar.gz"), ("zip", "backup.tar.zip")] {
+        w.click(format, PointerButton::Primary, NONE);
+        assert_eq!((sheet_name(&w), problem(&w)), (name, None));
+    }
 }
 
 #[test]
