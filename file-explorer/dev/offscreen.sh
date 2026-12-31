@@ -5,7 +5,8 @@
 # shell in the checkout's root.
 here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../.." && pwd)" || exit 1
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-export STATUSBAR_HEADLESS_DIR="/run/user/$(id -u)/file-explorer-test"
+# One off-screen session a checkout, named after its folder, so two checkouts can test at once.
+export STATUSBAR_HEADLESS_DIR="/run/user/$(id -u)/$(basename "$here")-test"
 cd "$here/statusbar" || exit 1
 scripts/headless start >/dev/null && eval "$(scripts/headless env)"
 case "$SWAYSOCK" in "$STATUSBAR_HEADLESS_DIR"/*) ;; *) echo 'offscreen.sh: not the off-screen sway' >&2; exit 1 ;; esac
