@@ -8,12 +8,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::channel;
 use std::time::Duration;
-use zbus::blocking::{Connection, Proxy, connection::Builder};
+use zbus::blocking::{Connection, MessageIterator, connection::Builder};
 use zbus::export::serde::Serialize;
 use zbus::zvariant::{DynamicType, OwnedValue, Value};
+use zbus::{MatchRule, message::Type};
 
 pub const NAME: &str = "org.freedesktop.portal.Desktop";
 pub const PATH: &str = "/org/freedesktop/portal/desktop";
+/// The bus itself, which says whose a name is.
+const BUS: &str = "org.freedesktop.DBus";
 
 /// How long a call may take to return, the portal's own start included. A dialog's answer comes later, as a signal.
 const CALL: Duration = Duration::from_secs(25);
@@ -34,22 +37,42 @@ pub fn request<B: Serialize + DynamicType>(bus: &Connection, interface: &str, me
         // The portal names the request after the caller and its token, so its answer is listened
         // for before the call is made and cannot be missed.
         let caller = bus.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
-        let request = Proxy::new(bus, NAME, format!("{PATH}/request/{caller}/{token}"), "org.freedesktop.portal.Request")?;
-        let mut answers = request.receive_signal("Response")?;
+        let request = format!("{PATH}/request/{caller}/{token}");
+        // And that the portal's name is nobody's any more: one that ends with its dialog open never answers.
+        let signal = || MatchRule::builder().msg_type(Type::Signal);
+        let answered = signal().interface("org.freedesktop.portal.Request")?.member("Response")?.path(request.as_str())?.build();
+        let owned = signal().sender(BUS)?.interface(BUS)?.member("NameOwnerChanged")?.arg(0, NAME)?.build();
+        // The bus sends both for as long as these two live; they are read from all that comes, in the order it comes.
+        let asked = (MessageIterator::for_match_rule(answered, bus, None)?, MessageIterator::for_match_rule(owned, bus, None)?);
+        let all = MessageIterator::from(bus);
         bus.call_method(Some(NAME), PATH, Some(interface), method, &body(&token))?;
 
+        let wait = move || {
+            let _asked = asked;
+            for message in all {
+                let message = message?;
+                let header = message.header();
+                let is = |from: &str, member: &str| header.message_type() == Type::Signal && header.interface().is_some_and(|i| i.as_str() == from) && header.member().is_some_and(|m| m.as_str() == member);
+                if is("org.freedesktop.portal.Request", "Response") && header.path().is_some_and(|path| path.as_str() == request) {
+                    return Ok(message);
+                }
+                let gone = |(name, _, owner): (String, String, String)| name == NAME && owner.is_empty();
+                if is(BUS, "NameOwnerChanged") && message.body().deserialize().is_ok_and(gone) {
+                    return Err(zbus::Error::Failure("the portal went away".into()));
+                }
+            }
+            Err(zbus::Error::Failure("the session bus went away".into()))
+        };
         let answer = match limit {
-            // shortcut: waits without a limit, so a portal that dies with its dialog open leaves the
-            // caller waiting until its program ends; watch the portal's name if that happens.
-            None => answers.next(),
+            None => wait(),
             Some(limit) => {
                 let (tx, rx) = channel();
-                // shortcut: unanswered, this thread stays as long as the connection; read with a deadline if they add up.
-                std::thread::spawn(move || tx.send(answers.next()));
+                // shortcut: unanswered, this thread stays as long as the portal and the connection; read with a deadline if they add up.
+                std::thread::spawn(move || tx.send(wait()));
                 rx.recv_timeout(limit).map_err(|_| zbus::Error::Failure("the portal did not answer".into()))?
             }
         };
-        answer.ok_or_else(|| zbus::Error::Failure("the session bus went away".into()))?.body().deserialize()
+        answer?.body().deserialize()
     };
     ask().map_err(|e| e.to_string())
 }
@@ -115,10 +138,15 @@ mod tests {
             let path = ObjectPath::try_from(format!("/org/freedesktop/portal/desktop/request/{caller}/{token}")).unwrap();
             self.seen.lock().unwrap().push((title.to_owned(), options));
             let results: HashMap<&str, Value> = HashMap::from([("uris", self.uris.clone().into())]);
-            bus.emit_signal(None::<&str>, &path, "org.freedesktop.portal.Request", "Response", &(self.code, results)).await?;
+            if self.code != NEVER {
+                bus.emit_signal(None::<&str>, &path, "org.freedesktop.portal.Request", "Response", &(self.code, results)).await?;
+            }
             Ok(path.into())
         }
     }
+
+    /// The code of a portal that takes a request and never answers it: its dialog stays open.
+    const NEVER: u32 = u32::MAX;
 
     fn portal(bus: &Bus, code: u32, uris: &[&str]) -> (Connection, Seen) {
         let seen = Seen::default();
@@ -155,6 +183,24 @@ mod tests {
     fn without_a_portal_it_is_an_error_not_a_wait() {
         let bus = Bus::new();
         assert!(folder_on(&bus.connect(), "Open a folder", None).is_err());
+    }
+
+    #[test]
+    fn a_portal_that_goes_away_with_its_dialog_open_ends_the_wait() {
+        let bus = Bus::new();
+        let (portal, seen) = portal(&bus, NEVER, &[]);
+        let (ours, (done, answered)) = (bus.connect(), channel());
+        std::thread::spawn(move || done.send(folder_on(&ours, "Open a folder", None)));
+        // It has the request, and its dialog is open: nobody limits how long a person takes.
+        let begun = std::time::Instant::now();
+        while seen.lock().unwrap().is_empty() {
+            assert!(begun.elapsed() < Duration::from_secs(5), "it was never asked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(answered.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(portal);
+        let answer = answered.recv_timeout(Duration::from_secs(5)).expect("it waits for a portal that is gone");
+        assert!(answer.unwrap_err().contains("went away"));
     }
 
     /// Asks the stand-in, which always answers, with this token instead of the one given.
