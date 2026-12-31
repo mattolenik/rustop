@@ -63,6 +63,8 @@ pub enum Req {
     Paste(Option<PathBuf>, Option<PathBuf>),
     /// These were cut and are moved now: empty it, if it still holds them.
     Release(Vec<PathBuf>),
+    /// The text on it, for a text field: so numbered in the answer.
+    Text(u64),
 }
 
 /// The files on the clipboard, if there are any, and whether they were cut.
@@ -111,6 +113,7 @@ pub enum Reply {
     Sides(PathBuf, PathBuf, [Option<Side>; 2]),
     Clipboard(Held),
     Pasted(Option<PathBuf>, Option<PathBuf>, Held),
+    Text(u64, Option<String>),
 }
 
 /// One of the two things of a conflict.
@@ -211,7 +214,7 @@ impl Requests {
             Req::Count(..) | Req::Uncount(_) => &self.counts,
             Req::Describe(_) | Req::Icon(..) => &self.types,
             Req::Preview(_) => &self.previews,
-            Req::Clipboard | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) => &self.clipboard,
+            Req::Clipboard | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_) => &self.clipboard,
             _ => &self.first,
         };
         if let Req::List(pane, _) = &req {
@@ -344,6 +347,7 @@ fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
             let failed = board::set_text(&text).err().map(Reply::Failed);
             failed.into_iter().chain([Reply::Clipboard(board::get())]).collect()
         }
+        Req::Text(nth) => vec![Reply::Text(nth, board::get_text())],
         Req::Paste(chosen, shown) => vec![Reply::Pasted(chosen, shown, board::get())],
         Req::Release(paths) => {
             if board::get() == Some((paths, true)) {
@@ -375,7 +379,7 @@ impl Queue {
             Req::Count(pane, dirs) => self.counts.extend(dirs.into_iter().map(|dir| (pane, dir))),
             req => {
                 // Of these the last asked for counts; the others are each done.
-                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..) | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_)) {
+                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..) | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_)) {
                     self.first.retain(|other| discriminant(other) != discriminant(&req));
                 }
                 self.first.push_back(req);

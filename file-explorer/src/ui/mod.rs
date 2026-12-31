@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Event, Key, PointerButton, Rect, Sense, Stroke, ViewportCommand, pos2, vec2};
+use eframe::egui::{self, Event, PointerButton, Rect, Sense, Stroke, ViewportCommand, pos2, vec2};
 use rustop_common::dialog::files::{PathField, Roots, part};
 use rustop_common::dialog::frame;
 use rustop_common::{MARGIN, cur};
@@ -115,8 +115,9 @@ pub struct App {
     offers_undo: bool,
     /// There are files on the clipboard, as far as is known.
     pasteable: bool,
-    /// The key of Paste is held down: it sends Paste again and again.
-    paste_held: bool,
+    /// How often a text was asked for to paste into a field, and the one that is under way.
+    texts_asked: u64,
+    field_paste: Option<clip::FieldPaste>,
 }
 
 /// Of a pane.
@@ -184,7 +185,7 @@ impl App {
 
         let saver = Saver::new(roots.state.clone());
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), trash: Box::new(trash::Roots::system), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, paste_held: false };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), trash: Box::new(trash::Roots::system), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None };
         app.ask(Req::Sidebar); // first: a folder can take long
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
@@ -566,6 +567,7 @@ impl App {
                 Reply::Templates(files) => self.templates = files,
                 Reply::Sides(from, to, sides) => self.sided(&from, &to, sides),
                 Reply::Clipboard(held) => self.held(&held),
+                Reply::Text(nth, text) => self.text_came(nth, text),
                 Reply::Pasted(chosen, shown, held) => self.pasted(chosen, shown, held),
             }
         }
@@ -599,17 +601,7 @@ impl App {
 
     /// Does what the keys and the mouse's side buttons pressed since the last frame ask for.
     fn keys(&mut self) {
-        // egui has no key for Ctrl+V, only this event, once more for each repeat of the key; but it tells of its release.
-        let mut paste = false;
-        self.ctx.input(|i| {
-            for event in &i.events {
-                match event {
-                    Event::Paste(_) => paste |= !std::mem::replace(&mut self.paste_held, true),
-                    Event::Key { key: Key::V | Key::Paste, pressed: false, .. } | Event::WindowFocused(_) => self.paste_held = false,
-                    _ => {}
-                }
-            }
-        });
+        self.field_clip();
         // An open menu takes the keys, Escape too; and so does a sheet, under which nothing does anything.
         if egui::Popup::is_any_open(&self.ctx) || self.sheet.is_some() {
             return;
@@ -617,8 +609,6 @@ impl App {
         // A text field being typed in has keys of its own; a button reached with Tab only those that press it.
         let held = self.ctx.memory(|m| m.focused().is_some());
         let typing = self.ctx.text_edit_focused();
-        // A text marked with the mouse (in the preview, say) is what Copy is for then.
-        let marked = self.ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection();
         let (mut cmds, mut path) = (Vec::new(), None);
         self.ctx.input_mut(|i| {
             cmds.extend(i.pointer.button_pressed(PointerButton::Extra1).then_some(Cmd::Back));
@@ -630,19 +620,6 @@ impl App {
                     // Not again while the key is held down.
                     cmds.extend((!repeat).then_some(cmd));
                     // A key that is a command is nothing else: no widget drawn after this sees it.
-                    false
-                }
-                // Ctrl+X, C and V, for which no key is sent. A text field has them for its text.
-                Event::Cut if !typing => {
-                    cmds.push(Cmd::Cut);
-                    false
-                }
-                Event::Copy if !typing && !marked => {
-                    cmds.push(Cmd::Copy);
-                    false
-                }
-                Event::Paste(_) if !typing => {
-                    cmds.extend(std::mem::take(&mut paste).then_some(Cmd::Paste));
                     false
                 }
                 // No name has a `/` in it and few start with `~`: typed in the view, they begin a path.

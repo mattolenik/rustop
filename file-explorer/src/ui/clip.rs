@@ -5,9 +5,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use eframe::egui;
+use eframe::egui::{self, Event};
 
 use super::App;
+use crate::cmd::{self, Cmd};
 use crate::ops::{self, Op};
 use crate::place::Place;
 use crate::worker::{Held, Req};
@@ -21,7 +22,61 @@ pub fn cut(ctx: &egui::Context) -> Arc<HashSet<PathBuf>> {
     ctx.data(|d| d.get_temp(cut_id())).unwrap_or_default()
 }
 
+/// A text on its way into the field that asked for it.
+pub struct FieldPaste {
+    nth: u64,
+    field: egui::Id,
+    /// Once the worker has it.
+    pub(super) text: Option<String>,
+}
+
 impl App {
+    /// Cut, Copy and Paste of the text field that has the keyboard, whichever it is, a sheet's too: egui's fields know
+    /// them as events, which egui-winit makes only by reading the clipboard on this thread. So the text to paste is
+    /// asked of the worker, and is dropped if the keyboard goes elsewhere before it comes.
+    pub(super) fn field_clip(&mut self) {
+        let focused = self.ctx.memory(|m| m.focused());
+        let typing = self.ctx.text_edit_focused();
+        // A text marked with the mouse (in the preview, say) is what Copy is for then.
+        let marked = self.ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection();
+        let mut paste = false;
+        let came = self.field_paste.take_if(|paste| Some(paste.field) != focused || paste.text.is_some());
+        self.ctx.input_mut(|i| {
+            i.events.retain_mut(|event| {
+                let Event::Key { key, pressed: true, modifiers, .. } = event else { return true };
+                match cmd::for_key(*key, *modifiers) {
+                    Some(Cmd::Copy) if typing || marked => *event = Event::Copy,
+                    Some(Cmd::Cut) if typing => *event = Event::Cut,
+                    Some(Cmd::Paste) if typing => {
+                        paste = true;
+                        return false;
+                    }
+                    _ => {}
+                }
+                true
+            });
+            if let Some(FieldPaste { field, text: Some(text), .. }) = came
+                && Some(field) == focused
+            {
+                i.events.insert(0, Event::Paste(text));
+            }
+        });
+        // One at a time: held down, the key waits for the one before.
+        if let Some(field) = focused.filter(|_| paste && self.field_paste.is_none()) {
+            self.texts_asked += 1;
+            self.field_paste = Some(FieldPaste { nth: self.texts_asked, field, text: None });
+            self.ask(Req::Text(self.texts_asked));
+        }
+    }
+
+    /// The text for a field, unless that is no longer waited for.
+    pub(super) fn text_came(&mut self, nth: u64, text: Option<String>) {
+        if let Some(mut paste) = self.field_paste.take_if(|paste| paste.nth == nth) {
+            paste.text = text.map(|text| text.replace("\r\n", "\n")).filter(|text| !text.is_empty());
+            self.field_paste = Some(paste).filter(|paste| paste.text.is_some());
+        }
+    }
+
     /// Puts what is selected on the clipboard.
     pub(super) fn hold(&self, cut: bool) {
         let paths = self.selected_outside_trash();

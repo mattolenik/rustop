@@ -17,6 +17,8 @@ struct Window {
     size: egui::Vec2,
     /// What the last frame asked of the window itself.
     asked: Vec<ViewportCommand>,
+    /// The text that the last frame put on the clipboard: a field's.
+    copied: Option<String>,
     /// What a screen reader was told of in it: what it is called, and where it is.
     labels: Vec<(String, Rect)>,
     // After `app`, which writes its state when it goes.
@@ -57,7 +59,7 @@ impl Window {
         let trash = dir.join("Trash");
         // SAFETY: only reads the process's own id.
         app.trash = Box::new(move || trash::Roots { home: trash.clone(), mountinfo: String::new(), uid: unsafe { libc::geteuid() } });
-        let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), asked: Vec::new(), labels: Vec::new(), _dir: Dir(dir) };
+        let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), asked: Vec::new(), copied: None, labels: Vec::new(), _dir: Dir(dir) };
         window.settle();
         window
     }
@@ -93,6 +95,7 @@ impl Window {
         let (ctx, app) = (self.app.ctx.clone(), &mut self.app);
         let mut out = ctx.run_ui(input, |ui| app.frame(ui));
         out.textures_delta.clear(); // epaint insists they are handled
+        self.copied = out.platform_output.commands.iter().find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None });
         let nodes = out.platform_output.accesskit_update.map(|update| update.nodes).unwrap_or_default();
         let label = |node: &egui::accesskit::Node| {
             let b = node.bounds()?;
@@ -104,16 +107,9 @@ impl Window {
         self.asked = out.viewport_output.remove(&egui::ViewportId::ROOT).map(|v| v.commands).unwrap_or_default();
     }
 
-    /// A key pressed and let go, and the window drawn again once the worker has answered. As egui-winit does it:
-    /// Ctrl+X, C and V are events of their own, and only their release is a key's.
+    /// A key pressed and let go, and the window drawn again once the worker has answered.
     fn press(&mut self, modifiers: Modifiers, key: Key) {
-        let mut events = [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
-        match key {
-            Key::X if modifiers.command_only() => events[0] = Event::Cut,
-            Key::C if modifiers.command_only() => events[0] = Event::Copy,
-            Key::V if modifiers.command_only() => events[0] = Event::Paste("pasted".into()),
-            _ => {}
-        }
+        let events = [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
         self.draw(events.to_vec(), modifiers);
         self.settle();
         self.draw(Vec::new(), Modifiers::NONE);

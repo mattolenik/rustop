@@ -2,7 +2,7 @@
 
 use super::ops::{ends, select, until};
 use super::*;
-use crate::clipboard::fake::TEXTS;
+use crate::clipboard::fake::{FROZEN, IS_FROZEN, TEXTS};
 use crate::ui::clip::cut;
 
 /// Until all that was asked of the clipboard is answered, and the window knows what is on it.
@@ -54,12 +54,12 @@ fn a_copy_is_pasted_where_the_window_is() {
     until(&mut w, "a copy of the folder", |app| app.running() == 0 && app.roots.home.join("sub copy/deep").is_dir());
     ends(&mut w);
 
-    // Held down, the key sends the event again and again: pasted once, until it is let go.
+    // Held down, the key pastes once, until it is let go.
     select(&mut w, &["a.txt"]);
     w.press(CTRL, Key::C);
     let before = w.app.undo.len();
     for _ in 0..5 {
-        w.draw(vec![Event::Paste("x".into())], CTRL);
+        w.draw(vec![Event::Key { key: Key::V, physical_key: None, pressed: true, repeat: false, modifiers: CTRL }], CTRL);
     }
     known(&mut w);
     ends(&mut w);
@@ -74,22 +74,86 @@ fn a_copy_is_pasted_where_the_window_is() {
     assert!(!w.app.can_paste());
 }
 
+/// Puts a text on the clipboard, as another program does.
+fn text_elsewhere(w: &mut Window, text: &str) {
+    w.app.ask(Req::HoldText(text.into()));
+    while !matches!(w.app.replies.recv_timeout(Duration::from_secs(5)), Ok(Reply::Clipboard(_))) {}
+}
+
 #[test]
-fn a_text_field_keeps_the_three_keys() {
-    let mut w = Window::new("clip-field", &[]);
-    select(&mut w, &["a.txt"]);
-    w.press(CTRL, Key::C);
-    known(&mut w);
-    assert!(w.app.pasteable);
-    w.press(CTRL, Key::I);
-    w.type_text("a");
+fn a_text_field_has_the_three_keys_for_its_text() {
+    let mut w = Window::new("clip-field", &["sub"]);
+    w.press(CTRL, Key::D);
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    select(&mut w, &["f.txt"]);
+    // The path field: Copy and Cut are of what is marked in it, and no file is touched.
+    w.press(CTRL, Key::L);
+    let path = w.app.location.as_ref().unwrap().text.clone();
+    let key = |key| vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: CTRL }, Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: CTRL }];
     w.press(CTRL, Key::A);
-    w.press(CTRL, Key::X);
-    assert_eq!(w.app.tabs.pane().filter(), "");
-    w.press(CTRL, Key::V);
-    assert_eq!(w.app.tabs.pane().filter(), "pasted");
+    w.draw(key(Key::C), CTRL);
+    assert_eq!(w.copied.as_ref(), Some(&path));
+    w.draw(key(Key::X), CTRL);
+    assert_eq!((w.copied.as_ref(), w.app.location.as_ref().unwrap().text.as_str()), (Some(&path), ""));
     known(&mut w);
-    assert_eq!((faint(&w), w.app.running(), w.app.undo.len()), (vec![], 0, 0));
+    assert!(!w.app.pasteable && cut(&w.app.ctx).is_empty());
+    // Paste is there with the frame after the worker's answer.
+    text_elsewhere(&mut w, "~/x\r\n");
+    w.draw(key(Key::V), CTRL);
+    w.wait(|app| app.field_paste.as_ref().is_some_and(|paste| paste.text.is_some()));
+    assert_eq!(w.app.location.as_ref().unwrap().text, "");
+    w.draw(Vec::new(), NONE);
+    assert_eq!(w.app.location.as_ref().unwrap().text.trim_end(), "~/x");
+    assert!(w.app.field_paste.is_none());
+
+    // The other fields: the filter's, a name's, a bookmark's.
+    text_elsewhere(&mut w, "pasted");
+    w.press(NONE, Key::Escape);
+    select(&mut w, &["f.txt"]);
+    w.press(NONE, Key::F2);
+    w.press(CTRL, Key::V);
+    until(&mut w, "in the name", |app| app.tabs.pane().renaming.as_ref().is_some_and(|renaming| renaming.text == "pasted.txt"));
+    w.press(NONE, Key::Escape);
+    w.run(Cmd::RenameBookmark(w.home.join("sub")));
+    w.draw(Vec::new(), NONE);
+    w.press(CTRL, Key::V);
+    until(&mut w, "in the field", |app| app.field_paste.is_none());
+    w.press(NONE, Key::Enter);
+    w.wait(|app| app.sidebar.listed.bookmarks[0].name == "pasted");
+    w.press(CTRL, Key::I);
+    w.press(CTRL, Key::V);
+    until(&mut w, "in the filter", |app| app.tabs.pane().filter() == "pasted");
+    assert_eq!((w.app.running(), w.app.undo.len()), (0, 0));
+}
+
+#[test]
+fn a_frozen_program_s_text_holds_up_nothing_and_is_dropped_once_the_field_is_left() {
+    use std::sync::atomic::Ordering;
+    let mut w = Window::new("clip-frozen", &["sub"]);
+    text_elsewhere(&mut w, FROZEN);
+    select(&mut w, &["f.txt"]);
+    w.press(NONE, Key::F2);
+    w.press(CTRL, Key::V);
+    // The window goes on: what is typed is drawn, while the worker still waits.
+    w.type_text("typed");
+    assert_eq!(w.app.tabs.pane().renaming.as_ref().unwrap().text, "typed.txt");
+    assert!(w.app.field_paste.as_ref().is_some_and(|paste| paste.text.is_none()));
+    // Left, and then another name in the very same field: the text is not for that one.
+    w.press(NONE, Key::Escape);
+    select(&mut w, &["deep"]);
+    w.press(NONE, Key::F2);
+    assert!(w.app.field_paste.is_none());
+    IS_FROZEN.store(false, Ordering::Relaxed);
+    known(&mut w);
+    w.draw(Vec::new(), NONE);
+    assert_eq!(w.app.tabs.pane().renaming.as_ref().unwrap().text, "deep");
+    // One that came, but as the focus had just gone, is dropped as well.
+    w.press(CTRL, Key::A);
+    w.draw(vec![Event::Key { key: Key::V, physical_key: None, pressed: true, repeat: false, modifiers: CTRL }], CTRL);
+    w.wait(|app| app.field_paste.as_ref().is_some_and(|paste| paste.text.is_some()));
+    w.app.run(Cmd::Filter);
+    w.draw(Vec::new(), NONE);
+    assert!(w.app.field_paste.is_none() && w.app.tabs.pane().filter().is_empty());
 }
 
 #[test]

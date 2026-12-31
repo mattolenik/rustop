@@ -93,6 +93,13 @@ pub fn get() -> Option<(Vec<PathBuf>, bool)> {
     })?
 }
 
+/// The text on the clipboard. None too if it cannot be read.
+pub fn get_text() -> Option<String> {
+    use paste::{ClipboardType::Regular, MimeType::Text, Seat::Unspecified};
+    let data = limited(|| capped(paste::get_contents(Regular, Unspecified, Text).ok()?.0))??;
+    Some(String::from_utf8_lossy(&data).into_owned())
+}
+
 pub fn set_text(text: &str) -> Result<(), String> {
     let source = copy::Source::Bytes(text.as_bytes().into());
     offer(|| copy::Options::new().copy(source, copy::MimeType::Text))
@@ -110,10 +117,23 @@ pub mod fake {
     use super::*;
     use std::cell::RefCell;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     thread_local!(static HELD: RefCell<Option<(Vec<PathBuf>, bool)>> = const { RefCell::new(None) });
+    thread_local!(static TEXT: RefCell<Option<String>> = const { RefCell::new(None) });
     /// Every text that any window put on its own.
     pub static TEXTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// The program that put the text `FROZEN` there hands it over only once this is false.
+    pub static IS_FROZEN: AtomicBool = AtomicBool::new(true);
+    pub const FROZEN: &str = "of a frozen program";
+
+    pub fn get_text() -> Option<String> {
+        let text = TEXT.with_borrow(Clone::clone);
+        while text.as_deref() == Some(FROZEN) && IS_FROZEN.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        text
+    }
 
     pub fn set(paths: &[PathBuf], cut: bool) -> Result<(), String> {
         HELD.set(Some((paths.to_vec(), cut)));
@@ -126,6 +146,7 @@ pub mod fake {
 
     pub fn set_text(text: &str) -> Result<(), String> {
         HELD.set(None);
+        TEXT.set(Some(text.into()));
         TEXTS.lock().unwrap().push(text.into());
         Ok(())
     }
@@ -231,10 +252,10 @@ mod tests {
         assert_eq!(types, [KDE_CUT, "text/plain", "text/plain;charset=utf-8", URI_LIST, GNOME]);
 
         set_text("/é\n/b").unwrap();
-        assert_eq!((paste("--no-newline"), get()), ("/é\n/b".into(), None));
+        assert_eq!((paste("--no-newline"), get(), get_text()), ("/é\n/b".into(), None, Some("/é\n/b".into())));
         set(&paths, true).unwrap();
         clear();
-        assert_eq!((paste("--list-types"), get()), (String::new(), None));
+        assert_eq!((paste("--list-types"), get(), get_text()), (String::new(), None, None));
 
         // Another program's files, and then that program frozen.
         let mut other = std::process::Command::new("wl-copy").args(["--foreground", "--type", URI_LIST, "file:///other"]).spawn().unwrap();
@@ -246,9 +267,10 @@ mod tests {
         unsafe { libc::kill(other.id() as i32, libc::SIGSTOP) };
         let start = std::time::Instant::now();
         let frozen = get();
+        let frozen_text = get_text();
         other.kill().unwrap();
         other.wait().unwrap();
-        assert_eq!((read, frozen), (Some((vec!["/other".into()], false)), None));
-        assert!(start.elapsed() < LIMIT * 2);
+        assert_eq!((read, frozen, frozen_text), (Some((vec!["/other".into()], false)), None, None));
+        assert!(start.elapsed() < LIMIT * 3);
     }
 }
