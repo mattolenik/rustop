@@ -315,7 +315,7 @@ impl App {
                     self.ask(Req::Bookmarks(Edit::Add(folder)));
                 }
             }
-            Cmd::RenameBookmark(folder) => self.sidebar.rename(&self.ctx, folder),
+            Cmd::RenameBookmark(folder) => self.rename_bookmark(folder),
             Cmd::EditBookmarks(edit) => self.ask(Req::Bookmarks(edit)),
             // Not while jobs run, unless they are to be stopped.
             Cmd::Quit if self.running() > 0 => self.stop_first(),
@@ -353,8 +353,8 @@ impl App {
 
     /// Back one level.
     fn escape(&mut self) {
-        // A name being changed in place stays as it was.
-        if self.give_up_name() || self.sidebar.renaming.take().is_some() || self.location.take().is_some() {
+        // A name being typed in the field that has the keyboard is given up; one that waits elsewhere stays.
+        if self.give_up_name() || self.location.take().is_some() {
             return;
         }
         let pane = self.tabs.pane_mut();
@@ -888,7 +888,7 @@ impl App {
         self.sheet(ui);
         self.icons.thumbs.frame_done();
         self.remember();
-        rename::frame_ends(ui.ctx());
+        self.names_frame_ends();
     }
 }
 
