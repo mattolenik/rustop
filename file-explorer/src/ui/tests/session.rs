@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The way later launches and D-Bus reach the window.
-fn asker(w: &mut Window) -> Sender<Request> {
+pub(super) fn asker(w: &mut Window) -> Sender<Request> {
     let (to, asked) = channel();
     w.app.session.asked = asked;
     to
@@ -24,8 +24,14 @@ fn said(w: &Window) -> &str {
     w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
 }
 
+/// Whether the window itself asked to be drawn again in the frame before the last: what is held to be shown must
+/// not have it drawn for ever. (The frames of a test always ask, for the events they bring.)
+pub(super) fn drawn_again(w: &Window) -> bool {
+    w.app.ctx.repaint_causes().iter().any(|cause| cause.file.ends_with("ui/mod.rs"))
+}
+
 /// Until the tabs are these.
-fn tabs(w: &mut Window, want: &str) {
+pub(super) fn tabs(w: &mut Window, want: &str) {
     let begun = Instant::now();
     while w.tabs() != want {
         assert!(begun.elapsed() < Duration::from_secs(5), "{} and not {want}", w.tabs());
@@ -333,6 +339,20 @@ fn a_hidden_window_is_not_closed_over_its_jobs() {
     // With nothing running it is closed at once.
     let mut w = Window::new("hidden-idle", &[]);
     assert!(!hidden(&mut w, true).contains(&ViewportCommand::CancelClose));
+}
+
+#[test]
+fn what_is_held_while_the_window_closes_does_not_have_it_drawn_again_and_again() {
+    let mut w = Window::new("asked-closing", &[]);
+    let to = asker(&mut w);
+    w.app.closing = true;
+    to.send(Request::Open(at_home(&w, &["sub"]))).unwrap();
+    until(&mut w, "it is looked at", |app| !app.session.found.is_empty());
+    for _ in 0..3 {
+        w.draw(Vec::new(), NONE);
+    }
+    assert!(!drawn_again(&w), "{:?}", w.app.ctx.repaint_causes());
+    assert_eq!(w.tabs(), "[Home]");
 }
 
 /// Clicks beside the name of a setting, `by` from where the names end.

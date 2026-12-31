@@ -7,7 +7,7 @@ use rustop_common::dialog::files::{self, places};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
-fn volume(name: &str, mount: Option<&Path>) -> Volume {
+pub(super) fn volume(name: &str, mount: Option<&Path>) -> Volume {
     Volume { id: format!("/{name}"), name: name.into(), device: format!("/dev/{name}"), mount: mount.map(Path::to_owned), size: 1, locked: false, system: false, ejectable: true, can_power_off: false, in_use_by_system: false, drive: Some(format!("/drive of {name}")) }
 }
 
@@ -16,7 +16,7 @@ fn mount(name: &str, path: &Path) -> places::Place {
 }
 
 /// These volumes are there, and mounted is what of them is, and `others`.
-fn plug(w: &mut Window, volumes: Vec<Volume>, others: &[places::Place]) {
+pub(super) fn plug(w: &mut Window, volumes: Vec<Volume>, others: &[places::Place]) {
     let mounts = volumes.iter().filter_map(|v| Some(mount(&v.name, v.mount.as_ref()?))).chain(others.iter().cloned()).collect();
     w.app.devices.volumes = volumes;
     w.app.sidebar_read(files::Sidebar { devices: mounts, ..w.app.sidebar.listed.clone() });

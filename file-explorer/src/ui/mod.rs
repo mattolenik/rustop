@@ -1187,8 +1187,8 @@ impl App {
         self.icons.thumbs.frame_done();
         self.remember();
         self.names_frame_ends();
-        // The field was left in this frame.
-        if !self.session.found.is_empty() && self.sheet.is_none() && !self.types() {
+        // The field was left in this frame, or the drag ended in it. (While the window closes nothing is shown any more.)
+        if !self.session.found.is_empty() && self.sheet.is_none() && !self.types() && !self.drags.busy() && !self.closing {
             self.ctx.request_repaint();
         }
     }

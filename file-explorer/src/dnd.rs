@@ -205,8 +205,9 @@ pub enum Event {
     /// Which files the drag over the window has: a moment after it entered, once its source has said.
     Files(Vec<PathBuf>),
     Left,
-    /// It was let go over the window, there: said at once, before its files and the keys are known.
-    LetGo { pos: egui::Pos2, own: bool },
+    /// It was let go over the window, there: said at once, before its files and the keys are known. `agreed` is what
+    /// the compositor had agreed on with its source by then, which can be older than the window's last answer.
+    LetGo { pos: egui::Pos2, own: bool, agreed: DndAction },
     /// What was let go: its files, and the keys held (Ctrl, Shift) as they arrive right after that. None if they do not:
     /// the window does not have the keyboard.
     Dropped { id: DropId, pos: egui::Pos2, paths: Vec<PathBuf>, keys: Option<(bool, bool)>, actions: DndAction },
@@ -720,7 +721,7 @@ impl Dispatch<WlDataDevice, ()> for State {
                     return state.emit(Event::Left);
                 };
                 // Where it was let go is said at once: what is under that place may change before the rest is known.
-                state.emit(Event::LetGo { pos: inc.pos, own: inc.own });
+                state.emit(Event::LetGo { pos: inc.pos, own: inc.own, agreed: action });
                 // Read now if it was let go before its files were.
                 let known = inc.paths.take();
                 let reads = if known.is_none() { state.receive(&inc.offer, mime, conn) } else { None };

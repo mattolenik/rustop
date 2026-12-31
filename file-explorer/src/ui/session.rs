@@ -134,9 +134,11 @@ impl App {
         while let Ok(request) = self.session.asked.try_recv() {
             self.ask(Req::Show(request));
         }
+        // Nor while something is dragged: the drop would land on what is shown in place of what it was held over.
         while self.sheet.is_none()
             && !self.closing
             && !self.types()
+            && !self.drags.busy()
             && let Some(found) = self.session.found.pop_front()
         {
             self.show(found);
