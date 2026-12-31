@@ -118,7 +118,7 @@ Used as `rustop_common::…`:
 | `bar::{socket_path, highlight_line, parse_highlight}` | the bar's socket and the one message it takes: light an item's background |
 | `bt::snapshot(parse)` | Bluetooth state: rfkill and BlueZ; `parse` reads `bluetoothctl show`. Blocks |
 | `sway::{Conn, Commander, socket_path}` | sway IPC from a program |
-| `icons::…` (feature `icons`) | find an app's icon and load SVG/PNG. `app_dirs` and `icon_roots` are every folder of `$XDG_DATA_DIRS`, Flatpak's too |
+| `icons::…` (feature `icons`) | find an app's icon and load SVG/PNG. `app_dirs` and `icon_roots` are every folder of `$XDG_DATA_DIRS`, Flatpak's too; `themes(cur().dark)` is the order of icon themes for the fill it is drawn on |
 | `launch_env(&mut cmd, &path, &home)` | the environment of a program started for the user: the dialog shims first in `PATH`, `GTK_USE_PORTAL=1` |
 | `dialog::markup::{spans, label}` (feature `dialogs`, as all of `dialog`) | text with Pango or simple HTML tags as a label |
 | `dialog::frame::{icon, title_row, button_row, outline}` | the painted alert icons, a title with Close, buttons with a default one, a field's outline |

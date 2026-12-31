@@ -102,6 +102,13 @@ fn theme_candidates(theme_dir: &Path, name: &str, context: Context) -> Vec<(u32,
     out
 }
 
+/// The icon themes to look in for a light or a dark fill, for `find_icon`. Breeze's icons are lines of one colour,
+/// light in breeze-dark and dark in breeze: the set that shows on the fill comes first, then the other, then what
+/// other programs bring.
+pub fn themes(dark: bool) -> [&'static str; 3] {
+    if dark { ["breeze-dark", "breeze", "hicolor"] } else { ["breeze", "breeze-dark", "hicolor"] }
+}
+
 /// The file of icon `name` (or `name` itself if it is a path) in the first of `themes` that
 /// has it in any context, at the smallest size that is at least `size`.
 pub fn find_icon(name: &str, roots: &[PathBuf], themes: &[&str], size: u32) -> Option<PathBuf> {
@@ -251,6 +258,11 @@ mod tests {
         fs::write(t.join("apps/org.foo.Bar.desktop"), "[Desktop Entry]\nIcon=bar\nStartupWMClass=bar\n").unwrap();
         fs::write(t.join("icons/hicolor/48x48/apps/firefox.png"), PNG).unwrap();
         Tree(t)
+    }
+
+    #[test]
+    fn a_light_fill_takes_breeze_s_dark_icons_first() {
+        assert_eq!((themes(false), themes(true)), (["breeze", "breeze-dark", "hicolor"], ["breeze-dark", "breeze", "hicolor"]));
     }
 
     #[test]

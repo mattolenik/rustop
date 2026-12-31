@@ -223,7 +223,7 @@ pub(super) fn choices(desktop: &Desktop, ctx: &egui::Context, files: &[PathBuf],
 
 /// These applications with their names and icons, without those whose entry is not found.
 fn named(desktop: &Desktop, ctx: &egui::Context, ids: Vec<String>) -> Vec<Choice> {
-    let (roots, themes, px) = (icons::icon_roots(), crate::worker::themes(rustop_common::cur().dark), (ICON * ctx.pixels_per_point()).round() as u32);
+    let (roots, themes, px) = (icons::icon_roots(), icons::themes(rustop_common::cur().dark), (ICON * ctx.pixels_per_point()).round() as u32);
     // As the worker's icons: one that makes the decoder panic is only not shown.
     let icon = |name: &str| std::panic::catch_unwind(|| icons::load(&icons::find_app_icon(name, &roots, &themes, px)?, px)).ok().flatten();
     let choice = |id: String| {

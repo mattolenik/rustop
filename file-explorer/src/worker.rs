@@ -446,11 +446,6 @@ fn no_answer(req: Req) -> Vec<Reply> {
     }]
 }
 
-/// Breeze's set for the scheme, and what other programs bring.
-pub(crate) fn themes(dark: bool) -> [&'static str; 3] {
-    if dark { ["breeze-dark", "breeze", "hicolor"] } else { ["breeze", "breeze-dark", "hicolor"] }
-}
-
 pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
     // One that does not answer has no files, as far as is known.
     let held = || Reply::Clipboard(board::get().unwrap_or_default());
@@ -487,7 +482,7 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
         Req::Icon(key, names) => {
             let (px, dark) = (key.1, key.2);
             let roots = icons::icon_roots();
-            let load = || names.iter().find_map(|name| icons::load(&icons::find_icon(name, &roots, &themes(dark), px)?, px));
+            let load = || names.iter().find_map(|name| icons::load(&icons::find_icon(name, &roots, &icons::themes(dark), px)?, px));
             vec![Reply::Icon(key, load())]
         }
         Req::Complete(text) => {
