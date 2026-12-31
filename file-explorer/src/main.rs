@@ -16,7 +16,6 @@ mod names;
 mod ops;
 #[allow(dead_code)]
 mod order;
-#[allow(dead_code)]
 mod pane;
 #[allow(dead_code)]
 mod place;
@@ -35,7 +34,6 @@ mod search;
 mod trash;
 mod ui;
 mod watch;
-#[allow(dead_code)]
 mod volumes;
 mod worker;
 mod dnd;

@@ -9,10 +9,6 @@ const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
 const SHIFT: Modifiers = Modifiers::SHIFT;
 
-fn said(w: &Window) -> &str {
-    w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
-}
-
 fn question(w: &Window) -> String {
     match &w.app.sheet {
         Some(Sheet::Confirm(confirm)) => confirm.title.clone(),

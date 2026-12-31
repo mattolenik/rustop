@@ -49,16 +49,10 @@ impl Shared {
 /// A running search. Dropped, it stops.
 pub struct Search(Arc<Shared>);
 
-impl Search {
-    /// Nothing more is handed over, and `done` is called.
-    pub fn stop(&self) {
-        self.0.end();
-    }
-}
-
 impl Drop for Search {
+    /// Nothing more is handed over, and `done` is called.
     fn drop(&mut self) {
-        self.stop();
+        self.0.end();
     }
 }
 
@@ -421,7 +415,7 @@ mod tests {
         let looked = std::thread::spawn(move || in_names(&root, "x", false, &looking, &send));
         // It is among them, and gets no further than the full channel lets it.
         entries.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
-        search.stop();
+        drop(search);
         // One was in the channel, and one waited to get in.
         let more = entries.iter().count();
         assert!(more <= 2, "{more} more came");
@@ -467,7 +461,7 @@ mod tests {
         // One result while the walk goes on: the last batch is not waited for.
         t.file("first", "");
         let (search, heard) = begin(&t.0, "first", false, false);
-        search.stop();
+        drop(search);
         let begun = Instant::now();
         let said = loop {
             match heard.recv_timeout(Duration::from_secs(1)).expect("done, at once") {

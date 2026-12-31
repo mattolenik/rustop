@@ -96,7 +96,11 @@ pub type Held = Option<(Vec<PathBuf>, bool)>;
 
 /// The places, bookmarks and mounted devices there are now, the last by this program's own table of mounts.
 fn sidebar(roots: &Roots) -> Sidebar {
-    Sidebar { devices: places::devices(&volumes::mount_table()), ..files::sidebar(roots) }
+    let mut listed = files::sidebar(roots);
+    // A folder that the file has twice is one row: by its path a row is known, and its name's field.
+    let mut seen = HashSet::new();
+    listed.bookmarks.retain(|mark| seen.insert(mark.path.clone()));
+    Sidebar { devices: places::devices(&volumes::mount_table()), ..listed }
 }
 
 /// What an icon is known by: the first of its names, its pixels a side, and whether it is for a dark scheme.
@@ -519,9 +523,14 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
                 Edit::Remove(folder) => bookmark(&file, folder, false),
                 Edit::Rename(folder, name) => edit_bookmarks(&file, |text| places::rename_bookmark(text, folder, name)),
                 // By its path: another program may have changed the file since it was drawn.
-                Edit::Move(folder, to) => edit_bookmarks(&file, |text| match places::bookmarks(text).iter().position(|p| p.path == *folder) {
-                    Some(from) => places::move_bookmark(text, from, *to),
-                    None => text.into(),
+                Edit::Move(folder, to) => edit_bookmarks(&file, |text| {
+                    let all = places::bookmarks(text);
+                    // Those that are rows, as `sidebar` has them.
+                    let mut rows = (0..all.len()).filter(|&i| all[..i].iter().all(|before| before.path != all[i].path));
+                    match (all.iter().position(|p| p.path == *folder), rows.nth(*to)) {
+                        (Some(from), Some(to)) => places::move_bookmark(text, from, to),
+                        _ => text.into(),
+                    }
                 }),
                 Edit::AddFolders(paths) => edit_bookmarks(&file, |text| paths.iter().filter(|path| path.is_dir()).fold(text.to_owned(), |text, folder| places::add_bookmark(&text, folder))),
             };

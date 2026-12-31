@@ -1,6 +1,7 @@
 //! The window without a screen, against real folders.
 
 use super::*;
+use crate::entry::Kind;
 use eframe::egui::{Key, Modifiers};
 use std::ffi::OsString;
 use std::fs;
@@ -31,6 +32,11 @@ struct Window {
     labels: Vec<(String, Rect)>,
     // After `app`, which writes its state when it goes.
     _dir: Dir,
+}
+
+/// What the status row says just happened; empty if nothing did.
+fn said(w: &Window) -> &str {
+    w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
 }
 
 /// Removed on drop.
@@ -1600,4 +1606,28 @@ fn a_folder_that_gives_no_answer_says_so_and_holds_up_no_other() {
     w.draw(Vec::new(), NONE);
     assert_eq!(w.app.waiting(), Some("This folder does not answer: what is shown may be old"));
     assert!(w.names().contains(&"a.txt".to_string()));
+}
+
+#[test]
+fn a_folder_bookmarked_twice_is_one_row() {
+    let mut w = Window::new("twice", &[]);
+    let file = w.home.parent().unwrap().join("config/gtk-3.0/bookmarks");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let line = |path: &str| format!("file://{}/{path}\n", w.home.display());
+    fs::write(&file, [line("sub"), line("sub"), line("sub/deep"), line("sub")].concat()).unwrap();
+    w.run(Cmd::Reload);
+    w.app.ask(Req::Sidebar);
+    w.wait(|app| !app.sidebar.listed.bookmarks.is_empty());
+    assert_eq!(w.app.sidebar.listed.bookmarks.len(), 2);
+    w.run(Cmd::RenameBookmark(w.home.join("sub")));
+    w.draw(Vec::new(), Modifiers::NONE);
+    w.draw(Vec::new(), Modifiers::NONE);
+    w.type_text("xy");
+    assert_eq!(w.app.sidebar.renaming.as_ref().map(|name| name.text.as_str()), Some("xy"));
+    w.press(Modifiers::NONE, Key::Escape);
+    // To the first place among the rows, whatever lines are between them in the file.
+    w.run(Cmd::EditBookmarks(Edit::Move(w.home.join("sub/deep"), 0)));
+    w.wait(|app| app.sidebar.listed.bookmarks[0].name == "deep");
+    w.run(Cmd::EditBookmarks(Edit::Move(w.home.join("sub/deep"), 1)));
+    w.wait(|app| app.sidebar.listed.bookmarks[0].name == "sub");
 }

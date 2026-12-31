@@ -4,7 +4,6 @@ use eframe::egui;
 
 use super::App;
 use crate::cmd::Cmd;
-use crate::entry::Kind;
 use crate::order::{GroupBy, SortKey};
 use crate::place::Place;
 
@@ -106,13 +105,11 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     }
     let then = |applies: bool, label: &str, cmd: Cmd| applies.then(|| item(label, cmd));
     let folder = app.tabs.pane().chosen_folder().is_some();
-    // Of several, the files are opened.
-    let files = pane.selected().iter().any(|&i| pane.entries()[i].kind != Kind::Folder);
     // Not what the Trash lists: that is restored first.
     let opens = !app.shut();
     let other = app.tabs.other();
     let found = matches!(pane.place(), Place::Search { .. } | Place::Recent);
-    let mut open: Vec<MenuItem> = then(folder || files, "Open", Cmd::Open).into_iter().collect();
+    let mut open: Vec<MenuItem> = then(!pane.selected().is_empty(), "Open", Cmd::Open).into_iter().collect();
     open.extend(opens.then(|| open_with(app)));
     open.extend(then(folder, "Open in new tab", Cmd::OpenInNewTab));
     open.extend(then(folder, "Open in new window", Cmd::OpenInNewWindow));

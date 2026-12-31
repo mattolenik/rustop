@@ -28,7 +28,7 @@ mod drag;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -108,7 +108,7 @@ pub struct App {
     said: Option<(String, Instant)>,
     /// Tells of changes in the folders shown, which are then read again.
     watcher: Watcher,
-    changed: Receiver<PathBuf>,
+    changed: Arc<Mutex<HashSet<PathBuf>>>,
     /// The keys that wait for their turn.
     keys: keys::Keys,
     /// While it covers the window.
@@ -208,11 +208,11 @@ impl App {
         let settings = Settings::load(&roots.config);
         let state = State::load(&roots.state);
         let (requests, replies) = worker::spawn(ctx.clone(), roots.clone());
-        let (changes, changed) = channel();
-        let repaint = ctx.clone();
+        // (Each once: while the window is hidden nobody takes them.)
+        let changed: Arc<Mutex<HashSet<PathBuf>>> = Arc::default();
+        let (changes, repaint) = (changed.clone(), ctx.clone());
         let watcher = Watcher::new(move |folder| {
-            // The window is gone if nobody takes it.
-            let _ = changes.send(folder.to_owned());
+            changes.lock().unwrap_or_else(PoisonError::into_inner).insert(folder.to_owned());
             repaint.request_repaint();
         });
 
@@ -791,7 +791,7 @@ impl App {
         }
         self.keep_ordered();
         // Folders shown have changed: they are read again, each once for all that was reported.
-        let changed: HashSet<PathBuf> = self.changed.try_iter().collect();
+        let changed = std::mem::take(&mut *self.changed.lock().unwrap_or_else(PoisonError::into_inner));
         if changed.contains(&self.trash_home.join("info")) {
             self.trash_changed();
         }

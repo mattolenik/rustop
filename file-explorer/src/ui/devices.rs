@@ -46,7 +46,7 @@ pub(super) fn devices(volumes: &[Volume], mounts: &[places::Place]) -> Vec<Devic
         Device { name: v.name.clone(), mounted, volume: Some(v.clone()) }
     };
     let root = Path::new("/");
-    let label = volumes.iter().find(|v| v.mount.as_deref() == Some(root) && v.name != unnamed(v.size)).map(|v| v.name.clone());
+    let label = volumes.iter().find(|v| v.is_root && v.name != unnamed(v.size)).map(|v| v.name.clone());
     let name = label.unwrap_or_else(|| "System".into());
     // Always mounted, and without its volume: nothing is to be done to it.
     let system = Device { name: name.clone(), mounted: Some(places::Place { name, path: root.into() }), volume: None };

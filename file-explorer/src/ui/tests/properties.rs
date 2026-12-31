@@ -8,10 +8,6 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 
 const ALT: Modifiers = Modifiers::ALT;
 
-fn said(w: &Window) -> &str {
-    w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
-}
-
 fn mode(w: &Window, name: &str) -> u32 {
     fs::metadata(w.home.join(name)).unwrap().permissions().mode() & 0o7777
 }

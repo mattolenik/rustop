@@ -21,10 +21,6 @@ fn window(tag: &str, names: &[&str]) -> Window {
     w
 }
 
-fn said(w: &Window) -> &str {
-    w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
-}
-
 /// What the sheet says under its list, and whether that is what is wrong; None if the sheet is not there.
 fn summary(w: &mut Window) -> Option<(String, bool)> {
     w.draw(Vec::new(), NONE);

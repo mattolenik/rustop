@@ -332,8 +332,8 @@ impl App {
         let name = OsString::from(&renaming.text);
         let to = renaming.path.with_file_name(&name);
         // By the listing, not the disk: this is the UI's thread. A name taken since then is asked about by the job.
-        // By the whole path: among what a search found, a name can be in many folders.
-        let taken = || pane.lists(&to).then(|| format!("“{}” is taken", renaming.text));
+        // (What a search found, or was used, may be gone by now: there it is the job that looks.)
+        let taken = || (pane.place().folder().is_some() && pane.lists(&to)).then(|| format!("“{}” is taken", renaming.text));
         if let Some(error) = names::problem(&name).map(str::to_owned).or_else(taken) {
             pane.renaming = Some(Renaming { error: Some(error), covered: true, ..renaming });
             pane.scroll = Scroll::Focus;

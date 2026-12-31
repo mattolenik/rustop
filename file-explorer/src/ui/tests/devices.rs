@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 pub(super) fn volume(name: &str, mount: Option<&Path>) -> Volume {
-    Volume { id: format!("/{name}"), name: name.into(), device: format!("/dev/{name}"), mount: mount.map(Path::to_owned), size: 1, locked: false, system: false, ejectable: true, can_power_off: false, in_use_by_system: false, drive: Some(format!("/drive of {name}")) }
+    Volume { id: format!("/{name}"), name: name.into(), device: format!("/dev/{name}"), mount: mount.map(Path::to_owned), is_root: mount == Some("/".as_ref()), size: 1, locked: false, system: false, ejectable: true, can_power_off: false, in_use_by_system: false, drive: Some(format!("/drive of {name}")) }
 }
 
 fn mount(name: &str, path: &Path) -> places::Place {
@@ -27,10 +27,6 @@ fn place(w: &Window) -> &Place {
     w.app.tabs.pane().place()
 }
 
-fn said(w: &Window) -> Option<&str> {
-    w.app.said.as_ref().map(|(said, _)| said.as_str())
-}
-
 /// What stands in for UDisks2: it notes what is asked, and answers when it is told what.
 struct Standin {
     asked: Arc<Mutex<Vec<String>>>,
@@ -47,7 +43,6 @@ impl Standin {
                 Act::Mount => "mount".into(),
                 Act::Eject => "eject".into(),
                 Act::Unlock(password) => format!("unlock with {password}:"),
-                Act::Unmount => "unmount".into(),
             };
             notes.lock().unwrap().push(format!("{act} {}", volume.name));
             answers.lock().unwrap().recv().unwrap()
@@ -89,6 +84,8 @@ fn what_is_listed_and_what_has_an_eject_button() {
     // Without UDisks2, what is mounted; `/` has a name of its own then, as it has without a label.
     let names = |volumes: &[Volume]| devices(volumes, &mounts).into_iter().map(|d| d.name).collect::<Vec<_>>();
     assert_eq!(names(&[]), ["System", "stick", "nas"]);
+    // By any of its mount points, not only the first.
+    assert_eq!(names(&[Volume { in_use_by_system: true, is_root: true, ..system("arch", Some("/home")) }])[0], "arch");
     assert_eq!(names(&[Volume { in_use_by_system: true, ..system(&crate::volumes::unnamed(1), Some("/")) }]), ["System", "stick", "nas"]);
 }
 
@@ -133,12 +130,12 @@ fn a_click_mounts_and_shows_it() {
     // In UDisks2's words.
     w.click("stick", PointerButton::Primary, NONE);
     udisks.answer(&mut w, Err("Not authorized".into()));
-    assert_eq!((said(&w), w.tabs()), (Some("Not authorized"), "[sub]".into()));
+    assert_eq!((said(&w), w.tabs()), ("Not authorized", "[sub]".into()));
     // Gone elsewhere meanwhile: it stays there.
     w.click("stick", PointerButton::Primary, NONE);
     w.run(Cmd::Home);
     udisks.answer(&mut w, Ok(Done::Mounted(deep.clone())));
-    assert_eq!((said(&w), w.tabs()), (Some("stick is mounted"), "[Home]".into()));
+    assert_eq!((said(&w), w.tabs()), ("stick is mounted", "[Home]".into()));
     w.click("stick", PointerButton::Primary, CTRL);
     udisks.answer(&mut w, Ok(Done::Mounted(deep)));
     assert_eq!(w.tabs(), "Home [deep]");
@@ -185,7 +182,7 @@ fn a_locked_volume_asks_for_its_password() {
     // Wrong: UDisks2's words are in the sheet, which stays, with the field emptied; the status row says nothing.
     udisks.answer(&mut w, Err("The passphrase does not match".into()));
     w.draw(Vec::new(), NONE);
-    assert_eq!((udisks.asked(), w.app.sheet.is_some(), said(&w)), (vec!["unlock with hunter2: secret".to_string()], true, None));
+    assert_eq!((udisks.asked(), w.app.sheet.is_some(), said(&w)), (vec!["unlock with hunter2: secret".to_string()], true, ""));
     assert!(w.find("The passphrase does not match").is_some() && w.labels.iter().all(|(label, _)| !label.contains('•')), "{:?}", w.labels);
     w.press(NONE, Key::Enter);
     assert_eq!(udisks.asked(), Vec::<String>::new(), "emptied, there is nothing to send");
@@ -239,7 +236,7 @@ fn a_locked_volume_asks_for_its_password() {
         if !failure_first {
             udisks.answer(&mut w, Err("It has no file system that is known".into()));
         }
-        assert_eq!((said(&w), udisks.asked().len()), (Some("It has no file system that is known"), 1));
+        assert_eq!((said(&w), udisks.asked().len()), ("It has no file system that is known", 1));
     }
     plug(&mut w, locked(), &[]);
     // Given up while UDisks2 has it: what comes of it is said where it is seen.
@@ -249,7 +246,7 @@ fn a_locked_volume_asks_for_its_password() {
     w.press(NONE, Key::Escape);
     assert!(w.app.sheet.is_none());
     udisks.answer(&mut w, Err("Not authorized".into()));
-    assert_eq!((udisks.asked(), said(&w)), (vec!["unlock with late: secret".to_string()], Some("Not authorized")));
+    assert_eq!((udisks.asked(), said(&w)), (vec!["unlock with late: secret".to_string()], "Not authorized"));
 }
 
 #[test]
@@ -268,21 +265,21 @@ fn panes_leave_what_was_ejected() {
     w.click("stick", PointerButton::Primary, NONE);
     assert_eq!(w.shown(), at("", &[]));
     udisks.answer(&mut w, Err("target is busy".into()));
-    assert_eq!((said(&w), w.shown(), udisks.asked()), (Some("target is busy"), at("", &[]), vec!["eject stick".into()]));
+    assert_eq!((said(&w), w.shown(), udisks.asked()), ("target is busy", at("", &[]), vec!["eject stick".into()]));
     w.run(Cmd::Go(Place::Folder(deep.clone())));
     // Only what is out is said to be safe.
     click(&mut w);
     udisks.answer(&mut w, Ok(Done::Unmounted));
-    assert_eq!((said(&w), w.shown()), (Some("stick is unmounted"), at("", &[])));
+    assert_eq!((said(&w), w.shown()), ("stick is unmounted", at("", &[])));
     w.run(Cmd::Go(Place::Folder(deep.clone())));
     click(&mut w);
     // What there is can be heard of before how it ended.
     w.app.devices.volumes[0].mount = None;
     udisks.answer(&mut w, Ok(Done::Ejected));
-    assert_eq!((said(&w), w.shown()), (Some("stick is safe to remove"), at("", &[])));
+    assert_eq!((said(&w), w.shown()), ("stick is safe to remove", at("", &[])));
     // What is read of the mounts after that says no more.
     plug(&mut w, vec![], &[]);
-    assert_eq!(said(&w), Some("stick is safe to remove"));
+    assert_eq!(said(&w), "stick is safe to remove");
 }
 
 #[test]
@@ -297,16 +294,16 @@ fn a_mount_that_goes_away_leads_home() {
     let mounts = w.app.sidebar.listed.clone();
     w.app.devices.volumes.clear();
     w.app.sidebar_read(mounts);
-    assert_eq!((w.tabs().as_str(), said(&w)), ("sub deep [\"x\" in deep]", None));
+    assert_eq!((w.tabs().as_str(), said(&w)), ("sub deep [\"x\" in deep]", ""));
     plug(&mut w, vec![], &nas);
-    assert_eq!((w.tabs().as_str(), said(&w)), ("sub Home [Home]", Some("stick is no longer mounted")));
+    assert_eq!((w.tabs().as_str(), said(&w)), ("sub Home [Home]", "stick is no longer mounted"));
 
     // Its folder went with it, and that is heard first.
     plug(&mut w, vec![volume("stick", Some(&deep))], &nas);
     w.run(Cmd::Go(Place::Folder(deep.clone())));
     w.app.gone(Place::Folder(deep.clone()), "No such file".into(), sub.clone());
     w.settle();
-    assert_eq!((w.tabs().as_str(), said(&w)), ("sub Home [Home]", Some("deep is gone")));
+    assert_eq!((w.tabs().as_str(), said(&w)), ("sub Home [Home]", "deep is gone"));
     // A folder on a volume that is there is any folder.
     w.run(Cmd::Go(Place::Folder(deep.join("in"))));
     w.app.listed(&Place::Folder(deep.join("in")), Ok(vec![]), None);
@@ -385,7 +382,7 @@ fn why_an_eject_failed_half_way_stays() {
             w.app.gone(Place::Folder(deep.clone()), "No such file".into(), w.home.join("sub"));
         }
         plug(&mut w, vec![volume("stick", None)], &[]);
-        assert_eq!((said(&w), w.shown()), (Some("it can't be turned off"), at("", &[])));
+        assert_eq!((said(&w), w.shown()), ("it can't be turned off", at("", &[])));
     }
     // Longer than other news, but not for ever.
     let ago = |w: &mut Window, seconds: u64| {
@@ -462,11 +459,11 @@ fn a_mount_that_comes_or_goes_says_what_was_not_renamed_in_the_folder_left() {
     assert_eq!((udisks.asked(), typed(&w)), (vec!["mount stick".to_string()], Some("half.txt")));
     w.app.devices.volumes[0].mount = Some(deep.clone());
     udisks.answer(&mut w, Ok(Done::Mounted(deep.clone())));
-    assert_eq!((w.shown(), typed(&w), said(&w), w.home.join("a.txt").is_file()), (at("sub/deep", &[]), None, Some("a.txt was not renamed"), true));
+    assert_eq!((w.shown(), typed(&w), said(&w), w.home.join("a.txt").is_file()), (at("sub/deep", &[]), None, "a.txt was not renamed", true));
     // And one under a mount that goes away: the pane goes Home, which is said, and then this.
     plug(&mut w, vec![volume("stick", Some(&deep))], &[]);
     half(&mut w, "broken");
     plug(&mut w, vec![], &[]);
-    assert_eq!((w.shown(), typed(&w), said(&w)), (at("", &[]), None, Some("stick is no longer mounted · broken was not renamed")));
+    assert_eq!((w.shown(), typed(&w), said(&w)), (at("", &[]), None, "stick is no longer mounted · broken was not renamed"));
     assert_eq!(udisks.asked(), Vec::<String>::new());
 }

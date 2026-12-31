@@ -20,10 +20,6 @@ fn at_home(w: &Window, paths: &[&str]) -> Vec<PathBuf> {
     paths.iter().map(|path| w.home.join(path)).collect()
 }
 
-fn said(w: &Window) -> &str {
-    w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
-}
-
 /// Whether the window itself asks to be drawn again frame after frame: what is held to be shown must not have it
 /// drawn for ever. (A test's frames always ask, for the events they bring; and a folder that changed asks once.)
 pub(super) fn drawn_again(w: &mut Window) -> bool {

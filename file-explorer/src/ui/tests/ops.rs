@@ -61,10 +61,6 @@ pub(super) fn select(w: &mut Window, names: &[&str]) {
     }
 }
 
-fn said(w: &Window) -> &str {
-    w.app.said.as_ref().map_or("", |(what, _)| what.as_str())
-}
-
 /// What is typed in the field over a name, if there is one.
 pub(super) fn typed(w: &Window) -> Option<&str> {
     w.app.tabs.pane().renaming.as_ref().map(|renaming| renaming.text.as_str())
@@ -204,13 +200,13 @@ fn a_name_is_changed_in_place() {
     w.draw(Vec::new(), NONE);
     w.type_text("three");
     w.press(SHIFT, Key::Tab);
-    until(&mut w, "the one before is in rename", |app| app.running() == 0 && app.tabs.pane().renaming.is_some_and_path("sub"));
+    until(&mut w, "the one before is in rename", |app| app.running() == 0 && renames(app, "sub"));
     assert_eq!((w.home.join("three.txt").is_file(), w.shown().1), (true, vec!["sub".to_string()]));
     // Left as it is, nothing is renamed, and Tab still goes on; after the last there is no next.
     lists(&mut w, &["sub", "one.txt", "three.txt", "two.tar.gz"]);
     for next in ["one.txt", "three.txt", "two.tar.gz"] {
         w.press(NONE, Key::Tab);
-        assert!(w.app.running() == 0 && w.app.tabs.pane().renaming.is_some_and_path(next), "{next}: {:?}", typed(&w));
+        assert!(w.app.running() == 0 && renames(&w.app, next), "{next}: {:?}", typed(&w));
         w.draw(Vec::new(), NONE); // the frame that a new field asks for
     }
     w.press(NONE, Key::Tab);
@@ -254,15 +250,9 @@ fn a_name_is_changed_in_place() {
     assert_eq!((odd.exists(), fs::read_to_string(w.home.join("-even.txt")).unwrap()), (false, "odd".to_string()));
 }
 
-/// Short for the tests: whether a name is being changed, and whose.
-trait IsRenaming {
-    fn is_some_and_path(&self, name: &str) -> bool;
-}
-
-impl IsRenaming for Option<crate::pane::Renaming> {
-    fn is_some_and_path(&self, name: &str) -> bool {
-        self.as_ref().is_some_and(|renaming| renaming.path.ends_with(name))
-    }
+/// Whether this item's name is being changed.
+fn renames(app: &App, name: &str) -> bool {
+    app.tabs.pane().renaming.as_ref().is_some_and(|renaming| renaming.path.ends_with(name))
 }
 
 #[test]
@@ -1342,7 +1332,7 @@ fn what_takes_the_keyboard_from_a_name_does_not_give_it() {
     w.press(NONE, Key::F2);
     assert_eq!(typed(&w), Some("b.txt"));
     w.press(CTRL_SHIFT, Key::N);
-    until(&mut w, "the folder is in rename", |app| app.tabs.pane().renaming.is_some_and_path("New folder"));
+    until(&mut w, "the folder is in rename", |app| renames(app, "New folder"));
     assert_eq!(w.app.undo.len(), 1);
     // Another folder: the name is given up.
     w.type_text("half");
