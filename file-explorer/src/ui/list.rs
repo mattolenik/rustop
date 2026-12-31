@@ -112,20 +112,28 @@ struct Layout {
     name: f32,
     columns: Vec<(&'static Column, f32)>,
     spare: f32,
+    /// How much wider the name can get before the first column that is not shown would have room.
+    until_next: f32,
 }
 
 impl Layout {
-    fn new(row: f32, saved: &Saved, place: &Place) -> Layout {
+    /// With `most` columns at most: while a divider is held none comes back, or it would take the
+    /// divider away from under the pointer.
+    fn new(row: f32, saved: &Saved, place: &Place, most: usize) -> Layout {
         let mut room = row - 2.0 * PAD - NAME_LEAST;
         let mut columns = shown(saved, place);
         let fit = columns.iter().take_while(|(_, width)| {
             room -= width + BETWEEN;
             room >= 0.0
         });
-        columns.truncate(fit.count());
+        let fit = fit.count().min(most);
+        let next = columns.get(fit).map(|(_, width)| width + BETWEEN);
+        columns.truncate(fit);
         let left = row - 2.0 * PAD - columns.iter().map(|(_, width)| width + BETWEEN).sum::<f32>();
         let name = left.min(width_of(saved, NAME).unwrap_or(NAME_WIDTH).max(NAME_LEAST)).max(0.0);
-        Layout { name, columns, spare: left - name }
+        // Short of it by a point: with all of it there is room.
+        let until_next = next.map_or(f32::INFINITY, |next| (NAME_LEAST + next - 1.0 - left).max(0.0));
+        Layout { name, columns, spare: left - name, until_next }
     }
 
     /// The name's cell, and the others'.
@@ -144,11 +152,13 @@ impl Layout {
     /// The divider after the cell `n` is dragged by so much. With room to spare the column before it
     /// changes, and moves those after it. Without, they are all at the right end, and the column
     /// after it changes, at the cost of the name: either way the divider stays under the pointer.
+    /// The name gets no wider than leaves a dropped column out, which would come back at its cost.
     fn drag(&self, saved: &mut Saved, n: usize, by: f32) {
         let least = *WIDTHS.start();
         match self.columns.get(n) {
             Some((column, width)) if self.spare <= 0.0 => {
-                let by = by.max(NAME_LEAST - self.name).min(width - least);
+                let most = if n == 0 { self.until_next } else { f32::INFINITY };
+                let by = by.max(NAME_LEAST - self.name).min(width - least).min(most);
                 set_width(saved, column.title, width - by);
                 if n == 0 {
                     set_width(saved, NAME, self.name + by);
@@ -175,7 +185,7 @@ pub struct Seen {
 /// `items::interact`'s; whatever is for the window to do goes to `cmds`.
 pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, icons: &mut Icons, cmds: &mut Vec<Cmd>) -> Seen {
     ui.spacing_mut().item_spacing.y = 0.0;
-    headers(ui, pane, saved, cmds);
+    let most = headers(ui, pane, saved, cmds);
     ui.add_space(3.0);
 
     let t = cur();
@@ -192,7 +202,7 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
     }
     area.show_rows(ui, height, pane.rows().len(), |ui, range| {
         let all = ui.max_rect();
-        let layout = Layout::new(all.width(), saved, pane.place());
+        let layout = Layout::new(all.width(), saved, pane.place(), most);
         let has = |title: &str| layout.columns.iter().any(|(c, _)| c.title == title);
         let (sizes, kinds) = (has("Size"), has("Kind"));
         let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(all.width(), height));
@@ -249,15 +259,19 @@ fn text(column: &Column, e: &Entry, pane: &Pane, now: i64) -> String {
     }
 }
 
-fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, cmds: &mut Vec<Cmd>) {
+/// The answer is how many columns there may be: while a divider is held, no more than when it was taken.
+fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, cmds: &mut Vec<Cmd>) -> usize {
     let t = cur();
+    let held = ui.scope_id().with("columns while a divider is held");
+    let most = ui.data(|d| d.get_temp(held)).unwrap_or(usize::MAX);
+    let mut now = None;
     let sort = pane.sort();
     ui.scope(|ui| {
         ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(11.5));
         let (_, row) = ui.allocate_space(vec2(ui.available_width(), row_height(ui)));
         // Beside the headers too a right click has the menu of columns.
         let mut all = ui.interact(row, ui.scope_id().with("headers"), Sense::CLICK);
-        let layout = Layout::new(row.width(), saved, pane.place());
+        let layout = Layout::new(row.width(), saved, pane.place(), most);
         let cells = layout.cells(row);
         let titles = std::iter::once((NAME, SortKey::Name)).chain(layout.columns.iter().map(|(c, _)| (c.title, c.key)));
         for ((name, key), rect) in titles.zip(&cells) {
@@ -276,7 +290,12 @@ fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, cmds: &mut Vec<Cmd
             let x = cell.right() + BETWEEN / 2.0;
             let grip = ui.interact(Rect::from_x_y_ranges(x - 4.0..=x + 4.0, row.y_range()), ui.scope_id().with(("divider", n)), Sense::DRAG);
             if let Some(at) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
+                let before = saved.clone();
                 layout.drag(saved, n, at.x - x);
+                if *saved != before {
+                    ui.ctx().request_repaint(); // it may take another frame to get to the pointer
+                }
+                now = Some(layout.columns.len());
             }
             let ink = if grip.hovered() || grip.dragged() { t.accent } else { t.surface };
             ui.painter().vline(x, row.shrink2(vec2(0.0, 5.0)).y_range(), Stroke::new(1.0, ink));
@@ -290,6 +309,11 @@ fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, cmds: &mut Vec<Cmd
             menu::show(ui, &choices(saved), cmds);
         });
     });
+    ui.data_mut(|d| match now {
+        Some(most) => drop(d.insert_temp(held, most)),
+        None => d.remove::<usize>(held),
+    });
+    now.unwrap_or(usize::MAX)
 }
 
 /// The columns to choose from.
@@ -365,7 +389,7 @@ mod tests {
     #[test]
     fn columns_without_room_go_from_the_right() {
         let at = |width: f32| {
-            let layout = Layout::new(width, &Saved::new(), &folder());
+            let layout = Layout::new(width, &Saved::new(), &folder(), usize::MAX);
             let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 20.0));
             assert!(layout.cells(row).iter().all(|cell| cell.right() <= width - PAD + 0.01), "{width}: none is cut");
             (titles(&layout.columns), layout.name)
@@ -382,12 +406,12 @@ mod tests {
     #[test]
     fn a_divider_stays_under_the_pointer() {
         for (row, name) in [(700.0, "no room to spare"), (1400.0, "room to spare")] {
-            let edges = |saved: &Saved| Layout::new(row, saved, &folder()).cells(Rect::from_min_size(pos2(0.0, 0.0), vec2(row, 20.0))).iter().map(|c| c.right()).collect::<Vec<_>>();
+            let edges = |saved: &Saved| Layout::new(row, saved, &folder(), usize::MAX).cells(Rect::from_min_size(pos2(0.0, 0.0), vec2(row, 20.0))).iter().map(|c| c.right()).collect::<Vec<_>>();
             for n in 0..3 {
                 for by in [-20.0, 15.0] {
                     let mut saved = Saved::new();
                     let before = edges(&saved);
-                    Layout::new(row, &saved, &folder()).drag(&mut saved, n, by);
+                    Layout::new(row, &saved, &folder(), usize::MAX).drag(&mut saved, n, by);
                     let after = edges(&saved);
                     assert!((after[n] - before[n] - by).abs() < 0.01, "{name}, {n} by {by}: {before:?} {after:?}");
                 }
@@ -396,19 +420,48 @@ mod tests {
         // Not under 40, and the name not under its least.
         let mut saved = Saved::new();
         for _ in 0..3 {
-            Layout::new(700.0, &saved, &folder()).drag(&mut saved, 1, 500.0);
+            Layout::new(700.0, &saved, &folder(), usize::MAX).drag(&mut saved, 1, 500.0);
         }
         assert_eq!(width_of(&saved, "Modified"), Some(40.0));
         for _ in 0..3 {
-            Layout::new(700.0, &saved, &folder()).drag(&mut saved, 1, -5000.0);
+            Layout::new(700.0, &saved, &folder(), usize::MAX).drag(&mut saved, 1, -5000.0);
         }
-        let layout = Layout::new(700.0, &saved, &folder());
+        let layout = Layout::new(700.0, &saved, &folder(), usize::MAX);
         assert_eq!((layout.name, titles(&layout.columns)), (NAME_LEAST, "Size Modified Kind".into()));
         // The last one only where there is room.
         let mut saved = Saved::new();
-        Layout::new(1400.0, &saved, &folder()).drag(&mut saved, 3, 5000.0);
-        assert_eq!(Layout::new(1400.0, &saved, &folder()).spare, 0.0);
-        Layout::new(1400.0, &Saved::new(), &folder()).drag(&mut saved, 3, -5000.0);
+        Layout::new(1400.0, &saved, &folder(), usize::MAX).drag(&mut saved, 3, 5000.0);
+        assert_eq!(Layout::new(1400.0, &saved, &folder(), usize::MAX).spare, 0.0);
+        Layout::new(1400.0, &Saved::new(), &folder(), usize::MAX).drag(&mut saved, 3, -5000.0);
         assert_eq!(width_of(&saved, "Kind"), Some(40.0));
+    }
+
+    #[test]
+    fn a_drag_that_makes_room_for_a_dropped_column_keeps_its_divider() {
+        for row in [510.0, 520.0, 541.0] {
+            for n in [0, 1] {
+                let mut saved = Saved::new();
+                let place = |layout: &Layout| layout.cells(Rect::from_min_size(pos2(0.0, 0.0), vec2(row, 20.0)))[n].right();
+                let before = Layout::new(row, &saved, &folder(), usize::MAX);
+                assert_eq!(titles(&before.columns), "Size Modified");
+                let from = place(&before);
+                // A pointer that goes 40 to the right, a point a frame, and the columns held as `headers` does.
+                for step in 1..=40 {
+                    let layout = Layout::new(row, &saved, &folder(), 2);
+                    layout.drag(&mut saved, n, from + step as f32 - place(&layout));
+                    let layout = Layout::new(row, &saved, &folder(), 2);
+                    let off = from + step as f32 - place(&layout);
+                    // The name's stops where Kind would come back; the other goes with the pointer.
+                    assert!(if n == 0 { off >= -0.01 && layout.name >= before.name } else { off.abs() < 0.01 }, "{row} {n} {step}: off by {off}");
+                }
+                let after = Layout::new(row, &saved, &folder(), usize::MAX);
+                if n == 0 {
+                    assert_eq!((titles(&after.columns), after.name >= before.name), ("Size Modified".into(), true), "{row}: let go, it is no narrower");
+                    assert_eq!(width_of(&saved, "Modified").unwrap_or(104.0), 104.0);
+                } else {
+                    assert_eq!((width_of(&saved, "Size").unwrap_or(86.0), width_of(&saved, "Modified")), (86.0, Some(64.0)), "{row}");
+                }
+            }
+        }
     }
 }

@@ -299,7 +299,8 @@ impl App {
         let pane = self.tabs.pane_mut();
         if pane.filtering {
             pane.filtering = false;
-            return pane.set_filter("");
+            pane.set_filter("");
+            return self.describe_kinds();
         }
         // A button that Tab reached lets go of the keyboard.
         match self.ctx.memory(|m| m.focused()).filter(|_| !self.ctx.text_edit_focused()) {
@@ -640,6 +641,7 @@ impl App {
         if ui.add(field.desired_width(f32::INFINITY)).changed() {
             pane.set_filter(&text);
             pane.scroll = Scroll::Top;
+            self.describe_kinds();
         }
     }
 

@@ -1037,3 +1037,53 @@ fn the_icon_view() {
     w.click("Icons (Ctrl+1)", PointerButton::Primary, NONE);
     assert_eq!(w.app.tabs.pane().view, View::Icons);
 }
+
+#[test]
+fn a_held_divider_brings_no_column_back() {
+    let mut w = Window::new("held", &["sub"]);
+    w.press(NONE, Key::F9);
+    w.size.x = 528.0; // 520 for a row, 22 short of Kind
+    assert_eq!(headers(&mut w), ["Name", "Size", "Modified"]);
+    for (title, back) in [("Size", false), ("Modified", true)] {
+        w.app.state.columns.clear();
+        let edge = |w: &mut Window| w.find(title).unwrap().left() - 6.0;
+        let (from, y) = (edge(&mut w), w.find(title).unwrap().center().y);
+        w.button(pos2(from, y), PointerButton::Primary, true, NONE);
+        for by in 1..=50 {
+            w.draw(vec![Event::PointerMoved(pos2(from + by as f32, y))], NONE);
+        }
+        assert_eq!(headers(&mut w), ["Name", "Size", "Modified"], "{title}");
+        let moved = edge(&mut w) - from;
+        assert!(if back { moved == 50.0 } else { (15.0..=22.0).contains(&moved) }, "{title}: {moved}");
+        w.button(pos2(from + 50.0, y), PointerButton::Primary, false, NONE);
+        // Let go, what has room is shown again.
+        assert_eq!(headers(&mut w).contains(&"Kind".to_string()), back, "{title}");
+    }
+}
+
+#[test]
+fn a_filter_taken_away_has_the_kinds_described() {
+    let mut w = Window::new("filtered-kinds", &["sub"]);
+    for name in ["a.png", "b.rs"] {
+        fs::write(w.home.join("sub").join(name), "").unwrap();
+    }
+    w.wait(|app| app.tabs.pane().entries().len() == 4);
+    w.press(CTRL, Key::I);
+    w.type_text("f.txt");
+    w.run(Cmd::SortBy(crate::order::SortKey::Kind));
+    let png = mime::of(&Entry::bare("/x.png".into(), Kind::File));
+    w.app.described.remove(&png); // it was in view before the filter
+    w.app.run(Cmd::Escape); // and nothing is drawn since
+    assert!(w.app.described.contains(&png));
+    w.press(CTRL, Key::I);
+    w.type_text("b.rs");
+    w.app.described.remove(&png);
+    let id = filter_id(w.app.tabs.pane().id());
+    w.app.ctx.memory_mut(|m| m.request_focus(id));
+    // Taken out letter by letter in the field; the list has no Kind column to ask by itself.
+    list::toggle(&mut w.app.state.columns, "Kind");
+    for _ in 0..4 {
+        w.press(NONE, Key::Backspace);
+    }
+    assert_eq!((w.names().len(), w.app.described.contains(&png)), (4, true));
+}
