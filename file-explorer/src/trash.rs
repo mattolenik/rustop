@@ -408,9 +408,9 @@ fn tree(path: &Path, delete: bool, go_on: &mut dyn FnMut(&Path) -> bool) -> io::
     Ok(())
 }
 
-/// `ErrorKind::ResourceBusy` if something is mounted on the folder or anywhere in it.
-pub fn no_mounts(path: &Path) -> io::Result<()> {
-    tree(path, false, &mut |_| true)
+/// `ErrorKind::ResourceBusy` if something is mounted on the folder or anywhere in it. `go_on` is asked as in `delete`.
+pub fn no_mounts(path: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
+    tree(path, false, go_on)
 }
 
 /// Deletes for good: a link itself, never what it leads to, and never what is mounted.

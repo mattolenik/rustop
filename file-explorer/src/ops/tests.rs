@@ -789,6 +789,10 @@ fn real_mounts() {
         assert!(error.contains("mounted"), "{error}");
         assert_eq!((names(&other), text(&point.join("far")), text(&t.path("tree/own")), done.skipped.len()), (vec![], "far".into(), "own".into(), 1), "{op:?}");
     }
+    // Not compressed: an archive without it would not be the folder.
+    let (done, asked) = t.asked(compress(&[t.path("tree")], &t.path("tree.zip")), &[(Skip, false)]);
+    assert!(matches!(&asked[..], [Question::Failed { error, .. }] if error.contains("mounted")), "{asked:?}");
+    assert!(done.made.is_empty() && !there(&t.path("tree.zip")));
     // On the same file system it goes along with its folder, as the system has it.
     t.run(Op::Move(vec![(t.path("tree"), t.path("renamed"))]));
     assert_eq!(text(&t.path("renamed/sub/point/far")), "far");
@@ -805,6 +809,9 @@ fn titles() {
     assert_eq!(Op::Trash(paths(&["/a/x.txt"])).title(), "Moving x.txt to Trash");
     assert_eq!(Op::Delete(paths(&["/a/x", "/a/y"])).title(), "Deleting 2 items");
     assert_eq!(Op::NewFolder("/a/New folder".into()).title(), "Making New folder");
+    assert_eq!(Op::Compress { sources: paths(&["/a/x", "/a/y"]), archive: "/a/z.zip".into() }.title(), "Compressing 2 items");
+    assert_eq!(Op::Extract { archive: "/a/z.zip".into(), into: "/a".into(), own_folder: true }.title(), "Extracting z.zip");
+    assert_eq!(Op::Chmod(vec![("/a/x".into(), 0o644)]).title(), "Changing the permissions of x");
     assert_eq!(into(&paths(&["/a/x", "/"]), "/b".as_ref()), [("/a/x".into(), "/b/x".into())]);
 }
 
@@ -890,4 +897,250 @@ fn progress_totals_arrive() {
     run(Op::Delete(vec![t.path("src"), t.path("dst")]), &t.1, &script);
     let last = script.last.into_inner();
     assert_eq!((last.files, last.files_total), (2, Some(2)));
+}
+
+/// Whether `bsdtar` is not here, having said so.
+fn no_bsdtar() -> bool {
+    let missing = std::process::Command::new("bsdtar").arg("--version").output().is_err();
+    if missing {
+        eprintln!("skipped: bsdtar is not installed");
+    }
+    missing
+}
+
+fn compress(sources: &[PathBuf], archive: &Path) -> Op {
+    Op::Compress { sources: sources.into(), archive: archive.into() }
+}
+
+fn extract(archive: &Path, into: &Path, own_folder: bool) -> Op {
+    Op::Extract { archive: archive.into(), into: into.into(), own_folder }
+}
+
+/// Makes an archive with `bsdtar` itself.
+fn bsdtar(dir: &Path, args: &[&str]) {
+    assert!(std::process::Command::new("bsdtar").current_dir(dir).args(args).status().unwrap().success());
+}
+
+#[test]
+fn compress_then_extract_round_trips() {
+    if no_bsdtar() {
+        return;
+    }
+    let t = Dir::new("archive");
+    let src = t.folder("src");
+    t.folder("src/d/empty");
+    chmod(&t.file("src/d/run", "alpha"), 0o750);
+    symlink("run", src.join("d/link")).unwrap();
+    symlink("gone", src.join("d/broken")).unwrap();
+    for name in [&b"-C"[..], b"@at", b"\xff\n%", "é".as_bytes(), &[b'x'; 255]] {
+        t.file(Path::new("src").join(OsStr::from_bytes(name)), "odd");
+    }
+    // Whole seconds, which are all that a zip holds.
+    let old = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    for path in tree(&src).keys().map(|path| src.join(path)).filter(|path| !path.is_symlink()) {
+        fs::File::open(path).unwrap().set_modified(old).unwrap();
+    }
+    let sources: Vec<PathBuf> = fs::read_dir(&src).unwrap().map(|e| e.unwrap().path()).collect();
+    for ext in ["zip", "tar.gz", "tar.zst"] {
+        let archive = t.path(format!("all.{ext}"));
+        let script = Script::default();
+        let done = run(compress(&sources, &archive), &t.1, &script);
+        assert_eq!((done.made, done.inverse, done.skipped), (vec![archive.clone()], Some(Op::Trash(vec![archive.clone()])), vec![]), "{ext}");
+        let out = t.folder(format!("out {ext}"));
+        let done = t.run(extract(&archive, &out, true));
+        assert_eq!((done.made, done.inverse, done.skipped), (vec![out.join("all")], None, vec![]), "{ext}");
+        // The folder all came from is not in the archive.
+        let without_top = |dir: &Path| tree(dir).into_iter().skip(1).collect::<Vec<_>>();
+        assert_eq!(without_top(&out.join("all")), without_top(&src), "{ext}");
+        assert_eq!(names(&out), ["all"]);
+    }
+    assert!(names(&t.0).iter().all(|name| !name.ends_with(".part")));
+    // A 7z holds its names as UTF-16, so not the one that is no text.
+    let archive = t.path("d.7z");
+    assert_eq!(t.run(compress(&[src.join("d"), src.join("é")], &archive)).skipped, []);
+    t.run(extract(&archive, &t.folder("out 7z"), true));
+    assert_eq!((text(&t.path("out 7z/d/d/run")), text(&t.path("out 7z/d/é"))), ("alpha".into(), "odd".into()));
+}
+
+#[test]
+fn compress_takes_no_name_and_leaves_nothing_out_unsaid() {
+    if no_bsdtar() {
+        return;
+    }
+    let t = Dir::new("compress");
+    let (a, b, zip) = (t.file("src/a", "a"), t.file("other/b", "b"), t.file("src/x.zip", "old"));
+    let done = t.run(compress(&[a.clone(), b], &zip));
+    assert!(done.refused.is_some());
+    // Its name was taken meanwhile.
+    let (done, asked) = t.asked(compress(std::slice::from_ref(&a), &zip), &[(KeepBoth, false)]);
+    assert!(matches!(&asked[..], [Question::Conflict { to, .. }] if to == &zip));
+    assert_eq!((text(&zip), done.made), ("old".into(), vec![t.path("src/x 2.zip")]));
+    // One of them cannot be read: not an archive without it.
+    let gone = t.path("src/gone");
+    let (done, asked) = t.asked(compress(&[a.clone(), gone], &t.path("src/y.zip")), &[(Skip, false)]);
+    assert!(matches!(&asked[..], [Question::Failed { error, .. }] if error.contains("gone")), "{asked:?}");
+    assert_eq!((done.made.len(), done.inverse, done.skipped.len()), (0, None, 1));
+    // What a format has no room for is named.
+    let pipe = CString::new(t.path("src/pipe").as_os_str().as_bytes()).unwrap();
+    // SAFETY: a C string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    let done = t.run(compress(&[a, t.path("src/pipe")], &t.path("src/z.zip")));
+    assert!(done.made.len() == 1 && matches!(&done.skipped[..], [(_, why)] if why.contains("pipe")), "{done:?}");
+    assert_eq!(names(&t.path("src")), ["a", "pipe", "x 2.zip", "x.zip", "z.zip"]);
+}
+
+#[test]
+fn extract_makes_its_own_folder_unless_one_top_item() {
+    if no_bsdtar() {
+        return;
+    }
+    let t = Dir::new("extract");
+    t.file("src/top/a", "new");
+    t.file("src/b", "b");
+    chmod(&t.path("src/top"), 0o555);
+    let src = t.path("src");
+    bsdtar(&src, &["-a", "-cf", "../one.tar.gz", "top"]);
+    bsdtar(&src, &["-a", "-cf", "../two.zip", "top", "b"]);
+    bsdtar(&src, &["-cf", "../dot.tar", "."]);
+    let out = t.folder("out");
+    // One: it needs no folder, also when nothing may be put into it. What is there stays.
+    for name in ["top", "top 2"] {
+        assert_eq!(t.run(extract(&t.path("one.tar.gz"), &out, true)).made, [out.join(name)]);
+        assert_eq!(text(&out.join(name).join("a")), "new");
+    }
+    for name in ["two", "two 2"] {
+        assert_eq!(t.run(extract(&t.path("two.zip"), &out, true)).made, [out.join(name)]);
+        assert_eq!(names(&out.join(name)), ["b", "top"]);
+    }
+    assert_eq!(t.run(extract(&t.path("dot.tar"), &out, true)).made, [out.join("dot")]);
+    assert_eq!(names(&out), ["dot", "top", "top 2", "two", "two 2"]);
+
+    // Straight into the folder: what is in the way is asked about, and what is skipped is not left elsewhere.
+    let flat = t.folder("flat");
+    t.file("flat/top/a", "old");
+    let (done, asked) = t.asked(extract(&t.path("two.zip"), &flat, false), &[(Replace, false), (Skip, false)]);
+    assert_eq!((asked.len(), done.made), (2, vec![flat.join("b"), flat.join("top")]));
+    assert_eq!((text(&flat.join("top/a")), names(&flat)), ("old".into(), vec!["b".to_string(), "top".into()]));
+}
+
+#[test]
+fn an_extract_never_leaves_its_destination() {
+    if no_bsdtar() {
+        return;
+    }
+    let t = Dir::new("escape");
+    let (evil, outside) = (t.file("src/evil", "evil"), t.folder("outside"));
+    let src = t.path("src");
+    let out = t.folder("a/b/out");
+    // By `..`: refused, and nothing of such an archive is kept.
+    bsdtar(&src, &["-P", "-cf", "../up.tar", "-s", "|^evil$|../../evil|", "evil"]);
+    // By a link that comes first in it.
+    symlink(&outside, src.join("s")).unwrap();
+    t.file("src2/s/evil", "evil");
+    bsdtar(&src, &["-cf", "../link.tar", "s", "-C", "../src2", "s/evil"]);
+    for archive in ["up.tar", "link.tar"] {
+        let (done, asked) = t.asked(extract(&t.path(archive), &out, true), &[(Skip, false)]);
+        assert!(matches!(&asked[..], [Question::Failed { error, .. }] if error.contains("'..'") || error.contains("symlink")), "{asked:?}");
+        assert_eq!((done.made.len(), done.skipped.len()), (0, 1));
+    }
+    // An absolute name goes below the folder.
+    bsdtar(&src, &["-P", "-cf", "../root.tar", evil.to_str().unwrap()]);
+    fs::remove_file(&evil).unwrap();
+    assert_eq!(t.run(extract(&t.path("root.tar"), &out, true)).made.len(), 1);
+    assert!(!there(&evil) && there(&out.join(evil.strip_prefix("/").unwrap())));
+    assert_eq!((names(&t.path("a")), names(&t.path("a/b")), names(&outside), names(&out).len()), (vec!["b".to_string()], vec!["out".to_string()], vec![], 1));
+}
+
+#[test]
+fn what_cannot_be_extracted_leaves_nothing() {
+    if no_bsdtar() {
+        return;
+    }
+    let t = Dir::new("broken");
+    let noise: String = (0..200_000_u32).map(|i| char::from(b' ' + (i.wrapping_mul(2_654_435_761) >> 25) as u8 % 90)).collect();
+    t.file("src/top/noise", &noise);
+    chmod(&t.path("src/top"), 0o555);
+    bsdtar(&t.path("src"), &["-a", "-cf", "../whole.tar.gz", "top"]);
+    let whole = fs::read(t.path("whole.tar.gz")).unwrap();
+    fs::write(t.path("cut.tar.gz"), &whole[..whole.len() / 2]).unwrap();
+    let text = t.file("text.zip", "no archive");
+    let out = t.folder("out");
+    for (archive, why) in [(t.path("cut.tar.gz"), "runcated"), (text, "Unrecognized archive format")] {
+        let (done, asked) = t.asked(extract(&archive, &out, true), &[(Retry, false), (Skip, false)]);
+        assert!(asked.len() == 2 && matches!(&asked[0], Question::Failed { path, error } if path == &archive && error.contains(why)), "{asked:?}");
+        assert_eq!((done.made.len(), done.skipped.len(), names(&out)), (0, 1, vec![]));
+    }
+    // One with a password says so instead of asking for it.
+    let zip = std::process::Command::new("bsdtar").current_dir(t.path("src")).args(["--format", "zip", "--options", "zip:encryption=zipcrypt", "--passphrase", "x", "-cf", "../locked.zip", "top"]).status();
+    assert!(zip.unwrap().success());
+    let (_, asked) = t.asked(extract(&t.path("locked.zip"), &out, true), &[(Skip, false)]);
+    assert!(matches!(&asked[..], [Question::Failed { error, .. }] if error.contains("password")), "{asked:?}");
+    assert_eq!(names(&out), [""; 0]);
+}
+
+/// How many processes have this text in an argument.
+fn processes(text: &Path) -> usize {
+    let has = |args: Vec<u8>| args.split(|&b| b == 0).any(|arg| arg.starts_with(text.as_os_str().as_bytes()));
+    fs::read_dir("/proc").unwrap().flatten().filter(|p| fs::read(p.path().join("cmdline")).is_ok_and(has)).count()
+}
+
+#[test]
+fn a_cancelled_extract_kills_the_child_and_says_so() {
+    if no_bsdtar() {
+        return;
+    }
+    let t = Dir::new("extract-cancel");
+    // A pipe nobody writes to: an archive that never ends.
+    let archive = t.path("slow.tar");
+    let c = CString::new(archive.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a C string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let out = t.folder("out");
+    for paused in [false, true] {
+        let (mut job, woken) = started(&t, extract(&archive, &out, true));
+        let begun = std::time::Instant::now();
+        while processes(&archive) == 0 {
+            assert!(begun.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        job.set_paused(paused);
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(job.take_done().is_none());
+        job.cancel();
+        let mut done = None;
+        until(&woken, || {
+            done = job.take_done();
+            done.is_some()
+        });
+        let done = done.unwrap();
+        assert!(done.cancelled && done.made.is_empty() && done.skipped.is_empty() && done.inverse.is_none());
+        assert_eq!((processes(&archive), names(&out)), (0, vec![]));
+    }
+}
+
+#[test]
+fn chmod_and_its_inverse() {
+    let t = Dir::new("chmod");
+    let (dir, file) = (t.folder("d"), t.file("d/a", "a"));
+    chmod(&dir, 0o755);
+    chmod(&file, 0o640);
+    symlink("a", dir.join("link")).unwrap();
+    let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode() & 0o7777;
+    // The folder last: nothing in it can be reached after.
+    let done = t.run(Op::Chmod(vec![(file.clone(), 0o4000), (dir.clone(), 0)]));
+    assert_eq!(mode(&dir), 0);
+    assert_eq!(done.inverse, Some(Op::Chmod(vec![(dir.clone(), 0o755), (file.clone(), 0o640)])));
+    let done = t.run(done.inverse.unwrap());
+    assert_eq!((mode(&dir), mode(&file), done.inverse), (0o755, 0o640, Some(Op::Chmod(vec![(file.clone(), 0o4000), (dir.clone(), 0)]))));
+    // Not what a link leads to, nor by a slash after it.
+    for link in ["link", "to-d", "to-d/"] {
+        let _ = symlink("d", t.path("to-d"));
+        let link = if link == "link" { dir.join(link) } else { t.path(link) };
+        let done = t.run(Op::Chmod(vec![(link, 0o777)]));
+        assert_eq!((done.skipped.len(), done.inverse), (1, None));
+    }
+    assert_eq!((mode(&dir), mode(&file)), (0o755, 0o640));
+    // One that is gone is asked about, and the rest go on.
+    let (done, asked) = t.asked(Op::Chmod(vec![(t.path("gone"), 0o600), (file.clone(), 0o600)]), &[(Skip, false)]);
+    assert_eq!((asked.len(), mode(&file), done.inverse), (1, 0o600, Some(Op::Chmod(vec![(file, 0o640)]))));
 }

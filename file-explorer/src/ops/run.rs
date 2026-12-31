@@ -1,15 +1,17 @@
 //! Each operation, from its first question to what undoes it.
 
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::SystemTime;
 
-use super::{Answer, Control, Done, Env, Op, Progress, Question, copy};
-use crate::{names, trash};
+use super::{Answer, Control, Done, Env, Op, Progress, Question, child, copy};
+use crate::{archive, names, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
@@ -46,6 +48,9 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
         Op::EmptyTrash => run.each(&trash::list(&env.trash), |item| &item.file, |run, item| trash::remove(item, &mut |at| run.step(at))),
         Op::NewFolder(path) => run.made(&clean(&path), fs::create_dir(clean(&path))),
         Op::NewFile { path, template } => run.made(&clean(&path), new_file(&clean(&path), template.as_deref())),
+        Op::Compress { sources, archive } => run.compress(&cleaned(sources), &clean(&archive)),
+        Op::Extract { archive, into, own_folder } => run.extract(&clean(&archive), &clean(&into), own_folder),
+        Op::Chmod(modes) => run.chmod(modes),
     }
     run.done
 }
@@ -70,6 +75,32 @@ fn new_file(path: &Path, template: Option<&Path>) -> io::Result<()> {
     copy::file(&fs::canonicalize(template)?, path, false, false, &mut |_| true)?;
     let _ = fs::OpenOptions::new().write(true).open(path).and_then(|file| file.set_modified(SystemTime::now()));
     Ok(())
+}
+
+/// Sets the permission bits. Fails for a link, whose target it would otherwise be.
+fn chmod(path: &Path, mode: u32) -> io::Result<()> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: a C string that outlives the call.
+    match unsafe { libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), mode & 0o7777, libc::AT_SYMLINK_NOFOLLOW) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Makes the folder the user's to change, as moving it elsewhere needs. Anything but a folder is left as it is.
+fn open_up(folder: &Path) -> io::Result<()> {
+    let meta = folder.symlink_metadata()?;
+    if meta.is_dir() && meta.mode() & 0o700 != 0o700 { chmod(folder, meta.mode() | 0o700) } else { Ok(()) }
+}
+
+/// Deletes a folder of the job's own, also one with folders in it that nothing may be taken out of.
+fn discard(folder: &Path) {
+    let mut todo = vec![folder.to_owned()];
+    while let Some(folder) = todo.pop() {
+        let _ = open_up(&folder);
+        todo.extend(fs::read_dir(&folder).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+    }
+    let _ = fs::remove_dir_all(folder);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -301,7 +332,7 @@ impl Run<'_> {
                 match renamed {
                     Err(e) if e.kind() == ErrorKind::CrossesDevices => {
                         // Its folders are taken away one by one below, which must not reach into a mount.
-                        trash::no_mounts(from)?;
+                        trash::no_mounts(from, &mut |_| true)?;
                         return self.copy(from, meta, to, over);
                     }
                     renamed => renamed?,
@@ -380,7 +411,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn children(&mut self, from: &Path, to: &Path, names: &[std::ffi::OsString], mount: u64) {
+    fn children(&mut self, from: &Path, to: &Path, names: &[OsString], mount: u64) {
         for name in names {
             if self.done.cancelled {
                 return;
@@ -446,5 +477,104 @@ impl Run<'_> {
             }
             Err(e) => self.done.refused = Some(format!("{} can't be made: {e}", path.display())),
         }
+    }
+
+    fn chmod(&mut self, modes: Vec<(PathBuf, u32)>) {
+        let modes: Vec<_> = modes.iter().map(|(path, mode)| (clean(path), *mode)).collect();
+        let mut old = Vec::new();
+        self.each(&modes, |(path, _)| path, |run, (path, mode)| {
+            let meta = path.symlink_metadata()?;
+            if meta.is_symlink() {
+                run.skip(path, "a link has no permissions of its own".into());
+                return Ok(());
+            }
+            chmod(path, *mode)?;
+            old.push((path.clone(), meta.mode() & 0o7777));
+            Ok(())
+        });
+        // The last first: what is in a folder can be out of reach until the folder has its old mode.
+        old.reverse();
+        self.done.inverse = (!old.is_empty()).then_some(Op::Chmod(old));
+    }
+
+    fn compress(&mut self, sources: &[PathBuf], to: &Path) {
+        let name = to.file_name().unwrap_or_default();
+        if archive::compress(sources, to).is_none() {
+            self.done.refused = Some("Only what is in one folder can be compressed together".into());
+            return;
+        }
+        self.by_way_of(to, to, |run, part| {
+            // Counted, and nothing mounted gone into, before `bsdtar` goes through it all.
+            let (mut files, mut bytes, mut text) = (0, 0, true);
+            for source in sources {
+                let mut seen = |at: &Path| {
+                    files += 1;
+                    text &= at.file_name().is_none_or(|name| name.to_str().is_some());
+                    bytes += at.symlink_metadata().map_or(0, |m| if m.is_file() { m.len() } else { 0 });
+                    run.step(at)
+                };
+                if seen(source) {
+                    trash::no_mounts(source, &mut seen).map_err(|e| io::Error::other(format!("{}: {e}", source.file_name().unwrap_or_default().display())))?;
+                }
+            }
+            (run.progress.files_total, run.progress.bytes_total) = (Some(files), Some(bytes));
+            let made = part.join(name);
+            // A zip says of a name that it is UTF-8, and cannot be unpacked where that is not true.
+            let locale = if !text && to.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) { child::BYTES } else { child::TEXT };
+            for left_out in run.bsdtar(&archive::compress(sources, &made).unwrap_or_default(), locale)? {
+                run.skip(to, left_out);
+            }
+            Ok(vec![(made, to.into())])
+        });
+        self.undone_by_trash();
+    }
+
+    fn extract(&mut self, from: &Path, into: &Path, own_folder: bool) {
+        let name = archive::folder_name(from.file_name().unwrap_or_default());
+        self.by_way_of(from, &into.join(&name), |run, part| {
+            run.progress.bytes_total = Some(fs::metadata(from)?.len());
+            run.bsdtar(&archive::extract(from, part), child::TEXT)?;
+            open_up(part)?;
+            let found = copy::names_in(part)?;
+            for name in &found {
+                open_up(&part.join(name))?;
+            }
+            let free = |name: &OsStr, folder| names::free(into, |n| names::both(name, n, folder));
+            Ok(match &found[..] {
+                _ if !own_folder => found.iter().map(|name| (part.join(name), into.join(name))).collect(),
+                [one] => vec![(part.join(one), free(one, part.join(one).symlink_metadata()?.is_dir()))],
+                _ => vec![(part.into(), free(&name, true))],
+            })
+        });
+    }
+
+    /// Has `make` fill a hidden folder beside `beside`, then moves what it answers with to where it goes: nothing
+    /// that is not whole gets there. `path` is what a failure is about.
+    fn by_way_of(&mut self, path: &Path, beside: &Path, mut make: impl FnMut(&mut Self, &Path) -> io::Result<Vec<(PathBuf, PathBuf)>>) {
+        while self.go_on() {
+            self.progress = Progress { current: path.into(), ..Progress::default() };
+            self.report();
+            let part = copy::part(beside);
+            let made = fs::create_dir(&part).and_then(|()| make(self, &part).inspect_err(|_| discard(&part)));
+            match made {
+                Ok(pairs) => {
+                    self.progress = Progress::default();
+                    self.transfer(How::Move, pairs, |_| ());
+                    return discard(&part);
+                }
+                Err(e) if self.done.cancelled || !self.failed(path, &e) => return,
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Runs it, and answers with what it complained of and yet went on to a good end.
+    fn bsdtar(&mut self, argv: &[OsString], locale: &str) -> io::Result<Vec<String>> {
+        let current = self.progress.current.clone();
+        child::run(argv, locale, &mut |read| {
+            // It also reads its libraries: never more than there is.
+            self.progress.bytes = self.progress.bytes_total.map_or(0, |total| read.min(total));
+            self.step(&current)
+        })
     }
 }
