@@ -1,4 +1,3 @@
-mod chooser;
 mod folder;
 mod request;
 mod ui;

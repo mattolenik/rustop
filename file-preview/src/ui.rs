@@ -1,4 +1,4 @@
-use crate::{chooser, request};
+use crate::request;
 use crate::view::{self, View};
 use crate::worker::{self, Item, KEEP, Picture, Reply, Req, Thumb};
 use eframe::egui::emath::GuiRounding as _;
@@ -109,7 +109,7 @@ impl App {
         let (answer, choosing) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = answer.send(chooser::folder(start.as_deref()));
+            let _ = answer.send(rustop_common::portal::choose_folder("Open a folder", start.as_deref()));
             ctx.request_repaint();
         });
         self.choosing = Some(choosing);
