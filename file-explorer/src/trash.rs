@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -198,6 +198,8 @@ fn mount_of(dir: &fs::File) -> io::Result<u64> {
 /// is done to those that were looked at. Its `files` and its `info` are folders of its own, real ones of the user's on the
 /// mount it is on; None: not there. By a link, or with something mounted there, they could be any folder, whose contents
 /// would be deleted as if they had been thrown away, or which would get what is.
+/// One way out is left: the home trash may be a link (`new`), so one put there before it is opened is followed, if it
+/// leads to a real `files` and `info` of the user's.
 pub struct Held {
     path: PathBuf,
     trash: fs::File,
@@ -268,6 +270,10 @@ impl Held {
         if let (Some(info), Some(name)) = (&self.info, item.info.file_name()) {
             let _ = fs::remove_file(by_fd(info).join(name));
         }
+        self.forget_size(item);
+    }
+
+    fn forget_size(&self, item: &Item) {
         if let Some(file) = file_of(&item.info) {
             record_size(&by_fd(&self.trash), file.file_name().unwrap_or_default(), None);
         }
@@ -414,18 +420,23 @@ fn disk_size(dir: &Path) -> u64 {
     total
 }
 
-/// Replaces the line of the folder `name` in the trash's `directorysizes`, or takes it out.
+/// Replaces the line of the folder `name` in the `directorysizes` of a trash, or takes it out. `trash`: `by_fd`.
 /// The file is only a cache for other programs, so failing to write it is no error.
 fn record_size(trash: &Path, name: &OsStr, line: Option<String>) {
     // Two jobs at once must not lose each other's lines.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _held = ONE_AT_A_TIME.lock();
     let path = trash.join("directorysizes");
-    // By a link it could be anything, also something that is never read to its end.
-    if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
-        return;
-    }
-    let old = match fs::read(&path) {
+    // By a link it could be anything; and a pipe is not waited for, nor read. (`write_atomic` follows no link.)
+    let read = || {
+        let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
+        let mut old = Vec::new();
+        if !file.metadata()?.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        file.read_to_end(&mut old).map(|_| old)
+    };
+    let old = match read() {
         Ok(old) => String::from_utf8_lossy(&old).into_owned(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(_) => return,
@@ -646,7 +657,8 @@ pub fn remove(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<(
             done => done?,
         }
     }
-    held.forget(item);
+    // Not `forget`: a record of this name would be a new one by now, of something else.
+    held.forget_size(item);
     Ok(())
 }
 
@@ -1280,6 +1292,30 @@ pub(crate) mod tests {
         place(&new, new.clone(), &held, "[Trash Info]\nPath=/new\n").unwrap();
         assert!(there(&t.0.join("aside/files/new")) && there(&t.0.join("aside/info/new.trashinfo")));
         assert!(!there(&t.0.join("real/files/new")) && !there(&t.0.join("real/info/new.trashinfo")));
+    }
+
+    #[test]
+    fn the_sizes_are_written_and_read_through_no_link() {
+        let t = Dir::new("sizes-link");
+        let outside = t.file("outside", "4096 1 tree\nkept\n");
+        let kept = || fs::read_to_string(&outside).unwrap() == "4096 1 tree\nkept\n";
+        let folder = || {
+            fs::create_dir(t.0.join("tree")).unwrap();
+            t.0.join("tree")
+        };
+        t.put(&t.file("first", "")); // so that there is a trash
+        let temp = t.1.home.join(format!("directorysizes.{}.tmp", std::process::id()));
+        symlink(&outside, &temp).unwrap();
+        let item = t.put(&folder());
+        assert!(kept() && t.sizes().ends_with(" tree\n"));
+        symlink(&outside, &temp).unwrap();
+        remove(&item).unwrap();
+        assert!(kept() && t.sizes().is_empty());
+        // The file itself as a link: a cache that is not there is no loss, and what it leads to is not read either.
+        fs::remove_file(t.1.home.join("directorysizes")).unwrap();
+        symlink(&outside, t.1.home.join("directorysizes")).unwrap();
+        remove(&t.put(&folder())).unwrap();
+        assert!(kept() && fs::read_link(t.1.home.join("directorysizes")).unwrap() == outside);
     }
 
     #[test]

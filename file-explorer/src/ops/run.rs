@@ -531,6 +531,7 @@ impl Run<'_> {
         Ok(())
     }
 
+    // shortcut: each is reached by the folder's path, so another folder put in its place meanwhile (while a question stands open, say) has its things moved or copied instead; hold the folders open, as `trash::Held` does, if that must not be.
     fn children(&mut self, from: &Path, to: &Path, names: &[OsString], mount: u64) {
         for name in names {
             if self.done.cancelled {
