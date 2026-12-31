@@ -3,7 +3,6 @@ mod apps;
 #[allow(dead_code)]
 mod archive;
 mod args;
-#[allow(dead_code)]
 mod clipboard;
 mod cmd;
 // The model has more than the window uses yet: the tasks to come use the rest.

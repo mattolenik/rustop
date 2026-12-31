@@ -20,6 +20,11 @@ use crate::entry::{self, Entry, Kind};
 use crate::mime;
 use crate::order::{self, Sort, SortKey};
 use crate::place::{Place, nearest_existing};
+#[cfg(not(test))]
+use crate::clipboard as board;
+// A test never touches the clipboard of the session it runs in.
+#[cfg(test)]
+use crate::clipboard::fake as board;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Req {
@@ -49,7 +54,19 @@ pub enum Req {
     Templates,
     /// The two things of a conflict, as its sheet shows them.
     Sides(PathBuf, PathBuf),
+    /// What is on the clipboard.
+    Clipboard,
+    /// Put these files there, cut or copied.
+    Hold(Vec<PathBuf>, bool),
+    HoldText(String),
+    /// What is on it, to be pasted into the one folder or the other.
+    Paste(Option<PathBuf>, Option<PathBuf>),
+    /// These were cut and are moved now: empty it, if it still holds them.
+    Release(Vec<PathBuf>),
 }
+
+/// The files on the clipboard, if there are any, and whether they were cut.
+pub type Held = Option<(Vec<PathBuf>, bool)>;
 
 /// What an icon is known by: the first of its names, its pixels a side, and whether it is for a dark scheme.
 pub type IconKey = (String, u32, bool);
@@ -87,11 +104,13 @@ pub enum Reply {
     Folders(PathBuf, Result<Vec<Entry>, String>),
     Previewed(PathBuf, Facts),
     Sidebar(Sidebar),
-    /// The bookmarks could not be changed.
+    /// The bookmarks or the clipboard could not be changed.
     Failed(String),
     Templates(Vec<PathBuf>),
     /// For the two paths asked about: what is there now, the link and not what it leads to. None: it cannot be read.
     Sides(PathBuf, PathBuf, [Option<Side>; 2]),
+    Clipboard(Held),
+    Pasted(Option<PathBuf>, Option<PathBuf>, Held),
 }
 
 /// One of the two things of a conflict.
@@ -182,6 +201,8 @@ pub struct Requests {
     counts: Sender<Req>,
     types: Sender<Req>,
     previews: Sender<Req>,
+    /// Another program may take its time to hand over what it copied.
+    clipboard: Sender<Req>,
 }
 
 impl Requests {
@@ -190,6 +211,7 @@ impl Requests {
             Req::Count(..) | Req::Uncount(_) => &self.counts,
             Req::Describe(_) | Req::Icon(..) => &self.types,
             Req::Preview(_) => &self.previews,
+            Req::Clipboard | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) => &self.clipboard,
             _ => &self.first,
         };
         if let Req::List(pane, _) = &req {
@@ -212,7 +234,7 @@ fn start(ctx: egui::Context, roots: Roots, answer: fn(Req, &Roots) -> Vec<Reply>
         std::thread::spawn(move || serve(&ctx, &waiting, &replies, |req| answer(req, &roots)));
         requests
     };
-    (Requests { first: thread(), counts: thread(), types: thread(), previews: thread() }, replies)
+    (Requests { first: thread(), counts: thread(), types: thread(), previews: thread(), clipboard: thread() }, replies)
 }
 
 /// Answers until the window is gone.
@@ -313,6 +335,22 @@ fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
             let sides = [side(&from), side(&to)];
             vec![Reply::Sides(from, to, sides)]
         }
+        Req::Clipboard => vec![Reply::Clipboard(board::get())],
+        Req::Hold(paths, cut) => match board::set(&paths, cut) {
+            Ok(()) => vec![Reply::Clipboard(Some((paths, cut)))],
+            Err(e) => vec![Reply::Failed(e), Reply::Clipboard(board::get())],
+        },
+        Req::HoldText(text) => {
+            let failed = board::set_text(&text).err().map(Reply::Failed);
+            failed.into_iter().chain([Reply::Clipboard(board::get())]).collect()
+        }
+        Req::Paste(chosen, shown) => vec![Reply::Pasted(chosen, shown, board::get())],
+        Req::Release(paths) => {
+            if board::get() == Some((paths, true)) {
+                board::clear();
+            }
+            vec![Reply::Clipboard(board::get())]
+        }
     }
 }
 
@@ -337,7 +375,7 @@ impl Queue {
             Req::Count(pane, dirs) => self.counts.extend(dirs.into_iter().map(|dir| (pane, dir))),
             req => {
                 // Of these the last asked for counts; the others are each done.
-                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..)) {
+                if !matches!(req, Req::Locate(_) | Req::Bookmarks(_) | Req::Describe(_) | Req::Icon(..) | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_)) {
                     self.first.retain(|other| discriminant(other) != discriminant(&req));
                 }
                 self.first.push_back(req);

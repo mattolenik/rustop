@@ -53,6 +53,9 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     if !on_item {
         let mut items = vec![item("Select all", Cmd::SelectAll), MenuItem::Separator, sort_by(app)];
         items.extend(new_items(app));
+        if app.tabs.pane().place().folder().is_some() {
+            items.extend([MenuItem::Separator, item_if(app.can_paste(), "Paste", Cmd::Paste)]);
+        }
         return items;
     }
     // shortcut: Open is only into one folder, as `Cmd::Open` is; files open with Task 13.
@@ -76,6 +79,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
             items.extend([item("Copy to the other pane", Cmd::CopyToOther), item("Move to the other pane", Cmd::MoveToOther)]);
         }
         items.extend([MenuItem::Separator, item("Move to Trash", Cmd::Trash), item("Delete…", Cmd::Delete)]);
+        items.extend([MenuItem::Separator, item("Cut", Cmd::Cut), item("Copy", Cmd::Copy), item_if(app.can_paste(), "Paste", Cmd::Paste), item("Copy path", Cmd::CopyPath)]);
     }
     items
 }

@@ -101,6 +101,12 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
         ui.data_mut(|d| d.insert_temp(by_keys, false));
     }
 
+    // What was cut is faint: half of it is the background's.
+    let cut = super::clip::cut(ui.ctx());
+    for d in drawn.iter().filter(|d| pane.entries().get(d.index).is_some_and(|e| cut.contains(&e.path))) {
+        ui.painter().rect_filled(d.rect, 0.0, t.bg.gamma_multiply(0.5));
+    }
+
     // The empty space first: the items are over it. Neither is focusable: the arrow keys go
     // through the items, and Tab past them.
     let space = ui.interact(area.rect, area.id, Sense::CLICK | Sense::DRAG);

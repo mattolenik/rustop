@@ -63,6 +63,8 @@ pub struct Row {
     again: Option<(Op, usize)>,
     /// A new operation began while this one ran: what would do an undo again is no longer kept.
     outdated: bool,
+    /// It moves what was cut, which is these: the clipboard is emptied of them once they are moved.
+    pub(super) cut: Option<Vec<PathBuf>>,
 }
 
 struct Ended {
@@ -101,7 +103,7 @@ impl App {
         // The trashes are looked up for each job: what is mounted changes.
         let job = ops::start(op, Env { trash: (self.trash)() }, move || ctx.request_repaint());
         let id = job.id;
-        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false });
+        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None });
         id
     }
 
@@ -191,10 +193,11 @@ impl App {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
         }
         self.rename_made();
-        // The templates are read as a menu opens, which may be the one that lists them.
+        // The templates are read as a menu opens, which may be the one that lists them; and whether there is something to paste.
         let menus = egui::Popup::is_any_open(ui.ctx());
         if !std::mem::replace(&mut self.menus, menus) && menus {
             self.ask(Req::Templates);
+            self.ask(Req::Clipboard);
         }
     }
 
@@ -217,6 +220,7 @@ impl App {
             self.to_rename = Some((made.clone(), Instant::now()));
         }
         let back = row.again.take().filter(|_| given_up);
+        let moved = row.cut.take().filter(|_| !done.made.is_empty());
         let (whose, outdated) = (row.whose, row.outdated);
         let inverse = done.inverse.take();
         // The status row offers to undo what the user just did.
@@ -239,6 +243,9 @@ impl App {
                     *at = at.saturating_sub(1);
                 }
             }
+        }
+        if let Some(paths) = moved {
+            self.ask(Req::Release(paths));
         }
         // A name that could not be changed is said at its field, which is still there.
         if self.rename_ended(id, &done) {

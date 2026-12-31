@@ -61,13 +61,13 @@ impl App {
     }
 
     /// What is selected, or none of it in the Trash: what is there is deleted or restored there.
-    fn to_remove(&self) -> Vec<PathBuf> {
+    pub(super) fn selected_outside_trash(&self) -> Vec<PathBuf> {
         let pane = self.tabs.pane();
         if *pane.place() == Place::Trash { Vec::new() } else { pane.selected_paths() }
     }
 
     pub(super) fn trash(&mut self) {
-        let paths = self.to_remove();
+        let paths = self.selected_outside_trash();
         if paths.is_empty() {
             return;
         }
@@ -82,7 +82,7 @@ impl App {
 
     /// For good, which is always asked first; and Enter gives it up, since it cannot be taken back.
     pub(super) fn delete(&mut self) {
-        let paths = self.to_remove();
+        let paths = self.selected_outside_trash();
         if !paths.is_empty() {
             let title = format!("Delete {} for good?", counted(&paths));
             self.confirm(Confirm { title, detail: "This cannot be undone.", no: "Cancel", yes: "Delete", enter_is_yes: false, then: Then::Start(Op::Delete(paths)) });

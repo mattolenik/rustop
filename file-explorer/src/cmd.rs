@@ -102,6 +102,13 @@ pub enum Cmd {
     /// What is selected, into the folder of the pane without the focus.
     CopyToOther,
     MoveToOther,
+    /// What is selected, onto the clipboard. Ctrl+X, C and V come as egui's own events: see `App::keys`.
+    Cut,
+    Copy,
+    /// Into the one folder selected, or the one shown.
+    Paste,
+    /// The paths of what is selected, as text.
+    CopyPath,
 }
 
 /// The command a key sends, if any.
@@ -153,6 +160,7 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
         (SHIFT, Key::Delete) => Cmd::Delete,
         (CTRL, Key::Z) => Cmd::Undo,
         (CTRL_SHIFT, Key::Z) | (CTRL, Key::Y) => Cmd::Redo,
+        (CTRL_SHIFT, Key::C) => Cmd::CopyPath,
         _ => return None,
     })
 }
@@ -228,6 +236,7 @@ mod tests {
             (Key::Y, CTRL, true, false),
             (Key::N, CTRL | Modifiers::SHIFT, false, false),
             (Key::D, CTRL | Modifiers::SHIFT, false, false),
+            (Key::C, CTRL | Modifiers::SHIFT, true, false),
         ] {
             assert_eq!((for_widget(key, mods, true), for_widget(key, mods, false)), (field, button), "{key:?} {mods:?}");
         }
@@ -285,6 +294,7 @@ mod tests {
             (Key::Z, CTRL, Cmd::Undo),
             (Key::Z, CTRL | Modifiers::SHIFT, Cmd::Redo),
             (Key::Y, CTRL, Cmd::Redo),
+            (Key::C, CTRL | Modifiers::SHIFT, Cmd::CopyPath),
         ] {
             assert_eq!(for_key(key, mods), Some(cmd), "{key:?} {mods:?}");
         }

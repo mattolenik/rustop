@@ -5,6 +5,7 @@ use eframe::egui::{Key, Modifiers};
 use std::ffi::OsString;
 use std::fs;
 
+mod clip;
 mod ops;
 
 /// A window without a screen, in a home of its own with `sub/` (`deep/`, `f.txt`, `.dot`) and
@@ -95,16 +96,24 @@ impl Window {
         let nodes = out.platform_output.accesskit_update.map(|update| update.nodes).unwrap_or_default();
         let label = |node: &egui::accesskit::Node| {
             let b = node.bounds()?;
-            Some((node.label()?.to_owned(), Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32))))
+            // A text's words are its value.
+            Some((node.label().or(node.value())?.to_owned(), Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32))))
         };
         self.labels = nodes.iter().filter_map(|(_, node)| label(node)).collect();
         self.labels.sort_by_key(|(_, rect)| (rect.top() as i32, rect.left() as i32));
         self.asked = out.viewport_output.remove(&egui::ViewportId::ROOT).map(|v| v.commands).unwrap_or_default();
     }
 
-    /// A key pressed and let go, and the window drawn again once the worker has answered.
+    /// A key pressed and let go, and the window drawn again once the worker has answered. As egui-winit does it:
+    /// Ctrl+X, C and V are events of their own, and only their release is a key's.
     fn press(&mut self, modifiers: Modifiers, key: Key) {
-        let events = [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+        let mut events = [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+        match key {
+            Key::X if modifiers.command_only() => events[0] = Event::Cut,
+            Key::C if modifiers.command_only() => events[0] = Event::Copy,
+            Key::V if modifiers.command_only() => events[0] = Event::Paste("pasted".into()),
+            _ => {}
+        }
         self.draw(events.to_vec(), modifiers);
         self.settle();
         self.draw(Vec::new(), Modifiers::NONE);
@@ -419,13 +428,13 @@ fn the_menus() {
         items.iter().map(label).collect()
     };
     let mut w = Window::new("menus", &[]);
-    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸ 4", "-", "New folder", "New file ▸ 1"]);
+    assert_eq!(labels(&menu::context(&w.app, false)), ["Select all", "-", "Sort by ▸ 4", "-", "New folder", "New file ▸ 1", "-", "Paste (off)"]);
     w.app.tabs.pane_mut().click(0, Default::default());
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab", "-", "Add to bookmarks", "-", "Rename", "Duplicate", "Make link", "-", "Move to Trash", "Delete…"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open in new tab", "-", "Add to bookmarks", "-", "Rename", "Duplicate", "Make link", "-", "Move to Trash", "Delete…", "-", "Cut", "Copy", "Paste (off)", "Copy path"]);
     w.app.tabs.pane_mut().click(1, Default::default()); // a file
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "-", "Rename", "Duplicate", "Make link", "-", "Move to Trash", "Delete…"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "-", "Rename", "Duplicate", "Make link", "-", "Move to Trash", "Delete…", "-", "Cut", "Copy", "Paste (off)", "Copy path"]);
     w.run(Cmd::Split);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open in the other pane (off)", "-", "Rename", "Duplicate", "Make link", "Copy to the other pane", "Move to the other pane", "-", "Move to Trash", "Delete…"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Open in the other pane (off)", "-", "Rename", "Duplicate", "Make link", "Copy to the other pane", "Move to the other pane", "-", "Move to Trash", "Delete…", "-", "Cut", "Copy", "Paste (off)", "Copy path"]);
     // Several are not renamed in place, and nothing is made where there is no folder.
     w.app.tabs.pane_mut().click(0, crate::pane::Mods { ctrl: true, shift: false });
     assert!(labels(&menu::context(&w.app, true)).contains(&"Rename (off)".to_string()));

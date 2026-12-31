@@ -104,6 +104,37 @@ pub fn clear() {
     let _ = offer(|| copy::clear(copy::ClipboardType::Regular, copy::Seat::All));
 }
 
+/// Stands in for the clipboard in the window's tests: one for each thread, so one for each window.
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::Mutex;
+
+    thread_local!(static HELD: RefCell<Option<(Vec<PathBuf>, bool)>> = const { RefCell::new(None) });
+    /// Every text that any window put on its own.
+    pub static TEXTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub fn set(paths: &[PathBuf], cut: bool) -> Result<(), String> {
+        HELD.set(Some((paths.to_vec(), cut)));
+        Ok(())
+    }
+
+    pub fn get() -> Option<(Vec<PathBuf>, bool)> {
+        HELD.with_borrow(Clone::clone)
+    }
+
+    pub fn set_text(text: &str) -> Result<(), String> {
+        HELD.set(None);
+        TEXTS.lock().unwrap().push(text.into());
+        Ok(())
+    }
+
+    pub fn clear() {
+        HELD.set(None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
