@@ -9,7 +9,7 @@ use rustop_common::cur;
 use rustop_common::dialog::frame;
 
 use super::items::Drawn;
-use super::{App, sidebar};
+use super::{App, jobs, sidebar};
 use crate::cmd::Cmd;
 use crate::entry::Kind;
 use crate::names;
@@ -121,6 +121,25 @@ fn begin(pane: &mut Pane, i: usize) {
     pane.scroll = Scroll::Focus;
 }
 
+/// The item's name that is being typed in a pane, in whichever of its columns: one that is another name than the item has.
+fn typed_in(pane: &Pane) -> Option<&Renaming> {
+    // One that a job gives already is typed no more; nor is one whose item has gone.
+    pane.all().find_map(|part| part.renaming.as_ref().filter(|name| name.job.is_none() && name.changed() && part.lists(&name.path)))
+}
+
+/// A click in the field of a name gave the field's column the focus, and with it the pane's id in place of `column`,
+/// its own until then (`Pane::focus_column`): the field is another to egui now. The caret that the click put in it is
+/// that one's; and so is the keyboard, once the click is over, at whose end egui takes it from a field that the click
+/// did not begin in.
+// shortcut: a drag that this press begins selects nothing in the field, which is another one at once; give the field an id that stays with its column if that is felt.
+pub fn follow(ctx: &egui::Context, column: u64, pane: &mut Pane) {
+    if let Some(state) = egui::text_edit::TextEditState::load(ctx, id(column)) {
+        state.store(ctx, id(pane.id()));
+    }
+    ctx.memory_mut(|m| m.surrender_focus(id(column)));
+    pane.renaming.iter_mut().for_each(|name| name.covered = true);
+}
+
 /// Whose name is in a field: an item's, in a pane of a tab, or a bookmark's.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Whose {
@@ -155,16 +174,35 @@ impl App {
     /// The one name that is being typed in the window, if what is typed is another name than its owner has.
     fn typed(&self) -> Option<(Whose, PathBuf)> {
         let mark = self.sidebar.renaming.as_ref().filter(|name| name.changed()).map(|name| (Whose::Bookmark, name.path.clone()));
-        // One that a job gives already is typed no more; nor is one whose item has gone.
-        let typed = |pane: &Pane| pane.renaming.as_ref().filter(|name| name.job.is_none() && name.changed() && pane.lists(&name.path)).map(|name| name.path.clone());
-        let panes = |tab: usize| self.tabs.tab(tab).panes.iter().enumerate().find_map(move |(pane, shown)| Some((Whose::Item { tab, pane }, typed(shown)?)));
+        let panes = |tab: usize| self.tabs.tab(tab).panes.iter().enumerate().find_map(move |(pane, shown)| Some((Whose::Item { tab, pane }, typed_in(shown)?.path.clone())));
         mark.or_else(|| (0..self.tabs.len()).find_map(panes))
     }
 
     /// No field is left: one that was left as it was goes when another name is begun.
     fn no_names(&mut self) {
-        self.tabs.panes_mut().for_each(|pane| pane.renaming = None);
+        self.tabs.panes_mut().for_each(|pane| {
+            pane.renaming = None;
+            pane.others.iter_mut().for_each(|column| column.renaming = None);
+        });
         self.sidebar.renaming = None;
+    }
+
+    /// Does `what`: a command, or the dropping of columns. If the item's name that was being typed in the tab shown is
+    /// not typed there after it, the status row says that the item was not renamed: the name went with its place or its
+    /// column, or it was refused and its tab is no longer shown, where its field can no longer say why. One that only
+    /// waits in such a tab does so on, and nothing is said.
+    pub(super) fn or_say_not_given<T>(&mut self, what: impl FnOnce(&mut App) -> T) -> T {
+        let before = self.tabs.shown().panes.iter().find_map(typed_in).map(|name| (name.path.clone(), name.error.clone()));
+        let done = what(self);
+        if let Some((path, error)) = before {
+            let typed = |tab: usize| self.tabs.tab(tab).panes.iter().find_map(typed_in).is_some_and(|name| name.path == path);
+            let tabs = if error.is_some() { self.tabs.active()..self.tabs.active() + 1 } else { 0..self.tabs.len() };
+            if !tabs.into_iter().any(typed) {
+                let why = error.map(|why| format!(": {why}")).unwrap_or_default();
+                self.say(format!("{} was not renamed{why}", jobs::shown(&path)));
+            }
+        }
+        done
     }
 
     /// Asked before any name is begun, `asked` being whose, if that is there already. One name is typed at a time in the
@@ -182,6 +220,12 @@ impl App {
             }
             self.tabs.focus_pane(pane);
             let place = |pane: &Pane| pane.entries().iter().position(|e| e.path == path);
+            let pane = self.tabs.pane_mut();
+            // In a column beside the one with the focus: that one has it now.
+            let column = pane.others.iter().find(|column| column.renaming.as_ref().is_some_and(|name| name.path == path)).map(|column| column.place().clone());
+            if column.is_some_and(|column| pane.focus_column(&column)) {
+                self.list(Pane::loading); // each by the id that it has now
+            }
             let pane = self.tabs.pane_mut();
             if place(pane).is_none() {
                 pane.filtering = false;
@@ -217,7 +261,7 @@ impl App {
         if field == sidebar::field_id() {
             return Some(&mut self.sidebar.renaming);
         }
-        self.tabs.panes_mut().find(|pane| id(pane.id()) == field).map(|pane| &mut pane.renaming)
+        self.tabs.panes_mut().find_map(|pane| pane.part_mut(|part| id(part.id()) == field)).map(|part| &mut part.renaming)
     }
 
     /// A sheet or a menu comes over the window and has the keyboard: a name's field that had it takes it back by
@@ -487,7 +531,11 @@ fn said_under(ui: &egui::Ui, field: &egui::Response, error: &str) {
     let galley = ui.painter().layout_no_wrap(error.to_owned(), egui::FontId::proportional(12.0), t.error);
     let size = galley.size() + vec2(12.0, 6.0);
     let window = ui.ctx().content_rect().shrink(4.0);
-    let mut at = field.rect.left_bottom() + vec2(0.0, 2.0);
+    // Under what is seen of the field: in the columns its left can be scrolled out of view, or all of it.
+    if !ui.is_rect_visible(field.rect) {
+        return;
+    }
+    let mut at = egui::pos2(field.rect.left().max(ui.clip_rect().left()), field.rect.bottom() + 2.0);
     if at.y + size.y > window.bottom() {
         at.y = field.rect.top() - 2.0 - size.y;
     }

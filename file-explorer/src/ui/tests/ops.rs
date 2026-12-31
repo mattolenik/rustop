@@ -66,7 +66,7 @@ fn said(w: &Window) -> &str {
 }
 
 /// What is typed in the field over a name, if there is one.
-fn typed(w: &Window) -> Option<&str> {
+pub(super) fn typed(w: &Window) -> Option<&str> {
     w.app.tabs.pane().renaming.as_ref().map(|renaming| renaming.text.as_str())
 }
 
@@ -1243,7 +1243,7 @@ fn a_name_that_failed_or_is_taken_takes_the_keyboard_from_nothing() {
     assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("", Some("made")));
 }
 
-const TYPED: &str = "A name is being typed. Press Enter to give the name, or Escape to leave it";
+pub(super) const TYPED: &str = "A name is being typed. Press Enter to give the name, or Escape to leave it";
 
 #[test]
 fn clicks_into_a_waiting_name_s_pane_do_not_give_the_name() {
@@ -1479,7 +1479,7 @@ fn a_held_enter_that_answered_a_sheet_gives_no_name() {
 }
 
 /// Down in the open menu until this entry has the keyboard, which Enter then chooses.
-fn down_to(w: &mut Window, entry: &str) {
+pub(super) fn down_to(w: &mut Window, entry: &str) {
     let at = w.find(entry).unwrap_or_else(|| panic!("no {entry} in the menu: {:?}", w.labels));
     for _ in 0..30 {
         w.press(NONE, Key::ArrowDown);

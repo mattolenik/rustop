@@ -11,6 +11,7 @@ use rustop_common::dialog::list::{cell, row_height};
 use super::items::{self, Area, Drawn};
 use super::list::{GAP, ICONS, PAD};
 use super::preview::Preview;
+use super::rename;
 use super::textures::Icons;
 use super::{App, title, unread};
 use crate::cmd::Cmd;
@@ -44,12 +45,12 @@ impl App {
     /// Draws the pane `i` in columns; as `list::show`.
     pub(super) fn columns(&mut self, ui: &mut egui::Ui, i: usize, focused: bool, cmds: &mut Vec<Cmd>) {
         let t = cur();
-        // A column that goes may take with it a name that was refused.
-        let refused = self.refused();
-        let pane = &mut self.tabs.shown_mut().panes[i];
-        // Of one that is starting it is not known yet what it shows.
-        let wanted = if pane.starting { Vec::new() } else { pane.wanted(&self.roots.home) };
-        self.say_refused(refused);
+        // Of one that is starting it is not known yet what it shows. A column that goes takes a name that waits in it
+        // with it: that is going to another folder.
+        let wanted = self.or_say_not_given(|app| {
+            let pane = &mut app.tabs.shown_mut().panes[i];
+            if pane.starting { Vec::new() } else { pane.wanted(&app.roots.home) }
+        });
         if !wanted.is_empty() {
             wanted.into_iter().for_each(|(id, place)| self.requests.send(Req::List(id, place)));
             self.watch();
@@ -118,15 +119,27 @@ impl App {
         laid.most = (out.content_size.x - out.inner_rect.width()).max(0.0);
         ui.data_mut(|d| d.insert_temp(id, laid));
 
-        // A press in another column gives it the focus, and what the press did there stays done.
-        let pressed = pane.others.iter().find(|other| other.pressed).map(|other| other.place().clone());
-        // A name being typed is given first: the press left its field, and its column may not be among them after it.
-        if pressed.is_some() && pane.renaming.as_ref().is_some_and(|renaming| !renaming.covered) {
-            let id = pane.id();
-            self.renamed(id, 0);
+        // A press in another column gives it the focus, and what the press did there stays done. So does a click in the
+        // field of a name that waits there, which has the keyboard by it: the column's focus follows the keyboard.
+        let typed_in = |column: &Pane| column.renaming.is_some() && ui.memory(|m| m.has_focus(rename::id(column.id())));
+        let pressed = pane.others.iter().map(|column| (column, typed_in(column))).find(|(column, typed_in)| column.pressed || *typed_in).map(|(column, typed_in)| (column.id(), column.place().clone(), typed_in));
+        // A name that this press gives, as its field said, is given first: its column is known by another id after it.
+        if pressed.is_some()
+            && let Some(given) = cmds.iter().position(|cmd| matches!(cmd, Cmd::Renamed(..)))
+        {
+            let given = cmds.remove(given);
+            self.run(given);
         }
         let pane = &mut self.tabs.shown_mut().panes[i];
-        let mut moved = pressed.is_some_and(|place| pane.focus_column(&place));
+        let mut moved = false;
+        if let Some((column, place, typed_in)) = pressed
+            && pane.focus_column(&place)
+        {
+            if typed_in {
+                rename::follow(ui.ctx(), column, pane);
+            }
+            moved = true;
+        }
         // Left and Right go from column to column; the other keys are `items::interact`'s.
         if focused && !ui.ctx().text_edit_focused() && !egui::Popup::is_any_open(ui.ctx()) {
             let arrow = |event: &Event| match event {

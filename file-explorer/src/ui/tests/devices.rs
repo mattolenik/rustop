@@ -413,3 +413,30 @@ fn a_held_button_stays_its_volume_s() {
     udisks.answer(&mut w, Ok(Done::Ejected));
     assert_eq!(udisks.asked(), ["eject b"]);
 }
+
+#[test]
+fn the_password_s_field_takes_nothing_from_a_name_being_typed() {
+    use super::ops::{select, typed, until};
+    let mut w = Window::new("unlock-name", &[]);
+    let udisks = Standin::new(&mut w);
+    plug(&mut w, vec![Volume { locked: true, ..volume("secret", None) }], &[]);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    // The sheet comes by a command, the name's field having the keyboard: what is typed is the password's alone, and
+    // Escape gives up the sheet, not the name.
+    w.app.run(Cmd::OpenVolume { id: "/secret".into(), tab: false });
+    ready(&mut w);
+    w.type_text("pw");
+    assert_eq!((w.app.sheet.is_some(), typed(&w)), (true, Some("half.txt")));
+    assert!(w.labels.iter().any(|(label, _)| label == "••"), "{:?}", w.labels);
+    w.press(NONE, Key::Escape);
+    assert_eq!((w.app.sheet.is_some(), typed(&w), w.home.join("a.txt").is_file()), (false, Some("half.txt"), true));
+    // The name's field has the keyboard again, as after any sheet.
+    w.type_text("!");
+    assert_eq!(typed(&w), Some("half!.txt"));
+    // A click on the volume is a press outside the field: the name is given, and then the password is asked for.
+    w.click("secret", PointerButton::Primary, NONE);
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("half!.txt").is_file());
+    assert_eq!((w.app.sheet.is_some(), typed(&w), udisks.asked()), (true, None, vec![]));
+}

@@ -163,6 +163,14 @@ impl App {
             ui.input_mut(|i| i.events.retain(|event| !matches!(event, Event::Key { .. } | Event::Text(_))));
         }
         let over = self.sheet.is_some();
+        // Gone, however that came: nothing of it keeps the keyboard, which a name's field under it takes back from
+        // nothing, in a frame that comes at once and not with the next key.
+        if !over && self::over(ui.ctx()) {
+            if let Some(widget) = ui.memory(|m| m.focused()) {
+                ui.memory_mut(|m| m.surrender_focus(widget));
+            }
+            ui.ctx().request_repaint();
+        }
         ui.data_mut(|d| d.insert_temp(over_id(), over));
     }
 

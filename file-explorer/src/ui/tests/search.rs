@@ -179,15 +179,16 @@ fn a_search_in_files() {
     assert_eq!(w.names(), ["a.txt"], "a new search is for names");
 }
 
+/// A worker's answers, with the list of what was used read from `xbel` in the window's home, not from the user's own.
+pub(super) fn recent(req: Req, roots: &Roots) -> Vec<Reply> {
+    match req {
+        Req::List(_, Place::Recent) => vec![Reply::Listed(Place::Recent, crate::recent::list(&roots.home.join("xbel")))],
+        req => worker::answer(req, roots),
+    }
+}
+
 #[test]
 fn places_that_are_no_folder_have_a_view_and_an_order_of_their_own() {
-    // The list that the worker would read from the user's own.
-    fn recent(req: Req, roots: &Roots) -> Vec<Reply> {
-        match req {
-            Req::List(_, Place::Recent) => vec![Reply::Listed(Place::Recent, crate::recent::list(&roots.home.join("xbel")))],
-            req => worker::answer(req, roots),
-        }
-    }
     let mut w = Window::new("recent", &["sub"]);
     let mark = |(name, day)| format!("<bookmark href='file://{}/{name}' modified='2026-01-0{day}T00:00:00Z'/>", w.home.display());
     fs::write(w.home.join("xbel"), [("sub/f.txt", 1), ("gone", 2), ("a.txt", 3)].map(mark).concat()).unwrap();

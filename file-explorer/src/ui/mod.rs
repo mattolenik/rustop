@@ -459,24 +459,12 @@ impl App {
         self.requests.send(req);
     }
 
-    /// The names being typed in the tab shown that were refused, each by its item's path, with why in a line.
-    fn refused(&self) -> Vec<(PathBuf, String)> {
-        let why = |pane: &Pane| {
-            let renaming = pane.renaming.as_ref()?;
-            Some((renaming.path.clone(), format!("{} was not renamed: {}", jobs::shown(&renaming.path), renaming.error.as_ref()?)))
-        };
-        self.tabs.shown().panes.iter().flat_map(Pane::all).filter_map(why).collect()
-    }
-
-    /// Of the names that were refused `before`, one whose field is gone since, with its place or its column: the
-    /// status row says why it was not given, which the field can no longer say.
-    fn say_refused(&mut self, before: Vec<(PathBuf, String)>) {
-        if before.is_empty() {
-            return;
-        }
-        let still = self.refused();
-        if let Some((_, why)) = before.into_iter().find(|(path, _)| !still.iter().any(|(other, _)| other == path)) {
-            self.say(why);
+    /// Does what the user asked for. A name being typed that goes by it is said to be not given (`or_say_not_given`),
+    /// unless the command gives it, or is Escape, which gives it up knowingly.
+    fn obey(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Renamed(..) | Cmd::Escape => self.run(cmd),
+            cmd => self.or_say_not_given(|app| app.run(cmd)),
         }
     }
 
@@ -752,7 +740,7 @@ impl App {
                 _ => true,
             });
         });
-        cmds.into_iter().for_each(|cmd| self.run(cmd));
+        cmds.into_iter().for_each(|cmd| self.obey(cmd));
         if let Some(path) = path {
             self.edit_location(path);
         }
@@ -1044,14 +1032,9 @@ impl App {
         if !cmds.is_empty() {
             ui.ctx().request_repaint(); // what they change was drawn before
         }
-        // A name's field that was left gives its name before the click that left it leads elsewhere.
+        // A name that a press gives is given before the click leads elsewhere, also when both come in one frame.
         cmds.sort_by_key(|cmd| !matches!(cmd, Cmd::Renamed(..)));
-        for cmd in cmds {
-            // (Escape gives a name up, and needs no telling why.)
-            let refused = if matches!(cmd, Cmd::Renamed(..) | Cmd::Escape) { Vec::new() } else { self.refused() };
-            self.run(cmd);
-            self.say_refused(refused);
-        }
+        cmds.into_iter().for_each(|cmd| self.obey(cmd));
         // (Once a frame: Quick Look, closed as it was to be drawn, has drawn it.)
         if !looking {
             self.sheet(ui);
