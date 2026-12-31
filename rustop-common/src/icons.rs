@@ -187,9 +187,14 @@ pub fn fallback_glyph(app_id: &str) -> &'static str {
     }
 }
 
-/// Where desktop files live: the user's folder, then the system's.
-pub fn app_dirs() -> [PathBuf; 2] {
-    [crate::data_dir().join("applications"), "/usr/share/applications".into()]
+/// Where desktop files live: the user's folder, then the system's, Flatpak's among them.
+pub fn app_dirs() -> Vec<PathBuf> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let sys = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    std::iter::once(crate::data_dir())
+        .chain(sys.split(':').filter(|s| !s.is_empty()).map(PathBuf::from))
+        .map(|d| d.join("applications"))
+        .collect()
 }
 
 /// Where icon themes live: the user's folder, then the system's.

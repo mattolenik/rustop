@@ -133,7 +133,7 @@ mod app_names {
     #[test]
     #[ignore]
     fn installed_app_names_are_not_maths() {
-        let apps = crate::apps::scan(&crate::apps::app_dirs());
+        let apps = crate::apps::scan(&rustop_common::icons::app_dirs());
         let hits: Vec<_> = apps
             .iter()
             .flat_map(|a| (1..=a.name.chars().count()).map(move |n| a.name.chars().take(n).collect::<String>()))
