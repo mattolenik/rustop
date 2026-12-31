@@ -56,6 +56,8 @@ pub struct Entry {
     pub origin: Option<PathBuf>,
     /// When it came to be in the place that lists it: in the Trash, when it was deleted; in Recent, when it was last used.
     pub deleted: Option<SystemTime>,
+    /// In the Trash: which record it had when it was listed (`trash::Item::record`).
+    pub record: Option<crate::trash::RecordId>,
 }
 
 impl Entry {
@@ -78,6 +80,7 @@ impl Entry {
             gid: 0,
             origin: None,
             deleted: None,
+            record: None,
         }
     }
 }

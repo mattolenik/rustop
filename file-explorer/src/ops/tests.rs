@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use Answer::{Cancel, Delete, KeepBoth, Replace, Retry, Skip};
 
@@ -23,8 +23,7 @@ impl Dir {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let dir = fs::canonicalize(dir).unwrap();
-        // SAFETY: only reads the process's own id.
-        let roots = trash::Roots { home: dir.join("Trash"), mountinfo: String::new(), uid: unsafe { libc::geteuid() } };
+        let roots = trash::Roots { home: dir.join("Trash"), mountinfo: String::new() };
         Dir(dir, Env { trash: roots })
     }
 
@@ -1109,7 +1108,7 @@ fn titles() {
     assert_eq!((ring.title(), ring.past()), ("Renaming 2 items".into(), "Renamed 2 items".into()));
     assert_eq!(Op::EmptyTrash(vec![]).past(), "Emptied Trash");
     // By the name it had: in the Trash it can have another.
-    let item = trash::Item { info: "/t/info/a 2.trashinfo".into(), file: "/t/files/a 2".into(), original: "/x/a".into(), deleted: None };
+    let item = trash::Item { info: "/t/info/a 2.trashinfo".into(), file: "/t/files/a 2".into(), original: "/x/a".into(), deleted: None, record: None };
     assert_eq!(Op::DeleteTrashed(vec![item]).title(), "Deleting a");
     assert_eq!(into(&paths(&["/a/x", "/"]), "/b".as_ref()), [("/a/x".into(), "/b/x".into())]);
 }
@@ -1123,7 +1122,7 @@ fn until(woken: &Receiver<()>, mut met: impl FnMut() -> bool) {
 
 fn started(t: &Dir, op: Op) -> (Job, Receiver<()>) {
     let (wake, woken) = channel();
-    let env = Env { trash: trash::Roots { home: t.1.trash.home.clone(), mountinfo: String::new(), uid: t.1.trash.uid } };
+    let env = Env { trash: trash::Roots { home: t.1.trash.home.clone(), mountinfo: String::new() } };
     let wake = move || {
         let _ = wake.send(());
     };
@@ -1641,4 +1640,40 @@ fn two_names_that_differ_in_their_capitals_are_both_kept_where_they_are_one_name
     let done = t.run(Op::Copy(into(&[upper, lower], &t.folder("plain"))));
     assert_eq!((names(&t.path("plain")), done.kept), (vec!["README".to_string(), "readme".into()], 0));
     unmount(&point);
+}
+
+#[test]
+fn an_undo_takes_nobody_else_s_file_of_the_same_name_out_of_the_trash() {
+    let t = Dir::new("record-undo");
+    let mine = t.file("x/notes.txt", "MINE");
+    let undo = t.run(Op::Trash(vec![mine.clone()])).inverse.unwrap();
+    t.run(Op::EmptyTrash(trash::everything(&t.1.trash)));
+    // Another program throws one of the same name away, which gets the same name in the Trash.
+    let theirs = trash::put(&t.file("y/notes.txt", "OTHER"), &t.1.trash, SystemTime::now()).unwrap();
+    let done = t.run(undo);
+    assert_eq!(done.skipped, [(mine.clone(), trash::GONE.to_string())]);
+    assert_eq!((there(&mine), text(&theirs.file), trash::list(&t.1.trash), done.made.len(), done.inverse), (false, "OTHER".into(), vec![theirs], 0, None));
+}
+
+#[test]
+fn what_is_done_to_a_trashed_item_is_done_to_the_one_that_was_looked_at() {
+    let t = Dir::new("record-delete");
+    let mine = t.file("x/notes.txt", "MINE");
+    t.run(Op::Trash(vec![mine.clone()]));
+    // "Delete “notes.txt” for good?" stands open with this one.
+    let listed = trash::list(&t.1.trash);
+    // Meanwhile it is restored, and another of its name is thrown away.
+    t.run(Op::Restore(listed.clone()));
+    let theirs = trash::put(&t.file("y/notes.txt", "OTHER"), &t.1.trash, SystemTime::now()).unwrap();
+    assert_eq!(theirs.file, listed[0].file);
+    let kept = |t: &Dir| (trash::list(&t.1.trash), text(&theirs.file), text(&mine)) == (vec![theirs.clone()], "OTHER".into(), "MINE".into());
+    let done = t.run(Op::DeleteTrashed(listed.clone()));
+    assert!(kept(&t));
+    assert_eq!(done.skipped, [(mine.clone(), trash::GONE.to_string())]);
+    // Emptying leaves what came since, as it says it does; and what is restored is not the other one, nor is it asked about.
+    let done = t.run(Op::EmptyTrash(listed.clone()));
+    assert!(kept(&t) && done.skipped.is_empty());
+    let done = t.run(Op::Restore(listed));
+    assert!(kept(&t) && done.made.is_empty());
+    assert_eq!(done.skipped, [(mine.clone(), trash::GONE.to_string())]);
 }

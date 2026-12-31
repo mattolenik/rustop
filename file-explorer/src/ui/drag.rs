@@ -827,7 +827,7 @@ mod tests {
 
     #[test]
     fn what_a_drag_out_of_the_trash_restores() {
-        let item = |n: u32| Item { info: format!("/t/info/{n}.trashinfo").into(), file: format!("/t/files/{n}").into(), original: format!("/was/in {n}/name {n}").into(), deleted: None };
+        let item = |n: u32| Item { info: format!("/t/info/{n}.trashinfo").into(), file: format!("/t/files/{n}").into(), original: format!("/was/in {n}/name {n}").into(), deleted: None, record: None };
         // Those that are dragged, each to the folder under the name it had; and twenty thousand of them at once.
         let trashed: Vec<Item> = (0..20_000).map(item).collect();
         let dragged: Vec<PathBuf> = trashed.iter().skip(1).map(|item| item.file.clone()).chain(["/t/files/other".into()]).collect();

@@ -22,23 +22,20 @@ use crate::volumes;
 
 const INFO: &str = ".trashinfo";
 
+/// What is said of an item that is not in its trash as it was looked at.
+pub const GONE: &str = "it is no longer in the Trash";
+
 /// Where the trashes are.
 pub struct Roots {
     /// The home trash, `$XDG_DATA_HOME/Trash`.
     pub home: PathBuf,
     /// The text of `volumes::mount_table`.
     pub mountinfo: String,
-    pub uid: u32,
 }
 
 impl Roots {
     pub fn system() -> Roots {
-        Roots {
-            home: rustop_common::data_dir().join("Trash"),
-            mountinfo: volumes::mount_table(),
-            // SAFETY: only reads the process's own id.
-            uid: unsafe { libc::getuid() },
-        }
+        Roots { home: rustop_common::data_dir().join("Trash"), mountinfo: volumes::mount_table() }
     }
 
     /// Where the trashes of a window with these folders are now.
@@ -51,8 +48,7 @@ impl Roots {
     /// one, nor one at a mount's top.
     #[cfg(test)]
     pub fn of(own: &rustop_common::dialog::files::Roots) -> Roots {
-        // SAFETY: only reads the process's own id.
-        Roots { home: own.state.with_file_name("Trash"), mountinfo: String::new(), uid: unsafe { libc::geteuid() } }
+        Roots { home: own.state.with_file_name("Trash"), mountinfo: String::new() }
     }
 }
 
@@ -66,12 +62,28 @@ pub struct Item {
     pub original: PathBuf,
     /// To the second.
     pub deleted: Option<SystemTime>,
+    /// Its record, as that was when the item was looked at or put; none if it had none. Whatever is done to an item is
+    /// done only while this is still its record (`Held::of`): once the item is restored or deleted, the next thing
+    /// thrown away under its name gets the same name in the trash.
+    pub record: Option<RecordId>,
+}
+
+/// Which file a record is: its device and inode, and when it was written, to the nanosecond. (The number of an inode
+/// that is free is given to the next file.) Not where the item was: a drag out of the Trash says another place.
+// shortcut: a record deleted and another written to the same inode within one tick of the clock (a few milliseconds) are taken for one; nothing a person does is that quick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecordId(u64, u64, i64, i64);
+
+impl RecordId {
+    fn of(meta: &fs::Metadata) -> RecordId {
+        RecordId(meta.dev(), meta.ino(), meta.mtime(), meta.mtime_nsec())
+    }
 }
 
 impl Item {
     /// The item that the Trash lists as `e`.
     pub fn of(e: &Entry) -> Option<Item> {
-        Some(Item { info: info_of(&e.path)?, file: e.path.clone(), original: e.origin.clone()?, deleted: e.deleted })
+        Some(Item { info: info_of(&e.path)?, file: e.path.clone(), original: e.origin.clone()?, deleted: e.deleted, record: e.record })
     }
 
     /// As it is listed: by the name it had, and nothing hidden, or it would be missed. None if it is gone.
@@ -81,7 +93,7 @@ impl Item {
             read => read.unwrap_or_else(|_| Entry::bare(self.file.clone(), entry::Kind::File)),
         };
         let name = self.original.file_name().map_or_else(|| e.name.clone(), OsStr::to_owned);
-        Some(Entry { name, hidden: false, origin: Some(self.original.clone()), deleted: self.deleted, ..e })
+        Some(Entry { name, hidden: false, origin: Some(self.original.clone()), deleted: self.deleted, record: self.record, ..e })
     }
 }
 
@@ -98,7 +110,7 @@ fn file_of(info: &Path) -> Option<PathBuf> {
     Some(info.parent()?.with_file_name("files").join(OsStr::from_bytes(name)))
 }
 
-/// The user a trash must belong to.
+/// The user a trash must belong to, and whose number a volume's trash has in its name: the one the program acts as.
 pub fn own_uid() -> u32 {
     // SAFETY: only reads the process's own id.
     unsafe { libc::geteuid() }
@@ -242,8 +254,19 @@ impl Held {
         Ok(Held { path: trash.into(), trash: dir, files, info })
     }
 
-    /// The trash that an item is in, as it is now, for as long as something is done to the item.
-    pub fn of(item: &Item) -> io::Result<Held> {
+    /// The trash that an item is in, as it is now, for as long as something is done to the item. None: the item is not
+    /// in it as it was looked at: there is no such trash, or its record is gone or is another one (`GONE`). Everything
+    /// that is done to an item begins here.
+    // shortcut: between this look and what is then done by the item's name there is an instant in which the name can become another's; a lock on the trash, which no other program would heed, is all that could close it.
+    pub fn of(item: &Item) -> io::Result<Option<Held>> {
+        match Held::around(item) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            held => held.map(|held| (held.record_id(item) == item.record).then_some(held)),
+        }
+    }
+
+    /// The trash at the place of an item's, whatever has the item's name in it by now.
+    fn around(item: &Item) -> io::Result<Held> {
         Held::new(item.info.parent().and_then(Path::parent).unwrap_or(Path::new("/")), false)
     }
 
@@ -273,10 +296,9 @@ impl Held {
         self.forget_size(item);
     }
 
-    /// Which file an item's record is, if it has one: its device and inode.
-    fn record_id(&self, item: &Item) -> Option<(u64, u64)> {
-        let record = by_fd(self.info.as_ref()?).join(item.info.file_name()?).symlink_metadata().ok()?;
-        Some((record.dev(), record.ino()))
+    /// Which file an item's record is now, if it has one.
+    fn record_id(&self, item: &Item) -> Option<RecordId> {
+        record_at(&by_fd(self.info.as_ref()?).join(item.info.file_name()?))
     }
 
     fn forget_size(&self, item: &Item) {
@@ -286,17 +308,22 @@ impl Held {
     }
 }
 
-/// An item with its record as that was when it was looked at: its info file's device and inode. None: it had none.
+/// Which file is at a record's path, if any.
+fn record_at(info: &Path) -> Option<RecordId> {
+    info.symlink_metadata().ok().map(|meta| RecordId::of(&meta))
+}
+
+/// An item with the record that was at its name when this was looked at, which need not be its own. None: there was none.
 pub struct Record {
     item: Item,
-    id: Option<(u64, u64)>,
+    id: Option<RecordId>,
 }
 
 /// The trash of an item, held for as long as the items that follow are in the same one.
 fn held_for<'a>(held: &'a mut Option<Held>, item: &Item) -> Option<&'a Held> {
     let trash = item.info.parent().and_then(Path::parent)?;
     if held.as_ref().is_none_or(|held| held.path != trash) {
-        *held = Held::of(item).ok();
+        *held = Held::around(item).ok();
     }
     held.as_ref()
 }
@@ -383,7 +410,7 @@ pub fn put(path: &Path, roots: &Roots, now: SystemTime) -> io::Result<Item> {
         make_private(&roots.home)?;
         (roots.home.clone(), path.clone())
     } else {
-        let own = top.map(|top| own_trash(top, roots.uid)).transpose()?.flatten();
+        let own = top.map(|top| own_trash(top, own_uid())).transpose()?.flatten();
         let trash = own.ok_or_else(|| io::Error::new(io::ErrorKind::CrossesDevices, "its file system has no Trash that can be used"))?;
         let inside = top.and_then(|top| real.strip_prefix(top).ok()).unwrap_or(&real);
         (trash, inside.join(name))
@@ -418,7 +445,8 @@ fn place(path: &Path, original: PathBuf, trash: &Held, text: &str) -> io::Result
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             out => out?,
         };
-        match out.write_all(text.as_bytes()).and_then(|()| rename_new(path, &file)) {
+        let record = out.write_all(text.as_bytes()).and_then(|()| out.metadata()).map(|meta| RecordId::of(&meta));
+        match record.as_ref().map_err(|e| io::Error::new(e.kind(), e.to_string())).and_then(|_| rename_new(path, &file)) {
             Ok(()) => {}
             Err(e) => {
                 let _ = fs::remove_file(&info);
@@ -434,7 +462,7 @@ fn place(path: &Path, original: PathBuf, trash: &Held, text: &str) -> io::Result
         }
         let deleted = parse_info(text).and_then(|(_, date)| time(&date));
         let file = trash.path.join("files").join(&name);
-        return Ok(Item { info: info_of(&file).unwrap_or(info), file, original, deleted });
+        return Ok(Item { info: info_of(&file).unwrap_or(info), file, original, deleted, record: record.ok() });
     }
 }
 
@@ -503,7 +531,7 @@ fn record_size(trash: &Path, name: &OsStr, line: Option<String>) {
 fn trashes(roots: &Roots) -> Vec<(PathBuf, PathBuf)> {
     let mut all = vec![(roots.home.clone(), roots.home.parent().unwrap_or(&roots.home).to_owned())];
     for top in mount_points(roots) {
-        all.extend(trashes_of(&top, roots.uid).into_iter().filter(|trash| is_own(trash, roots.uid)).map(|trash| (trash, top.clone())));
+        all.extend(trashes_of(&top, own_uid()).into_iter().filter(|trash| is_own(trash, own_uid())).map(|trash| (trash, top.clone())));
     }
     // A file system can be mounted at two places.
     let mut seen = HashSet::new();
@@ -524,9 +552,12 @@ pub fn leftovers(roots: &Roots, listed: &[Item]) -> Vec<Item> {
     let mut left = Vec::new();
     for (trash, _) in trashes(roots) {
         let [files, infos] = ["files", "info"].map(|sub| fs::read_dir(trash.join(sub)).into_iter().flatten().flatten().map(|e| e.path()));
-        left.extend(files.filter(|file| !known.contains(file.as_path())).filter_map(|file| Some(Item { info: info_of(&file)?, original: file.clone(), file, deleted: None })));
+        left.extend(files.filter(|file| !known.contains(file.as_path())).filter_map(|file| {
+            let info = info_of(&file)?;
+            Some(Item { record: record_at(&info), info, original: file.clone(), file, deleted: None })
+        }));
         let alone = |info: &PathBuf| file_of(info).is_some_and(|file| file.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound));
-        left.extend(infos.filter(alone).map(|info| Item { file: info.clone(), original: info.clone(), info, deleted: None }));
+        left.extend(infos.filter(alone).map(|info| Item { record: record_at(&info), file: info.clone(), original: info.clone(), info, deleted: None }));
     }
     left
 }
@@ -545,9 +576,9 @@ fn item(info: &fs::DirEntry, trash: &Path, base: &Path) -> Option<Item> {
     let file = trash.join("files").join(OsStr::from_bytes(name));
     file.symlink_metadata().ok()?;
     // Only a plain file of a sane size: reading a pipe would wait for ever.
-    info.metadata().ok().filter(|m| m.is_file() && m.len() < 1 << 20)?;
+    let record = info.metadata().ok().filter(|m| m.is_file() && m.len() < 1 << 20)?;
     let (stored, date) = parse_info(&fs::read_to_string(info.path()).ok()?)?;
-    Some(Item { info: info.path(), file, original: base.join(stored), deleted: time(&date) })
+    Some(Item { info: info.path(), file, original: base.join(stored), deleted: time(&date), record: Some(RecordId::of(&record)) })
 }
 
 /// Makes the folder `to` is to be in, then runs `put`. When either fails, the folders made are taken away again.
@@ -566,17 +597,6 @@ pub fn with_parents<T>(to: &Path, put: impl FnOnce() -> io::Result<T>) -> io::Re
             let _ = fs::remove_dir(dir); // only an empty one goes
         }
     })
-}
-
-/// Puts an item back, at `to`, whose folder is made if it is gone. `ErrorKind::AlreadyExists` when
-/// something is there: nothing is touched then, and the caller asks.
-pub fn restore(item: &Item, to: &Path) -> io::Result<()> {
-    let held = Held::of(item)?;
-    let file = held.files()?.0.join(item.file.file_name().unwrap_or_default());
-    file.symlink_metadata()?;
-    with_parents(to, || rename_new(&file, to))?;
-    held.forget(item);
-    Ok(())
 }
 
 /// Opens the folder at `path`, never by a link. None: it is on another mount than `mount`, and is left alone. If it is
@@ -687,17 +707,15 @@ pub fn delete(path: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<(
 }
 
 /// Deletes an item for good, as `delete` does, also with folders of the user's in it that may not be written to.
-/// What fails or is stopped halfway stays in the Trash; what is gone already, with all of the Trash too, is no failure.
-pub fn remove(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
-    let held = match Held::of(item) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        held => held?,
-    };
+/// What fails or is stopped halfway stays in the Trash. False, and no failure: it was not there as it was looked at
+/// (`Held::of`), and nothing was deleted.
+pub fn remove(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<bool> {
+    let Some(held) = Held::of(item)? else { return Ok(false) };
     // An info file that was alone when it was listed: the file comes after it, and may have come by now.
     let alone = item.file == item.info;
     let come = |file: PathBuf| held.files.as_ref().is_some_and(|files| by_fd(files).join(file.file_name().unwrap_or_default()).symlink_metadata().is_ok());
     if alone && file_of(&item.info).is_some_and(come) {
-        return Ok(());
+        return Ok(false);
     }
     // The info file last: until then what is left can be restored. (It can be a folder, or a link, if it is broken.)
     for (dir, path) in [(held.files.as_ref().filter(|_| !alone), &item.file), (held.info.as_ref(), &item.info)] {
@@ -710,7 +728,7 @@ pub fn remove(item: &Item, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<(
     }
     // Not `forget`: a record of this name would be a new one by now, of something else.
     held.forget_size(item);
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -720,7 +738,37 @@ pub(crate) mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn remove(item: &Item) -> io::Result<()> {
-        super::remove(item, &mut |_| true)
+        super::remove(item, &mut |_| true).map(drop)
+    }
+
+    /// What `restore` says of something in the way.
+    const TAKEN: &str = "something is there";
+
+    /// Puts an item back at `to` as the program does: by `Op::Restore`. Whatever that asks is answered with Skip, and the
+    /// error is what it asked about, or what it left out unasked.
+    fn restore(item: &Item, to: &Path) -> Result<(), String> {
+        use crate::ops::{self, Answer, Control, Env, Op, Progress, Question};
+        struct Skips(std::cell::RefCell<Vec<String>>);
+        impl Control for Skips {
+            fn progress(&self, _: &Progress) {}
+
+            fn ask(&self, q: Question) -> (Answer, bool) {
+                self.0.borrow_mut().push(match q {
+                    Question::Failed { error, .. } => error,
+                    _ => TAKEN.into(),
+                });
+                (Answer::Skip, false)
+            }
+
+            fn wait_if_paused(&self) -> bool {
+                true
+            }
+        }
+        // (A restore asks nothing of where the trashes are: the item says where it is.)
+        let (skips, env) = (Skips(Default::default()), Env { trash: Roots { home: PathBuf::new(), mountinfo: String::new() } });
+        let done = ops::run(Op::Restore(vec![Item { original: to.into(), ..item.clone() }]), &env, &skips);
+        let said = skips.0.into_inner().into_iter().chain(done.skipped.into_iter().map(|(_, why)| why)).next();
+        said.map_or(Ok(()), Err)
     }
 
     fn delete(path: &Path) -> io::Result<()> {
@@ -740,8 +788,7 @@ pub(crate) mod tests {
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             let dir = fs::canonicalize(dir).unwrap();
-            // SAFETY: only reads the process's own id.
-            let roots = Roots { home: dir.join("Trash"), mountinfo: String::new(), uid: unsafe { libc::geteuid() } };
+            let roots = Roots { home: dir.join("Trash"), mountinfo: String::new() };
             Dir(dir, roots)
         }
 
@@ -841,6 +888,8 @@ pub(crate) mod tests {
         fs::rename(&taken.file, t.0.join("elsewhere")).unwrap();
         fs::remove_file(&again.file).unwrap();
         fs::remove_file(&again.info).unwrap();
+        // (A file system that gives the new one the old one's inode tells them apart by when they were written: a tick later.)
+        std::thread::sleep(Duration::from_millis(20));
         fs::write(&again.info, fs::read(&kept.info).unwrap()).unwrap();
         forget_gone(noted, Duration::ZERO);
         assert!(!taken.info.exists(), "its file is gone: forgotten");
@@ -906,12 +955,12 @@ pub(crate) mod tests {
         let path = t.file("a", "old");
         let item = t.put(&path);
         t.file("a", "new");
-        assert_eq!(restore(&item, &path).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(restore(&item, &path).unwrap_err(), TAKEN);
         assert_eq!((fs::read_to_string(&path).unwrap(), fs::read_to_string(&item.file).unwrap()), ("new".into(), "old".into()));
         // A broken link is something too.
         fs::remove_file(&path).unwrap();
         symlink("gone", &path).unwrap();
-        assert_eq!(restore(&item, &path).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(restore(&item, &path).unwrap_err(), TAKEN);
         assert_eq!(list(&t.1), [item]);
     }
 
@@ -923,8 +972,7 @@ pub(crate) mod tests {
         fs::remove_dir(t.0.join("sub")).unwrap();
         t.file("sub", "a file");
         let error = restore(&item, &item.original).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
-        assert!(error.to_string().contains(t.0.join("sub").to_str().unwrap()));
+        assert_eq!(error, format!("{} is not a folder", t.0.join("sub").display()));
         assert_eq!(list(&t.1), [item]);
     }
 
@@ -1105,9 +1153,13 @@ pub(crate) mod tests {
             return;
         }
         let (t, other) = (Dir::new("tidy"), Dir::under(shm, "tidy"));
-        let item = t.put(&t.file("a", "kept"));
+        // To another file system a restore copies, and a pipe is not copied.
+        let pipe = CString::new(t.0.join("a").as_os_str().as_bytes()).unwrap();
+        // SAFETY: a C string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let item = t.put(&t.0.join("a"));
         fs::create_dir(other.0.join("was")).unwrap();
-        assert_eq!(restore(&item, &other.0.join("was/new/deeper/a")).unwrap_err().kind(), io::ErrorKind::CrossesDevices);
+        assert_eq!(restore(&item, &other.0.join("was/new/deeper/a")).unwrap_err(), "a pipe is not copied");
         assert!(there(&other.0.join("was")) && !there(&other.0.join("was/new")));
         assert_eq!(list(&t.1), [item]);
     }
@@ -1180,7 +1232,7 @@ pub(crate) mod tests {
 
         let point = top.to_str().unwrap().replace(' ', "\\040");
         t.1.mountinfo = format!("1 0 0:1 / / rw - ext4 /dev/x rw\n2 1 0:2 / {point} rw - ext4 /dev/y rw\n");
-        let own = top.join(format!(".Trash-{}", t.1.uid));
+        let own = top.join(format!(".Trash-{}", own_uid()));
         let shared = top.join(".Trash");
         let round = |dir: &Path| {
             let item = trash(&t).unwrap();
@@ -1197,7 +1249,7 @@ pub(crate) mod tests {
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
         round(&own);
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
-        round(&shared.join(t.1.uid.to_string()));
+        round(&shared.join(own_uid().to_string()));
         fs::rename(&shared, top.join("elsewhere")).unwrap();
         symlink("elsewhere", &shared).unwrap();
         round(&own);
@@ -1251,12 +1303,13 @@ pub(crate) mod tests {
         let before = |dir: &Path| fs::read_dir(dir).unwrap().count();
         let had = before(&kept);
         let (files, infos) = (t.1.home.join("files"), t.1.home.join("info"));
-        let item = Item { info: infos.join("Documents.trashinfo"), file: files.join("Documents"), original: t.0.join("was"), deleted: None };
+        let item = Item { info: infos.join("Documents.trashinfo"), file: files.join("Documents"), original: t.0.join("was"), deleted: None, record: record_at(&infos.join("Documents.trashinfo")) };
         assert!(there(&item.info) && there(&item.file), "{sub} by {how}: the test finds what it is about");
         assert_eq!((list(&t.1), everything(&t.1)), (vec![], vec![]), "{sub} by {how}");
         // Also if it was listed before it became so.
-        for done in [remove(&item), remove(&Item { file: item.info.clone(), ..item.clone() }), restore(&item, &item.original)] {
-            assert!(done.unwrap_err().to_string().contains("is left alone"), "{sub} by {how}");
+        let removed = [remove(&item), remove(&Item { file: item.info.clone(), ..item.clone() })].map(|done| done.map_err(|e| e.to_string()));
+        for done in removed.into_iter().chain([restore(&item, &item.original)]) {
+            assert!(done.unwrap_err().contains("is left alone"), "{sub} by {how}");
         }
         let new = t.file("new", "new");
         assert!(put(&new, &t.1, SystemTime::now()).unwrap_err().to_string().contains("is left alone"), "{sub} by {how}");
@@ -1353,8 +1406,8 @@ pub(crate) mod tests {
         let before = outside(&t);
         fs::rename(&t.1.home, t.0.join("aside")).unwrap();
         symlink(t.0.join("real"), &t.1.home).unwrap();
-        for done in [remove(&item), restore(&item, &t.0.join("back"))] {
-            assert!(done.unwrap_err().to_string().contains("is left alone"));
+        for done in [remove(&item).map_err(|e| e.to_string()), restore(&item, &t.0.join("back"))] {
+            assert!(done.unwrap_err().contains("is left alone"));
         }
         assert!(put(&t.file("new", ""), &t.1, SystemTime::now()).unwrap_err().to_string().contains("is left alone"));
         assert_eq!((outside(&t), there(&t.0.join("back")), there(&t.0.join("new"))), (before, false, true));
@@ -1445,7 +1498,7 @@ pub(crate) mod tests {
         let (mut t, stick) = (Dir::new("victim"), Dir::under(shm, "stick"));
         t.1.mountinfo = format!("1 0 0:1 / / rw - ext4 /dev/x rw\n2 1 0:2 / {} rw - ext4 /dev/y rw\n", stick.0.display());
         fs::create_dir_all(t.0.join("home/Documents")).unwrap();
-        let trash = stick.0.join(format!(".Trash-{}", t.1.uid));
+        let trash = stick.0.join(format!(".Trash-{}", own_uid()));
         fs::create_dir_all(trash.join("info")).unwrap();
         fs::write(trash.join("info/Documents.trashinfo"), "[Trash Info]\nPath=Documents\n").unwrap();
         symlink(t.0.join("home"), trash.join("files")).unwrap();

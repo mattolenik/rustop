@@ -44,8 +44,9 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
         }
         Op::Trash(paths) => run.trash(&cleaned(paths)),
         Op::Delete(paths) => run.each(&cleaned(paths), |path| path, |run, path| trash::delete(path, &mut |at| run.step(at))),
-        // Told of by where each was: its name in the Trash can be another.
-        Op::EmptyTrash(items) | Op::DeleteTrashed(items) => run.each(&items, |item| &item.original, |run, item| trash::remove(item, &mut |at| run.step(at))),
+        // What came since it was asked stays, as Empty Trash says; of one thing that was to go, it is said.
+        Op::EmptyTrash(items) => run.remove(&items, false),
+        Op::DeleteTrashed(items) => run.remove(&items, true),
         Op::NewFolder(path) => run.made(&clean(&path), fs::create_dir(clean(&path))),
         Op::NewFile { path, template } => run.made(&clean(&path), new_file(&clean(&path), template.as_deref())),
         Op::Compress { sources, archive } => run.compress(&cleaned(sources), &clean(&archive)),
@@ -305,18 +306,31 @@ impl Run<'_> {
         self.report();
     }
 
+    /// Deletes each item in its trash for good. `say_gone`: one that is no longer there is said.
+    fn remove(&mut self, items: &[trash::Item], say_gone: bool) {
+        // Told of by where each was: its name in the Trash can be another.
+        self.each(items, |item| &item.original, |run, item| {
+            if !trash::remove(item, &mut |at| run.step(at))? && say_gone {
+                run.skip(&item.original, trash::GONE.into());
+            }
+            Ok(())
+        });
+    }
+
     /// Moves an item out of its trash.
     fn take_out(&mut self, item: &trash::Item, to: &Path) {
         let (held, way) = loop {
-            match trash::Held::of(item).and_then(|held| held.files().map(|files| (held, files))) {
-                Ok(held) => break held,
-                Err(e) if self.failed(&item.file, &e) => {}
-                Err(_) => {
-                    self.whole = false;
-                    self.progress.files += 1;
-                    return self.report();
-                }
+            let found = trash::Held::of(item).and_then(|held| held.map(|held| held.files().map(|files| (held, files))).transpose());
+            match found {
+                Ok(Some(held)) => break held,
+                // Restored, deleted or emptied since: what has its name there by now is another's, and nothing to try again.
+                Ok(None) => self.skip(&item.original, trash::GONE.into()),
+                Err(e) if self.failed(&item.file, &e) => continue,
+                Err(_) => {}
             }
+            self.whole = false;
+            self.progress.files += 1;
+            return self.report();
         };
         let from = way.0.join(item.file.file_name().unwrap_or_default());
         self.held = Some(way);
