@@ -42,8 +42,11 @@ impl App {
         *place == Place::Trash || place.base().is_some_and(|folder| trash::holds(&self.trash_home, folder))
     }
 
+    /// Whether the pane shows one of those, or something in a trash is selected among what is from many folders.
     pub(super) fn in_trash(&self) -> bool {
-        self.is_trashed(self.tabs.pane().place())
+        let pane = self.tabs.pane();
+        let inside = |i: usize| pane.entries()[i].path.parent().is_some_and(|folder| trash::holds(&self.trash_home, folder));
+        self.is_trashed(pane.place()) || pane.place().folder().is_none() && pane.selected().into_iter().any(inside)
     }
 
     /// What a command does in the Trash where that is not what it does elsewhere. False if it is the same.
@@ -61,6 +64,7 @@ impl App {
             Cmd::NewFolder | Cmd::NewFile(_) | Cmd::NewFolderWithSelection | Cmd::Rename | Cmd::Duplicate | Cmd::MakeLink | Cmd::MoveToOther | Cmd::Cut | Cmd::Paste | Cmd::Trash | Cmd::Delete => {
                 self.say("What is in the Trash can't be changed: restore it first".into());
             }
+            Cmd::Bookmark => self.say("What is in the Trash can't be a bookmark".into()),
             _ => return false,
         }
         true

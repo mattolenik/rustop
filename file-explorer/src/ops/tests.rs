@@ -705,6 +705,23 @@ fn what_is_deleted_in_the_trash_leaves_no_record() {
 }
 
 #[test]
+fn nothing_is_restored_or_deleted_by_way_of_a_link_in_the_trash() {
+    let t = Dir::new("trash-link");
+    let Some(Op::Restore(items)) = t.run(Op::Trash(vec![t.file("a", "a")])).inverse else { panic!() };
+    let files = t.1.trash.home.join("files");
+    fs::rename(&files, t.path("real")).unwrap();
+    symlink(t.path("real"), &files).unwrap();
+    let done = t.run(Op::Restore(items.clone()));
+    assert_eq!((done.made, done.inverse, done.skipped.len(), &done.skipped[0].0), (vec![], None, 1, &t.path("a")));
+    for op in [Op::DeleteTrashed(items.clone()), Op::EmptyTrash(items.clone())] {
+        let (done, asked) = t.asked(op, &[(Skip, false)]);
+        assert!(matches!(&asked[..], [Question::Failed { error, .. }] if error.contains("is left alone")), "{asked:?}");
+        assert_eq!(done.skipped.len(), 1);
+    }
+    assert_eq!((text(&t.path("real/a")), there(&items[0].info)), ("a".into(), true));
+}
+
+#[test]
 fn what_cannot_be_deleted_in_the_trash_is_asked_about_one_by_one() {
     // SAFETY: only reads the process's own id.
     if unsafe { libc::geteuid() } == 0 {

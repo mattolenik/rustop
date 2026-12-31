@@ -18,6 +18,8 @@ unset DISPLAY
 export HOME="$STATUSBAR_HEADLESS_DIR/home"
 export XDG_STATE_HOME="$HOME/.local/state" XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
 mkdir -p "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+# No mounted volume is known here: their trashes would be the real ones, and Empty Trash empties every one it finds.
+export FILE_EXPLORER_MOUNTS=/dev/null
 # What would ask the live session's services for a window is not to be run from here.
 zenity() { echo 'offscreen.sh: zenity is not to be run here' >&2; return 1; }
 kdialog() { echo 'offscreen.sh: kdialog is not to be run here' >&2; return 1; }

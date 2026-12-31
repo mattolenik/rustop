@@ -895,7 +895,8 @@ impl App {
             self.state.sidebar_width = (at.x - area.left()).round().clamp(*settings::SIDEBAR.start(), *settings::SIDEBAR.end());
         }
         // A trashed folder is the Trash's, though the home folder has it.
-        let place = if self.in_trash() { &Place::Trash } else { self.tabs.pane().place() };
+        let place = self.tabs.pane().place();
+        let place = if self.is_trashed(place) { &Place::Trash } else { place };
         let (bar, rest) = area.split_left_right_at_x(area.left() + self.state.sidebar_width);
         part(ui, "sidebar", Rect::from_x_y_ranges(bar.left() + INSET..=bar.right() - 3.0, bar.y_range()), |ui| sidebar::show(ui, &mut self.sidebar, &self.devices, place, self.trash_count > 0, &mut self.icons, cmds));
         let t = cur();

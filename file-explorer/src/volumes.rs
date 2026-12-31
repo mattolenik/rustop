@@ -360,6 +360,18 @@ fn watch_on(bus: &Connection, changed: impl Fn()) -> zbus::Result<()> {
     Ok(())
 }
 
+/// What is mounted, as /proc/self/mountinfo has it: the one place it is read. Lossily, since one mount point that is not
+/// text must not empty the table. With `FILE_EXPLORER_MOUNTS` set, the text of the file that names, for testing away from
+/// the real volumes and their trashes: `/dev/null` for none. If that can't be read nothing is mounted, never the real table.
+pub fn mount_table() -> String {
+    table_in(std::env::var_os("FILE_EXPLORER_MOUNTS"))
+}
+
+fn table_in(named: Option<OsString>) -> String {
+    let file = named.unwrap_or_else(|| "/proc/self/mountinfo".into());
+    String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default()).into_owned()
+}
+
 /// The free and the total bytes of the file system a path is on. Blocks.
 pub fn free(path: &Path) -> Option<(u64, u64)> {
     let path = CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -376,6 +388,20 @@ mod tests {
     use crate::portal::bus::Bus;
     use std::sync::mpsc::channel;
     use zbus::zvariant::ObjectPath;
+
+    #[test]
+    fn the_table_of_mounts_is_the_one_that_is_named() {
+        let real = table_in(None);
+        assert!(real.lines().any(|line| line.split(' ').nth(4) == Some("/")), "{real}");
+        let file = std::env::temp_dir().join(format!("file-explorer-mounts-{}", std::process::id()));
+        std::fs::write(&file, b"1 0 0:1 / /mnt/\xff rw - ext4 /dev/x rw\n").unwrap();
+        assert_eq!(table_in(Some(file.clone().into())), "1 0 0:1 / /mnt/\u{fffd} rw - ext4 /dev/x rw\n");
+        std::fs::remove_file(&file).unwrap();
+        // Not there any more, no file, or nothing named: empty, and not the real one.
+        for none in [file.as_os_str(), "/dev/null".as_ref(), "/".as_ref(), "".as_ref()] {
+            assert_eq!(table_in(Some(none.into())), "", "{none:?}");
+        }
+    }
 
     const STICK: &str = "/org/freedesktop/UDisks2/drives/Stick";
     const DISK: &str = "/org/freedesktop/UDisks2/drives/Disk";

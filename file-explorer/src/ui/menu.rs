@@ -133,7 +133,7 @@ pub fn main(app: &App) -> Vec<MenuItem> {
         vec![sort_by(app), group_by(app), switch(pane.hidden(), "Show hidden files", Cmd::ToggleHidden), item("Filter…", Cmd::Filter)],
         vec![switch(app.state.sidebar, "Sidebar", Cmd::ToggleSidebar), switch(app.state.preview, "Preview pane", Cmd::TogglePreview)],
         // The one selected, or the one shown, if that is a folder.
-        vec![item_if(app.chosen_folder().is_some() || pane.place().folder().is_some(), "Add to bookmarks", Cmd::Bookmark)],
+        vec![item_if((app.chosen_folder().is_some() || pane.place().folder().is_some()) && !app.in_trash(), "Add to bookmarks", Cmd::Bookmark)],
     ])
 }
 

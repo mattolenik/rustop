@@ -35,6 +35,8 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
         }
         Op::Rename(pairs) => run.rename(pairs),
         Op::Restore(items) => {
+            // Not out of a trash that leads elsewhere: what is there was never thrown away.
+            let items: Vec<_> = items.into_iter().filter(|item| trash::in_own_trash(item).inspect_err(|e| run.skip(&item.original, e.to_string())).is_ok()).collect();
             let pairs = items.iter().map(|item| (item.file.clone(), item.original.clone())).collect();
             // A restore is a move out of the Trash: what is left of an item there keeps its record.
             run.transfer(How::Move, pairs, |i| {

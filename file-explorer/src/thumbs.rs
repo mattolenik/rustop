@@ -15,6 +15,7 @@ use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions, loa
 use rustop_common::dialog::files::places::{NETWORK, mounts};
 use rustop_common::dialog::picture;
 
+use crate::volumes;
 use crate::entry::{Entry, Kind};
 use crate::settings::Settings;
 
@@ -240,7 +241,7 @@ fn thumbnailers() -> Vec<Thumbnailer> {
     found
 }
 
-/// Whether a file is on another computer, by the text of /proc/self/mountinfo.
+/// Whether a file is on another computer, by the text of `volumes::mount_table`.
 fn far(mountinfo: &str, path: &Path) -> bool {
     let mut parts = path.strip_prefix("/run/user").into_iter().flatten();
     if parts.nth(1).is_some_and(|part| part == "gvfs") {
@@ -275,7 +276,7 @@ impl Maker {
     /// The thumbnail in the cache, or else a new one, which is put there.
     fn make(&self, job: &Job) -> Option<ColorImage> {
         // Before anything asks a file system that may hang.
-        let table = String::from_utf8_lossy(&fs::read("/proc/self/mountinfo").unwrap_or_default()).into_owned();
+        let table = volumes::mount_table();
         if far(&table, &job.path) {
             return None;
         }

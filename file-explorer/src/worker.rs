@@ -13,8 +13,8 @@ use std::time::SystemTime;
 
 use eframe::egui;
 use rustop_common::icons;
-use rustop_common::dialog::picture;
-use rustop_common::dialog::files::{Model, Roots, Sidebar, bookmark, edit_bookmarks, find, places, sidebar};
+use rustop_common::dialog::{files, picture};
+use rustop_common::dialog::files::{Model, Roots, Sidebar, bookmark, edit_bookmarks, find, places};
 
 use crate::entry::{self, Entry, Kind};
 use crate::mime;
@@ -83,6 +83,11 @@ pub enum Req {
 
 /// The files on the clipboard, if there are any, and whether they were cut.
 pub type Held = Option<(Vec<PathBuf>, bool)>;
+
+/// The places, bookmarks and mounted devices there are now, the last by this program's own table of mounts.
+fn sidebar(roots: &Roots) -> Sidebar {
+    Sidebar { devices: places::devices(&volumes::mount_table()), ..files::sidebar(roots) }
+}
 
 /// What an icon is known by: the first of its names, its pixels a side, and whether it is for a dark scheme.
 pub type IconKey = (String, u32, bool);

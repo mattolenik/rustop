@@ -187,6 +187,12 @@ fn what_is_in_the_trash_is_not_changed() {
     w.press(NONE, Key::Enter);
     assert_eq!((w.names(), w.app.tabs.pane().place()), (vec!["deep".into(), "f.txt".into()], &Place::Folder(trash_folder(&w).join("files/sub"))));
     assert!(!main(&w) && w.find("Restore").is_none());
+    let mark = "Add to bookmarks (off)".to_string();
+    assert!(labels(&menu::main(&w.app)).contains(&mark));
+    select(&mut w, &["deep"]);
+    assert!(labels(&menu::main(&w.app)).contains(&mark));
+    w.run(Cmd::Bookmark);
+    assert_eq!((said(&w), w.bookmarks()), ("What is in the Trash can't be a bookmark", String::new()));
     assert_eq!(labels(&menu::context(&w.app, false)), sort);
     select(&mut w, &["f.txt"]);
     assert_eq!(labels(&menu::context(&w.app, true)), ["Open (off)", "Open in new tab (off)", "Quick Look", "-", "Copy", "Copy path"]);
@@ -196,6 +202,31 @@ fn what_is_in_the_trash_is_not_changed() {
     // Deleted by another program, it leads to the Trash, not to the folder that keeps what is in it.
     fs::remove_dir_all(trash_folder(&w).join("files/sub")).unwrap();
     until(&mut w, "the Trash is shown", |app| *app.tabs.pane().place() == Place::Trash && !app.tabs.pane().loading());
+}
+
+#[test]
+fn what_a_search_finds_in_the_trash_is_not_changed_either() {
+    let mut w = Window::new("trash-found", &[]);
+    // A Trash in the folder searched, as the home folder has it.
+    let folder = w.home.join("sub/Trash");
+    w.app.trash_home = folder.clone();
+    let roots = trash::Roots { home: folder.clone(), ..trash::Roots::of(&w.app.roots) };
+    trash::put(&w.home.join("a.txt"), &roots, std::time::SystemTime::now()).unwrap();
+    fs::write(w.home.join("sub/other.txt"), "").unwrap();
+    super::merged::look_for(&mut w, "txt");
+    select(&mut w, &["a.txt", "other.txt"]);
+    for cmd in [Cmd::Delete, Cmd::Trash, Cmd::Rename, Cmd::Cut, Cmd::MoveToOther] {
+        w.app.said = None;
+        w.run(cmd.clone());
+        assert_eq!((said(&w), w.app.jobs.len(), w.app.sheet.is_none()), ("What is in the Trash can't be changed: restore it first", 0, true), "{cmd:?}");
+    }
+    let menu = labels(&menu::context(&w.app, true));
+    assert!(menu.contains(&"Copy".to_string()) && !menu.iter().any(|label| ["Cut", "Rename", "Rename…", "Delete…", "Move to Trash"].contains(&label.as_str())), "{menu:?}");
+    // What is beside it is as anywhere.
+    select(&mut w, &["other.txt"]);
+    w.run(Cmd::Delete);
+    asks(&mut w);
+    assert_eq!(question(&w), "Delete “other.txt” for good?");
 }
 
 #[test]
