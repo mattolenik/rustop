@@ -45,12 +45,12 @@ fn register_on(bus: &Connection) {
     let _ = bus.call_method(Some(NAME), PATH, Some("org.freedesktop.host.portal.Registry"), "Register", &(ID, HashMap::<&str, Value>::new()));
 }
 
-/// Asks with which application to open it, and has it opened. Cancelling is no error.
-pub fn open_with_chooser(path: &Path) -> Result<(), String> {
+/// Asks with which application to open it, and has it opened. False if that was cancelled.
+pub fn open_with_chooser(path: &Path) -> Result<bool, String> {
     open_on(&bus()?, path)
 }
 
-fn open_on(bus: &Connection, path: &Path) -> Result<(), String> {
+fn open_on(bus: &Connection, path: &Path) -> Result<bool, String> {
     let fd = named(path)?;
     ask(bus, "OpenURI", "OpenFile", |token| ("", Fd::from(fd), options(token, "ask", true.into())))
 }
@@ -62,7 +62,7 @@ pub fn email(paths: &[PathBuf]) -> Result<(), String> {
 
 fn email_on(bus: &Connection, paths: &[PathBuf]) -> Result<(), String> {
     let fds = paths.iter().map(|path| named(path).map(Fd::from)).collect::<Result<Vec<_>, _>>()?;
-    ask(bus, "Email", "ComposeEmail", |token| ("", options(token, "attachment_fds", fds.into())))
+    ask(bus, "Email", "ComposeEmail", |token| ("", options(token, "attachment_fds", fds.into()))).map(drop)
 }
 
 /// The print dialog for a PDF.
@@ -74,7 +74,7 @@ fn print_on(bus: &Connection, path: &Path) -> Result<(), String> {
     // It is read from this descriptor, unlike the others.
     let fd = OwnedFd::from(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?);
     let title = path.file_name().unwrap_or_default().to_string_lossy();
-    ask(bus, "Print", "Print", |token| ("", title, Fd::from(fd), HashMap::from([("handle_token", Value::from(token.to_owned()))])))
+    ask(bus, "Print", "Print", |token| ("", title, Fd::from(fd), HashMap::from([("handle_token", Value::from(token.to_owned()))]))).map(drop)
 }
 
 /// A descriptor that names the file and cannot read it. A link is followed: the portal refuses one of the link itself.
@@ -87,9 +87,11 @@ fn options<'a>(token: &str, name: &'a str, value: Value<'a>) -> HashMap<&'a str,
     HashMap::from([("handle_token", token.to_owned().into()), (name, value)])
 }
 
-fn ask<B: Serialize + DynamicType>(bus: &Connection, portal: &str, method: &str, body: impl FnOnce(&str) -> B) -> Result<(), String> {
+/// False if the person cancelled it.
+fn ask<B: Serialize + DynamicType>(bus: &Connection, portal: &str, method: &str, body: impl FnOnce(&str) -> B) -> Result<bool, String> {
     match request(bus, &format!("org.freedesktop.portal.{portal}"), method, body, None)?.0 {
-        0 | 1 => Ok(()),
+        0 => Ok(true),
+        1 => Ok(false),
         _ => Err("The desktop could not do that".into()),
     }
 }
@@ -272,7 +274,7 @@ mod tests {
         let (bus, dir) = (Bus::new(), folder("open"));
         let calls = portal(&bus, 0);
         for name in ["a.pdf", "link"] {
-            open_on(&bus.connect(), &dir.join(name)).unwrap();
+            assert_eq!(open_on(&bus.connect(), &dir.join(name)), Ok(true));
             let call = next(&calls);
             assert_eq!(method(&call), "org.freedesktop.portal.OpenURI.OpenFile");
             let (window, fd, options): (String, OwnedFd, Options) = call.body().deserialize().unwrap();
@@ -290,7 +292,8 @@ mod tests {
     fn a_cancelled_chooser_is_not_an_error() {
         let (bus, dir) = (Bus::new(), folder("cancel"));
         let _calls = portal(&bus, 1);
-        assert_eq!(open_on(&bus.connect(), &dir.join("b")), Ok(()));
+        assert_eq!(open_on(&bus.connect(), &dir.join("b")), Ok(false));
+        assert_eq!(email_on(&bus.connect(), &[dir.join("b")]), Ok(()));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -308,7 +311,7 @@ mod tests {
         let (bus, file) = (bus.connect(), dir.join("a.pdf"));
         // Refused, which is no trouble.
         register_on(&bus);
-        for result in [open_on(&bus, &file), email_on(&bus, std::slice::from_ref(&file)), print_on(&bus, &file)] {
+        for result in [open_on(&bus, &file).map(drop), email_on(&bus, std::slice::from_ref(&file)), print_on(&bus, &file)] {
             assert!(result.unwrap_err().contains(NAME));
         }
         fs::remove_dir_all(&dir).unwrap();

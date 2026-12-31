@@ -13,23 +13,30 @@ struct Standin {
     asked: Arc<Mutex<Vec<Ask>>>,
     answer: Arc<Mutex<Result<Option<PathBuf>, String>>>,
     person: Arc<Mutex<()>>,
+    /// Whether the person cancels the choice of an application.
+    cancels: Arc<Mutex<bool>>,
 }
 
 impl Standin {
     fn new(w: &mut Window) -> Standin {
-        let standin = Standin { asked: Default::default(), answer: Arc::new(Mutex::new(Ok(None))), person: Default::default() };
-        let (asked, answer, person) = (standin.asked.clone(), standin.answer.clone(), standin.person.clone());
+        let standin = Standin { asked: Default::default(), answer: Arc::new(Mutex::new(Ok(None))), person: Default::default(), cancels: Default::default() };
+        let (asked, answer, person, cancels) = (standin.asked.clone(), standin.answer.clone(), standin.person.clone(), standin.cancels.clone());
         let ask = move |ask: Ask| {
             let dialog = !matches!(ask, Ask::Launch(..) | Ask::Terminal(..));
+            let chosen = if let Ask::Choose(file) = &ask { Some(file.clone()) } else { None };
             asked.lock().unwrap().push(ask);
             if dialog {
                 drop(person.lock().unwrap());
+            }
+            if chosen.is_some() {
+                return Ok(chosen.filter(|_| !*cancels.lock().unwrap()));
             }
             answer.lock().unwrap().clone()
         };
         let apps_for = |mime: &str| match mime {
             "text/plain" => Apps { default: Some("edit".into()), others: vec!["view".into(), "gone".into()] },
             "application/pdf" => Apps { default: Some("view".into()), others: vec![] },
+            "image/png" => Apps { default: Some("gone".into()), others: vec![] },
             "text/markdown" => Apps { default: Some("edit".into()), others: vec![] },
             _ => Apps::default(),
         };
@@ -167,6 +174,55 @@ fn what_has_no_application_is_asked_about_in_one_dialog_at_a_time() {
     w.run(Cmd::OpenWithOther);
     let again = choose(&w, "two.nosuchtype");
     assert_eq!(desktop.asked(&mut w, 1), [again]);
+    until(&mut w, "it is closed", |app| app.opening.idle());
+    // Cancelled, the rest are not asked about.
+    *desktop.cancels.lock().unwrap() = true;
+    select(&mut w, &["one.nosuchtype", "two.nosuchtype"]);
+    w.press(NONE, Key::Enter);
+    let only = choose(&w, "one.nosuchtype");
+    assert_eq!(desktop.asked(&mut w, 1), [only]);
+    until(&mut w, "it is closed too", |app| app.opening.idle());
+}
+
+#[test]
+fn a_default_that_is_not_there_is_said_and_another_asked_for() {
+    let (mut w, desktop) = window("open-gone", &["p.png"]);
+    select(&mut w, &["a.txt", "p.png"]);
+    w.press(NONE, Key::Enter);
+    let asked = [Ask::Choose(w.home.join("p.png")), launch(&w, "edit", &["a.txt"])];
+    assert_eq!(desktop.asked(&mut w, 2), asked);
+    assert_eq!(said(&w), "gone, which these files open with, was not found");
+}
+
+#[test]
+fn a_file_in_the_trash_is_not_opened_and_a_folder_is_looked_into() {
+    let (mut w, desktop) = window("open-trash", &[]);
+    w.run(Cmd::Go(Place::Trash));
+    let trashed = [Entry::bare(w.home.join("sub"), Kind::Folder), Entry::bare(w.home.join("a.txt"), Kind::File)];
+    w.app.tabs.pane_mut().loaded(&Place::Trash, Ok(trashed.to_vec()));
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::Enter);
+    assert_eq!((said(&w), w.app.tabs.pane().place()), ("Restore it to open it", &Place::Trash));
+    desktop.none(&mut w);
+    select(&mut w, &["sub"]);
+    w.press(NONE, Key::Enter);
+    assert_eq!(w.shown().0, "sub");
+}
+
+#[test]
+fn looking_for_applications_stops_with_its_menu_and_once_there_can_be_none() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let (mut w, _desktop) = window("open-stops", &["b.nosuchtype", "c.pdf"]);
+    w.app.opening.desktop.apps_for = |_| {
+        ASKED.fetch_add(1, Ordering::Relaxed);
+        Apps::default()
+    };
+    let (desktop, ctx) = (w.app.opening.desktop.clone(), w.app.ctx.clone());
+    let files = ["a.txt", "b.nosuchtype", "c.pdf"].map(|file| w.home.join(file));
+    let look = |wanted: bool| crate::ui::open::choices(&desktop, &ctx, &files, || wanted).map(|choices| choices.len());
+    assert_eq!((look(false), ASKED.load(Ordering::Relaxed)), (None, 0));
+    assert_eq!((look(true), ASKED.load(Ordering::Relaxed)), (Some(0), 1), "the first type has none, so the others are not looked up");
 }
 
 #[test]
@@ -186,6 +242,17 @@ fn more_than_ten_are_asked_about() {
     w.press(NONE, Key::Enter);
     let all = launch(&w, "edit", &names);
     assert_eq!(desktop.asked(&mut w, 1), [all]);
+    // With one application too: some are started once for each file.
+    w.run(Cmd::OpenWith("view".into()));
+    asks(&mut w);
+    assert!(w.find("Open 11 files?").is_some());
+    w.press(NONE, Key::Escape);
+    desktop.none(&mut w);
+    w.run(Cmd::OpenWith("view".into()));
+    asks(&mut w);
+    w.press(NONE, Key::Enter);
+    let viewed = launch(&w, "view", &names);
+    assert_eq!(desktop.asked(&mut w, 1), [viewed]);
     // As many dialogs one after the other, too.
     w.run(Cmd::OpenWithOther);
     asks(&mut w);

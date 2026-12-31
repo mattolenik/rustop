@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui::{self, TextureHandle, TextureOptions};
@@ -25,16 +26,27 @@ const MANY: usize = 10;
 /// The side of an application's icon in the menu, in points.
 pub const ICON: f32 = 16.0;
 
-/// What is asked of the desktop. Only `Folder` has an answer: what was chosen, if it was not cancelled.
+/// With what files are opened.
+#[derive(Clone, Debug, PartialEq)]
+pub enum How {
+    /// The default application of each one's type.
+    Default,
+    /// What the person chooses, for each.
+    Choose,
+    /// This application, a desktop id.
+    With(String),
+}
+
+/// What is asked of the desktop.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     /// Start an application, a desktop id, with these files.
     Launch(String, Vec<PathBuf>),
-    /// Have the person choose an application for a file, and open it.
+    /// Have the person choose an application for a file, and open it. The answer is the file, None if it was cancelled.
     Choose(PathBuf),
     /// Open the terminal in a folder; with it the setting for its command.
     Terminal(PathBuf, String),
-    /// A folder, the dialog having this title and beginning there.
+    /// A folder, the dialog having this title and beginning there. The answer is the one chosen, None if it was cancelled.
     Folder(String, Option<PathBuf>),
     Email(Vec<PathBuf>),
     Print(PathBuf),
@@ -56,10 +68,13 @@ pub struct Desktop {
 fn ask(ask: Ask) -> Answer {
     match ask {
         Ask::Launch(app, files) => apps::launch(&app, &files),
-        Ask::Choose(file) => portal::open_with_chooser(&file).or_else(|e| {
-            // Without a session bus there is no portal to ask.
-            if rustop_common::portal::session().is_err() { apps::open(&file) } else { Err(e) }
-        }),
+        Ask::Choose(file) => {
+            let chosen = portal::open_with_chooser(&file).or_else(|e| {
+                // Without a session bus there is no portal to ask.
+                if rustop_common::portal::session().is_err() { apps::open(&file).map(|()| true) } else { Err(e) }
+            });
+            return chosen.map(|chosen| chosen.then_some(file));
+        }
         Ask::Terminal(folder, setting) => apps::open_terminal(&folder, &setting),
         Ask::Folder(title, start) => return rustop_common::portal::choose_folder(&title, start.as_deref()),
         Ask::Email(files) => portal::email(&files),
@@ -102,9 +117,10 @@ pub struct Opening {
     told: Receiver<Told>,
     // shortcut: a portal that dies with its dialog open never answers, and that kind of dialog is then not opened again by this window; have `portal::request` watch the portal's name if it happens.
     open: HashSet<Dialog>,
-    /// The applications for what the menu is of, None until they are known; and which menu that is, counted.
+    /// The applications for what the menu is of, None until they are known; and which menu that is, counted: the
+    /// threads look at it too, and one that looks for an earlier menu's stops.
     pub offered: Option<Vec<Choice>>,
-    menu: u64,
+    menu: Arc<AtomicU64>,
 }
 
 impl Opening {
@@ -112,7 +128,7 @@ impl Opening {
     pub fn new() -> Opening {
         let (tell, told) = channel();
         let desktop = Desktop { ask: Arc::new(|_| Err("The desktop is not in use".into())), apps_for: |_| Apps::default(), look_up: |_| None };
-        Opening { desktop, tell, told, open: HashSet::new(), offered: None, menu: 0 }
+        Opening { desktop, tell, told, open: HashSet::new(), offered: None, menu: Default::default() }
     }
 
     /// From now on the desktop is the session's.
@@ -128,7 +144,7 @@ impl Opening {
 }
 
 /// Starts the default application of each file's type, each application once with all its files. The answer is the
-/// files that have none. What went wrong is told, and keeps none of the others from opening.
+/// files that have none, or one that is not there. What went wrong is told, and keeps none of the others from opening.
 fn open_all(desktop: &Desktop, files: Vec<PathBuf>, tell: &dyn Fn(Told)) -> Vec<PathBuf> {
     let mut defaults: HashMap<String, Option<String>> = HashMap::new();
     let (mut launches, mut undecided): (Vec<(String, Vec<PathBuf>)>, Vec<PathBuf>) = Default::default();
@@ -149,28 +165,38 @@ fn open_all(desktop: &Desktop, files: Vec<PathBuf>, tell: &dyn Fn(Told)) -> Vec<
         }
     }
     for (app, files) in launches {
-        if let Err(e) = (desktop.ask)(Ask::Launch(app, files)) {
+        if (desktop.look_up)(&app).is_none() {
+            tell(Told::Failed(format!("{app}, which these files open with, was not found")));
+            undecided.extend(files);
+        } else if let Err(e) = (desktop.ask)(Ask::Launch(app, files)) {
             tell(Told::Failed(e));
         }
     }
     undecided
 }
 
-/// The applications that open all of these, the default of the first one's type first.
-fn choices(desktop: &Desktop, ctx: &egui::Context, files: &[PathBuf]) -> Vec<Choice> {
-    let mut types: Vec<String> = Vec::new();
-    for mime in files.iter().filter_map(|file| mime::to_open(file).ok()) {
-        if !types.contains(&mime) {
-            types.push(mime);
+/// The applications that open all of these, the default of the first one's type first. None once it is no longer `wanted`.
+pub(super) fn choices(desktop: &Desktop, ctx: &egui::Context, files: &[PathBuf], wanted: impl Fn() -> bool) -> Option<Vec<Choice>> {
+    let mut types: HashSet<String> = HashSet::new();
+    let mut common: Option<Vec<String>> = None;
+    for file in files {
+        if !wanted() {
+            return None;
         }
+        let Some(mime) = mime::to_open(file).ok().filter(|mime| !types.contains(mime)) else { continue };
+        let apps = (desktop.apps_for)(&mime);
+        types.insert(mime);
+        let mut ids: Vec<String> = apps.default.into_iter().chain(apps.others).collect();
+        if let Some(mut before) = common.take() {
+            before.retain(|id| ids.contains(id));
+            ids = before;
+        }
+        // The other files can add none.
+        if ids.is_empty() {
+            return Some(Vec::new());
+        }
+        common = Some(ids);
     }
-    let all = |mime: &String| {
-        let apps = (desktop.apps_for)(mime);
-        apps.default.into_iter().chain(apps.others).collect::<Vec<_>>()
-    };
-    let mut lists = types.iter().map(all);
-    let mut ids = lists.next().unwrap_or_default();
-    lists.for_each(|list| ids.retain(|id| list.contains(id)));
     let (roots, themes, px) = (icons::icon_roots(), crate::worker::themes(rustop_common::cur().dark), (ICON * ctx.pixels_per_point()).round() as u32);
     // As the worker's icons: one that makes the decoder panic is only not shown.
     let icon = |name: &str| std::panic::catch_unwind(|| icons::load(&icons::find_app_icon(name, &roots, &themes, px)?, px)).ok().flatten();
@@ -179,7 +205,7 @@ fn choices(desktop: &Desktop, ctx: &egui::Context, files: &[PathBuf]) -> Vec<Cho
         let image = icon_name.and_then(|name| icon(&name));
         Some(Choice { icon: image.map(|image| ctx.load_texture(&id, image, TextureOptions::LINEAR)), id, name })
     };
-    ids.into_iter().filter_map(choice).collect()
+    Some(common.unwrap_or_default().into_iter().filter_map(choice).collect())
 }
 
 impl App {
@@ -217,7 +243,7 @@ impl App {
                 Told::Undecided(files) => self.choose_app(files),
                 Told::Closed(which) => drop(self.opening.open.remove(&which)),
                 Told::Into(op, paths, folder) => drop(self.start(op(ops::into(&paths, &folder)))),
-                Told::Offered(menu, choices) if menu == self.opening.menu => self.opening.offered = Some(choices),
+                Told::Offered(menu, choices) if menu == self.opening.menu.load(Ordering::Relaxed) => self.opening.offered = Some(choices),
                 Told::Offered(..) => {}
             }
         }
@@ -232,41 +258,51 @@ impl App {
         {
             return self.go(Place::Folder(entries[*i].path.clone()));
         }
+        if *self.tabs.pane().place() == Place::Trash && !which.is_empty() {
+            return self.say("Restore it to open it".into());
+        }
         let files: Vec<PathBuf> = which.iter().map(|&i| &entries[i]).filter(|e| e.kind != Kind::Folder).map(|e| e.path.clone()).collect();
         match (files.is_empty(), which.is_empty()) {
-            (false, _) => self.open_files(files, false),
+            (false, _) => self.open_files(files, How::Default),
             (true, false) => self.say("Folders are opened one at a time".into()),
             _ => {}
         }
     }
 
-    /// Asks first if they are many. `choose`: the person says with which application, for each.
-    fn open_files(&mut self, files: Vec<PathBuf>, choose: bool) {
+    /// Asks first if they are many: an application can take one file only, and is then started for each.
+    fn open_files(&mut self, files: Vec<PathBuf>, how: How) {
         if files.len() <= MANY {
-            return self.open_now(files, choose);
+            return self.open_now(files, how);
         }
         let title = format!("Open {} files?", files.len());
-        self.confirm(Confirm { title, detail: "", no: "Cancel", yes: "Open", enter_is_yes: true, then: Then::Open(files, choose) });
+        self.confirm(Confirm { title, detail: "", no: "Cancel", yes: "Open", enter_is_yes: true, then: Then::Open(files, how) });
     }
 
-    pub(super) fn open_now(&mut self, files: Vec<PathBuf>, choose: bool) {
-        if choose {
-            return self.choose_app(files);
+    pub(super) fn open_now(&mut self, files: Vec<PathBuf>, how: How) {
+        match how {
+            How::Choose => self.choose_app(files),
+            How::Default => self.aside(move |desktop, tell| {
+                let undecided = open_all(desktop, files, tell);
+                if !undecided.is_empty() {
+                    tell(Told::Undecided(undecided));
+                }
+            }),
+            How::With(app) => self.aside(move |desktop, tell| {
+                if let Err(e) = (desktop.ask)(Ask::Launch(app, files)) {
+                    tell(Told::Failed(e));
+                }
+            }),
         }
-        self.aside(move |desktop, tell| {
-            let undecided = open_all(desktop, files, tell);
-            if !undecided.is_empty() {
-                tell(Told::Undecided(undecided));
-            }
-        });
     }
 
-    /// The portal's dialog, for one file after the other.
+    /// The portal's dialog, for one file after the other, until one is cancelled.
     fn choose_app(&mut self, files: Vec<PathBuf>) {
         self.dialog(Dialog::Application, move |desktop, tell| {
             for file in files {
-                if let Err(e) = (desktop.ask)(Ask::Choose(file)) {
-                    tell(Told::Failed(e));
+                match (desktop.ask)(Ask::Choose(file)) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return,
+                    Err(e) => tell(Told::Failed(e)),
                 }
             }
         });
@@ -275,24 +311,22 @@ impl App {
     /// What is selected, with this application, or with one that the person chooses.
     pub(super) fn open_with(&mut self, app: Option<String>) {
         let files = self.selected_outside_trash();
-        match app {
-            _ if files.is_empty() => {}
-            None => self.open_files(files, true),
-            Some(app) => self.aside(move |desktop, tell| {
-                if let Err(e) = (desktop.ask)(Ask::Launch(app, files)) {
-                    tell(Told::Failed(e));
-                }
-            }),
+        if !files.is_empty() {
+            self.open_files(files, app.map_or(How::Choose, How::With));
         }
     }
 
     /// The selection's menu opens: which applications are for it is found out.
     pub(super) fn offer_apps(&mut self) {
-        self.opening.menu += 1;
+        let menu = self.opening.menu.fetch_add(1, Ordering::Relaxed) + 1;
         self.opening.offered = None;
-        let (menu, files, ctx) = (self.opening.menu, self.selected_outside_trash(), self.ctx.clone());
+        let (now, files, ctx) = (self.opening.menu.clone(), self.selected_outside_trash(), self.ctx.clone());
         if !files.is_empty() {
-            self.aside(move |desktop, tell| tell(Told::Offered(menu, choices(desktop, &ctx, &files))));
+            self.aside(move |desktop, tell| {
+                if let Some(choices) = choices(desktop, &ctx, &files, || now.load(Ordering::Relaxed) == menu) {
+                    tell(Told::Offered(menu, choices));
+                }
+            });
         }
     }
 
@@ -322,16 +356,16 @@ impl App {
         });
     }
 
-    /// What is selected, if all of it is files, which can be attached to an e-mail.
-    pub(super) fn selected_files(&self) -> Option<Vec<PathBuf>> {
+    /// Whether something is selected and all of it is files, which can be attached to an e-mail.
+    pub(super) fn only_files(&self) -> bool {
         let pane = self.tabs.pane();
         let selected = pane.selected();
-        let files = selected.iter().map(|&i| &pane.entries()[i]).map(|e| (e.kind == Kind::File && !e.broken).then(|| e.path.clone())).collect::<Option<Vec<_>>>();
-        files.filter(|files| !files.is_empty())
+        !selected.is_empty() && selected.iter().map(|&i| &pane.entries()[i]).all(|e| e.kind == Kind::File && !e.broken)
     }
 
     pub(super) fn email(&mut self) {
-        if let Some(files) = self.selected_files() {
+        if self.only_files() {
+            let files = self.tabs.pane().selected_paths();
             self.dialog(Dialog::Email, move |desktop, tell| {
                 if let Err(e) = (desktop.ask)(Ask::Email(files)) {
                     tell(Told::Failed(e));

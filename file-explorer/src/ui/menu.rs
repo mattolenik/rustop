@@ -125,7 +125,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
             change.extend([item("Copy to the other pane", Cmd::CopyToOther), item("Move to the other pane", Cmd::MoveToOther)]);
         }
         remove = vec![item("Move to Trash", Cmd::Trash), item("Delete…", Cmd::Delete)];
-        rest.extend(app.selected_files().map(|_| item("E-mail…", Cmd::Email)));
+        rest.extend(app.only_files().then(|| item("E-mail…", Cmd::Email)));
         rest.extend(app.chosen_pdf().map(|_| item("Print…", Cmd::Print)));
     }
     rest.extend(folder.then(|| item("Add to bookmarks", Cmd::Bookmark)));

@@ -690,11 +690,13 @@ Decisions
 - **None of it is the worker's.** Each thing asked runs on a thread of its own (`App::aside`) and tells the window over one channel (`Told`, read by `App::hear_opening` in `receive`): `launch` waits up to 5 s for `gio`, which would hold up the listings, and a dialog waits for a person.
 - **`ui/open.rs` has all of it.** `Opening::desktop` is what asks the desktop (`Ask`), the applications for a type, and an application's name. Until `start`, which only `App::new` calls, it refuses everything, as `Devices::act` does: a test can start nothing by accident.
 - **One dialog of each kind at a time** (choosing an application, choosing a folder, e-mail, print). Copy to… and Move to… are one kind. Asked for again, the status row says "A dialog for that is open already".
-- **Open** gives each application all the files it is the default of, also when they are of several types. What has no default is asked about in the portal's dialog, one file after the other; without a session bus it is `gio open`. More than ten files are asked about first, for Other… too; Enter is Open there.
+- **Open** gives each application all the files it is the default of, also when they are of several types. What has no default is asked about in the portal's dialog, one file after the other; without a session bus it is `gio open`. A dialog that is cancelled ends it: the rest are not asked about. A default whose entry is not found is named in the status row, and its files are asked about too.
+- **More than ten files are asked about first** (Enter is Open there), whichever way they are opened (`open::How`): by default, with one application of the menu (`gio launch` starts one that takes a single file once for each), or with Other….
+- **A file in the Trash is not opened**: Enter, a double click and the menu's Open, which is not greyed, say "Restore it to open it". A trashed folder is gone into.
 - **The type** is the name's, else the first 512 bytes' (`mime::to_open`). An empty file whose name tells nothing is opened as a text: New file makes such files. A pipe or a device is refused, not read. What could run (the executable bit, a script, a `.desktop` file) is opened like any file.
 - **Of several selected, the files are opened and the folders left alone**; folders only: "Folders are opened one at a time".
 - **Enter in Quick Look** opens the one shown, not what else is selected.
-- **Open with ▸** has the applications that open all that is selected, the first type's default first. Folders have it too (`inode/directory`). It is looked up as the selection's menu opens (`items::menu_opens`), and an answer for an earlier menu is dropped. An application whose entry is not found is not listed.
+- **Open with ▸** has the applications that open all that is selected, the first type's default first. Folders have it too (`inode/directory`). It is looked up as the selection's menu opens (`items::menu_opens`), and the search for an earlier menu stops when another opens, or once no application is left that opens all. An application whose entry is not found is not listed.
 - **Copy to… and Move to…** take what was selected when they were asked for. The dialog begins in the folder shown, or the one searched.
 - **Shift+F4** in a search opens the terminal in the folder searched; in Recent it does nothing.
 - E-mail… is there only when all that is selected is files; Print… only for one PDF, by its name.
@@ -706,7 +708,7 @@ Decisions
 
 Interfaces beyond the plan, or changed
 - `Cmd::OpenInNewWindow` is there and does nothing until Task 19; nothing sends it.
-- `apps::{open, look_up}`, `mime::to_open`, `sheets::Then::Open(files, choose)`, `App::open_entries(&[usize])`, `MenuItem::App`, `items::{set_single_click, menu_opens}`, `worker::themes` is `pub(crate)`.
+- `apps::{open, look_up}`, `mime::to_open`, `sheets::Then::Open(files, how)`, `portal::open_with_chooser` answers whether one was chosen (false: cancelled), `App::open_entries(&[usize])`, `MenuItem::App`, `items::{set_single_click, menu_opens}`, `worker::themes` is `pub(crate)`.
 
 Limits
 - `shortcut:` a portal that dies with its dialog open never answers, and that kind of dialog is not opened again by this window.

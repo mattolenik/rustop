@@ -1,4 +1,5 @@
-//! The applications for a type of file, starting one, and the terminal. All of it blocks: call it on the worker.
+//! The applications for a type of file, starting one, and the terminal. All of it blocks: call it on
+//! a thread of its own, not on the window's nor the worker's, whose listings would wait for it.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt;
