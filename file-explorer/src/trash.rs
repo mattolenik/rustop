@@ -3,7 +3,7 @@
 //! was and when it was deleted). Everything here blocks: call it on a worker thread.
 
 use std::collections::HashSet;
-use std::ffi::{CString, OsStr};
+use std::ffi::{CStr, CString, OsStr};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -334,11 +334,31 @@ fn open_dir(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)
 }
 
+/// The system's number for the mount something is on: `path` as looked up from the open folder `dir`. It tells
+/// a mount point from a folder even where both are of one file system (a folder mounted a second time), and a
+/// btrfs subvolume, which has a device of its own and is no mount, from one.
+fn mount_id(dir: libc::c_int, path: &CStr, flags: libc::c_int) -> io::Result<u64> {
+    // SAFETY: all zeros is a `statx`, which the call fills in; the C string outlives the call.
+    let found = unsafe {
+        let mut found: libc::statx = std::mem::zeroed();
+        if libc::statx(dir, path.as_ptr(), flags | libc::AT_NO_AUTOMOUNT, libc::STATX_MNT_ID, &mut found) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        found
+    };
+    // shortcut: a kernel before 5.8 has no such number, and the device stands in for it, which misses a folder mounted a second time; nothing rustop runs on is that old.
+    Ok(if found.stx_mask & libc::STATX_MNT_ID != 0 { found.stx_mnt_id } else { libc::makedev(found.stx_dev_major, found.stx_dev_minor) })
+}
+
+/// The mount `path` is on; for a link, the link's own.
+pub fn mount_at(path: &Path) -> io::Result<u64> {
+    mount_id(libc::AT_FDCWD, &CString::new(path.as_os_str().as_bytes())?, libc::AT_SYMLINK_NOFOLLOW)
+}
+
 /// Goes through the folder open as `dir`, and deletes what is in it if asked. `ErrorKind::ResourceBusy` at a
-/// folder on another file system than `dev`. Never by a link, and by way of /proc, so that no path is too long
+/// folder on another mount than `mount`. Never by a link, and by way of /proc, so that no path is too long
 /// for the system. `shown` is the folder's path, for the error.
-// shortcut: a folder of the same file system mounted in it (a bind mount) is not noticed, and a btrfs subvolume counts as a mount; statx's mount id tells both apart, when that matters.
-fn walk(dir: &fs::File, dev: u64, delete: bool, shown: &Path) -> io::Result<()> {
+fn walk(dir: &fs::File, mount: u64, delete: bool, shown: &Path) -> io::Result<()> {
     let at = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
     // Read whole, so that only one folder a level is open.
     let entries = fs::read_dir(&at)?.map(|entry| entry.and_then(|e| Ok((e.file_name(), e.file_type()?.is_dir())))).collect::<io::Result<Vec<_>>>()?;
@@ -346,10 +366,10 @@ fn walk(dir: &fs::File, dev: u64, delete: bool, shown: &Path) -> io::Result<()> 
         let path = at.join(&name);
         if folder {
             let (sub, shown) = (open_dir(&path)?, shown.join(&name));
-            if sub.metadata()?.dev() != dev {
-                return Err(io::Error::new(io::ErrorKind::ResourceBusy, format!("another file system is in it, at {}", shown.display())));
+            if mount_id(sub.as_raw_fd(), c"", libc::AT_EMPTY_PATH)? != mount {
+                return Err(io::Error::new(io::ErrorKind::ResourceBusy, format!("something is mounted in it, at {}", shown.display())));
             }
-            walk(&sub, dev, delete, &shown)?;
+            walk(&sub, mount, delete, &shown)?;
             if delete {
                 fs::remove_dir(&path)?;
             }
@@ -372,26 +392,26 @@ fn tree(path: &Path, delete: bool) -> io::Result<()> {
         return if delete { fs::remove_file(path) } else { Ok(()) };
     }
     let dir = open_dir(&path)?;
-    // The folder it is in tells whether something is mounted on the folder itself.
-    let dev = fs::metadata(parent)?.dev();
-    if dir.metadata()?.dev() != dev {
-        return Err(io::Error::new(io::ErrorKind::ResourceBusy, "it is another file system"));
+    // The folder it is in, whatever links lead there, tells whether something is mounted on the folder itself.
+    let mount = mount_id(libc::AT_FDCWD, &CString::new(parent.as_os_str().as_bytes())?, 0)?;
+    if mount_id(dir.as_raw_fd(), c"", libc::AT_EMPTY_PATH)? != mount {
+        return Err(io::Error::new(io::ErrorKind::ResourceBusy, "something is mounted on it"));
     }
-    walk(&dir, dev, false, &path)?;
+    walk(&dir, mount, false, &path)?;
     if delete {
-        walk(&dir, dev, true, &path)?;
+        walk(&dir, mount, true, &path)?;
         fs::remove_dir(&path)?;
     }
     Ok(())
 }
 
-/// `ErrorKind::ResourceBusy` if another file system is mounted on the folder or somewhere in it.
-pub fn one_file_system(path: &Path) -> io::Result<()> {
+/// `ErrorKind::ResourceBusy` if something is mounted on the folder or anywhere in it.
+pub fn no_mounts(path: &Path) -> io::Result<()> {
     tree(path, false)
 }
 
-/// Deletes for good: a link itself, never what it leads to, and never what is on another file system.
-/// With one mounted on a folder or in it (`ErrorKind::ResourceBusy`) nothing is deleted.
+/// Deletes for good: a link itself, never what it leads to, and never what is mounted.
+/// With something mounted on a folder or in it (`ErrorKind::ResourceBusy`) nothing is deleted.
 pub fn delete(path: &Path) -> io::Result<()> {
     tree(path, true)
 }
@@ -674,6 +694,18 @@ pub(crate) mod tests {
         assert_eq!(remove(&item).unwrap_err().kind(), io::ErrorKind::ResourceBusy);
         assert!(there(&item.file.join("far")) && there(&item.info));
         unmount(&item.file);
+        remove(&item).unwrap();
+        assert_eq!(t.held(), (0, 0));
+
+        // A folder of the same file system mounted in it is a mount like any other.
+        fs::create_dir_all(t.0.join("bound/in")).unwrap();
+        fs::create_dir(t.0.join("near")).unwrap();
+        let near = t.file("near/kept", "kept");
+        let item = t.put(&t.0.join("bound"));
+        bind(&t.0.join("near"), &item.file.join("in"));
+        assert_eq!(remove(&item).unwrap_err().kind(), io::ErrorKind::ResourceBusy);
+        assert!(there(&near) && there(&item.info));
+        unmount(&item.file.join("in"));
         remove(&item).unwrap();
         assert_eq!(t.held(), (0, 0));
 

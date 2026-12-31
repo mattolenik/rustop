@@ -122,10 +122,10 @@ pub fn real(path: &Path) -> PathBuf {
 }
 
 /// How many things, folders too, and how many bytes of files there are: all of a source that is `whole`, else
-/// the one thing. As a job goes: no link followed, no other file system gone into. None when stopped.
+/// the one thing. As a job goes: no link followed, nothing mounted gone into. None when stopped.
 pub fn count(sources: &[(PathBuf, bool)], stop: &AtomicBool) -> Option<(u64, u64)> {
     let (mut things, mut bytes) = (0, 0);
-    // With each, the file system of the folder it is in: none for what the user named.
+    // With each, the mount of the folder it is in: none for what the user named.
     let mut todo: Vec<(PathBuf, Option<u64>, bool)> = sources.iter().map(|(path, whole)| (path.clone(), None, *whole)).collect();
     while let Some((path, above, whole)) = todo.pop() {
         if stop.load(Ordering::Relaxed) {
@@ -135,8 +135,8 @@ pub fn count(sources: &[(PathBuf, bool)], stop: &AtomicBool) -> Option<(u64, u64
         let Ok(meta) = path.symlink_metadata() else { continue };
         if meta.is_file() && whole {
             bytes += meta.len();
-        } else if meta.is_dir() && whole && above.is_none_or(|dev| dev == meta.dev()) {
-            todo.extend(fs::read_dir(&path).into_iter().flatten().flatten().map(|entry| (entry.path(), Some(meta.dev()), true)));
+        } else if meta.is_dir() && whole && let Ok(mount) = trash::mount_at(&path) && above.is_none_or(|above| above == mount) {
+            todo.extend(fs::read_dir(&path).into_iter().flatten().flatten().map(|entry| (entry.path(), Some(mount), true)));
         }
     }
     Some((things, bytes))

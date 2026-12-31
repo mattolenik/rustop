@@ -204,7 +204,7 @@ impl Run<'_> {
     }
 
     /// One thing to `to`, counted whatever becomes of it. Where it is now, if it got anywhere.
-    /// `above` is the file system of the folder it is in; none for what the user named.
+    /// `above` is the mount of the folder it is in; none for what the user named.
     fn item(&mut self, from: &Path, to: &Path, above: Option<u64>) -> Option<PathBuf> {
         let at = self.go_on().then(|| self.place(from, to, above)).flatten();
         self.progress.files += 1;
@@ -219,14 +219,18 @@ impl Run<'_> {
             self.progress.current = from.into();
             let meta = from.symlink_metadata();
             let folder = meta.as_ref().is_ok_and(|m| m.is_dir());
-            let put = meta.and_then(|meta| match way {
-                // A job goes into no other file system than the one it was sent to.
-                _ if folder && above.is_some_and(|dev| dev != meta.dev()) => Err(io::Error::new(ErrorKind::Unsupported, "another file system is mounted here, which is left alone")),
-                Way::Fresh if to.symlink_metadata().is_ok() => Err(ErrorKind::AlreadyExists.into()),
-                Way::Merge => self.merge(from, &meta, &to),
-                // What undoes a move puts things back where their folder may be gone.
-                _ if above.is_none() && self.how == How::Move => trash::with_parents(&to, || self.put(from, &meta, &to, way == Way::Over)),
-                _ => self.put(from, &meta, &to, way == Way::Over),
+            let put = meta.and_then(|meta| {
+                // A job goes into nothing that is mounted in what it was sent to.
+                if folder && let Some(mount) = above && trash::mount_at(from)? != mount {
+                    return Err(io::Error::new(ErrorKind::Unsupported, "something is mounted here, which is left alone"));
+                }
+                match way {
+                    Way::Fresh if to.symlink_metadata().is_ok() => Err(ErrorKind::AlreadyExists.into()),
+                    Way::Merge => self.merge(from, &to),
+                    // What undoes a move puts things back where their folder may be gone.
+                    _ if above.is_none() && self.how == How::Move => trash::with_parents(&to, || self.put(from, &meta, &to, way == Way::Over)),
+                    _ => self.put(from, &meta, &to, way == Way::Over),
+                }
             });
             match put {
                 Ok(()) => return Some(to),
@@ -274,7 +278,7 @@ impl Run<'_> {
                 match renamed {
                     Err(e) if e.kind() == ErrorKind::CrossesDevices => {
                         // Its folders are taken away one by one below, which must not reach into a mount.
-                        trash::one_file_system(from)?;
+                        trash::no_mounts(from)?;
                         return self.copy(from, meta, to, over);
                     }
                     renamed => renamed?,
@@ -321,11 +325,11 @@ impl Run<'_> {
     /// Copies a folder to where nothing is: what is in it, then its mode and times.
     fn folder(&mut self, from: &Path, meta: &fs::Metadata, to: &Path) -> io::Result<()> {
         // Read before anything is made: one that cannot be read leaves nothing to try again over.
-        let names = copy::names_in(from)?;
+        let (names, mount) = (copy::names_in(from)?, trash::mount_at(from)?);
         fs::DirBuilder::new().mode(0o700).create(to)?;
         self.placed(from, to, false);
         self.inside += 1;
-        self.children(from, to, &names, meta.dev());
+        self.children(from, to, &names, mount);
         self.inside -= 1;
         if !self.done.cancelled {
             if let Ok(folder) = fs::File::open(to) {
@@ -339,21 +343,21 @@ impl Run<'_> {
     }
 
     /// Puts what is in `from` into the folder that is at `to`.
-    fn merge(&mut self, from: &Path, meta: &fs::Metadata, to: &Path) -> io::Result<()> {
-        let names = copy::names_in(from)?;
-        self.children(from, to, &names, meta.dev());
+    fn merge(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        let (names, mount) = (copy::names_in(from)?, trash::mount_at(from)?);
+        self.children(from, to, &names, mount);
         if self.how == How::Move && !self.done.cancelled {
             let _ = fs::remove_dir(from); // what was skipped stays in it
         }
         Ok(())
     }
 
-    fn children(&mut self, from: &Path, to: &Path, names: &[std::ffi::OsString], dev: u64) {
+    fn children(&mut self, from: &Path, to: &Path, names: &[std::ffi::OsString], mount: u64) {
         for name in names {
             if self.done.cancelled {
                 return;
             }
-            self.item(&from.join(name), &to.join(name), Some(dev));
+            self.item(&from.join(name), &to.join(name), Some(mount));
         }
     }
 

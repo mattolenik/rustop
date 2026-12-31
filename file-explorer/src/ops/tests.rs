@@ -679,6 +679,16 @@ fn real_mounts() {
     }
     unmount(&alias);
 
+    // A folder with a folder of the same file system mounted in it: deleting it would empty the other.
+    let (near, bound) = (t.file("near/kept", "kept"), t.folder("holder/bound"));
+    bind(&t.path("near"), &bound);
+    let (done, asked) = t.asked(Op::Delete(vec![t.path("holder")]), &[(Skip, false)]);
+    assert!(matches!(&asked[..], [Question::Failed { error, .. }] if error.contains("mounted")), "{asked:?}");
+    assert_eq!((text(&near), done.skipped.len()), ("kept".into(), 1));
+    unmount(&bound);
+    t.run(Op::Delete(vec![t.path("holder")]));
+    assert_eq!((text(&near), there(&t.path("holder"))), ("kept".into(), false));
+
     // A folder with a file system mounted in it.
     let point = t.folder("tree/sub/point");
     t.file("tree/own", "own");
@@ -689,12 +699,12 @@ fn real_mounts() {
     // Copied without what is mounted there, and that is said.
     let done = t.run(Op::Copy(vec![(t.path("tree"), t.path("copy"))]));
     assert_eq!((names(&t.path("copy")), names(&t.path("copy/sub")), done.skipped.len()), (vec!["own".to_string(), "sub".into()], vec![], 1));
-    assert!(done.skipped[0].0 == point && done.skipped[0].1.contains("file system"), "{:?}", done.skipped);
+    assert!(done.skipped[0].0 == point && done.skipped[0].1.contains("mounted"), "{:?}", done.skipped);
     // Not moved to another file system, where the folder would be taken apart; not deleted.
     for op in [Op::Move(into(&[t.path("tree")], &other)), Op::Delete(vec![t.path("tree")]), Op::Delete(vec![point.clone()])] {
         let (done, asked) = t.asked(op.clone(), &[(Skip, false)]);
         let [Question::Failed { error, .. }] = &asked[..] else { panic!("{op:?}: {asked:?}") };
-        assert!(error.contains("file system"), "{error}");
+        assert!(error.contains("mounted"), "{error}");
         assert_eq!((names(&other), text(&point.join("far")), text(&t.path("tree/own")), done.skipped.len()), (vec![], "far".into(), "own".into(), 1), "{op:?}");
     }
     // On the same file system it goes along with its folder, as the system has it.
