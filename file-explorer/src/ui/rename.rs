@@ -484,7 +484,8 @@ pub fn name_field(ui: &mut egui::Ui, field: Id, name: &mut Renaming, at: At) -> 
             ui.new_child(egui::UiBuilder::new().max_rect(nowhere)).add(edit)
         }
     };
-    if std::mem::take(&mut name.fresh) {
+    // (Not under a sheet: egui marks nothing in a field that is drawn without the keyboard.)
+    if !super::sheets::over(ui.ctx()) && std::mem::take(&mut name.fresh) {
         // Nothing of the name that was typed in this field before: what egui kept of that one, to undo, is not this one's.
         let mut state = egui::text_edit::TextEditState::default();
         state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(at.select))));

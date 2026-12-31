@@ -1121,7 +1121,7 @@ Fix round 3
 - **The five seconds** begin again when a sheet goes, and hold for a job only, not for a field that is about to have the keyboard.
 - **A key let go** waits only behind its own press: that of Escape reaches egui, which would take the next Escape for one held down.
 - **At close** a request that was looked at for less than a second is passed on too, and those that waited behind sixteen others. Only one looked at for longer without an answer is lost, and the window's own first one.
-- Limit: a name first listed under a sheet has the caret at its end once the sheet goes, not the name marked: egui marks nothing in a field without the keyboard (`rename::name_field`).
+- A new name first listed under a sheet is marked once the sheet is gone (`rename::name_field`): egui marks nothing in a field drawn without the keyboard.
 
 ## Review round 1: how it looks
 

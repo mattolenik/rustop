@@ -450,8 +450,7 @@ fn the_time_under_a_sheet_and_that_of_a_field_do_not_count() {
     for _ in 0..4 {
         w.draw(Vec::new(), NONE);
     }
-    // (Behind the name: egui marks nothing in a field that was first drawn without the keyboard, under the sheet.)
-    assert_eq!((typed(&w), said(&w)), (Some("subm"), ""));
+    assert_eq!((typed(&w), said(&w)), (Some("m"), ""));
 }
 
 #[test]
@@ -466,4 +465,19 @@ fn a_key_before_a_press_in_one_frame_is_not_done_to_what_was_pressed() {
     burst(&mut w, Vec::new());
     ends(&mut w);
     assert_eq!((w.shown(), w.names().len()), (at("", &["c.txt"]), 4));
+}
+
+#[test]
+fn a_new_name_listed_under_a_sheet_is_marked_once_that_is_gone() {
+    let mut w = window("named-under-sheet");
+    w.app.run(Cmd::NewFolder);
+    w.app.confirm(sheets::Confirm { title: "?".into(), detail: "", no: "No", yes: "Yes", enter_is_yes: false, then: sheets::Then::Close });
+    until(&mut w, "it is listed", |app| app.running() == 0 && app.tabs.pane().renaming.is_some());
+    (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    w.time += 1.0;
+    w.press(NONE, Key::Escape);
+    assert!(w.app.sheet.is_none());
+    burst(&mut w, vec![text("m"), text("y"), key(Key::Enter, NONE)]);
+    until(&mut w, "it has its name", |app| app.running() == 0 && app.roots.home.join("my").is_dir());
+    assert!(!w.home.join("New folder").exists());
 }
