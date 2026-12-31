@@ -97,3 +97,35 @@ Limits
 - A folder deleted and made again while a process holds the old one open, with no file in it to be deleted first, gives no event at all: the window shows the old, empty one until Reload. Watching the parent for the name would tell.
 
 Not checked: the Menu key off screen (Shift+F10 was; the Menu key in a test); a touch screen (egui scrolls by drag there, which the band would fight); a band while the list is grouped (nothing groups yet); the middle button; an unmount of the folder shown.
+
+## Task 4: The sidebar, tabs, split, and what is remembered
+
+Decisions
+- **What was one per window is the pane's now**: `Pane::{id, scroll, asked, counting, filtering, starting}`. `Pane::id()` lives as long as the pane; the worker, egui's ids and the tabs' row go by it, so a pane keeps its scroll position through tab changes, reordering and unsplitting.
+- **The focus.** `App::focus_pressed` runs before the keys: any press in a pane gives it the focus, the side buttons too, unless a menu lies over it. A command from a pane without a press (a header reached with Tab) also focuses it first. `Area::keys` tells `items::interact` whether the pane has the keys. Changing pane or tab closes the path field and takes the keyboard from a text field.
+- **Each pane keeps its own filter field, shown while its filter is on**, also without the focus. If the field went with the focus, the press that brings the focus back would move the rows under the pointer. Only the focused pane's takes Ctrl+I and Escape.
+- **Split** leaves the focus where it is, so F3 twice changes nothing. The two panes are equal halves: the line between them is not dragged.
+- **Listing.** Only the panes of the active tab are watched; every pane of a tab is read again when the tab is shown, and keeps what it had meanwhile. A listing goes to every pane that shows the place, in any tab. A folder that goes away moves every pane that showed it.
+- **The worker's queue** (in place of `coalesce`): `Req::List(pane, place)` replaces that pane's earlier one only, `Req::Count(pane, dirs)` lasts until that pane's next `List`, one listing serves all panes waiting for the place, and `Locate` and `Bookmarks` are each done. A request that must not be dropped joins those two in `Queue::add`.
+- **Launch**: a tab a path, the first one shown. `Req::Locate` (in place of a `Find` with an empty text) asks what each is.
+- **Bookmarks** are changed by path, not by index, since another program may have written the file. The sidebar is read again at start, after a change, and when the window gets the focus. A rename is kept when the field is left by a click elsewhere; Escape gives it up. A failure is said in the status row.
+- **Remembered.** `Saver` is a thread of its own that writes at most once a second, and what is left when it is dropped. The session is the folder of each tab's focused pane; a split, the active tab, and places that are no folders are not kept. It is always written, and read only with `restore_session`. Closing the last tab with Ctrl+W leaves a session of that one tab.
+- Defaults the spec does not give: `restore_session` off, `thumbnail_limit_mb` 100, the sidebar 180 px.
+- Ctrl+W in a text field deletes a word (egui's), and closes no tab. A crumb's ▸ stands between two crumbs, so the last crumb has none: its folders are in the view. The menu lists hidden folders when the pane shows them.
+- Open in new tab, Open in the other pane and Ctrl+D take one selected folder; with anything else selected Ctrl+D adds the folder shown.
+
+Interfaces beyond the plan, or changed
+- `Tabs::new(place, look)`; `Tabs::{shown, shown_mut}` (the active tab); `Tab::pane()`. `pane::Look { view, zoom, hidden, folders_first }` is what new panes begin with (`Settings::look()`); `Pane::with(place, look)`, and `Pane::new` is for tests. Task 19 has to hand a changed look to `Tabs`.
+- `Settings::{load, save}(config)` and `State::{load, save}(state)` take the folder they are in, so that tests have their own. `Settings::print_over(old)` is what keeps unknown keys and comments. `State::default()` has the sidebar shown.
+- `App::with(ctx, roots, launch)`; `App::state` is what to change for something remembered, and `App::remember` notices it after each frame. `App::list(which)` reads panes of the active tab.
+- `Cmd` also has `OpenTab(Place)`, `CloseTabAt`, `MoveTab`, `OpenInOther`, `RenameBookmark`, `EditBookmarks(worker::Edit)`, `ListFolders`.
+- `Scroll` moved to `pane.rs`; `items::interact` and `list::show` no longer take it.
+- `rustop-common`, published: `dialog::files::{Roots, Sidebar, sidebar, bookmark, edit_bookmarks, nearest, place_row, section_title}`, `places::{rename_bookmark, move_bookmark}`. `crumbs` has a third argument, called for each arrow; the picker passes `None`.
+- The `Window` of `ui/mod.rs`'s tests has `click(label, button, modifiers)`, `find(label)` (by what a screen reader is told), `tabs()`, `size` and `asked` (viewport commands).
+
+Limits
+- In a split narrower than about 700 px the list's later cells are cut off (Task 5's columns).
+- A folder that is gone when a session is restored is a tab with its error.
+- A mount that appears while the window keeps the focus is not in Devices until the focus comes back (Task 16).
+
+Not checked: a real mounted device in the sidebar; dragging a bookmark while the sidebar is scrolled; more than eight tabs on screen; the wheel over the tabs.
