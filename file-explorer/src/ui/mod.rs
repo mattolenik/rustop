@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Event, Key, PointerButton, Stroke, vec2};
+use eframe::egui::{self, Event, PointerButton, Stroke, vec2};
 use rustop_common::dialog::files::{PathField, part};
 use rustop_common::{MARGIN, cur};
 
@@ -72,6 +72,8 @@ impl App {
     }
 
     fn with(ctx: egui::Context, home: PathBuf, launch: Launch) -> App {
+        // Ctrl with +, − and 0 are the icons' size, not egui's zoom of the whole window.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let (requests, replies) = worker::spawn(ctx.clone());
         // shortcut: only the first path is shown, the others are for the tabs of Task 4.
         let path = launch.paths.into_iter().next();
@@ -253,17 +255,21 @@ impl App {
         if egui::Popup::is_any_open(&self.ctx) {
             return;
         }
-        // A text field being typed in, or a button reached with Tab, keeps the plain keys.
+        // A text field being typed in, or a button reached with Tab, has keys of its own.
         let held = self.ctx.memory(|m| m.focused().is_some());
+        let typing = self.ctx.text_edit_focused();
         let (mut cmds, mut path) = (Vec::new(), None);
         self.ctx.input_mut(|i| {
             cmds.extend(i.pointer.button_pressed(PointerButton::Extra1).then_some(Cmd::Back));
             cmds.extend(i.pointer.button_pressed(PointerButton::Extra2).then_some(Cmd::Forward));
             i.events.retain(|event| match event {
-                Event::Key { key, pressed: true, repeat: false, modifiers, .. } => {
-                    let theirs = held && !modifiers.ctrl && !modifiers.alt && !matches!(key, Key::Escape | Key::F5);
-                    cmds.extend(cmd::for_key(*key, *modifiers).filter(|_| !theirs));
-                    true
+                Event::Key { key, pressed: true, repeat, modifiers, .. } => {
+                    let theirs = held && cmd::for_widget(*key, *modifiers, typing);
+                    let Some(cmd) = cmd::for_key(*key, *modifiers).filter(|_| !theirs) else { return true };
+                    // Not again while the key is held down.
+                    cmds.extend((!repeat).then_some(cmd));
+                    // A key that is a command is nothing else: no widget drawn after this sees it.
+                    false
                 }
                 // No name has a `/` in it and few start with `~`: typed in the view, they begin a path.
                 Event::Text(text) if !held && path.is_none() && text.starts_with(['/', '~']) => {
@@ -319,6 +325,13 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.frame(ui);
+    }
+}
+
+impl App {
+    /// One frame: the worker's answers, the keys, and the window drawn.
+    fn frame(&mut self, ui: &mut egui::Ui) {
         self.receive();
         self.keys();
         let t = cur();
@@ -344,12 +357,14 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::{Key, Modifiers};
     use std::fs;
 
     /// A window without a screen, in a home of its own with `sub/` (`deep/`, `f.txt`, `.dot`) and `a.txt`.
     struct Window {
         app: App,
         home: PathBuf,
+        time: f64,
     }
 
     impl Drop for Window {
@@ -367,7 +382,7 @@ mod tests {
                 fs::write(home.join(file), "").unwrap();
             }
             let launch = crate::args::parse(args.iter().map(OsString::from), &home);
-            let mut window = Window { app: App::with(egui::Context::default(), home.clone(), launch), home };
+            let mut window = Window { app: App::with(egui::Context::default(), home.clone(), launch), home, time: 0.0 };
             window.settle();
             window
         }
@@ -392,6 +407,24 @@ mod tests {
         fn run(&mut self, cmd: Cmd) {
             self.app.run(cmd);
             self.settle();
+        }
+
+        /// A frame of the window, 900 × 500, with these events in it.
+        fn draw(&mut self, mut events: Vec<Event>, modifiers: Modifiers) {
+            events.insert(0, Event::ModifiersChanged(modifiers));
+            self.time += 0.05;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 500.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+            let (ctx, app) = (self.app.ctx.clone(), &mut self.app);
+            ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear(); // epaint insists they are handled
+        }
+
+        /// A key pressed and let go, and the window drawn again once the worker has answered.
+        fn press(&mut self, modifiers: Modifiers, key: Key) {
+            let events = [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+            self.draw(events.to_vec(), modifiers);
+            self.settle();
+            self.draw(Vec::new(), Modifiers::NONE);
         }
 
         /// The folder shown, from home on, and the names selected in it.
@@ -473,5 +506,52 @@ mod tests {
         assert_eq!((w.app.pane.sort().key, w.app.pane.sort().descending), (crate::order::SortKey::Size, true));
         w.run(Cmd::Escape);
         assert!(w.app.pane.selected().is_empty());
+    }
+
+    #[test]
+    fn a_key_is_a_command_or_the_field_s_and_never_both() {
+        const NONE: Modifiers = Modifiers::NONE;
+        // As winit sends Ctrl on Linux, which is what egui's own shortcuts go by.
+        const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        const ALT: Modifiers = Modifiers::ALT;
+        let mut w = Window::new("keys", &["sub"]);
+        let zoom = |w: &Window| (w.app.pane.zoom, w.app.ctx.zoom_factor());
+        let text = |w: &Window| w.app.location.as_ref().map(|path| path.text.clone());
+
+        // Nothing has the keyboard: a key is its command, and egui's own zoom stays out of it.
+        w.press(ALT, Key::ArrowUp);
+        assert_eq!(w.shown(), at("", &["sub"]));
+        w.press(CTRL, Key::H);
+        assert!(w.app.pane.hidden());
+        w.press(NONE, Key::Backspace);
+        assert_eq!(w.shown(), at("sub", &[]));
+        w.press(CTRL, Key::Plus);
+        w.press(CTRL, Key::Equals);
+        assert_eq!(zoom(&w), (pane::ZOOM + 2, 1.0));
+        w.press(CTRL, Key::Minus);
+        assert_eq!(zoom(&w), (pane::ZOOM + 1, 1.0));
+        w.press(CTRL, Key::Num0);
+        assert_eq!(zoom(&w), (pane::ZOOM, 1.0));
+
+        // The path field has the keys it edits with: each takes a character, and does nothing else.
+        w.press(CTRL, Key::L);
+        let whole = text(&w).unwrap();
+        assert!(whole.ends_with("/sub/"));
+        w.press(CTRL, Key::H);
+        w.press(NONE, Key::Backspace);
+        assert_eq!((text(&w).as_deref(), w.app.pane.hidden(), w.shown()), (Some(&whole[..whole.len() - 2]), true, at("sub", &[])));
+        // Every other key is its command there too, and the field does not get it as well.
+        w.press(CTRL, Key::Plus);
+        assert_eq!((text(&w).as_deref(), zoom(&w)), (Some(&whole[..whole.len() - 2]), (pane::ZOOM + 1, 1.0)));
+        w.press(ALT, Key::ArrowRight); // Forward, and no word to the right
+        assert_eq!((text(&w), w.shown()), (None, at("", &[])));
+
+        // Escape goes back one level at a time: the field, then the selection.
+        w.app.pane.click(0, Default::default());
+        w.press(CTRL, Key::L);
+        w.press(NONE, Key::Escape);
+        assert_eq!((text(&w), w.shown()), (None, at("", &["sub"])));
+        w.press(NONE, Key::Escape);
+        assert_eq!(w.shown(), at("", &[]));
     }
 }

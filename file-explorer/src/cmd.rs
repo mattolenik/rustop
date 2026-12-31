@@ -63,9 +63,48 @@ pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
     })
 }
 
+/// Whether a key is the widget's that has the keyboard, and so no command. A button reached with
+/// Tab has the keys without Ctrl or Alt; a text field (`typing`) also has the Ctrl keys that egui's
+/// fields edit with. Escape and the function keys are never a widget's.
+pub fn for_widget(key: Key, mods: Modifiers, typing: bool) -> bool {
+    use Key::*;
+    if key == Escape || (F1..=F35).contains(&key) || mods.alt {
+        return false;
+    }
+    let edits = matches!(key, A | C | H | K | U | V | W | X | Y | Z | ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Home | End | Backspace | Delete);
+    !mods.ctrl || (typing && edits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_widget_s_keys() {
+        const NONE: Modifiers = Modifiers::NONE;
+        const CTRL: Modifiers = Modifiers::CTRL;
+        const ALT: Modifiers = Modifiers::ALT;
+        // (the key, a text field's own, a focused button's own)
+        for (key, mods, field, button) in [
+            (Key::Backspace, NONE, true, true),
+            (Key::Enter, NONE, true, true),
+            (Key::A, Modifiers::SHIFT, true, true),
+            (Key::H, CTRL, true, false), // deletes a character in a field
+            (Key::A, CTRL, true, false),
+            (Key::Z, CTRL | Modifiers::SHIFT, true, false),
+            (Key::ArrowLeft, CTRL, true, false),
+            (Key::L, CTRL, false, false),
+            (Key::Num0, CTRL, false, false),
+            (Key::Plus, CTRL, false, false),
+            (Key::ArrowLeft, ALT, false, false), // a word to egui, Back here
+            (Key::Home, ALT, false, false),
+            (Key::Escape, NONE, false, false),
+            (Key::F5, NONE, false, false),
+            (Key::F2, NONE, false, false),
+        ] {
+            assert_eq!((for_widget(key, mods, true), for_widget(key, mods, false)), (field, button), "{key:?} {mods:?}");
+        }
+    }
 
     #[test]
     fn the_keys() {
