@@ -8,6 +8,7 @@ mod clip;
 mod grid;
 mod items;
 mod jobs;
+mod keys;
 mod list;
 mod menu;
 mod preview;
@@ -106,6 +107,8 @@ pub struct App {
     /// Tells of changes in the folders shown, which are then read again.
     watcher: Watcher,
     changed: Receiver<PathBuf>,
+    /// The keys that wait for their turn.
+    keys: keys::Keys,
     /// While it covers the window.
     quick: Option<quicklook::QuickLook>,
     /// The search field, and what the searches find.
@@ -265,7 +268,7 @@ impl App {
         });
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache.clone(), &settings));
         let trash_home = trash::Roots::of(&roots).home;
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default() };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, keys: Default::default(), quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default() };
         app.ask(Req::Sidebar); // first: a folder can take long
         app.ask(Req::InTrash);
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
@@ -581,7 +584,10 @@ impl App {
 
     /// The pane with the focus shows another place.
     fn arrived(&mut self) {
-        (self.location, self.said) = (None, None);
+        self.said = None;
+        if self.location.take().is_some() {
+            sheets::unfocus(&self.ctx); // it was the field's
+        }
         if !matches!(self.tabs.pane().place(), Place::Search { .. }) {
             self.field = Default::default();
         }
@@ -593,9 +599,7 @@ impl App {
     fn elsewhere(&mut self) {
         self.location = None;
         self.leave_field();
-        if let Some(widget) = self.ctx.memory(|m| m.focused()) {
-            self.ctx.memory_mut(|m| m.surrender_focus(widget));
-        }
+        sheets::unfocus(&self.ctx);
     }
 
     /// Other panes are shown: what they list may be old, since only those shown are watched.
@@ -1083,6 +1087,7 @@ impl eframe::App for App {
         if let Some(dnd) = &mut self.drags.dnd {
             dnd.raw_input(i);
         }
+        self.in_order(&mut i.events);
     }
 
     // Before each frame, and all there is while the window is hidden: a job that ends then, and the window being closed,
@@ -1199,7 +1204,11 @@ impl App {
         self.drags_end();
         self.icons.thumbs.frame_done();
         self.remember();
+        self.leave_given_names();
         self.names_frame_ends();
+        if self.keys_left() {
+            self.ctx.request_repaint();
+        }
         self.keep_ordered(); // a command of this frame may have asked for another order
         // The field was left in this frame, or the drag ended in it. (While the window closes nothing is shown any more.)
         if !self.session.found.is_empty() && self.sheet.is_none() && !self.types() && !self.drags.busy() && !self.closing {

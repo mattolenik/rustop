@@ -68,12 +68,18 @@ fn keyboard_id() -> Id {
 /// still the field's.
 fn frame_ends(ctx: &egui::Context) {
     let focused = ctx.memory(|m| m.focused()).filter(|_| ctx.input(|i| i.focused));
-    ctx.data_mut(|d| d.insert_temp(keyboard_id(), focused));
+    let new = focused != keyboard_before(ctx);
+    ctx.data_mut(|d| d.insert_temp(keyboard_id(), (focused, new)));
+}
+
+/// Whether a widget has got the keyboard only in the frame before.
+pub(super) fn keyboard_is_new(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<(Option<Id>, bool)>(keyboard_id())).is_some_and(|(focused, new)| new && focused.is_some())
 }
 
 /// The widget that had the keyboard when this frame's events came.
 fn keyboard_before(ctx: &egui::Context) -> Option<Id> {
-    ctx.data(|d| d.get_temp::<Option<Id>>(keyboard_id())).flatten()
+    ctx.data(|d| d.get_temp::<(Option<Id>, bool)>(keyboard_id())).and_then(|(focused, _)| focused)
 }
 
 /// Whether a press is in the field: in what is seen of it. Columns are scrolled sideways, and a field's end can lie
@@ -269,7 +275,7 @@ impl App {
     }
 
     /// The name whose field this is, if it is the field of one.
-    fn name_of(&mut self, field: Id) -> Option<&mut Option<Renaming>> {
+    pub(super) fn name_of(&mut self, field: Id) -> Option<&mut Option<Renaming>> {
         if field == sidebar::field_id() {
             return Some(&mut self.sidebar.renaming);
         }

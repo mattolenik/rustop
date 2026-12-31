@@ -210,7 +210,7 @@ pub fn show(ui: &mut egui::Ui, items: &[MenuItem], cmds: &mut Vec<Cmd>) {
         };
         // Reached with an arrow, in a menu that is scrolled.
         if response.gained_focus() {
-            response.scroll_to_me(None);
+            response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none()); // animated, the next arrow would find it on its way
         }
         if let Some(cmd) = cmd.filter(|_| response.clicked()) {
             cmds.push(cmd.clone());

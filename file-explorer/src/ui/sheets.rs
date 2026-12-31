@@ -75,7 +75,7 @@ fn pressed(ui: &egui::Ui, key: Key) -> bool {
 }
 
 /// Whatever has the keyboard lets go of it.
-fn unfocus(ctx: &egui::Context) {
+pub fn unfocus(ctx: &egui::Context) {
     if let Some(widget) = ctx.memory(|m| m.focused()) {
         ctx.memory_mut(|m| m.surrender_focus(widget));
     }
