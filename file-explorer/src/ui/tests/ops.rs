@@ -25,6 +25,18 @@ fn until(w: &mut Window, what: &str, met: impl Fn(&App) -> bool) {
     panic!("never: {what}; {:?} {:?}", listed(&w.app), w.app.said);
 }
 
+/// A moment passes: a sheet that has just come takes no answer before that.
+fn ready(w: &mut Window) {
+    w.time += 1.0;
+    w.draw(Vec::new(), NONE);
+}
+
+/// Until a sheet is over the window, and takes answers.
+fn asks(w: &mut Window) {
+    until(w, "a sheet comes", |app| app.sheet.is_some());
+    ready(w);
+}
+
 /// Until no job runs and the folder shown has these names, in this order.
 fn lists(w: &mut Window, names: &[&str]) {
     until(w, &format!("{names:?} listed"), |app| app.running() == 0 && listed(app) == names);
@@ -254,6 +266,13 @@ fn duplicates_links_the_trash_and_deleting() {
     w.press(CTRL_SHIFT, Key::D);
     lists(&mut w, &["deep", "f copy.txt", "f.txt"]);
     assert_eq!((w.shown(), said(&w)), (at("sub", &["f copy.txt"]), "Copied f.txt"));
+    // The status row ends in "Undo" while it says so, which takes the copy back; what it says then has none.
+    w.click("Undo", PointerButton::Primary, NONE);
+    lists(&mut w, &["deep", "f.txt"]);
+    assert_eq!((in_trash(&w), said(&w)), (vec!["f copy.txt".to_string()], "Undo: Moved f copy.txt to Trash"));
+    assert_eq!(w.find("Undo"), None);
+    w.press(CTRL_SHIFT, Key::Z);
+    lists(&mut w, &["deep", "f copy.txt", "f.txt"]);
     select(&mut w, &["deep", "f.txt"]);
     w.run(Cmd::MakeLink);
     lists(&mut w, &["deep", "deep link", "f copy.txt", "f link.txt", "f.txt"]);
@@ -276,20 +295,36 @@ fn duplicates_links_the_trash_and_deleting() {
     select(&mut w, &["f copy.txt"]);
     w.press(NONE, Key::Delete);
     assert_eq!(sheet(&w).as_deref(), Some("Move “f copy.txt” to Trash?"));
+    // In its first moment a sheet takes no answer: not an Enter or a click that was on its way to what was there before.
+    w.press(NONE, Key::Enter);
+    w.press(NONE, Key::Escape);
+    let yes = w.find("Move to Trash").unwrap().center();
+    w.button(yes, PointerButton::Primary, true, NONE);
+    w.button(yes, PointerButton::Primary, false, NONE);
+    assert_eq!((sheet(&w).is_some(), w.app.running()), (true, 0));
+    ready(&mut w);
     w.press(NONE, Key::Escape);
     assert_eq!((sheet(&w), w.app.running(), w.shown()), (None, 0, at("sub", &["f copy.txt"])));
     w.press(NONE, Key::Delete);
+    ready(&mut w);
     w.press(NONE, Key::Enter);
     lists(&mut w, &["deep", "f.txt"]);
 
     // Shift+Delete is for good, always asked first, with the count; and it is not undone.
     select(&mut w, &["deep", "f.txt"]);
     w.press(SHIFT, Key::Delete);
+    ready(&mut w);
     assert_eq!(sheet(&w).as_deref(), Some("Delete 2 items for good? This cannot be undone."));
     w.click("Cancel", PointerButton::Primary, NONE);
     assert_eq!((sheet(&w), listed(&w.app).len()), (None, 2));
+    // Enter gives it up: what cannot be taken back is never the outlined button.
+    w.press(SHIFT, Key::Delete);
+    ready(&mut w);
+    w.press(NONE, Key::Enter);
+    assert_eq!((sheet(&w), w.app.running(), w.home.join("sub/deep").is_dir(), w.home.join("sub/f.txt").is_file()), (None, 0, true, true));
     let undo = w.app.undo.len();
     w.press(SHIFT, Key::Delete);
+    ready(&mut w);
     w.click("Delete", PointerButton::Primary, NONE);
     lists(&mut w, &[]);
     assert_eq!((in_trash(&w).len(), w.app.undo.len(), said(&w)), (3, undo, "Deleted 2 items"));
@@ -310,7 +345,7 @@ fn under_a_sheet_nothing_takes_a_key_or_a_click() {
     w.press(SHIFT, Key::Delete); // the field's own key
     assert_eq!(sheet(&w), None);
     w.app.run(Cmd::Delete);
-    w.draw(Vec::new(), NONE);
+    ready(&mut w);
     assert!(sheet(&w).is_some());
     w.type_text("x");
     w.press(NONE, Key::Backspace); // Back, or a letter less
@@ -329,6 +364,15 @@ fn under_a_sheet_nothing_takes_a_key_or_a_click() {
     w.press(NONE, Key::Tab);
     w.press(NONE, Key::Enter);
     assert_eq!((sheet(&w), w.home.join("sub/f.txt").is_file(), w.app.running()), (None, true, 0), "the second one is Cancel");
+
+    // A file where a folder is, or the other way round: Replace cannot be, and is not offered.
+    fs::write(w.home.join("deep"), "a file of that name").unwrap();
+    w.app.start(Op::Copy(vec![(w.home.join("deep"), w.home.join("sub/deep"))]));
+    asks(&mut w);
+    assert!(w.find("Keep both").is_some() && w.find("Skip").is_some() && w.find("Replace").is_none() && w.find("Merge").is_none(), "{:?}", w.labels);
+    w.press(NONE, Key::Enter);
+    ends(&mut w);
+    assert!(w.home.join("sub/deep").is_dir());
 }
 
 /// A window with two panes: Home, with the focus, and `sub` beside it; `a.txt` is in both.
@@ -348,7 +392,10 @@ fn two_panes(tag: &str) -> Window {
 fn a_name_that_is_taken_is_asked_about() {
     let mut w = two_panes("conflict");
     let there = |w: &Window| fs::read_to_string(w.home.join("sub/a.txt")).unwrap();
-    let asks = |w: &mut Window| until(w, "the job asks", |app| matches!(&app.sheet, Some(Sheet::Asked(asked)) if asked.sides.is_some()));
+    let asks = |w: &mut Window| {
+        until(w, "the job asks", |app| matches!(&app.sheet, Some(Sheet::Asked(asked)) if asked.sides.is_some()));
+        ready(w);
+    };
     select(&mut w, &["a.txt"]);
     w.run(Cmd::CopyToOther);
     asks(&mut w);
@@ -430,12 +477,12 @@ fn what_fails_is_asked_about_and_what_is_left_out_stays_in_the_strip() {
     until(&mut w, "c.txt is listed", |app| app.tabs.pane().entries().len() == 3);
     select(&mut w, &["c.txt"]);
     w.run(Cmd::CopyToOther);
-    until(&mut w, "the job asks", |app| app.sheet.is_some());
+    asks(&mut w);
     assert_eq!(sheet(&w).as_deref(), Some("Copying c.txt stopped at “c.txt”"));
     assert!(w.find("Retry").is_some() && w.find("Replace").is_none(), "{:?}", w.labels);
     // Enter tries again, which fails again; with the folder put right it goes through.
     w.press(NONE, Key::Enter);
-    until(&mut w, "it asks again", |app| app.sheet.is_some());
+    asks(&mut w);
     fs::set_permissions(w.home.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();
     w.press(NONE, Key::Enter);
     ends(&mut w);
@@ -447,7 +494,7 @@ fn what_fails_is_asked_about_and_what_is_left_out_stays_in_the_strip() {
     until(&mut w, "d.txt is listed", |app| app.tabs.pane().entries().len() == 4);
     select(&mut w, &["d.txt"]);
     w.run(Cmd::CopyToOther);
-    until(&mut w, "the job asks", |app| app.sheet.is_some());
+    asks(&mut w);
     w.click("Skip", PointerButton::Primary, NONE);
     ends(&mut w);
     fs::set_permissions(w.home.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -537,7 +584,7 @@ fn an_undo_never_deletes_and_what_has_no_trash_is_asked_about() {
     // The user's own Delete key is asked about: Enter skips, and only "Delete for good" deletes.
     select(&mut w, &["a copy.txt"]);
     w.press(NONE, Key::Delete);
-    until(&mut w, "the job asks", |app| app.sheet.is_some());
+    asks(&mut w);
     assert_eq!(sheet(&w).as_deref(), Some("“a copy.txt” can't be moved to the Trash"));
     assert!(w.find("Delete for good").is_some());
     w.press(NONE, Key::Enter);
@@ -546,7 +593,7 @@ fn an_undo_never_deletes_and_what_has_no_trash_is_asked_about() {
     w.click("Dismiss", PointerButton::Primary, NONE);
     select(&mut w, &["a copy.txt"]);
     w.press(NONE, Key::Delete);
-    until(&mut w, "the job asks", |app| app.sheet.is_some());
+    asks(&mut w);
     w.click("Delete for good", PointerButton::Primary, NONE);
     lists(&mut w, &["a.txt"]);
     assert_eq!((w.app.jobs.len(), w.app.undo.len()), (0, 0));
@@ -569,20 +616,23 @@ fn closing_while_jobs_run_asks_first() {
     // A job that waits to be answered runs for as long as it takes.
     select(&mut w, &["a.txt"]);
     w.run(Cmd::CopyToOther);
-    until(&mut w, "the job asks", |app| app.sheet.is_some());
+    asks(&mut w);
     close(&mut w);
     let stop = "1 operation is still running Stopped, each leaves what it has done so far.";
     assert_eq!((sheet(&w).as_deref(), &w.asked[..]), (Some(stop), &[ViewportCommand::CancelClose][..]));
     // Enter keeps working: the job still asks, and still runs.
+    ready(&mut w);
     w.press(NONE, Key::Enter);
     assert_eq!((sheet(&w).as_deref(), w.app.running(), w.app.closing), (Some("“a.txt” is already in “sub”"), 1, false));
     // Ctrl+Q and the last tab's Ctrl+W ask the same; under the job's sheet the keys do nothing, so by the command.
     w.app.run(Cmd::CloseTab);
-    w.draw(Vec::new(), NONE);
+    ready(&mut w);
     assert_eq!((sheet(&w).as_deref(), w.asked.contains(&ViewportCommand::Close)), (Some(stop), false));
     assert!(w.find("Keep working").is_some());
     // Stopped, the job ends having replaced nothing, and only then the window closes.
     w.click("Stop them and close", PointerButton::Primary, NONE);
+    // No job begins while the window waits for the others to stop.
+    assert_eq!(w.app.start(Op::NewFolder(w.home.join("too late"))), 0);
     let mut closed = w.asked.contains(&ViewportCommand::Close);
     for _ in 0..1000 {
         if closed {
@@ -594,7 +644,7 @@ fn closing_while_jobs_run_asks_first() {
         closed = w.asked.contains(&ViewportCommand::Close);
     }
     assert!(closed, "it closes once the jobs have ended");
-    assert_eq!((w.app.running(), fs::read_to_string(w.home.join("sub/a.txt")).unwrap().as_str()), (0, "old"));
+    assert_eq!((w.app.running(), fs::read_to_string(w.home.join("sub/a.txt")).unwrap().as_str(), w.home.join("too late").exists()), (0, "old", false));
 
     // With nothing running it closes at once, and is not asked twice.
     let mut w = Window::new("closing-idle", &[]);
@@ -635,4 +685,187 @@ fn new_files_are_empty_or_a_template_s_copy() {
     w.app.run(Cmd::NewFolder);
     w.app.run(Cmd::NewFile(None));
     assert_eq!(w.app.jobs.len(), 0);
+}
+
+#[test]
+fn an_answer_for_all_the_rest_is_for_the_rest_of_its_own_kind() {
+    let mut w = two_panes("kinds");
+    // `deep` and `deep/inner` are in both, and so are `deep/listed` and `a.txt`.
+    fs::create_dir_all(w.home.join("deep/inner")).unwrap();
+    fs::create_dir_all(w.home.join("sub/deep/inner")).unwrap();
+    fs::write(w.home.join("deep/listed"), "new").unwrap();
+    let old = |w: &Window| (fs::read_to_string(w.home.join("sub/deep/listed")).unwrap(), fs::read_to_string(w.home.join("sub/a.txt")).unwrap());
+    let pairs = |w: &Window, names: &[&str]| crate::ops::into(&names.iter().map(|name| w.home.join(name)).collect::<Vec<_>>(), &w.home.join("sub"));
+
+    // "Merge, for all the rest" merges the folder in it without a question, and replaces no file: that is asked.
+    w.app.start(Op::Copy(pairs(&w, &["deep"])));
+    asks(&mut w);
+    assert_eq!(sheet(&w).as_deref(), Some("“deep” is already in “sub”"));
+    w.click("For all the rest", PointerButton::Primary, NONE);
+    w.click("Merge", PointerButton::Primary, NONE);
+    asks(&mut w);
+    assert_eq!(sheet(&w).as_deref(), Some("“listed” is already in “deep”"));
+    assert!(w.find("Replace").is_some() && w.find("Merge").is_none());
+    w.press(NONE, Key::Enter);
+    ends(&mut w);
+    assert_eq!((old(&w), sheet(&w), said(&w)), ((String::new(), "old".into()), None, "Copied deep"));
+
+    // "Replace, for all the rest" of a file replaces the files, and merges no folder: that is asked.
+    w.app.start(Op::Copy(pairs(&w, &["a.txt", "deep"])));
+    asks(&mut w);
+    assert_eq!(sheet(&w).as_deref(), Some("“a.txt” is already in “sub”"));
+    w.click("For all the rest", PointerButton::Primary, NONE);
+    w.click("Replace", PointerButton::Primary, NONE);
+    asks(&mut w);
+    assert_eq!(sheet(&w).as_deref(), Some("“deep” is already in “sub”"));
+    assert!(w.find("Merge").is_some());
+    // Skipped, nothing in it is touched; merged, the file in it is one of "all the rest" of the files.
+    w.press(NONE, Key::Enter);
+    ends(&mut w);
+    assert_eq!((old(&w), said(&w)), ((String::new(), "the new one".into()), "Copied 2 items · 1 replaced, which Undo does not bring back"));
+}
+
+#[test]
+fn a_sheet_has_none_of_the_keyboard_of_the_one_before() {
+    let mut w = two_panes("carried");
+    fs::write(w.home.join("b.txt"), "the new b").unwrap();
+    fs::write(w.home.join("sub/b.txt"), "old b").unwrap();
+    until(&mut w, "b.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    select(&mut w, &["a.txt", "b.txt"]);
+    w.run(Cmd::CopyToOther);
+    asks(&mut w);
+    // Tab to Replace: after the box, the buttons from the right.
+    w.press(NONE, Key::Tab);
+    w.press(NONE, Key::Tab);
+    // Enter, and held down.
+    let enter = |pressed| vec![Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: NONE }];
+    w.draw(enter(true), NONE);
+    until(&mut w, "the next one is asked about", |app| matches!(&app.sheet, Some(Sheet::Asked(asked)) if asked.title().contains("b.txt")));
+    assert_eq!(w.app.ctx.memory(|m| m.focused()), None);
+    ready(&mut w);
+    // The key that is still held down answers nothing here.
+    for _ in 0..3 {
+        w.draw(enter(true), NONE);
+    }
+    assert_eq!(sheet(&w).as_deref(), Some("“b.txt” is already in “sub”"));
+    w.draw(enter(false), NONE);
+    // Pressed anew, Enter is the outlined button's again, which is Skip.
+    w.press(NONE, Key::Enter);
+    ends(&mut w);
+    let there = |name: &str| fs::read_to_string(w.home.join("sub").join(name)).unwrap();
+    assert_eq!((there("a.txt").as_str(), there("b.txt").as_str()), ("the new one", "old b"));
+
+    // A job cancelled after it replaced something says both.
+    w.run(Cmd::CopyToOther);
+    asks(&mut w);
+    w.click("Replace", PointerButton::Primary, NONE);
+    asks(&mut w);
+    w.press(NONE, Key::Escape);
+    ends(&mut w);
+    assert_eq!(said(&w), "Copying 2 items was cancelled · 1 replaced, which Undo does not bring back");
+}
+
+#[test]
+fn a_sheet_over_a_name_being_typed_leaves_it_as_it_is() {
+    let mut w = two_panes("covered");
+    fs::write(w.home.join("b.txt"), "b").unwrap();
+    until(&mut w, "b.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    select(&mut w, &["b.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("hal");
+    // A job in the background asks.
+    w.app.start(Op::Copy(vec![(w.home.join("a.txt"), w.home.join("sub/a.txt"))]));
+    asks(&mut w);
+    for _ in 0..3 {
+        w.draw(Vec::new(), NONE);
+    }
+    assert_eq!((typed(&w), w.home.join("b.txt").is_file(), w.app.running()), (Some("hal.txt"), true, 1));
+    // The keys are the sheet's meanwhile, and the field has them again when it is gone.
+    w.type_text("x");
+    w.press(NONE, Key::Enter);
+    ends(&mut w);
+    assert_eq!((typed(&w), sheet(&w), w.home.join("b.txt").is_file()), (Some("hal.txt"), None, true));
+    w.type_text("f");
+    assert_eq!(typed(&w), Some("half.txt"));
+    w.press(NONE, Key::Enter);
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("half.txt").is_file());
+
+    // One with an error, too: it asks for nothing while the sheet is there.
+    select(&mut w, &["half.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("a");
+    w.press(NONE, Key::Enter);
+    assert_eq!(w.app.tabs.pane().renaming.as_ref().and_then(|renaming| renaming.error.as_deref()), Some("“a.txt” is taken"));
+    w.app.run(Cmd::Delete);
+    ready(&mut w);
+    let field = w.app.ctx.memory(|m| m.focused());
+    for _ in 0..3 {
+        w.draw(Vec::new(), NONE);
+        assert_eq!((w.app.ctx.memory(|m| m.focused()), typed(&w)), (field, Some("a.txt")));
+    }
+    assert_eq!(field, None, "nothing under the sheet has the keyboard");
+    w.press(NONE, Key::Escape);
+    w.draw(Vec::new(), NONE);
+    w.draw(Vec::new(), NONE);
+    w.type_text("b");
+    assert_eq!(typed(&w), Some("ab.txt"));
+}
+
+#[test]
+fn an_undo_that_is_given_up_is_still_to_be_undone() {
+    let mut w = two_panes("undo-kept");
+    fs::write(w.home.join("c.txt"), "c").unwrap();
+    until(&mut w, "c.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    select(&mut w, &["c.txt"]);
+    w.run(Cmd::MoveToOther);
+    ends(&mut w);
+    assert_eq!((w.home.join("sub/c.txt").is_file(), w.app.undo.len()), (true, 1));
+    // Something else is in its old place by the time it is undone: asked about, and given up.
+    fs::write(w.home.join("c.txt"), "another").unwrap();
+    w.press(CTRL, Key::Z);
+    asks(&mut w);
+    w.press(NONE, Key::Escape);
+    ends(&mut w);
+    assert_eq!((w.app.undo.len(), w.app.redo.len(), said(&w)), (1, 0, "Undo: Moving c.txt was cancelled"));
+    // With the place free it goes back, and can be done again.
+    fs::remove_file(w.home.join("c.txt")).unwrap();
+    w.press(CTRL, Key::Z);
+    until(&mut w, "it is back", |app| app.running() == 0 && app.roots.home.join("c.txt").is_file());
+    assert_eq!((w.app.undo.len(), w.app.redo.len(), w.home.join("sub/c.txt").exists()), (0, 1, false));
+
+    // A redo given up is still to be done again.
+    fs::write(w.home.join("sub/c.txt"), "another").unwrap();
+    w.press(CTRL, Key::Y);
+    asks(&mut w);
+    w.press(NONE, Key::Escape);
+    ends(&mut w);
+    assert_eq!((w.app.undo.len(), w.app.redo.len()), (0, 1));
+    w.press(CTRL, Key::Y);
+    asks(&mut w);
+    // A new operation while it still runs: nothing is to be done again after that, whatever the redo comes to.
+    w.app.start(Op::NewFolder(w.home.join("meanwhile")));
+    w.press(NONE, Key::Escape);
+    ends(&mut w);
+    assert_eq!((w.app.undo.len(), w.app.redo.len(), w.home.join("meanwhile").is_dir()), (1, 0, true));
+}
+
+#[test]
+fn a_new_operation_while_an_undo_runs_leaves_nothing_to_redo() {
+    let mut w = two_panes("outdated");
+    fs::write(w.home.join("c.txt"), "c").unwrap();
+    until(&mut w, "c.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    select(&mut w, &["c.txt"]);
+    w.run(Cmd::MoveToOther);
+    ends(&mut w);
+    fs::write(w.home.join("c.txt"), "another").unwrap();
+    // The undo waits to be answered while a folder is made.
+    w.press(CTRL, Key::Z);
+    asks(&mut w);
+    w.app.start(Op::NewFolder(w.home.join("meanwhile")));
+    w.click("Keep both", PointerButton::Primary, NONE);
+    until(&mut w, "it is back under another name", |app| app.running() == 0 && app.roots.home.join("c 2.txt").is_file());
+    // The folder can be undone; the move, which was undone before it was made, is not done again.
+    assert_eq!((w.app.undo.len(), w.app.redo.len()), (1, 0));
+    w.press(CTRL, Key::Y);
+    assert_eq!((said(&w), w.home.join("c 2.txt").is_file()), ("Nothing to redo", true));
 }

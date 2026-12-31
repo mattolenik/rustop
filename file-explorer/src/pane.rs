@@ -148,6 +148,8 @@ pub struct Renaming {
     pub job: Option<u64>,
     /// The entry whose name is changed next, once this one has its name: Tab.
     pub then: Option<PathBuf>,
+    /// A sheet lies over the field: it is left alone, and has the keyboard again when the sheet is gone.
+    pub covered: bool,
 }
 
 impl Pane {
@@ -609,9 +611,9 @@ impl Pane {
         (self.found, self.reveal, self.to_focus) = (0, false, None);
     }
 
-    /// Whether anything listed has this name, shown or not.
-    pub fn has_name(&self, name: &OsStr) -> bool {
-        self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).any(|e| e.name == name)
+    /// Whether anything listed is at this path, shown or not.
+    pub fn lists(&self, path: &Path) -> bool {
+        self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).any(|e| e.path == path)
     }
 
     /// Whether a letter typed now adds to a name being typed.
@@ -1094,5 +1096,17 @@ mod tests {
         p.set_filter("");
         timed("select all", &mut p, &mut |p| p.select_all());
         timed("selected", &mut p, &mut |p| assert_eq!(p.selected().len(), 200_000));
+    }
+
+    #[test]
+    fn what_is_listed_is_known_by_its_whole_path() {
+        let place = Place::Search { root: "/d".into(), text: "a".into(), contents: false };
+        let mut pane = Pane::new(place.clone());
+        let hidden = Entry { hidden: true, ..Entry::bare("/d/.a".into(), Kind::File) };
+        pane.loaded(&place, Ok(vec![Entry::bare("/d/one/a".into(), Kind::File), Entry::bare("/d/two/b".into(), Kind::File), hidden]));
+        assert_eq!(pane.entries().len(), 2);
+        // The one that is not shown too; and a name alone is nothing: it can be in many folders.
+        assert!(pane.lists("/d/one/a".as_ref()) && pane.lists("/d/.a".as_ref()));
+        assert!(!pane.lists("/d/two/a".as_ref()) && !pane.lists("/d/one/b".as_ref()));
     }
 }

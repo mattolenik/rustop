@@ -3,6 +3,7 @@
 use eframe::egui;
 use rustop_common::dialog::files::{bytes_text, items_text};
 
+use crate::cmd::Cmd;
 use crate::entry::Kind;
 use crate::pane::Pane;
 
@@ -30,9 +31,29 @@ pub fn text(pane: &Pane) -> String {
     format!("{all} · {} selected{size}", chosen.len())
 }
 
-/// `said` is what just happened, shown in place of the counts while it is news.
-pub fn show(ui: &egui::Ui, pane: &Pane, said: Option<&str>) {
+/// `said` is what just happened, shown in place of the counts while it is news. With `undo` it ends in
+/// "· Undo", which takes it back.
+pub fn show(ui: &mut egui::Ui, pane: &Pane, said: Option<&str>, undo: bool, cmds: &mut Vec<Cmd>) {
     let t = rustop_common::cur();
+    if let Some(said) = said.filter(|_| undo) {
+        let row = ui.max_rect().shrink2(egui::vec2(rustop_common::MARGIN, 0.0));
+        let words = |text: &str| egui::RichText::new(text).font(egui::FontId::proportional(12.0));
+        let inside = egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center));
+        ui.scope_builder(inside, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            // What happened is cut off before the button is.
+            let undo = ui.painter().layout_no_wrap(" · Undo".into(), egui::FontId::proportional(12.0), t.text).size().x;
+            ui.scope(|ui| {
+                ui.set_max_width((row.width() - undo).max(0.0));
+                ui.add(egui::Label::new(words(said).color(t.text)).truncate());
+            });
+            ui.label(words(" · ").color(t.dim));
+            if ui.add(egui::Link::new(words("Undo").color(t.accent))).clicked() {
+                cmds.push(Cmd::Undo);
+            }
+        });
+        return;
+    }
     let at = ui.max_rect().left_center() + egui::vec2(rustop_common::MARGIN, 0.0);
     let (text, ink) = said.map_or_else(|| (text(pane), t.subtle), |said| (said.to_owned(), t.text));
     rustop_common::clipped(ui, at, ui.max_rect().width() - 2.0 * rustop_common::MARGIN, &text, 12.0, ink);

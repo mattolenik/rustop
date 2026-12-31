@@ -42,17 +42,21 @@ fn newer(sides: Option<[Option<Side>; 2]>) -> Option<usize> {
     }
 }
 
-/// The answer, and whether it is for all the rest.
-pub fn show(ui: &mut egui::Ui, asked: &mut Asked) -> Option<(Answer, bool)> {
+/// The answer, and whether it is for all the rest. Nothing is an answer until the sheet is `ready`.
+pub fn show(ui: &mut egui::Ui, asked: &mut Asked, ready: bool) -> Option<(Answer, bool)> {
     let t = cur();
     let title = asked.title();
     let (labels, answers, outlined): (&[&str], &[Answer], usize) = match &asked.question {
-        Question::Conflict { merge, .. } => {
+        Question::Conflict { merge, mixed, .. } => {
             super::head(ui, Icon::Question, &title);
             sides(ui, asked.sides);
             if *merge {
                 super::note(ui, "Both are folders. Merged, what is in the one goes into the other, and what is in both is asked about.", t.subtle);
                 (&["Cancel", "Keep both", "Skip", "Merge"], &[Answer::Cancel, Answer::KeepBoth, Answer::Skip, Answer::Replace], 2)
+            } else if *mixed {
+                // Replace is not offered: the job would only leave the thing out.
+                super::note(ui, "One is a folder and the other is not: neither can take the other's place.", t.subtle);
+                (&["Cancel", "Keep both", "Skip"], &[Answer::Cancel, Answer::KeepBoth, Answer::Skip], 2)
             } else {
                 (&["Cancel", "Keep both", "Skip", "Replace"], &[Answer::Cancel, Answer::KeepBoth, Answer::Skip, Answer::Replace], 2)
             }
@@ -71,7 +75,7 @@ pub fn show(ui: &mut egui::Ui, asked: &mut Asked) -> Option<(Answer, bool)> {
     };
     ui.add_space(8.0);
     ui.checkbox(&mut asked.for_all, "For all the rest");
-    super::buttons(ui, labels, outlined).map(|pressed| (answers[pressed], asked.for_all))
+    super::buttons(ui, labels, outlined, ready).map(|pressed| (answers[pressed], asked.for_all))
 }
 
 /// The size and the date of both, with the newer one marked.
@@ -116,7 +120,7 @@ mod tests {
     #[test]
     fn the_question_in_a_line() {
         let asked = |question| Asked { job: 1, title: "Copying 3 items".into(), question, for_all: false, sides: None }.title();
-        assert_eq!(asked(Question::Conflict { from: "/a/x.txt".into(), to: "/b/in here/x.txt".into(), merge: false }), "“x.txt” is already in “in here”");
+        assert_eq!(asked(Question::Conflict { from: "/a/x.txt".into(), to: "/b/in here/x.txt".into(), merge: false, mixed: false }), "“x.txt” is already in “in here”");
         assert_eq!(asked(Question::Failed { path: "/a/two\nlines".into(), error: "No".into() }), "Copying 3 items stopped at “two lines”");
         assert_eq!(asked(Question::NoTrash { path: "/a/x".into() }), "“x” can't be moved to the Trash");
     }

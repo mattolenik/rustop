@@ -100,7 +100,10 @@ pub struct Progress {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Question {
     /// Something is at `to`. `merge`: both are folders, and Replace means "put what is in it into the other".
-    Conflict { from: PathBuf, to: PathBuf, merge: bool },
+    /// `mixed`: one is a folder and the other is not, so Replace cannot be: answered with it, the thing is left out.
+    /// An answer "for all the rest" is for the rest of its own kind: one for merging never replaces a file, and
+    /// one for files never merges folders.
+    Conflict { from: PathBuf, to: PathBuf, merge: bool, mixed: bool },
     /// Retry, Skip or Cancel.
     Failed { path: PathBuf, error: String },
     /// Its file system has no Trash: Delete (for good), Skip or Cancel.

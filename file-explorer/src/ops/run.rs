@@ -15,7 +15,7 @@ use crate::{archive, names, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
-    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), inside: 0, whole: true, for_all: [None; 3], totals: None };
+    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), inside: 0, whole: true, for_all: [None; 4], totals: None };
     let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();
     match op {
         Op::Copy(pairs) => {
@@ -135,16 +135,18 @@ struct Run<'a> {
     /// Whether everything so far got to its place.
     whole: bool,
     /// The answers given "for all the rest", by `kind`.
-    for_all: [Option<Answer>; 3],
+    for_all: [Option<Answer>; 4],
     /// The count, when it is done.
     totals: Option<Receiver<(u64, u64)>>,
 }
 
 fn kind(q: &Question) -> usize {
     match q {
-        Question::Conflict { .. } => 0,
+        Question::Conflict { merge: false, .. } => 0,
         Question::Failed { .. } => 1,
         Question::NoTrash { .. } => 2,
+        // Its own: "merge them all" says nothing about the files in them, nor "replace them all" about folders.
+        Question::Conflict { merge: true, .. } => 3,
     }
 }
 
@@ -292,10 +294,12 @@ impl Run<'_> {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists && way == Way::Fresh => {
                     let onto = to.symlink_metadata().is_ok_and(|m| m.is_dir());
                     let merge = self.how != How::Link && folder && onto;
-                    match self.ask(Question::Conflict { from: from.into(), to: to.clone(), merge }) {
+                    // Replacing is one rename, which takes no folder away.
+                    let mixed = !merge && (onto || (folder && self.how != How::Link));
+                    match self.ask(Question::Conflict { from: from.into(), to: to.clone(), merge, mixed }) {
                         Answer::Replace if merge => way = Way::Merge,
-                        // Replacing is one rename, which takes no folder away. An answer for all gets here too.
-                        Answer::Replace if onto || (folder && self.how != How::Link) => {
+                        // An answer for all gets here too.
+                        Answer::Replace if mixed => {
                             self.skip(from, "a folder and a file can't replace each other".into());
                             return None;
                         }

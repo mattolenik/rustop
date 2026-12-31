@@ -58,6 +58,10 @@ pub struct Row {
     samples: VecDeque<(Instant, u64)>,
     /// How it ended, if with anything left out or refused: it stays to say so, until dismissed.
     ended: Option<Ended>,
+    /// Of an undo or a redo: the operation itself, which goes back on its stack if it is given up before it did anything.
+    again: Option<Op>,
+    /// A new operation began while this one ran: what would do an undo again is no longer kept.
+    outdated: bool,
 }
 
 struct Ended {
@@ -78,16 +82,24 @@ impl App {
     }
 
     fn begin(&mut self, op: Op, whose: Whose) -> u64 {
+        // None begins while the window waits for the others to stop: it would hold the window, and nobody would
+        // see what it asks. 0 is no job's id.
+        if self.closing {
+            return 0;
+        }
         if whose == Whose::New {
             self.redo.clear();
+            // Nor does an undo that still runs put anything there when it ends.
+            self.jobs.iter_mut().for_each(|row| row.outdated = true);
         }
+        let again = (whose != Whose::New).then(|| op.clone());
         let (past, trashes) = (op.past(), matches!(op, Op::Trash(_)));
         let makes = matches!(op, Op::Copy(_) | Op::Move(_) | Op::Link(_) | Op::Restore(_));
         let ctx = self.ctx.clone();
         // The trashes are looked up for each job: what is mounted changes.
         let job = ops::start(op, Env { trash: (self.trash)() }, move || ctx.request_repaint());
         let id = job.id;
-        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None });
+        self.jobs.push(Row { job, whose, past, trashes, makes, rename: false, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false });
         id
     }
 
@@ -190,16 +202,29 @@ impl App {
                 pane.select_paths(&here);
             }
         }
-        let row = &self.jobs[i];
-        let news = news(row, &done);
+        let row = &mut self.jobs[i];
+        // Cancelled or refused before it did anything, an undo is still to be undone, and a redo to be done again.
+        let nothing = done.inverse.is_none() && done.made.is_empty() && done.replaced == 0 && done.skipped.is_empty();
+        let given_up = (done.cancelled || done.refused.is_some()) && nothing;
+        let news = news(row, &done, given_up);
         if row.rename && let [made] = &done.made[..] {
             self.to_rename = Some((made.clone(), Instant::now()));
         }
         // An undo's own inverse does it again, and the other way round.
-        let stack = if row.whose == Whose::Undo { &mut self.redo } else { &mut self.undo };
-        stack.extend(done.inverse.take());
-        if stack.len() > KEPT {
-            stack.remove(0);
+        let back = row.again.take().filter(|_| given_up);
+        let (whose, outdated) = (row.whose, row.outdated);
+        let (to_undo, to_redo) = match whose {
+            Whose::Undo => (back, done.inverse.take()),
+            Whose::New | Whose::Redo => (done.inverse.take(), back),
+        };
+        // The status row offers to undo what the user just did.
+        let undoable = whose == Whose::New && to_undo.is_some();
+        // Nothing is done again once a new operation has begun.
+        for (stack, op) in [(&mut self.undo, to_undo), (&mut self.redo, to_redo.filter(|_| !outdated))] {
+            stack.extend(op);
+            if stack.len() > KEPT {
+                stack.remove(0);
+            }
         }
         // A name that could not be changed is said at its field, which is still there.
         if self.rename_ended(id, &done) {
@@ -207,6 +232,7 @@ impl App {
         } else {
             if let Some(news) = news {
                 self.say(news);
+                self.offers_undo = undoable;
             }
             if done.refused.is_some() || !done.skipped.is_empty() {
                 self.jobs[i].ended = Some(Ended { refused: done.refused, skipped: done.skipped });
@@ -220,7 +246,8 @@ impl App {
 }
 
 /// What the status row says of a job that ended; nothing of one that did nothing because the user said so.
-fn news(row: &Row, done: &Done) -> Option<String> {
+/// `given_up`: it was cancelled before it did anything.
+fn news(row: &Row, done: &Done, given_up: bool) -> Option<String> {
     let who = match row.whose {
         Whose::New => "",
         Whose::Undo => "Undo: ",
@@ -229,19 +256,22 @@ fn news(row: &Row, done: &Done) -> Option<String> {
     if let Some(refused) = &done.refused {
         return Some(format!("{who}{refused}"));
     }
-    if done.cancelled {
-        return Some(format!("{who}{} was cancelled", row.job.title));
-    }
-    // An undo that could not do all of it says what is left, and why.
-    if let (true, [(path, why), more @ ..]) = (row.whose != Whose::New, &done.skipped[..]) {
-        let what = if more.is_empty() { format!("“{}”", shown(path)) } else { format!("“{}” and {} more", shown(path), more.len()) };
-        let could_not = if row.trashes { format!("could not move {what} to Trash") } else { format!("left out {what}") };
-        return Some(format!("{}{could_not}: {why}", who.replace(": ", " ")));
-    }
-    if row.makes && done.made.is_empty() && done.skipped.is_empty() {
-        return None;
-    }
-    let mut text = format!("{who}{}", row.past);
+    let mut text = match (done.cancelled, row.whose) {
+        // shortcut: of an undo stopped half-way, the half that is done can be done again and the other half is
+        // forgotten; take what was done out of the operation and keep the rest, if that is ever missed.
+        (true, Whose::Undo) if !given_up => "Undo was cancelled part-way: what is left can no longer be undone".into(),
+        (true, Whose::Redo) if !given_up => "Redo was cancelled part-way: what is left can no longer be done again".into(),
+        (true, _) => format!("{who}{} was cancelled", row.job.title),
+        // An undo that could not do all of it says what is left, and why.
+        (false, Whose::Undo | Whose::Redo) if !done.skipped.is_empty() => {
+            let (path, why) = &done.skipped[0];
+            let what = if done.skipped.len() == 1 { format!("“{}”", shown(path)) } else { format!("“{}” and {} more", shown(path), done.skipped.len() - 1) };
+            let could_not = if row.trashes { format!("could not move {what} to Trash") } else { format!("left out {what}") };
+            return Some(format!("{}{could_not}: {why}", who.replace(": ", " ")));
+        }
+        (false, _) if row.makes && done.made.is_empty() && done.skipped.is_empty() => return None,
+        (false, _) => format!("{who}{}", row.past),
+    };
     if done.replaced > 0 {
         text += &format!(" · {} replaced, which Undo does not bring back", done.replaced);
     }
@@ -300,6 +330,11 @@ fn fraction(p: &Progress) -> Option<f32> {
 }
 
 impl Row {
+    /// What it asks the user. Not what an undo cannot trash: that is answered here, and never with Delete.
+    pub(super) fn asks(&self) -> Option<Question> {
+        self.job.question().filter(|question| self.whose == Whose::New || !matches!(question, Question::NoTrash { .. }))
+    }
+
     fn shown(&self) -> bool {
         self.ended.is_some() || self.job.paused() || self.started.elapsed() >= SOON
     }

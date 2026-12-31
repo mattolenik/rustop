@@ -27,7 +27,7 @@ fn id(pane: u64) -> Id {
 /// Gives the name of entry `i` a text field: it alone is selected, and brought into view.
 fn begin(pane: &mut Pane, i: usize) {
     let Some(e) = pane.entries().get(i) else { return };
-    let renaming = Renaming { path: e.path.clone(), text: e.name.to_string_lossy().into_owned(), error: None, fresh: true, job: None, then: None };
+    let renaming = Renaming { path: e.path.clone(), text: e.name.to_string_lossy().into_owned(), error: None, fresh: true, job: None, then: None, covered: false };
     pane.click(i, Mods::default());
     pane.renaming = Some(renaming);
     pane.scroll = Scroll::Focus;
@@ -59,9 +59,13 @@ impl App {
             pane.renaming = None;
             return go_on(pane, then);
         }
+        // shortcut: the name is what the field has, as text: of a name that is no text, the bytes it shows as � are
+        // written as that character where they are kept; edit such names by their bytes when they matter.
         let name = OsString::from(&renaming.text);
+        let to = renaming.path.with_file_name(&name);
         // By the listing, not the disk: this is the UI's thread. A name taken since then is asked about by the job.
-        let taken = || pane.has_name(&name).then(|| format!("“{}” is taken", renaming.text));
+        // By the whole path: among what a search found, a name can be in many folders.
+        let taken = || pane.lists(&to).then(|| format!("“{}” is taken", renaming.text));
         if let Some(error) = names::problem(&name).map(str::to_owned).or_else(taken) {
             pane.renaming = Some(Renaming { error: Some(error), ..renaming });
             pane.scroll = Scroll::Focus;
@@ -70,7 +74,7 @@ impl App {
         }
         let pane = pane.id();
         // A move of one pair, so it is undone like any other.
-        let job = self.start(Op::Move(vec![(renaming.path.clone(), renaming.path.with_file_name(&name))]));
+        let job = self.start(Op::Move(vec![(renaming.path.clone(), to)]));
         if let Some(pane) = self.tabs.panes_mut().find(|other| other.id() == pane) {
             pane.renaming = Some(Renaming { job: Some(job), then, ..renaming });
         }
@@ -125,10 +129,11 @@ pub fn field(ui: &mut egui::Ui, drawn: &[Drawn], pane: &mut Pane) -> Option<Cmd>
     let field = id(pane.id());
     let renaming = pane.renaming.as_mut()?;
     let waits = renaming.job.is_some();
+    let under = super::sheets::over(ui.ctx());
     let Some(d) = at else {
         // Scrolled out of view, it is left as by a click elsewhere. A new one is on its way into view,
         // and one with an error is brought back.
-        return (!renaming.fresh && renaming.error.is_none() && !waits).then_some(Cmd::Renamed(0));
+        return (!under && !renaming.fresh && renaming.error.is_none() && !waits).then_some(Cmd::Renamed(0));
     };
     let t = cur();
     // Tab is this field's: it goes on to the next name, and not to the next widget.
@@ -159,8 +164,19 @@ pub fn field(ui: &mut egui::Ui, drawn: &[Drawn], pane: &mut Pane) -> Option<Cmd>
     if response.changed() {
         renaming.error = None;
     }
+    // Under a sheet it is left alone with what is typed so far: the sheet has the keyboard, and that is no
+    // leaving of the field. It has the keyboard again when the sheet is gone.
+    if under {
+        renaming.covered = true;
+        return None;
+    }
     if let Some(error) = &renaming.error {
         said_under(ui, &response, error);
+    }
+    if std::mem::take(&mut renaming.covered) {
+        response.request_focus();
+        ui.ctx().request_repaint(); // as for a new field
+        return None;
     }
     if waits {
         return None;

@@ -6,11 +6,12 @@ mod conflict;
 
 use std::path::Path;
 
-use eframe::egui::{self, Key, Modifiers, Stroke};
+use eframe::egui::{self, Event, Key, Stroke};
 use rustop_common::dialog::frame;
 use rustop_common::{MARGIN, cur};
 
 use super::App;
+use super::jobs::Row;
 use crate::ops::{Answer, Question};
 use crate::worker::{Req, Side};
 
@@ -25,6 +26,33 @@ pub enum Sheet {
 /// A sheet's width, where the window has it, and the space around what is in it.
 const WIDTH: f32 = 460.0;
 const PAD: f32 = 16.0;
+/// For so many seconds a sheet that has just come takes no answer: the second click of a double click, or an Enter
+/// meant for the question before it, would land on it.
+const GRACE: f64 = 0.4;
+
+fn over_id() -> egui::Id {
+    egui::Id::unique("file-explorer sheet over the window")
+}
+
+/// Whether a sheet lies over the window: for what is drawn under it, which has no other way of knowing.
+pub fn over(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(over_id())).unwrap_or(false)
+}
+
+/// Whether a key was pressed, which is then nothing else's. Not one held down: it would answer the next question too.
+fn pressed(ui: &egui::Ui, key: Key) -> bool {
+    ui.input_mut(|i| {
+        let mut hit = false;
+        i.events.retain(|event| match event {
+            Event::Key { key: k, pressed: true, repeat, modifiers, .. } if *k == key && modifiers.is_none() => {
+                hit |= !repeat;
+                false
+            }
+            _ => true,
+        });
+        hit
+    })
+}
 
 /// The icon and the question of a sheet.
 fn head(ui: &mut egui::Ui, icon: frame::Icon, title: &str) {
@@ -43,19 +71,20 @@ fn note(ui: &mut egui::Ui, text: &str, ink: egui::Color32) {
 }
 
 /// The buttons of a sheet, and its keys: Escape is the first button's, which gives up; Enter is the
-/// outlined one's, unless a button that Tab reached has the keyboard, which Enter then presses.
-fn buttons(ui: &mut egui::Ui, labels: &[&str], outlined: usize) -> Option<usize> {
+/// outlined one's, unless a button that Tab reached has the keyboard, which Enter then presses. Until
+/// the sheet is `ready` none of them answers it.
+fn buttons(ui: &mut egui::Ui, labels: &[&str], outlined: usize, ready: bool) -> Option<usize> {
     ui.add_space(12.0);
     let labels: Vec<String> = labels.iter().map(|label| label.to_string()).collect();
     let clicked = frame::button_row(ui, &labels, Some(outlined), &[]);
-    let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-    if pressed(Key::Escape) {
-        return Some(0);
+    let escape = pressed(ui, Key::Escape);
+    let enter = ui.memory(|m| m.focused().is_none()) && pressed(ui, Key::Enter);
+    match (ready, escape, enter) {
+        (false, ..) => None,
+        (_, true, _) => Some(0),
+        (_, _, true) => Some(outlined),
+        _ => clicked,
     }
-    if ui.memory(|m| m.focused().is_none()) && pressed(Key::Enter) {
-        return Some(outlined);
-    }
-    clicked
 }
 
 impl App {
@@ -66,6 +95,12 @@ impl App {
 
     fn open(&mut self, sheet: Sheet) {
         egui::Popup::close_all(&self.ctx); // a menu would lie over it, with the keys
+        // Nothing of the sheet before it is this one's: it is another to egui, and the button that Tab reached
+        // there does not have the keyboard here, where Enter is the outlined one's again.
+        if let Some(widget) = self.ctx.memory(|m| m.focused()) {
+            self.ctx.memory_mut(|m| m.surrender_focus(widget));
+        }
+        self.sheet_opened = (self.sheet_opened.0 + 1, self.ctx.input(|i| i.time));
         self.sheet = Some(sheet);
         self.ctx.request_repaint();
     }
@@ -82,7 +117,7 @@ impl App {
     /// A job that asks gets a sheet when none is open; a question that is no longer asked (its job was
     /// stopped) loses its sheet.
     fn asked(&mut self) {
-        let asks = |app: &App, id: u64| app.jobs.iter().find(|row| row.job.id == id).and_then(|row| row.job.question());
+        let asks = |app: &App, id: u64| app.jobs.iter().find(|row| row.job.id == id).and_then(Row::asks);
         if let Some(Sheet::Asked(asked)) = &self.sheet
             && asks(self, asked.job).as_ref() != Some(&asked.question)
         {
@@ -91,7 +126,7 @@ impl App {
         if self.sheet.is_some() || self.closing {
             return;
         }
-        let Some((job, title, question)) = self.jobs.iter().find_map(|row| Some((row.job.id, row.job.title.clone(), row.job.question()?))) else { return };
+        let Some((job, title, question)) = self.jobs.iter().find_map(|row| Some((row.job.id, row.job.title.clone(), row.asks()?))) else { return };
         if let Question::Conflict { from, to, .. } = &question {
             self.ask(Req::Sides(from.clone(), to.clone()));
         }
@@ -107,9 +142,17 @@ impl App {
     /// Draws the sheet, if there is one, over all that was drawn, and does what it is answered with.
     pub(super) fn sheet(&mut self, ui: &egui::Ui) {
         self.asked();
+        self.draw(ui);
+        let over = self.sheet.is_some();
+        ui.data_mut(|d| d.insert_temp(over_id(), over));
+    }
+
+    fn draw(&mut self, ui: &egui::Ui) {
         let Some(sheet) = self.sheet.take() else { return };
         let (ctx, t) = (ui.ctx(), cur());
-        let id = egui::Id::unique("file-explorer sheet");
+        let (nth, opened) = self.sheet_opened;
+        let id = egui::Id::unique(("file-explorer sheet", nth));
+        let ready = ctx.input(|i| i.time) - opened >= GRACE;
         // What is under it has no keyboard either: egui lets Tab reach nothing there, but a field that asks
         // for the keyboard by itself would get it.
         let layer = egui::LayerId::new(egui::Order::Foreground, id);
@@ -123,7 +166,7 @@ impl App {
             Sheet::Asked(mut asked) => {
                 let answered = modal.show(ctx, |ui| {
                     ui.set_width(width);
-                    conflict::show(ui, &mut asked)
+                    conflict::show(ui, &mut asked, ready)
                 });
                 match answered.inner {
                     Some((answer, for_all)) => self.answer(asked.job, answer, for_all),
@@ -133,7 +176,7 @@ impl App {
             Sheet::Confirm(confirm) => {
                 let answered = modal.show(ctx, |ui| {
                     ui.set_width(width);
-                    confirm::show(ui, &confirm)
+                    confirm::show(ui, &confirm, ready)
                 });
                 match (answered.inner, confirm.then) {
                     (None, then) => self.sheet = Some(Sheet::Confirm(Confirm { then, ..confirm })),

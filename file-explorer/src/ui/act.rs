@@ -26,8 +26,8 @@ impl App {
         // Not in the Trash, in Recent or among what a search found.
         let Some(folder) = pane.place().folder() else { return };
         // By the listing, not the disk: this is the UI's thread. If the name is taken after all, the job says so.
-        let Some(name) = (1..).map(name).find(|name| !pane.has_name(name)) else { return };
-        let id = self.start(op(folder.join(name)));
+        let Some(path) = (1..).map(|n| folder.join(name(n))).find(|path| !pane.lists(path)) else { return };
+        let id = self.start(op(path));
         if let Some(row) = self.jobs.iter_mut().find(|row| row.job.id == id) {
             row.rename = true;
         }
@@ -80,12 +80,12 @@ impl App {
         }
     }
 
-    /// For good, which is always asked first.
+    /// For good, which is always asked first; and Enter gives it up, since it cannot be taken back.
     pub(super) fn delete(&mut self) {
         let paths = self.to_remove();
         if !paths.is_empty() {
             let title = format!("Delete {} for good?", counted(&paths));
-            self.confirm(Confirm { title, detail: "This cannot be undone.", no: "Cancel", yes: "Delete", enter_is_yes: true, then: Then::Start(Op::Delete(paths)) });
+            self.confirm(Confirm { title, detail: "This cannot be undone.", no: "Cancel", yes: "Delete", enter_is_yes: false, then: Then::Start(Op::Delete(paths)) });
         }
     }
 }

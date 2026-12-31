@@ -107,6 +107,11 @@ pub struct App {
     /// The files New file offers, and whether a menu was open in the frame before: they are read as one opens.
     templates: Vec<PathBuf>,
     menus: bool,
+    /// Which sheet this is, counted, and when it came, by egui's clock: each is another to egui, and none is
+    /// answered in its first moment.
+    sheet_opened: (u64, f64),
+    /// What the status row says is of something Undo takes back: it ends in a button for that.
+    offers_undo: bool,
 }
 
 /// Of a pane.
@@ -174,7 +179,7 @@ impl App {
 
         let saver = Saver::new(roots.state.clone());
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache, &settings));
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), trash: Box::new(trash::Roots::system), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), trash: Box::new(trash::Roots::system), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false };
         app.ask(Req::Sidebar); // first: a folder can take long
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
         starting.into_iter().for_each(|path| app.ask(Req::Locate(path)));
@@ -372,6 +377,7 @@ impl App {
 
     /// For the status row, while it is news.
     fn say(&mut self, what: String) {
+        self.offers_undo = false;
         self.said = Some((what, Instant::now()));
     }
 
@@ -847,7 +853,8 @@ impl App {
                 part(ui, "jobs", strip, |ui| jobs::show(ui, &mut self.jobs));
                 ui.painter().hline(all.x_range(), strip.bottom(), line);
             }
-            part(ui, "status", bottom, |ui| status::show(ui, self.tabs.pane(), self.said.as_ref().map(|(what, _)| what.as_str())));
+            let said = self.said.as_ref().map(|(what, _)| what.as_str());
+            part(ui, "status", bottom, |ui| status::show(ui, self.tabs.pane(), said, self.offers_undo, &mut cmds));
         });
         // While a button has the keyboard the arrows are still the view's, and Escape is a command:
         // egui would move the focus to the next button with the one and drop it with the other,
