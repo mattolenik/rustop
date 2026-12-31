@@ -40,6 +40,7 @@ mod volumes;
 mod worker;
 
 use std::fs::File;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -56,22 +57,38 @@ const NAME: &str = "file-explorer";
 /// How long one that D-Bus has started waits for the call it was started for.
 const CALL: Duration = Duration::from_secs(2);
 
-/// The lock, if this is to be the window that takes what later launches ask for; None: the one that is open has been
-/// given what this launch asks for.
-fn lock_or_hand_over(launch: &Launch) -> Option<File> {
-    let lock = single_instance(NAME);
+/// What a launch comes to.
+enum Role {
+    /// It has the lock: the window that takes what later launches ask for.
+    First(File),
+    /// A window of its own, which takes nothing over.
+    Own,
+    /// The window that is open has been given what it asks for.
+    Done,
+}
+
+/// `lock` takes the lock, if it is free, and `send` gives a request to the process that has it.
+fn role(launch: &Launch, lock: impl Fn() -> Option<File>, send: impl FnOnce(&Request) -> std::io::Result<()>) -> Role {
+    if launch.new_window {
+        return Role::Own;
+    }
+    if let Some(lock) = lock() {
+        return Role::First(lock);
+    }
     // shortcut: a window that is open does not take the bus's name again once another file manager has let go of it, so
     // this start is of no use and the call fails; have the window ask for the names again if that is met.
-    if lock.is_some() || launch.service {
-        return lock;
+    if launch.service {
+        return Role::Done;
     }
     let paths = launch.paths.clone();
-    let error = ipc::send(&if launch.select { Request::Select(paths) } else { Request::Open(paths) }).err()?;
-    // Was it just closing? Then this is the window now.
-    single_instance(NAME).or_else(|| {
-        eprintln!("{NAME}: the window that is open does not answer: {error}");
-        None
-    })
+    match send(&if launch.select { Request::Select(paths) } else { Request::Open(paths) }) {
+        Ok(()) => Role::Done,
+        // It is closing, or does not listen: what was asked for is shown all the same.
+        Err(e) => lock().map_or_else(|| {
+            eprintln!("{NAME}: the window that is open does not take it: {e}");
+            Role::Own
+        }, Role::First),
+    }
 }
 
 /// Has sway give this program's window the focus. Not the window's own thread does it, which may stand still while the
@@ -84,17 +101,26 @@ fn come_forward() {
 
 fn main() -> eframe::Result {
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
-    let launch = args::parse(std::env::args_os().skip(1), &cwd);
+    let mut launch = args::parse(std::env::args_os().skip(1), &cwd);
 
     let (to, asked) = channel();
+    // The window that is there is closing, and shows nothing more.
+    let closing = Arc::new(AtomicBool::new(false));
     // Not there before the window is, which then looks at what has come.
     let window = Arc::new(OnceLock::<eframe::egui::Context>::new());
-    let (mut _lock, mut first) = (None, None);
-    if !launch.new_window {
-        _lock = lock_or_hand_over(&launch);
-        if _lock.is_none() {
-            return Ok(());
-        }
+    let mut first = None;
+    let role = role(&launch, || single_instance(NAME), ipc::send);
+    launch.new_window = matches!(role, Role::Own);
+    let _lock = match role {
+        Role::Done => return Ok(()),
+        Role::Own => None,
+        Role::First(lock) => Some(lock),
+    };
+    if _lock.is_some() {
+        let take = || {
+            let (to, closing) = (to.clone(), closing.clone());
+            move |request| !closing.load(Ordering::Relaxed) && to.send(request).is_ok()
+        };
         let wake = || {
             let window = window.clone();
             move || {
@@ -104,10 +130,10 @@ fn main() -> eframe::Result {
                 come_forward();
             }
         };
-        if let Err(e) = ipc::listen(to.clone(), wake()) {
+        if let Err(e) = ipc::listen(take(), wake()) {
             eprintln!("{NAME}: later launches can't be heard: {e}");
         }
-        fm1::serve(to, wake());
+        fm1::serve(take(), wake());
         if launch.service {
             first = asked.recv_timeout(CALL).ok();
         }
@@ -126,6 +152,53 @@ fn main() -> eframe::Result {
     };
     eframe::run_native("Files", options, Box::new(move |cc| {
         let _ = window.set(cc.egui_ctx.clone());
-        Ok(Box::new(ui::App::new(cc, launch, first, asked)))
+        Ok(Box::new(ui::App::new(cc, launch, first, asked, closing)))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// What a launch with these arguments comes to where another process has the lock, for so many tries.
+    fn comes_to(args: &[&str], held_for: usize, send: impl FnOnce(&Request) -> std::io::Result<()>) -> &'static str {
+        let launch = args::parse(args.iter().map(Into::into), "/home".as_ref());
+        let tries = Mutex::new(0);
+        let lock = || {
+            *tries.lock().unwrap() += 1;
+            (*tries.lock().unwrap() > held_for).then(|| File::open("/dev/null").unwrap())
+        };
+        match role(&launch, lock, send) {
+            Role::First(_) => "first",
+            Role::Own => "own",
+            Role::Done => "done",
+        }
+    }
+
+    #[test]
+    fn a_launch_never_vanishes() {
+        let never = |_: &Request| -> std::io::Result<()> { panic!("nothing is sent") };
+        assert_eq!(comes_to(&[], 0, never), "first");
+        assert_eq!(comes_to(&["--new-window"], 0, never), "own");
+        assert_eq!(comes_to(&["--service"], 9, never), "done");
+        let dir = std::env::temp_dir().join(format!("file-explorer-role-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("sock");
+        // One that has the lock and does not listen.
+        assert_eq!(comes_to(&["a"], 9, |request| ipc::send_to(&socket, request)), "own");
+        // One that is closing, and one that is gone by then.
+        let (to, asked) = channel();
+        let closing = Arc::new(AtomicBool::new(true));
+        let refuses = closing.clone();
+        ipc::listen_at(&socket, move |request| !refuses.load(Ordering::Relaxed) && to.send(request).is_ok(), || {}).unwrap();
+        assert_eq!(comes_to(&["a"], 9, |request| ipc::send_to(&socket, request)), "own");
+        assert_eq!(comes_to(&["a"], 1, |request| ipc::send_to(&socket, request)), "first");
+        assert!(asked.try_recv().is_err());
+        closing.store(false, Ordering::Relaxed);
+        assert_eq!(comes_to(&["--select", "a"], 9, |request| ipc::send_to(&socket, request)), "done");
+        assert_eq!(asked.try_recv(), Ok(Request::Select(vec!["/home/a".into()])));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

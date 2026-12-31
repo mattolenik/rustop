@@ -246,6 +246,7 @@ pub struct Requests {
     /// Another program may take its time to hand over what it copied.
     clipboard: Sender<Req>,
     /// Any program can name a path on a mount that hangs.
+    // shortcut: those asked for after such a one wait as long as it does; look at each on a thread of its own if that is met.
     others: Sender<Req>,
 }
 
@@ -254,10 +255,10 @@ impl Requests {
         let to = match &req {
             // A trash on a mount that hangs must not hold up the folders.
             Req::Count(..) | Req::Uncount(_) | Req::List(_, Place::Trash) | Req::InTrash | Req::ToEmpty => &self.counts,
-            Req::Describe(_) | Req::Icon(..) => &self.types,
+            Req::Describe(_) | Req::Icon(..) | Req::NewWindow(_) => &self.types,
             Req::Preview(_) => &self.previews,
             Req::Clipboard | Req::Hold(..) | Req::HoldText(_) | Req::Paste(..) | Req::Release(_) | Req::Text(_) => &self.clipboard,
-            Req::Show(_) | Req::NewWindow(_) => &self.others,
+            Req::Show(_) => &self.others,
             _ => &self.first,
         };
         if let Req::List(pane, _) = &req {

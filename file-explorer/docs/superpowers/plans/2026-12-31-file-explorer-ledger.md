@@ -784,25 +784,28 @@ Decisions: what others ask for
 - **At most 20 folders a request**; the status row says how many more there were. A missing path is said there for 8 s, and opens nothing. The first launch's own paths have the same limit, but a missing one is still a tab with its error, as before.
 - A folder that any pane of any tab shows is activated, the pane with it; the first folder asked for ends up shown. To be seen, a selected item takes the filter away and shows hidden files; it is selected also if that tab's listing was older than the item.
 - **Under a sheet a request waits** until the sheet is gone: the sheet is about what is shown. Quick Look and an open menu close for it.
+- **It waits while anything is typed, too** (`App::types`: a text field has the keyboard, or a name's is about to have it), and the status row says so: shown at once, it took the keyboard, and the next Delete trashed what it had selected. For 0.4 s after it is shown no key does anything (`App::drop_stray_keys`).
 - `ShowItemProperties` opens the sheet with entries the worker read, so it does not wait for the listing.
 - **The window's process gives itself the focus**, from the thread that heard the request and by its pid: the window's own thread may stand still while it is hidden, and by the app id alone sway would also focus the windows of `--new-window`. (The brief had the later launch do it.)
 - **`--service`** listens before there is a window, for 2 s; the window then begins with an empty pane that the first thing asked for takes. `--select` at the first launch goes the same way. Without a call it is Home, also with "Last tabs".
-- A later launch whose request nobody takes tries for the lock once more: the window may just have been closing.
-- **Ctrl+N** starts the program at the folder shown or searched, else at Home. If it was installed anew meanwhile, it is the new one that is started.
+- **A launch never vanishes** (`main::role`). The listener answers each line with `y` once the window has the request, or `n`; the window refuses while it closes and while it asks whether to. A launch that is not told `y` within 4 s tries for the lock once more, and else opens a window of its own, as `--new-window`. A call of FileManager1 gets a D-Bus error then. (A process that only stood still may show it a second time when it goes on.)
+- **Ctrl+N** starts the program at the folder shown or searched, else at Home, whatever "A new window shows" says. If it was installed anew meanwhile, it is the new one that is started.
 
 Decisions: jobs
 - Sleep is held off only for jobs that take over 0.3 s, from a thread that keeps the request until the last job ends. A paused job, or one that waits for an answer, holds it too.
 - **`App::logic` hears of a job's end**: eframe draws no frame for a hidden window, and that is when a notification is wanted. "Focused" is the viewport's.
+- **Closed while it is hidden and jobs run**, the window stays and asks once it is seen. If the jobs have ended by then with nothing to say, it closes; and one whose jobs are being stopped closes when they have, hidden or not.
 - The notification is "Copied 230 items to Backup", or the job's title with what the status row says if anything was left out or refused. None for a job that was cancelled.
 
 Decisions: settings
 - A setting holds for what is open as it is changed: folders first, hidden files, and view and icon size (not in a folder that is remembered with its own).
-- Only what a window changed is written, into the file as it is then: two windows do not undo each other's choices. An open window does not see the other's until it is started again. The same for the folders' views.
+- The thumbnails are made anew half a second after their settings were changed last, not with each key.
+- Only the lines of what a window changed are written, into the file as it is then: a value that makes no sense stays, and two windows do not undo each other's choices. An open window does not see the other's until it is started again. The same for the folders' views.
 - **Per-folder views**: a folder with none begins as "View of folders" and "Icon size" say, by name, without groups. Going from column to column keeps the columns.
 - Files are written at most once a second, and at once as the window closes (`Saver`, now for any of the three).
 
 Interfaces
-- `request::{look, Found, new_window, MOST}`; `ui/session.rs` (`Session`, `App::{wait_for, choose, keep_view}`); `App::new(cc, launch, first, asked)`; `App::properties_of(entries)`; `App::jobs_end`. `Session::new` asks nothing of the desktop; only `App::new` calls `start`, so no test reaches a real portal.
+- `request::{look, Found, new_window, MOST}`; `ui/session.rs` (`Session`, `App::{wait_for, choose, keep_view}`); `App::new(cc, launch, first, asked, closing)`; `App::properties_of(entries)`; `App::jobs_end`. `Session::new` asks nothing of the desktop; only `App::new` calls `start`, so no test reaches a real portal.
 - `Pane::{fresh, set_view, set_zoom, set_folders_first, set_folders_view, folder_view, put_on, reveal_all}`; `Tabs::{show, show_pane, set_look}`; `settings::{Views, FolderView}`; `Settings::save(config, was)`; `Saver::new(write)`.
 - The two temporary names in `thumbs.rs` have a number each.
 
@@ -812,10 +815,12 @@ For the merge with the other line of work
 
 For the manual
 - The program reads its table of mounts from the file `$FILE_EXPLORER_MOUNTS` names, if that is set (`/dev/null`: no mounts).
-- `make install` writes `rustop-mimeapps.list` in the configuration folder only if there is none, and else prints the line to add, unless it is there.
+- `make install` writes `rustop-mimeapps.list` in the configuration folder only if there is none, and else prints the line to add, or to put in place of the one for folders, unless it is there.
 
 Limits
 - `shortcut:` a window that was open while another file manager had `org.freedesktop.FileManager1` does not take the name once that is free: "Show in folder" fails until the window is closed.
+- `shortcut:` what is asked for after a path on a mount that hangs waits as long as that does.
+- What still waits when the user closes the window is not shown.
 - All windows write one session: the last one that changed is the one that comes back.
 
 Looked at off screen, on the test bus: a second launch with two folders; `ShowItems` of an item far down; `--select` from another workspace (the window comes forward); Ctrl+N; `--service` with `ShowItemProperties` and without a call; the settings, dark and light, at 520×360, 700×500, 900×600 and tiled; Tab and Space in them; the terminal's command pasted; a folder's view after a restart; a copy that ended while the window was hidden, with a stand-in portal that got `Inhibit`, `Close` and the notification. 103 MB, 0 ticks in 4 s with the settings open.

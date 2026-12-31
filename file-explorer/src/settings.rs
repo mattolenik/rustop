@@ -138,11 +138,11 @@ impl Settings {
         lines.into_iter().map(|(key, value)| format!("{key} = {value}\n")).collect()
     }
 
-    /// The text of the file with these settings in it: the lines of keys it does not know, and the
-    /// comments, stay where they are.
-    pub fn print_over(&self, old: &str) -> String {
-        let new = self.print();
-        let mut left: Vec<(&str, &str)> = new.lines().filter_map(pair).collect();
+    /// The text of the file with what differs from `was` in it. All other lines stay as they are: comments, keys and
+    /// values it does not know, and what another window changed.
+    pub fn print_over(&self, old: &str, was: &Settings) -> String {
+        let (new, was) = (self.print(), was.print());
+        let mut left: Vec<(&str, &str)> = new.lines().filter(|line| !was.lines().any(|other| other == *line)).filter_map(pair).collect();
         let all: Vec<&str> = left.iter().map(|(key, _)| *key).collect();
         let mut out = String::new();
         for line in old.lines() {
@@ -170,7 +170,7 @@ impl Settings {
         Settings::parse(&read(&Settings::file(config)))
     }
 
-    /// Writes what differs from `was`: what does not is as the file has it, where another window may have changed it.
+    /// Writes what differs from `was`.
     pub fn save(&self, config: &Path, was: &Settings) -> io::Result<()> {
         let file = Settings::file(config);
         // One that is there and can't be read is not written over.
@@ -183,10 +183,7 @@ impl Settings {
             Err(e) if file.is_symlink() => return Err(e),
             target => target.unwrap_or(file),
         };
-        let was = was.print();
-        let changed: String = self.print().lines().filter(|line| !was.lines().any(|other| other == *line)).map(|line| format!("{line}\n")).collect();
-        // Of a key that is there twice the last counts.
-        write_atomic(&target, Settings::parse(&format!("{old}\n{changed}")).print_over(&old))
+        write_atomic(&target, self.print_over(&old, was))
     }
 
     /// What new panes begin with.
@@ -404,9 +401,13 @@ mod tests {
     #[test]
     fn unknown_keys_and_comments_survive() {
         let old = "# mine\nzoom=2\n\nfrom_the_future = 3\n# view = list\nzoom = 3\nno pair";
-        let new = other().print_over(old);
+        let new = other().print_over(old, &Settings::default());
         assert!(new.starts_with("# mine\nzoom = 4\n\nfrom_the_future = 3\n# view = list\nno pair\nrestore_session = true\n"), "{new}");
-        assert_eq!((Settings::parse(&new), other().print_over(&new)), (other(), new));
+        assert_eq!((Settings::parse(&new), other().print_over(&new, &Settings::default())), (other(), new));
+        // Only what was changed is touched, also where the file has what makes no sense.
+        let one = Settings { confirm_trash: true, ..Settings::default() };
+        assert_eq!(one.print_over("zoom = 9\nview=list\nconfirm_trash = no", &Settings::default()), "zoom = 9\nview=list\nconfirm_trash = true\n");
+        assert_eq!(one.print_over("zoom = 9\n", &one), "zoom = 9\n");
 
         let config = std::env::temp_dir().join(format!("file-explorer-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&config);

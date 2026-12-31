@@ -745,6 +745,9 @@ fn a_launch_with_several_paths_and_what_is_remembered() {
     w.run(Cmd::NewTab);
     assert_eq!(pane(&w), want());
     w.draw(Vec::new(), NONE);
+    // Another window begins at Home, not with all of this one's tabs.
+    let w = again(w, saved, &["--new-window"]);
+    assert_eq!(w.tabs(), "[Home]");
     let w = again(w, saved, &["sub/deep"]);
     assert_eq!(w.tabs(), "[deep]");
     let w = again(w, "", &[]);

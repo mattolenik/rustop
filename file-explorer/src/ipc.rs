@@ -3,13 +3,16 @@
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use rustop_common::dialog::files::places::{from_uri, to_uri};
 
 /// How long a launch waits for the first process to listen, and how long that one hears a launch out.
 const PATIENCE: Duration = Duration::from_secs(2);
+
+/// What a request is answered with, once the window has it.
+const TAKEN: u8 = b'y';
+const REFUSED: u8 = b'n';
 
 /// The most a launch may send: well above what a command line can hold, percent-encoded.
 const LIMIT: u64 = 8 << 20;
@@ -50,9 +53,10 @@ pub fn socket() -> PathBuf {
 }
 
 /// Takes requests from now on, on a thread of its own. Only the lock's holder may: a socket that is there already
-/// is then a dead process's, and is replaced.
-pub fn listen(to: Sender<Request>, wake: impl Fn() + Send + 'static) -> io::Result<()> {
-    listen_at(&socket(), to, wake)
+/// is then a dead process's, and is replaced. `take` says whether it will be shown, which the launch is told;
+/// `wake` is called after that.
+pub fn listen(take: impl Fn(Request) -> bool + Send + 'static, wake: impl Fn() + Send + 'static) -> io::Result<()> {
+    listen_at(&socket(), take, wake)
 }
 
 /// A connection that is read until a moment, however little comes at a time.
@@ -69,7 +73,7 @@ impl Read for Until {
     }
 }
 
-fn listen_at(path: &Path, to: Sender<Request>, wake: impl Fn() + Send + 'static) -> io::Result<()> {
+pub fn listen_at(path: &Path, take: impl Fn(Request) -> bool + Send + 'static, wake: impl Fn() + Send + 'static) -> io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
         _ => {}
@@ -83,15 +87,20 @@ fn listen_at(path: &Path, to: Sender<Request>, wake: impl Fn() + Send + 'static)
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             };
+            // One that does not read its answers is not waited for long.
+            let Ok(mut answers) = stream.try_clone().and_then(|answers| answers.set_write_timeout(Some(PATIENCE)).map(|()| answers)) else { continue };
             let mut stream = BufReader::new(Until(stream, Instant::now() + PATIENCE).take(LIMIT));
             let mut line = Vec::new();
             // A last line without its newline was cut short, and could name another file.
             while stream.read_until(b'\n', &mut line).is_ok() && line.ends_with(b"\n") {
-                if let Some(request) = std::str::from_utf8(&line).ok().and_then(decode) {
-                    if to.send(request).is_err() {
-                        return;
-                    }
+                let taken = std::str::from_utf8(&line).ok().and_then(decode).is_some_and(&take);
+                // Gone without waiting for it is no matter: the lines after this one count too.
+                let answered = answers.write_all(&[if taken { TAKEN } else { REFUSED }]);
+                if taken {
                     wake();
+                }
+                if answered.is_err_and(|e| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)) {
+                    break;
                 }
                 line.clear();
             }
@@ -101,12 +110,12 @@ fn listen_at(path: &Path, to: Sender<Request>, wake: impl Fn() + Send + 'static)
 }
 
 /// Hands a request to the process that listens. Blocks, for two seconds if none does: the first process has the lock
-/// a moment before it listens.
+/// a moment before it listens. An error unless that one said that it has it: then it may never be shown.
 pub fn send(r: &Request) -> io::Result<()> {
     send_to(&socket(), r)
 }
 
-fn send_to(path: &Path, r: &Request) -> io::Result<()> {
+pub fn send_to(path: &Path, r: &Request) -> io::Result<()> {
     let line = format!("{}\n", encode(r));
     if line.len() as u64 > LIMIT {
         return Err(io::Error::new(ErrorKind::InvalidInput, "too many files at once"));
@@ -122,7 +131,11 @@ fn send_to(path: &Path, r: &Request) -> io::Result<()> {
     };
     // It may be hearing out another first.
     stream.set_write_timeout(Some(2 * PATIENCE))?;
-    stream.write_all(line.as_bytes())
+    stream.set_read_timeout(Some(2 * PATIENCE))?;
+    stream.write_all(line.as_bytes())?;
+    let mut answer = [0];
+    stream.read_exact(&mut answer)?;
+    if answer == [TAKEN] { Ok(()) } else { Err(io::Error::other("the window is closing")) }
 }
 
 #[cfg(test)]
@@ -168,7 +181,7 @@ mod tests {
         // Only now, as when the first process has the lock and does not listen yet.
         std::thread::sleep(Duration::from_millis(50));
         let ((to, requests), (woken, wakes)) = (channel(), channel());
-        listen_at(&socket, to, move || woken.send(()).unwrap()).unwrap();
+        listen_at(&socket, move |request| to.send(request).is_ok(), move || woken.send(()).unwrap()).unwrap();
         let mut got: Vec<_> = (0..100).map(|_| encode(&next(&requests))).collect();
         senders.into_iter().for_each(|sender| sender.join().unwrap());
         got.sort();
@@ -185,7 +198,7 @@ mod tests {
         drop(UnixListener::bind(&socket).unwrap());
         assert!(socket.exists());
         let (to, requests) = channel();
-        listen_at(&socket, to, || {}).unwrap();
+        listen_at(&socket, move |request| to.send(request).is_ok(), || {}).unwrap();
         send_to(&socket, &Request::Open(vec!["/a".into()])).unwrap();
         assert_eq!(next(&requests), Request::Open(vec!["/a".into()]));
         fs::remove_dir_all(&dir).unwrap();
@@ -198,7 +211,7 @@ mod tests {
         }
         let (dir, socket) = runtime("nonsense");
         let (to, requests) = channel();
-        listen_at(&socket, to, || {}).unwrap();
+        listen_at(&socket, move |request| to.send(request).is_ok(), || {}).unwrap();
         // The good ones among them arrive; the last is cut short.
         UnixStream::connect(&socket).unwrap().write_all(b"what\n\xff\n\nopen file:///a\nselect file:///b\nopen file:///cu").unwrap();
         send_to(&socket, &Request::Open(vec![])).unwrap();
@@ -207,10 +220,43 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_is_told_whether_it_will_be_shown() {
+        let (dir, socket) = runtime("told");
+        let (to, requests) = channel();
+        let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let is_open = open.clone();
+        listen_at(&socket, move |request| is_open.load(std::sync::atomic::Ordering::Relaxed) && to.send(request).is_ok(), || {}).unwrap();
+        let mut raw = UnixStream::connect(&socket).unwrap();
+        raw.write_all(b"open file:///a\nwhat\n").unwrap();
+        raw.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut answers = String::new();
+        raw.read_to_string(&mut answers).unwrap();
+        assert_eq!((answers.as_str(), next(&requests)), ("yn", Request::Open(vec!["/a".into()])));
+        // The window is closing; and it is gone, while its process still listens.
+        let ask = || send_to(&socket, &Request::Open(vec!["/b".into()]));
+        open.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(ask().is_err() && requests.try_recv().is_err());
+        open.store(true, std::sync::atomic::Ordering::Relaxed);
+        drop(requests);
+        assert!(ask().is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_process_that_goes_before_it_answers_has_not_taken_it() {
+        let (dir, socket) = runtime("goes");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let gone = std::thread::spawn(move || drop(listener.accept().unwrap()));
+        assert!(send_to(&socket, &Request::Open(vec!["/a".into()])).is_err());
+        gone.join().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn one_that_never_ends_is_left() {
         let (dir, socket) = runtime("slow");
         let (to, requests) = channel();
-        listen_at(&socket, to, || {}).unwrap();
+        listen_at(&socket, move |request| to.send(request).is_ok(), || {}).unwrap();
         let mut slow = UnixStream::connect(&socket).unwrap();
         // A byte now and then, and no newline: each read is quick.
         let slow = std::thread::spawn(move || while slow.write_all(b"x").is_ok() { std::thread::sleep(Duration::from_millis(50)) });
@@ -224,7 +270,7 @@ mod tests {
     fn one_that_sends_too_much_is_left() {
         let (dir, socket) = runtime("much");
         let (to, requests) = channel();
-        listen_at(&socket, to, || {}).unwrap();
+        listen_at(&socket, move |request| to.send(request).is_ok(), || {}).unwrap();
         let begun = Instant::now();
         let mut much = UnixStream::connect(&socket).unwrap();
         assert!(much.write_all(&vec![b'x'; 2 * LIMIT as usize]).is_err());

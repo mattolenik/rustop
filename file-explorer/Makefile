@@ -15,8 +15,10 @@ install:
 	install -Dm644 -t $(PREFIX)/share/dbus-1/services org.freedesktop.FileManager1.service
 	if command -v update-desktop-database >/dev/null; then update-desktop-database "$(PREFIX)/share/applications"; fi
 	@if [ -e "$(MIMEAPPS)" ] || [ -L "$(MIMEAPPS)" ]; then \
-	  grep -qxF '$(FOLDERS)' "$(MIMEAPPS)" || \
-	    printf '%s\n' '' 'To open folders in Files, add this line to $(MIMEAPPS), under [Default Applications]:' '  $(FOLDERS)'; \
+	  defaults="$$(sed -n '/^\[Default Applications\]/,/^\[/p' "$(MIMEAPPS)")"; \
+	  if printf '%s\n' "$$defaults" | grep -qxF '$(FOLDERS)'; then exit 0; fi; \
+	  if printf '%s\n' "$$defaults" | grep -q '^ *inode/directory *='; then how='put this line in place of the inode/directory line'; else how='add this line'; fi; \
+	  printf '%s\n' '' "To open folders in Files, $$how in $(MIMEAPPS), under [Default Applications]:" '  $(FOLDERS)'; \
 	else \
 	  mkdir -p "$(CONFIG)" && printf '%s\n' '[Default Applications]' '$(FOLDERS)' >"$(MIMEAPPS)"; \
 	fi

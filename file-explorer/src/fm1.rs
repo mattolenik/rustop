@@ -1,54 +1,59 @@
 //! `org.freedesktop.FileManager1`, by which other programs show a file in its folder.
 
 use std::path::PathBuf;
-use std::sync::mpsc::Sender;
 
 use rustop_common::dialog::files::places::from_uri;
 use rustop_common::portal::session;
 use zbus::blocking::Connection;
-use zbus::fdo::RequestNameFlags;
+use zbus::fdo::{self, RequestNameFlags};
 
 use crate::ipc::Request;
 
 const PATH: &str = "/org/freedesktop/FileManager1";
 const NAMES: [&str; 2] = ["org.freedesktop.FileManager1", "me.olenik.FileExplorer"];
 
-struct FileManager<W> {
-    to: Sender<Request>,
+struct FileManager<T, W> {
+    take: T,
     wake: W,
 }
 
-impl<W: Fn()> FileManager<W> {
+impl<T: Fn(Request) -> bool, W: Fn()> FileManager<T, W> {
     /// What is not a local file is left out, and nothing is asked for if nothing remains.
-    fn ask(&self, request: fn(Vec<PathBuf>) -> Request, uris: &[String]) {
+    fn ask(&self, request: fn(Vec<PathBuf>) -> Request, uris: &[String]) -> fdo::Result<()> {
         let paths: Vec<_> = uris.iter().filter_map(|uri| from_uri(uri)).collect();
-        if !paths.is_empty() && self.to.send(request(paths)).is_ok() {
-            (self.wake)();
+        if paths.is_empty() {
+            return Ok(());
         }
+        if !(self.take)(request(paths)) {
+            return Err(fdo::Error::Failed("The window is closing".into()));
+        }
+        (self.wake)();
+        Ok(())
     }
 }
 
 // The second argument of each is a startup id, which nothing here uses.
 #[zbus::interface(name = "org.freedesktop.FileManager1")]
-impl<W: Fn() + Send + Sync + 'static> FileManager<W> {
-    fn show_folders(&self, uris: Vec<String>, _startup_id: String) {
-        self.ask(Request::Open, &uris);
+impl<T: Fn(Request) -> bool + Send + Sync + 'static, W: Fn() + Send + Sync + 'static> FileManager<T, W> {
+    fn show_folders(&self, uris: Vec<String>, _startup_id: String) -> fdo::Result<()> {
+        self.ask(Request::Open, &uris)
     }
 
-    fn show_items(&self, uris: Vec<String>, _startup_id: String) {
-        self.ask(Request::Select, &uris);
+    fn show_items(&self, uris: Vec<String>, _startup_id: String) -> fdo::Result<()> {
+        self.ask(Request::Select, &uris)
     }
 
-    fn show_item_properties(&self, uris: Vec<String>, _startup_id: String) {
-        self.ask(Request::Properties, &uris);
+    fn show_item_properties(&self, uris: Vec<String>, _startup_id: String) -> fdo::Result<()> {
+        self.ask(Request::Properties, &uris)
     }
 }
 
-/// Answers on the session bus as long as the program runs; without a bus, nothing. Returns at once.
-pub fn serve(to: Sender<Request>, wake: impl Fn() + Send + Sync + 'static) {
+/// Answers on the session bus as long as the program runs; without a bus, nothing. Returns at once. `take` says
+/// whether a request will be shown; the caller is told if not.
+pub fn serve(take: impl Fn(Request) -> bool + Send + Sync + 'static, wake: impl Fn() + Send + Sync + 'static) {
     std::thread::spawn(move || {
         if let Ok(bus) = session()
-            && serve_on(&bus, to, wake).is_ok()
+            && serve_on(&bus, take, wake).is_ok()
         {
             // Dropped, it would close.
             std::mem::forget(bus);
@@ -56,9 +61,9 @@ pub fn serve(to: Sender<Request>, wake: impl Fn() + Send + Sync + 'static) {
     });
 }
 
-fn serve_on(bus: &Connection, to: Sender<Request>, wake: impl Fn() + Send + Sync + 'static) -> zbus::Result<()> {
+fn serve_on(bus: &Connection, take: impl Fn(Request) -> bool + Send + Sync + 'static, wake: impl Fn() + Send + Sync + 'static) -> zbus::Result<()> {
     // Before the names: a call comes as soon as they are there.
-    bus.object_server().at(PATH, FileManager { to, wake })?;
+    bus.object_server().at(PATH, FileManager { take, wake })?;
     for name in NAMES {
         // Another file manager that has it keeps it, and this one does not wait for it either.
         let _ = bus.request_name_with_flags(name, RequestNameFlags::DoNotQueue.into());
@@ -78,7 +83,7 @@ mod tests {
     fn served(bus: &Bus) -> (Connection, Receiver<Request>, Receiver<()>) {
         let ((to, requests), (woken, wakes)) = (channel(), channel());
         let served = bus.connect();
-        serve_on(&served, to, move || woken.send(()).unwrap()).unwrap();
+        serve_on(&served, move |request| to.send(request).is_ok(), move || woken.send(()).unwrap()).unwrap();
         (served, requests, wakes)
     }
 
@@ -121,6 +126,17 @@ mod tests {
         call(&bus, NAMES[0], "ShowFolders", &[]);
         // The calls have been answered, so what they asked for would be here.
         assert!(requests.try_recv().is_err() && wakes.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_call_that_will_not_be_shown_is_an_error() {
+        let bus = Bus::new();
+        let (_served, requests, wakes) = served(&bus);
+        drop(requests); // the window is gone
+        let refused = bus.connect().call_method(Some(NAMES[0]), PATH, Some(NAMES[0]), "ShowItems", &(vec!["file:///a"], ""));
+        let refused = refused.unwrap_err();
+        assert!(refused.to_string().contains("closing"), "{refused:?}");
+        assert!(wakes.try_recv().is_err());
     }
 
     #[test]

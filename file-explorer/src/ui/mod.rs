@@ -25,6 +25,8 @@ mod session;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -151,6 +153,8 @@ pub struct App {
     /// How each folder was looked at, for when that is to be remembered.
     views: Views,
     views_saver: Saver<Views>,
+    /// The window was closed while jobs ran, and the user is still to be asked about that.
+    close_asked: bool,
 }
 
 /// Of a pane.
@@ -168,14 +172,14 @@ fn title(place: &Place, home: &Path) -> String {
 }
 
 impl App {
-    /// `asked` is what later launches and other programs ask for, and `first` what this one was started for by one.
-    pub fn new(cc: &eframe::CreationContext, launch: Launch, first: Option<Request>, asked: Receiver<Request>) -> App {
+    /// `asked` is what later launches and other programs ask for, `closing` is set once that is refused, and `first` what this one was started for by one.
+    pub fn new(cc: &eframe::CreationContext, launch: Launch, first: Option<Request>, asked: Receiver<Request>, closing: Arc<AtomicBool>) -> App {
         // Font, visuals, and a repaint on every theme change. Once per process.
         rustop_common::init(&cc.egui_ctx);
         let roots = Roots { home: rustop_common::home_dir(), config: rustop_common::config_dir(), state: rustop_common::state_dir() };
         let mut app = App::with(cc.egui_ctx.clone(), roots, rustop_common::cache_dir(), launch);
         app.devices.start(); // not in `with`: a test never gets near the computer's own
-        app.session.start(asked); // nor the session's portals
+        app.session.start(asked, closing); // nor the session's portals
         if let Some(first) = first {
             app.wait_for(first);
         }
@@ -207,7 +211,7 @@ impl App {
         let given = !paths.is_empty();
         let more = paths.len().saturating_sub(request::MOST);
         paths.truncate(request::MOST);
-        if !given && select.is_empty() && !launch.service && settings.restore_session {
+        if !given && select.is_empty() && !launch.service && !launch.new_window && settings.restore_session {
             paths = state.session.clone();
         }
         if paths.is_empty() {
@@ -253,7 +257,7 @@ impl App {
         });
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache.clone(), &settings));
         let trash_home = trash::Roots::of(&roots).home;
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false };
         app.ask(Req::Sidebar); // first: a folder can take long
         app.ask(Req::InTrash);
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
@@ -758,7 +762,7 @@ impl App {
         self.searched();
         self.hear_devices();
         self.hear_requests();
-        self.hear_saved();
+        self.hear_settings();
         // What is in the order of the kinds is put in order again, once for all of them.
         if described {
             self.tabs.panes_mut().filter(|pane| pane.by_kind()).for_each(|pane| pane.set_kind(mime::kind));
@@ -1046,7 +1050,8 @@ impl eframe::App for App {
         i.max_texture_side = Some(2048);
     }
 
-    // Before each frame, and all there is while the window is hidden: a job that ends then is heard of here.
+    // Before each frame, and all there is while the window is hidden: a job that ends then, and the window being closed,
+    // are heard of here.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.jobs_end(ctx);
     }
@@ -1066,6 +1071,7 @@ impl App {
             self.ask(Req::Clipboard);
         }
         self.receive();
+        self.drop_stray_keys();
         self.jobs_frame(ui);
         if self.quick.is_none() {
             self.focus_pressed();
@@ -1115,7 +1121,8 @@ impl App {
             }
             let bottom = self.space_left(ui, bottom);
             let said = self.said.as_ref().map(|(what, _)| what.as_str());
-            part(ui, "status", bottom, |ui| status::show(ui, self.tabs.pane(), said, self.offers_undo, &mut cmds));
+            let undo = said.is_some() && self.offers_undo;
+            part(ui, "status", bottom, |ui| status::show(ui, self.tabs.pane(), said.or(self.waiting()), undo, &mut cmds));
         });
         // While a button has the keyboard the arrows are still the view's, and Escape is a command:
         // egui would move the focus to the next button with the one and drop it with the other,
@@ -1151,6 +1158,10 @@ impl App {
         self.icons.thumbs.frame_done();
         self.remember();
         self.names_frame_ends();
+        // The field was left in this frame.
+        if !self.session.found.is_empty() && self.sheet.is_none() && !self.types() {
+            self.ctx.request_repaint();
+        }
     }
 }
 

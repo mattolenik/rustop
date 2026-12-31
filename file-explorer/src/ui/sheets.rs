@@ -48,7 +48,7 @@ const WIDTH: f32 = 460.0;
 const PAD: f32 = 16.0;
 /// For so many seconds a sheet that has just come takes no answer: the second click of a double click, or an Enter
 /// meant for the question before it, would land on it.
-const GRACE: f64 = 0.4;
+pub const GRACE: f64 = 0.4;
 
 fn over_id() -> egui::Id {
     egui::Id::unique("file-explorer sheet over the window")

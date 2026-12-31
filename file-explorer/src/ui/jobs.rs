@@ -180,7 +180,7 @@ impl App {
         self.ctx.request_repaint();
     }
 
-    /// Does what the end of each job that has ended is to do. Sleep is held off while any runs.
+    /// Also while the window is hidden. Does what the end of each job that has ended is to do. Sleep is held off while any runs.
     pub(super) fn jobs_end(&mut self, ctx: &egui::Context) {
         let ended: Vec<(u64, Done)> = self.jobs.iter_mut().filter(|row| row.ended.is_none()).filter_map(|row| Some((row.job.id, row.job.take_done()?))).collect();
         // Of a hidden window only the viewport is as it is now.
@@ -188,17 +188,28 @@ impl App {
         ended.into_iter().for_each(|(id, done)| self.finished(id, done, focused));
         let busy = self.running() > 0;
         self.session.keep_awake(busy);
+        // Closed by sway while jobs run: asked first, once the window is seen. Asked to close again while they are being
+        // stopped, it closes.
+        let asked = ctx.input(|i| i.viewport().close_requested());
+        if asked && busy && !self.closing {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.close_asked = true;
+        }
+        // Closed while it was hidden, it goes if by now they have ended with nothing to say.
+        let goes = !busy && (self.closing || self.close_asked && self.jobs.is_empty());
+        if goes {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        self.refuse(goes || asked && !busy);
     }
 
     /// Once a frame, before anything is drawn: what the jobs have to say, and what the window is asked.
     pub(super) fn jobs_frame(&mut self, ui: &egui::Ui) {
-        // Closed by sway while jobs run: asked first. Asked to close again while they are being stopped, it closes.
-        if ui.input(|i| i.viewport().close_requested()) && self.running() > 0 && !self.closing {
-            ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
-            self.stop_first();
-        }
         let (now, mut moving) = (Instant::now(), false);
         self.jobs_end(ui.ctx());
+        if std::mem::take(&mut self.close_asked) && self.running() > 0 {
+            self.stop_first();
+        }
         for row in self.jobs.iter_mut().filter(|row| row.ended.is_none()) {
             let asks = row.job.question();
             // An undo never deletes: what cannot go to a Trash stays where it is, and that is said at the end.
@@ -220,9 +231,6 @@ impl App {
         }
         if moving {
             ui.ctx().request_repaint_after(EVERY);
-        }
-        if self.closing && self.running() == 0 {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
         }
         self.rename_made();
         // The templates are read as a menu opens, which may be the one that lists them; and whether there is something to paste.
@@ -461,6 +469,11 @@ fn fraction(p: &Progress) -> Option<f32> {
 }
 
 impl Row {
+    /// It runs, and what it makes is then given a name by the user.
+    pub fn names(&self) -> bool {
+        self.rename && self.ended.is_none()
+    }
+
     /// What it asks the user. Not what an undo cannot trash: that is answered here, and never with Delete.
     pub(super) fn asks(&self) -> Option<Question> {
         self.job.question().filter(|question| self.whose == Whose::New || !matches!(question, Question::NoTrash { .. }))

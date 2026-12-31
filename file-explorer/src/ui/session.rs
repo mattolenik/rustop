@@ -4,15 +4,16 @@
 use std::any::Any;
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use eframe::egui;
+use eframe::egui::{self, Event};
 
-use super::sheets::Sheet;
+use super::sheets::{Confirm, GRACE, Sheet, Then};
 use super::{App, FAILED};
 use crate::ipc::Request;
-use crate::pane::Pane;
+use crate::pane::{Pane, Renaming};
 use crate::place::Place;
 use crate::portal;
 use crate::request::Found;
@@ -22,6 +23,9 @@ use crate::worker::Req;
 
 /// Sleep is held off for a job that takes longer than this: not for each rename.
 const SOON: Duration = Duration::from_millis(300);
+
+/// The thumbnails' size limit holds once nothing has been typed for so long: they are all made anew for it.
+const PAUSE: Duration = Duration::from_millis(500);
 
 /// What is held for as long as it lives.
 type Held = Option<Box<dyn Any>>;
@@ -33,6 +37,12 @@ pub struct Session {
     pub asked: Receiver<Request>,
     /// What that came to, until no sheet is over the window.
     pub(super) found: VecDeque<Found>,
+    /// Whether the window is closing: what is asked for then is refused.
+    closing: Arc<AtomicBool>,
+    /// When something asked for was shown last, by egui's clock.
+    shown: Option<f64>,
+    /// When the thumbnails are to be made anew.
+    pub(super) thumbs_due: Option<Instant>,
     /// The pane, by its id, that stands empty for the first thing asked for.
     waits: Option<u64>,
     /// While jobs run. Sleep is held off until it is dropped.
@@ -45,12 +55,12 @@ pub struct Session {
 impl Session {
     /// One that asks nothing of the desktop.
     pub fn new() -> Session {
-        Session { asked: channel().1, found: VecDeque::new(), waits: None, awake: None, inhibit: Arc::new(|| None), notify: Arc::new(|_, _, _| {}) }
+        Session { asked: channel().1, found: VecDeque::new(), closing: Default::default(), shown: None, thumbs_due: None, waits: None, awake: None, inhibit: Arc::new(|| None), notify: Arc::new(|_, _, _| {}) }
     }
 
     /// From now on it does.
-    pub fn start(&mut self, asked: Receiver<Request>) {
-        self.asked = asked;
+    pub fn start(&mut self, asked: Receiver<Request>, closing: Arc<AtomicBool>) {
+        (self.asked, self.closing) = (asked, closing);
         self.inhibit = Arc::new(|| portal::inhibit("Copying files").map(|held| Box::new(held) as Box<dyn Any>));
         self.notify = Arc::new(portal::notify);
     }
@@ -87,12 +97,46 @@ impl App {
         self.ask(Req::Show(first));
     }
 
-    /// Takes what was asked of the window since the last frame. Under a sheet it waits: the sheet is about what is shown.
+    /// Whether later launches are to go elsewhere. `going`: the window closes now.
+    pub(super) fn refuse(&self, going: bool) {
+        // Asked whether to stop the jobs and close, the user may say yes: what waits under that would be lost.
+        let asks = matches!(self.sheet, Some(Sheet::Confirm(Confirm { then: Then::Close, .. })));
+        self.session.closing.store(going || asks || self.closing, Ordering::Relaxed);
+    }
+
+    /// Something is typed, or will be in a moment: a field has the keyboard, or a name's is about to have it (again).
+    pub(super) fn types(&self) -> bool {
+        let soon = |renaming: &Renaming| renaming.fresh || renaming.covered || renaming.job.is_some();
+        let pane = self.tabs.pane();
+        // (Of an item that the filter hides there is no field to finish.)
+        let name = pane.renaming.as_ref().is_some_and(|renaming| soon(renaming) && pane.entries().iter().any(|e| e.path == renaming.path));
+        self.ctx.text_edit_focused() || name || self.sidebar.renaming.as_ref().is_some_and(soon) || self.to_rename.is_some() || self.jobs.iter().any(|row| row.names())
+    }
+
+    /// Said for as long as something asked for waits until the user has finished typing.
+    pub(super) fn waiting(&self) -> Option<&'static str> {
+        (!self.session.found.is_empty() && self.sheet.is_none() && self.types()).then_some("A folder is waiting to be shown: finish typing")
+    }
+
+    /// A key pressed just as something asked for was shown was meant for what was there before.
+    pub(super) fn drop_stray_keys(&self) {
+        let Some(shown) = self.session.shown else { return };
+        self.ctx.input_mut(|i| {
+            if i.time - shown < GRACE {
+                i.events.retain(|event| !matches!(event, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_)));
+            }
+        });
+    }
+
+    /// Takes what was asked of the window since the last frame. Under a sheet it waits, which is about what is shown;
+    /// and while something is typed, since the next key would act on what is selected instead.
     pub(super) fn hear_requests(&mut self) {
         while let Ok(request) = self.session.asked.try_recv() {
             self.ask(Req::Show(request));
         }
         while self.sheet.is_none()
+            && !self.closing
+            && !self.types()
             && let Some(found) = self.session.found.pop_front()
         {
             self.show(found);
@@ -125,6 +169,10 @@ impl App {
             self.quick = None;
             self.tabs.show_pane(|pane| pane.id() == first);
             self.turned();
+            // (A window that was started for it had nothing else to type at.)
+            if waits.is_none() {
+                self.session.shown = Some(self.ctx.input(|i| i.time));
+            }
         } else if self.tabs.show_pane(waiting) {
             self.tabs.pane_mut().starting = false;
             self.turned();
@@ -161,14 +209,23 @@ impl App {
             }
         }
         if (new.thumbnails, new.thumbnail_limit_mb) != (was.thumbnails, was.thumbnail_limit_mb) {
-            self.icons.thumbs = Thumbs::new(self.ctx.clone(), self.cache.clone(), new);
+            self.session.thumbs_due = Some(Instant::now() + PAUSE);
         }
         self.list(Pane::loading);
         self.describe_kinds();
     }
 
-    /// Whether the settings could be saved is known.
-    pub(super) fn hear_saved(&mut self) {
+    /// What there is to do some time after a setting was changed.
+    pub(super) fn hear_settings(&mut self) {
+        match self.session.thumbs_due.map(|due| due.saturating_duration_since(Instant::now())) {
+            Some(Duration::ZERO) => {
+                self.session.thumbs_due = None;
+                self.icons.thumbs = Thumbs::new(self.ctx.clone(), self.cache.clone(), &self.settings);
+            }
+            Some(left) => self.ctx.request_repaint_after(left),
+            None => {}
+        }
+        // Whether they could be saved.
         while let Ok(error) = self.saves.try_recv() {
             if let (Some(error), false) = (&error, matches!(self.sheet, Some(Sheet::Settings(_)))) {
                 self.say(error.clone());

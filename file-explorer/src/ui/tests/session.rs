@@ -1,11 +1,12 @@
 //! What others ask of the window, what it asks of the desktop, the settings and each folder's own view.
 
-use super::ops::{asks, ends, lists, select, until};
+use super::ops::{asks, ends, lists, select, typed, until};
 use super::*;
 use crate::order::{GroupBy, SortKey};
 use crate::pane::View;
 use sheets::Sheet;
 use std::sync::mpsc::{Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The way later launches and D-Bus reach the window.
@@ -125,6 +126,81 @@ fn started_for_a_call_the_window_has_no_tab_of_its_own() {
     assert_eq!(w.shown(), at("", &["sub", "a.txt"]));
 }
 
+/// The worker has looked at this request, and the next frame hears of it.
+fn arrives(w: &mut Window, request: Request) {
+    w.app.session.found.push_back(crate::request::look(request));
+}
+
+fn key(key: Key) -> Vec<Event> {
+    [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: NONE }).to_vec()
+}
+
+#[test]
+fn what_is_asked_for_waits_until_the_user_has_finished_typing() {
+    let mut w = Window::new("asked-typing", &[]);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    let request = Request::Select(at_home(&w, &["sub/f.txt"]));
+    arrives(&mut w, request.clone());
+    // The key is the field's.
+    w.draw(key(Key::Delete), NONE);
+    w.draw(Vec::new(), NONE);
+    assert_eq!((w.tabs().as_str(), typed(&w)), ("[Home]", Some("halftxt")));
+    assert_eq!(w.app.waiting(), Some("A folder is waiting to be shown: finish typing"));
+    // Under a sheet the field has no keyboard, and has it again in the frame after the sheet.
+    w.run(Cmd::Settings);
+    asks(&mut w);
+    w.press(NONE, Key::Escape);
+    w.draw(Vec::new(), NONE);
+    assert_eq!((w.tabs().as_str(), typed(&w)), ("[Home]", Some("halftxt")));
+    w.press(NONE, Key::Enter);
+    tabs(&mut w, "Home [sub]");
+    assert_eq!(w.shown(), at("sub", &["f.txt"]));
+    assert!(w.home.join("halftxt").is_file() && w.home.join("sub/f.txt").is_file() && w.app.jobs.is_empty());
+
+    // A path, the search and a filter are typed too.
+    for field in [Cmd::EditLocation, Cmd::Filter, Cmd::Search] {
+        w.time += 1.0;
+        w.app.tabs.activate(0);
+        w.app.run(field.clone());
+        (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+        w.type_text("x");
+        arrives(&mut w, request.clone());
+        w.draw(Vec::new(), NONE);
+        assert_eq!(w.app.tabs.active(), 0, "{field:?}");
+        w.press(NONE, Key::Escape);
+        until(&mut w, "it is shown", |app| app.tabs.active() == 1);
+    }
+
+    // A new folder's name is typed in a moment.
+    w.time += 1.0;
+    w.app.tabs.activate(0);
+    w.run(Cmd::Go(Place::Folder(w.home.clone())));
+    w.app.run(Cmd::NewFolder);
+    arrives(&mut w, request);
+    until(&mut w, "its name is a field", |app| app.tabs.pane().renaming.is_some());
+    (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    assert_eq!((w.tabs().as_str(), typed(&w)), ("[Home] sub", Some("New folder")));
+}
+
+#[test]
+fn a_key_pressed_as_something_is_shown_does_nothing_to_it() {
+    let mut w = Window::new("asked-stray", &[]);
+    select(&mut w, &["a.txt"]);
+    let request = Request::Select(at_home(&w, &["sub"]));
+    arrives(&mut w, request);
+    // In the very frame, and in the one after.
+    w.draw(key(Key::Delete), NONE);
+    assert_eq!(w.shown(), at("", &["sub"]));
+    w.draw(key(Key::Delete), NONE);
+    assert_eq!(w.app.running(), 0);
+    // A moment later it is meant for what is shown.
+    w.time += 1.0;
+    w.draw(key(Key::Delete), NONE);
+    lists(&mut w, &["a.txt"]);
+}
+
 /// A copy of `a.txt` onto the one in `sub`, which waits to be asked about that.
 fn waiting_copy(w: &mut Window) {
     fs::write(w.home.join("sub/a.txt"), "other").unwrap();
@@ -197,6 +273,66 @@ fn the_end_of_a_slow_job_is_told_while_the_user_is_elsewhere() {
     let (_, title, text) = told.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!((title.as_str(), text.as_str()), ("Copying sub", said(&w)));
     assert!(text.contains("itself"), "{text}");
+}
+
+/// What the window asks of itself in a turn of its logic alone, which is all that a hidden one has.
+fn hidden(w: &mut Window, close: bool) -> Vec<ViewportCommand> {
+    let mut input = egui::RawInput::default();
+    input.viewports.entry(egui::ViewportId::ROOT).or_default().events.extend(close.then_some(egui::ViewportEvent::Close));
+    let (ctx, app) = (w.app.ctx.clone(), &mut w.app);
+    let mut out = ctx.run_logic(&input, |ctx| app.jobs_end(ctx));
+    out.viewport_commands.remove(&egui::ViewportId::ROOT).unwrap_or_default()
+}
+
+/// Until the window, hidden, closes.
+fn closes_hidden(w: &mut Window) {
+    let begun = Instant::now();
+    while !hidden(w, false).contains(&ViewportCommand::Close) {
+        assert!(begun.elapsed() < Duration::from_secs(5), "it never closes");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_hidden_window_is_not_closed_over_its_jobs() {
+    let mut w = Window::new("hidden", &[]);
+    let closing = Arc::new(AtomicBool::new(false));
+    let (_to, asked) = channel();
+    w.app.session.start(asked, closing.clone());
+    w.app.session.inhibit = Arc::new(|| None);
+    w.app.session.notify = Arc::new(|_, _, _| {});
+    let refuses = || closing.load(Ordering::Relaxed);
+    waiting_copy(&mut w);
+    asks(&mut w);
+    assert_eq!(hidden(&mut w, true), [ViewportCommand::CancelClose]);
+    assert!(hidden(&mut w, false).is_empty() && w.app.running() == 1 && !refuses());
+    // Asked once it is seen again; until that is answered later launches go elsewhere.
+    w.draw(Vec::new(), NONE);
+    assert!(matches!(&w.app.sheet, Some(Sheet::Confirm(_))));
+    w.draw(Vec::new(), NONE);
+    assert!(refuses());
+    w.time += 1.0;
+    w.draw(Vec::new(), NONE);
+    w.press(NONE, Key::Enter); // Keep working
+    w.draw(Vec::new(), NONE);
+    assert!(!refuses() && w.app.running() == 1);
+    // Stopped, and hidden before the job has ended: it closes all the same, and shows nothing more.
+    w.app.stop_and_close();
+    let request = Request::Open(at_home(&w, &["sub"]));
+    arrives(&mut w, request);
+    w.app.receive();
+    closes_hidden(&mut w);
+    assert_eq!((w.tabs().as_str(), refuses()), ("[Home]", true));
+
+    // One whose job ends well before it is seen closes then.
+    let mut w = Window::new("hidden-ends", &[]);
+    w.app.start(Op::Copy(vec![(w.home.join("a.txt"), w.home.join("sub/a.txt"))]));
+    assert_eq!(hidden(&mut w, true), [ViewportCommand::CancelClose]);
+    closes_hidden(&mut w);
+    assert!(w.home.join("sub/a.txt").is_file());
+    // With nothing running it is closed at once.
+    let mut w = Window::new("hidden-idle", &[]);
+    assert!(!hidden(&mut w, true).contains(&ViewportCommand::CancelClose));
 }
 
 /// Clicks beside the name of a setting, `by` from where the names end.
@@ -292,11 +428,16 @@ fn thumbnails_are_made_once_they_are_wanted() {
             there
         })
     };
+    let settled = |w: &mut Window| until(w, "they are made anew", |app| app.session.thumbs_due.is_none());
+    settled(&mut w);
     assert!(!comes(&mut w));
     w.app.choose(Settings { thumbnails: true, ..w.app.settings.clone() });
+    settled(&mut w);
     assert!(comes(&mut w));
     // Nothing is over a limit of none, and under it nothing is.
     w.app.choose(Settings { thumbnail_limit_mb: 0, ..w.app.settings.clone() });
+    assert!(comes(&mut w), "not with each key");
+    settled(&mut w);
     assert!(!comes(&mut w));
 }
 
