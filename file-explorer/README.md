@@ -32,21 +32,31 @@ status row says so. At most 20 folders are opened at once. `--service` is how D-
 - **Tabs** have a row once there are two. The middle button or × closes one (the × is on the tab shown and on the one
   under the pointer), + opens the folder shown again, and dragging puts them in another order. A right click on a tab
   has **Close**, **Close others** and **Duplicate**; the pointer held over one says its folder, from `~` on.
+
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tabs-dark.png"><img alt="Three tabs, and the menu of the second: Close, Close others, Duplicate" src="docs/screenshots/tabs-light.png"></picture>
 - **The toolbar**: Back, Forward (hold either, or right-click it, for the history), Up, the location, **New folder**
   (a folder with a plus, in a window 700 px wide or more; it is grey where nothing can be made: Recent, the Trash,
   search results, a folder that can't be written to), the three views (the button of the one shown is filled), Search,
   and **⋯** with everything that has no button.
+
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/history-dark.png"><img alt="The history under the Back button: Home, Pictures, Lisbon" src="docs/screenshots/history-light.png"></picture>
 - **The location** is a row of buttons, one a folder. The arrow after each lists the folders in it, and a right click
   on the last one, the folder shown, has [the folder's own menu](#the-menus). A click beside them, Ctrl+L, or typing
   `/` or `~` turns it into a path field, where Tab completes; where Tab found several, ↓ and ↑ go through them, each
   is put into the field, Enter goes there and Tab completes on from it. After a click or Ctrl+L the whole path is
   selected, written from `~` on, so that what you type takes its place. A path that leads nowhere says so under the
   field ("“~/nope” can't be opened: no such file or directory").
+
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/location-folders-dark.png"><img alt="The folders of Home, listed under the arrow after it" src="docs/screenshots/location-folders-light.png"></picture>
+
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/location-field-dark.png"><img alt="The path field with ~/P typed, and under it what Tab found: Pictures/ and Projects/" src="docs/screenshots/location-field-light.png"></picture>
 - **The sidebar** (F9): your folders, Recent and the Trash; the bookmarks, which are GTK's and so shared with
   [rustop-dialog](../dialog/README.md)'s file picker and other programs; and the [devices](#devices). Drag its edge to
   make it wider. A right click on a place or a bookmark has **Open in new tab** (a folder of yours and a bookmark also
   **Open in new window**); a bookmark's menu renames or removes it too, and the Trash's has **Empty Trash…**. Drag a
   bookmark to move it.
+
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/sidebar-menu-dark.png"><img alt="The menu of a bookmark: Open in new tab, Open in new window, Rename, Remove" src="docs/screenshots/sidebar-menu-light.png"></picture>
 - **Split view** (F3) puts two folders side by side. The toolbar and the keys act on the one with the focus, whose name
   is in the accent over a line of it; F6 or a click changes that. F3 again closes the other one.
 - **The preview pane** (F11) shows the selected file large, or the start of a text, with its facts.
@@ -58,6 +68,8 @@ status row says so. At most 20 folders are opened at once. `--service` is how D-
 A window narrower than 900 px has no preview pane and one narrower than 620 px no sidebar; both come back with the
 width. The search field folds to its icon, and the list drops columns from the right.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/narrow-dark.png"><img alt="The window 600 px wide: no sidebar, no preview pane, the search field folded to its icon, and fewer columns" src="docs/screenshots/narrow-light.png"></picture>
+
 ### The three views
 
 | View | What it shows |
@@ -66,11 +78,23 @@ width. The search field folds to its icon, and the list drops columns from the r
 | List (Ctrl+2) | A table. Click a heading to sort and again to reverse, drag the lines between headings to change the widths, and right-click a heading to choose columns: Size, Modified, Kind, Created, Permissions, Owner. A search and Recent add Location, Recent adds Used, and the Trash has From and Deleted |
 | Columns (Ctrl+3) | A column for each folder on the way, and at the end what is selected: the folder's contents, or the file's preview. ← and → go between them |
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/columns-dark.png"><img alt="The columns: Home, Pictures, Lisbon, and the preview of the selected picture" src="docs/screenshots/columns-light.png"></picture>
+
+A right click on a heading of the list chooses its columns:
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/list-columns-dark.png"><img alt="The menu of the list’s headings, with boxes for Size, Modified, Kind, Created, Permissions and Owner" src="docs/screenshots/list-columns-light.png"></picture>
+
 Names are in natural order (`img2` before `img10`), folders first unless the settings say otherwise. **Group by** in the
 menus puts headings between kinds, dates or sizes. Ctrl+H shows hidden files: those whose name starts with a dot, and
 those that the folder's `.hidden` file names; shown, they have quieter names and fainter icons. A folder's size is the
 number of items in it. What a view has to say instead of items is in its middle: that the folder is empty, is being
 read, can't be read and why, or is slow or does not answer.
+
+| Grouped by kind | Hidden files shown |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/groups-dark.png"><img alt="A folder as a list with a heading over each kind: Folders, CSV document, Markdown document and so on" src="docs/screenshots/groups-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hidden-dark.png"><img alt="The same folder with its hidden folder and file, whose names and icons are fainter" src="docs/screenshots/hidden-light.png"></picture> |
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/unreadable-dark.png"><img alt="In the middle of an empty view: “.drafts” can’t be read: permission denied" src="docs/screenshots/unreadable-light.png"></picture>
 
 In the list **a row is one thing**: a click, a double click, the right button and the middle button anywhere in it
 are the item's, and a folder's whole row takes what is dropped on it. Only a press beside the name that then moves is
@@ -107,6 +131,8 @@ gigabyte of memory: one that asks for more keeps its type's icon, and Quick Look
 text, a thumbnailer's picture of anything else, or a folder's size, which is counted as you look. Of a video it is one
 frame, and says so under it: nothing plays. ← and → go on to the next item, and so do ↑ and ↓ where there is no long
 text for them to scroll, Enter opens it, Space or Escape closes.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-look-text-dark.png"><img alt="Quick Look of a text file: its name, kind and size over the start of the text" src="docs/screenshots/quick-look-text-light.png"></picture>
 
 ## Keys
 
@@ -166,6 +192,10 @@ is outlined. A button that deletes, replaces or stops something is written in re
 
 Keys are done in the order they were pressed, however fast they come: ↓ and then Delete trashes what the arrow chose.
 
+The filter (Ctrl+I), with the count in the status row:
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/filter-dark.png"><img alt="The filter field over the list with s*.jpg in it, three pictures listed, and “3 of 14 items” in the status row" src="docs/screenshots/filter-light.png"></picture>
+
 **Typing ahead for a name.** What you type right after F2, New folder (by its key, its button or a menu) or New file
 goes into that name, also while the thing is still being made; and after Tab into the next item's name, also while the
 one before is still being given. While a name is on its way like that (its field is shown or due, a rename is not
@@ -214,6 +244,10 @@ That menu belongs to what was selected when it opened. If that changes under it 
 or you choose something else), the menu closes and nothing is done; a job that ends meanwhile selects nothing in the
 folder under it.
 
+| An item’s menu, with Open with | An archive’s |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/menu-item-dark.png"><img alt="The menu of a picture, and beside Open with the applications for it and Other…" src="docs/screenshots/menu-item-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/menu-archive-dark.png"><img alt="The top of the menu of a zip file: Open, Open with, Extract here, Extract to…, Quick Look" src="docs/screenshots/menu-archive-light.png"></picture> |
+
 **The folder's own menu** has New folder, **New file ▸** (an empty one, or a copy of a file of your Templates folder;
 one entry while there are no templates), Paste, Select all, **Select matching…**, **Sort by ▸** (↑ or ↓ is at the key
 in use, and choosing that again turns it round), **Group by ▸**, **Open terminal here** and Properties; in the Trash
@@ -221,6 +255,12 @@ also **Empty Trash…**. There are three ways to it: a right click on an empty s
 room under the last row (a list always has a row's height of it, also when it scrolls) and in the icons and columns
 also the room beside an item; a right click on the last button of the location; and its Paste, Open terminal here
 and Properties are in ⋯ too.
+
+| The folder’s own menu, with the templates of New file | ⋯, with Sort by |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/menu-folder-dark.png"><img alt="The menu of an empty spot: New folder, New file with Empty file and three templates, Paste, Select all, Select matching…, Sort by, Group by, Open terminal here, Properties" src="docs/screenshots/menu-folder-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/menu-more-dark.png"><img alt="The ⋯ menu from New tab to Settings…, and beside Sort by: Name, Size, Modified, Kind" src="docs/screenshots/menu-more-light.png"></picture> |
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/select-matching-dark.png"><img alt="The Select matching sheet with s*.jpg typed" src="docs/screenshots/select-matching-light.png"></picture>
 
 **⋯** in the toolbar, in this order: New tab, New window; New folder, New file ▸, Paste; Undo, Redo; **Select ▸** (All,
 Invert, Matching…); **Sort by ▸**, **Group by ▸**, Show hidden files, Filter…, Reload; **Show ▸** (Sidebar, Preview
@@ -256,6 +296,8 @@ offered). A folder never replaces a file, nor a file a
   folder ("“x” is a link to what it would replace", "leads into", "leads through"). That would be gone, and the link would lead to itself. This
   is judged by what the system reads through both and by every name the link's way comes by, so it also refuses a link
   over another link to the same thing; remove what is in the way first if that is what you want.
+
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/conflict-dark.png"><img alt="The question for a name that is taken: what is already there and what is coming, with sizes and dates and which is newer; Cancel, Keep both, Skip, Replace" src="docs/screenshots/conflict-light.png"></picture>
 - **Two things of one name in one job** (from two folders of a search, two trashed versions of a file, names that differ
   only in their capitals on FAT) are both kept, the second as `name 2.ext`, and nothing is asked: an answer "for all the
   rest" was about what was there before. So it is when one of the things chosen is already in the folder the others go
@@ -264,6 +306,10 @@ offered). A folder never replaces a file, nor a file a
   or the folder it was to go into ("“backup” can't be written to: read-only file system"). What was left out is listed
   in the job's row until you dismiss it, under what was done: "Copied 3 of 4 items · 1 item was left out", or
   "Nothing was copied".
+
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/error-dark.png"><img alt="The question after an error: “Taxes 2026” can’t be written to: permission denied; Cancel, Skip, Retry" src="docs/screenshots/error-light.png"></picture>
+
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/left-out-dark.png"><img alt="The job’s row afterwards: Nothing was copied, 1 item was left out, and which and why" src="docs/screenshots/left-out-light.png"></picture>
 - **What is mounted in a folder** is not copied with it, and a folder with something mounted in it is not deleted.
 - **Nothing is deleted that is still on its way.** While a job copies or moves something, or takes it out of the
   Trash, also paused or waiting for an answer, neither it nor what it is in or has in it is deleted or moved to the
@@ -291,17 +337,25 @@ next one to be undone; one that you answer with Skip is given up. So to keep an 
 plugged in), answer Cancel, not Skip. A folder that went when it was merged into another is made again with the permissions
 it had.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/undo-dark.png"><img alt="The status row after a rename: Renamed “notes.txt” to “lisbon.txt”, and Undo beside it" src="docs/screenshots/undo-light.png"></picture>
+
 **Renaming.** F2 turns the name into a field with everything but the extension selected. Enter gives the name; so does Tab, which
 goes on to the next item, and a click elsewhere while you type. Escape leaves it as it was. A name that is empty, has a
 `/` in it or is taken is refused, with the reason under the field. One name is typed at a time in the window. A name
 can be changed in its capitals alone, also where the two are one name to the file system (FAT, exFAT, a folder that
 folds them): `foo.txt` becomes `Foo.txt`, one of several too.
 
+| The name as a field | A name that is refused |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/rename-dark.png"><img alt="A row of the list whose name is a text field, with everything but the extension selected" src="docs/screenshots/rename-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/rename-refused-dark.png"><img alt="The field again, and under it in red: “cv.pdf” is taken" src="docs/screenshots/rename-refused-light.png"></picture> |
+
 **Renaming several** (F2 with more than one selected): replace text, add text before or after, or a new name with a
 number. Every old and new name is shown, and clashes are marked before anything happens. If it has to stop half-way it
 says where: the items renamed by then keep their new names, and Undo takes them back. No file is left under a temporary
 name, with one exception: if names that were being swapped cannot be put back either, one file stays under its
 temporary name, and the status row says what it was called and what it is called now.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/rename-several-dark.png"><img alt="The sheet for renaming three items: Replace text, Add text or Number; “-” replaced with “_”, and every old and new name" src="docs/screenshots/rename-several-light.png"></picture>
 
 **Cut, copy and paste** work with Dolphin, Nautilus, Thunar and other programs through the system clipboard. Cut items
 are faint until they are moved. Paste goes into the folder shown, or into the one selected folder. What was copied here
@@ -310,6 +364,8 @@ goes from the clipboard when the window closes, unless a clipboard manager keeps
 **Archives.** Compress… makes zip, 7z, tar, tar.gz (or .tgz), tar.zst, tar.xz or tar.bz2, by the ending of the name.
 Extract here makes a folder named after the archive, unless there is a single thing in it; Extract to… unpacks straight
 into a folder that you choose. An archive that is damaged or asks for a password gives nothing at all.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/compress-dark.png"><img alt="The Compress sheet: the archive’s name, and zip, 7z, tar, tar.gz, tar.zst, tar.xz or tar.bz2" src="docs/screenshots/compress-light.png"></picture>
 
 **Properties** (Alt+Enter): type, location, size (a folder's is counted while you look), dates, a link's target, what it
 opens with, a volume's space, and the owner, group and permissions. Click the permission boxes and **Apply**; of several
@@ -323,6 +379,8 @@ are. The name is only shown there: F2 renames.
 Drag items onto a folder (in the list anywhere in its row, which is outlined), a part of the location, a place or a
 bookmark in the sidebar, a tab, or an empty spot of a view; from and to other programs too. Held over a folder or a
 tab for a moment, it opens.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/drag-dark.png"><img alt="A picture dragged onto a bookmark, which is outlined; the status row says: Moving “tram-28.jpg” to “Projects”" src="docs/screenshots/drag-light.png"></picture>
 
 - On the same file system it is a **move**, across file systems a **copy**. Ctrl copies, Shift moves, both make a link.
   The status row says what would happen.
@@ -352,6 +410,12 @@ is gone by then (emptied, or restored by another program) it says "it is no long
 whatever has got its name there since. Things whose record is lost cannot be restored: the strip counts them, and Empty Trash
 deletes them too.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/trash-dark.png"><img alt="The Trash: Restore and Empty Trash… over a list with where each thing was and when it was deleted" src="docs/screenshots/trash-light.png"></picture>
+
+| Empty Trash… | Delete… (Shift+Delete) |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/empty-trash-dark.png"><img alt="Delete 3 items in the Trash for good? This cannot be undone. Cancel, and Empty Trash in red" src="docs/screenshots/empty-trash-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/delete-dark.png"><img alt="Delete 3 items for good? This cannot be undone. Cancel, and Delete in red" src="docs/screenshots/delete-light.png"></picture> |
+
 What is in the Trash's list is not opened or changed where it is: restore it, or copy it out. **Copy to…** and
 **Copy to the other pane** copy the very item that is listed, and leave out one that was restored or deleted meanwhile
 ("it is no longer in the Trash"); Copy (Ctrl+C) puts paths on the clipboard as anywhere, and whoever pastes them
@@ -370,8 +434,12 @@ files that could not be read are counted in the status row ("2 folders and 1 fil
 for names as by one for contents, and under "No names or files contain …" when nothing was found. A new search is
 refused while sixteen earlier ones have not ended, which happens only where what they look through does not answer.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/search-dark.png"><img alt="A search for “bacalhau” in Home with Contents ticked: three files, and the Location column" src="docs/screenshots/search-light.png"></picture>
+
 **Recent** has the last 200 files that your programs say they used (`recently-used.xbel`), the last used first. It is only
 read: opening a file here does not add it, the application does.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/recent-dark.png"><img alt="Recent: the files last used, with where each is and when it was used" src="docs/screenshots/recent-light.png"></picture>
 
 ## Devices
 
@@ -383,12 +451,18 @@ through another device is not ejected by itself: the status row says which volum
 what is mounted is listed; if it is there and does not answer, the devices stay as they were and are looked at again
 three times, three seconds apart, and then at the next change.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices-dark.png"><img alt="The devices in the sidebar: System, Backup and CAMERA, each with a line for the space used" src="docs/screenshots/devices-light.png"></picture>
+
+(The picture is of a session without UDisks2, so no volume has its ⏏.)
+
 ## Settings
 
 Ctrl+, : what a new window shows, one click or two to open, folders first, hidden files, the view and icon size of
 folders, whether each folder remembers its own, thumbnails and their size limit, asking before trashing and before
 emptying the Trash, and the terminal's command. With none set the terminal is `$TERMINAL`, else the first installed of
 `xdg-terminal-exec`, ghostty, alacritty, foot and kitty.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-dark.png"><img alt="The Settings sheet" src="docs/screenshots/settings-light.png"></picture>
 
 ## What it reads and writes
 
@@ -644,6 +718,10 @@ grim /tmp/shot.png
 `offscreen.sh` sets `FILE_EXPLORER_MOUNTS=/dev/null`. The program reads its table of mounts from the file that this
 names, in place of `/proc/self/mountinfo`; with an empty one it knows no volume's Trash but that of the off-screen
 home, so Empty Trash cannot reach a real one. The devices in the sidebar are still the computer's own: do not click them.
+
+`dev/screenshots.sh` takes this manual's pictures again, all of them or those named (`file-explorer/dev/screenshots.sh tabs
+trash`), in a made-up home that it binds over the real one in a mount namespace of the program's own. Its positions are
+those of the window as it is laid out now: after a change to the layout, look at what it took.
 
 `examples/drive.rs` is a pointer and a keyboard for that sway (`cargo build --release -p file-explorer --example drive`;
 the operations are listed at its top). `statusbar/scripts/headless` has `click` and `wheel`, and `bus` for a test bus, on
