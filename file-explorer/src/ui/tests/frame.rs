@@ -18,7 +18,7 @@ fn window(tag: &str) -> Window {
 fn row(w: &mut Window, name: &str) -> (egui::Pos2, egui::Pos2) {
     w.draw(Vec::new(), NONE);
     let rect = w.labels.iter().find(|(label, _)| label.starts_with(name)).unwrap_or_else(|| panic!("no {name} in {:?}", w.labels)).1;
-    (pos2(rect.left() + 40.0, rect.center().y), pos2(rect.right() - 30.0, rect.center().y))
+    (pos2(rect.left() + 40.0, rect.center().y), pos2(w.size.x - 40.0, rect.center().y))
 }
 
 #[test]
@@ -86,4 +86,26 @@ fn a_menu_closes_once_what_it_was_opened_for_is_no_longer_that() {
     until(&mut w, "it is listed", |app| app.tabs.pane().entries().len() == 3);
     (0..2).for_each(|_| w.draw(Vec::new(), NONE));
     assert!(w.menu_open() && w.find("Move to Trash").is_some());
+}
+
+#[test]
+fn one_click_opens_the_row_that_was_pressed_or_nothing() {
+    let mut w = window("press-relisted");
+    w.app.settings.single_click = true;
+    let beside = row(&mut w, "a.txt").1;
+    w.button(beside, PointerButton::Primary, true, NONE);
+    // A folder is listed above it before the button is let go: `sub` is where `a.txt` was.
+    fs::create_dir(w.home.join("aaa")).unwrap();
+    w.wait(|app| app.tabs.pane().entries().len() == 5);
+    w.draw(Vec::new(), NONE);
+    assert_eq!(row(&mut w, "sub").1, beside);
+    w.button(beside, PointerButton::Primary, false, NONE);
+    w.settle();
+    w.draw(Vec::new(), NONE);
+    assert_eq!(w.shown(), at_home(&[]), "`sub` is neither opened nor selected");
+    // Let go over the row that was pressed, it is opened as ever.
+    w.time += 1.0;
+    let beside = row(&mut w, "sub").1;
+    w.click_at(beside, PointerButton::Primary, NONE);
+    assert_eq!(w.shown().0, "sub");
 }

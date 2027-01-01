@@ -154,13 +154,23 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
     let on = |r: &egui::Response| !side && (r.is_pointer_button_down_on() || r.clicked() || r.secondary_clicked() || r.middle_clicked());
     pane.pressed = on(&space);
     let single = ui.data(|d| d.get_temp(single_click_id())).unwrap_or(false);
-    // Beside the name of a row that is selected as a whole, a click is one on the row.
-    let beside = space.interact_pointer_pos().filter(|_| space.clicked()).and_then(|at| drawn.iter().find(|d| d.whole && d.rect.contains(at)));
-    if let Some(d) = beside {
-        cmds.extend(click(pane, d.index, &space, mods, single));
-        changed = true;
-    } else if space.clicked() && !mods.ctrl {
-        pane.select_none();
+    // Beside the name of a row that is selected as a whole, a click is one on the row: the row that was pressed. By the
+    // time the button is let go another one may be under the pointer, if the listing has changed; the click is then
+    // for nothing. (The names are known to egui by their paths, and take care of themselves.)
+    let row_at = |at: Pos2| drawn.iter().find(|d| d.whole && d.rect.contains(at)).and_then(|d| Some((d.index, pane.entries().get(d.index)?.path.clone())));
+    let pressed_beside = area.id.with("pressed beside");
+    // (Let go in the same frame, it was pressed where the pointer is.)
+    if let Some(at) = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.press_origin().or(i.pointer.interact_pos())).flatten()) {
+        ui.data_mut(|d| d.insert_temp(pressed_beside, row_at(at).map(|(_, path)| path)));
+    }
+    if space.clicked() {
+        let pressed: Option<std::path::PathBuf> = ui.data_mut(|d| d.remove_temp(pressed_beside)).flatten();
+        let let_go = space.interact_pointer_pos().and_then(row_at);
+        match (pressed, let_go) {
+            (Some(pressed), Some((index, path))) if pressed == path => cmds.extend(click(pane, index, &space, mods, single)),
+            (None, None) if !mods.ctrl => pane.select_none(),
+            _ => {}
+        }
         changed = true;
     }
     if space.secondary_clicked() {
@@ -586,6 +596,39 @@ mod tests {
     }
 
     #[test]
+    fn a_click_beside_a_name_is_for_the_row_that_was_pressed() {
+        let mut v = View::new();
+        v.whole = true;
+        set_single_click(&v.ctx, true);
+        // Pressed beside `f1`; before it is let go something is listed above it, and `f0` is under the pointer.
+        v.button(beside(1), PointerButton::Primary, true, NONE);
+        let place = Place::Folder("/d".into());
+        let with = |first: &str| std::iter::once(first.to_owned()).chain((0..10).map(|i| format!("/d/f{i}"))).map(|path| Entry::bare(path.into(), Kind::File)).collect::<Vec<_>>();
+        v.pane.loaded(&place, Ok(with("/d/e")));
+        v.frame(Vec::new(), NONE);
+        v.button(beside(1), PointerButton::Primary, false, NONE);
+        assert!(v.selected().is_empty() && v.cmds.is_empty(), "`f0` is neither opened nor selected");
+        // Nor is a press on the empty space for the row that is there when it is let go.
+        v.time += 1.0;
+        v.pane.loaded(&place, Ok(Vec::new()));
+        v.frame(Vec::new(), NONE);
+        v.button(beside(1), PointerButton::Primary, true, NONE);
+        v.pane.loaded(&place, Ok(with("/d/e")));
+        v.frame(Vec::new(), NONE);
+        v.button(beside(1), PointerButton::Primary, false, NONE);
+        assert!(v.selected().is_empty() && v.cmds.is_empty());
+        // The same row under both is as ever, also where both come in one frame.
+        v.time += 1.0;
+        v.click(beside(2), PointerButton::Primary, NONE);
+        assert_eq!((v.selected(), std::mem::take(&mut v.cmds)), (vec![2], vec![Cmd::Open]));
+        v.time += 1.0;
+        let button = |pressed| Event::PointerButton { pos: beside(4), button: PointerButton::Primary, pressed, modifiers: NONE };
+        v.frame(vec![Event::PointerMoved(beside(4))], NONE);
+        v.frame(vec![button(true), button(false)], NONE);
+        assert_eq!((v.selected(), std::mem::take(&mut v.cmds)), (vec![4], vec![Cmd::Open]));
+    }
+
+    #[test]
     fn a_row_of_the_list_is_selected_by_a_click_anywhere_in_it() {
         let mut v = View::new();
         v.whole = true;
@@ -610,7 +653,7 @@ mod tests {
         v.click(pos2(350.0, 50.0), PointerButton::Primary, CTRL);
         assert_eq!(v.selected(), [2]);
         v.click(pos2(50.0, 220.0), PointerButton::Primary, NONE);
-        assert_eq!(v.selected(), []);
+        assert!(v.selected().is_empty());
 
         // A press beside the name that moves is a rubber band, and selects nothing by itself; one on the name drags the item.
         v.time += 1.0;
