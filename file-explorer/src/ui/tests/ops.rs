@@ -459,10 +459,9 @@ fn one_undo_at_a_time() {
     // The last one's undo finds its name taken, and asks; a second undo meanwhile begins nothing.
     fs::write(w.home.join("a.txt"), "another").unwrap();
     w.app.undo();
-    until(&mut w, "the undo asks", |app| app.jobs.iter().any(|row| row.asks().is_some()));
+    asks(&mut w);
     w.app.undo();
     assert_eq!((w.app.jobs.len(), w.app.undo.len(), said(&w), w.home.join("made").is_dir()), (1, 1, "Still busy with the last one", true));
-    ready(&mut w);
     w.press(NONE, Key::Escape);
     ends(&mut w);
 }
