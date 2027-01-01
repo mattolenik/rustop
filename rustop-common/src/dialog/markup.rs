@@ -408,9 +408,18 @@ fn link_at<'a>(spans: &'a [Span], galley: &egui::Galley, at: egui::Vec2) -> Opti
 
 /// A wrapped, selectable label. A link shows its address under the pointer, and a click opens it
 /// with `xdg-open` if it is one of the web, of mail or of a file.
+pub fn label(ui: &mut egui::Ui, spans: &[Span], size: f32, wrap: bool) -> egui::Response {
+    let (response, clicked) = clickable(ui, spans, size, wrap);
+    if let Some(url) = clicked {
+        open(url);
+    }
+    response
+}
+
+/// The same label for a caller that opens links itself: also gives the one that was clicked.
 // shortcut: links are reached by pointer only; make them widgets of their own if a dialog
 // must be usable by keyboard through its links.
-pub fn label(ui: &mut egui::Ui, spans: &[Span], size: f32, wrap: bool) -> egui::Response {
+pub fn clickable<'a>(ui: &mut egui::Ui, spans: &'a [Span], size: f32, wrap: bool) -> (egui::Response, Option<&'a str>) {
     let mode = if wrap { egui::TextWrapMode::Wrap } else { egui::TextWrapMode::Extend };
     let text = cur().text;
     let widget = egui::Label::new(job(spans, size, text, f32::INFINITY)).wrap_mode(mode).selectable(true);
@@ -421,18 +430,19 @@ pub fn label(ui: &mut egui::Ui, spans: &[Span], size: f32, wrap: bool) -> egui::
     if ui.is_rect_visible(response.rect) {
         egui::text_selection::LabelSelectionState::label_text_selection(ui, &response, pos, galley, text, egui::Stroke::NONE);
     }
+    let mut clicked = None;
     // After the selection, which asks for the text cursor.
     if let Some(url) = link {
         if can_open(url) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             if response.clicked() {
-                open(url);
+                clicked = Some(url);
             }
         }
         // The text can call it anything: this is where it goes.
         response.clone().on_hover_text_at_pointer(url);
     }
-    response
+    (response, clicked)
 }
 
 /// A dialog's text can come from anywhere, and `xdg-open` starts something for any scheme.

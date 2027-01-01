@@ -27,6 +27,8 @@ pub enum Req {
     Send { key: String, body: String },
     /// Have the desktop keyring open BlueFerry's encrypted history (it may prompt).
     Unlock,
+    /// Open a link.
+    Open(String),
     /// Setup: can this machine's adapter pair?
     Compat,
     /// Setup: the iPhones BlueZ knows; `scan` looks for new ones first (SCAN_SECONDS).
@@ -49,6 +51,8 @@ pub enum Reply {
     Snapshot(Result<Snapshot, String>),
     Sent(Result<(), String>),
     Unlocked(Result<(), String>),
+    /// The link is open, or why it isn't.
+    Opened(Result<(), String>),
     /// The daemon can't start because no iPhone is set up yet.
     Unconfigured,
     Compat(Result<Compat, String>),
@@ -91,6 +95,15 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
                     Req::Unlock => {
                         replies.push(Reply::Unlocked(call(STORAGE_TIMEOUT, "UnlockStorage", &[]).map(drop)));
                         refresh = true;
+                    }
+                    Req::Open(url) => {
+                        // On a thread of its own: the portal may ask with which program.
+                        // shortcut: waits behind a message being sent; give the window the reply channel if that is felt.
+                        let (replies, ctx) = (reply_tx.clone(), ctx.clone());
+                        std::thread::spawn(move || {
+                            let _ = replies.send(Reply::Opened(rustop_common::links::open(&url)));
+                            ctx.request_repaint();
+                        });
                     }
                     Req::Compat => {
                         replies.push(Reply::Compat(helper(&["pairing-compatibility-json"]).and_then(|o| wire::parse_compat(&o))));

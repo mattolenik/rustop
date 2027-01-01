@@ -111,8 +111,8 @@ program behind it is installed.
 | wifi-panel | `nmcli`, `iw`, `ghostty` with `nmtui` | NetworkManager |
 | bluetooth-panel | `bluetoothctl`, `systemctl`, `rfkill` | `bluetooth.service`, `/sys/class/rfkill`; permission to write `/dev/rfkill`, for `rfkill` |
 | airdrop-panel | `bluetoothctl`, `systemctl` | `bluetooth.service`; `owly` does the sending |
-| blueferry-panel | `blueferry`, `busctl`, `gdbus` | The [BlueFerry](https://github.com/erikwb/blueferry) backend and a paired iPhone |
-| signal-panel | `signal-cli` and `notify-send` (run by `signald`), `xdg-open`, `wl-paste`, `zenity` | `signald`'s socket; a [signal-cli](https://github.com/AsamK/signal-cli) account, registered or linked |
+| blueferry-panel | `blueferry`, `busctl`, `gdbus` | The [BlueFerry](https://github.com/erikwb/blueferry) backend and a paired iPhone; xdg-desktop-portal, to open links |
+| signal-panel | `signal-cli` and `notify-send` (run by `signald`), `xdg-open`, `wl-paste`, `zenity` | `signald`'s socket; a [signal-cli](https://github.com/AsamK/signal-cli) account, registered or linked; xdg-desktop-portal, to open links |
 | maccel-panel | `maccel` | The [maccel](https://github.com/Gnarus-G/maccel) kernel module; your user in the `maccel` group |
 | about-computer | `fastfetch` | |
 | system-settings | `swaymsg` | `themed`'s socket; the bar's `layout.json` and its socket; sway IPC; `windows` and `sway-settings` in `~/.config/rustop/` |
@@ -1075,6 +1075,7 @@ The iPhone's SMS and iMessage conversations on the desktop, through the
   it read on the iPhone too.
 - Type a reply and press Enter. The text stays in the field until the daemon confirms it went
   out; if sending is refused, the reason is shown and the text is kept.
+- A click on a web link in a message opens it, through the desktop portal.
 - Group conversations can be read but not answered here.
 - The first time, the panel walks through pairing: it checks the Bluetooth adapter, scans, and
   pairs the iPhone you pick after you compare a six-digit code.
@@ -1104,7 +1105,7 @@ that shows what it has.
   signal-cli knows, found by name or number, or with any number typed in full with its `+` and
   country code.
 - Text, pictures, edits, deletions and reactions are shown; a click on a picture opens it
-  whole. Other attachments are named, not shown, and `signald` deletes their files: open those on the phone.
+  whole, and one on a web link opens it, through the desktop portal. Other attachments are named, not shown, and `signald` deletes their files: open those on the phone.
 - signal-cli keeps no history, so `signald` keeps its own, from the day it first ran. It
   receives messages whether or not the popup is open, so the popup opens at once with
   what has arrived. A conversation shows its newest 200 messages. A new message from someone else is announced as a desktop notification.

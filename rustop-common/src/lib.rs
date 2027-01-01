@@ -17,6 +17,9 @@ pub mod launch;
 /// Not re-exported from the root, like `bt`.
 #[cfg(feature = "layer")]
 pub mod layer;
+/// Not re-exported from the root, like `bt`.
+#[cfg(feature = "portal")]
+pub mod links;
 pub mod lock;
 pub mod palette;
 /// Not re-exported from the root, like `bt`.

@@ -26,6 +26,8 @@ pub enum Req {
     Paste { to: PathBuf, text: String },
     /// Open the file browser for a picture to send.
     Browse,
+    /// Open a link.
+    Open(String),
     /// The conversation with this key has been read.
     Read(String),
 }
@@ -48,6 +50,8 @@ pub enum Reply {
     /// The file chosen in the file browser (None: it was closed without one), or why it
     /// didn't open.
     Picked(Result<Option<PathBuf>, String>),
+    /// The link is open, or why it isn't.
+    Opened(Result<(), String>),
 }
 
 /// Asks for a picture's file with the desktop's file chooser (zenity shows the portal's),
@@ -102,6 +106,15 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
                     let (replies, repaint) = (replies.clone(), repaint.clone());
                     std::thread::spawn(move || {
                         let _ = replies.send(Reply::Picked(browse()));
+                        repaint.request_repaint();
+                    });
+                    continue;
+                }
+                Req::Open(url) => {
+                    // On a thread of its own: the portal may ask with which program.
+                    let (replies, repaint) = (replies.clone(), repaint.clone());
+                    std::thread::spawn(move || {
+                        let _ = replies.send(Reply::Opened(rustop_common::links::open(&url)));
                         repaint.request_repaint();
                     });
                     continue;
