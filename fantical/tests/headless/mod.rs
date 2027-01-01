@@ -125,6 +125,15 @@ pub fn fast_clicks(kind: &str, at: (i32, i32)) {
     run(agent_desktop().args([kind, &at.0.to_string(), &at.1.to_string()]));
 }
 
+/// Left button down, `ms` of nothing, and up again. egui takes up to 800 ms for a click.
+pub fn slow_click(at: (i32, i32), ms: u32) {
+    let (x, y) = at;
+    run(agent_desktop().args([
+        "actions",
+        &format!(r#"[{{"type":"mouse_down","x":{x},"y":{y}}},{{"type":"wait","milliseconds":{ms}}},{{"type":"mouse_up","x":{x},"y":{y}}}]"#),
+    ]));
+}
+
 // ---- waiting -------------------------------------------------------------------
 
 /// Polls until the condition holds; false if it never does within `timeout`.
@@ -470,10 +479,12 @@ impl Drop for App {
 
 // ---- pixels --------------------------------------------------------------------
 // The list and the grid are painted by hand, so nothing can be read as text. These
-// three probes are the only pixel checks; all rectangles are inside the popup's window.
+// four probes are the only pixel checks; all rectangles are inside the popup's window.
 
 /// The default scheme's red (gruvbox-dark-medium): the failed-sync icon and today's circle.
 const RED: [u8; 3] = [0xfb, 0x49, 0x34];
+/// Its yellow: the error lines. Nothing else in a details card has it, unless the calendar does.
+const WARN: [u8; 3] = [0xfa, 0xbd, 0x2f];
 /// The footer strip, from the top of its two icon buttons to the window's bottom edge.
 const FOOTER_H: usize = 44;
 /// Top of the month grid's first row of cells, and the cells' height; valid while the
@@ -529,6 +540,12 @@ impl Shot {
 pub fn footer_is_red() -> bool {
     let shot = Shot::take();
     shot.find(shot.h - FOOTER_H..shot.h, RED).len() >= 10
+}
+
+/// With a details card open: it shows an error line.
+pub fn card_warns() -> bool {
+    let shot = Shot::take();
+    shot.find(0..shot.h, WARN).len() >= 30
 }
 
 /// (column, row) of the month grid cell with the filled red circle: today. Columns

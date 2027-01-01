@@ -1,6 +1,6 @@
 //! The reminders row in an event's card, with the stand-in vdirsyncer, on the private sway
 //! of `scripts/test-headless`.
-//! Case ids (R1…) are those of the 2027-01-01 reminders plan, task 5; R9 and R10 were added to them.
+//! Case ids (R1…) are those of the 2027-01-01 reminders plan, task 5; those from R9 on were added to them.
 
 mod headless;
 
@@ -66,6 +66,16 @@ fn open_card(w: &World) -> (App, u64) {
     calls_done(w, 1);
     let list = next_card();
     (app, list)
+}
+
+/// Makes the opening sync wait for `end_sync`, and so the reload that follows every sync.
+fn hold_sync(w: &World) {
+    // It gives up in the end: a failed test must not leave it running.
+    w.scenario("sync", "i=0; while [ ! -e \"$WORLD/go\" ] && [ $i -lt 2000 ]; do sleep 0.01; i=$((i+1)); done");
+}
+
+fn end_sync(w: &World) {
+    std::fs::write(w.dir.join("go"), "").unwrap();
 }
 
 /// Opens the card of the event below the highlighted one; returns `steady` of the list.
@@ -156,8 +166,8 @@ fn r3_bad_text_writes_nothing_and_stays() {
     let (app, list) = open_card(&w);
     click(field(1));
     type_text("soon\n");
+    wait_until("the hint", SEC, card_warns);
     holds_for("nothing is written or synced", SEC, || text(&file) == before && w.calls().len() == 1);
-    w.shot("bad-text");
     key("escape");
     holds_for("the card stays open", SEC, || list_hash() != list);
     key("escape");
@@ -315,4 +325,164 @@ fn r10_x_keeps_the_typed_text() {
     type_text("m\n");
     let added = removed.replace("END:VEVENT", &(alarm("PT15M") + "END:VEVENT"));
     wait_until("the 15 minutes reminder", 2 * SEC, || text(&file) == added);
+}
+
+/// R11: a click removes the reminder that was under the pointer when the button went down,
+/// or nothing if a reload has taken that one away since.
+#[test]
+#[ignore = "needs scripts/test-headless"]
+fn r11_a_reload_during_a_click_does_not_move_it_to_another_reminder() {
+    let w = World::new("r11");
+    hold_sync(&w);
+    let file = event(&w, "r11", 12, &(alarm("PT30M") + &alarm("PT2H")));
+    let mut cmd = w.command(Path::new(BIN));
+    cmd.env("WAYLAND_DEBUG", "1"); // as in W8: shows when the button went down
+    let app = w.start(cmd);
+    next_card();
+    // The sync brings in a file without the first reminder; the second moves up.
+    event(&w, "r11", 12, &alarm("PT2H"));
+    let synced = text(&file);
+    std::thread::scope(|s| {
+        // On a desktop too slow to reload in this time the case proves nothing, but passes.
+        s.spawn(|| slow_click(x(0), 600));
+        let pressed = || app.stderr().lines().any(|l| l.contains("wl_pointer") && l.contains(".button("));
+        wait_until("the button to go down", 5 * SEC, pressed);
+        end_sync(&w);
+    });
+    holds_for("the second reminder stays", SEC, || text(&file) == synced);
+    // The pointer is on its × all the same: a new click removes it.
+    click(x(0));
+    wait_until("the second reminder to be gone", 2 * SEC, || !text(&file).contains("VALARM"));
+}
+
+/// R12: a `×` reached with Tab takes Enter for its own reminder only, not for the next one.
+#[test]
+#[ignore = "needs scripts/test-headless"]
+fn r12_enter_does_not_go_on_to_the_next_reminder() {
+    let w = World::new("r12");
+    let file = event(&w, "r12", 12, &(alarm("PT30M") + &alarm("PT2H")));
+    let before = text(&file);
+    let (_app, _) = open_card(&w);
+    key("tab"); // Back
+    key("tab");
+    key("enter");
+    let removed = settled(&file, &before);
+    assert_eq!(removed, before.replace(&alarm("PT30M"), ""));
+    key("enter");
+    holds_for("the second reminder stays", SEC, || text(&file) == removed);
+}
+
+/// R13: the same event in two calendars: after a reload the card is still on the one opened.
+#[test]
+#[ignore = "needs scripts/test-headless"]
+fn r13_the_card_stays_on_its_own_file() {
+    let w = World::new("r13");
+    let first = event(&w, "r13", 12, &alarm("PT30M"));
+    w.calendar("b", "Work");
+    let second = w.event_with("b", "r13", "Dentist", now().date().and_hms_opt(12, 0, 0).unwrap(), 60, &alarm("PT30M"));
+    let before = text(&first);
+    let _app = w.open();
+    calls_done(&w, 1);
+    let list = steady();
+    key("down");
+    wait_until("the first row to be highlighted", 2 * SEC, || list_hash() != list);
+    next_card();
+    click(field(1));
+    type_text("1d\n");
+    let added = settled(&second, &before);
+    assert!(added.contains("TRIGGER:-PT1440M"), "the second event was not the one opened");
+    calls_done(&w, 2);
+    steady();
+    click(x(0));
+    let removed = settled(&second, &added);
+    assert_eq!(text(&first), before);
+    assert_eq!(removed, added.replace(&alarm("PT30M"), ""));
+}
+
+/// R14: whether an amount is there already is read from the file, not from the card.
+#[test]
+#[ignore = "needs scripts/test-headless"]
+fn r14_already_there_is_asked_of_the_file() {
+    let w = World::new("r14");
+    let file = event(&w, "r14", 12, &alarm("PT30M"));
+    let (_app, _) = open_card(&w);
+    // Another device's change, not loaded yet: 15 minutes instead of 30.
+    event(&w, "r14", 12, &alarm("PT15M"));
+    let synced = text(&file);
+    click(field(1));
+    type_text("15m\n");
+    holds_for("it is not added twice", SEC, || text(&file) == synced && w.calls().len() == 1);
+    assert!(!card_warns(), "being there already is no error");
+    // The field was cleared (or this would be 15m30m), and 30 minutes is gone from the file.
+    type_text("30m\n");
+    let both = synced.replace("END:VEVENT", &(alarm("PT30M") + "END:VEVENT"));
+    wait_until("the 30 minutes reminder", 2 * SEC, || text(&file) == both);
+}
+
+/// R15: text in a field that a reload takes away does not go on holding the popup open.
+#[test]
+#[ignore = "needs scripts/test-headless"]
+fn r15_text_goes_with_its_field() {
+    for read_only in [false, true] {
+        let w = World::new("r15");
+        w.click_to_focus(true);
+        hold_sync(&w);
+        event(&w, "r15", 12, "");
+        let _keyboard = hold_keyboard(&w);
+        let app = w.open();
+        next_card();
+        click(field(0));
+        type_text("15");
+        if read_only {
+            std::fs::write(w.fantical_config("readonly"), "a\n").unwrap();
+        } else {
+            event(&w, "r15", 12, "X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE\r\n");
+        }
+        click(at::FILLER);
+        holds_for("the popup stays open with text in the field", SEC, || app.window().is_some());
+        end_sync(&w);
+        wait_until("the popup to close once the field is gone", 2 * SEC, || app.window().is_none());
+    }
+}
+
+/// R16: a failed write says so and keeps the text.
+#[test]
+#[ignore = "needs scripts/test-headless"]
+fn r16_a_failed_write_shows_and_keeps_the_text() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("r16");
+    let file = event(&w, "r16", 12, &alarm("PT30M"));
+    let before = text(&file);
+    let (_app, _) = open_card(&w);
+    assert!(!card_warns());
+    let folder = |mode| std::fs::set_permissions(file.parent().unwrap(), std::fs::Permissions::from_mode(mode)).unwrap();
+    folder(0o555);
+    click(field(1));
+    type_text("15m\n");
+    let warned = eventually(2 * SEC, card_warns);
+    folder(0o755);
+    assert!(warned, "no error is shown");
+    assert!(text(&file) == before && w.calls().len() == 1);
+    key("enter");
+    wait_until("the reminder, from the text that stayed", 2 * SEC, || text(&file).contains("TRIGGER:-PT15M"));
+    wait_until("the error to go", 2 * SEC, || !card_warns());
+}
+
+/// R17: a click on a reminder that is no longer in the file says so; the next good one clears that.
+#[test]
+#[ignore = "needs scripts/test-headless"]
+fn r17_a_click_on_a_changed_event_shows() {
+    let w = World::new("r17");
+    let file = event(&w, "r17", 12, &(alarm("PT30M") + &alarm("PT2H")));
+    let (_app, _) = open_card(&w);
+    event(&w, "r17", 12, &alarm("PT2H"));
+    let synced = text(&file);
+    assert!(!card_warns());
+    click(x(0));
+    wait_until("the error", 2 * SEC, card_warns);
+    holds_for("nothing is written or synced", SEC, || text(&file) == synced && w.calls().len() == 1);
+    // The card was reloaded: the other reminder is the first now.
+    click(x(0));
+    wait_until("the other reminder to be gone", 2 * SEC, || !text(&file).contains("VALARM"));
+    wait_until("the error to go", 2 * SEC, || !card_warns());
 }

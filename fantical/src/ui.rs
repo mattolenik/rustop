@@ -384,7 +384,11 @@ impl App {
                 }
                 Reply::Occ(r, occ) => (r, occ),
             };
-            let key = |occ: &[Occurrence], i: usize| (occ[i].uid.clone(), occ[i].start);
+            // The uid and start alone can be in two calendars, or in a series and its moved occurrence.
+            let key = |occ: &[Occurrence], i: usize| {
+                let o = &occ[i];
+                (o.file.clone(), o.uid.clone(), o.start, o.event.as_ref().and_then(|e| e.recurrence.clone()))
+            };
             let old_hl = self.highlight.and_then(|h| Some(key(&self.occ, *self.rows().get(h)?)));
             let old_card = self.details.map(|i| key(&self.occ, i));
             self.occ = occ;
@@ -436,16 +440,17 @@ impl App {
         self.store.as_ref().is_some_and(|s| s.calendars.iter().any(|c| !c.read_only && o.file.parent() == Some(c.dir.as_path())))
     }
 
-    /// Changes the opened event's file with `change`, which gets its text, block and title.
-    /// True if it was written.
+    /// Changes the opened event's file with `change`, which gets its text, block (as it is in
+    /// that text) and title. True if it was written.
     fn edit_reminders(&mut self, change: impl FnOnce(&str, &reminders::Event, &str) -> Option<String>) -> bool {
         let Some(o) = self.details.and_then(|i| self.occ.get(i)) else { return false };
         let Some(event) = &o.event else { return false };
         let edited = write::edit(&o.file, |text| {
-            // Asked again of the disk: either may have changed since the card's data was loaded.
+            // Asked again of the disk: all of it may have changed since the card's data was loaded.
+            let blocks = reminders::read(text)?;
+            let now = blocks.get(event.index).filter(|now| now.recurrence == event.recurrence && !now.waiting)?;
             let calendar = o.file.parent()?.file_name()?.to_string_lossy();
-            let refused = reminders::read(text)?.get(event.index)?.waiting || events::read_readonly().contains(&*calendar);
-            if refused { None } else { change(text, event, &o.title) }
+            if events::read_readonly().contains(&*calendar) { None } else { change(text, now, &o.title) }
         });
         match &edited {
             Ok(true) => {
@@ -479,9 +484,13 @@ impl App {
             self.reminder_error = Some(BAD_AMOUNT.into());
             return;
         };
-        let event = self.details.and_then(|i| self.occ.get(i)?.event.as_ref());
-        let listed = event.is_some_and(|e| e.reminders.iter().any(|r| r.trigger == reminders::Trigger::Start(-before)));
-        if listed || self.edit_reminders(|text, event, title| reminders::add(text, event, title, before)) {
+        let mut listed = false;
+        let added = self.edit_reminders(|text, event, title| {
+            listed = event.reminders.iter().any(|r| r.trigger == reminders::Trigger::Start(-before));
+            if listed { None } else { reminders::add(text, event, title, before) }
+        });
+        // Listed: nothing was written, as meant; this also takes back the "changed" error.
+        if added || listed {
             self.clear_reminder();
         }
     }
@@ -758,7 +767,7 @@ impl App {
             self.details = None;
             return;
         };
-        let (mut back, mut remove, mut enter) = (false, None, false);
+        let (mut back, mut remove, mut enter, mut field) = (false, None, false, false);
         // Out of `self` while `o` borrows it.
         let (mut text, mut error) = (std::mem::take(&mut self.reminder_text), self.reminder_error.take());
         ui.set_opacity(t);
@@ -806,15 +815,20 @@ impl App {
                             ui.label(sub("Fastmail's defaults, arriving with the next sync"));
                             return;
                         }
-                        for r in reminders::sorted(&event.reminders) {
+                        let sorted = reminders::sorted(&event.reminders);
+                        for (i, r) in sorted.iter().enumerate() {
                             let label = reminders::label(&r.trigger, o.all_day, self.local);
                             let label = main(if label.is_empty() { "Reminder" } else { &label });
                             if !writable {
                                 ui.label(label);
                                 continue;
                             }
+                            // The id is the reminder's, not the row's: a reload in the middle of a click, or
+                            // a focused ×, must not reach another one. Alike ones are told apart by count.
+                            let alike = sorted[..i].iter().filter(|s| s.raw == r.raw).count();
                             // The × first, at the right; the label gets the width left of it.
-                            ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
+                            let row = egui::UiBuilder::new().id_salt((&r.raw, alike)).layout(egui::Layout::right_to_left(Align::Min));
+                            ui.scope_builder(row, |ui| {
                                 let x = ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal.dim)).frame(false));
                                 // Only the first of a fast series: by the next, another row has moved up here.
                                 let x = x.on_hover_text("Remove this reminder");
@@ -825,6 +839,7 @@ impl App {
                             });
                         }
                         if writable {
+                            field = true;
                             enter = reminder_field(ui, &mut text, &mut error);
                         }
                     });
@@ -852,6 +867,13 @@ impl App {
             });
         });
         (self.reminder_text, self.reminder_error) = (text, error);
+        if !field {
+            // Unseen text must not hold the popup open, or Escape up. The repaint lets it close.
+            if !self.reminder_text.is_empty() {
+                ui.ctx().request_repaint();
+            }
+            self.clear_reminder();
+        }
         if let Some(raw) = remove {
             self.remove_reminder(&raw);
         } else if enter {
