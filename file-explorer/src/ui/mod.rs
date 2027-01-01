@@ -1360,8 +1360,8 @@ impl App {
             self.ctx.request_repaint();
         }
         self.keep_ordered(); // a command of this frame may have asked for another order
-        // The field was left in this frame, or the drag ended in it. (While the window closes nothing is shown any more.)
-        if !self.session.found.is_empty() && self.sheet.is_none() && !self.types() && !self.drags.busy() && !self.closing {
+        // The field was left in this frame, or the drag ended in it; a button let go wakes the window itself. (While the window closes nothing is shown any more.)
+        if !self.session.found.is_empty() && self.sheet.is_none() && !self.types() && !self.drags.busy() && !self.closing && !self.ctx.input(|i| i.pointer.any_down()) {
             self.ctx.request_repaint();
         }
     }

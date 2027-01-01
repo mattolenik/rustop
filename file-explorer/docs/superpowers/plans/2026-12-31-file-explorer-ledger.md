@@ -1530,3 +1530,30 @@ Looked at off screen (release build, Gruvbox dark and Solarized light, 1100×700
 One failure that is not explained: in the ninth of the first ten whole runs in a row on the final code, the test of the 62 earlier chains failed once. Only the line of its panic was kept, not which chain or why. It did not come back in 30 more whole runs in a row, in 80 runs of the two chain tests alone, or in the root `make test`; the same 62 seeds pass in every hunt. Whoever sees it again: the assertion prints the chain and its steps.
 
 Not checked: the silent place's five readings and its last sentence on a real mount that hangs (its table and the view's test); a touchpad, whose tap may be what puts a press and its release into one frame.
+
+## Review round 3
+
+The third and last reading of the whole program, and what was done about it. (The keys typed ahead for a name have a section of their own, by another hand.)
+
+The user's data
+- **A3-1: nothing is deleted for good that a running job still takes elsewhere.** `Op::needs` and `Op::deletes` say what a job takes and what it can delete, `Op::waits_for` whether two of them harm each other: the same thing, one in the other, or anything in a trash while anything is taken out of one. `App::must_wait` asks that of every running job (paused and asking ones too) in `App::begin`, where every job starts, in `App::again`, so that a refused undo stays on its stack, and in `App::confirm`, so that nothing is asked that would then be refused. Both orders are refused, none waits. It counts as taking out of the Trash also when Copy and Paste or a copy out of a trashed folder does it (`Op::Copy`). Beyond the Trash the same loss was there for Delete on what is being moved to another drive, and for Move to Trash where there is none and the user says Delete: the same rule.
+- **Another window is another process, which the window's check cannot see.** The engine marks the trash's `files` folder with a lock for the whole of a job (`trash::busy`): shared to take out, alone to delete. It is taken away explicitly and not only closed, since a program that is just being started has the open file for a moment too (found by two tests failing now and then).
+- **Pairs that were looked at and lose nothing**: two restores of one item, a copy and a restore, a copy or move with a Trash or a second move of its source (`two_jobs_that_take_one_thing_leave_every_file_somewhere`); Empty Trash while something is being trashed (what came after the count stays, and a record whose file comes later is known: tests of earlier rounds).
+- **A3-2.** What undoes a move that merged folders is `Op::MoveBack`, with the mode of each folder that went; they are set once all is back in them. Any other folder made for what goes back (`trash::with_parents`) is 0700.
+- **A3-3.** `trash::IN_PART` is what an interrupted deletion fails with once something is gone. Only Move to Trash lists it: a cancelled Delete is what it says.
+- **A3-4.** A link moved to a place that is reached through itself is moved to the real place, and that is what is recorded.
+- **A3-5.** No record of failure for a child that was not started or was stopped for its time. So that a hostile SVG is ended by its processor limit (10 s) and not by the clock, it is waited for 20 s.
+- **A3-6.** An undo of which everything was skipped stays on its stack. Not one that nobody was asked about since it can never be done (gone from the Trash, no Trash there): it would be in the way of every undo before it. Left: one whose file another program deleted is asked about each time, and is in the way.
+- **A3-7.** A warning is listed once after Retry; a closed folder deep in an archive is merged (`Run::unpacked`). `names::shown` and `ops::counted` are the one of each. Recorded as limits: the mode of a cancelled folder, the size summed without Pause.
+
+The window
+- **B3-1.** A band that begins ends the one before; what another launch asks for waits while a button is down.
+- **B3-2.** The five readings by itself (fix round 3 of round 2, N-9) never happened and are not promised any more: `RETRIES`, `given_up`, `anew` are gone. `DEAD` (60 s) parts "is slow to answer" from "does not answer". What went with them is the cap on one place: a dead folder asked for again and again can take all sixteen threads for listings in a quarter of an hour (a limit in the manual).
+- A late reading could still be believed in the instant between the newer answer being sent and its being noted (a test failed once): the older ones are passed before the newer one is told.
+- **B3-3 to B3-5.** Fifty closed tabs; the New folder button keeps its last answer until the next; only closing the tab shown gives up the path typed.
+- **B3-6.** All held, the column too: left by Up or a click while a change of it was still to be read, it kept its old listing.
+
+The whole
+- **C3-1.** A folder has no "Opens with"; a default that is read back as another than the one picked is said.
+- **C3-2 to C3-4** are the manual's: removing the program, `make install` for all, the table of what each program has.
+- **C3-5.** (a) said now; (b) and (c) did not hold (tests of round 1 pin both); (d) a limit in the manual.
