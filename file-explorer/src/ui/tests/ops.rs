@@ -448,6 +448,25 @@ fn a_sheet_that_the_question_before_closing_came_over_is_there_again() {
     assert_eq!(sheet(&w).as_deref(), Some("Select matching "));
 }
 
+#[test]
+fn one_undo_at_a_time() {
+    let mut w = Window::new("undo-twice", &[]);
+    w.app.start(Op::NewFolder(w.home.join("made")));
+    ends(&mut w);
+    w.app.start(Op::Move(vec![(w.home.join("a.txt"), w.home.join("sub/a.txt"))]));
+    ends(&mut w);
+    assert_eq!(w.app.undo.len(), 2);
+    // The last one's undo finds its name taken, and asks; a second undo meanwhile begins nothing.
+    fs::write(w.home.join("a.txt"), "another").unwrap();
+    w.app.undo();
+    until(&mut w, "the undo asks", |app| app.jobs.iter().any(|row| row.asks().is_some()));
+    w.app.undo();
+    assert_eq!((w.app.jobs.len(), w.app.undo.len(), said(&w), w.home.join("made").is_dir()), (1, 1, "Still busy with the last one", true));
+    ready(&mut w);
+    w.press(NONE, Key::Escape);
+    ends(&mut w);
+}
+
 /// A window with two panes: Home, with the focus, and `sub` beside it; `a.txt` is in both.
 fn two_panes(tag: &str) -> Window {
     let mut w = Window::new(tag, &[]);

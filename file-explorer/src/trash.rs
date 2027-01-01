@@ -1720,4 +1720,28 @@ pub(crate) mod tests {
             assert!(!held(no), "{no}");
         }
     }
+
+    #[test]
+    fn a_folder_that_becomes_a_link_while_its_tree_is_deleted_is_not_gone_into() {
+        // Looked through first, and then deleted: at either, another program puts a link to a folder of the user's
+        // where a folder of the tree was.
+        for at_the in [1, 2] {
+            let t = Dir::new(&format!("delete-swapped-{at_the}"));
+            for folder in ["top/sub", "elsewhere"] {
+                fs::create_dir_all(t.0.join(folder)).unwrap();
+            }
+            t.file("top/sub/inside", "inside");
+            let kept = t.file("elsewhere/kept", "kept");
+            let met = std::cell::Cell::new(0);
+            let deleted = super::delete(&t.0.join("top"), &mut |at: &Path| {
+                if at.ends_with("top/sub") && met.replace(met.get() + 1) + 1 == at_the {
+                    fs::rename(t.0.join("top/sub"), t.0.join("aside")).unwrap();
+                    symlink(t.0.join("elsewhere"), t.0.join("top/sub")).unwrap();
+                }
+                true
+            });
+            assert!(deleted.is_err(), "{at_the}");
+            assert_eq!((fs::read_to_string(&kept).unwrap(), t.0.join("aside/inside").exists()), ("kept".into(), true), "{at_the}");
+        }
+    }
 }

@@ -2372,3 +2372,44 @@ fn what_is_restored_into_a_folder_that_is_restored_too_is_asked_nothing() {
     let done = t.run(Op::Move(vec![(a, t.path("new/q/a")), (t.path("other/q"), t.path("new/q"))]));
     assert_eq!((names(&t.path("new/q")), there(&t.path("other/q")), done.skipped.len()), (vec!["a".to_string(), "b".into()], false, 0));
 }
+
+#[test]
+fn what_is_skipped_in_a_merged_move_stays_where_it_was() {
+    // Within one file system, and to another.
+    for far in [false, true] {
+        let t = Dir::new(&format!("merge-skip-{far}"));
+        let Some(other) = (if far { elsewhere("merge-skip") } else { Some(Dir::new("merge-skip-to")) }) else { return };
+        let (from, to) = (t.folder("src/d"), other.folder("d"));
+        for (name, mine, theirs) in [("deep/z", "my z", Some("their z")), ("x", "my x", Some("their x")), ("y", "my y", None)] {
+            t.file(Path::new("src/d").join(name), mine);
+            theirs.map(|theirs| other.file(Path::new("d").join(name), theirs));
+        }
+        // Merge, merge, and Skip for each file whose name is taken.
+        let (done, asked) = t.asked(Op::Move(vec![(from.clone(), to.clone())]), &[(Replace, true), (Skip, true)]);
+        assert_eq!((asked.len(), done.replaced, done.skipped.len()), (2, 0, 0), "{far}");
+        // What was skipped is where it was, in the folders it was in; the rest went.
+        assert_eq!((text(&from.join("deep/z")), text(&from.join("x")), there(&from.join("y"))), ("my z".into(), "my x".into(), false), "{far}");
+        assert_eq!(["deep/z", "x", "y"].map(|name| text(&to.join(name))), ["their z", "their x", "my y"], "{far}");
+    }
+}
+
+#[test]
+fn a_rename_of_several_never_copies() {
+    let Some(far) = elsewhere("rename-far") else { return };
+    let t = Dir::new("rename-far");
+    let (a, b) = (t.file("a", "a"), t.file("b", "b"));
+    // A new name on another file system: that would be a copy, which asks about what is in a folder. It ends there.
+    let done = t.run(Op::Rename(vec![(a.clone(), t.path("a 2")), (b.clone(), far.path("b"))]));
+    assert!(done.refused.as_ref().is_some_and(|why| why.starts_with("Renaming stopped at “b”")), "{:?}", done.refused);
+    assert_eq!((text(&t.path("a 2")), text(&b), names(&far.0), done.stopped.map(|stopped| (stopped.done, stopped.of))), ("a".into(), "b".into(), vec![], Some((1, 2))));
+}
+
+#[test]
+fn another_name_of_what_a_job_brings_or_has_put_there_is_its_own_too() {
+    // By what it is, not only by its path: the thing in the way is the second source under another name.
+    let t = Dir::new("own-by-inode");
+    let (one, two) = (t.file("one/a.txt", "ONE"), t.file("two/b.txt", "TWO"));
+    fs::hard_link(&two, t.folder("dest").join("a.txt")).unwrap();
+    let done = t.run(Op::Copy(vec![(one, t.path("dest/a.txt")), (two.clone(), t.path("dest/b.txt"))]));
+    assert_eq!((text(&t.path("dest/a.txt")), text(&t.path("dest/a 2.txt")), text(&two), done.kept, done.replaced), ("TWO".into(), "ONE".into(), "TWO".into(), 1, 0));
+}
