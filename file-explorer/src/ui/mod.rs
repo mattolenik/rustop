@@ -337,6 +337,8 @@ impl App {
                     pane.again(pane.place().clone()); // it is looked for anew
                 }
                 let ids: Vec<u64> = self.tabs.pane().all().map(Pane::id).collect();
+                // (Also a place that gave no answer so often that nothing else reads it again.)
+                self.tabs.pane().all().for_each(|pane| self.requests.anew(pane.place()));
                 self.list(|pane| ids.contains(&pane.id()));
             }
             Cmd::EditLocation => {
@@ -1129,7 +1131,8 @@ fn unread(ui: &mut egui::Ui, pane: &Pane) -> bool {
             return false;
         }
         if pane.silent() {
-            note(ui, if pane.crowded_out { "Too many folders do not answer: this one waits for them" } else { "This folder does not answer" }, t.error);
+            let silent = if pane.given_up { "This folder does not answer, and is not asked again: Reload asks it" } else { "This folder does not answer" };
+            note(ui, if pane.crowded_out { "Too many folders do not answer: this one waits for them" } else { silent }, t.error);
         } else { note(ui, "Reading this folder…", t.dim) }
         return true;
     }
@@ -1179,7 +1182,7 @@ impl App {
             self.ask(Req::Clipboard);
         }
         self.receive();
-        let crowded = |pane: &mut Pane| pane.crowded_out = pane.silent() && self.requests.crowded_out(pane.place());
+        let crowded = |pane: &mut Pane| (pane.crowded_out, pane.given_up) = (pane.silent() && self.requests.crowded_out(pane.place()), pane.silent() && self.requests.given_up(pane.place()));
         self.tabs.shown_mut().panes.iter_mut().for_each(|pane| {
             crowded(pane);
             pane.others.iter_mut().for_each(crowded);

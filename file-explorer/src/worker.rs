@@ -318,6 +318,18 @@ impl Requests {
         self.apart.running()
     }
 
+    /// Reload: the place is read again though it gave no answer so often that it is no longer read by itself.
+    pub fn anew(&self, place: &Place) {
+        self.apart.asked().anew.push(place.clone());
+    }
+
+    /// Whether a place has given no answer so often that it is read again only when Reload asks.
+    pub fn given_up(&self, place: &Place) -> bool {
+        let asked = self.apart.asked();
+        let of = |req: &Req| matches!(req, Req::List(_, other, _) if other == place);
+        asked.running.iter().filter(|(req, ..)| of(req)).count() as u32 > RETRIES && !asked.anew.contains(place)
+    }
+
     /// Whether a place is not even asked, since as many others as are asked at once give no answer.
     pub fn crowded_out(&self, place: &Place) -> bool {
         let of = |req: &Req| matches!(req, Req::List(_, other, _) if other == place);
@@ -357,7 +369,13 @@ struct Asked {
     passed: Vec<u64>,
     /// When `Apart::begin` is called next by itself, for a request that waits for a reading to be old enough.
     wakes: Option<Instant>,
+    /// The places that Reload asked for: read once more, however often they gave no answer.
+    anew: Vec<Place>,
 }
+
+/// A place that gives no answer is read again by itself so often, each time on a thread that may never end: with
+/// the first, six threads of the sixteen there are for listings. After that only Reload reads it again.
+const RETRIES: u32 = 5;
 
 /// How old the last reading of a place must be before another is begun, with so many that have not answered: twice
 /// as old each time, and a minute at the most, after which a place that is healthy again is read.
@@ -392,13 +410,23 @@ impl Asked {
     /// waits, and gives no other thread to a mount that hangs: until the reading is `SILENT` old, when it is given up
     /// for a thread that will never answer; the third for a place waits twice as long after the second, and so on. The
     /// threads given up still count among those of their kind.
-    fn next(&mut self) -> Option<(Req, u64)> {
-        let ready = |req: &Req| self.read_from(req).is_none_or(|from| from <= Instant::now()) && self.running.iter().filter(|(other, ..)| discriminant(other) == discriminant(req)).count() < at_once(req);
+    /// `now`: the time, read once for this and for `due`: what is not old enough for the one is what the other wakes for.
+    fn next(&mut self, now: Instant) -> Option<(Req, u64)> {
+        let ready = |req: &Req| self.read_from(req).is_none_or(|from| from <= now) && !self.given_up(req) && self.running.iter().filter(|(other, ..)| discriminant(other) == discriminant(req)).count() < at_once(req);
         let req = self.waiting.remove(self.waiting.iter().position(ready)?);
         self.waiting.retain(|other| !same(other, &req));
+        if let Req::List(_, place, _) = &req {
+            self.anew.retain(|other| other != place);
+        }
         self.begun += 1;
-        self.running.push((req.clone(), Instant::now(), self.begun));
+        self.running.push((req.clone(), now, self.begun));
         Some((req, self.begun))
+    }
+
+    /// Whether so many readings of its place have not answered that it is not read again by itself.
+    fn given_up(&self, req: &Req) -> bool {
+        let asked_anew = matches!(req, Req::List(_, place, _) if self.anew.contains(place));
+        !asked_anew && self.running.iter().filter(|(other, ..)| same(other, req)).count() as u32 > RETRIES
     }
 
     /// From when a request may be begun though its place is still being read: once the last reading is old enough.
@@ -410,9 +438,8 @@ impl Asked {
     }
 
     /// When the first of those that wait for a reading to be old enough may begin: nothing else would begin it then.
-    fn due(&self) -> Option<Instant> {
-        let now = Instant::now();
-        self.waiting.iter().filter_map(|req| self.read_from(req)).filter(|from| *from > now).min()
+    fn due(&self, now: Instant) -> Option<Instant> {
+        self.waiting.iter().filter(|req| !self.given_up(req)).filter_map(|req| self.read_from(req)).filter(|from| *from > now).min()
     }
 
     /// The one that began then has answered: the older readings of its place are passed.
@@ -451,7 +478,8 @@ impl Apart {
     }
 
     fn begin(self: &Arc<Apart>) {
-        while let Some((req, nth)) = { self.asked().next() } {
+        let now = Instant::now();
+        while let Some((req, nth)) = { self.asked().next(now) } {
             let apart = self.clone();
             std::thread::spawn(move || {
                 (apart.answer)(req.clone(), &|| apart.asked().believed(nth));
@@ -462,7 +490,7 @@ impl Apart {
         // What waits for a reading to be old enough begins then by itself: a Reload pressed a moment too early.
         let due = {
             let mut asked = self.asked();
-            let due = asked.due().filter(|due| asked.wakes.is_none_or(|at| *due < at));
+            let due = asked.due(now).filter(|due| asked.wakes.is_none_or(|at| *due < at));
             asked.wakes = due.or(asked.wakes);
             due
         };
@@ -791,7 +819,7 @@ mod tests {
     fn one_listing_a_place_and_so_many_at_once() {
         let complete = |text: &str| Req::Complete(text.into());
         let mut asked = Asked::default();
-        let begun = |asked: &mut Asked| std::iter::from_fn(|| asked.next()).map(|(req, _)| req).collect::<Vec<_>>();
+        let begun = |asked: &mut Asked| std::iter::from_fn(|| asked.next(Instant::now())).map(|(req, _)| req).collect::<Vec<_>>();
         let done = |asked: &mut Asked, req: Req| {
             let nth = asked.running.iter().find(|(other, ..)| *other == req).unwrap().2;
             asked.done(&req, nth);
@@ -904,7 +932,7 @@ mod tests {
         assert!(matches!(replies.recv_timeout(Duration::from_secs(10)), Ok(Reply::Listed(place, ..)) if place == Place::Folder("/nas".into())));
         // The thread that hangs still counts among those of its kind; and each further one for the place waits twice as long.
         let mut asked = Asked::default();
-        let begun = |asked: &mut Asked| std::iter::from_fn(|| asked.next()).map(|(req, _)| req).collect::<Vec<_>>();
+        let begun = |asked: &mut Asked| std::iter::from_fn(|| asked.next(Instant::now())).map(|(req, _)| req).collect::<Vec<_>>();
         let older = |asked: &mut Asked, by: Duration| asked.running.iter_mut().for_each(|(_, since, _)| *since = since.checked_sub(by).unwrap());
         asked.add(list(1, "/nas"));
         assert_eq!(begun(&mut asked), [list(1, "/nas")]);
@@ -921,6 +949,34 @@ mod tests {
         let last = asked.running[2].2;
         asked.done(&list(1, "/nas"), last);
         assert_eq!(asked.running.len(), 2);
+        // What becomes old enough between the look for what may begin and the look for when to wake is not lost: both
+        // go by one reading of the clock.
+        let mut asked = Asked::default();
+        asked.add(list(1, "/nas"));
+        assert_eq!(begun(&mut asked).len(), 1);
+        asked.add(list(1, "/nas"));
+        let now = Instant::now();
+        assert!(asked.next(now).is_none() && asked.due(now).is_some_and(|due| due > now));
+        let due = asked.due(now).unwrap();
+        assert!(asked.next(due).is_some() && asked.due(due).is_none());
+        // Read again by itself five times, and then no more: only when Reload asks, once for that. (In a test three of
+        // a kind run at once, so the readings that hang are put there by hand.)
+        let hour = Instant::now().checked_sub(Duration::from_secs(3600)).unwrap();
+        let mut asked = Asked { running: (1..=RETRIES as u64).map(|nth| (list(1, "/nas"), hour, nth)).collect(), ..Default::default() };
+        asked.add(list(1, "/nas"));
+        assert!(!asked.given_up(&list(1, "/nas")) && begun(&mut asked).is_empty(), "the fifth time is the kind's to refuse, here");
+        asked.running.push((list(1, "/nas"), hour, 6));
+        let now = Instant::now();
+        assert!(asked.given_up(&list(1, "/nas")) && asked.due(now).is_none() && asked.read_from(&list(1, "/nas")).is_some_and(|from| from <= now));
+        asked.anew.push(Place::Folder("/nas".into()));
+        assert!(!asked.given_up(&list(1, "/nas")) && !asked.given_up(&list(2, "/home")));
+        // The window is told, for the pane to say so; and Reload is what asks anew.
+        let nas = Place::Folder("/nas".into());
+        asked.anew.clear();
+        *requests.apart.asked() = asked;
+        assert!(requests.given_up(&nas) && !requests.given_up(&Place::Folder("/home".into())));
+        requests.anew(&nas);
+        assert!(!requests.given_up(&nas));
     }
 
     #[test]
