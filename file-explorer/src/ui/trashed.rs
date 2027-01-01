@@ -20,11 +20,6 @@ use crate::worker::Req;
 /// What is said of everything that would change what is in a trash.
 pub(super) const UNCHANGED: &str = "What is in the Trash can't be changed: restore it first";
 
-/// Where what Empty Trash would delete waits for its question.
-fn to_empty() -> egui::Id {
-    egui::Id::unique("file-explorer: what Empty Trash waits with")
-}
-
 /// The row over the Trash's entries. `broken`: so many things more are in it that are not listed.
 pub fn strip(ui: &mut egui::Ui, pane: &Pane, full: bool, broken: usize, cmds: &mut Vec<Cmd>) {
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -139,18 +134,17 @@ impl App {
             self.say("The Trash was not emptied: another question was open. Choose Empty Trash again".into());
         } else {
             // The question comes with the next frame, or once a name that is being typed is given or left.
-            self.ctx.data_mut(|d| d.insert_temp(to_empty(), items));
+            self.to_empty = Some(items);
             self.ctx.request_repaint();
         }
     }
 
     /// Once a frame: asks about what Empty Trash waits with, unless the keyboard is a name's.
-    // shortcut: what waits is kept in the context's data, not in a field of `App`; make it a field when `ui/mod.rs` is next changed.
     pub(super) fn ask_to_empty(&mut self) {
         if self.sheet.is_some() || self.closing || self.names(None) {
             return;
         }
-        let Some(items) = self.ctx.data_mut(|d| d.remove_temp::<Vec<Item>>(to_empty())) else { return };
+        let Some(items) = self.to_empty.take() else { return };
         let title = format!("Delete {} in the Trash for good?", items_text(items.len() as u64));
         self.confirm(Confirm { title, detail: "This cannot be undone.", no: "Cancel", yes: "Empty Trash", enter_is_yes: false, then: Then::Start(Op::EmptyTrash(items)) });
     }

@@ -51,13 +51,6 @@ const PAD: f32 = 16.0;
 /// meant for the question before it, would land on it.
 pub const GRACE: f64 = 0.4;
 
-/// Whether the question before closing lies over another sheet. That one stays where it is meanwhile, under its own
-/// number: what the worker answers for it still finds it, and what was typed in it is there when it is seen again.
-// shortcut: kept in the context's data, as what Empty Trash waits with is; a field of `App` when `ui/mod.rs` is next changed.
-fn closing_over() -> egui::Id {
-    egui::Id::unique("file-explorer: the question before closing is over a sheet")
-}
-
 fn over_id() -> egui::Id {
     egui::Id::unique("file-explorer sheet over the window")
 }
@@ -243,11 +236,7 @@ impl App {
 
     /// Whether the window asks whether to stop the jobs and close: as a sheet, or over another one.
     pub(super) fn asks_to_close(&self) -> bool {
-        matches!(self.sheet, Some(Sheet::Confirm(Confirm { then: Then::Close, .. }))) || self.covered()
-    }
-
-    fn covered(&self) -> bool {
-        self.ctx.data(|d| d.get_temp(closing_over())).unwrap_or(false)
+        matches!(self.sheet, Some(Sheet::Confirm(Confirm { then: Then::Close, .. }))) || self.closing_over
     }
 
     /// The question before closing comes over the sheet that is open.
@@ -256,7 +245,7 @@ impl App {
         unfocus(&self.ctx);
         // (Its own moment in which it takes no answer.)
         self.sheet_opened.1 = self.ctx.input(|i| i.time);
-        self.ctx.data_mut(|d| d.insert_temp(closing_over(), true));
+        self.closing_over = true;
         self.ctx.request_repaint();
     }
 
@@ -268,8 +257,8 @@ impl App {
         // was done): the question is the sheet now. And with nothing running any more there is nothing to ask: the
         // question goes, unanswered, and what was under it is seen again.
         let now = self.ctx.input(|i| i.time);
-        if self.covered() && (self.sheet.is_none() || self.running() == 0) {
-            self.ctx.data_mut(|d| d.remove::<bool>(closing_over()));
+        if self.closing_over && (self.sheet.is_none() || self.running() == 0) {
+            self.closing_over = false;
             match self.sheet {
                 None if self.running() > 0 => self.sheet = Some(Sheet::Confirm(self.stop_question())),
                 // (The next key was the question's: for a moment the window takes none, nor does the sheet.)
@@ -304,7 +293,7 @@ impl App {
         let Some(sheet) = self.sheet.take() else { return };
         let (ctx, t) = (ui.ctx(), cur());
         let (nth, opened) = self.sheet_opened;
-        let covered = self.covered();
+        let covered = self.closing_over;
         // (The question over a sheet is another to egui: the button that Tab reached under it is not its own.)
         let id = egui::Id::unique(("file-explorer sheet", nth, covered));
         let now = ctx.input(|i| i.time);
@@ -349,7 +338,7 @@ impl App {
             // Under it, as it was.
             self.sheet = Some(sheet);
             if let Some(stop) = answered {
-                ctx.data_mut(|d| d.remove::<bool>(closing_over()));
+                self.closing_over = false;
                 unfocus(ctx);
                 if stop {
                     self.sheet = None;
