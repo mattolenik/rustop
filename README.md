@@ -960,6 +960,8 @@ to scroll the agenda to it; ‹ and › change the month. Up and Down move throu
 a click on an event, or Enter on an empty field for the highlighted one, opens it: its calendar, time, location, repeat,
 reminders, attendees, notes and links.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="fantical/docs/screenshots/event-dark.png"><img alt="An opened event with its reminders" src="fantical/docs/screenshots/event-light.png"></picture>
+
 **Reminders.** An opened event lists its reminders, the nearest to the event first. `×` removes
 one, and the field under them adds one: a number and `m`, `h` or `d`, then Enter. On an all-day
 event they read as clock times (`16:00 the day before`), and an amount counts back from midnight
