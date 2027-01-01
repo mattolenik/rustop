@@ -17,10 +17,15 @@ const PIECE: u64 = 8 << 20;
 
 /// A name beside `to` for what is not whole yet: `.<name>.<random>.part`, the name cut so that it fits.
 pub fn part(to: &Path) -> PathBuf {
+    beside(to, "part")
+}
+
+/// A hidden name beside `to` with this ending: `.<name>.<random>.<ending>`.
+pub fn beside(to: &Path, ending: &str) -> PathBuf {
     // The standard library's one source of random numbers.
     let random = RandomState::new().build_hasher().finish() as u32;
     let mut name = OsString::from(".");
-    name.push(names::insert(to.file_name().unwrap_or_default(), &format!(".{random:08x}.part"), true, names::MAX - 1));
+    name.push(names::insert(to.file_name().unwrap_or_default(), &format!(".{random:08x}.{ending}"), true, names::MAX - 1));
     to.with_file_name(name)
 }
 

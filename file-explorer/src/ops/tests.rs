@@ -2582,3 +2582,33 @@ fn a_link_does_not_replace_what_the_system_reads_it_through() {
     let (done, _) = t.asked(Op::Copy(vec![(file.clone(), t.path("desk/plain"))]), &[(Replace, false)]);
     assert_eq!((text(&t.path("desk/plain")), t.path("desk/plain").symlink_metadata().unwrap().is_file(), text(&file), done.replaced), ("plain".into(), true, "plain".into(), 1));
 }
+
+#[test]
+fn a_thing_left_under_the_name_between_its_two_is_said_where_it_is() {
+    let t = Dir::new("respell-left");
+    let (from, to) = (t.file("foo.txt", "foo"), t.path("Foo.txt"));
+    // Its new spelling goes by way of a name beside it. That works; the new name and the taking back do not.
+    let tries = Cell::new(0);
+    let fails_after = |works: usize| {
+        tries.set(0);
+        move |a: &Path, b: &Path| {
+            tries.set(tries.get() + 1);
+            if tries.get() <= works { fs::rename(a, b) } else { Err(std::io::ErrorKind::PermissionDenied.into()) }
+        }
+    };
+    let failed = run::respell_by(&from, &to, &fails_after(1)).unwrap_err();
+    let left = names(&t.0).into_iter().find(|name| name != "Trash").unwrap();
+    // A name of its own kind, which is no unfinished copy to throw away: it is the thing itself, and the error says where.
+    assert!(left.starts_with(".Foo.txt.") && left.ends_with(".renaming"), "{left}");
+    assert!(failed.to_string().contains(&t.path(&left).display().to_string()), "{failed}");
+    assert_eq!((text(&t.path(&left)), failed.kind()), ("foo".into(), std::io::ErrorKind::Unsupported));
+    // Only the new name failing, it has its old one again, and that failure is what is said.
+    fs::rename(t.path(&left), &from).unwrap();
+    let tries_then = Cell::new(0);
+    let second_fails = |a: &Path, b: &Path| {
+        tries_then.set(tries_then.get() + 1);
+        if tries_then.get() == 2 { Err(std::io::ErrorKind::PermissionDenied.into()) } else { fs::rename(a, b) }
+    };
+    let failed = run::respell_by(&from, &to, &second_fails).unwrap_err();
+    assert_eq!((failed.kind(), text(&from), names(&t.0).iter().filter(|name| *name != "Trash").count()), (std::io::ErrorKind::PermissionDenied, "foo".into(), 1));
+}

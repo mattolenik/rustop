@@ -312,7 +312,8 @@ emptying the Trash, and the terminal's command. With none set the terminal is `$
 | `$XDG_RUNTIME_DIR/file-explorer.lock`, `file-explorer.sock` | One window, and the paths of later launches |
 
 A file being copied is `.<name>.<random>.part` in its destination until it is whole; if the program is killed, that file
-stays and can be deleted.
+stays and can be deleted. Not so a `.<name>.<random>.renaming`: that is a thing itself, caught between its old name and
+its new one (see Limits), and is to be renamed back.
 
 ## Its place in the desktop
 
@@ -392,6 +393,13 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
   without a thumbnail. An installed thumbnailer is never asked for an SVG, nor for a packed one (`.svgz`): an SVG is
   drawn here or not at all. So a packed one has its type's icon (unpacked, it could be of any size), and so has one
   that is SVG by what is in it but not by its name (`.svg`, in whatever capitals).
+- A name changed only in its capitals, where both are one name (FAT, exFAT, a folder that folds them), goes by way of a
+  hidden name beside it, `.<name>.<random>.renaming`. If the program is killed in that instant, or both renames fail
+  (the window then says where it is), **that hidden file or folder is the original**, not a leftover: show hidden
+  files and rename it back.
+- On a folder that takes capitals and small letters for one name, a rename of several that swaps two names and
+  changes their capitals at once (`a` to `B`, `b` to `A`) is refused with "“B” is taken": the order of a swap is
+  worked out by the names as they are written.
 - What the program was writing when it was killed stays under its temporary name (`.<name>.<random>.part` beside a copy,
   the like beside a settings file) and is never cleared; it can be deleted. A thumbnailer's file is cleared after an hour.
 - A trashed thing is known by its record: when that was written, and what it says. It is looked at again right before

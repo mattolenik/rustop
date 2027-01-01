@@ -120,10 +120,21 @@ fn respelled(from: &Path, meta: &fs::Metadata, to: &Path) -> bool {
 /// Gives a thing its own name in another spelling (`respelled`). By way of a name beside it: asked to rename a thing
 /// to a name that is the thing's already, the system does nothing and calls that done.
 fn respell(from: &Path, to: &Path) -> io::Result<()> {
-    let between = copy::part(to);
-    trash::rename_new(from, &between)?;
-    // (Back under the name it had, if it cannot have the new one.)
-    trash::rename_new(&between, to).inspect_err(|_| drop(trash::rename_new(&between, from)))
+    respell_by(from, to, &trash::rename_new)
+}
+
+/// The same with this to rename by. The name between the two has an ending of its own (`.renaming`): what is left
+/// under it is no unfinished copy that can be thrown away, but the thing itself.
+pub(super) fn respell_by(from: &Path, to: &Path, rename: &dyn Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+    let between = copy::beside(to, "renaming");
+    rename(from, &between)?;
+    let Err(failed) = rename(&between, to) else { return Ok(()) };
+    // Back under the name it had, if it cannot have the new one. If not even that, it is said where it is now:
+    // that is the only place it is, and nothing is to be tried again over it.
+    match rename(&between, from) {
+        Ok(()) => Err(failed),
+        Err(_) => Err(io::Error::new(ErrorKind::Unsupported, format!("it could be given neither its new name nor its old one back: it is now “{}”, a hidden name in the same folder, at {}. Rename that", shown(&between), between.display()))),
+    }
 }
 
 /// A path as a number, for a set of many, and in small letters: where capitals make no other name (FAT, exFAT), nor here.
