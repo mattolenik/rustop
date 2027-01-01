@@ -145,3 +145,69 @@ fn a_bookmark_opens_in_a_window_of_its_own_too() {
         assert!(w.labels.iter().any(|(label, _)| label == entry), "no {entry} in {:?}", w.labels);
     }
 }
+
+/// Until what Tab found for `~/su` is shown under the path field.
+fn found(w: &mut Window) {
+    for _ in 0..1000 {
+        w.draw(Vec::new(), NONE);
+        if ["sub/", "sub2/", "summary.txt"].iter().all(|name| w.labels.iter().any(|(label, _)| label == name)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("nothing was found: {:?}", w.labels);
+}
+
+#[test]
+fn the_arrows_go_through_what_tab_found_for_a_path_and_enter_takes_it() {
+    let mut w = Window::new("path-arrows", &[]);
+    fs::create_dir(w.home.join("sub2")).unwrap();
+    fs::write(w.home.join("summary.txt"), "").unwrap();
+    super::ops::lists(&mut w, &["sub", "sub2", "a.txt", "summary.txt"]);
+    let text = |w: &Window| w.app.location.as_ref().map(|path| path.text.clone()).unwrap_or_default();
+    w.press(CTRL, Key::L);
+    w.type_text("~/su");
+    // Before Tab has found anything the arrows are the field's, as ever.
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(text(&w), "~/su");
+    w.press(NONE, Key::Tab);
+    found(&mut w);
+    // Down and Up go through them, round and round; each is in the field as it is come to.
+    let mut seen = Vec::new();
+    for key in [Key::ArrowDown, Key::ArrowDown, Key::ArrowUp, Key::ArrowUp, Key::ArrowUp] {
+        w.press(NONE, key);
+        seen.push(text(&w));
+    }
+    assert_eq!(seen, ["~/sub/", "~/sub2/", "~/sub/", "~/summary.txt", "~/sub2/"]);
+    assert_eq!(w.shown(), at("", &[]), "the view got none of them");
+    // Several at once are as many steps.
+    let down = Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: NONE };
+    w.draw(vec![down.clone(), down], NONE);
+    w.draw(Vec::new(), NONE);
+    assert_eq!(text(&w), "~/sub/");
+    // Enter takes the one they are on.
+    w.press(NONE, Key::ArrowUp);
+    assert_eq!(text(&w), "~/summary.txt");
+    w.press(NONE, Key::Enter);
+    w.wait(|app| app.location.is_none());
+    w.settle();
+    assert_eq!(w.shown(), at("", &["summary.txt"]));
+    // Typing takes them away, and the arrows are the field's again.
+    w.press(CTRL, Key::L);
+    w.type_text("~/su");
+    w.press(NONE, Key::Tab);
+    found(&mut w);
+    w.type_text("m");
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(text(&w), "~/sum");
+}
+
+#[test]
+fn a_path_that_leads_nowhere_says_so_as_every_error_does() {
+    let mut w = Window::new("path-error", &[]);
+    w.press(CTRL, Key::L);
+    w.type_text("~/nope");
+    w.press(NONE, Key::Enter);
+    w.wait(|app| app.location.as_ref().is_some_and(|path| path.error.is_some()));
+    assert_eq!(w.app.location.as_ref().unwrap().error.as_deref(), Some("“~/nope” can't be opened: no such file or directory"));
+}

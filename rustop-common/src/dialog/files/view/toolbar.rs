@@ -146,6 +146,9 @@ impl Picker {
     }
 }
 
+/// How many of what Tab found are shown under a path field.
+const MOST: usize = 10;
+
 impl PathField {
     /// With the keyboard, and the cursor at the end of `text`.
     pub fn open(ctx: &egui::Context, text: String) -> PathField {
@@ -162,8 +165,24 @@ impl PathField {
         }
         self.candidates = if candidates.len() > 1 { candidates } else { Vec::new() };
         self.text = full;
+        (self.on, self.head) = (None, self.text[..self.text.rfind('/').map_or(0, |at| at + 1)].to_owned());
         let end = self.text.chars().count();
         select_text(ctx, id("path"), end, end);
+    }
+
+    /// The arrows go through what Tab found, so many on: the one they come to is put into the field after its folder,
+    /// so that Enter goes to it and Tab goes on from it. False if Tab found nothing to go through.
+    pub fn step(&mut self, ctx: &egui::Context, by: isize) -> bool {
+        let shown = self.candidates.len().min(MOST) as isize;
+        if shown == 0 {
+            return false;
+        }
+        let on = self.on.map_or(if by < 0 { shown - 1 } else { 0 }, |on| (on as isize + by).rem_euclid(shown)) as usize;
+        self.on = Some(on);
+        self.text = format!("{}{}", self.head, self.candidates[on]);
+        let end = self.text.chars().count();
+        select_text(ctx, id("path"), end, end);
+        true
     }
 
     /// The field, as wide as there is room, and under it what Tab found or what is wrong.
@@ -185,7 +204,6 @@ impl PathField {
     }
 
     fn hint(&self, ui: &egui::Ui, field: &egui::Response) {
-        const MOST: usize = 10;
         if self.error.is_none() && self.candidates.is_empty() {
             return;
         }
@@ -197,7 +215,10 @@ impl PathField {
                     ui.label(RichText::new(error).color(cur().error));
                     return;
                 }
-                for name in self.candidates.iter().take(MOST) {
+                for (n, name) in self.candidates.iter().take(MOST).enumerate() {
+                    // The one the arrows are on.
+                    let t = cur();
+                    let name = if self.on == Some(n) { RichText::new(name).color(t.on(t.raised, t.strong)).background_color(t.raised) } else { RichText::new(name) };
                     ui.add(egui::Label::new(name).truncate());
                 }
                 if self.candidates.len() > MOST {

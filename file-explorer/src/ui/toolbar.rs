@@ -153,7 +153,16 @@ fn location(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
         return;
     };
     frame::outline(ui);
+    // What is selected of the path is as strong as the rest of it (`marks::strong_selection`).
+    let outline = super::marks::strong_selection(ui);
     let (field, key) = path.show(ui);
+    super::marks::outline_over(ui, &field, outline);
+    // The arrows go through what Tab found: they are the field's own keys, as Tab and Enter are.
+    if field.has_focus() {
+        for (key, by) in [(egui::Key::ArrowDown, 1), (egui::Key::ArrowUp, -1)] {
+            cmds.extend(std::iter::repeat_n(Cmd::Candidate(by), ui.input(|i| i.num_presses(key))));
+        }
+    }
     if ui.data_mut(|d| d.remove_temp(select_id())) == Some(true) {
         files::select_text(ui.ctx(), field.id, 0, path.text.chars().count());
         ui.ctx().request_repaint();

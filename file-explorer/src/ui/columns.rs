@@ -198,11 +198,12 @@ fn row(ui: &egui::Ui, rect: Rect, side: f32, id: Id, e: &Entry, selected: bool, 
     let folder = e.kind == Kind::Folder;
     let square = Rect::from_min_size(pos2(rect.left() + PAD, rect.center().y - side / 2.0), vec2(side, side));
     icons.entry(ui, e, square, t.on(fill, if folder { t.accent } else { t.subtle }));
+    items::veil(ui, e, square, fill);
     // Room for the mark on every row, so that all names are cut off at one place.
     let mark = pos2(rect.right() - PAD - 2.0, rect.center().y);
     let name = e.name.to_string_lossy();
     let room = Rect::from_x_y_ranges(square.right() + GAP..=(mark.x - GAP).max(square.right() + GAP), rect.y_range());
-    let (drawn, elided) = cell(ui, room, &name, t.on(fill, t.text), false);
+    let (drawn, elided) = cell(ui, room, &name, items::name_ink(e, fill), false);
     if elided && let Some(response) = before {
         response.on_hover_text(&*name);
     }

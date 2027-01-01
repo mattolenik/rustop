@@ -87,6 +87,20 @@ pub struct Row {
 struct Ended {
     refused: Option<String>,
     skipped: Vec<(PathBuf, String)>,
+    /// What it did, said as done: `done_title`.
+    title: String,
+}
+
+/// What a job that has ended with things left out is called in its row: what it did, in the past, and of so many
+/// things how many, where it put fewer at their place than it was given ("Copied 0 of 4 items").
+fn done_title(past: &str, makes: bool, made: usize) -> String {
+    let made = names::count(made as u64);
+    // "Copied 4 items": what it did, and to how many.
+    match past.split_once(' ').and_then(|(did, what)| Some((did, what.strip_suffix(" items")?))) {
+        Some((did, of)) if makes && made != of => format!("{did} {made} of {of} items"),
+        None if makes && made == "0" => format!("Nothing was {}", past.split(' ').next().unwrap_or_default().to_lowercase()),
+        _ => past.into(),
+    }
 }
 
 /// A name on one line, whatever is in it.
@@ -363,7 +377,8 @@ impl App {
                 self.offers_undo = undoable;
             }
             if done.refused.is_some() || !done.skipped.is_empty() {
-                self.jobs[i].ended = Some(Ended { refused: done.refused, skipped: done.skipped });
+                let title = done_title(&self.jobs[i].past, self.jobs[i].makes, done.made.len());
+                self.jobs[i].ended = Some(Ended { refused: done.refused, skipped: done.skipped, title });
             } else {
                 self.jobs.remove(i);
             }
@@ -520,10 +535,10 @@ impl Row {
         let cross: [&[(f32, f32)]; 2] = [&[(-4.0, -4.0), (4.0, 4.0)], &[(-4.0, 4.0), (4.0, -4.0)]];
         let mut dismissed = false;
         // One line in the room that is left: what it is called, and the rest fainter, cut off with … at the end.
-        let lay = |ui: &egui::Ui, strong: &str, rest: &str, ink: egui::Color32| {
+        let lay = |ui: &egui::Ui, strong: &str, rest: &str, [ink, fainter]: [egui::Color32; 2]| {
             let mut job = egui::text::LayoutJob::default();
             job.append(strong, 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT), ink));
-            job.append(rest, 12.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT), t.subtle));
+            job.append(rest, 12.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT), fainter));
             job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width().max(10.0));
             ui.fonts_mut(|f| f.layout_job(job))
         };
@@ -540,9 +555,10 @@ impl Row {
                     1 => "1 item was left out".into(),
                     n => format!("{} were left out", names::items(n as u64)),
                 };
+                // It has ended: what it did is said as done, and only what went wrong is in the error's colour.
                 let words = match &ended.refused {
-                    Some(refused) => lay(ui, refused, "", t.error),
-                    None => lay(ui, &self.job.title, &left_out, t.error),
+                    Some(refused) => lay(ui, refused, "", [t.error, t.subtle]),
+                    None => lay(ui, &ended.title, &left_out, [t.text, t.error]),
                 };
                 return put(ui, words);
             }
@@ -568,10 +584,10 @@ impl Row {
             let speed = speed(&self.samples);
             // (Not the name that the title has already: an archive being unpacked is all that is known of that.)
             let named = !self.job.title.contains(&format!("“{}”", shown(&p.current)));
-            let mut words = lay(ui, &self.job.title, &line(&p, speed, paused, named), t.text);
+            let mut words = lay(ui, &self.job.title, &line(&p, speed, paused, named), [t.text, t.subtle]);
             // Without room for all of it the name goes: how fast it is and how long it takes say more.
             if words.elided {
-                words = lay(ui, &self.job.title, &line(&p, speed, paused, false), t.text);
+                words = lay(ui, &self.job.title, &line(&p, speed, paused, false), [t.text, t.subtle]);
             }
             put(ui, words);
         });
@@ -617,6 +633,24 @@ pub fn show(ui: &mut egui::Ui, rows: &mut Vec<Row>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_that_ended_is_called_by_what_it_did() {
+        for (past, makes, made, want) in [
+            ("Copied 4 items", true, 0, "Copied 0 of 4 items"),
+            ("Copied 4 items", true, 3, "Copied 3 of 4 items"),
+            // (A file in one of the four folders was left out: the four are there.)
+            ("Copied 4 items", true, 4, "Copied 4 items"),
+            ("Moved 12,345 items", true, 12_000, "Moved 12,000 of 12,345 items"),
+            ("Copied “a.txt”", true, 0, "Nothing was copied"),
+            ("Copied “a.txt”", true, 1, "Copied “a.txt”"),
+            ("Deleted 4 items", false, 0, "Deleted 4 items"),
+            ("Moved 3 items to Trash", false, 0, "Moved 3 items to Trash"),
+            ("Extracted “tree.zip”", false, 0, "Extracted “tree.zip”"),
+        ] {
+            assert_eq!(done_title(past, makes, made), want);
+        }
+    }
 
     #[test]
     fn a_row_s_words() {

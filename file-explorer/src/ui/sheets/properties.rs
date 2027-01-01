@@ -377,7 +377,7 @@ fn permissions(ui: &mut egui::Ui, of: &mut Properties, ready: bool) {
     if let Some(why) = fixed {
         super::note(ui, why, t.subtle);
     } else if links > 0 {
-        super::note(ui, &format!("Without {links} of them: a link has no permissions of its own."), t.subtle);
+        super::note(ui, &if links == 1 { "A link has no permissions of its own: 1 is left out.".into() } else { format!("Links have no permissions of their own: {links} are left out.") }, t.subtle);
     }
 }
 

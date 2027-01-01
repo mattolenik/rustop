@@ -25,6 +25,9 @@ pub enum Cmd {
     GoTo(String),
     /// Complete the path typed so far.
     Complete(String),
+    /// In the path field, so many on among what was found to complete it with: the arrows, which are the field's own
+    /// keys as Tab and Enter are.
+    Candidate(isize),
     SetView(View),
     ZoomIn,
     ZoomOut,

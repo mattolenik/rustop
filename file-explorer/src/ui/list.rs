@@ -414,8 +414,9 @@ fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: 
     let ink = if folder { t.accent } else if selected { t.text } else { t.subtle };
     let square = Rect::from_min_size(pos2(first.left(), first.center().y - side / 2.0), vec2(side, side));
     icons.entry(ui, e, square, t.on(fill, ink));
+    items::veil(ui, e, square, fill);
     let room = first.with_min_x((square.right() + GAP).min(first.right()));
-    let (drawn, elided) = cell(ui, room, &name, t.on(fill, t.text), false);
+    let (drawn, elided) = cell(ui, room, &name, items::name_ink(e, fill), false);
     for (((column, _), text), rect) in layout.columns.iter().zip(texts).zip(&cells[1..]) {
         let dated = matches!(column.key, SortKey::Modified | SortKey::Created | SortKey::Deleted);
         let wide = || ui.painter().layout_no_wrap(text.clone(), egui::TextStyle::Body.resolve(ui.style()), t.text).size().x > rect.width();

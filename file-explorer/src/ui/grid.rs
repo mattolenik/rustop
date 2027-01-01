@@ -125,8 +125,9 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
                 let square = Rect::from_min_size(pos2(tile.center().x - side / 2.0, tile.top() + PAD), vec2(side, side));
                 let folder = e.kind == Kind::Folder;
                 icons.entry(ui, e, square, t.on(fill, if folder { t.accent } else { t.subtle }));
+                items::veil(ui, e, square, fill);
                 let name = crate::names::one_line(&e.name);
-                let (galley, whole) = label(ui, &name, tile.width() - 2.0 * PAD, t.on(fill, t.text));
+                let (galley, whole) = label(ui, &name, tile.width() - 2.0 * PAD, items::name_ink(e, fill));
                 let at = pos2(tile.center().x, square.bottom() + GAP);
                 let words = galley.rect.translate(at.to_vec2());
                 ui.painter().galley(at, galley, t.text);

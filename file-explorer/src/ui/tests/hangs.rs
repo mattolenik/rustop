@@ -11,6 +11,13 @@ fn never() -> Vec<Reply> {
     }
 }
 
+/// How many requests the worker has not answered, besides the toolbar's: that asks after every listing whether the
+/// folder shown can be written to, and is answered in a moment.
+fn unanswered(w: &mut Window) -> usize {
+    w.wait(|app| app.makes_in.as_ref().is_none_or(|(_, known)| known.is_some()));
+    w.app.requests.unanswered()
+}
+
 fn long_ago(at: &mut Instant) {
     *at = at.checked_sub(SILENT).unwrap();
 }
@@ -28,7 +35,7 @@ fn a_file_whose_type_is_never_known_is_asked_about_once_and_that_is_said() {
         assert!(w.find("Looking for applications…").is_none() && w.menu_open());
         w.press(NONE, Key::Escape);
     }
-    assert_eq!((w.app.requests.unanswered(), w.app.opening.typing.len(), said(&w)), (1, 2, ""));
+    assert_eq!((unanswered(&mut w), w.app.opening.typing.len(), said(&w)), (1, 2, ""));
     assert!(w.app.types_due().is_some(), "the window draws itself when it is to be said");
     // Long after, the status row says so, once.
     w.app.opening.typing.iter_mut().for_each(|typing| long_ago(&mut typing.since));
@@ -39,7 +46,7 @@ fn a_file_whose_type_is_never_known_is_asked_about_once_and_that_is_said() {
     assert_eq!((said(&w), w.app.types_due()), ("", None));
     // Opened again then, it is asked about again: whether that is another thread is the worker's to say.
     w.press(NONE, Key::Enter);
-    assert_eq!((w.app.requests.unanswered(), w.app.opening.typing.len()), (1, 2));
+    assert_eq!((unanswered(&mut w), w.app.opening.typing.len()), (1, 2));
 }
 
 #[test]
@@ -66,17 +73,17 @@ fn the_free_space_of_a_mount_that_hangs_is_asked_for_again_only_after_a_while() 
     (0..5).for_each(|_| w.draw(Vec::new(), NONE));
     let home = w.home.clone();
     let asked = w.app.devices.asking[&home];
-    assert_eq!(w.app.requests.unanswered(), 1);
+    assert_eq!(unanswered(&mut w), 1);
     // Every listing would ask again: not while it is being asked.
     w.run(Cmd::Reload);
     w.draw(Vec::new(), NONE);
-    assert_eq!((w.app.devices.asking[&home], w.app.requests.unanswered()), (asked, 1));
+    assert_eq!((w.app.devices.asking[&home], unanswered(&mut w)), (asked, 1));
     // Long after it is, and the thread that hung is given up by the worker's own rule.
     long_ago(w.app.devices.asking.get_mut(&home).unwrap());
     w.run(Cmd::Reload);
     w.draw(Vec::new(), NONE);
     assert!(w.app.devices.asking[&home] > asked);
-    assert_eq!(w.app.requests.unanswered(), 1, "the worker still waits for the first");
+    assert_eq!(unanswered(&mut w), 1, "the worker still waits for the first");
 }
 
 #[test]

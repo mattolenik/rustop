@@ -148,3 +148,19 @@ pub fn segments<T: Copy + PartialEq>(ui: &mut egui::Ui, chosen: T, of: &[(impl A
     });
     clicked
 }
+
+/// A text field drawn in `ui` from now on has what is selected in it as strong as the rest of its text: the house's
+/// hue on `raised` reads fainter. egui outlines the field that has the keyboard in the same colour, so the answer is
+/// the house's outline, to be painted over that (`outline_over`).
+pub fn strong_selection(ui: &mut egui::Ui) -> Stroke {
+    let (t, outline) = (cur(), ui.visuals().selection.stroke);
+    ui.visuals_mut().selection.stroke.color = t.on(t.raised, t.text);
+    outline
+}
+
+pub fn outline_over(ui: &egui::Ui, field: &Response, outline: Stroke) {
+    if field.has_focus() {
+        let state = ui.visuals().widgets.active;
+        ui.painter().rect_stroke(field.rect.expand(state.expansion), state.corner_radius, outline, StrokeKind::Inside);
+    }
+}

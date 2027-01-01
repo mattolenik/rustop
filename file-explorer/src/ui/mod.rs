@@ -358,6 +358,11 @@ impl App {
                 self.completing = Some((text.clone(), Instant::now()));
                 self.ask(Req::Complete(text));
             }
+            Cmd::Candidate(by) => {
+                if let Some(path) = &mut self.location {
+                    path.step(&self.ctx, by);
+                }
+            }
             Cmd::ListFolders(folder) => self.ask(Req::Folders(folder)),
             // Columns are of folders.
             Cmd::SetView(View::Columns) if self.tabs.pane().place().folder().is_none() => {}
@@ -787,7 +792,11 @@ impl App {
                 }
                 self.arrived();
             }
-            Err(e) => path.error = Some(names::plain(&e)),
+            // "“~/documents” can't be opened: no such file or directory": the worker says the path, a colon, and why.
+            Err(e) => {
+                let why = e.strip_prefix(&format!("{text}: ")).unwrap_or(&e);
+                path.error = Some(format!("“{}” can't be opened: {}", names::plain(&text), names::reason(why)));
+            }
         }
     }
 
@@ -898,6 +907,23 @@ impl App {
         let ctx = self.ctx.clone();
         let wake = move || ctx.request_repaint();
         self.tabs.panes_mut().for_each(|pane| pane.keep_ordered(&wake));
+    }
+
+    /// The wheel is an open menu's: turned beside the menu, it scrolls nothing of what lies behind it and makes no icon
+    /// larger. Such turns are taken out of what egui is given.
+    fn wheel_is_a_menu_s(&self, events: &mut Vec<Event>) {
+        if !egui::Popup::is_any_open(&self.ctx) || !events.iter().any(|event| matches!(event, Event::MouseWheel { .. })) {
+            return;
+        }
+        // Where the pointer is as each turn comes: where it was, or where this batch has moved it since.
+        let mut at = self.ctx.input(|i| i.pointer.latest_pos());
+        events.retain(|event| {
+            if let Event::PointerMoved(to) = event {
+                at = Some(*to);
+            }
+            let behind = || at.is_none_or(|at| self.ctx.layer_id_at(at).is_none_or(|layer| layer.order == egui::Order::Background));
+            !(matches!(event, Event::MouseWheel { .. }) && behind())
+        });
     }
 
     /// A press in a pane gives it the focus before anything is made of the press.
@@ -1177,6 +1203,7 @@ impl eframe::App for App {
         if let Some(dnd) = &mut self.drags.dnd {
             dnd.raw_input(i);
         }
+        self.wheel_is_a_menu_s(&mut i.events);
         self.in_order(&mut i.events);
     }
 

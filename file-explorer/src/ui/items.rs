@@ -323,6 +323,22 @@ fn faint(t: &rustop_common::Palette) -> f32 {
     [0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2].into_iter().find(readable).unwrap_or(0.15)
 }
 
+/// A hidden file, where those are shown, is quieter than the others in every view: its name is in the quieter of the
+/// two roles for text, and so much of its icon is the fill under it.
+const HIDDEN: f32 = 0.45;
+
+pub fn name_ink(e: &Entry, fill: egui::Color32) -> egui::Color32 {
+    let t = cur();
+    t.on(fill, if e.hidden { t.subtle } else { t.text })
+}
+
+/// To be called once the entry's icon is painted in `square`, on `fill`.
+pub fn veil(ui: &egui::Ui, e: &Entry, square: Rect, fill: egui::Color32) {
+    if e.hidden {
+        ui.painter().rect_filled(square, 0.0, fill.gamma_multiply(HIDDEN));
+    }
+}
+
 /// A group's heading in its row: quieter than the names under it, lower in the row than they are, and over a line.
 pub fn heading(ui: &egui::Ui, rect: Rect, title: &str) {
     let t = cur();
@@ -1055,6 +1071,17 @@ mod tests {
         let mut pane = Pane::new(Place::Recent);
         pane.loaded(&Place::Recent, Err("No".into()));
         assert_eq!(said(&pane), Some(("Recent can't be shown: no".into(), true)));
+    }
+
+    #[test]
+    fn a_hidden_file_s_name_is_in_the_quieter_role() {
+        let t = cur();
+        let hidden = Entry { hidden: true, ..Entry::bare("/d/.profile".into(), Kind::File) };
+        for fill in [t.bg, t.surface, t.raised] {
+            assert_eq!(name_ink(&hidden, fill), t.on(fill, t.subtle));
+            assert_eq!(name_ink(&Entry::bare("/d/a".into(), Kind::File), fill), t.on(fill, t.text));
+        }
+        assert_ne!(t.subtle, t.text);
     }
 
     #[test]

@@ -170,3 +170,28 @@ fn what_a_view_says_is_in_its_middle_and_the_list_keeps_its_headers() {
     pane.go(Place::Search { root: empty, text: "x".into(), contents: true });
     assert_eq!(said(&mut w, "Searching…"), (true, true));
 }
+
+#[test]
+fn the_wheel_beside_an_open_menu_scrolls_nothing_behind_it() {
+    let mut w = Window::new("menu-wheel", &["sub"]);
+    for i in 0..60 {
+        fs::write(w.home.join(format!("sub/file {i:02}")), "").unwrap();
+    }
+    w.wait(|app| app.tabs.pane().entries().len() == 62);
+    let top = |w: &mut Window| item(w, "file 05").top();
+    let was = top(&mut w);
+    let at = beside(&mut w, "file 03");
+    let wheel = |w: &mut Window, at: egui::Pos2| {
+        w.draw(vec![Event::PointerMoved(at), Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, -3.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: NONE }], NONE);
+        (0..10).for_each(|_| w.draw(Vec::new(), NONE));
+    };
+    w.click_at(at, PointerButton::Secondary, NONE);
+    assert!(w.menu_open());
+    // Far from the menu, over the list.
+    wheel(&mut w, at + vec2(-400.0, 250.0));
+    assert_eq!((top(&mut w), w.menu_open()), (was, true));
+    // With the menu gone it scrolls as ever.
+    w.press(NONE, Key::Escape);
+    wheel(&mut w, at + vec2(-400.0, 250.0));
+    assert!(top(&mut w) < was - 20.0, "{} from {was}", top(&mut w));
+}
