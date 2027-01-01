@@ -4,10 +4,10 @@
 Run the panel with SIGNAL_CLI pointing here and XDG_DATA_HOME at a scratch directory.
 It answers the requests signald makes and "receives" src/testdata/events.jsonl, moved
 to the last minutes, the first time it starts in that XDG_DATA_HOME: like the real one, it
-delivers a message once. A message "fail" and a reaction 💀 are refused; SIGUSR1 delivers a new message from
-Alex. Dana Kim is a contact known by number only, until getUserStatus is asked who she is;
-no other number is on Signal. Requests are echoed to stderr. The fixture's attachments (a
-picture and a PDF) are saved where signal-cli would put them.
+delivers a message once. A message "fail" and a reaction 💀 are refused; SIGUSR1 delivers a
+new message from Alex. Dana Kim is a contact known by number only, until getUserStatus is
+asked who she is; no other number is on Signal. Requests are echoed to stderr. The fixture's
+attachments (a picture and a PDF) are saved where signal-cli would put them.
 """
 import json
 import os

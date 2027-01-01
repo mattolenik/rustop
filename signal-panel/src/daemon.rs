@@ -415,7 +415,8 @@ impl Inner {
                     return self.refuse(client, id, "Not sent: that message is gone");
                 };
                 let author = if m.outgoing { account } else { &m.sender };
-                let params = wire::reaction_params(&chat, c.group, author, ts, &emoji, remove);
+                // Signal's own apps name the newest edit; the record keeps `ts`, which no edit changes.
+                let params = wire::reaction_params(&chat, c.group, author, m.rev, &emoji, remove);
                 let n = self.next;
                 self.next += 1;
                 let rec = json!({ "reacted": { "chat": chat, "ts": ts, "emoji": emoji, "remove": remove } });
@@ -862,6 +863,9 @@ mod tests {
         let mut inner = Inner::open(path.clone(), dir.join("files"), 0).unwrap();
         inner.record(json!({"envelope": {"sourceNumber": ALEX, "dataMessage": {"timestamp": 100, "message": "hello"}}}));
         inner.record(json!({"sent": {"chat": CREW, "group": true, "ts": 200, "body": "hi all", "expiresInSeconds": 0}}));
+        inner.record(json!({"envelope": {"sourceNumber": ALEX, "dataMessage": {"timestamp": 210, "message": "hi", "groupInfo": {"groupId": CREW, "groupName": "Crew"}}}}));
+        inner.record(json!({"envelope": {"sourceNumber": ALEX, "dataMessage": {"timestamp": 110, "message": "helo"}}}));
+        inner.record(json!({"envelope": {"sourceNumber": ALEX, "editMessage": {"targetSentTimestamp": 110, "dataMessage": {"timestamp": 120, "message": "hello"}}}}));
         let (ours, mut theirs) = UnixStream::pair().unwrap();
         inner.clients.push((1, ours));
         let ask = |chat: &str, ts: i64, emoji: &str| Ask::React { id: 7, chat: chat.into(), ts, emoji: emoji.into(), remove: false };
@@ -894,6 +898,28 @@ mod tests {
         inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "result": {"timestamp": 301}}).to_string());
         assert_eq!(told(&mut theirs), [reacted(CREW, 200, "😂"), Told::Answer { id: 7, result: Ok(CREW.into()) }]);
 
+        // To someone else's in the group: its author is that person, not the group.
+        inner.on_ask(1, ask(CREW, 210, "😮"));
+        let req = pipe.take().remove(0);
+        assert_eq!(req["params"], json!({"account": "+15550000000", "groupId": CREW, "emoji": "😮", "targetAuthor": ALEX, "targetTimestamp": 210, "remove": false}));
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "result": {"timestamp": 302}}).to_string());
+        assert_eq!(told(&mut theirs), [reacted(CREW, 210, "😮"), Told::Answer { id: 7, result: Ok(CREW.into()) }]);
+
+        // And taken back.
+        inner.on_ask(1, Ask::React { id: 7, chat: CREW.into(), ts: 210, emoji: "😮".into(), remove: true });
+        let req = pipe.take().remove(0);
+        assert_eq!(req["params"], json!({"account": "+15550000000", "groupId": CREW, "emoji": "😮", "targetAuthor": ALEX, "targetTimestamp": 210, "remove": true}));
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "result": {"timestamp": 303}}).to_string());
+        let taken_back = Told::Record(json!({"reacted": {"chat": CREW, "ts": 210, "emoji": "😮", "remove": true}}));
+        assert_eq!(told(&mut theirs), [taken_back, Told::Answer { id: 7, result: Ok(CREW.into()) }]);
+
+        // To an edited message: signal-cli is told the edit's timestamp, the record the message's own.
+        inner.on_ask(1, ask(ALEX, 110, "👍"));
+        let req = pipe.take().remove(0);
+        assert_eq!(req["params"]["targetTimestamp"], 120);
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "result": {"timestamp": 304}}).to_string());
+        assert_eq!(told(&mut theirs), [reacted(ALEX, 110, "👍"), Told::Answer { id: 7, result: Ok(ALEX.into()) }]);
+
         // Nothing to react to, or with.
         inner.on_ask(1, ask(ALEX, 101, "👍"));
         assert_eq!(told(&mut theirs), refused("Not sent: that message is gone"));
@@ -914,8 +940,9 @@ mod tests {
         ]);
 
         let again = Inner::open(path, dir.join("files"), 0).unwrap();
-        for (chat, emoji) in [(ALEX, "👍"), (CREW, "😂")] {
-            assert_eq!(again.store.chat(chat).unwrap().messages[0].reactions, [wire::Reaction { emoji: emoji.into(), ..Default::default() }]);
+        let mine = |emoji: &str| vec![wire::Reaction { emoji: emoji.into(), ..Default::default() }];
+        for (chat, reactions) in [(ALEX, [mine("👍"), mine("👍")]), (CREW, [mine("😂"), vec![]])] {
+            assert!(again.store.chat(chat).unwrap().messages.iter().map(|m| &m.reactions).eq(&reactions), "{chat}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

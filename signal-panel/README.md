@@ -125,7 +125,7 @@ new ones alike.
 | A client sends | Does |
 |---|---|
 | `{"id": 7, "send": {"chat": "<key>", "body": "<text>", "pictures": ["<path>", …]}}` | Sends text to a conversation, an existing one or a first message to a key from the directory or to any number (`+` and digits). `pictures` (optional) are files to send with it, by absolute path: JPEG, PNG, WebP or GIF by their content, anything else is refused; `body` may then be empty. The files must stay until the answer. Answered once, with the `id` |
-| `{"id": 7, "react": {"chat": "<key>", "ts": 1700000000000, "emoji": "👍", "remove": false}}` | Reacts to the message with that `ts` in the conversation, in place of the reaction you have there; with `remove` true it takes yours back (`emoji` is then the one you have). Refused if there is no such message. Answered once, with the `id` |
+| `{"id": 7, "react": {"chat": "<key>", "ts": 1700000000000, "emoji": "👍", "remove": false}}` | Reacts to the message with that `ts` in the conversation, in place of the reaction you have there; with `remove` true it takes yours back (`emoji` is then the one you have). If the message was edited, signal-cli is told its newest edit's timestamp, as Signal's own apps do. Refused if there is no such message. Answered once, with the `id` |
 | `{"read": {"chat": "<key>"}}` | Marks the conversation read here and on your other devices, and sends read receipts. No answer: the `read` record follows. Ignored while signal-cli is away |
 
 A conversation's key is a group's id (base64), or the other person's ACI, or their number if
@@ -173,11 +173,12 @@ pkill -USR1 -f scripts/fake-signal-cli    # a message arrives
 ```
 
 The stand-in delivers the fixture's messages once per directory and refuses a message that
-says `fail` and a reaction with 💀. For starting conversations its contacts include Dana Kim, known by number only,
-and a group with nothing said in it; no other number is on Signal. Never run a second real `signal-cli jsonRpc` beside signald's, and never start
-signald with the real signal-cli and a scratch `XDG_DATA_HOME`: the messages it receives would
-land in the scratch log and be missing from the real one. To ask the real signal-cli something
-without receiving, stop signald and add `--receive-mode=manual`.
+says `fail` and a reaction with 💀. For starting conversations its contacts include Dana Kim,
+known by number only, and a group with nothing said in it; no other number is on Signal. Never
+run a second real `signal-cli jsonRpc` beside signald's, and never start signald with the real
+signal-cli and a scratch `XDG_DATA_HOME`: the messages it receives would land in the scratch
+log and be missing from the real one. To ask the real signal-cli something without receiving,
+stop signald and add `--receive-mode=manual`.
 
 Windows and clicks are tested on the headless sway from `~/widgets/rustop/statusbar/scripts/headless`
 (its `XDG_RUNTIME_DIR` is its own, so a panel there needs a signald started there).

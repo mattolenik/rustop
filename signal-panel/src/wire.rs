@@ -324,10 +324,15 @@ impl Store {
     }
 
     pub fn sender_name<'a>(&'a self, m: &'a Message) -> &'a str {
-        match self.names.get(&m.sender) {
+        self.person(&m.sender, &m.sender_name)
+    }
+
+    /// Someone's name as the contacts have it, else as the envelope `given` it, else their id.
+    fn person<'a>(&'a self, id: &'a str, given: &'a str) -> &'a str {
+        match self.names.get(id) {
             Some(name) => name,
-            None if m.sender_name.is_empty() => &m.sender,
-            None => &m.sender_name,
+            None if given.is_empty() => id,
+            None => given,
         }
     }
 
@@ -338,12 +343,7 @@ impl Store {
         let mut tallies: Vec<Tally> = Vec::new();
         for r in &m.reactions {
             let mine = r.who.is_empty();
-            let name = match self.names.get(&r.who) {
-                _ if mine => "You",
-                Some(name) => name,
-                None if r.name.is_empty() => &r.who,
-                None => &r.name,
-            };
+            let name = if mine { "You" } else { self.person(&r.who, &r.name) };
             match tallies.iter_mut().find(|t| plain(&t.emoji) == plain(&r.emoji)) {
                 Some(t) => {
                     t.who.push(name.to_owned());
@@ -533,7 +533,7 @@ pub fn send_params(key: &str, group: bool, body: &str, pictures: &[String]) -> V
     params
 }
 
-/// `author` wrote the message that was sent at `ts`; `remove` takes the reaction back.
+/// `author` wrote the message that was sent, or last edited, at `ts`; `remove` takes the reaction back.
 pub fn reaction_params(key: &str, group: bool, author: &str, ts: i64, emoji: &str, remove: bool) -> Value {
     let mut params = json!({ "emoji": emoji, "targetAuthor": author, "targetTimestamp": ts, "remove": remove });
     if group {
