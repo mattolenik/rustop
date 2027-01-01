@@ -86,7 +86,7 @@ impl Watcher {
         let spawned = spawn(wanted.clone(), on_change).inspect_err(|e| eprintln!("file-explorer: not watching folders: {e}")).ok();
         let (fd, wake) = spawned.map_or((-1, None), |(fd, wake)| (fd, Some(wake)));
         let (given, waker) = (wanted.clone(), wake.as_ref().and_then(|wake| wake.try_clone().ok()));
-        let adds = Apart::new(move |req| {
+        let adds = Apart::new(move |req, _| {
             let Req::Watch(fd, path) = req else { return };
             let wd = add(fd, &path);
             locked(&given).given.push((path, wd));

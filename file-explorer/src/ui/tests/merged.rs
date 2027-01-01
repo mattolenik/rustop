@@ -930,11 +930,13 @@ fn a_name_among_the_results_follows_the_rule_and_is_taken_by_its_whole_path() {
     w.click("Skip", PointerButton::Primary, NONE);
     ends(&mut w);
     assert_eq!((typed(&w), error(&w).is_some(), w.home.join("sub/g.txt").is_file()), (Some("a.txt"), true, true));
-    // Shift+Tab gives another name and goes on to the result before, whose field has the keyboard.
+    // Shift+Tab gives another name and goes on to the result before, whose field has the keyboard. (A second after
+    // the refusal: what is typed takes the place of the name, which is marked.)
+    super::ops::pause(&mut w);
     w.type_text("b");
     w.press(Modifiers::SHIFT, Key::Tab);
     until(&mut w, "the one before is in rename", |app| app.running() == 0 && app.tabs.pane().renaming.as_ref().is_some_and(|name| name.path.ends_with("sub/a.txt")));
-    assert!(w.home.join("sub/ab.txt").is_file());
+    assert!(w.home.join("sub/b.txt").is_file());
     w.draw(Vec::new(), NONE);
     w.type_text("z");
     assert_eq!(typed(&w), Some("z.txt"));

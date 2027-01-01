@@ -170,7 +170,8 @@ fn keys_wait_while_a_job_gives_the_name() {
         assert!(!w.app.keys_left(), "it does not draw itself again and again");
         w
     };
-    // It could not be given: they are for the field, which is there again.
+    // It could not be given: its field is there again, and what was typed behind the name is dropped and said to
+    // be, not typed blind into a name that was refused.
     let mut w = slow_rename("slow-refused");
     for event in [key(Key::Backspace, NONE), text("t")] {
         w.draw(vec![event], NONE);
@@ -178,7 +179,7 @@ fn keys_wait_while_a_job_gives_the_name() {
     w.app.rename_ended(u64::MAX, &Done { refused: Some("no".into()), ..Default::default() });
     w.draw(Vec::new(), NONE);
     burst(&mut w, Vec::new());
-    assert_eq!((typed(&w), w.shown()), (Some("net.txt"), at("", &["a.txt"])));
+    assert_eq!((typed(&w), w.shown(), said(&w)), (Some("new.txt"), at("", &["a.txt"]), "What was typed while “a.txt” was renamed is dropped"));
     // It was: they are the view's, as they would have been a moment later.
     let mut w = slow_rename("slow-given");
     w.draw(vec![key(Key::ArrowDown, NONE)], NONE);
@@ -319,6 +320,9 @@ fn slow_make(tag: &str) -> Window {
     let row = w.app.jobs.last_mut().unwrap();
     row.job.set_paused(true);
     (row.rename, row.makes_in) = (true, Some(home));
+    // As New folder says it: the keys are for the name of what this job makes.
+    let id = row.job.id;
+    w.app.new_asked(id);
     w.draw(Vec::new(), NONE);
     assert_eq!(w.app.running(), 1);
     w
@@ -332,7 +336,6 @@ fn a_job_that_hangs_does_not_keep_the_keyboard() {
     w.app.turned();
     w.settle();
     w.draw(Vec::new(), NONE);
-    w.click("sub", PointerButton::Primary, NONE); // the tab: the user has turned to it
     w.press(NONE, Key::ArrowDown);
     assert_eq!(w.shown(), at("sub", &["deep"]));
 
@@ -408,7 +411,8 @@ fn what_is_typed_on_for_a_name_that_takes_too_long_is_no_command() {
         burst(&mut w, vec![key(Key::Escape, NONE), key(Key::Home, NONE)]);
         assert_eq!(w.shown(), at("", &["sub"]));
     }
-    // It ends after all: the field is as it would have been, and nothing is said of an answer that did not come.
+    // It ends after all: the field is as it would have been. That keys are dropped is said until the run has ended,
+    // which was cut off (`a_run_of_typing_that_was_cut_off_…`); then nothing is said of an answer that did come.
     let mut w = slow_make("typed-ends");
     typed_slowly(&mut w, vec![text("m")]);
     waited(&mut w, 10);
@@ -418,9 +422,10 @@ fn what_is_typed_on_for_a_name_that_takes_too_long_is_no_command() {
     w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
     w.draw(Vec::new(), NONE);
     w.draw(Vec::new(), NONE);
-    assert_eq!((typed(&w), said(&w)), (Some("sub"), ""));
+    assert_eq!((typed(&w), said(&w)), (Some("sub"), DROPPED));
+    paused(&mut w);
     w.type_text("new");
-    assert_eq!(typed(&w), Some("new"));
+    assert_eq!((typed(&w), said(&w)), (Some("new"), ""));
 }
 
 #[test]
@@ -499,6 +504,7 @@ fn slow_tab(tag: &str, next: &str) -> Window {
 }
 
 const FOR_B: &str = "What was typed for the name of “b.txt” is dropped";
+const NEXT: &str = "What was typed for the next name is dropped";
 
 #[test]
 fn keys_for_the_next_name_are_no_commands_where_the_pane_has_gone_meanwhile() {
@@ -549,10 +555,10 @@ fn a_refused_name_does_not_get_what_was_typed_for_the_next() {
     typed_slowly(&mut w, vec![text("z"), key(Key::Enter, NONE)]);
     w.draw(Vec::new(), NONE);
     assert_eq!((typed(&w), w.app.running()), (Some("new.txt"), 0));
-    // After a pause the field, which has the keyboard, has what is typed.
+    // After a pause the field, which has the keyboard, has what is typed, in place of the name that was refused.
     paused(&mut w);
     w.type_text("q");
-    assert_eq!(typed(&w), Some("newq.txt"));
+    assert_eq!(typed(&w), Some("q.txt"));
 
     // For real, in a folder that cannot be written to.
     let mut w = window("next-read-only");
@@ -681,13 +687,18 @@ fn no_key_is_swallowed_that_was_not_typed_for_a_name() {
     ends(&mut w);
     burst(&mut w, vec![key(Key::Home, NONE)]);
     assert_eq!(w.shown(), at("", &["sub"]));
-    // A click ends the wait: the key after it is for what was clicked, at once, though the job still runs.
+    // A click leaves the keys for no name, and what was typed before it is dropped. The key after it is a command for
+    // what was clicked: it waits while the job still gives the name, and is done when that has ended. No field
+    // opens for the item that Tab had asked for.
     let mut w = slow_tab("after-click", "b.txt");
     typed_slowly(&mut w, vec![text("x")]);
     let c = w.labels.iter().find(|(name, _)| name.starts_with("c.txt")).unwrap().1;
     w.click_at(egui::pos2(c.left() + 40.0, c.center().y), PointerButton::Primary, NONE);
     w.press(NONE, Key::ArrowUp);
-    assert_eq!((w.shown(), w.app.keys.for_name.len()), (at("", &["b.txt"]), 0));
+    assert_eq!((w.shown(), w.app.keys.for_name.len(), said(&w)), (at("", &["c.txt"]), 2, FOR_B));
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    burst(&mut w, Vec::new());
+    assert_eq!((w.shown(), w.app.keys.for_name.len(), typed(&w)), (at("", &["b.txt"]), 0, None));
     // Nor is a key that comes to a window with nothing awaited.
     let mut w = window("no-wait");
     let keys = vec![key(Key::ArrowDown, NONE), text("c"), key(Key::ArrowUp, NONE), key(Key::F2, NONE), text("n"), key(Key::Escape, NONE), key(Key::Delete, NONE)];
@@ -760,10 +771,1194 @@ fn what_was_made_does_not_take_the_place_of_a_name_begun_meanwhile() {
     (0..3).for_each(|_| w.draw(Vec::new(), NONE));
     let name = w.app.tabs.pane().renaming.as_ref().unwrap();
     assert_eq!((name.path.clone(), name.text.as_str(), w.app.to_rename.is_none()), (w.home.join("a.txt"), "half.txt", true));
-    // With nothing typed in it, a field gives way.
+    // Nor of one that was asked for meanwhile and has nothing typed in it yet: the keys are for that one.
     w.press(NONE, Key::Escape);
     w.press(NONE, Key::F2);
     w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
     (0..3).for_each(|_| w.draw(Vec::new(), NONE));
-    assert_eq!(w.app.tabs.pane().renaming.as_ref().map(|name| name.path.clone()), Some(w.home.join("sub")));
+    assert_eq!((w.app.tabs.pane().renaming.as_ref().map(|name| name.path.clone()), w.app.to_rename.is_none()), (Some(w.home.join("a.txt")), true));
+}
+
+// ---- The mode: what the re-review of round 2 ran (K-1 to K-6), and chains of keys at random.
+
+#[test]
+fn a_name_refused_at_once_does_not_get_what_was_typed_for_the_next() {
+    // `b.txt` is taken: no job begins, and the field keeps the keyboard.
+    let mut w = window("tab-taken");
+    burst(&mut w, vec![key(Key::F2, NONE), text("b"), key(Key::Tab, NONE), text("z"), text("z"), key(Key::Enter, NONE)]);
+    ends(&mut w);
+    assert_eq!((w.names(), typed(&w), w.app.running()), (vec!["sub".into(), "a.txt".into(), "b.txt".into(), "c.txt".into()], Some("b.txt"), 0));
+    assert!(said(&w).ends_with("What was typed for the next name is dropped"), "{}", said(&w));
+    // After a pause the field, which is still there, has what is typed: in place of the name that was refused,
+    // which is marked as a new field's is.
+    paused(&mut w);
+    w.draw(Vec::new(), NONE);
+    w.type_text("q");
+    assert_eq!(typed(&w), Some("q.txt"));
+    // A name that cannot be.
+    let mut w = window("tab-no-name");
+    burst(&mut w, vec![key(Key::F2, NONE), text("/"), key(Key::Tab, NONE), text("z"), key(Key::Enter, NONE)]);
+    ends(&mut w);
+    assert_eq!((w.names().len(), typed(&w), w.app.running()), (4, Some("/.txt"), 0));
+}
+
+/// The job that waits in the test's hands ends well: the file has its name, and the listing knows.
+fn name_given(w: &mut Window) {
+    let (id, from, to) = w.app.keys.standin.as_mut().unwrap().1.remove(0);
+    fs::rename(&from, &to).unwrap();
+    w.app.rename_ended(id, &Done { made: vec![to], ..Default::default() });
+    w.run(Cmd::Reload);
+    burst(w, Vec::new());
+}
+
+#[test]
+fn after_tab_on_the_last_item_nothing_is_a_command() {
+    for (tag, keys) in [("tab-last-delete", vec![text("a"), key(Key::Delete, NONE)]), ("tab-last-enter", vec![text("s"), key(Key::Enter, NONE)])] {
+        let mut w = window(tag);
+        w.app.keys.standin = Some((0, Vec::new()));
+        select(&mut w, &["c.txt"]);
+        w.draw(Vec::new(), NONE);
+        burst(&mut w, vec![key(Key::F2, NONE), text("new"), key(Key::Tab, NONE)]);
+        typed_slowly(&mut w, keys);
+        name_given(&mut w);
+        ends(&mut w);
+        // The name is given; `a.txt` is not trashed, nor `sub` opened.
+        assert_eq!((w.shown().0, w.names()), (String::new(), vec!["sub".to_string(), "a.txt".into(), "b.txt".into(), "new.txt".into()]), "{tag}");
+    }
+    // Shift and Tab on the first.
+    let mut w = window("tab-first");
+    w.app.keys.standin = Some((0, Vec::new()));
+    select(&mut w, &["sub"]);
+    w.draw(Vec::new(), NONE);
+    burst(&mut w, vec![key(Key::F2, NONE), text("top"), key(Key::Tab, SHIFT)]);
+    typed_slowly(&mut w, vec![text("a"), key(Key::Delete, NONE)]);
+    name_given(&mut w);
+    ends(&mut w);
+    assert_eq!((w.shown().0, w.names()), (String::new(), vec!["top".to_string(), "a.txt".into(), "b.txt".into(), "c.txt".into()]));
+}
+
+#[test]
+fn who_typed_nothing_for_a_name_loses_no_key() {
+    // New folder where none can be made, and nothing typed for its name: the arrows are the view's, each of them.
+    let mut w = window("nothing-typed");
+    let mode = |w: &Window, mode| fs::set_permissions(&w.home, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    mode(&w, 0o555);
+    w.app.run(Cmd::NewFolder);
+    until(&mut w, "it has failed", |app| app.running() == 0 || app.sheet.is_some());
+    mode(&w, 0o755);
+    if w.app.sheet.is_some() {
+        w.time += 1.0;
+        w.draw(Vec::new(), NONE);
+        w.press(NONE, Key::Escape);
+    }
+    ends(&mut w);
+    assert_eq!(w.shown(), at("", &["a.txt"]));
+    for name in ["b.txt", "c.txt"] {
+        w.press(NONE, Key::ArrowDown);
+        assert_eq!((w.shown(), said(&w).contains("dropped")), (at("", &[name]), false));
+    }
+}
+
+#[test]
+fn a_run_of_typing_that_was_cut_off_is_not_taken_up_again() {
+    // `x` and Tab, for `b.txt` and then `c.txt`, are dropped as too late; then `b.txt`'s field comes after all.
+    let mut w = slow_tab("run-cut", "b.txt");
+    typed_slowly(&mut w, vec![text("x"), key(Key::Tab, NONE)]);
+    waited(&mut w, 10);
+    w.draw(Vec::new(), NONE);
+    assert_eq!((w.app.keys.for_name.len(), said(&w)), (0, DROPPED));
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    assert_eq!(typed(&w), Some("b.txt"));
+    // What was meant for `c.txt` does not name `b.txt`.
+    typed_slowly(&mut w, vec![text("y"), key(Key::Enter, NONE)]);
+    ends(&mut w);
+    assert_eq!((typed(&w), w.app.running(), w.names().len()), (Some("b.txt"), 0, 4));
+    // After a pause the field has what is typed.
+    paused(&mut w);
+    w.draw(Vec::new(), NONE);
+    w.type_text("y");
+    assert_eq!(typed(&w), Some("y.txt"));
+}
+
+#[test]
+fn escape_takes_back_what_tab_asked_for() {
+    let mut w = slow_tab("escape-then", "b.txt");
+    w.press(NONE, Key::Escape);
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    assert_eq!(typed(&w), None, "no field opens for `b.txt`");
+}
+
+#[test]
+fn keys_for_a_folder_that_is_filled_first_are_its_name_s() {
+    let mut w = window("filled-first");
+    w.app.run(Cmd::NewFolderWithSelection);
+    burst(&mut w, vec![text("x"), key(Key::Delete, NONE)]);
+    until(&mut w, "it is made and filled", |app| app.running() == 0 && app.roots.home.join("New folder/a.txt").exists());
+    ends(&mut w);
+    burst(&mut w, Vec::new());
+    assert_eq!((super::trashed::held(&w), w.home.join("New folder").is_dir()), ((0, 0), true), "the new folder is not trashed");
+    assert_eq!(typed(&w), Some("x"));
+}
+
+#[test]
+fn keys_after_a_name_s_item_was_removed_are_no_commands() {
+    let mut w = window("field-item-gone");
+    w.press(NONE, Key::F2);
+    w.type_text("n");
+    fs::remove_file(w.home.join("a.txt")).unwrap();
+    until(&mut w, "it is listed no more", |app| app.tabs.pane().entries().len() == 3);
+    typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+    ends(&mut w);
+    assert!(w.home.join("b.txt").exists(), "`b.txt` was not trashed");
+    assert_eq!(super::trashed::held(&w), (0, 0));
+    assert!(said(&w).ends_with("What was typed for the name of “a.txt” is dropped"), "{}", said(&w));
+}
+
+#[test]
+fn naming_begins_with_a_click_into_a_name_and_with_a_bookmark_s_field() {
+    // A name that rests, since the user went to the path field: a click into it, and the keys are its own again.
+    let mut w = window("entry-click");
+    w.app.keys.standin = Some((0, Vec::new()));
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    let field = w.app.ctx.read_response(rename::id(w.app.tabs.pane().id())).unwrap().rect;
+    w.press(CTRL, Key::L);
+    w.press(NONE, Key::Escape);
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!((typed(&w), w.shown()), (Some("half.txt"), at("", &["b.txt"])), "the keys are the view's while it rests");
+    w.click_at(field.left_center() + vec2(60.0, 0.0), PointerButton::Primary, NONE);
+    w.press(NONE, Key::End);
+    // Tab from it, with the last item next: then nothing more, and what follows is nobody's.
+    select(&mut w, &["a.txt"]);
+    burst(&mut w, vec![text("!"), key(Key::Tab, NONE)]);
+    assert_eq!(w.app.tabs.pane().renaming.as_ref().map(|name| (name.text.as_str(), name.job.is_some())), Some(("half.txt!", true)));
+    typed_slowly(&mut w, vec![text("x"), key(Key::Tab, NONE), key(Key::Delete, NONE)]);
+    assert_eq!(w.app.keys.for_name.len(), 3, "they wait for `b.txt`'s field");
+    name_given(&mut w);
+    name_given(&mut w);
+    ends(&mut w);
+    assert_eq!((typed(&w), w.names().len(), super::trashed::held(&w)), (Some(".txt"), 4, (0, 0)), "`x`, Tab and Delete were `b.txt`'s and then `c.txt`'s");
+
+    // A bookmark's field: Tab gives its name, and there is no next one.
+    let mut w = window("entry-bookmark");
+    w.app.ask(Req::Bookmarks(worker::Edit::Add(w.home.join("sub"))));
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    w.run(Cmd::RenameBookmark(w.home.join("sub")));
+    w.draw(Vec::new(), NONE);
+    burst(&mut w, vec![text("mine"), key(Key::Tab, NONE), key(Key::Delete, NONE)]);
+    w.wait(|app| app.sidebar.listed.bookmarks[0].name == "mine");
+    ends(&mut w);
+    assert_eq!((w.names().len(), super::trashed::held(&w)), (4, (0, 0)), "Delete after Tab trashed nothing");
+    paused(&mut w);
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(w.shown(), at("", &["b.txt"]));
+}
+
+// ---- The condition: what the third review of round 2 ran (N-1 to N-8), each as it was run.
+
+/// Where an item's row is, to be pressed beside its name.
+fn row(w: &Window, name: &str) -> egui::Pos2 {
+    let row = w.labels.iter().find(|(label, _)| label.starts_with(name)).unwrap().1;
+    egui::pos2(row.left() + 40.0, row.center().y)
+}
+
+// N-1.
+#[test]
+fn a_name_refused_at_enter_does_not_get_what_is_typed_on() {
+    // Taken: refused at once. Down, F2 and the next item's name are dropped, and Enter gives nothing.
+    let mut w = window("enter-taken");
+    burst(&mut w, vec![key(Key::F2, NONE), text("b"), key(Key::Enter, NONE), key(Key::ArrowDown, NONE), key(Key::F2, NONE), text("zzz"), key(Key::Enter, NONE)]);
+    ends(&mut w);
+    let name = w.app.tabs.pane().renaming.clone().unwrap();
+    assert_eq!((w.names().len(), name.text.as_str(), name.error.as_deref(), w.app.running()), (4, "b.txt", Some("“b.txt” is taken"), 0));
+    assert!(w.home.join("a.txt").exists() && said(&w).ends_with("What was typed after the name of “a.txt” was refused is dropped"), "{}", said(&w));
+    // Refused by its job: what waited behind Enter is dropped, and what is typed on before a pause.
+    let mut w = window("enter-refused");
+    w.app.keys.standin = Some((0, Vec::new()));
+    burst(&mut w, vec![key(Key::F2, NONE), text("new"), key(Key::Enter, NONE), key(Key::ArrowDown, NONE), key(Key::F2, NONE), text("zzz")]);
+    assert_eq!(w.app.keys.for_name.len(), 5, "they wait for the job: Down and F2, their letting go, and the letters");
+    let (id, ..) = w.app.keys.standin.as_mut().unwrap().1.remove(0);
+    w.app.rename_ended(id, &Done { refused: Some("no".into()), ..Default::default() });
+    burst(&mut w, vec![text("z"), key(Key::Enter, NONE)]);
+    assert_eq!((typed(&w), w.app.keys.standin.as_ref().unwrap().1.len(), w.shown()), (Some("new.txt"), 0, at("", &["a.txt"])));
+    assert_eq!(said(&w), "What was typed while “a.txt” was renamed is dropped");
+    // The name is marked, as a new field's is: after a pause what is typed takes its place.
+    paused(&mut w);
+    w.type_text("q");
+    assert_eq!(typed(&w), Some("q.txt"));
+}
+
+// N-2.
+#[test]
+fn the_keys_are_for_the_newest_thing_that_is_made() {
+    let mut w = slow_make("second-make");
+    w.click_at(row(&w, "c.txt"), PointerButton::Primary, NONE);
+    w.app.run(Cmd::NewFolder);
+    typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+    until(&mut w, "the second one's name is a field", |app| app.tabs.pane().renaming.as_ref().is_some_and(|name| name.path.ends_with("New folder")));
+    burst(&mut w, Vec::new());
+    assert_eq!((typed(&w), w.home.join("b.txt").exists(), super::trashed::held(&w)), (Some("b"), true, (0, 0)));
+    // The first one ends: no field opens for it.
+    w.app.jobs[0].rename = false;
+    w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
+    (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    assert!(w.app.tabs.pane().renaming.as_ref().is_some_and(|name| name.path.ends_with("New folder")) && w.app.to_rename.is_none());
+}
+
+// N-3.
+#[test]
+fn the_window_losing_the_keyboard_makes_no_commands_of_what_is_typed_for_a_name() {
+    let away = |w: &mut Window| typed_slowly(w, vec![Event::WindowFocused(false), Event::WindowFocused(true)]);
+    // What is being made.
+    let mut w = slow_make("away-make");
+    away(&mut w);
+    typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+    assert_eq!((w.app.keys.for_name.len(), w.shown(), said(&w)), (2, at("", &["a.txt"]), ""));
+    w.app.jobs[0].rename = false;
+    w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
+    burst(&mut w, Vec::new());
+    assert_eq!((typed(&w), w.home.join("b.txt").exists(), w.app.running()), (Some("b"), true, 1));
+    // The next item that Tab asked for.
+    let mut w = slow_tab("away-tab", "b.txt");
+    away(&mut w);
+    typed_slowly(&mut w, vec![text("c"), key(Key::Delete, NONE)]);
+    assert_eq!(w.app.keys.for_name.len(), 2);
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    burst(&mut w, Vec::new());
+    ends(&mut w);
+    // (`c` in place of the name that was marked, and Delete took the letter behind it: no file.)
+    assert_eq!((typed(&w), w.names().len(), super::trashed::held(&w)), (Some("ctxt"), 4, (0, 0)));
+    assert!(w.app.tabs.pane().renaming.as_ref().is_some_and(|name| name.path.ends_with("b.txt")));
+}
+
+// N-4.
+#[test]
+fn f2_typed_before_the_renamed_item_is_listed_again_names_that_item() {
+    for n in 0..8 {
+        let mut w = window(&format!("f2-early-{n}"));
+        burst(&mut w, vec![key(Key::F2, NONE), text("n"), key(Key::Enter, NONE), key(Key::F2, NONE)]);
+        typed_slowly(&mut w, vec![text("c"), key(Key::Delete, NONE)]);
+        // (`c` takes the place of the name that is marked, and Delete takes the letter behind it: no file.)
+        until(&mut w, "the renamed item's name is a field", |app| app.running() == 0 && app.tabs.pane().renaming.as_ref().is_some_and(|name| name.path.ends_with("n.txt") && name.text == "ctxt"));
+        ends(&mut w);
+        assert_eq!((w.names(), super::trashed::held(&w)), (vec!["sub".to_string(), "b.txt".into(), "c.txt".into(), "n.txt".into()], (0, 0)), "{n}");
+    }
+}
+
+// N-5.
+#[test]
+fn after_a_press_no_field_opens_by_itself() {
+    // Tab asked for the next item's name; a press elsewhere; the job ends.
+    let mut w = slow_tab("press-then", "b.txt");
+    w.click_at(row(&w, "c.txt"), PointerButton::Primary, NONE);
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    burst(&mut w, vec![text("s")]);
+    assert_eq!((typed(&w), w.shown()), (None, at("", &["sub"])), "`s` found `sub`, and no name has it");
+    // New folder; a press on an item and F2, which waits for the job; the job ends: the name is the item's.
+    let mut w = slow_make("press-make");
+    w.click_at(row(&w, "c.txt"), PointerButton::Primary, NONE);
+    typed_slowly(&mut w, vec![key(Key::F2, NONE)]);
+    assert_eq!((typed(&w), w.app.keys.for_name.len()), (None, 1));
+    w.app.jobs[0].rename = false;
+    w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
+    burst(&mut w, vec![text("x")]);
+    assert_eq!((typed(&w), w.app.tabs.pane().renaming.as_ref().map(|name| name.path.clone()), w.app.to_rename.is_none()), (Some("x.txt"), Some(w.home.join("c.txt")), true));
+}
+
+// N-6 and N-8.
+#[test]
+fn f2_in_a_name_s_field_and_the_keys_behind_it_stay_with_the_names() {
+    // Straight after Tab on the last item, F2 asks for that item's name again.
+    let mut w = window("f2-after-tab");
+    select(&mut w, &["c.txt"]);
+    w.draw(Vec::new(), NONE);
+    burst(&mut w, vec![key(Key::F2, NONE), key(Key::Tab, NONE), key(Key::F2, NONE), text("x")]);
+    assert_eq!((typed(&w), w.app.tabs.pane().renaming.as_ref().map(|name| name.path.clone())), (Some("x.txt"), Some(w.home.join("c.txt"))));
+    // F2 in a field that is there, and Tab in the very next frame: on to the next item's name.
+    let mut w = window("f2-then-tab");
+    w.app.run(Cmd::NewFolder);
+    until(&mut w, "its name is a field", |app| app.running() == 0 && app.tabs.pane().renaming.is_some());
+    (0..2).for_each(|_| w.draw(Vec::new(), NONE));
+    burst(&mut w, vec![key(Key::F2, NONE), key(Key::Tab, NONE), text("b"), key(Key::Delete, NONE)]);
+    ends(&mut w);
+    assert_eq!((typed(&w), w.app.tabs.pane().renaming.as_ref().map(|name| name.path.clone()), w.home.join("b.txt").exists(), super::trashed::held(&w)), (Some("b"), Some(w.home.join("sub")), true, (0, 0)));
+    // A bookmark's field: F2, for the item selected, leads back to the name that is typed; Down and Delete are its own.
+    let mut w = window("f2-bookmark");
+    w.app.ask(Req::Bookmarks(worker::Edit::Add(w.home.join("sub"))));
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    w.run(Cmd::RenameBookmark(w.home.join("sub")));
+    w.draw(Vec::new(), NONE);
+    burst(&mut w, vec![text("m"), key(Key::F2, NONE), key(Key::ArrowDown, NONE), key(Key::Delete, NONE)]);
+    ends(&mut w);
+    assert_eq!((w.app.sidebar.renaming.as_ref().map(|name| name.text.as_str()), w.names().len(), super::trashed::held(&w)), (Some("m"), 4, (0, 0)));
+}
+
+// N-7.
+#[test]
+fn that_keys_are_dropped_is_said_until_the_run_has_ended() {
+    // Tab on the last item and a key, and then the job's news: that is shown after.
+    let mut w = window("said-on");
+    select(&mut w, &["c.txt"]);
+    w.draw(Vec::new(), NONE);
+    burst(&mut w, vec![key(Key::F2, NONE), text("new"), key(Key::Tab, NONE), text("x")]);
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("new.txt").exists());
+    ends(&mut w);
+    assert_eq!(said(&w), NEXT);
+    paused(&mut w);
+    w.draw(Vec::new(), NONE);
+    assert!(said(&w).starts_with("Renamed “c.txt”"), "{}", said(&w));
+}
+
+// What "nothing typed, nothing swallowed" cost: a field that goes from under the keys leaves them nobody's.
+#[test]
+fn a_name_s_field_that_goes_away_before_anything_was_typed_leaves_the_keys_nobody_s() {
+    let mut w = window("field-gone-untyped");
+    w.press(NONE, Key::F2);
+    fs::remove_file(w.home.join("a.txt")).unwrap();
+    until(&mut w, "it is listed no more", |app| app.tabs.pane().entries().len() == 3);
+    typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+    ends(&mut w);
+    assert_eq!((w.home.join("b.txt").exists(), super::trashed::held(&w)), (true, (0, 0)));
+    assert!(said(&w).ends_with("What was typed for the name of “a.txt” is dropped"), "{}", said(&w));
+    // After a pause the keys are commands again.
+    paused(&mut w);
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(w.shown().1.len(), 1);
+}
+
+// F2 typed while a name is pending is an entry whatever it finds: the item whose name was being given is listed no
+// more when F2 is done (its new name begins with a dot), and what was typed behind F2 is nobody's. (The chains found
+// it: seed 1683.) With nothing pending, F2 that finds nothing to name is nothing, and the keys behind it are
+// commands: `letters_after_f2_are_the_name_s` ends with that.
+#[test]
+fn f2_for_an_item_that_is_listed_no_more_leaves_what_is_typed_behind_it_nobody_s() {
+    let mut w = window("f2-hidden");
+    burst(&mut w, vec![key(Key::F2, NONE), key(Key::Home, NONE), text("."), key(Key::Enter, NONE), key(Key::F2, NONE), text("b"), key(Key::Delete, NONE)]);
+    until(&mut w, "it has its name", |app| app.running() == 0 && app.roots.home.join(".a.txt").exists());
+    ends(&mut w);
+    burst(&mut w, Vec::new());
+    ends(&mut w);
+    assert!(w.home.join("b.txt").exists(), "`b.txt` was not trashed");
+    assert_eq!((super::trashed::held(&w), said(&w)), ((0, 0), "Renamed “a.txt” · What was typed for the name is dropped: its item is listed no more"));
+    // The same where New folder with selection moves the item away before F2 is done.
+    let mut w = window("f2-moved");
+    w.app.run(Cmd::NewFolderWithSelection);
+    burst(&mut w, vec![key(Key::Escape, NONE), key(Key::F2, NONE), text("b"), key(Key::Delete, NONE)]);
+    until(&mut w, "it is moved", |app| app.running() == 0 && app.roots.home.join("New folder/a.txt").exists());
+    ends(&mut w);
+    burst(&mut w, Vec::new());
+    assert_eq!((w.home.join("b.txt").exists(), super::trashed::held(&w), typed(&w)), (true, (0, 0), None));
+}
+
+/// Chains of what a user does at random, typed ahead of the program: keys, presses of the pointer, the window losing
+/// the keyboard, jobs that end at once, late, refused or never, files removed and renamed from outside; in the list,
+/// the icons and the columns, with one pane and two, and a bookmark's name. Whatever the chain: nothing is in the
+/// Trash, opened, moved or lost, and no name has a letter that was not typed for its item.
+mod chains {
+    use super::*;
+    use crate::ui::open::Desktop;
+    use std::collections::{HashMap, HashSet};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::{Arc, Mutex};
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self, below: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % below as u64) as usize
+        }
+    }
+
+    /// Every name asked for has a letter of its own, which no name has that the program gives: a name says for whom it
+    /// was typed.
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMOPQRSTUVWXYZ";
+
+    /// What a name is typed for.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Thing {
+        /// What has this inode.
+        Item(u64),
+        /// What the so-manieth New folder or New file makes.
+        Made(usize),
+        /// The bookmark.
+        Mark,
+        /// One thing, which the chain cannot say: only that no other thing has this name's letter too.
+        One,
+        /// Nothing: what is typed is dropped.
+        Nothing,
+    }
+
+    /// Whose the keys are, as the rule of `ui/keys.rs` has it for a user who does not wait for the window.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Mode {
+        /// No name is asked for: keys are commands, and the chain types only those that do no harm.
+        Commands,
+        /// The keys are for the name of this.
+        Name(Thing),
+        /// After Tab with nothing next: what follows is nobody's; F2, typed first, asks for this one's name again.
+        Nobody(Option<Thing>),
+        /// What is typed is dropped until a pause, a press or Escape.
+        Dropped,
+        /// The chain cannot say: until a pause, a press or Escape it types nothing that could do harm.
+        Unsure,
+    }
+
+    struct Model {
+        mode: Mode,
+        /// Whom each letter is for.
+        meant: Vec<Thing>,
+        /// A key was typed since the name was asked for.
+        typed: bool,
+        /// The last key typed was the name's own letter: so it is not empty, nor as it was.
+        lettered: bool,
+        /// What F2 would name, where that does not depend on what is still on its way.
+        focus: Option<Thing>,
+        /// The inode of each thing made, once it is there.
+        made: Vec<Option<u64>>,
+        /// What New folder with selection was to move.
+        moved: HashSet<u64>,
+        /// What the chain itself removed.
+        removed: HashSet<u64>,
+    }
+
+    impl Model {
+        /// A new name is asked for, or what is typed from here on is another matter: it has a letter of its own.
+        fn letter(&mut self, mode: Mode) {
+            self.meant.push(match mode {
+                Mode::Name(thing) => thing,
+                _ => Thing::Nothing,
+            });
+            (self.mode, self.typed, self.lettered) = (mode, false, false);
+        }
+
+        fn own(&self) -> String {
+            (LETTERS[self.meant.len() - 1] as char).to_string()
+        }
+
+        /// A key that a name's field keeps is typed: nobody's, it begins a run that is dropped.
+        fn types(&mut self) {
+            if matches!(self.mode, Mode::Nobody(_)) {
+                self.letter(Mode::Dropped);
+            }
+            (self.typed, self.lettered, self.focus) = (true, false, None);
+        }
+    }
+
+    fn ino(path: &Path) -> Option<u64> {
+        fs::symlink_metadata(path).ok().map(|meta| meta.ino())
+    }
+
+    /// Nothing is on its way: what is listed and selected is what the next key meets.
+    fn quiet(w: &Window) -> bool {
+        let waiting = w.app.keys.standin.as_ref().is_some_and(|(_, waiting)| !waiting.is_empty());
+        let app = &w.app;
+        // (And what is listed is what there is: a job's end is listed a moment after it.)
+        let listed = |pane: &Pane| pane.entries().iter().all(|e| e.path.symlink_metadata().is_ok()) && pane.place().folder().and_then(|folder| fs::read_dir(folder).ok()).is_some_and(|all| all.count() == pane.entries().len());
+        !waiting && app.running() == 0 && !app.keys_left() && app.keys.for_name.is_empty() && app.to_rename.is_none() && app.tabs.shown().panes.iter().all(|pane| !pane.loading() && listed(pane))
+    }
+
+    /// The one item selected in the pane with the focus.
+    fn selected(w: &Window) -> Option<Thing> {
+        match &w.app.tabs.pane().selected_paths()[..] {
+            [one] => ino(one).map(Thing::Item),
+            _ => None,
+        }
+    }
+
+    /// The name whose field has the keyboard, and where the field is.
+    fn field(w: &Window) -> Option<(Thing, Rect)> {
+        let ctx = &w.app.ctx;
+        let focused = ctx.memory(|m| m.focused())?;
+        let rect = ctx.read_response(focused)?.rect;
+        if focused == sidebar::field_id() {
+            return w.app.sidebar.renaming.as_ref().map(|_| (Thing::Mark, rect));
+        }
+        let part = w.app.tabs.shown().panes.iter().flat_map(Pane::all).find(|part| focused == rename::id(part.id()))?;
+        let name = part.renaming.as_ref().filter(|name| name.job.is_none())?;
+        Some((Thing::Item(ino(&name.path)?), rect))
+    }
+
+    /// A key is still on its way: waiting for a name, or for its frame.
+    fn on_its_way(w: &Window) -> bool {
+        !w.app.keys.for_name.is_empty() || w.app.keys_left()
+    }
+
+    /// A name that is typed and waits, wherever: F2 and New folder lead to it.
+    fn waits(w: &Window) -> bool {
+        w.app.sidebar.renaming.is_some() || w.app.tabs.shown().panes.iter().flat_map(Pane::all).any(|part| part.renaming.as_ref().is_some_and(|name| name.job.is_none()))
+    }
+
+    /// No time passes for the keys, but where the chain says so: the five seconds of a job and the second of a run
+    /// that is dropped begin in an hour, however long a step takes on a machine that is busy.
+    fn no_time(w: &mut Window) {
+        let later = Instant::now() + Duration::from_secs(3600);
+        if let Some(clock) = w.app.keys.clock.as_mut() {
+            clock.since = later;
+            clock.dropped.iter_mut().for_each(|at| *at = later);
+        }
+    }
+
+    /// What a job asks is left unanswered: the sheet is closed. (No time passes for the keys meanwhile either.)
+    fn unasked(w: &mut Window) {
+        for _ in 0..3 {
+            no_time(w);
+            if w.app.sheet.is_some() {
+                w.time += 1.0;
+                w.draw(Vec::new(), NONE);
+                w.press(NONE, Key::Escape);
+            }
+        }
+    }
+
+    fn step(w: &mut Window, events: Vec<Event>) {
+        no_time(w);
+        burst(w, events);
+    }
+
+    /// Where an item is in a pane, to be pressed.
+    fn at_item(w: &Window, pane: usize, name: &str) -> Option<egui::Pos2> {
+        let within = w.app.panes.get(pane)?;
+        let found = w.labels.iter().find(|(label, rect)| (label == name || label.starts_with(&format!("{name}, "))) && within.contains(rect.center()))?.1;
+        Some(pos2(found.left() + (found.width() / 2.0).min(30.0), found.center().y))
+    }
+
+    /// The job that makes the so-manieth thing, if the test still holds it.
+    fn making(w: &Window, holds: &[(usize, u64)], k: usize) -> Option<u64> {
+        holds.iter().find(|(made, id)| *made == k && w.app.jobs.iter().any(|row| row.job.id == *id)).map(|(_, id)| *id)
+    }
+
+    /// Frames until a job that the test let go has ended, and the one that fills what it made: whatever they ask is
+    /// left unanswered.
+    fn let_go(w: &mut Window, id: u64) {
+        for _ in 0..2000 {
+            no_time(w);
+            w.draw(Vec::new(), NONE);
+            if w.app.sheet.is_some() {
+                w.time += 1.0;
+                w.draw(Vec::new(), NONE);
+                w.press(NONE, Key::Escape);
+            }
+            if w.app.jobs.iter().all(|row| row.job.id != id && (row.job.paused() || !row.names())) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        w.settle();
+        w.draw(Vec::new(), NONE);
+    }
+
+    /// A job that gives a name, held by the test, ends: as the window does it for a real one, what it made is selected
+    /// where nothing was chosen since it began.
+    fn given(w: &mut Window, id: u64, from: &Path, to: PathBuf, since: u64) -> bool {
+        if fs::rename(from, &to).is_err() {
+            w.app.rename_ended(id, &Done { refused: Some("gone".into()), ..Default::default() });
+            return false;
+        }
+        let folder = Place::Folder(w.home.clone());
+        for pane in w.app.tabs.panes_mut() {
+            if let Some(column) = pane.column(&folder).filter(|column| column.choice() <= since) {
+                column.select_paths(std::slice::from_ref(&to));
+            }
+        }
+        w.app.rename_ended(id, &Done { made: vec![to], ..Default::default() });
+        true
+    }
+
+    pub(super) fn chain(seed: u64) -> Result<(), String> {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut w = Window::new(&format!("chain-{seed}"), &[]);
+        for name in ["b", "c", "d", "e"] {
+            fs::write(w.home.join(format!("{name}.txt")), name).unwrap();
+        }
+        // What stands in for a job that makes something and takes its time.
+        fs::create_dir(w.home.join("sub/many")).unwrap();
+        for n in 0..300 {
+            fs::write(w.home.join(format!("sub/many/{n}")), "").unwrap();
+        }
+        lists(&mut w, &["sub", "a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]);
+        let opened: Arc<Mutex<Vec<String>>> = Arc::default();
+        let asked = opened.clone();
+        w.app.opening.desktop = Desktop { ask: Arc::new(move |ask| {
+            asked.lock().unwrap().push(format!("{ask:?}"));
+            Ok(None)
+        }), apps_for: |_| Default::default(), look_up: |_| None };
+        // In a third of the chains the jobs are real and end when they do; in the others the test holds them.
+        let real = seed.is_multiple_of(3);
+        if !real {
+            w.app.keys.standin = Some((0, Vec::new()));
+        }
+        let view = [View::List, View::Icons, View::Columns][(seed / 3 % 3) as usize];
+        w.run(Cmd::SetView(view));
+        let two = seed % 4 == 1 && view != View::Columns;
+        if two {
+            w.run(Cmd::Split);
+            w.run(Cmd::OtherPane);
+        }
+        let marked = seed % 5 == 2;
+        if marked {
+            w.app.ask(Req::Bookmarks(worker::Edit::Add(w.home.join("sub"))));
+            w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+        }
+        let first = rng.next(6);
+        w.app.tabs.pane_mut().click(first, Default::default());
+        (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+        let initial: HashMap<u64, String> = fs::read_dir(&w.home).unwrap().flatten().map(|e| (e.metadata().unwrap().ino(), e.file_name().to_string_lossy().into_owned())).collect();
+        let mut m = Model { mode: Mode::Commands, meant: Vec::new(), typed: false, lettered: false, focus: None, made: Vec::new(), moved: HashSet::new(), removed: HashSet::new() };
+        // The jobs that make things and are held: which thing, and the job.
+        let mut holds: Vec<(usize, u64)> = Vec::new();
+        let mut read_only = false;
+        let mut batch: Vec<Event> = Vec::new();
+        let typed = |w: &mut Window, batch: &mut Vec<Event>, events: Vec<Event>, together: bool| {
+            batch.extend(events);
+            if !together {
+                step(w, std::mem::take(batch));
+            }
+        };
+        // What was chosen last when each job that the test holds was given its name.
+        let mut since: HashMap<u64, u64> = HashMap::new();
+        let (mut chosen_before, mut pressed) = (crate::pane::last_choice(), false);
+        let mut said: Vec<String> = Vec::new();
+        let mods = |w: &Window, mode: u32| fs::set_permissions(&w.home, PermissionsExt::from_mode(mode)).unwrap();
+        for _ in 0..(8 + rng.next(14)) {
+            if m.meant.len() + 2 >= LETTERS.len() {
+                break;
+            }
+            // (A sheet has the keys and the pointer: nothing of a chain is done under one.)
+            unasked(&mut w);
+            let naming = !matches!(m.mode, Mode::Commands | Mode::Unsure);
+            // While a name is typed, mostly what one types for a name; else anything.
+            const TYPING: [usize; 22] = [0, 0, 0, 0, 0, 7, 7, 9, 10, 10, 10, 16, 16, 16, 19, 20, 21, 22, 22, 23, 24, 24];
+            let what = if naming && rng.next(10) < 7 { TYPING[rng.next(TYPING.len())] } else { rng.next(48) };
+            // Keys come alone or several in one frame, ahead of what the window makes of them; before anything
+            // else, and before the chain looks at the window, they have all come.
+            if !matches!(what, 0..=12 | 15..=27) && !batch.is_empty() {
+                step(&mut w, std::mem::take(&mut batch));
+                unasked(&mut w);
+            }
+            // (A name that a press gave was given before the press chose anything.)
+            let chosen_last = crate::pane::last_choice();
+            for (id, ..) in w.app.keys.standin.iter().flat_map(|(_, waiting)| waiting) {
+                since.entry(*id).or_insert(if pressed { chosen_before } else { chosen_last });
+            }
+            (chosen_before, pressed) = (chosen_last, false);
+            let still = batch.is_empty() && quiet(&w);
+            match what {
+                // The name's own letter.
+                0..=6 if naming => {
+                    m.types();
+                    m.lettered = true;
+                    said.push(format!("“{}”", m.own()));
+                    typed(&mut w, &mut batch, vec![text(&m.own())], rng.next(2) == 0);
+                }
+                // A letter among commands: it finds an item by its name, at the most.
+                0..=1 if m.mode == Mode::Commands => {
+                    m.letter(Mode::Commands);
+                    m.focus = None;
+                    said.push(format!("“{}” among commands", m.own()));
+                    typed(&mut w, &mut batch, vec![text(&m.own())], rng.next(2) == 0);
+                }
+                // Tab and Shift+Tab, Enter: with the name's letter before it, unless the name is left as it was.
+                what @ 7..=12 if naming => {
+                    let by = if what == 9 { -1 } else { 1 };
+                    let enter = what >= 10;
+                    let mut events = Vec::new();
+                    if m.typed && !m.lettered && matches!(m.mode, Mode::Name(_)) {
+                        events.push(text(&m.own()));
+                        m.lettered = true;
+                    }
+                    said.push(format!("{}{}", if events.is_empty() { "" } else { "its letter and " }, if enter { "Enter" } else if by > 0 { "Tab" } else { "Shift+Tab" }));
+                    events.push(key(if enter { Key::Enter } else { Key::Tab }, if by < 0 { SHIFT } else { NONE }));
+                    // Who is next, where nothing is on its way and the field is there.
+                    let here = field(&w).filter(|_| still).map(|(thing, _)| thing);
+                    let next = |w: &Window, of: u64| {
+                        let entries = w.app.tabs.pane().entries();
+                        let at = entries.iter().position(|e| ino(&e.path) == Some(of))?;
+                        at.checked_add_signed(by).and_then(|next| entries.get(next)).and_then(|e| ino(&e.path))
+                    };
+                    // F2 straight behind Enter is typed while the name is still being given: it is for that item,
+                    // wherever its new name puts it, or for none if that is out of the list. (Later, with nothing
+                    // pending, F2 is for what is selected, which the chain can say only where it can see it.)
+                    let mut given = None;
+                    m.focus = None;
+                    match m.mode {
+                        Mode::Name(Thing::Mark) => m.mode = if enter { Mode::Commands } else { Mode::Unsure },
+                        Mode::Name(thing) if enter => (m.mode, given) = (Mode::Commands, Some(thing)),
+                        Mode::Name(thing) => match here {
+                            Some(Thing::Item(of)) => match next(&w, of) {
+                                Some(next) => m.letter(Mode::Name(Thing::Item(next))),
+                                None => {
+                                    m.letter(Mode::Nobody(Some(thing)));
+                                    m.focus = None;
+                                }
+                            },
+                            _ => m.letter(Mode::Name(Thing::One)),
+                        },
+                        Mode::Nobody(_) => m.letter(Mode::Dropped),
+                        _ => {}
+                    }
+                    // F2 straight after it, every other time: for the same item again, or after Tab for the next.
+                    let again = match m.mode {
+                        Mode::Commands => given,
+                        Mode::Name(thing) | Mode::Nobody(Some(thing)) => Some(thing),
+                        _ => None,
+                    };
+                    if let Some(thing) = again.filter(|thing| *thing != Thing::Mark && rng.next(2) == 0) {
+                        said.push("F2".into());
+                        m.letter(Mode::Name(thing));
+                        events.push(key(Key::F2, NONE));
+                    }
+                    typed(&mut w, &mut batch, events, rng.next(2) == 0);
+                }
+                // A name that is taken, and Enter or Tab: refused at once.
+                what @ 13..=14 => {
+                    let Some((Thing::Item(of), _)) = field(&w).filter(|_| quiet(&w) && matches!(m.mode, Mode::Name(Thing::Item(_)))) else { continue };
+                    let Some(other) = w.app.tabs.pane().entries().iter().find(|e| ino(&e.path) != Some(of) && !e.name.as_encoded_bytes().iter().any(|b| LETTERS.contains(b))).map(|e| e.name.to_string_lossy().into_owned()) else { continue };
+                    said.push(format!("the name of “{other}”, which is taken, and {}", if what == 13 { "Enter" } else { "Tab" }));
+                    m.letter(Mode::Dropped);
+                    m.focus = None;
+                    step(&mut w, vec![key(Key::A, CTRL), text(&other), key(if what == 13 { Key::Enter } else { Key::Tab }, NONE)]);
+                }
+                15 => {
+                    said.push("Escape".into());
+                    (m.mode, m.focus) = (Mode::Commands, None);
+                    typed(&mut w, &mut batch, vec![key(Key::Escape, NONE)], rng.next(2) == 0);
+                }
+                // The keys that a name's field keeps, and the list would take for commands.
+                what @ 16..=23 if naming => {
+                    let other = rng.next(2) == 0;
+                    let (name, event) = match what {
+                        16..=18 => ("Delete", key(Key::Delete, NONE)),
+                        19 => ("Backspace", key(Key::Backspace, NONE)),
+                        20 if other => ("Home", key(Key::Home, NONE)),
+                        20 => ("End", key(Key::End, NONE)),
+                        21 if other => ("Ctrl+A", key(Key::A, CTRL)),
+                        21 => ("Ctrl+Z", key(Key::Z, CTRL)),
+                        22 => ("Down", key(Key::ArrowDown, NONE)),
+                        _ => ("Space", key(Key::Space, NONE)),
+                    };
+                    said.push(name.into());
+                    m.types();
+                    typed(&mut w, &mut batch, if what == 23 { vec![event, text(" ")] } else { vec![event] }, rng.next(2) == 0);
+                }
+                // An arrow in the list.
+                16..=17 if m.mode == Mode::Commands && still => {
+                    said.push("an arrow in the list".into());
+                    m.focus = None;
+                    step(&mut w, vec![key(if rng.next(2) == 0 { Key::ArrowDown } else { Key::ArrowUp }, NONE)]);
+                }
+                // F2: in a name's field, or while one is awaited, for the same one again; after Tab with nothing next
+                // for the one before; among commands for what is selected, where that is sure.
+                24..=27 => {
+                    let mode = match m.mode {
+                        Mode::Dropped => Mode::Dropped,
+                        // (An untyped bookmark's name gives way to an item's.)
+                        Mode::Name(Thing::Mark) if !m.lettered => continue,
+                        Mode::Name(thing) => Mode::Name(thing),
+                        // (After Tab with nothing next: where the item can be seen to be selected.)
+                        Mode::Nobody(Some(thing)) if still && selected(&w) == Some(thing) => Mode::Name(thing),
+                        Mode::Nobody(Some(_)) => continue,
+                        // (Not for what New folder with selection is moving away: F2 then finds nothing to name.)
+                        Mode::Commands => match m.focus.or_else(|| selected(&w).filter(|_| still && !waits(&w))).filter(|thing| !matches!(thing, Thing::Item(of) if m.moved.contains(of))) {
+                            Some(thing) => Mode::Name(thing),
+                            None => continue,
+                        },
+                        Mode::Nobody(None) | Mode::Unsure => continue,
+                    };
+                    said.push("F2".into());
+                    if mode != Mode::Dropped {
+                        m.letter(mode);
+                    }
+                    typed(&mut w, &mut batch, vec![key(Key::F2, NONE)], rng.next(2) == 0);
+                }
+                // New folder, New file, New folder with selection: among commands.
+                what @ 28..=31 if m.mode == Mode::Commands && !waits(&w) => {
+                    let with = what == 30 && !w.app.tabs.pane().selected().is_empty();
+                    let file = what == 31;
+                    let k = m.made.len();
+                    let chosen: Vec<PathBuf> = w.app.tabs.pane().selected_paths();
+                    let jobs = w.app.jobs.len();
+                    let id = if real {
+                        w.app.run(if with { Cmd::NewFolderWithSelection } else if file { Cmd::NewFile(None) } else { Cmd::NewFolder });
+                        w.app.jobs.get(jobs).map(|row| row.job.id)
+                    } else {
+                        // A copy that is paused stands in for it, begun as New folder begins its own.
+                        let (from, base) = (w.home.join("sub/many"), format!("made{}", "x".repeat(k + 1)));
+                        let id = w.app.make(|n| crate::names::fresh(&base, n), |path| crate::ops::Op::Copy(vec![(from, path)]));
+                        if let Some(row) = w.app.jobs.iter_mut().find(|row| Some(row.job.id) == id) {
+                            row.job.set_paused(true);
+                            (row.makes_in, row.fill) = (Some(w.home.clone()), if with { chosen.clone() } else { Vec::new() });
+                        }
+                        id
+                    };
+                    let Some(id) = id else { continue };
+                    said.push(if with { "New folder with selection" } else if file { "New file" } else { "New folder" }.into());
+                    if with {
+                        m.moved.extend(chosen.iter().filter_map(|path| ino(path)));
+                    }
+                    m.made.push(None);
+                    holds.push((k, id));
+                    m.letter(Mode::Name(Thing::Made(k)));
+                    m.focus = None;
+                    // With real jobs its first letter comes before anything can be known of the job.
+                    if real {
+                        m.types();
+                        m.lettered = true;
+                        said.push(format!("“{}”", m.own()));
+                        step(&mut w, vec![text(&m.own())]);
+                    } else {
+                        step(&mut w, Vec::new());
+                    }
+                }
+                // A press on an item, in either pane.
+                32..=34 => {
+                    let pane = if two { rng.next(2) } else { w.app.tabs.shown().focused };
+                    let entries = w.app.tabs.shown().panes[pane].entries();
+                    // (Not a folder in the columns: its own column would have the focus.)
+                    let files: Vec<(String, PathBuf)> = entries.iter().filter(|e| view != View::Columns || e.path.is_file()).map(|e| (e.name.to_string_lossy().into_owned(), e.path.clone())).collect();
+                    if files.is_empty() {
+                        continue;
+                    }
+                    let (name, path) = files[rng.next(files.len())].clone();
+                    let Some(at) = at_item(&w, pane, &name) else { continue };
+                    // Where its name is a field, the press is one into that.
+                    let fields = w.app.tabs.shown().panes.iter().flat_map(Pane::all).filter(|part| part.renaming.as_ref().is_some_and(|name| name.job.is_none() && name.path == path));
+                    let into = fields.filter_map(|part| w.app.ctx.read_response(rename::id(part.id()))).any(|field| field.interact_rect.contains(at));
+                    // (A key still on its way to the field could give the name before the press comes.)
+                    if into && on_its_way(&w) {
+                        continue;
+                    }
+                    said.push(format!("a click on “{name}”{}", if into { ", into its name's field" } else { "" }));
+                    no_time(&mut w);
+                    w.click_at(at, PointerButton::Primary, NONE);
+                    pressed = true;
+                    if into {
+                        m.letter(Mode::Name(ino(&path).map_or(Thing::One, Thing::Item)));
+                        m.focus = None;
+                    } else {
+                        // (A name that is typed and still waits is what F2 leads to; and an item whose name a job is
+                        // still giving may be out of the list when F2 comes.)
+                        let renamed = w.app.keys.standin.iter().flat_map(|(_, waiting)| waiting).any(|(_, from, _)| *from == path) || w.app.jobs.iter().any(|row| !row.names());
+                        (m.mode, m.focus) = (Mode::Commands, ino(&path).map(Thing::Item).filter(|_| !waits(&w) && !renamed));
+                    }
+                }
+                // A press on empty space.
+                35 => {
+                    // (In the columns under the first one's items: a press in another column gives that one the focus.)
+                    let Some(at) = w.app.panes.get(w.app.tabs.shown().focused).map(|pane| if view == View::Columns { pane.left_bottom() + vec2(60.0, -40.0) } else { pane.center() + vec2(0.0, 150.0) }) else { continue };
+                    said.push("a click beside the items".into());
+                    (m.mode, m.focus) = (Mode::Commands, None);
+                    no_time(&mut w);
+                    w.click_at(at, PointerButton::Primary, NONE);
+                    pressed = true;
+                }
+                // A press into the name's field.
+                36..=37 => {
+                    // (With no key still on its way to it, which could give the name before the press comes.)
+                    let Some((thing, rect)) = field(&w).filter(|(_, rect)| !on_its_way(&w) && (rect.height() > 4.0 && w.app.panes.iter().any(|pane| pane.contains(rect.center())) || w.app.sidebar.renaming.is_some())) else { continue };
+                    said.push("a click into the name's field".into());
+                    no_time(&mut w);
+                    w.click_at(rect.center(), PointerButton::Primary, NONE);
+                    pressed = true;
+                    // (Where the field was a moment ago: if it is there no more, the press was on whatever is.)
+                    if field(&w).map(|(thing, _)| thing) == Some(thing) { m.letter(Mode::Name(thing)) } else { m.mode = Mode::Commands }
+                    m.focus = None;
+                }
+                // The window loses the keyboard and has it again.
+                38..=39 => {
+                    said.push("the window loses the keyboard and has it again".into());
+                    no_time(&mut w);
+                    w.draw(vec![Event::WindowFocused(false)], NONE);
+                    step(&mut w, vec![Event::WindowFocused(true)]);
+                }
+                // A job that the test holds ends, is refused, or never ends.
+                what @ 40..=43 => {
+                    let renames = w.app.keys.standin.as_ref().map_or(0, |(_, waiting)| waiting.len());
+                    let makes: Vec<usize> = (0..m.made.len()).filter(|k| !real && making(&w, &holds, *k).is_some()).collect();
+                    if real {
+                        said.push("the jobs end".into());
+                        no_time(&mut w);
+                        until(&mut w, "the jobs end", |app| app.running() == 0 || app.sheet.is_some());
+                    } else if renames > 0 && (makes.is_empty() || rng.next(2) == 0) {
+                        let (id, from, to) = w.app.keys.standin.as_mut().unwrap().1.remove(0);
+                        // Whether the window still awaits it: another name begun since has taken its place.
+                        let awaited = w.app.tabs.shown().panes.iter().flat_map(Pane::all).any(|part| part.renaming.as_ref().is_some_and(|name| name.job == Some(id)));
+                        // The letters of the names asked for after it: refused, what was typed for them is dropped.
+                        let after = to.file_name().unwrap().to_string_lossy().bytes().filter_map(|b| LETTERS.iter().position(|l| *l == b)).max().map_or(m.meant.len(), |own| own + 1);
+                        let refuse = |m: &mut Model| {
+                            if awaited {
+                                m.meant.iter_mut().skip(after).for_each(|thing| *thing = Thing::Nothing);
+                                m.letter(Mode::Dropped);
+                                m.focus = None;
+                            }
+                        };
+                        match what {
+                            40 | 41 => {
+                                said.push("the job ends".into());
+                                if !given(&mut w, id, &from, to, since.get(&id).copied().unwrap_or(0)) {
+                                    refuse(&mut m);
+                                }
+                            }
+                            42 => {
+                                said.push("the job is refused".into());
+                                refuse(&mut m);
+                                w.app.rename_ended(id, &Done { refused: Some("no".into()), ..Default::default() });
+                            }
+                            _ => {
+                                w.app.keys.standin.as_mut().unwrap().1.insert(0, (id, from, to));
+                                if !awaited || w.app.keys.clock.is_none() {
+                                    continue;
+                                }
+                                said.push("the job does not end in five seconds, and a letter is typed".into());
+                                m.meant.iter_mut().skip(after).for_each(|thing| *thing = Thing::Nothing);
+                                m.letter(Mode::Dropped);
+                                m.focus = None;
+                                w.app.keys.clock.as_mut().unwrap().since = Instant::now().checked_sub(Duration::from_secs(6)).unwrap();
+                                w.draw(Vec::new(), NONE);
+                                w.draw(vec![text(&m.own())], NONE);
+                            }
+                        }
+                        step(&mut w, Vec::new());
+                    } else if let Some(k) = makes.first().copied() {
+                        let id = making(&w, &holds, k).unwrap();
+                        let base = w.home.join(format!("made{}", "x".repeat(k + 1)));
+                        let names = w.app.jobs.iter().any(|row| row.job.id == id && row.names());
+                        // The letters typed for its name, while the keys are still for it.
+                        let own = m.meant.iter().position(|thing| *thing == Thing::Made(k)).unwrap_or(m.meant.len());
+                        let asked = m.mode == Mode::Name(Thing::Made(k));
+                        if what == 43 {
+                            if !names || !asked || w.app.keys.clock.is_none() {
+                                continue;
+                            }
+                            said.push("the making does not end in five seconds, and a letter is typed".into());
+                            m.meant.iter_mut().skip(own).for_each(|thing| *thing = Thing::Nothing);
+                            m.letter(Mode::Dropped);
+                            w.app.keys.clock.as_mut().unwrap().since = Instant::now().checked_sub(Duration::from_secs(6)).unwrap();
+                            w.draw(Vec::new(), NONE);
+                            w.draw(vec![text(&m.own())], NONE);
+                            step(&mut w, Vec::new());
+                            continue;
+                        }
+                        let row = w.app.jobs.iter().find(|row| row.job.id == id).unwrap();
+                        if what == 42 {
+                            row.job.cancel();
+                        }
+                        row.job.set_paused(false);
+                        let_go(&mut w, id);
+                        m.made[k] = ino(&base);
+                        said.push(if m.made[k].is_some() { "the making ends" } else { "the making is given up" }.into());
+                        // Not made: what was typed for its name is dropped, and with nothing typed nothing is.
+                        if m.made[k].is_none() && asked {
+                            let typed = m.typed;
+                            m.meant.iter_mut().skip(own).for_each(|thing| *thing = Thing::Nothing);
+                            if typed { m.letter(Mode::Dropped) } else { m.mode = Mode::Commands }
+                            m.focus = None;
+                        }
+                        step(&mut w, Vec::new());
+                    }
+                }
+                // An item is removed from outside, or given another name there.
+                what @ 44..=45 => {
+                    let files: Vec<PathBuf> = w.app.tabs.pane().entries().iter().filter(|e| e.path.is_file()).map(|e| e.path.clone()).collect();
+                    if files.len() < 3 || read_only {
+                        continue;
+                    }
+                    let path = files[rng.next(files.len())].clone();
+                    let its = ino(&path).map(Thing::Item);
+                    said.push(format!("“{}” is {} from outside", path.file_name().unwrap().to_string_lossy(), if what == 44 { "removed" } else { "renamed" }));
+                    // The name the keys are for: with its field there, what follows is dropped; awaited, who knows.
+                    let made = m.made.clone();
+                    let is = |thing: Thing| Some(thing) == its || thing == Thing::One || matches!(thing, Thing::Made(k) if made[k].map(Thing::Item) == its);
+                    if matches!(m.mode, Mode::Name(thing) | Mode::Nobody(Some(thing)) if is(thing)) {
+                        let there = field(&w).map(|(thing, _)| Some(thing)) == Some(its);
+                        m.letter(if there { Mode::Dropped } else { Mode::Unsure });
+                    }
+                    if m.focus.is_some_and(is) {
+                        m.focus = None;
+                    }
+                    if what == 44 {
+                        m.removed.extend(ino(&path));
+                        fs::remove_file(&path).unwrap();
+                    } else {
+                        fs::rename(&path, w.home.join(format!("moved{}", "y".repeat(said.len())))).unwrap();
+                    }
+                    no_time(&mut w);
+                    let gone = path.clone();
+                    until(&mut w, "the change is listed", move |app| !app.tabs.pane().entries().iter().any(|e| e.path == gone));
+                    step(&mut w, Vec::new());
+                }
+                // A second without a key: a run that is dropped ends, and whoever has the keyboard has the keys.
+                46 => {
+                    said.push("a pause".into());
+                    for _ in 0..2 {
+                        if let Some(at) = w.app.keys.clock.as_mut().and_then(|clock| clock.dropped.as_mut()) {
+                            *at = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+                        }
+                        w.draw(Vec::new(), NONE);
+                    }
+                    match (field(&w), m.mode) {
+                        // (Keys that still wait may be for it, or for what comes after it.)
+                        _ if on_its_way(&w) => m.letter(Mode::Unsure),
+                        (Some((thing, _)), mode) if mode != Mode::Name(thing) => m.letter(Mode::Name(thing)),
+                        (None, Mode::Dropped | Mode::Nobody(_)) => (m.mode, m.focus) = (Mode::Commands, None),
+                        // What the keys were for may still be on its way, or may not come: the chain cannot know.
+                        (None, Mode::Name(_)) => m.letter(Mode::Unsure),
+                        _ => {}
+                    }
+                    step(&mut w, Vec::new());
+                }
+                // The bookmark's name; or the folder can no longer be written to, or can again.
+                _ => {
+                    // (Also in place of a step that does not go with whose the keys are now.)
+                    if !batch.is_empty() {
+                        step(&mut w, std::mem::take(&mut batch));
+                        unasked(&mut w);
+                    }
+                    if marked && m.mode == Mode::Commands && quiet(&w) && !waits(&w) {
+                        said.push("Rename, on the bookmark".into());
+                        m.letter(Mode::Name(Thing::Mark));
+                        m.focus = None;
+                        no_time(&mut w);
+                        w.run(Cmd::RenameBookmark(w.home.join("sub")));
+                        step(&mut w, Vec::new());
+                    } else if real && seed % 2 == 1 {
+                        read_only = !read_only;
+                        said.push(if read_only { "the folder can no longer be written to" } else { "the folder can be written to again" }.into());
+                        mods(&w, if read_only { 0o555 } else { 0o755 });
+                    }
+                }
+            }
+            // For the hunt: what the window has made of each step, with `CHAIN_SAYS` set.
+            if std::env::var_os("CHAIN_SAYS").is_some() {
+                let pane = w.app.tabs.pane();
+                let name = pane.renaming.as_ref().map(|name| (name.path.file_name().unwrap().to_owned(), name.text.clone(), name.job));
+                let selected: Vec<_> = pane.selected_paths().iter().filter_map(|path| path.file_name().map(ToOwned::to_owned)).collect();
+                println!("{seed}: {:?} | {:?} | name {name:?} | selected {selected:?} | text field {} | waiting {} | {}", said.last(), m.mode, w.app.ctx.text_edit_focused(), w.app.keys.for_name.len(), super::said(&w));
+            }
+            unasked(&mut w);
+        }
+        step(&mut w, std::mem::take(&mut batch));
+        mods(&w, 0o755);
+        // What is still held ends well: first what is made, whose inode is then known, then the names.
+        for (k, id) in holds.clone() {
+            if !real && let Some(row) = w.app.jobs.iter().find(|row| row.job.id == id) {
+                row.job.set_paused(false);
+                let_go(&mut w, id);
+                m.made[k] = m.made[k].or(ino(&w.home.join(format!("made{}", "x".repeat(k + 1)))));
+            }
+        }
+        for _ in 0..600 {
+            w.draw(Vec::new(), NONE);
+            if w.app.sheet.is_some() {
+                w.time += 1.0;
+                w.draw(Vec::new(), NONE);
+                w.press(NONE, Key::Escape);
+            }
+            while let Some((id, from, to)) = w.app.keys.standin.as_mut().and_then(|(_, waiting)| (!waiting.is_empty()).then(|| waiting.remove(0))) {
+                given(&mut w, id, &from, to, since.get(&id).copied().unwrap_or(0));
+            }
+            if w.app.running() == 0 && !w.app.keys_left() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let said = said.join(", ");
+        if w.app.running() != 0 {
+            let jobs: Vec<String> = w.app.jobs.iter().map(|row| row.job.title.clone()).collect();
+            return Err(format!("a job that no name asked for runs or asks ({jobs:?}) after {said}"));
+        }
+        if super::super::trashed::held(&w) != (0, 0) {
+            return Err(format!("something was trashed after {said}"));
+        }
+        let opened = opened.lock().unwrap().clone();
+        let elsewhere = w.app.tabs.shown().panes.iter().any(|pane| pane.place().folder() != Some(&w.home));
+        if !opened.is_empty() || w.app.tabs.len() != 1 || elsewhere {
+            return Err(format!("something was opened ({opened:?}, {}) after {said}", w.tabs()));
+        }
+        // Everything that was there is there, or in a folder it was to be moved to; and each name has only letters
+        // that were typed for its item.
+        let mut found: HashMap<u64, String> = HashMap::new();
+        let mut one: HashMap<usize, u64> = HashMap::new();
+        let made: HashSet<u64> = m.made.iter().flatten().copied().collect();
+        for item in fs::read_dir(&w.home).unwrap().flatten() {
+            let (path, name, inode) = (item.path(), item.file_name().to_string_lossy().into_owned(), item.metadata().unwrap().ino());
+            found.insert(inode, name.clone());
+            let new = !initial.contains_key(&inode);
+            // (What was moved into a new folder can be a new folder with things in it.)
+            let mut folders = vec![path.clone()];
+            while let Some(folder) = folders.pop().filter(|_| new) {
+                for inside in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                    let within = inside.metadata().unwrap().ino();
+                    if initial.contains_key(&within) && !m.moved.contains(&within) {
+                        return Err(format!("“{}” was moved into “{name}” after {said}", initial[&within]));
+                    }
+                    found.insert(within, inside.file_name().to_string_lossy().into_owned());
+                    folders.extend(Some(inside.path()).filter(|path| path.is_dir() && !path.ends_with("many")));
+                }
+            }
+            for letter in name.bytes().filter_map(|b| LETTERS.iter().position(|l| *l == b)) {
+                let fits = match m.meant.get(letter) {
+                    Some(Thing::Item(of)) => *of == inode,
+                    // (With real jobs it is not known which thing a job made: then any that was made.)
+                    Some(Thing::Made(k)) => m.made[*k].map_or(real && new, |of| of == inode),
+                    Some(Thing::One) => *one.entry(letter).or_insert(inode) == inode,
+                    _ => false,
+                };
+                if !fits {
+                    let was = initial.get(&inode).cloned().unwrap_or_else(|| if made.contains(&inode) || new { "what was made".into() } else { "?".into() });
+                    return Err(format!("“{was}” is called “{name}”: “{}” was typed for {:?}, after {said}", LETTERS[letter] as char, m.meant.get(letter)));
+                }
+            }
+        }
+        if let Some((_, lost)) = initial.iter().find(|(inode, _)| !found.contains_key(inode) && !m.removed.contains(inode)) {
+            return Err(format!("“{lost}” is gone after {said}"));
+        }
+        let mark = w.app.sidebar.listed.bookmarks.first().map(|mark| mark.name.clone()).unwrap_or_default();
+        if let Some(letter) = mark.bytes().filter_map(|b| LETTERS.iter().position(|l| *l == b)).find(|letter| m.meant.get(*letter) != Some(&Thing::Mark)) {
+            return Err(format!("the bookmark is called “{mark}”: “{}” was typed for {:?}, after {said}", LETTERS[letter] as char, m.meant.get(letter)));
+        }
+        Ok(())
+    }
+
+    /// Runs these chains, eight at a time; the answer is what each that failed says.
+    fn run(seeds: Vec<u64>) -> Vec<String> {
+        let next = Mutex::new(seeds.into_iter());
+        std::thread::scope(|scope| {
+            let one = || {
+                let mut failed = Vec::new();
+                loop {
+                    let Some(seed) = next.lock().unwrap().next() else { return failed };
+                    failed.extend(std::panic::catch_unwind(|| chain(seed)).unwrap_or_else(|_| Err("it panicked".into())).err().map(|why| format!("chain {seed}: {why}")));
+                }
+            };
+            let parts: Vec<_> = (0..8).map(|_| scope.spawn(one)).collect();
+            parts.into_iter().flat_map(|part| part.join().unwrap()).collect()
+        })
+    }
+
+    /// The chains that found each fault of the re-review on the code as it was (N-1: 436, 3343; N-2: 1166, 2596;
+    /// N-3: 118, 824; N-4: 357; N-5: 1255, 1346; N-8: 137, 2849), those that found F2 naming nothing behind a name
+    /// that was given a dot first (1683, 3501, 5802), and the first forty-eight.
+    const FOUND: [u64; 14] = [118, 137, 357, 436, 824, 1166, 1255, 1346, 1683, 2596, 2849, 3343, 3501, 5802];
+
+    #[test]
+    fn whatever_is_typed_for_names_nothing_else_comes_of_it() {
+        let failed = run((1..=48).chain(FOUND).collect());
+        assert!(failed.is_empty(), "{} of 62 chains:\n{}", failed.len(), failed.join("\n"));
+    }
+
+    /// The hunt: `CHAINS=1-5000 cargo test -p file-explorer chains::many -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "as many chains as CHAINS says, from-to: minutes"]
+    fn many() {
+        let range = std::env::var("CHAINS").unwrap_or_else(|_| "1-2000".into());
+        let (from, to) = range.split_once('-').map(|(from, to)| (from.parse().unwrap(), to.parse().unwrap())).unwrap();
+        let failed = run((from..=to).collect());
+        println!("{}", failed.join("\n"));
+        assert!(failed.is_empty(), "{} of {} chains", failed.len(), to - from + 1);
+    }
 }

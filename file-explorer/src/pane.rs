@@ -223,6 +223,8 @@ pub struct Pane {
     pub unanswered: Option<Instant>,
     /// It is not even asked: too many others give no answer.
     pub crowded_out: bool,
+    /// It gave no answer so often that it is read again only when Reload asks: said in place of the entries.
+    pub given_up: bool,
     /// The folders the worker was asked to count since the last listing: each once a listing, and
     /// only those that came into view.
     pub counting: HashSet<PathBuf>,
@@ -369,6 +371,7 @@ impl Pane {
             asked: Instant::now(),
             unanswered: None,
             crowded_out: false,
+            given_up: false,
             counting: HashSet::new(),
             filtering: false,
             starting: false,

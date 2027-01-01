@@ -118,6 +118,9 @@ fn events_do(ui: &egui::Ui, field: &egui::Response, had: bool, has: bool) -> Doe
     })
 }
 
+/// The keys that a name's field keeps from egui, which would go to another widget with them.
+const KEPT: egui::EventFilter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+
 /// The field of a pane.
 pub fn id(pane: u64) -> Id {
     Id::unique(("file-explorer rename", pane))
@@ -168,7 +171,10 @@ impl App {
             if !self.name_waits(Some((here, &path))) {
                 self.elsewhere(); // asked for, it has the keyboard, whatever had it
                 begin(self.tabs.pane_mut(), i);
+                self.name_asked(path, false);
             }
+        } else {
+            self.nothing_to_name();
         }
     }
 
@@ -176,7 +182,8 @@ impl App {
     pub(super) fn rename_bookmark(&mut self, folder: PathBuf) {
         if !self.name_waits(Some((Whose::Bookmark, &folder))) {
             self.elsewhere();
-            self.sidebar.rename(folder);
+            self.sidebar.rename(folder.clone());
+            self.name_asked(folder, true);
         }
     }
 
@@ -271,6 +278,8 @@ impl App {
         if asked != Some((whose, &path)) {
             self.say(TYPED.into());
         }
+        // Whatever was asked for, the keys are for the name that is shown for it.
+        self.name_asked(path, whose == Whose::Bookmark);
         true
     }
 
@@ -314,18 +323,30 @@ impl App {
     /// What was typed is to be the item's name. Then the same begins for the item `step` further on, if
     /// that is not 0. A name that cannot be, or is taken, is said under the field, and nothing happens.
     pub(super) fn renamed(&mut self, pane: u64, step: isize) {
+        let asked = self.asked_name();
         // The pane whose field was left, which need not have the focus any more: a click in the other one left it. That
         // one may have a name waiting too.
         // Nor be more than a column beside the one with the focus, by now.
         let Some(pane) = self.tabs.panes_mut().find_map(|other| other.part_mut(|part| part.id() == pane)) else { return };
         let Some(renaming) = pane.renaming.clone().filter(|renaming| renaming.job.is_none()) else { return };
+        let (id, was) = (pane.id(), renaming.path.clone());
+        // Given by a key in its field: not by a press, by which the user turned to something else.
+        let by_key = asked.is_some_and(|(path, place)| path == was && place == *pane.place());
+        // Whose the keys are from here on: the next item's that Tab goes on to; no name's after Enter or a press;
+        // nobody's where Tab has nothing to go on to, and where the name is refused.
+        let nobody = |refused: bool| Err((if refused && step == 0 { format!("What was typed after the name of “{}” was refused is dropped", jobs::shown(&was)) } else { super::keys::NEXT.into() }, refused));
+        let to_next = |then: Option<PathBuf>| if step == 0 { Ok(None) } else { then.map(Some).ok_or(()).or_else(|()| nobody(false)) };
         // Gone meanwhile: there is nothing to name.
-        let Some(i) = pane.entries().iter().position(|e| e.path == renaming.path) else { return pane.renaming = None };
+        let Some(i) = pane.entries().iter().position(|e| e.path == renaming.path) else {
+            pane.renaming = None;
+            return self.name_given(id, &was, nobody(true));
+        };
         let then = i.checked_add_signed(step).filter(|_| step != 0).and_then(|next| pane.entries().get(next)).map(|e| e.path.clone());
         // Left as it is shown, it is left as it is: also a name that is no text, of which the field has only a likeness.
         if renaming.text == pane.entries()[i].name.to_string_lossy() {
             pane.renaming = None;
-            return go_on(pane, then);
+            let then = then.filter(|then| go_on(pane, Some(then.clone())));
+            return self.name_given(id, &was, to_next(then));
         }
         // shortcut: the name is what the field has, as text: of a name that is no text, the bytes it shows as � are
         // written as that character where they are kept; edit such names by their bytes when they matter.
@@ -335,45 +356,71 @@ impl App {
         // (What a search found, or was used, may be gone by now: there it is the job that looks.)
         let taken = || (pane.place().folder().is_some() && pane.lists(&to)).then(|| format!("“{}” is taken", renaming.text));
         if let Some(error) = names::problem(&name).map(str::to_owned).or_else(taken) {
-            pane.renaming = Some(Renaming { error: Some(error), covered: true, ..renaming });
+            // Marked anew, as a new field's name is: what is typed next takes its place. (After a press it only says why,
+            // and waits for a click in it.)
+            pane.renaming = Some(Renaming { error: Some(error), covered: by_key, fresh: by_key, ..renaming });
             pane.scroll = Scroll::Focus;
-            return self.ctx.request_repaint();
+            self.ctx.request_repaint();
+            return self.name_given(id, &was, nobody(true));
         }
-        let pane = pane.id();
-        // A move of one pair, so it is undone like any other.
-        let job = self.start(Op::Move(vec![(renaming.path.clone(), to)]));
-        if let Some(pane) = self.tabs.panes_mut().find_map(|other| other.part_mut(|part| part.id() == pane)) {
+        let job = self.give(renaming.path.clone(), to);
+        if let Some(pane) = self.tabs.panes_mut().find_map(|other| other.part_mut(|part| part.id() == id)) {
             // (None was started if the window is closing: the field stays as it was.)
-            pane.renaming = Some(Renaming { job: (job != 0).then_some(job), then, ..renaming });
+            pane.renaming = Some(Renaming { job: (job != 0).then_some(job), then: then.clone(), ..renaming });
         }
+        if job != 0 {
+            self.name_given(id, &was, to_next(then));
+        }
+    }
+
+    /// Starts the job that gives a name: a move of one pair, so it is undone like any other. (A test can keep it from
+    /// starting, to end it as it likes: `Keys::standin`.)
+    fn give(&mut self, from: PathBuf, to: PathBuf) -> u64 {
+        #[cfg(test)]
+        if let Some((given, waiting)) = &mut self.keys.standin {
+            *given += 1;
+            waiting.push((u64::MAX - *given, from, to));
+            return u64::MAX - *given;
+        }
+        self.start(Op::Move(vec![(from, to)]))
     }
 
     /// A job has ended: if it was to give an item the name in a field, the field goes, or stays with what
     /// was typed and why the item could not have that name. True if it stays.
     pub(super) fn rename_ended(&mut self, job: u64, done: &Done) -> bool {
-        let Some(pane) = self.tabs.panes_mut().find_map(|pane| pane.part_mut(|part| part.renaming.as_ref().is_some_and(|renaming| renaming.job == Some(job)))) else { return false };
+        self.made_ended(job, done);
+        let given = |part: &Pane| part.renaming.as_ref().filter(|renaming| renaming.job == Some(job)).map(|renaming| (part.id(), part.place().clone(), renaming.then.clone()));
+        let Some((id, place, then)) = self.tabs.panes_mut().find_map(|pane| pane.all().find_map(given)) else { return false };
+        // On to the next only while the keys are still for it: a press or Escape since then, and nothing opens.
+        let then = then.filter(|then| self.asked_for(then, &place));
+        let Some(pane) = self.tabs.panes_mut().find_map(|pane| pane.part_mut(|part| part.id() == id)) else { return false };
         let Some(mut renaming) = pane.renaming.take() else { return false };
-        if !done.made.is_empty() {
-            go_on(pane, renaming.then);
+        if let Some(made) = done.made.first() {
+            let gone = then.is_some_and(|then| !go_on(pane, Some(then)));
+            self.name_landed(id, made, gone);
             return false;
         }
         let why = done.refused.clone().or_else(|| done.skipped.first().map(|(_, why)| why.clone()));
         (renaming.job, renaming.then) = (None, None);
         renaming.error = Some(why.unwrap_or_else(|| "It was not renamed".into()));
-        renaming.covered = true;
+        // (Marked anew, as a new field's name is: what is typed next takes its place.)
+        (renaming.covered, renaming.fresh) = (true, true);
+        let path = renaming.path.clone();
         pane.renaming = Some(renaming);
         self.ctx.request_repaint();
+        self.name_refused(&path);
         true
     }
 
     /// What a job just made (New folder, New file) is put into rename as soon as it is listed.
     pub(super) fn rename_made(&mut self) {
         let Some((path, made)) = self.to_rename.clone() else { return };
-        self.made(&path); // the keys that wait for it know it by its path from here on
+        self.follow(); // the keys that wait for it know it by its path from here on
         let pane = self.tabs.pane();
         if let Some(i) = pane.entries().iter().position(|e| e.path == path) {
-            // Not in place of a name that the user began to type meanwhile, wherever that is.
-            if self.typed().is_none() {
+            // Only while the keys are still for its name: the user has turned to nothing else since. Nor in place of
+            // a name that is being typed, wherever that is.
+            if self.asked_for(&path, pane.place()) && self.typed().is_none() {
                 self.no_names();
                 begin(self.tabs.pane_mut(), i);
             }
@@ -385,11 +432,10 @@ impl App {
     }
 }
 
-/// After a rename: on to the item that Tab asked for, if it is still listed.
-fn go_on(pane: &mut Pane, then: Option<PathBuf>) {
-    if let Some(i) = then.and_then(|path| pane.entries().iter().position(|e| e.path == path)) {
-        begin(pane, i);
-    }
+/// After a rename: on to the item that Tab asked for, if it is still listed, which is the answer.
+fn go_on(pane: &mut Pane, then: Option<PathBuf>) -> bool {
+    let next = then.and_then(|path| pane.entries().iter().position(|e| e.path == path));
+    next.map(|i| begin(pane, i)).is_some()
 }
 
 /// The field over the item's name that is being changed, where its item is among `drawn`. The answer is `Renamed`
@@ -459,8 +505,7 @@ pub fn name_field(ui: &mut egui::Ui, field: Id, name: &mut Renaming, at: At) -> 
     // Tab is this field's: it goes on to the next name, and not to the next widget. And so is Escape: egui would take
     // the keyboard from the field, also when it only closes a menu. Nor does Enter make it let go: what Enter does is
     // for `does` to say, and a field that keeps its name keeps the keyboard.
-    let keys = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
-    let edit = egui::TextEdit::singleline(&mut name.text).id(field).event_filter(keys).return_key(None).margin(at.margin).background_color(at.fill).align(at.align);
+    let edit = egui::TextEdit::singleline(&mut name.text).id(field).event_filter(KEPT).return_key(None).margin(at.margin).background_color(at.fill).align(at.align);
     let response = match at.rect {
         Some(rect) => {
             let scope = ui.scope(|ui| {
@@ -546,8 +591,10 @@ fn take_keyboard(ui: &egui::Ui, field: &egui::Response, focused: bool) -> bool {
         }
         None => {
             field.request_focus();
-            // egui lets a field keep Tab only from the frame after the one it got the keyboard in: that one is drawn
-            // now, not when the next key comes, which may be Tab.
+            // Asked for, the field is a new one to egui, which lets it keep Tab, Escape and the arrows only once it
+            // is told so: at once where it may be (the field had the keyboard in the frame before: F2 in it), else
+            // from the frame after this one, which is drawn now, not when the next key comes.
+            ui.memory_mut(|m| m.set_focus_lock_filter(field.id, KEPT));
             ui.ctx().request_repaint();
             true
         }

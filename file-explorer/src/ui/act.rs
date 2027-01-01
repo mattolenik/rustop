@@ -34,6 +34,7 @@ impl App {
         let id = self.start(op(path));
         if let Some(row) = self.jobs.iter_mut().find(|row| row.job.id == id) {
             row.rename = true;
+            self.new_asked(id); // the keys are for its name
         }
         Some(id)
     }
