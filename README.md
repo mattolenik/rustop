@@ -951,7 +951,7 @@ saves it.
 | `Birthday party next sat 8pm-1am @ Alex's place :: bring cake` | Location after `@`, notes after `::` |
 
 `#name` picks the calendar (the start of its name is enough), `@` a location, `::` notes, and
-`!15m`, `!2h` or `!1d` a reminder. Dates with a slash are month/day. `sat` is the first Saturday from today on, `next sat` the one a week after it. A time with no date means
+`!15m`, `!2h` or `!1d` a reminder; without one the event gets the calendar's default reminders, the ones set in Fastmail, which adds them on its side. Dates with a slash are month/day. `sat` is the first Saturday from today on, `next sat` the one a week after it. A time with no date means
 today, or tomorrow if that time has passed.
 
 **Month and agenda.** Dots under a day are the calendars with events on it, in their

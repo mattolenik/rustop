@@ -75,14 +75,17 @@ pub fn to_ics(d: &Draft, uid: &str, local: chrono_tz::Tz, now_utc: DateTime<Utc>
         }
         l.push(rule);
     }
-    if let Some(a) = d.alarm {
-        l.extend([
+    match d.alarm {
+        Some(a) => l.extend([
             "BEGIN:VALARM".into(),
             "ACTION:DISPLAY".into(),
             format!("DESCRIPTION:{}", escape(&d.title)),
             format!("TRIGGER:-PT{}M", a.num_minutes()),
             "END:VALARM".into(),
-        ]);
+        ]),
+        // Fastmail's own marker: the server adds the calendar's default reminders, as set in
+        // its settings, to what it stores. Our file keeps only this line; other servers ignore it.
+        None => l.push("X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE".into()),
     }
     l.extend(["END:VEVENT".into(), "END:VCALENDAR".into()]);
     let mut out = String::new();
@@ -212,6 +215,12 @@ mod tests {
         dr.alarm = Some(TimeDelta::minutes(15));
         let ics = to_ics(&dr, "u1", LA, now());
         assert!(ics.contains("TRIGGER:-PT15M"), "{ics}");
+        // A typed reminder stands instead of the server's defaults; none typed asks for them.
+        assert!(!ics.contains("USEDEFAULTALERTS"), "{ics}");
+        dr.alarm = None;
+        let asks = to_ics(&dr, "u1", LA, now());
+        assert!(asks.contains("\r\nX-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE\r\n") && !asks.contains("VALARM"), "{asks}");
+        assert_eq!(back(asks, d(2026, 12, 5), d(2026, 12, 7)).len(), 1);
         let o = back(ics, d(2026, 12, 5), d(2026, 12, 7));
         assert_eq!(o.len(), 1);
         assert_eq!(o[0].title, "Birthday party");
