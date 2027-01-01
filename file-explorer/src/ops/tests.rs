@@ -2740,7 +2740,10 @@ fn leads_through_itself(link: &Path) -> bool {
 /// were replaced, or what is wrong afterwards.
 fn replaced_at_random(t: &Dir, seed: u64) -> Result<usize, String> {
     let mut rng = Rng(seed);
-    let root = t.folder(seed.to_string());
+    // A few folders down in folders of its own: a text that leads up and out of the forest (`../../f`, read from another
+    // folder than it was written for) finds nothing there, whatever lies about in the temporary folder of this machine.
+    let case = t.folder(seed.to_string());
+    let root = t.folder(case.join("in/in/in/forest"));
     for name in ["a", "b"] {
         t.folder(root.join(name));
     }
@@ -2834,7 +2837,7 @@ fn replaced_at_random(t: &Dir, seed: u64) -> Result<usize, String> {
             wrong.push(format!("{} now leads to itself", said(path)));
         }
     }
-    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&case);
     if wrong.is_empty() {
         return Ok(done.replaced);
     }

@@ -391,6 +391,9 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
 - A merge or copy goes by path: a folder that is swapped for another, or for a link, while a question stands open has
   the other's things copied or moved. A file saved in the instant between Replace's last look at it and the replacing
   is still overwritten.
+- A folder of links that lead to each other in a circle (`w` to `x`, `x` to `w`), merged over a folder that has a file
+  `w`, replaces that file if you answer Replace, and the two links then lead to each other there as they did where they
+  came from: each is judged as it is put, against what is there then, and the second comes where nothing was.
 - A hostile SVG costs its ten seconds once, and the thumbnails behind it wait that long; it is then remembered as one
   without a thumbnail. An installed thumbnailer is never asked for an SVG, nor for a packed one (`.svgz`): an SVG is
   drawn here or not at all. So a packed one has its type's icon (unpacked, it could be of any size), and so has one
