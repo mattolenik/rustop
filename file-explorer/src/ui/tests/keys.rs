@@ -644,11 +644,12 @@ fn a_key_that_waited_for_a_name_is_its_field_s_and_no_command() {
 #[test]
 fn what_waits_for_a_name_is_bounded() {
     let mut w = slow_tab("too-many", "b.txt");
-    for _ in 0..300 {
-        w.draw(vec![text("x")], NONE);
-        assert!(w.app.keys.for_name.len() <= 256);
+    // (Many a frame: a key a frame would take the five seconds where the machine is busy.)
+    for frame in 1..=5 {
+        w.draw(vec![text("x"); 64], NONE);
+        assert_eq!(w.app.keys.for_name.len(), if frame <= 4 { frame * 64 } else { 0 });
     }
-    assert_eq!((w.app.keys.for_name.len(), said(&w), typed(&w)), (0, FOR_B, Some("new.txt")));
+    assert_eq!((said(&w), typed(&w)), (FOR_B, Some("new.txt")));
     // In time: a job has five seconds (`what_is_typed_on_for_a_name_that_takes_too_long_is_no_command`), and what it
     // made as long again to be there.
     let mut w = slow_make("made-late");
