@@ -6,7 +6,7 @@ use eframe::egui::{self, PointerButton, Rect, ScrollArea, Sense, Stroke, StrokeK
 use rustop_common::cur;
 use rustop_common::dialog::files::{arrow, part};
 
-use super::{title, toolbar};
+use super::{menu, title, toolbar};
 use crate::cmd::Cmd;
 use crate::tabs::Tabs;
 
@@ -54,7 +54,7 @@ pub fn show(ui: &mut egui::Ui, tabs: &Tabs, home: &Path, cmds: &mut Vec<Cmd>) {
         let (before, after) = (out.state.clamped_offset().x, out.content_size.x - out.inner_rect.width() - out.state.clamped_offset().x);
         for (cut, edge, to) in [(before > 1.0, bar.left(), 1.0), (after > 1.0, bar.right(), -1.0)] {
             if cut {
-                super::menu::fade(ui.painter(), [pos2(edge, bar.top()), pos2(edge, bar.bottom())], vec2(to * FADE, 0.0));
+                menu::fade(ui.painter(), [pos2(edge, bar.top()), pos2(edge, bar.bottom())], vec2(to * FADE, 0.0));
             }
         }
     });
@@ -98,9 +98,12 @@ fn tab(ui: &mut egui::Ui, tabs: &Tabs, i: usize, rect: Rect, home: &Path, cmds: 
         ui.painter().rect_filled(cross, 4.0, fill);
         ink = t.on(fill, t.text);
     }
-    let (c, r) = (cross.center(), 3.5);
-    for end in [vec2(r, r), vec2(r, -r)] {
-        ui.painter().line_segment([c - end, c + end], Stroke::new(1.3, ink));
+    // Only on the tab shown and the one under the pointer: at rest another's × reads as the next title's.
+    if active || over || close.has_focus() {
+        let (c, r) = (cross.center(), 3.5);
+        for end in [vec2(r, r), vec2(r, -r)] {
+            ui.painter().line_segment([c - end, c + end], Stroke::new(1.3, ink));
+        }
     }
 
     if close.on_hover_text("Close (Ctrl+W)").clicked() || response.middle_clicked() {
@@ -108,7 +111,12 @@ fn tab(ui: &mut egui::Ui, tabs: &Tabs, i: usize, rect: Rect, home: &Path, cmds: 
     } else if response.clicked() {
         cmds.push(Cmd::Tab(i));
     }
+    response.context_menu(|ui| {
+        // (The one shown is closed by the key too, which its entry says.)
+        let close = if active { Cmd::CloseTab } else { Cmd::CloseTabAt(i) };
+        menu::show(ui, &[menu::item("Close", close), menu::item("Close others", Cmd::CloseOtherTabs(i)), menu::item("Duplicate", Cmd::DuplicateTab(i))], cmds);
+    });
     if let Some(folder) = place.folder() {
-        response.on_hover_text(folder.to_string_lossy());
+        response.on_hover_text(super::list::folder_text(folder, home));
     }
 }

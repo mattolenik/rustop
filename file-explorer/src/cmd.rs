@@ -47,6 +47,10 @@ pub enum Cmd {
     /// The active one. The last one closes the window.
     CloseTab,
     CloseTabAt(usize),
+    /// Every tab but this one.
+    CloseOtherTabs(usize),
+    /// Another tab at the place of this one, after it, and shown.
+    DuplicateTab(usize),
     ReopenTab,
     NextTab,
     PreviousTab,

@@ -16,6 +16,8 @@ use crate::place::Place;
 
 pub const HEIGHT: f32 = frame::BUTTON_HEIGHT;
 const GAP: f32 = 6.0;
+/// A window narrower than this has no button for New folder.
+const NEW_FOLDER: f32 = 700.0;
 /// How many places a history's menu lists, and how wide a name in it may be.
 const MOST: usize = 12;
 const WIDEST: f32 = 280.0;
@@ -31,9 +33,10 @@ pub struct FoldersIn {
 }
 
 /// `inside` is what the crumbs' menu was last opened for; `location` is the path being typed, while it is; `more` is what the ⋯ menu has;
-/// `field` is the search field, which has the location's place while it is open in a narrow window.
+/// `field` is the search field, which has the location's place while it is open in a narrow window; `can_make`: a folder
+/// can be made in the place shown.
 #[allow(clippy::too_many_arguments)]
-pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<PathField>, inside: &mut Option<FoldersIn>, more: &[MenuItem], field: &mut search::Field, cmds: &mut Vec<Cmd>) {
+pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<PathField>, inside: &mut Option<FoldersIn>, more: &[MenuItem], can_make: bool, field: &mut search::Field, cmds: &mut Vec<Cmd>) {
     ui.allocate_ui_with_layout(vec2(ui.available_width(), HEIGHT), Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_height(HEIGHT);
         ui.spacing_mut().item_spacing.x = GAP;
@@ -63,6 +66,15 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
                 cmds.push(Cmd::Search);
             }
             views(ui, pane, cmds);
+            // New folder, where the window has room for it: a narrow one has it in ⋯ only. A folder with a plus in it
+            // (a plus alone is the new tab's).
+            if ui.ctx().content_rect().width() >= NEW_FOLDER {
+                let folder: [&[(f32, f32)]; 3] = [&[(-6.5, -5.0), (-2.5, -5.0), (-1.0, -3.0), (6.5, -3.0), (6.5, 5.5), (-6.5, 5.5), (-6.5, -5.0)], &[(0.0, -1.0), (0.0, 3.5)], &[(-2.25, 1.25), (2.25, 1.25)]];
+                let tip = format!("New folder ({})", crate::cmd::key_text(&Cmd::NewFolder).unwrap_or_default());
+                if arrow(ui, &tip, can_make, &folder).clicked() {
+                    cmds.push(Cmd::NewFolder);
+                }
+            }
             if narrow && field.open {
                 return search::show(ui, pane, field, true, cmds);
             }

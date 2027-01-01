@@ -172,6 +172,9 @@ pub struct App {
     opening: open::Opening,
     /// What is dragged out of the window and over it.
     drags: drag::Drags,
+    /// The folder that the toolbar's New folder was last asked about, and whether it can be written to, once the
+    /// worker has said.
+    makes_in: Option<(PathBuf, Option<bool>)>,
 }
 
 /// The colours of egui's that this program has of its own, put back whenever the house has set its own anew, which it
@@ -300,7 +303,7 @@ impl App {
         });
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache.clone(), &settings));
         let trash_home = trash::Roots::of(&roots).home;
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, completing: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, keys: Default::default(), quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, menu_for: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default() };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, completing: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, keys: Default::default(), quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, menu_for: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default(), makes_in: None };
         app.ask(Req::Sidebar); // first: a folder can take long
         app.ask(Req::InTrash);
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
@@ -412,6 +415,18 @@ impl App {
                     self.run(Cmd::Quit);
                 }
             }
+            Cmd::CloseOtherTabs(keep) => {
+                // From the last one: those before it keep their numbers. Each can be opened again.
+                for i in (0..self.tabs.len()).rev().filter(|i| *i != keep) {
+                    self.tabs.close(i);
+                }
+                self.turned();
+            }
+            Cmd::DuplicateTab(i) if i < self.tabs.len() => {
+                self.tabs.activate(i);
+                self.run(Cmd::OpenTab(self.tabs.pane().place().clone()));
+            }
+            Cmd::DuplicateTab(_) => {}
             Cmd::ReopenTab => {
                 if self.tabs.reopen() {
                     self.turned();
@@ -687,9 +702,22 @@ impl App {
         self.watcher.set(folders.chain([self.trash_home.join("info")]).collect());
     }
 
+    /// Whether New folder has a point in the pane with the focus: it shows a folder, not one in a trash, and that can
+    /// be written to as far as is known. The worker is asked once for a folder, and again when that is listed anew.
+    fn can_make(&mut self) -> bool {
+        let Some(folder) = self.tabs.pane().place().folder().filter(|_| !self.in_trash()).map(Path::to_owned) else { return false };
+        if self.makes_in.as_ref().is_none_or(|(asked, _)| *asked != folder) {
+            self.ask(Req::Landing(None, folder.clone()));
+            self.makes_in = Some((folder, None));
+        }
+        self.makes_in.as_ref().and_then(|(_, writable)| *writable).unwrap_or(true)
+    }
+
     /// The one place where a listing is handed to the panes that show it. One whose order is another than it was read
     /// in puts it in that itself.
     fn listed(&mut self, place: &Place, result: Result<Vec<Entry>, String>, ordered: Option<Ordered>) {
+        // (Its permissions may be others by now.)
+        self.makes_in.take_if(|(asked, _)| place.folder() == Some(asked));
         let mut showing: Vec<&mut Pane> = self.tabs.panes_mut().filter(|pane| !pane.starting && pane.shows(place)).collect();
         let last = showing.pop();
         showing.into_iter().for_each(|pane| pane.listed(place, result.clone(), ordered.clone()));
@@ -834,7 +862,12 @@ impl App {
                 Reply::InTrash(count) => self.trash_count = count,
                 Reply::ToEmpty(items) => self.empty_trash(items),
                 Reply::Shown(request, found) => self.looked_at(request, found),
-                Reply::Landing(from, to, met) => self.landed(from, to, met),
+                Reply::Landing(from, to, met) => {
+                    if let Some((_, known)) = self.makes_in.as_mut().filter(|(asked, _)| from.is_none() && *asked == to) {
+                        *known = Some(met.writable);
+                    }
+                    self.landed(from, to, met)
+                }
                 Reply::Types(files, types) => self.types_found(files, types),
                 Reply::Space(path, space) => self.devices.measured(path, space),
                 Reply::AreFolders(folders) => self.ask(Req::Bookmarks(Edit::AddFolders(folders))),
@@ -1195,6 +1228,7 @@ impl App {
         }
         let t = cur();
         let more = menu::main(self);
+        let can_make = self.can_make();
         if self.said.as_ref().is_some_and(|(_, when)| when.elapsed() >= self.news) {
             self.said = None;
         }
@@ -1214,7 +1248,7 @@ impl App {
             let (middle, bottom) = rest.split_top_bottom_at_y((rest.bottom() - status::HEIGHT).max(rest.top()));
             // The jobs' strip, between the view and the status row, while there are any.
             let (middle, strip) = middle.split_top_bottom_at_y(middle.bottom() - jobs::height(&self.jobs, middle.height() / 2.0));
-            part(ui, "toolbar", top.shrink2(vec2(MARGIN, PAD)), |ui| toolbar::show(ui, self.tabs.pane(), &self.roots.home, &mut self.location, &mut self.inside, &more, &mut self.field, &mut cmds));
+            part(ui, "toolbar", top.shrink2(vec2(MARGIN, PAD)), |ui| toolbar::show(ui, self.tabs.pane(), &self.roots.home, &mut self.location, &mut self.inside, &more, can_make, &mut self.field, &mut cmds));
             let area = self.side(ui, middle, &mut cmds);
             // Before the panes, so that its thumbnail is the first to be made.
             let area = self.previewed(ui, area, all.width());
