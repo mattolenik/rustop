@@ -46,7 +46,8 @@ pub const WIDTH: f32 = 380.0;
 pub const HEIGHT: f32 = 520.0;
 
 pub struct App {
-    focus: rustop_common::Focus,
+    /// None in the tests: it asks sway.
+    focus: Option<rustop_common::Focus>,
     tx: Sender<Req>,
     rx: Receiver<Reply>,
     /// The conversations; None until signald has sent its log.
@@ -193,8 +194,12 @@ impl App {
         rustop_common::init(&cc.egui_ctx);
         colour_emoji::colour_emoji(&cc.egui_ctx);
         let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
+        App { focus: Some(rustop_common::Focus::new()), ..App::with(&cc.egui_ctx, tx, rx) }
+    }
+
+    fn with(ctx: &egui::Context, tx: Sender<Req>, rx: Receiver<Reply>) -> App {
         App {
-            focus: rustop_common::Focus::new(),
+            focus: None,
             tx,
             rx,
             store: None,
@@ -219,7 +224,7 @@ impl App {
             focus_input: false,
             marked: None,
             // Twice the points they are drawn at, to stay sharp on a scaled output.
-            pics: Pics::new(cc.egui_ctx.clone(), [2 * BUBBLE as u32, 2 * PICTURE_H as u32]),
+            pics: Pics::new(ctx.clone(), [2 * BUBBLE as u32, 2 * PICTURE_H as u32]),
             detached: Cell::new(false),
         }
     }
@@ -251,8 +256,8 @@ impl App {
         let label = |m: &Message| if c.group && !m.outgoing { store.sender_name(m).to_owned() } else { String::new() };
         let shown = |m: &Message| Shown { m: m.clone(), sender: label(m), tallies: store.tally(m), quote: m.quote.as_ref().map(|q| quoted(store, c, tail, q)) };
         let replying = self.replying.and_then(|ts| c.messages.iter().find(|m| m.ts == ts)).map(|m| {
-            let q = quoted(store, c, &[], &Quote { ts: m.ts, who: m.sender.clone(), text: m.body.clone(), photo: !m.images.is_empty() });
-            Quoted { name: format!("Replying to {}", q.name), ..q }
+            let who = if m.outgoing { "You" } else { store.sender_name(m) };
+            Quoted { name: format!("Replying to {who}"), text: m.body.clone(), photo: !m.images.is_empty(), picture: m.images.first().cloned(), target: None }
         });
         Some(View { key: c.key.clone(), name: store.name(c).to_owned(), messages: tail.iter().map(shown).collect(), replying })
     }
@@ -367,14 +372,16 @@ impl App {
     /// and nothing typed or being sent would be lost.
     fn tick(&mut self, ctx: &egui::Context) {
         let keep = self.detached.get() || self.opening > 0 || self.unanswered > 0 || self.reacting.as_ref().is_some_and(|p| !p.text.is_empty()) || self.sending.is_some() || !self.draft.is_empty() || self.attached.is_some() || self.browsing || self.picking.as_ref().is_some_and(|t| !t.is_empty());
-        self.focus.tick(ctx, keep);
+        if let Some(focus) = &mut self.focus {
+            focus.tick(ctx, keep);
+        }
     }
 
     /// Reading a conversation has signald mark it read: here, on my other devices, and to
     /// the senders if the account sends read receipts. signald only does that while
     /// signal-cli is up, so it isn't asked before.
     fn mark_read(&mut self) {
-        if !self.focus.focused() || !self.connected() {
+        if !self.focus.as_ref().is_some_and(|f| f.focused()) || !self.connected() {
             return;
         }
         let Some(c) = self.open_chat().filter(|c| c.unread()) else { return };
@@ -517,10 +524,6 @@ impl App {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(Label::new(RichText::new(&v.name).size(17.0)).truncate()));
             });
         });
-        // The original was deleted.
-        if v.replying.is_none() {
-            self.replying = None;
-        }
         let now = ui.input(|i| i.time);
         let jump = self.jump.take();
         if jump.is_some() {
@@ -533,6 +536,11 @@ impl App {
         // Bottom up: the reply field keeps its place and the messages take the rest.
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             self.composer(ui, v);
+            // The original was deleted: what is typed may mean something else without it. Only now, so that Enter in
+            // this same frame still names it, for signald to refuse; and not before a message on its way is answered.
+            if self.sending.is_none() && v.replying.is_none() && self.replying.take().is_some() {
+                self.send_error = Some("The message you were answering is gone".into());
+            }
             self.attachment(ui);
             self.reply_bar(ui, v);
             if let Some(e) = self.send_error.as_deref().or(self.trouble()) {
@@ -1222,6 +1230,160 @@ mod tests {
         assert_eq!(of(7, true), Quoted { name: "You".into(), text: "hi".into(), photo: true, picture: None, target: None }, "not here");
         let older = of(1, true);
         assert_eq!((older.target, older.picture.unwrap().id.as_str()), (None, "a.png"), "here, but not shown");
+    }
+
+    /// A panel without a window or signald, in a conversation with two messages from Alex, 1 and 2.
+    struct Rig {
+        ctx: egui::Context,
+        app: App,
+        asked: Receiver<Req>,
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            let ctx = egui::Context::default();
+            let (tx, asked) = std::sync::mpsc::channel();
+            let mut app = App::with(&ctx, tx, std::sync::mpsc::channel().1);
+            app.on_reply(Reply::Loaded(Store::default()));
+            app.on_reply(Reply::Status(Ok(Status::Connected)));
+            let mut rig = Rig { ctx, app, asked };
+            for (who, ts) in [("alex", 1), ("alex", 2), ("sam", 1)] {
+                rig.receive(who, ts, json!({"message": "shall I?"}));
+            }
+            rig.app.show_chat("alex".into());
+            rig
+        }
+
+        fn receive(&mut self, who: &str, ts: i64, mut data: serde_json::Value) {
+            data["timestamp"] = json!(ts);
+            self.app.on_reply(Reply::Event(json!({"envelope": {"sourceUuid": who, "sourceName": who, "timestamp": ts, "dataMessage": data}})));
+        }
+
+        fn delete(&mut self, ts: i64) {
+            self.receive("alex", 9, json!({"remoteDelete": {"timestamp": ts}}));
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(WIDTH, HEIGHT)));
+            let v = self.app.view().unwrap();
+            self.ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| self.app.chat(ui, &v)).textures_delta.clear();
+        }
+
+        /// Types "yes" in answer to `ts`, with a picture.
+        fn answer(&mut self, ts: i64) {
+            self.app.replying = Some(ts);
+            self.app.attached = Some(("/nowhere.png".into(), false));
+            self.app.focus_input = true;
+            self.frame(vec![]);
+            self.frame(vec![egui::Event::Text("yes".into())]);
+            assert_eq!(self.app.draft, "yes");
+        }
+
+        /// The quote of the message that Enter sends.
+        fn enter(&mut self) -> Option<i64> {
+            self.app.focus_input = true;
+            self.frame(vec![]);
+            self.press_enter()
+        }
+
+        fn press_enter(&mut self) -> Option<i64> {
+            self.frame(vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+            match self.asked.try_iter().collect::<Vec<_>>().as_slice() {
+                [Req::Send { body, pictures, quote, .. }] if body == "yes" && pictures.len() == 1 => *quote,
+                other => panic!("not one send of what was typed: {other:?}"),
+            }
+        }
+
+        fn refuse(&mut self) {
+            self.app.on_reply(Reply::Sent(Err("no".into())));
+            self.frame(vec![]);
+        }
+
+        /// The quote, whether what was typed and the picture are still there, and the error shown.
+        fn state(&self) -> (Option<i64>, bool, Option<&str>) {
+            (self.app.replying, self.app.draft == "yes" && self.app.attached.is_some(), self.app.send_error.as_deref())
+        }
+    }
+
+    const GONE: Option<&str> = Some("The message you were answering is gone");
+
+    #[test]
+    fn a_reply_keeps_its_quote_until_it_is_out() {
+        let mut rig = Rig::new();
+        rig.answer(1);
+        assert_eq!(rig.enter(), Some(1));
+        rig.refuse();
+        assert_eq!(rig.state(), (Some(1), true, Some("no")));
+        assert_eq!(rig.enter(), Some(1), "tried again");
+        rig.app.on_reply(Reply::Sent(Ok("alex".into())));
+        rig.frame(vec![]);
+        assert_eq!(rig.state(), (None, false, None));
+
+        rig.answer(1);
+        rig.app.show_chat("sam".into());
+        rig.frame(vec![]);
+        assert_eq!(rig.state(), (None, false, None), "another conversation, which has a message 1 too");
+    }
+
+    #[test]
+    fn a_reply_says_when_its_original_is_gone() {
+        // While it is typed.
+        let mut rig = Rig::new();
+        rig.answer(1);
+        rig.delete(1);
+        rig.frame(vec![]);
+        assert_eq!(rig.state(), (None, true, GONE));
+
+        // As Enter is pressed: signald refuses it.
+        rig.app.replying = Some(2);
+        rig.app.focus_input = true;
+        rig.frame(vec![]);
+        rig.delete(2);
+        assert_eq!(rig.press_enter(), Some(2));
+        assert_eq!(rig.state(), (Some(2), true, None), "nothing is said before the answer");
+        rig.refuse();
+        assert_eq!(rig.state(), (None, true, GONE));
+        assert_eq!(rig.enter(), None, "after the notice");
+
+        // While it is on its way, refused for another reason, or sent.
+        for sent in [false, true] {
+            let mut rig = Rig::new();
+            rig.answer(1);
+            assert_eq!(rig.enter(), Some(1));
+            rig.delete(1);
+            rig.frame(vec![]);
+            assert_eq!(rig.state(), (Some(1), true, None));
+            if sent {
+                rig.app.on_reply(Reply::Sent(Ok("alex".into())));
+                rig.frame(vec![]);
+                assert_eq!(rig.state(), (None, false, None));
+            } else {
+                rig.refuse();
+                assert_eq!(rig.state(), (None, true, GONE));
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_conversation_has_nothing_gone() {
+        let mut rig = Rig::new();
+        rig.answer(1);
+        rig.app.show_chat("dana".into());
+        rig.app.fresh = Some(Entry { key: "dana".into(), name: "Dana".into(), group: false, number: String::new() });
+        rig.frame(vec![]);
+        assert_eq!(rig.state(), (None, false, None));
+    }
+
+    #[test]
+    fn the_bar_shows_one_message_even_where_two_have_the_same_time() {
+        let mut rig = Rig::new();
+        for who in ["ann", "bob"] {
+            rig.receive(who, 5, json!({"message": format!("by {who}"), "groupInfo": {"groupId": "g"}}));
+        }
+        rig.app.show_chat("g".into());
+        rig.app.replying = Some(5);
+        let bar = rig.app.view().unwrap().replying.unwrap();
+        assert_eq!((bar.name.as_str(), bar.text.as_str()), ("Replying to ann", "by ann"), "the one signald quotes");
     }
 
     #[test]

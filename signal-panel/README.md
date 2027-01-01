@@ -64,7 +64,8 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
   original and outlines it for a moment, if it is among the messages shown.
 - To answer a message, point at it (or press Tab until the button shows) and click ↩, beside the smiley. What you answer
   shows above the reply field until the message has gone out; a refused send keeps it. ×
-  beside it, or Escape, drops it and keeps what is typed, and so does its author deleting the original. Opening
+  beside it, or Escape, drops it and keeps what is typed. If its author deletes the original while you
+  answer, the panel says so and keeps what is typed, which would then go out without the quote. Opening
   another conversation drops both.
 - Reactions are chips under a message, one for each emoji, with a count when several people
   made it. Yours has an outline in the accent colour, and hovering a chip names who reacted. To
