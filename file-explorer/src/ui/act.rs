@@ -6,18 +6,14 @@ use std::path::{Path, PathBuf};
 use rustop_common::dialog::files::items_text;
 
 use super::App;
-use super::jobs::shown;
 use super::sheets::{Confirm, Then};
 use crate::names;
 use crate::ops::Op;
 use crate::pane::Scroll;
 
-/// "“a.txt”", or "3 items".
+/// "“a.txt”", or "3 items", as a job's title says it.
 pub(super) fn counted(paths: &[PathBuf]) -> String {
-    match paths {
-        [one] => format!("“{}”", shown(one)),
-        _ => format!("{} items", paths.len()),
-    }
+    crate::ops::counted(paths.iter())
 }
 
 impl App {

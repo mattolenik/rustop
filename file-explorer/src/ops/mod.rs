@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::{rename, trash};
+use crate::{names, rename, trash};
 
 pub use run::run;
 
@@ -53,11 +53,11 @@ pub fn into(sources: &[PathBuf], folder: &Path) -> Vec<(PathBuf, PathBuf)> {
     sources.iter().filter_map(|source| Some((source.clone(), folder.join(source.file_name()?)))).collect()
 }
 
-/// "“a.txt”", or "3 items".
-fn what<'a>(mut paths: impl ExactSizeIterator<Item = &'a PathBuf>) -> String {
-    match paths.len() {
-        1 => format!("“{}”", paths.next().and_then(|path| path.file_name()).unwrap_or_default().to_string_lossy()),
-        n => format!("{n} items"),
+/// "“a.txt”", or "3 items": what a title, a question or the status row is about. The name on one line, whatever is in it.
+pub fn counted<'a>(mut paths: impl ExactSizeIterator<Item = &'a PathBuf>) -> String {
+    match (paths.len(), paths.next()) {
+        (1, Some(path)) => format!("“{}”", names::one_line(path.file_name().unwrap_or(path.as_os_str()))),
+        (n, _) => format!("{n} items"),
     }
 }
 
@@ -65,22 +65,22 @@ impl Op {
     /// What it does, as it is done and once it is, and to what: ("Copying", "Copied", "3 items").
     fn words(&self) -> (&'static str, &'static str, String) {
         match self {
-            Op::Copy(pairs) => ("Copying", "Copied", what(pairs.iter().map(|(from, _)| from))),
+            Op::Copy(pairs) => ("Copying", "Copied", counted(pairs.iter().map(|(from, _)| from))),
             Op::Move(pairs) => match &pairs[..] {
-                [(from, to)] if from.parent() == to.parent() => ("Renaming", "Renamed", what([from].into_iter())),
-                _ => ("Moving", "Moved", what(pairs.iter().map(|(from, _)| from))),
+                [(from, to)] if from.parent() == to.parent() => ("Renaming", "Renamed", counted([from].into_iter())),
+                _ => ("Moving", "Moved", counted(pairs.iter().map(|(from, _)| from))),
             },
-            Op::Link(pairs) => ("Linking", "Linked", what(pairs.iter().map(|(from, _)| from))),
-            Op::Trash(paths) => ("Moving", "Moved", format!("{} to Trash", what(paths.iter()))),
-            Op::Restore(items) => ("Restoring", "Restored", what(items.iter().map(|item| &item.original))),
-            Op::Delete(paths) => ("Deleting", "Deleted", what(paths.iter())),
+            Op::Link(pairs) => ("Linking", "Linked", counted(pairs.iter().map(|(from, _)| from))),
+            Op::Trash(paths) => ("Moving", "Moved", format!("{} to Trash", counted(paths.iter()))),
+            Op::Restore(items) => ("Restoring", "Restored", counted(items.iter().map(|item| &item.original))),
+            Op::Delete(paths) => ("Deleting", "Deleted", counted(paths.iter())),
             Op::EmptyTrash(_) => ("Emptying", "Emptied", "Trash".into()),
-            Op::DeleteTrashed(items) => ("Deleting", "Deleted", what(items.iter().map(|item| &item.original))),
-            Op::NewFolder(path) | Op::NewFile { path, .. } => ("Making", "Made", what([path].into_iter())),
-            Op::Compress { sources, .. } => ("Compressing", "Compressed", what(sources.iter())),
-            Op::Extract { archive, .. } => ("Extracting", "Extracted", what([archive].into_iter())),
-            Op::Rename(pairs) => ("Renaming", "Renamed", what(rename::items(pairs).into_iter())),
-            Op::Chmod(changes) => ("Changing the permissions of", "Changed the permissions of", what(changes.iter().map(|(path, ..)| path))),
+            Op::DeleteTrashed(items) => ("Deleting", "Deleted", counted(items.iter().map(|item| &item.original))),
+            Op::NewFolder(path) | Op::NewFile { path, .. } => ("Making", "Made", counted([path].into_iter())),
+            Op::Compress { sources, .. } => ("Compressing", "Compressed", counted(sources.iter())),
+            Op::Extract { archive, .. } => ("Extracting", "Extracted", counted([archive].into_iter())),
+            Op::Rename(pairs) => ("Renaming", "Renamed", counted(rename::items(pairs).into_iter())),
+            Op::Chmod(changes) => ("Changing the permissions of", "Changed the permissions of", counted(changes.iter().map(|(path, ..)| path))),
         }
     }
 
@@ -104,6 +104,16 @@ impl Op {
     pub fn past(&self) -> String {
         let (_, did, what) = self.words();
         format!("{did} {what}")
+    }
+
+    /// What is said of it when it ended and none of it was done: "Nothing was copied".
+    pub fn undone(&self) -> String {
+        match self {
+            Op::Trash(_) => "Nothing was moved to Trash".into(),
+            Op::EmptyTrash(_) => "The Trash was not emptied".into(),
+            Op::Chmod(_) => "No permissions were changed".into(),
+            _ => format!("Nothing was {}", self.words().1.to_lowercase()),
+        }
     }
 }
 
@@ -154,6 +164,11 @@ pub struct Done {
     pub replaced: usize,
     /// How many got another name unasked, theirs being taken by something this same job had put there.
     pub kept: usize,
+    /// Of an operation that does one thing to each of a list (Trash, Delete, Empty Trash, permissions): to how many it
+    /// was done. What it left out or failed at is not among them.
+    pub did: usize,
+    /// How many of those a move to the Trash deleted for good, their file system having no Trash and the user having said so.
+    pub deleted: usize,
     pub cancelled: bool,
     /// Why nothing was done, or, with `stopped`, why it went no further.
     pub refused: Option<String>,

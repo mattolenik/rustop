@@ -839,6 +839,34 @@ fn what_has_no_trash_is_asked_about() {
     assert_eq!(asked, [no_trash(&a), no_trash(&b)]);
     assert_eq!((there(&a), there(&b), done.skipped.len(), done.inverse), (true, false, 1, None));
     assert!(done.skipped[0].1.contains("no Trash"), "{:?}", done.skipped);
+    // Neither went to a Trash: one was left where it is, the other is gone for good, and the job says which.
+    assert_eq!((done.did, done.deleted), (1, 1));
+    // One that does: it is counted, and is none of those deleted for good.
+    let here = t.file("here", "h");
+    let (done, _) = t.asked(Op::Trash(vec![here, far.file("c", "c")]), &[(Skip, false)]);
+    assert_eq!((done.did, done.deleted, done.skipped.len()), (1, 0, 1));
+}
+
+#[test]
+fn what_was_done_is_counted() {
+    let t = Dir::new("counted");
+    let (a, b) = (t.file("d/a", "a"), t.file("b", "b"));
+    // A deletion that fails for one of two, and is skipped.
+    chmod(&t.path("d"), 0o555);
+    let (done, _) = t.asked(Op::Delete(vec![a.clone(), b.clone()]), &[(Skip, false)]);
+    assert_eq!((done.did, done.skipped.len(), there(&a), there(&b)), (1, 1, true, false));
+    // Permissions: a link has none, and what is gone is skipped.
+    symlink("d", t.path("link")).unwrap();
+    let (done, _) = t.asked(Op::Chmod(vec![(t.path("link"), 0o777, 0o700), (t.path("gone"), 0o777, 0o700), (t.path("d"), 0o777, 0o755)]), &[(Skip, false)]);
+    assert_eq!((done.did, done.skipped.len()), (1, 2));
+    // What is deleted in the Trash, and what is no longer there to delete.
+    let Some(Op::Restore(items)) = t.run(Op::Trash(vec![t.file("c", "c"), t.file("e", "e")])).inverse else { panic!() };
+    fs::remove_file(&items[0].info).unwrap();
+    let done = t.run(Op::DeleteTrashed(items));
+    assert_eq!((done.did, done.skipped.len()), (1, 1));
+    // A name with a line break in it is said on one line.
+    assert_eq!(Op::Trash(vec!["/a/two\nlines".into()]).title(), "Moving “two lines” to Trash");
+    assert_eq!((Op::Trash(vec![]).undone(), Op::Copy(vec![]).undone(), Op::EmptyTrash(vec![]).undone()), ("Nothing was moved to Trash".into(), "Nothing was copied".into(), "The Trash was not emptied".into()));
 }
 
 #[test]

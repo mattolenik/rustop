@@ -704,10 +704,15 @@ impl Run<'_> {
         for thing in things {
             self.progress.current = path(thing).into();
             self.report();
+            let left_out = self.done.skipped.len();
             while self.go_on() {
                 match act(self, thing) {
                     Err(e) if !self.done.cancelled && self.failed(path(thing), &e) => {}
-                    _ => break,
+                    done => {
+                        // Done to it, unless `act` said why not.
+                        self.done.did += usize::from(done.is_ok() && !self.done.cancelled && self.done.skipped.len() == left_out);
+                        break;
+                    }
                 }
             }
             if self.done.cancelled {
@@ -728,7 +733,7 @@ impl Run<'_> {
             // Never copied to a trash elsewhere: the user says whether it goes for good. Not what has
             // something mounted in it (`ResourceBusy`): that fails like anything else.
             Err(e) if e.kind() == ErrorKind::CrossesDevices => match run.ask(Question::NoTrash { path: path.clone() }) {
-                Answer::Delete => trash::delete(path, &mut |at| run.step(at)),
+                Answer::Delete => trash::delete(path, &mut |at| run.step(at)).map(|()| run.done.deleted += 1),
                 Answer::Cancel => Ok(()),
                 _ => {
                     run.skip(path, "its file system has no Trash".into());

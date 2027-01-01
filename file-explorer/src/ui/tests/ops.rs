@@ -637,6 +637,8 @@ fn an_undo_never_deletes_and_what_has_no_trash_is_asked_about() {
     w.press(NONE, Key::Enter);
     ends(&mut w);
     assert!(far.0.join("a copy.txt").is_file());
+    // Neither answer moved it to a Trash, and the status row says so.
+    assert_eq!(said(&w), "Nothing was moved to Trash: 1 left out");
     w.click("Dismiss", PointerButton::Primary, NONE);
     select(&mut w, &["a copy.txt"]);
     w.press(NONE, Key::Delete);
@@ -644,6 +646,7 @@ fn an_undo_never_deletes_and_what_has_no_trash_is_asked_about() {
     w.click("Delete for good", PointerButton::Primary, NONE);
     lists(&mut w, &["a.txt"]);
     assert_eq!((w.app.jobs.len(), w.app.undo.len()), (0, 0));
+    assert_eq!(said(&w), "Nothing was moved to Trash · 1 deleted for good");
 }
 
 /// A frame in which the window is asked to close, as sway does.
