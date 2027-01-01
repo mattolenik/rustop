@@ -500,6 +500,15 @@ impl Drop for Thumbs {
     fn drop(&mut self) {
         lock(&self.shared).over = true;
         self.shared.1.notify_one();
+        // A test takes its window's folder away next: the thumbnail that is still being made would be written into it
+        // after that, and leave it behind. (No other is begun: the window is gone. And none takes longer than this.)
+        #[cfg(test)]
+        for _ in 0..5000 {
+            if lock(&self.shared).doing.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -860,5 +869,6 @@ mod tests {
         thumbs.get(&entries[2], "image/png", 100);
         thumbs.frame_done();
         assert_eq!(paths(&thumbs), [entries[2].path.clone()]);
+        thumbs.shared.0.lock().unwrap().doing = None; // (nothing is: it is not waited for)
     }
 }

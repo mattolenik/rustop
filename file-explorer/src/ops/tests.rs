@@ -1946,7 +1946,7 @@ fn a_child_does_not_outlive_the_thread_that_runs_it() {
     let stays = pids(mark.as_ref());
     // SAFETY: only sends a signal, to the test's own child.
     stays.iter().for_each(|&pid| _ = unsafe { libc::kill(pid, libc::SIGKILL) });
-    assert_eq!(stays, []);
+    assert!(stays.is_empty(), "{stays:?}");
 }
 
 #[test]
