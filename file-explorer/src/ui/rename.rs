@@ -340,12 +340,23 @@ impl App {
             return self.ctx.request_repaint();
         }
         let pane = pane.id();
-        // A move of one pair, so it is undone like any other.
-        let job = self.start(Op::Move(vec![(renaming.path.clone(), to)]));
+        let job = self.give(renaming.path.clone(), to);
         if let Some(pane) = self.tabs.panes_mut().find_map(|other| other.part_mut(|part| part.id() == pane)) {
             // (None was started if the window is closing: the field stays as it was.)
             pane.renaming = Some(Renaming { job: (job != 0).then_some(job), then, ..renaming });
         }
+    }
+
+    /// Starts the job that gives a name: a move of one pair, so it is undone like any other. (A test can keep it from
+    /// starting, to end it as it likes: `Keys::standin`.)
+    fn give(&mut self, from: PathBuf, to: PathBuf) -> u64 {
+        #[cfg(test)]
+        if let Some((given, waiting)) = &mut self.keys.standin {
+            *given += 1;
+            waiting.push((u64::MAX - *given, from, to));
+            return u64::MAX - *given;
+        }
+        self.start(Op::Move(vec![(from, to)]))
     }
 
     /// A job has ended: if it was to give an item the name in a field, the field goes, or stays with what

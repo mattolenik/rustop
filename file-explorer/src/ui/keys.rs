@@ -52,6 +52,10 @@ pub struct Keys {
     pub(super) clock: Option<Clock>,
     /// So many events were left for a frame that has not been drawn: a hidden window has none, and gets them again.
     left: usize,
+    /// For a test: the jobs that give names are not started, but kept here (how many there were, and those that
+    /// wait: their number, from, to), to be ended as the test likes.
+    #[cfg(test)]
+    pub(super) standin: Option<(u64, Vec<(u64, PathBuf, PathBuf)>)>,
 }
 
 /// A job is waited for so long at the most, which may be on a mount that hangs; and then its field as long.

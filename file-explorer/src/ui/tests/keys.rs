@@ -767,3 +767,387 @@ fn what_was_made_does_not_take_the_place_of_a_name_begun_meanwhile() {
     (0..3).for_each(|_| w.draw(Vec::new(), NONE));
     assert_eq!(w.app.tabs.pane().renaming.as_ref().map(|name| name.path.clone()), Some(w.home.join("sub")));
 }
+
+// ---- The mode: what the re-review of round 2 ran (K-1 to K-6), and chains of keys at random.
+
+#[test]
+fn a_name_refused_at_once_does_not_get_what_was_typed_for_the_next() {
+    // `b.txt` is taken: no job begins, and the field keeps the keyboard.
+    let mut w = window("tab-taken");
+    burst(&mut w, vec![key(Key::F2, NONE), text("b"), key(Key::Tab, NONE), text("z"), text("z"), key(Key::Enter, NONE)]);
+    ends(&mut w);
+    assert_eq!((w.names(), typed(&w), w.app.running()), (vec!["sub".into(), "a.txt".into(), "b.txt".into(), "c.txt".into()], Some("b.txt"), 0));
+    assert!(said(&w).ends_with("What was typed for the next name is dropped"), "{}", said(&w));
+    // After a pause the field, which is still there, has what is typed.
+    paused(&mut w);
+    w.draw(Vec::new(), NONE);
+    w.type_text("q");
+    assert_eq!(typed(&w), Some("bq.txt"));
+    // A name that cannot be.
+    let mut w = window("tab-no-name");
+    burst(&mut w, vec![key(Key::F2, NONE), text("/"), key(Key::Tab, NONE), text("z"), key(Key::Enter, NONE)]);
+    ends(&mut w);
+    assert_eq!((w.names().len(), typed(&w), w.app.running()), (4, Some("/.txt"), 0));
+}
+
+/// The job that waits in the test's hands ends well: the file has its name, and the listing knows.
+fn name_given(w: &mut Window) {
+    let (id, from, to) = w.app.keys.standin.as_mut().unwrap().1.remove(0);
+    fs::rename(&from, &to).unwrap();
+    w.app.rename_ended(id, &Done { made: vec![to], ..Default::default() });
+    w.run(Cmd::Reload);
+    burst(w, Vec::new());
+}
+
+#[test]
+fn after_tab_on_the_last_item_nothing_is_a_command() {
+    for (tag, keys) in [("tab-last-delete", vec![text("a"), key(Key::Delete, NONE)]), ("tab-last-enter", vec![text("s"), key(Key::Enter, NONE)])] {
+        let mut w = window(tag);
+        w.app.keys.standin = Some((0, Vec::new()));
+        select(&mut w, &["c.txt"]);
+        w.draw(Vec::new(), NONE);
+        burst(&mut w, vec![key(Key::F2, NONE), text("new"), key(Key::Tab, NONE)]);
+        typed_slowly(&mut w, keys);
+        name_given(&mut w);
+        ends(&mut w);
+        // The name is given; `a.txt` is not trashed, nor `sub` opened.
+        assert_eq!((w.shown().0, w.names()), (String::new(), vec!["sub".to_string(), "a.txt".into(), "b.txt".into(), "new.txt".into()]), "{tag}");
+    }
+    // Shift and Tab on the first.
+    let mut w = window("tab-first");
+    w.app.keys.standin = Some((0, Vec::new()));
+    select(&mut w, &["sub"]);
+    w.draw(Vec::new(), NONE);
+    burst(&mut w, vec![key(Key::F2, NONE), text("top"), key(Key::Tab, SHIFT)]);
+    typed_slowly(&mut w, vec![text("a"), key(Key::Delete, NONE)]);
+    name_given(&mut w);
+    ends(&mut w);
+    assert_eq!((w.shown().0, w.names()), (String::new(), vec!["top".to_string(), "a.txt".into(), "b.txt".into(), "c.txt".into()]));
+}
+
+#[test]
+fn who_typed_nothing_for_a_name_loses_no_key() {
+    // New folder where none can be made, and nothing typed for its name: the arrows are the view's, each of them.
+    let mut w = window("nothing-typed");
+    let mode = |w: &Window, mode| fs::set_permissions(&w.home, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    mode(&w, 0o555);
+    w.app.run(Cmd::NewFolder);
+    until(&mut w, "it has failed", |app| app.running() == 0 || app.sheet.is_some());
+    mode(&w, 0o755);
+    if w.app.sheet.is_some() {
+        w.time += 1.0;
+        w.draw(Vec::new(), NONE);
+        w.press(NONE, Key::Escape);
+    }
+    ends(&mut w);
+    assert_eq!(w.shown(), at("", &["a.txt"]));
+    for name in ["b.txt", "c.txt"] {
+        w.press(NONE, Key::ArrowDown);
+        assert_eq!((w.shown(), said(&w).contains("dropped")), (at("", &[name]), false));
+    }
+}
+
+#[test]
+fn a_run_of_typing_that_was_cut_off_is_not_taken_up_again() {
+    // `x` and Tab, for `b.txt` and then `c.txt`, are dropped as too late; then `b.txt`'s field comes after all.
+    let mut w = slow_tab("run-cut", "b.txt");
+    typed_slowly(&mut w, vec![text("x"), key(Key::Tab, NONE)]);
+    waited(&mut w, 10);
+    w.draw(Vec::new(), NONE);
+    assert_eq!((w.app.keys.for_name.len(), said(&w)), (0, DROPPED));
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    assert_eq!(typed(&w), Some("b.txt"));
+    // What was meant for `c.txt` does not name `b.txt`.
+    typed_slowly(&mut w, vec![text("y"), key(Key::Enter, NONE)]);
+    ends(&mut w);
+    assert_eq!((typed(&w), w.app.running(), w.names().len()), (Some("b.txt"), 0, 4));
+    // After a pause the field has what is typed.
+    paused(&mut w);
+    w.draw(Vec::new(), NONE);
+    w.type_text("y");
+    assert_eq!(typed(&w), Some("y.txt"));
+}
+
+#[test]
+fn escape_takes_back_what_tab_asked_for() {
+    let mut w = slow_tab("escape-then", "b.txt");
+    w.press(NONE, Key::Escape);
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    assert_eq!(typed(&w), None, "no field opens for `b.txt`");
+}
+
+#[test]
+fn keys_for_a_folder_that_is_filled_first_are_its_name_s() {
+    let mut w = window("filled-first");
+    w.app.run(Cmd::NewFolderWithSelection);
+    burst(&mut w, vec![text("x"), key(Key::Delete, NONE)]);
+    until(&mut w, "it is made and filled", |app| app.running() == 0 && app.roots.home.join("New folder/a.txt").exists());
+    ends(&mut w);
+    burst(&mut w, Vec::new());
+    assert_eq!((super::trashed::held(&w), w.home.join("New folder").is_dir()), ((0, 0), true), "the new folder is not trashed");
+    assert_eq!(typed(&w), Some("x"));
+}
+
+#[test]
+fn keys_after_a_name_s_item_was_removed_are_no_commands() {
+    let mut w = window("field-item-gone");
+    w.press(NONE, Key::F2);
+    w.type_text("n");
+    fs::remove_file(w.home.join("a.txt")).unwrap();
+    until(&mut w, "it is listed no more", |app| app.tabs.pane().entries().len() == 3);
+    typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+    ends(&mut w);
+    assert!(w.home.join("b.txt").exists(), "`b.txt` was not trashed");
+    assert_eq!((super::trashed::held(&w), said(&w)), ((0, 0), "What was typed for the name of “a.txt” is dropped"));
+}
+
+/// Chains of keys at random, with the jobs that give names ended, refused or left hanging and files removed at random
+/// points. Whatever the chain: nothing is trashed, nothing is opened, and no item gets a name that was not typed for it.
+mod chains {
+    use super::*;
+    use crate::ui::open::Desktop;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self, below: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % below as u64) as usize
+        }
+    }
+
+    /// What the chain's keys are for, as the rule has it, by the item's text: names change.
+    struct Model {
+        naming: bool,
+        /// The text of the item whose name the keys are for; `NEW`: the folder being made.
+        target: Option<String>,
+        /// The digit that is typed now: another after each Tab and each F2, so a name says for whom it was typed.
+        digit: u8,
+        meant: HashMap<u8, Option<String>>,
+        /// Whether the order of the items says who is next: not after Shift and Tab, which goes back to what was renamed.
+        strict: bool,
+        typed: bool,
+    }
+
+    const NEW: &str = "a folder";
+
+    fn text_of(path: &Path) -> String {
+        if path.is_dir() { if path.join("deep").exists() { "sub".into() } else { NEW.into() } } else { fs::read_to_string(path).unwrap_or_default() }
+    }
+
+    /// The item before or after the model's in the listing, as it is now.
+    fn beside(w: &Window, target: &Option<String>, by: isize) -> Option<String> {
+        let entries = w.app.tabs.pane().entries();
+        let target = target.as_ref()?;
+        match entries.iter().position(|e| text_of(&e.path) == *target) {
+            Some(at) => at.checked_add_signed(by).and_then(|next| entries.get(next)).map(|e| text_of(&e.path)),
+            // The folder that is being made will be the first.
+            None if target == NEW && by > 0 => entries.first().map(|e| text_of(&e.path)),
+            None => None,
+        }
+    }
+
+    fn step(w: &mut Window, events: Vec<Event>) {
+        burst(w, events);
+    }
+
+    fn chain(seed: u64) -> Result<(), String> {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut w = Window::new(&format!("chain-{seed}"), &[]);
+        for name in ["a", "b", "c", "d", "e"] {
+            fs::write(w.home.join(format!("{name}.txt")), name).unwrap();
+        }
+        lists(&mut w, &["sub", "a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]);
+        let opened: Arc<Mutex<Vec<String>>> = Arc::default();
+        let asked = opened.clone();
+        w.app.opening.desktop = Desktop { ask: Arc::new(move |ask| {
+            asked.lock().unwrap().push(format!("{ask:?}"));
+            Ok(None)
+        }), apps_for: |_| Default::default(), look_up: |_| None };
+        w.app.keys.standin = Some((0, Vec::new()));
+        let first = rng.next(6);
+        w.app.tabs.pane_mut().click(first, Default::default());
+        w.draw(Vec::new(), NONE);
+        let mut m = Model { naming: false, target: None, digit: 0, meant: HashMap::new(), strict: true, typed: false };
+        let mut said = Vec::new();
+        for _ in 0..(6 + rng.next(10)) {
+            let pending = w.app.keys.standin.as_ref().is_some_and(|(_, waiting)| !waiting.is_empty());
+            // Outside a name only what begins one is typed; and a name's first key is a letter of it.
+            let what = if !m.naming { 100 + rng.next(3) } else if !m.typed { 0 } else { rng.next(16) };
+            // While a name is typed no other is begun: F2 and New folder then only give its field the keyboard.
+            let typed = w.app.tabs.pane().renaming.as_ref().filter(|name| name.job.is_none() && name.changed()).map(|name| text_of(&name.path));
+            match what {
+                100..=102 if typed.is_some() => {
+                    said.push("F2 or New folder, refused for the name that is typed");
+                    m.digit += 1;
+                    (m.naming, m.typed, m.target) = (true, false, typed);
+                    m.meant.insert(m.digit, m.target.clone());
+                    step(&mut w, vec![key(if what == 102 { Key::N } else { Key::F2 }, if what == 102 { CTRL_SHIFT } else { NONE })]);
+                }
+                100 | 101 => {
+                    let selected = w.app.tabs.pane().selected_paths();
+                    said.push("F2");
+                    if let [one] = &selected[..] {
+                        m.digit += 1;
+                        (m.naming, m.typed, m.target) = (true, false, Some(text_of(one)));
+                        m.meant.insert(m.digit, m.target.clone());
+                    }
+                    step(&mut w, vec![key(Key::F2, NONE)]);
+                }
+                102 => {
+                    said.push(if seed % 2 == 0 { "new folder" } else { "new folder with selection" });
+                    let with = seed % 2 == 1 && !w.app.tabs.pane().selected().is_empty();
+                    m.digit += 1;
+                    (m.naming, m.typed, m.target) = (true, false, Some(NEW.into()));
+                    m.meant.insert(m.digit, m.target.clone());
+                    if with { w.app.run(Cmd::NewFolderWithSelection) } else { step(&mut w, vec![key(Key::N, CTRL_SHIFT)]) }
+                }
+                0..=4 => {
+                    said.push("digit");
+                    m.typed = true;
+                    step(&mut w, vec![text(&m.digit.to_string())]);
+                }
+                5 | 6 => {
+                    said.push("Tab");
+                    m.target = beside(&w, &m.target, 1);
+                    m.digit += 1;
+                    m.meant.insert(m.digit, m.target.clone());
+                    step(&mut w, vec![key(Key::Tab, NONE)]);
+                }
+                7 => {
+                    said.push("Shift+Tab");
+                    (m.target, m.strict) = (beside(&w, &m.target, -1), false);
+                    m.digit += 1;
+                    m.meant.insert(m.digit, m.target.clone());
+                    step(&mut w, vec![key(Key::Tab, SHIFT)]);
+                }
+                8 => {
+                    said.push("Enter");
+                    m.naming = false;
+                    step(&mut w, vec![key(Key::Enter, NONE)]);
+                }
+                9 => {
+                    said.push("Escape");
+                    m.naming = false;
+                    step(&mut w, vec![key(Key::Escape, NONE)]);
+                }
+                10 => {
+                    said.push("Delete");
+                    step(&mut w, vec![key(Key::Delete, NONE)]);
+                }
+                11 => {
+                    said.push("an arrow");
+                    step(&mut w, vec![key(if rng.next(2) == 0 { Key::ArrowDown } else { Key::ArrowUp }, NONE)]);
+                }
+                12 => {
+                    said.push("Backspace");
+                    step(&mut w, vec![key(Key::Backspace, NONE)]);
+                }
+                13 if pending => {
+                    let (id, from, to) = w.app.keys.standin.as_mut().unwrap().1.remove(0);
+                    match rng.next(3) {
+                        0 => {
+                            said.push("the job ends");
+                            let done = if fs::rename(&from, &to).is_ok() { Done { made: vec![to], ..Default::default() } } else { Done { refused: Some("gone".into()), ..Default::default() } };
+                            w.app.rename_ended(id, &done);
+                            w.run(Cmd::Reload);
+                        }
+                        1 => {
+                            said.push("the job is refused");
+                            w.app.rename_ended(id, &Done { refused: Some("no".into()), ..Default::default() });
+                        }
+                        _ => {
+                            said.push("the job hangs");
+                            w.app.keys.standin.as_mut().unwrap().1.insert(0, (id, from, to));
+                            if let Some(clock) = w.app.keys.clock.as_mut() {
+                                clock.since = clock.since.checked_sub(Duration::from_secs(6)).unwrap();
+                            }
+                        }
+                    }
+                    step(&mut w, Vec::new());
+                }
+                14 => {
+                    // The item whose name the keys are for is removed from outside.
+                    let path = w.app.tabs.pane().entries().iter().map(|e| e.path.clone()).find(|path| Some(text_of(path)) == m.target && path.is_file());
+                    if let Some(path) = path {
+                        said.push("its item is removed");
+                        fs::remove_file(&path).unwrap();
+                        w.run(Cmd::Reload);
+                        m.target = None;
+                        step(&mut w, Vec::new());
+                    }
+                }
+                _ => {
+                    said.push("a click");
+                    m.naming = false;
+                    let row = rng.next(w.app.tabs.pane().entries().len().max(1));
+                    let name = w.app.tabs.pane().entries().get(row).map(|e| e.name.to_string_lossy().into_owned());
+                    let at = name.and_then(|name| w.labels.iter().find(|(label, _)| label.starts_with(&format!("{name}, "))).map(|(_, rect)| egui::pos2(rect.left() + 30.0, rect.center().y)));
+                    if let Some(at) = at {
+                        w.click_at(at, PointerButton::Primary, NONE);
+                    }
+                }
+            }
+            if w.app.sheet.is_some() {
+                return Err(format!("a sheet came after {said:?}"));
+            }
+        }
+        // What still waits ends well; then the jobs end.
+        while let Some((id, from, to)) = w.app.keys.standin.as_mut().and_then(|(_, waiting)| waiting.pop()) {
+            let done = if fs::rename(&from, &to).is_ok() { Done { made: vec![to], ..Default::default() } } else { Done { refused: Some("gone".into()), ..Default::default() } };
+            w.app.rename_ended(id, &done);
+        }
+        for _ in 0..400 {
+            w.draw(Vec::new(), NONE);
+            if w.app.running() == 0 || w.app.sheet.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if w.app.running() != 0 {
+            let jobs: Vec<String> = w.app.jobs.iter().map(|row| row.job.title.clone()).collect();
+            return Err(format!("a job that no name asked for runs or asks ({jobs:?}) after {said:?}"));
+        }
+        w.run(Cmd::Reload);
+        let trashed = super::super::trashed::held(&w);
+        if trashed != (0, 0) {
+            return Err(format!("something was trashed after {said:?}"));
+        }
+        let opened = opened.lock().unwrap().clone();
+        if !opened.is_empty() || w.app.tabs.len() != 1 || w.app.tabs.pane().place().folder() != Some(&w.home) {
+            return Err(format!("something was opened ({opened:?}, {}) after {said:?}", w.tabs()));
+        }
+        for item in fs::read_dir(&w.home).unwrap().flatten() {
+            let (path, name) = (item.path(), item.file_name().to_string_lossy().into_owned());
+            let text = text_of(&path);
+            // (Whatever else was done to the name in its field: the digits say for whom it was typed. A second new
+            // folder has a number of its own.)
+            let typed = if text == NEW { name.strip_prefix("New folder").unwrap_or(&name).trim_start_matches(" 2") } else { &name };
+            let digits: Vec<u8> = typed.bytes().filter(u8::is_ascii_digit).map(|d| d - b'0').collect();
+            let Some(&digit) = digits.first() else { continue };
+            if digits.iter().any(|other| *other != digit) {
+                return Err(format!("“{text}” is called “{name}”, which was typed for more than one name, after {said:?}"));
+            }
+            if m.strict && m.meant.get(&digit).cloned().flatten().as_deref() != Some(text.as_str()) {
+                return Err(format!("“{text}” is called “{name}”, which was typed for {:?}, after {said:?}", m.meant.get(&digit)));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn whatever_is_typed_for_names_nothing_else_comes_of_it() {
+        let failed: Vec<String> = std::thread::scope(|scope| {
+            let run = |seed: u64| std::panic::catch_unwind(|| chain(seed)).unwrap_or_else(|_| Err("it panicked".into())).err().map(|why| format!("chain {seed}: {why}"));
+            let parts: Vec<_> = (0..8u64).map(|part| scope.spawn(move || (0..60u64).filter_map(|n| run(part * 60 + n + 1)).collect::<Vec<_>>())).collect();
+            parts.into_iter().flat_map(|part| part.join().unwrap()).collect()
+        });
+        assert!(failed.is_empty(), "{} of 480 chains:\n{}", failed.len(), failed.join("\n"));
+    }
+}
