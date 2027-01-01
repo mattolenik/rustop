@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Vec2};
 use rustop_common::dialog::picture::{self, Tiles, fit};
 
-use crate::{thumbs, trash, worker};
+use crate::{svg, thumbs, trash, worker};
 
 /// So much of a text is shown.
 pub const TEXT: u64 = 256_000;
@@ -131,7 +131,7 @@ fn load(ctx: &egui::Context, path: &Path, room: Vec2, go_on: &dyn Fn() -> bool) 
     if !go_on() {
         return Ok(None);
     }
-    let image = picture::load(path, side)?;
+    let image = svg::load(path, side)?;
     Ok(Some(Look::Picture(size, Tiles::new(ctx, &image))))
 }
 

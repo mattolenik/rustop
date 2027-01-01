@@ -14,16 +14,14 @@ use std::time::{Duration, SystemTime};
 
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions, load::SizedTexture};
 use rustop_common::dialog::files::places::{NETWORK, mounts};
-use rustop_common::dialog::picture;
-
 use rustop_common::icons;
 
 use crate::entry::{Entry, Kind};
 use crate::settings::Settings;
-use crate::{apps, volumes};
+use crate::{apps, svg, volumes};
 
 /// How long a thumbnailer may take.
-const LIMIT: Duration = Duration::from_secs(10);
+const LIMIT: Duration = svg::LIMIT;
 /// What the file that a thumbnailer is to write is called, before a number and `.png`; and how old one is that was
 /// left behind: its window was closed, or the program killed, while the thumbnailer ran.
 const TEMP: &str = ".rustop-file-explorer-";
@@ -318,7 +316,8 @@ impl Maker {
         }
         let px = job.size.pixels();
         // A picture that makes the decoder panic must not cost the others theirs.
-        let load = |path: &Path| std::panic::catch_unwind(|| picture::load(path, px).ok()).ok().flatten();
+        // (An SVG is drawn by a child, which can do worse than panic.)
+        let load = |path: &Path| std::panic::catch_unwind(|| svg::load(path, px).ok()).ok().flatten();
         let image = ours.then(|| load(&job.path)).flatten().or_else(|| self.run(by?, &job.path, px, load));
         // If it was written to meanwhile, this is of neither.
         if fs::metadata(&real).is_ok_and(|now| (now.mtime(), now.len()) == (facts.mtime(), facts.len())) {
@@ -666,6 +665,26 @@ mod tests {
         picture(&t.0.join("big.png"), 300, Color32::RED);
         assert!(Maker { limit: 10, ..maker }.make(&job(t.0.join("big.png"), "image/png")).is_none());
         assert!(!t.0.join("cache/thumbnails/fail").exists(), "none of these is a failure");
+    }
+
+    #[test]
+    fn an_svg_is_drawn_by_a_child_and_one_without_end_costs_the_next_nothing() {
+        let t = dir("svg");
+        let maker = Maker { cache: t.0.join("cache"), limit: 1 << 20, thumbnailers: Vec::new() };
+        let svg = |inside: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">{inside}</svg>"#);
+        // 237 bytes of work without end, as a review found it; and a picture.
+        let never = t.file("never.svg", &svg(r#"<filter id="f"><feTurbulence baseFrequency="0.05" numOctaves="2000000000"/></filter><rect width="64" height="32" filter="url(#f)"/>"#));
+        let good = t.file("good.svg", &svg(r#"<rect width="64" height="32" fill="red"/>"#));
+        let begun = std::time::Instant::now();
+        assert!(maker.make(&job(never.clone(), "image/svg+xml")).is_none());
+        assert!(begun.elapsed() < LIMIT + Duration::from_secs(5), "{:?}", begun.elapsed());
+        // It is remembered, and not drawn again for as long as it is that file.
+        let again = std::time::Instant::now();
+        assert!(fail_file(&maker.cache, &uri(&never)).exists() && maker.make(&job(never, "image/svg+xml")).is_none());
+        assert!(again.elapsed() < Duration::from_secs(2), "{:?}", again.elapsed());
+        // The next one has its thumbnail, which is what the program itself would have drawn.
+        let image = maker.make(&job(good.clone(), "image/svg+xml")).unwrap();
+        assert!(image == icons::load(&good, 128).unwrap() && image[(64, 64)] == Color32::RED);
     }
 
     #[test]

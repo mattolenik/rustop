@@ -91,7 +91,7 @@ impl Tiles {
 }
 
 /// As `icons::load` tells them apart.
-fn is_svg(path: &Path) -> bool {
+pub fn is_svg(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "svg")
 }
 

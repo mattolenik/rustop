@@ -22,6 +22,7 @@ mod recent;
 mod request;
 mod rename;
 mod search;
+mod svg;
 mod trash;
 mod ui;
 mod watch;
@@ -89,13 +90,36 @@ fn come_forward() {
     }
 }
 
+/// Under `cargo test` the program that is started to draw an SVG is the tests' own, which has no `main` of this file:
+/// it looks at its arguments before the tests begin, as `main` does before anything else.
+#[cfg(test)]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static DRAWS_FIRST: extern "C" fn() = {
+    extern "C" fn first() {
+        use std::os::unix::ffi::OsStringExt;
+        // (Not `std::env::args_os`: this can run before the standard library has its arguments.)
+        let line = std::fs::read("/proc/self/cmdline").unwrap_or_default();
+        let args: Vec<_> = line.strip_suffix(&[0]).unwrap_or(&line).split(|byte| *byte == 0).skip(1).map(|arg| std::ffi::OsString::from_vec(arg.to_vec())).collect();
+        if let Some((side, path)) = args::draws(&args) {
+            svg::draw(&path, side)
+        }
+    }
+    first
+};
+
 fn main() -> eframe::Result {
+    // Started to draw an SVG for a window of the program, it does that and nothing of what follows.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some((side, path)) = args::draws(&args) {
+        svg::draw(&path, side)
+    }
     // Without this glibc raises the size from which it gives memory back at once with everything large that is freed,
     // and a huge folder's memory stays with the window long after it.
     // SAFETY: it takes no pointer, and no other thread runs yet.
     unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20) };
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
-    let mut launch = args::parse(std::env::args_os().skip(1), &cwd);
+    let mut launch = args::parse(args.into_iter(), &cwd);
 
     let (to, asked) = channel();
     // The window that is there is closing, and shows nothing more.
