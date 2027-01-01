@@ -110,7 +110,16 @@ impl Client {
     /// Sends and waits for the answer.
     fn send(&mut self, id: i64, chat: &str, body: &str) -> Result<String, String> {
         self.ask(Ask::Send { id, chat: chat.into(), body: body.into(), pictures: Vec::new() });
-        self.until("answer to a send", |c| c.answers.iter().any(|(i, _)| *i == id));
+        self.answer(id)
+    }
+
+    fn react(&mut self, id: i64, chat: &str, ts: i64, emoji: &str) -> Result<String, String> {
+        self.ask(Ask::React { id, chat: chat.into(), ts, emoji: emoji.into(), remove: false });
+        self.answer(id)
+    }
+
+    fn answer(&mut self, id: i64) -> Result<String, String> {
+        self.until("answer", |c| c.answers.iter().any(|(i, _)| *i == id));
         self.answers.iter().find(|(i, _)| *i == id).unwrap().1.clone()
     }
 
@@ -178,6 +187,13 @@ fn clients_get_the_log_then_every_change() {
     a.until("Dana listed by who she is", |c| c.directory.iter().any(|e| e.key == DANA));
     let nobody = a.send(12, "+15559999999", "anyone?").unwrap_err();
     assert_eq!(nobody, "+15559999999 isn't on Signal");
+
+    // A reaction is there when its answer is; a refused one leaves it as it was.
+    let ts = a.store.chat(ALEX).unwrap().messages[3].ts;
+    assert_eq!(a.react(13, ALEX, ts, "👍"), Ok(ALEX.into()));
+    assert_eq!(a.react(14, ALEX, ts, "💀"), Err("Failed to send reaction".into()));
+    let mine = wire::Tally { emoji: "👍".into(), who: vec!["You".into()], mine: true };
+    assert_eq!(a.store.tally(&a.store.chat(ALEX).unwrap().messages[3]), [mine]);
 
     // A client that connects now is sent all of it before the status, and the directory after.
     let mut b = Client::connect(&d);

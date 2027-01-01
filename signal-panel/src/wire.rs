@@ -6,7 +6,8 @@
 //! its conversations by applying that log. A log line is either the `params` of a
 //! `receive` notification, as signal-cli wrote it, or one of signald's own records:
 //! `{"sent": {"chat", "group", "ts", "body", "expiresInSeconds", "attachments"}}`,
-//! `{"read": {"chat", "ts"}}`, `{"names": {id: name}}`.
+//! `{"reacted": {"chat", "ts", "emoji", "remove"}}`, `{"read": {"chat", "ts"}}`,
+//! `{"names": {id: name}}`.
 //!
 //! A picture is not in the log: signal-cli saves it as a file, and an event names that file.
 //! signald saves a picture it sent beside those, and names it in `attachments` the same way.
@@ -27,9 +28,28 @@ pub struct Message {
     pub sender: String,
     /// The sender's profile name as the envelope gave it, for people not in the contacts.
     pub sender_name: String,
-    /// (who, emoji); who is empty for mine.
-    pub reactions: Vec<(String, String)>,
+    /// One a person at most, in the order they came.
+    pub reactions: Vec<Reaction>,
     pub images: Vec<Image>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Reaction {
+    /// Who reacted (their ACI, or their number without one); empty for mine.
+    pub who: String,
+    /// Their profile name as the envelope gave it, for people not in the contacts.
+    pub name: String,
+    pub emoji: String,
+}
+
+/// Everyone who reacted to a message with the same emoji.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tally {
+    pub emoji: String,
+    /// Their names, "You" for me.
+    pub who: Vec<String>,
+    /// Whether I am one of them.
+    pub mine: bool,
 }
 
 /// A picture in a message.
@@ -153,6 +173,9 @@ impl Store {
             self.insert(&s(sent, "chat"), sent["group"].as_bool().unwrap_or(false), "", m);
         }
 
+        let reacted = &rec["reacted"];
+        self.react(&s(reacted, "chat"), reacted["ts"].as_i64(), Reaction { emoji: s(reacted, "emoji"), ..Default::default() }, reacted["remove"] == true);
+
         let env = &rec["envelope"];
         let ts = env["timestamp"].as_i64().unwrap_or(0);
         let from = (id(env, "source"), s(env, "sourceName"));
@@ -186,12 +209,8 @@ impl Store {
         let who = author.map_or("", |a| a.0.as_str());
         let reaction = &d["reaction"];
         if reaction.is_object() {
-            if let Some(m) = self.find(key, reaction["targetSentTimestamp"].as_i64()) {
-                m.reactions.retain(|(w, _)| w != who);
-                if !reaction["isRemove"].as_bool().unwrap_or(false) {
-                    m.reactions.push((who.to_owned(), s(reaction, "emoji")));
-                }
-            }
+            let r = Reaction { who: who.to_owned(), name: author.map(|a| a.1.clone()).unwrap_or_default(), emoji: s(reaction, "emoji") };
+            self.react(key, reaction["targetSentTimestamp"].as_i64(), r, reaction["isRemove"] == true);
             return Vec::new();
         }
         let delete = &d["remoteDelete"];
@@ -229,6 +248,16 @@ impl Store {
         };
         self.insert(key, group.is_some(), &hint, m);
         Vec::new()
+    }
+
+    /// A reaction takes the place of the one its author had on that message, or only takes
+    /// that one away.
+    fn react(&mut self, key: &str, target: Option<i64>, r: Reaction, remove: bool) {
+        let Some(m) = self.find(key, target) else { return };
+        m.reactions.retain(|old| old.who != r.who);
+        if !remove {
+            m.reactions.push(r);
+        }
     }
 
     /// An edit replaces the text of a message its own author (`who`, empty for me) wrote;
@@ -300,6 +329,30 @@ impl Store {
             None if m.sender_name.is_empty() => &m.sender,
             None => &m.sender_name,
         }
+    }
+
+    /// A message's reactions by emoji, in the order each first came.
+    pub fn tally(&self, m: &Message) -> Vec<Tally> {
+        // ❤ and ❤️ are one emoji: some clients leave out the variation selector.
+        let plain = |emoji: &str| emoji.replace('\u{fe0f}', "");
+        let mut tallies: Vec<Tally> = Vec::new();
+        for r in &m.reactions {
+            let mine = r.who.is_empty();
+            let name = match self.names.get(&r.who) {
+                _ if mine => "You",
+                Some(name) => name,
+                None if r.name.is_empty() => &r.who,
+                None => &r.name,
+            };
+            match tallies.iter_mut().find(|t| plain(&t.emoji) == plain(&r.emoji)) {
+                Some(t) => {
+                    t.who.push(name.to_owned());
+                    t.mine |= mine;
+                }
+                None => tallies.push(Tally { emoji: r.emoji.clone(), who: vec![name.to_owned()], mine }),
+            }
+        }
+        tallies
     }
 
     /// An empty store that keeps what the log doesn't hold, the timers signal-cli reported:
@@ -480,6 +533,17 @@ pub fn send_params(key: &str, group: bool, body: &str, pictures: &[String]) -> V
     params
 }
 
+/// `author` wrote the message that was sent at `ts`; `remove` takes the reaction back.
+pub fn reaction_params(key: &str, group: bool, author: &str, ts: i64, emoji: &str, remove: bool) -> Value {
+    let mut params = json!({ "emoji": emoji, "targetAuthor": author, "targetTimestamp": ts, "remove": remove });
+    if group {
+        params["groupId"] = json!(key);
+    } else {
+        params["recipient"] = json!([key]);
+    }
+    params
+}
+
 pub fn receipt_params(sender: &str, timestamps: &[i64]) -> Value {
     json!({ "recipient": sender, "targetTimestamp": timestamps, "type": "read" })
 }
@@ -642,6 +706,9 @@ pub enum Ask {
     /// Send `body` and `pictures` (files' absolute paths) to a conversation; the answer
     /// carries `id` back.
     Send { id: i64, chat: String, body: String, pictures: Vec<String> },
+    /// React to the message whose `Message::ts` is `ts`, in place of the reaction I have
+    /// there, or `remove` mine; the answer carries `id` back.
+    React { id: i64, chat: String, ts: i64, emoji: String, remove: bool },
     /// The conversation has been read up to its newest message.
     Read { chat: String },
 }
@@ -650,6 +717,7 @@ impl Ask {
     pub fn line(&self) -> String {
         match self {
             Ask::Send { id, chat, body, pictures } => json!({ "id": id, "send": { "chat": chat, "body": body, "pictures": pictures } }),
+            Ask::React { id, chat, ts, emoji, remove } => json!({ "id": id, "react": { "chat": chat, "ts": ts, "emoji": emoji, "remove": remove } }),
             Ask::Read { chat } => json!({ "read": { "chat": chat } }),
         }
         .to_string()
@@ -661,13 +729,18 @@ pub fn parse_ask(line: &str) -> Option<Ask> {
     if let Some(chat) = v["read"]["chat"].as_str() {
         return Some(Ask::Read { chat: chat.to_owned() });
     }
+    let id = v["id"].as_i64().unwrap_or(0);
+    let react = &v["react"];
+    if react.is_object() {
+        return Some(Ask::React { id, chat: react["chat"].as_str()?.to_owned(), ts: react["ts"].as_i64()?, emoji: react["emoji"].as_str()?.to_owned(), remove: react["remove"] == true });
+    }
     let send = &v["send"];
     let pictures = send["pictures"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_owned)).collect();
-    Some(Ask::Send { id: v["id"].as_i64().unwrap_or(0), chat: send["chat"].as_str()?.to_owned(), body: send["body"].as_str()?.to_owned(), pictures })
+    Some(Ask::Send { id, chat: send["chat"].as_str()?.to_owned(), body: send["body"].as_str()?.to_owned(), pictures })
 }
 
-/// The answer to an `Ask::Send`: the key of the conversation the message went to (not the
-/// one asked for when that was a number signald found the ACI of), or why it didn't go.
+/// The answer to an `Ask::Send` or `Ask::React`: the key of the conversation it went to (not
+/// the one asked for when that was a number signald found the ACI of), or why it didn't go.
 pub fn answer_line(id: i64, result: &Result<String, String>) -> String {
     match result {
         Ok(chat) => json!({ "id": id, "ok": true, "chat": chat }),
@@ -770,7 +843,7 @@ mod tests {
         assert_eq!(bodies(alex), [(false, "foobar"), (false, "fixed"), (true, "on my way"), (false, "see you\n[plan.pdf]")]);
         let photo = Image { id: "abc.png".into(), name: "photo.png".into(), size: [320.0, 240.0] };
         assert_eq!(alex.messages[3].images, [photo]);
-        assert_eq!(alex.messages[0].reactions, [(String::new(), "👍".to_owned())], "my reaction, synced");
+        assert_eq!(alex.messages[0].reactions, [Reaction { emoji: "👍".into(), ..Default::default() }], "my reaction, synced");
 
         let crew = st.chat(CREW).unwrap();
         assert!(crew.group);
@@ -825,6 +898,30 @@ mod tests {
         assert_eq!(st.name(st.chat("+15553334444").unwrap()), "Dana");
         assert_eq!(st.name(st.chat(CREW).unwrap()), "The Crew", "contacts and groups win over the messages");
         assert_eq!(st.learn(vec![(CREW.into(), "The Crew".into())]), None, "nothing new, nothing to log");
+    }
+
+    #[test]
+    fn reactions_are_tallied() {
+        let mut st = Store::default();
+        st.learn(vec![(SAM.into(), "Sam Lee".into())]);
+        st.apply(&json!({"envelope": {"sourceUuid": ALEX, "dataMessage": {"timestamp": 5, "message": "hi", "groupInfo": {"groupId": CREW}}}}));
+        let reaction = |who: &str, name: &str, emoji: &str| {
+            json!({"envelope": {"sourceUuid": who, "sourceName": name, "dataMessage": {"groupInfo": {"groupId": CREW}, "reaction": {"emoji": emoji, "targetSentTimestamp": 5}}}})
+        };
+        let mine = |emoji: &str, remove: bool| json!({"reacted": {"chat": CREW, "ts": 5, "emoji": emoji, "remove": remove}});
+        let tally = |st: &Store| st.tally(&st.chat(CREW).unwrap().messages[0]);
+        let hearts = Tally { emoji: "❤️".into(), who: vec!["Kim".into(), "Sam Lee".into()], mine: false };
+        let you = |emoji: &str| Tally { emoji: emoji.into(), who: vec!["You".into()], mine: true };
+
+        st.apply(&reaction("44444444-4444-4444-8444-444444444444", "Kim", "❤\u{fe0f}"));
+        st.apply(&reaction(SAM, "sam", "❤"));
+        st.apply(&mine("👍", false));
+        assert_eq!(tally(&st), [hearts.clone(), you("👍")]);
+        // One each: a new one replaces mine, and only mine is taken back.
+        st.apply(&mine("😂", false));
+        assert_eq!(tally(&st), [hearts.clone(), you("😂")]);
+        st.apply(&mine("😂", true));
+        assert_eq!(tally(&st), [hearts]);
     }
 
     #[test]
@@ -948,13 +1045,19 @@ mod tests {
         assert_eq!(send_params(ALEX, false, "-x\n\"y\"", &[]), json!({"recipient": [ALEX], "message": "-x\n\"y\""}));
         assert_eq!(send_params(ALEX, false, "", &["/tmp/a.png".into()]), json!({"recipient": [ALEX], "message": "", "attachments": ["/tmp/a.png"]}));
         assert_eq!(receipt_params(ALEX, &[1, 2]), json!({"recipient": ALEX, "targetTimestamp": [1, 2], "type": "read"}));
+        assert_eq!(reaction_params(CREW, true, SAM, 5, "👍", false), json!({"groupId": CREW, "emoji": "👍", "targetAuthor": SAM, "targetTimestamp": 5, "remove": false}));
+        assert_eq!(reaction_params(ALEX, false, "+15550000000", 5, "👍", true), json!({"recipient": [ALEX], "emoji": "👍", "targetAuthor": "+15550000000", "targetTimestamp": 5, "remove": true}));
         let v: Value = serde_json::from_str(&request("accounts", "listAccounts", None, json!({}))).unwrap();
         assert_eq!(v["params"], json!({}));
     }
 
     #[test]
     fn the_socket_lines_round_trip() {
-        for ask in [Ask::Send { id: 7, chat: CREW.into(), body: "hi\n\"there\"".into(), pictures: vec!["/tmp/a.png".into()] }, Ask::Read { chat: ALEX.into() }] {
+        for ask in [
+            Ask::Send { id: 7, chat: CREW.into(), body: "hi\n\"there\"".into(), pictures: vec!["/tmp/a.png".into()] },
+            Ask::React { id: 8, chat: ALEX.into(), ts: 5, emoji: "👍".into(), remove: true },
+            Ask::Read { chat: ALEX.into() },
+        ] {
             assert!(!ask.line().contains('\n'));
             assert_eq!(parse_ask(&ask.line()), Some(ask));
         }

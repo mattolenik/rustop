@@ -636,7 +636,7 @@ fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> Opti
     let body = [m.body.as_str()].into_iter().chain(named.iter().map(String::as_str)).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
     let sizes: Vec<Vec2> = drawn.iter().map(|i| picture_size(i, pics.peek(&i.id))).collect();
     let mut clicked = None;
-    let reactions: Vec<&str> = m.reactions.iter().map(|(_, emoji)| emoji.as_str()).collect();
+    let reactions: Vec<&str> = m.reactions.iter().map(|r| r.emoji.as_str()).collect();
     let foot = format!("{}  {}", wire::when(m.ts, true), reactions.join(" "));
     let foot = foot.trim_end();
     let width = |text: &str, size: f32| {

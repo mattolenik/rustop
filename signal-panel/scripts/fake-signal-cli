@@ -4,7 +4,7 @@
 Run the panel with SIGNAL_CLI pointing here and XDG_DATA_HOME at a scratch directory.
 It answers the requests signald makes and "receives" src/testdata/events.jsonl, moved
 to the last minutes, the first time it starts in that XDG_DATA_HOME: like the real one, it
-delivers a message once. A message "fail" is refused; SIGUSR1 delivers a new message from
+delivers a message once. A message "fail" and a reaction 💀 are refused; SIGUSR1 delivers a new message from
 Alex. Dana Kim is a contact known by number only, until getUserStatus is asked who she is;
 no other number is on Signal. Requests are echoed to stderr. The fixture's attachments (a
 picture and a PDF) are saved where signal-cli would put them.
@@ -70,9 +70,11 @@ def answer(req: dict):
         found.add(number)
         on_signal = number == DANA[0]
         return [{"recipient": number, "number": number, "uuid": DANA[1] if on_signal else None, "isRegistered": on_signal}]
-    if method == "send":
+    if method in ("send", "sendReaction"):
         if params.get("message") == "fail":
             raise ValueError("Failed to send message: the recipient is not registered")
+        if params.get("emoji") == "💀":
+            raise ValueError("Failed to send reaction")
         time.sleep(0.5)
         return {"timestamp": now(), "results": [{"type": "SUCCESS"}]}
     if method == "sendReceipt":

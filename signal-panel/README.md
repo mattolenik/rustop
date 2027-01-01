@@ -112,18 +112,20 @@ new ones alike.
 |---|---|
 | `{"envelope": {…}, "account": "…"}` | A record: the `params` of a signal-cli `receive` notification, as signal-cli wrote it |
 | `{"sent": {"chat", "group", "ts", "body", "expiresInSeconds", "attachments"}}` | A record: a message a client sent through signald. `attachments` is there when pictures went with it: `[{"contentType", "id", "width", "height"}]`, as signal-cli describes those of a message received, `id` being the copy's file name |
+| `{"reacted": {"chat", "ts", "emoji", "remove"}}` | A record: your reaction, made through signald, to the message sent at `ts`. It replaces the one you had there; with `remove` true it only takes that away |
 | `{"read": {"chat", "ts"}}` | A record: the conversation was read up to `ts` through signald |
 | `{"names": {"<id>": "<name>", …}}` | A record: names of people (by ACI and by number) and groups (by id) |
 | `{"status": "connecting"}` | signal-cli is starting |
 | `{"status": "connected"}` | signal-cli answers: sending and reading work |
 | `{"status": "failed", "detail": "…"}` | signal-cli isn't running, or has no account; signald keeps trying |
 | `{"directory": [{"key", "name", "group", "number"}, …]}` | Who a conversation can be started with, in full each time: the people signal-cli lists (not the blocked, the hidden or those who left Signal) and the groups you are in. `number` is empty for a group |
-| `{"id": 7, "ok": true, "chat": "<key>"}` | The answer to a `send`; its `sent` record came just before. `chat` is the conversation it went to |
-| `{"id": 7, "ok": false, "error": "…"}` | The send was refused, with signal-cli's reason |
+| `{"id": 7, "ok": true, "chat": "<key>"}` | The answer to a `send` or a `react`; its `sent` or `reacted` record came just before. `chat` is the conversation it went to |
+| `{"id": 7, "ok": false, "error": "…"}` | The `send` or `react` was refused: why, in signal-cli's words if it was the one to refuse |
 
 | A client sends | Does |
 |---|---|
 | `{"id": 7, "send": {"chat": "<key>", "body": "<text>", "pictures": ["<path>", …]}}` | Sends text to a conversation, an existing one or a first message to a key from the directory or to any number (`+` and digits). `pictures` (optional) are files to send with it, by absolute path: JPEG, PNG, WebP or GIF by their content, anything else is refused; `body` may then be empty. The files must stay until the answer. Answered once, with the `id` |
+| `{"id": 7, "react": {"chat": "<key>", "ts": 1700000000000, "emoji": "👍", "remove": false}}` | Reacts to the message with that `ts` in the conversation, in place of the reaction you have there; with `remove` true it takes yours back (`emoji` is then the one you have). Refused if there is no such message. Answered once, with the `id` |
 | `{"read": {"chat": "<key>"}}` | Marks the conversation read here and on your other devices, and sends read receipts. No answer: the `read` record follows. Ignored while signal-cli is away |
 
 A conversation's key is a group's id (base64), or the other person's ACI, or their number if
@@ -154,7 +156,7 @@ After installing a new signald: `systemctl --user restart signald`.
   shape, from its man page and the fields of its `Json*` records. The contact, group, account
   and error shapes are what signal-cli 0.14.10 answered on this machine.
 - `src/daemon.rs` drives signald's state by hand: the log, expiry, and a send (with a picture
-  too) and a read from request to answer.
+  too), a reaction and a read from request to answer.
 - `tests/signald.rs` starts the real `signald` with `scripts/fake-signal-cli` (python3) in
   scratch directories and talks to its socket: two clients, a message arriving, signal-cli
   killed and started again.
@@ -171,7 +173,7 @@ pkill -USR1 -f scripts/fake-signal-cli    # a message arrives
 ```
 
 The stand-in delivers the fixture's messages once per directory and refuses a message that
-says `fail`. For starting conversations its contacts include Dana Kim, known by number only,
+says `fail` and a reaction with 💀. For starting conversations its contacts include Dana Kim, known by number only,
 and a group with nothing said in it; no other number is on Signal. Never run a second real `signal-cli jsonRpc` beside signald's, and never start
 signald with the real signal-cli and a scratch `XDG_DATA_HOME`: the messages it receives would
 land in the scratch log and be missing from the real one. To ask the real signal-cli something

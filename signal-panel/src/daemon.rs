@@ -89,6 +89,8 @@ struct Inner {
     groups: Vec<Entry>,
     clients: Vec<(u64, UnixStream)>,
     pending: HashMap<u64, Pending>,
+    /// Reactions waiting for signal-cli (`react:<n>`): the client, its id, the record to log.
+    reacting: HashMap<u64, (u64, i64, Value)>,
     next: u64,
     /// Messages that arrived and haven't been announced yet, as (title, text).
     news: Vec<(String, String)>,
@@ -120,6 +122,7 @@ impl Inner {
             groups: Vec::new(),
             clients: Vec::new(),
             pending: HashMap::new(),
+            reacting: HashMap::new(),
             next: 0,
             news: Vec::new(),
         };
@@ -266,12 +269,15 @@ impl Inner {
         let _ = self.call("accounts", "listAccounts", json!({}));
     }
 
-    /// signal-cli is gone. Whether a message on its way went out is unknown.
+    /// signal-cli is gone. Whether a message or reaction on its way went out is unknown.
     fn stopped(&mut self, why: String) {
         self.rpc = None;
         self.account = None;
         for (_, p) in std::mem::take(&mut self.pending) {
             self.tell_one(p.client, &wire::answer_line(p.id, &Err("signal-cli stopped: check the phone before sending again".into())));
+        }
+        for (_, (client, id, _)) in std::mem::take(&mut self.reacting) {
+            self.refuse(client, id, "signal-cli stopped: check the phone before reacting again");
         }
         self.set_status(Status::Failed(why));
     }
@@ -318,7 +324,18 @@ impl Inner {
                 }
                 (id, result) => {
                     let Some((stage, n)) = id.split_once(':') else { return };
-                    let Some(p) = n.parse::<u64>().ok().and_then(|n| self.pending.remove(&n)) else { return };
+                    let Ok(n) = n.parse::<u64>() else { return };
+                    if let Some((client, id, rec)) = self.reacting.remove(&n) {
+                        return match result {
+                            Ok(_) => {
+                                let chat = rec["reacted"]["chat"].as_str().unwrap_or_default().to_owned();
+                                self.record(rec);
+                                self.tell_one(client, &wire::answer_line(id, &Ok(chat)));
+                            }
+                            Err(e) => self.refuse(client, id, &e),
+                        };
+                    }
+                    let Some(p) = self.pending.remove(&n) else { return };
                     match (stage, result) {
                         ("who", Ok(v)) => match wire::resolved(&v) {
                             Some(who) => {
@@ -384,6 +401,26 @@ impl Inner {
                 self.next += 1;
                 match self.call(&format!("who:{n}"), "getUserStatus", json!({ "recipient": [chat] })) {
                     Ok(()) => drop(self.pending.insert(n, Pending { client, id, chat, group: false, body, pictures })),
+                    Err(_) => self.refuse(client, id, "Not sent: signal-cli isn't running"),
+                }
+            }
+            Ask::React { id, chat, ts, emoji, remove } => {
+                let Some(account) = self.account.as_deref().filter(|_| self.status == Status::Connected) else {
+                    return self.refuse(client, id, "Not sent: signal-cli isn't running");
+                };
+                if emoji.trim().is_empty() {
+                    return self.refuse(client, id, "Not sent: nothing to send");
+                }
+                let Some((c, m)) = self.store.chat(&chat).and_then(|c| Some((c, c.messages.iter().find(|m| m.ts == ts)?))) else {
+                    return self.refuse(client, id, "Not sent: that message is gone");
+                };
+                let author = if m.outgoing { account } else { &m.sender };
+                let params = wire::reaction_params(&chat, c.group, author, ts, &emoji, remove);
+                let n = self.next;
+                self.next += 1;
+                let rec = json!({ "reacted": { "chat": chat, "ts": ts, "emoji": emoji, "remove": remove } });
+                match self.call(&format!("react:{n}"), "sendReaction", params) {
+                    Ok(()) => drop(self.reacting.insert(n, (client, id, rec))),
                     Err(_) => self.refuse(client, id, "Not sent: signal-cli isn't running"),
                 }
             }
@@ -813,6 +850,73 @@ mod tests {
             Told::Status(Status::Failed("signal-cli stopped".into())),
         ]);
         assert_eq!(bodies(&inner), ["hello", "hi"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_reaction_from_start_to_finish() {
+        use wire::Told;
+        const CREW: &str = "Y3Jldw==";
+        let dir = scratch("reaction");
+        let path = dir.join("log.jsonl");
+        let mut inner = Inner::open(path.clone(), dir.join("files"), 0).unwrap();
+        inner.record(json!({"envelope": {"sourceNumber": ALEX, "dataMessage": {"timestamp": 100, "message": "hello"}}}));
+        inner.record(json!({"sent": {"chat": CREW, "group": true, "ts": 200, "body": "hi all", "expiresInSeconds": 0}}));
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        inner.clients.push((1, ours));
+        let ask = |chat: &str, ts: i64, emoji: &str| Ask::React { id: 7, chat: chat.into(), ts, emoji: emoji.into(), remove: false };
+        let refused = |why: &str| [Told::Answer { id: 7, result: Err(why.into()) }];
+        let reacted = |chat: &str, ts: i64, emoji: &str| Told::Record(json!({"reacted": {"chat": chat, "ts": ts, "emoji": emoji, "remove": false}}));
+
+        inner.on_ask(1, ask(ALEX, 100, "👍"));
+        assert_eq!(told(&mut theirs), refused("Not sent: signal-cli isn't running"));
+
+        let pipe = Pipe::default();
+        inner.started(Box::new(pipe.clone()));
+        inner.on_signal_cli(r#"{"jsonrpc":"2.0","id":"accounts","result":[{"number":"+15550000000"}]}"#);
+        pipe.take();
+        told(&mut theirs);
+
+        // To Alex's message: logged and answered once signal-cli has sent it.
+        inner.on_ask(1, ask(ALEX, 100, "👍"));
+        let reqs = pipe.take();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0]["method"], "sendReaction");
+        assert_eq!(reqs[0]["params"], json!({"account": "+15550000000", "recipient": [ALEX], "emoji": "👍", "targetAuthor": ALEX, "targetTimestamp": 100, "remove": false}));
+        assert!(told(&mut theirs).is_empty(), "nothing until signal-cli answers");
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": reqs[0]["id"], "result": {"timestamp": 300}}).to_string());
+        assert_eq!(told(&mut theirs), [reacted(ALEX, 100, "👍"), Told::Answer { id: 7, result: Ok(ALEX.into()) }]);
+
+        // To my own, here in a group: its author is the account.
+        inner.on_ask(1, ask(CREW, 200, "😂"));
+        let req = pipe.take().remove(0);
+        assert_eq!(req["params"], json!({"account": "+15550000000", "groupId": CREW, "emoji": "😂", "targetAuthor": "+15550000000", "targetTimestamp": 200, "remove": false}));
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "result": {"timestamp": 301}}).to_string());
+        assert_eq!(told(&mut theirs), [reacted(CREW, 200, "😂"), Told::Answer { id: 7, result: Ok(CREW.into()) }]);
+
+        // Nothing to react to, or with.
+        inner.on_ask(1, ask(ALEX, 101, "👍"));
+        assert_eq!(told(&mut theirs), refused("Not sent: that message is gone"));
+        inner.on_ask(1, ask(ALEX, 100, ""));
+        assert_eq!(told(&mut theirs), refused("Not sent: nothing to send"));
+        assert!(pipe.take().is_empty());
+
+        // Refused by signal-cli, or cut off by its end: no record.
+        inner.on_ask(1, ask(ALEX, 100, "💀"));
+        let req = pipe.take().remove(0);
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "error": {"code": -1, "message": "Failed to send reaction"}}).to_string());
+        assert_eq!(told(&mut theirs), refused("Failed to send reaction"));
+        inner.on_ask(1, ask(ALEX, 100, "💀"));
+        inner.stopped("signal-cli stopped".into());
+        assert_eq!(told(&mut theirs), [
+            Told::Answer { id: 7, result: Err("signal-cli stopped: check the phone before reacting again".into()) },
+            Told::Status(Status::Failed("signal-cli stopped".into())),
+        ]);
+
+        let again = Inner::open(path, dir.join("files"), 0).unwrap();
+        for (chat, emoji) in [(ALEX, "👍"), (CREW, "😂")] {
+            assert_eq!(again.store.chat(chat).unwrap().messages[0].reactions, [wire::Reaction { emoji: emoji.into(), ..Default::default() }]);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
