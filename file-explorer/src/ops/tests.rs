@@ -20,7 +20,15 @@ impl Dir {
     }
 
     fn under(base: &Path, tag: &str) -> Dir {
-        let dir = base.join(format!("file-explorer-ops-{tag}-{}", std::process::id()));
+        let name = format!("file-explorer-ops-{tag}-");
+        // What a run that was killed left, which nothing in it could clear: of this test, and of a process that is gone.
+        for left in fs::read_dir(base).into_iter().flatten().flatten() {
+            let process = left.file_name().to_str().and_then(|left| left.strip_prefix(&name)?.parse::<u32>().ok());
+            if process.is_some_and(|id| !Path::new("/proc").join(id.to_string()).exists()) {
+                drop(Dir(left.path(), Env { trash: trash::Roots { home: left.path(), mountinfo: String::new() } }));
+            }
+        }
+        let dir = base.join(format!("{name}{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let dir = fs::canonicalize(dir).unwrap();
