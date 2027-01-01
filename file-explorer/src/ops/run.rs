@@ -894,7 +894,7 @@ impl Run<'_> {
                 },
                 Answer::Cancel => Ok(()),
                 _ => {
-                    run.skip(path, trash::NONE.into());
+                    run.skip(path, "its file system has no Trash".into());
                     Ok(())
                 }
             },

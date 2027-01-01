@@ -24,9 +24,6 @@ const INFO: &str = ".trashinfo";
 /// What is said of an item that is not in its trash as it was looked at.
 pub const GONE: &str = "it is no longer in the Trash";
 
-/// What is said of a thing for which there is no Trash.
-pub const NONE: &str = "its file system has no Trash";
-
 /// What is said of a folder of which some is deleted for good and some is left, the job having been stopped.
 pub const IN_PART: &str = "deleted in part";
 

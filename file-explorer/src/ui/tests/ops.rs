@@ -1020,7 +1020,7 @@ fn an_undo_that_is_given_up_is_still_to_be_undone() {
 }
 
 #[test]
-fn an_undo_of_which_everything_was_skipped_is_still_to_be_undone() {
+fn an_undo_of_which_everything_was_skipped_makes_way_and_one_that_is_cancelled_stays() {
     // SAFETY: only reads the process's own id.
     if unsafe { libc::geteuid() } == 0 {
         return; // root writes everywhere
@@ -1032,7 +1032,9 @@ fn an_undo_of_which_everything_was_skipped_is_still_to_be_undone() {
     select(&mut w, &["c.txt"]);
     w.run(Cmd::MoveToOther);
     ends(&mut w);
-    // It can't be taken out of the folder it is in now: asked about, and skipped.
+    w.app.start(Op::NewFolder(w.home.join("sub/made")));
+    ends(&mut w);
+    // It can't be taken out of the folder it is in now: asked about, and cancelled.
     let sub = w.home.join("sub");
     let may = |mode| fs::set_permissions(&sub, fs::Permissions::from_mode(mode)).unwrap();
     may(0o555);
