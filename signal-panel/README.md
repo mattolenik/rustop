@@ -29,7 +29,7 @@ starts. The log is plain text, readable by you only, like signal-cli's own keys 
   the sender or the group as its title, then the text, or `Photo`. That includes muted
   conversations and the one the panel is showing. There is no unread count on the bar.
 - Shown: text, pictures (JPEG, PNG, WebP, and the first frame of a GIF), edits, deletions,
-  reactions, and what you sent from other devices. A click on a picture opens it whole with
+  reactions with who made them, and what you sent from other devices. A click on a picture opens it whole with
   `xdg-open`. Other attachments and stickers appear as `[plan.pdf]` or `[sticker]`, and so
   does a view-once picture, and a picture from before signald downloaded them. Receipts,
   typing, stories, calls, polls and group changes are not shown.
@@ -59,6 +59,15 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
   conversation begins with the first message sent.
 - Enter sends the reply. The text stays in the field until signald says it went out; a
   refused send shows signal-cli's reason and keeps the text.
+- Reactions are chips under a message, one for each emoji, with a count when several people
+  made it. Yours has an outline in the accent colour, and hovering a chip names who reacted. To
+  react, point at a message (or press Tab until it shows) and click the smiley beside it: pick
+  one of the six common emoji, or search all of them by name or GitHub shortcode (Enter takes
+  the first). Clicking someone else's chip adds the same one. You have one reaction a message: a
+  new one replaces it, and clicking your own chip, or picking the same emoji again, takes it
+  back. The chips change once signal-cli has sent it; a refusal shows above the reply field.
+- Emoji are drawn in one colour. One the font lacks is a dot: the list has its name, and so
+  has the chip when hovered. Skin tones aren't offered, and one someone else used isn't shown.
 - A picture goes with a message in two ways. `+` beside the reply field opens a file
   picker (`zenity --file-selection`: [rustop-dialog](../dialog/README.md)'s when the bar opened the
   panel and the shims are installed, else the real zenity's, which is the portal's), starting in
@@ -69,13 +78,14 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
 - The picture is shown small above the reply field, and Enter sends it, with the text as its
   caption or alone. × beside it, or Escape, drops it. One picture a message; JPEG, PNG, WebP
   or GIF, and a file that isn't one is refused by name.
-- Escape goes back one step: typed text and a pasted picture, then the conversation or the
+- Escape goes back one step: the emoji picker, typed text and a pasted picture, then the conversation or the
   new-message view, then the window.
 - The buttons at the top right: × closes; Detach turns the popup into a tiled column at the
   edge of the workspace (`scripts/signal-panel-detach`). It is one-way, and a detached window closes
   from × only: Escape stops at the list and a click elsewhere leaves it open.
-- Clicking elsewhere closes it when sway focuses on click, except while a reply or a new-message search is typed, a
-picture is attached, the file browser is open, or a message is being sent.
+- Clicking elsewhere closes it when sway focuses on click, except while
+  a reply, a new-message search or an emoji search is typed, a picture is attached, the file
+  browser is open, or a message or a reaction is being sent.
 - Without signald it says so, and connects by itself once signald is there.
 
 ## signald

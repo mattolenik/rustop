@@ -338,13 +338,11 @@ impl Store {
 
     /// A message's reactions by emoji, in the order each first came.
     pub fn tally(&self, m: &Message) -> Vec<Tally> {
-        // ❤ and ❤️ are one emoji: some clients leave out the variation selector.
-        let plain = |emoji: &str| emoji.replace('\u{fe0f}', "");
         let mut tallies: Vec<Tally> = Vec::new();
         for r in &m.reactions {
             let mine = r.who.is_empty();
             let name = if mine { "You" } else { self.person(&r.who, &r.name) };
-            match tallies.iter_mut().find(|t| plain(&t.emoji) == plain(&r.emoji)) {
+            match tallies.iter_mut().find(|t| same_emoji(&t.emoji, &r.emoji)) {
                 Some(t) => {
                     t.who.push(name.to_owned());
                     t.mine |= mine;
@@ -391,6 +389,12 @@ impl Store {
         self.apply(&rec);
         Some(rec)
     }
+}
+
+/// Whether two emoji are one: ❤ and ❤️ are, as some clients leave out the variation selector.
+pub fn same_emoji(a: &str, b: &str) -> bool {
+    let plain = |c: &char| *c != '\u{fe0f}';
+    a.chars().filter(plain).eq(b.chars().filter(plain))
 }
 
 /// When a log record's message disappears, in ms; None if it never does. Once past, the

@@ -1104,7 +1104,10 @@ that shows what it has.
 - `+` beside the title, or Ctrl+N in the list, starts a new conversation with a person or group
   signal-cli knows, found by name or number, or with any number typed in full with its `+` and
   country code.
-- Text, pictures, edits, deletions and reactions are shown; a click on a picture opens it
+- Reactions show under a message, with who made them on hover. The smiley beside a message adds
+  yours, from six common emoji or a search over all of them; a new one replaces it, and a click
+  on your own takes it back. Emoji are in one colour, and skin tones aren't offered.
+- Text, pictures, edits and deletions are shown; a click on a picture opens it
   whole, and one on a web link opens it, through the desktop portal. Other attachments are named, not shown, and `signald` deletes their files: open those on the phone.
 - signal-cli keeps no history, so `signald` keeps its own, from the day it first ran. It
   receives messages whether or not the popup is open, so the popup opens at once with

@@ -1,8 +1,8 @@
 use crate::pictures::{self, Pic, Pics};
 use crate::worker::{self, Reply, Req};
-use rustop_common::{dialog::markup, links};
+use rustop_common::{dialog::markup, emoji, links};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, Vec2, vec2};
-use signal_panel::wire::{self, Chat, Entry, Image, Message, Status, Store};
+use signal_panel::wire::{self, Chat, Entry, Image, Message, Status, Store, Tally};
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -23,6 +23,15 @@ const ATTACHED_H: f32 = 64.0;
 // shortcut: a conversation shows its newest messages only, all laid out on every frame;
 // lay out just the visible ones (and load older on scroll) if more are wanted.
 const SHOWN: usize = 200;
+/// The button that opens the picker, a square beside the bubble.
+const REACT: f32 = 24.0;
+/// Stands in for an emoji that egui has no glyph for.
+const NO_GLYPH: &str = "•";
+const COMMON: [&str; 6] = ["❤️", "👍", "👎", "😂", "😮", "😢"];
+const PICKER_W: f32 = 284.0;
+/// A row of the picker's results, and how tall the list of them is.
+const EMOJI_H: f32 = 26.0;
+const EMOJIS_H: f32 = 7.0 * EMOJI_H;
 pub const WIDTH: f32 = 380.0;
 /// The sway rule's height is `HEIGHT` plus the border's 3 px.
 pub const HEIGHT: f32 = 520.0;
@@ -51,6 +60,10 @@ pub struct App {
     /// The key of the conversation a message is on its way out to.
     sending: Option<String>,
     send_error: Option<String>,
+    /// The emoji picker, while it is open.
+    reacting: Option<Picker>,
+    /// Reactions on their way out.
+    unanswered: usize,
     /// Links the portal has not answered for yet: it may be asking with which program.
     opening: usize,
     /// Who a conversation can be started with, from signald.
@@ -69,12 +82,36 @@ pub struct App {
     detached: Cell<bool>,
 }
 
+/// The emoji picker for one message.
+struct Picker {
+    /// The message's `ts`.
+    ts: i64,
+    text: String,
+    /// What `text` finds, searched for only when it changes.
+    found: Vec<&'static str>,
+}
+
+impl Picker {
+    fn new(ts: i64) -> Picker {
+        Picker { ts, text: String::new(), found: find("") }
+    }
+}
+
+fn find(text: &str) -> Vec<&'static str> {
+    emoji::search(text, &|_| 0).into_iter().map(|(e, _)| e).collect()
+}
+
+/// Whether picking `emoji` takes my reaction back: it is the one I have there.
+fn toggle(tallies: &[Tally], emoji: &str) -> bool {
+    tallies.iter().any(|t| t.mine && wire::same_emoji(&t.emoji, emoji))
+}
+
 /// The open conversation as one frame draws it.
 struct View {
     key: String,
     name: String,
-    /// The newest `SHOWN`, each with the name to put over it (empty: none).
-    messages: Vec<(Message, String)>,
+    /// The newest `SHOWN`, each with the name to put over it (empty: none) and its reactions.
+    messages: Vec<(Message, String, Vec<Tally>)>,
 }
 
 impl App {
@@ -95,6 +132,8 @@ impl App {
             pastes: 0,
             sending: None,
             send_error: None,
+            reacting: None,
+            unanswered: 0,
             opening: 0,
             directory: Vec::new(),
             picking: None,
@@ -132,7 +171,7 @@ impl App {
         };
         let tail = &c.messages[c.messages.len().saturating_sub(SHOWN)..];
         let label = |m: &Message| if c.group && !m.outgoing { store.sender_name(m).to_owned() } else { String::new() };
-        Some(View { key: c.key.clone(), name: store.name(c).to_owned(), messages: tail.iter().map(|m| (m.clone(), label(m))).collect() })
+        Some(View { key: c.key.clone(), name: store.name(c).to_owned(), messages: tail.iter().map(|m| (m.clone(), label(m), store.tally(m))).collect() })
     }
 
     /// Drops the picture waiting to be sent, and its file if that was pasted.
@@ -177,8 +216,11 @@ impl App {
         match r {
             Reply::Loaded(store) => self.store = Some(store),
             Reply::Status(status) => {
-                // signald went away with a message on its way: whether it went out is unknown.
-                // (When only signal-cli stops, signald answers the send itself.)
+                // signald went away with something on its way: whether it went out is unknown.
+                // (When only signal-cli stops, signald answers the request itself.)
+                if status.is_err() && std::mem::take(&mut self.unanswered) > 0 {
+                    self.send_error = Some("signald stopped: check the phone before reacting again".into());
+                }
                 if status.is_err() && self.sending.take().is_some() {
                     self.send_error = Some("signald stopped: check the phone before sending again".into());
                 }
@@ -207,6 +249,13 @@ impl App {
                     Err(e) => self.send_error = Some(e),
                 }
             }
+            Reply::Reacted(res) => {
+                // One that couldn't be written is answered after signald's end has zeroed the count.
+                self.unanswered = self.unanswered.saturating_sub(1);
+                if let Err(e) = res {
+                    self.send_error = Some(e);
+                }
+            }
             Reply::Opened(res) => {
                 self.opening -= 1;
                 if let Err(e) = res {
@@ -232,7 +281,7 @@ impl App {
     /// Closes after focus is lost, but only when sway focuses on click (see `rustop_common::Focus`)
     /// and nothing typed or being sent would be lost.
     fn tick(&mut self, ctx: &egui::Context) {
-        let keep = self.detached.get() || self.opening > 0 || self.sending.is_some() || !self.draft.is_empty() || self.attached.is_some() || self.browsing || self.picking.as_ref().is_some_and(|t| !t.is_empty());
+        let keep = self.detached.get() || self.opening > 0 || self.unanswered > 0 || self.reacting.as_ref().is_some_and(|p| !p.text.is_empty()) || self.sending.is_some() || !self.draft.is_empty() || self.attached.is_some() || self.browsing || self.picking.as_ref().is_some_and(|t| !t.is_empty());
         self.focus.tick(ctx, keep);
     }
 
@@ -251,10 +300,12 @@ impl App {
         }
     }
 
-    /// Escape goes back one level: typed text and a pasted picture, then the conversation or
+    /// Escape goes back one level: the emoji picker, typed text and a pasted picture, then the conversation or
     /// the new-message view, then the window.
     fn escape(&mut self, ctx: &egui::Context) {
-        if self.sending.is_some() {
+        if self.reacting.take().is_some() {
+            self.focus_input = true;
+        } else if self.sending.is_some() {
             // Stay to show whether the message went out.
         } else if let Some(text) = &mut self.picking {
             if text.is_empty() {
@@ -377,22 +428,102 @@ impl App {
             if let Some(e) = self.send_error.as_deref().or(self.trouble()) {
                 ui.add(Label::new(RichText::new(e).size(12.5).color(rustop_common::cur().error)).wrap());
             }
+            // Where the picker's button is, while it is open.
+            let mut anchor = None;
             egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    for (m, sender) in &v.messages {
-                        match bubble(ui, m, sender, &mut self.pics) {
+                    for (m, sender, tallies) in &v.messages {
+                        let is_open = |p: &Option<Picker>| p.as_ref().is_some_and(|p| p.ts == m.ts);
+                        let (connected, open) = (self.connected(), is_open(&self.reacting));
+                        // An id of its own, or a chip that comes or goes would change those below it.
+                        let (clicked, button) = ui.push_id((m.ts, &m.sender), |ui| message(ui, m, sender, tallies, &mut self.pics, connected, open)).inner;
+                        match clicked {
                             Some(Clicked::Picture(name)) => self.send_error = view_picture(&name).err(),
                             Some(Clicked::Link(url)) => {
                                 self.send_error = None;
                                 self.opening += 1;
                                 let _ = self.tx.send(Req::Open(url));
                             }
+                            Some(Clicked::Chip(emoji)) => self.react(v, m.ts, &emoji),
+                            Some(Clicked::React) => {
+                                self.reacting = (!open).then(|| Picker::new(m.ts));
+                                self.focus_input = true;
+                            }
                             None => {}
+                        }
+                        if is_open(&self.reacting) {
+                            anchor = button;
                         }
                     }
                 });
             });
+            self.picker(ui, v, anchor);
         });
+    }
+
+    /// Reacts to the message `ts` with `emoji`, or takes that back if it is what I have there.
+    fn react(&mut self, v: &View, ts: i64, emoji: &str) {
+        let remove = v.messages.iter().any(|(m, _, tallies)| m.ts == ts && toggle(tallies, emoji));
+        self.send_error = None;
+        self.unanswered += 1;
+        let _ = self.tx.send(Req::React { key: v.key.clone(), ts, emoji: emoji.to_owned(), remove });
+    }
+
+    /// The emoji picker at its button: the common ones, and a search over all of them. Enter
+    /// takes the first. Without the button the message is gone, or signal-cli, and it closes.
+    fn picker(&mut self, ui: &mut egui::Ui, v: &View, anchor: Option<egui::Rect>) {
+        let (Some(mut p), Some(mut anchor)) = (self.reacting.take(), anchor) else { return };
+        // Started where its width fits: egui then only chooses between below and above, and
+        // doesn't cover the button.
+        anchor.min.x = anchor.min.x.min(ui.ctx().content_rect().right() - MARGIN - PICKER_W).max(MARGIN);
+        let t = rustop_common::cur();
+        let mut chosen = None;
+        let popup = egui::Popup::new(egui::Id::unique(("react", p.ts)), ui.ctx().clone(), anchor, ui.layer_id()).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let popup = popup.width(PICKER_W).show(|ui| {
+            ui.set_width(PICKER_W - ui.spacing().window_margin.sum().x);
+            ui.spacing_mut().item_spacing.y = GAP;
+            ui.columns(COMMON.len(), |columns| {
+                for (ui, e) in columns.iter_mut().zip(COMMON) {
+                    let resp = ui.add_sized(vec2(ui.available_width(), 32.0), egui::Button::new(RichText::new(e).size(22.0)));
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, emoji::name(e)));
+                    if resp.on_hover_text(emoji::name(e)).clicked() {
+                        chosen = Some(e);
+                    }
+                }
+            });
+            // At rest a field has a button's fill; the outline tells them apart.
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, t.raised);
+            let resp = ui.add(egui::TextEdit::singleline(&mut p.text).hint_text("Search emoji").desired_width(f32::INFINITY));
+            if resp.changed() {
+                p.found = find(&p.text);
+            }
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if enter {
+                chosen = p.found.first().copied();
+            }
+            if self.focus_input || enter {
+                resp.request_focus();
+                self.focus_input = false;
+            }
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // Another search starts at its first result.
+            egui::ScrollArea::vertical().id_salt(&p.text).max_height(EMOJIS_H).min_scrolled_height(EMOJIS_H).auto_shrink(false).show_rows(ui, EMOJI_H, p.found.len().max(1), |ui, rows| {
+                if p.found.is_empty() {
+                    ui.label(RichText::new("No emoji by that name").color(t.dim));
+                }
+                for e in p.found.get(rows).unwrap_or_default() {
+                    if emoji_row(ui, e).clicked() {
+                        chosen = Some(e);
+                    }
+                }
+            });
+        });
+        if let Some(e) = chosen {
+            self.react(v, p.ts, e);
+            self.focus_input = true;
+        } else if popup.is_some_and(|popup| !popup.response.should_close()) {
+            self.reacting = Some(p);
+        }
     }
 
     /// The picture that goes out with the next message, small, and a button to drop it.
@@ -465,7 +596,8 @@ impl App {
                 let _ = self.tx.send(Req::Send { key: v.key.clone(), body: self.draft.clone(), pictures });
             }
         }
-        if self.focus_input && ready {
+        // While the picker is open the keys are its search field's.
+        if self.focus_input && ready && self.reacting.is_none() {
             resp.request_focus();
             self.focus_input = false;
         }
@@ -477,7 +609,7 @@ impl eframe::App for App {
         i.max_texture_side = Some(2048);
         // A picture pasted into a conversation is attached, not typed. The clipboard is read
         // again off this thread (`worker::paste_picture` says why).
-        if self.open.is_some() && self.picking.is_none() {
+        if self.open.is_some() && self.picking.is_none() && self.reacting.is_none() {
             i.events.retain(|e| {
                 let text = match e {
                     egui::Event::PasteImage(_) => "",
@@ -522,6 +654,7 @@ impl eframe::App for App {
                     Some(v) => self.chat(ui, &v),
                     None => {
                         self.open = None;
+                        self.reacting = None;
                         self.pics.clear();
                         self.list(ui);
                     }
@@ -559,6 +692,27 @@ fn entry_row(ui: &mut egui::Ui, name: &str, detail: &str) -> egui::Response {
         rustop_common::clipped(ui, egui::pos2(x, rect.top() + 14.0), width, name, 14.5, t.text);
         rustop_common::clipped(ui, egui::pos2(x, rect.bottom() - 13.0), width, detail, 12.5, t.on(fill, t.dim));
     }
+    resp
+}
+
+/// Whether egui has a glyph for every part of `e`.
+fn has_glyphs(ui: &egui::Ui, e: &str) -> bool {
+    let font = FontId::proportional(14.5);
+    emoji::drawable(e, |c| ui.fonts_mut(|f| f.has_glyph(&font, c)))
+}
+
+/// One emoji in the picker: the glyph and its name.
+fn emoji_row(ui: &mut egui::Ui, e: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), EMOJI_H), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, emoji::name(e)));
+    let t = rustop_common::cur();
+    if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(rect, 6.0, t.surface);
+    }
+    let glyph = if has_glyphs(ui, e) { e } else { NO_GLYPH };
+    ui.painter().text(egui::pos2(rect.left() + 22.0, rect.center().y), Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), t.text);
+    let x = rect.left() + 46.0;
+    rustop_common::clipped(ui, egui::pos2(x, rect.center().y), rect.right() - 6.0 - x, emoji::name(e), 13.5, t.text);
     resp
 }
 
@@ -623,11 +777,93 @@ enum Clicked {
     /// Its id.
     Picture(String),
     Link(String),
+    /// A reaction's emoji.
+    Chip(String),
+    /// The button for the picker.
+    React,
 }
 
-/// One message: mine on the right, theirs on the left under `sender` (in a group), with
-/// the reactions it got after the time. Returns the picture or link in it that was clicked.
-fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> Option<Clicked> {
+/// One message with its reactions, and the button for the picker beside it. Returns what was
+/// clicked, and where the button is (None while not `connected`).
+fn message(ui: &mut egui::Ui, m: &Message, sender: &str, tallies: &[Tally], pics: &mut Pics, connected: bool, open: bool) -> (Option<Clicked>, Option<egui::Rect>) {
+    ui.spacing_mut().item_spacing.y = 3.0;
+    let (mut clicked, bubble) = bubble(ui, m, sender, pics);
+    if !tallies.is_empty() && let Some(emoji) = chips(ui, m.outgoing, tallies, connected) {
+        clicked = Some(Clicked::Chip(emoji));
+    }
+    if !connected {
+        return (clicked, None);
+    }
+    // On no layout: shown or not, nothing moves.
+    let side = if m.outgoing { bubble.left() - 4.0 - REACT } else { bubble.right() + 4.0 };
+    let rect = egui::Rect::from_min_size(egui::pos2(side, bubble.center().y - REACT / 2.0), Vec2::splat(REACT));
+    let resp = ui.interact(rect, ui.scope_id().with("react"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "React"));
+    let row = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), ui.min_rect().y_range());
+    if ui.rect_contains_pointer(row) || resp.has_focus() || open {
+        let look = ui.style().interact_selectable(&resp, open);
+        ui.painter().rect(rect, 5.0, look.weak_bg_fill, look.bg_stroke, egui::StrokeKind::Inside);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "☺", FontId::proportional(15.0), rustop_common::cur().text);
+    }
+    if resp.gained_focus() {
+        resp.scroll_to_me(None);
+    }
+    if resp.on_hover_text("React").clicked() {
+        clicked = Some(Clicked::React);
+    }
+    (clicked, Some(rect))
+}
+
+/// A message's reactions under its bubble, one chip an emoji. Returns the emoji clicked.
+fn chips(ui: &mut egui::Ui, outgoing: bool, tallies: &[Tally], connected: bool) -> Option<String> {
+    const SIZE: f32 = 14.0;
+    const ROUND: f32 = 9.0;
+    let t = rustop_common::cur();
+    ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+    ui.spacing_mut().button_padding = vec2(7.0, 1.0);
+    // Without its skin tone, or in the parts it is joined from, an emoji still says what it is;
+    // the box egui draws for a glyph it lacks doesn't.
+    let parts: Vec<String> = tallies.iter().map(|tally| tally.emoji.replace(|c| matches!(c, '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}'), "")).collect();
+    let drawn: Vec<bool> = parts.iter().map(|parts| has_glyphs(ui, parts)).collect();
+    let texts: Vec<String> = tallies
+        .iter()
+        .zip(parts.iter().zip(&drawn))
+        .map(|(tally, (parts, drawn))| {
+            let glyph = if *drawn { parts } else { NO_GLYPH };
+            if tally.who.len() > 1 { format!("{glyph} {}", tally.who.len()) } else { glyph.to_owned() }
+        })
+        .collect();
+    // Measured first, as the bubble is: on the right the row has to know where to start.
+    let chip = |text: &String| ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), FontId::proportional(SIZE), t.text)).size().x + 2.0 * 7.0 + 4.0;
+    let width = (texts.iter().map(chip).sum::<f32>() - 4.0).ceil().min(BUBBLE);
+    let mut clicked = None;
+    ui.horizontal_top(|ui| {
+        if outgoing {
+            ui.add_space((ui.available_width() - width).max(0.0));
+        }
+        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
+            for ((tally, text), drawn) in tallies.iter().zip(texts).zip(drawn) {
+                let button = egui::Button::new(RichText::new(text).size(SIZE)).corner_radius(ROUND);
+                let (names, name) = (tally.who.join("\n"), emoji::name(&tally.emoji));
+                let tip = if drawn { names } else { format!("{name}\n{names}") };
+                let resp = ui.add_enabled(connected, button).on_hover_text(&tip).on_disabled_hover_text(&tip);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, connected, format!("{name}: {}", tally.who.join(", "))));
+                // Painted over it: as the button's own it would make the chip larger.
+                if tally.mine {
+                    ui.painter().rect_stroke(resp.rect, ROUND, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+                }
+                if resp.clicked() {
+                    clicked = Some(tally.emoji.clone());
+                }
+            }
+        });
+    });
+    clicked
+}
+
+/// A message's bubble: mine on the right, theirs on the left under `sender` (in a group).
+/// Returns the picture or link in it that was clicked, and where the bubble is.
+fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> (Option<Clicked>, egui::Rect) {
     const PAD: i8 = 9;
     let t = rustop_common::cur();
     // A picture that can't be read is named after the text, as other attachments are.
@@ -636,9 +872,7 @@ fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> Opti
     let body = [m.body.as_str()].into_iter().chain(named.iter().map(String::as_str)).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
     let sizes: Vec<Vec2> = drawn.iter().map(|i| picture_size(i, pics.peek(&i.id))).collect();
     let mut clicked = None;
-    let reactions: Vec<&str> = m.reactions.iter().map(|r| r.emoji.as_str()).collect();
-    let foot = format!("{}  {}", wire::when(m.ts, true), reactions.join(" "));
-    let foot = foot.trim_end();
+    let foot = wire::when(m.ts, true);
     let width = |text: &str, size: f32| {
         ui.fonts_mut(|f| f.layout(text.to_owned(), FontId::proportional(size), t.text, BUBBLE)).size().x
     };
@@ -646,8 +880,8 @@ fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> Opti
     let body = links::spans(&body, t.on(fill, t.accent));
     // Measured first: a bubble on the right has to know its width to start there.
     let body_width = ui.fonts_mut(|f| f.layout_job(markup::job(&body, 13.5, t.text, BUBBLE))).size().x;
-    let inner = sizes.iter().map(|size| size.x).fold(body_width.max(width(foot, 10.5)).max(width(sender, 11.5)), f32::max);
-    ui.horizontal(|ui| {
+    let inner = sizes.iter().map(|size| size.x).fold(body_width.max(width(&foot, 10.5)).max(width(sender, 11.5)), f32::max);
+    let rect = ui.horizontal(|ui| {
         if m.outgoing {
             ui.add_space((ui.available_width() - inner - 2.0 * f32::from(PAD)).max(0.0));
         }
@@ -677,7 +911,22 @@ fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> Opti
                 }
                 ui.label(RichText::new(foot).size(10.5).color(t.on(fill, t.dim)));
             });
-        });
-    });
-    clicked
+        }).response.rect
+    }).inner;
+    (clicked, rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picking_my_own_reaction_removes_it() {
+        let tally = |emoji: &str, mine| Tally { emoji: emoji.into(), who: vec!["A name".into()], mine };
+        let tallies = [tally("❤️", true), tally("👍", false)];
+        assert!(toggle(&tallies, "❤️"));
+        assert!(toggle(&tallies, "❤"), "the variation selector makes no difference");
+        assert!(!toggle(&tallies, "👍"), "someone else's");
+        assert!(!toggle(&tallies, "😂"));
+    }
 }

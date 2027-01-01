@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,6 +22,8 @@ const RETRY: Duration = Duration::from_secs(2);
 pub enum Req {
     /// `pictures` are files' paths.
     Send { key: String, body: String, pictures: Vec<String> },
+    /// React to the message `ts` of the conversation, or `remove` my reaction there.
+    React { key: String, ts: i64, emoji: String, remove: bool },
     /// Save the clipboard's picture as the file `to`. `text` is what the paste gave as
     /// text, to hand back if there is no picture after all.
     Paste { to: PathBuf, text: String },
@@ -45,6 +48,8 @@ pub enum Reply {
     Directory(Vec<Entry>),
     /// The key of the conversation the message went to, or why it didn't go.
     Sent(Result<String, String>),
+    /// The reaction went out, or why it didn't.
+    Reacted(Result<(), String>),
     /// The file the clipboard's picture is in now, or (Err) the text that was pasted.
     Pasted(Result<PathBuf, String>),
     /// The file chosen in the file browser (None: it was closed without one), or why it
@@ -81,20 +86,34 @@ fn paste_picture(to: &Path) -> bool {
     ok
 }
 
+/// The answer to the request `id`: to the message on its way (there is one at most, `last_send`
+/// the newest), else to a reaction.
+fn answer(id: i64, last_send: i64, result: Result<String, String>) -> Reply {
+    if id == last_send { Reply::Sent(result) } else { Reply::Reacted(result.map(drop)) }
+}
+
 pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
     let (req_tx, req_rx) = std::sync::mpsc::channel::<Req>();
     let (reply_tx, reply_rx) = std::sync::mpsc::channel();
     // The connection while there is one, for the writer.
     let link: Arc<Mutex<Option<UnixStream>>> = Arc::default();
 
-    let (replies, repaint, writer_link) = (reply_tx.clone(), ctx.clone(), Arc::clone(&link));
+    // The id of the newest send, for the reader to know its answer by.
+    let last_send: Arc<AtomicI64> = Arc::default();
+
+    let (replies, repaint, writer_link, sends) = (reply_tx.clone(), ctx.clone(), Arc::clone(&link), Arc::clone(&last_send));
     std::thread::spawn(move || {
         let mut id = 0;
         for req in req_rx {
-            let (ask, is_send) = match req {
+            let (ask, answered) = match req {
                 Req::Send { key, body, pictures } => {
                     id += 1;
+                    sends.store(id, Ordering::Relaxed);
                     (Ask::Send { id, chat: key, body, pictures }, true)
+                }
+                Req::React { key, ts, emoji, remove } => {
+                    id += 1;
+                    (Ask::React { id, chat: key, ts, emoji, remove }, true)
                 }
                 Req::Paste { to, text } => {
                     let _ = replies.send(Reply::Pasted(if paste_picture(&to) { Ok(to) } else { Err(text) }));
@@ -123,8 +142,8 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
             };
             let mut link = writer_link.lock().unwrap_or_else(|e| e.into_inner());
             let written = link.as_mut().is_some_and(|s| writeln!(s, "{}", ask.line()).is_ok());
-            if !written && is_send {
-                let _ = replies.send(Reply::Sent(Err("Not sent: signald isn't running".into())));
+            if !written && answered {
+                let _ = replies.send(answer(id, sends.load(Ordering::Relaxed), Err("Not sent: signald isn't running".into())));
                 repaint.request_repaint();
             }
         }
@@ -143,7 +162,7 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
                 Ok(stream) => {
                     down = false;
                     *link.lock().unwrap_or_else(|e| e.into_inner()) = stream.try_clone().ok();
-                    session(stream, &reply);
+                    session(stream, &last_send, &reply);
                     *link.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     reply(Reply::Status(Err("signald stopped".into())))
                 }
@@ -164,7 +183,7 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
 
 /// One connection, until signald closes it: the log is replayed here, off the UI thread,
 /// up to the first status line; what follows is passed on as it comes.
-fn session(stream: UnixStream, reply: &impl Fn(Reply) -> bool) {
+fn session(stream: UnixStream, last_send: &AtomicI64, reply: &impl Fn(Reply) -> bool) {
     let mut replay = Some(Store::default());
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
         let alive = match wire::parse_told(&line) {
@@ -177,11 +196,24 @@ fn session(stream: UnixStream, reply: &impl Fn(Reply) -> bool) {
             },
             Some(Told::Status(status)) => replay.take().is_none_or(|store| reply(Reply::Loaded(store))) && reply(Reply::Status(Ok(status))),
             Some(Told::Directory(entries)) => reply(Reply::Directory(entries)),
-            Some(Told::Answer { result, .. }) => reply(Reply::Sent(result)),
+            Some(Told::Answer { id, result }) => reply(answer(id, last_send.load(Ordering::Relaxed), result)),
             None => true,
         };
         if !alive {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_is_the_sends_or_a_reactions() {
+        // A message went out as 2, with reactions before and after it.
+        assert!(matches!(answer(2, 2, Ok("chat".into())), Reply::Sent(Ok(chat)) if chat == "chat"));
+        assert!(matches!(answer(1, 2, Ok("chat".into())), Reply::Reacted(Ok(()))));
+        assert!(matches!(answer(3, 2, Err("no".into())), Reply::Reacted(Err(e)) if e == "no"));
     }
 }
