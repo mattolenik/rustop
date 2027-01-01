@@ -1443,12 +1443,16 @@ brings that forward; Ctrl+N opens another window.
 
 - **Views.** Icons with thumbnails, a list whose columns you choose, and columns side by side. The preview pane (F11) and
   Quick Look (Space) show a file without opening it. Names in any script are drawn, with the system's fonts.
+- **Menus.** A right click anywhere in a row of the list is the item's. The folder's own menu (New folder, Paste, Sort
+  by, Open terminal here…) is under the last row, on the last part of the location, and in **⋯**. A tab's has Close,
+  Close others and Duplicate. The toolbar has a button for New folder.
 - **Finding.** Type a name's first letters to go to it, Ctrl+I to filter the folder, Ctrl+F to search it and those in it, in
   the files' text too if `rg` is installed. Recent lists the files used last.
 - **Opening.** A file opens with its type's default application. **Open with ▸** has the others, and Properties changes the
   default.
 - **Copying and moving** go on beside the window, with progress, Pause and Cancel. A name that is taken is asked about:
-  Replace, Skip, Keep both, or Merge for folders. Nothing half copied is left under its name.
+  Replace, Skip, Keep both, or Merge for folders. Nothing half copied is left under its name, and a link never
+  replaces what it leads to. In a question Tab reaches the button that gives up first.
 - **Undo** (Ctrl+Z) takes back copying, moving, renaming and trashing, but not Delete, Empty Trash, extracting, or a file that
   Replace overwrote.
 - **Drag and drop**, cut, copy and paste work with other programs.
@@ -1461,7 +1465,7 @@ brings that forward; Ctrl+N opens another window.
 |---|---|
 | Alt+← → ↑, Backspace | Back, forward, the folder above, back |
 | Ctrl+1, 2, 3 | Icons, list, columns |
-| Ctrl+L, or type `/` or `~` | Type a path; Tab completes |
+| Ctrl+L, or type `/` or `~` | Type a path; Tab completes, ↓ and ↑ go through what it found |
 | Ctrl+T, Ctrl+W, F3 | New tab, close it, split view |
 | Ctrl+H, F9, F11 | Hidden files, the sidebar, the preview pane |
 | F2 | Rename; several at once with a rule |
