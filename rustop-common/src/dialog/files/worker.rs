@@ -27,7 +27,7 @@ impl Roots {
     }
 
     /// GTK's.
-    fn bookmarks(&self) -> PathBuf {
+    pub fn bookmarks(&self) -> PathBuf {
         self.config.join("gtk-3.0/bookmarks")
     }
 }
@@ -79,7 +79,7 @@ pub struct Found {
     pub name: Option<OsString>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sidebar {
     pub places: Vec<Place>,
     pub bookmarks: Vec<Place>,
@@ -133,7 +133,7 @@ fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
             vec![Reply::Completed(text, full, candidates)]
         }
         Req::Find { text, folder, new } => {
-            let found = find(&text, &folder, &roots.home, new);
+            let found = find_as(&text, &folder, &roots.home, new, false);
             vec![Reply::Found(text, found)]
         }
         Req::Check(path) => {
@@ -162,14 +162,21 @@ fn check(path: &Path) -> io::Result<There> {
     }
 }
 
-fn find(text: &str, folder: &Path, home: &Path, new: bool) -> Result<Found, String> {
+/// Where a typed path leads from `folder`: a folder, or a file in one; with `new`, the file need
+/// not be there yet. A link that leads nowhere is a file too, an item of its folder like any other. Blocks.
+pub fn find(text: &str, folder: &Path, home: &Path, new: bool) -> Result<Found, String> {
+    find_as(text, folder, home, new, true)
+}
+
+/// `broken`: whether a link that leads nowhere is something. For a picker that is to open what is chosen it is not.
+fn find_as(text: &str, folder: &Path, home: &Path, new: bool, broken: bool) -> Result<Found, String> {
     let path = match text.strip_prefix('~') {
         Some("") => home.into(),
         Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
         _ => folder.join(text),
     };
     let path = absolute(&path);
-    let there = std::fs::metadata(&path);
+    let there = std::fs::metadata(&path).or_else(|e| std::fs::symlink_metadata(&path).ok().filter(|_| broken).ok_or(e));
     if there.as_ref().is_ok_and(|m| m.is_dir()) {
         return Ok(Found { folder: path, name: None });
     }
@@ -189,10 +196,16 @@ fn read_bookmarks(file: &Path) -> Option<String> {
     }
 }
 
-fn bookmark(file: &Path, folder: &Path, add: bool) -> Result<(), String> {
+/// Adds a folder to GTK's bookmarks file, or takes it out. Blocks, as `edit_bookmarks`.
+pub fn bookmark(file: &Path, folder: &Path, add: bool) -> Result<(), String> {
+    edit_bookmarks(file, |text| if add { places::add_bookmark(text, folder) } else { places::remove_bookmark(text, folder) })
+}
+
+/// Changes GTK's bookmarks file as `edit` says; one that can't be read stays as it is. Blocks.
+pub fn edit_bookmarks(file: &Path, edit: impl FnOnce(&str) -> String) -> Result<(), String> {
     let shown = file.display();
     let text = read_bookmarks(file).ok_or_else(|| format!("{shown} can't be read, so it was not changed"))?;
-    let new = if add { places::add_bookmark(&text, folder) } else { places::remove_bookmark(&text, folder) };
+    let new = edit(&text);
     if new == text {
         return Ok(());
     }
@@ -205,7 +218,8 @@ fn bookmark(file: &Path, folder: &Path, add: bool) -> Result<(), String> {
     crate::write_atomic(&target, new).map_err(|e| format!("{shown}: {e}"))
 }
 
-fn sidebar(roots: &Roots) -> Sidebar {
+/// The places, bookmarks and mounted devices there are now. Blocks.
+pub fn sidebar(roots: &Roots) -> Sidebar {
     // A mount point can hold any bytes, and the text is only looked at.
     let read = |path: &Path| std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     Sidebar {
@@ -244,6 +258,21 @@ mod tests {
         for (text, new) in [("~/sub/new.txt", false), ("~/nope/new.txt", true), ("~/new/", true), ("~nobody", false)] {
             assert!(found(text, new).is_err(), "{text}");
         }
+        // A link is an item of its folder wherever it leads: nowhere, or to a folder, which is gone into.
+        std::os::unix::fs::symlink("nowhere", root.join("sub/broken")).unwrap();
+        std::os::unix::fs::symlink("deep", root.join("sub/to-deep")).unwrap();
+        assert_eq!(found("broken", false), is("sub", Some("broken")));
+        assert_eq!(found("to-deep", false), is("sub/to-deep", None));
+        assert!(found("broken/x", false).is_err());
+        // The picker, asked for a file to open, takes a link that leads nowhere for no file: there is nothing to open.
+        // (To be saved over it is something, as it always was.)
+        let roots = Roots { home: root.clone(), config: root.join("config"), state: root.join("state") };
+        let picked = |text: &str, new| match answer(Req::Find { text: text.into(), folder: root.join("sub"), new }, &roots).pop() {
+            Some(Reply::Found(_, found)) => found,
+            _ => panic!("no answer"),
+        };
+        assert_eq!(picked("broken", false), Err("broken: No such file or directory (os error 2)".into()));
+        assert_eq!((picked("broken", true), picked("to-deep", false), picked("f.txt", false)), (is("sub", Some("broken")), is("sub/to-deep", None), is("sub", Some("f.txt"))));
 
         let file = root.join("config/gtk-3.0/bookmarks");
         bookmark(&file, "/a b".as_ref(), true).unwrap();

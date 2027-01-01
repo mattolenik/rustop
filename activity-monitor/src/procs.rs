@@ -1,4 +1,4 @@
-//! Per-process data from /proc/<pid>, plus uid → user name lookup.
+//! Per-process data from /proc/<pid>.
 
 use std::collections::HashMap;
 use std::fs;
@@ -155,30 +155,6 @@ impl ProcSampler {
     }
 }
 
-pub fn parse_passwd(s: &str) -> HashMap<u32, String> {
-    s.lines()
-        .filter_map(|l| {
-            let mut f = l.split(':');
-            let name = f.next()?;
-            let uid = f.nth(1)?.parse().ok()?;
-            Some((uid, name.to_string()))
-        })
-        .collect()
-}
-
-/// uid → user name, read from /etc/passwd once.
-pub struct Users(HashMap<u32, String>);
-
-impl Users {
-    pub fn load() -> Self {
-        Users(parse_passwd(&fs::read_to_string("/etc/passwd").unwrap_or_default()))
-    }
-
-    pub fn name(&self, uid: u32) -> String {
-        self.0.get(&uid).cloned().unwrap_or_else(|| uid.to_string())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,12 +211,6 @@ mod tests {
     #[test]
     fn vanished_pid_is_none() {
         assert!(read_process(i32::MAX).is_none());
-    }
-
-    #[test]
-    fn passwd() {
-        let u = parse_passwd("root:x:0:0::/root:/bin/bash\nmatt:x:1000:1000::/home/matt:/bin/zsh\n");
-        assert_eq!(u.get(&1000).map(String::as_str), Some("matt"));
     }
 
     #[test]

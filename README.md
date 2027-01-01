@@ -1,7 +1,7 @@
 # rustop
 
 A desktop for [sway](https://swaywm.org/) in small native programs: a status bar, a launcher
-and window switcher, a notification daemon, a settings app, an image viewer, and a set of popups the bar opens
+and window switcher, a notification daemon, a settings app, a file manager, an image viewer, and a set of popups the bar opens
 (calendar, weather, volume, Wi-Fi, Bluetooth, AirDrop, brightness, processes, messages, Signal,
 mouse, themes, about this computer), and the dialogs that scripts and other applications ask for.
 Everything
@@ -36,7 +36,7 @@ off-screen sway with sample data.
   [airdrop-panel](#airdrop-panel) · [blueferry-panel](#blueferry-panel) ·
   [signal-panel](#signal-panel) · [maccel-panel](#maccel-panel) · [about-computer](#about-computer) ·
   [system-settings](#system-settings) · [theme-panel](#theme-panel) · [themed](#themed) ·
-  [rustop-dialog](#rustop-dialog) · [file-preview](#file-preview)
+  [rustop-dialog](#rustop-dialog) · [file-preview](#file-preview) · [file-explorer](#file-explorer)
 - [Built for one machine](#built-for-one-machine)
 - [Development](#development)
 
@@ -64,6 +64,7 @@ off-screen sway with sample data.
 | [themed](#themed) | Theme daemon: switches the scheme, tells the desktop light or dark, and can make [other apps follow](#other-apps-follow) | Started by systemd; a Unix socket |
 | [dialog](#rustop-dialog) | `rustop-dialog`: message boxes, lists, the file picker and other dialogs, in place of zenity, qarma and kdialog, and for the desktop portal | A script or an application asks for one |
 | [file-preview](#file-preview) | Image viewer: one picture large, its folder's others to move through, zoom and pan | The launcher, as File preview; `file-preview <image or folder>` |
+| [file-explorer](#file-explorer) | File manager: icons, list and columns, tabs and split view, search, the Trash, copying with progress and Undo | Super+Shift+F, the launcher, as Files; "Show in folder" of other programs; `file-explorer <folder or file>` |
 | [wm](#the-rustop-session) | Not a program: the Rustop session's sway config, its start script and the scripts behind the bar's + button and the Print keys. `make install` prints its one step that needs root | Rustop at the login screen |
 | `rustop-common` | Not a program: the library the others are built with (colour themes, and the code and scripts more than one of them needs) | |
 | `rustop-skill` | Not a program: the Claude skill `rustop` and its templates, for writing or changing any of these, a popup or an app with a window of its own | |
@@ -120,12 +121,13 @@ program behind it is installed.
 | themed | `gsettings`, `swaymsg` (for the window settings); for [other apps](#other-apps-follow) also `systemctl`, `sha1sum`, `plasma-apply-colorscheme` | A systemd user session, to start it as a service. For the [rest of the desktop](#the-rest-of-the-desktop): the session D-Bus and xdg-desktop-portal with its gtk backend. For auto: `weatherd`'s socket. `socat` only if you switch from scripts |
 | rustop-dialog | `xdg-open`, for a link in a dialog's text; the real `zenity`, `qarma` or `kdialog`, if installed, for [what it hands over](#rustop-dialog) | The notification daemon on D-Bus, for the notification modes. For the [portal steps](#install): the session D-Bus and xdg-desktop-portal, with its gtk backend for the rest |
 | file-preview | `swaymsg` (a second launch has sway bring the open window forward) | For the folder chooser: the session D-Bus and xdg-desktop-portal with a file-chooser backend ([rustop-dialog](#rustop-dialog)'s after the [portal steps](#install), or gtk's) |
+| file-explorer | `gio` (applications for a type, starting them), `bsdtar` (archives), the installed thumbnailers (`thumbnailers/` in the data folders), `fc-match` (fontconfig: the fonts for names in other scripts), a terminal; `rg`, optional, to search in files | UDisks2 on the system bus, for volumes; without it only what is mounted is listed. The session D-Bus: it owns `org.freedesktop.FileManager1`, and asks xdg-desktop-portal for the folder chooser and "Open with" ([rustop-dialog](#rustop-dialog)'s after the [portal steps](#install)), e-mail, print, holding off sleep and notifications. sway IPC, to come forward. The shared MIME database, GTK's bookmarks and the shared thumbnail cache |
 | wm ([the Rustop session](#the-rustop-session)) | `ghostty`, `swaymsg`, `swaynag`, `jq`, `pactl`, `wpctl`, `playerctl`, `brightnessctl`, `sunsetr`, `systemctl`; for screenshots `grim`, `slurp`, `wl-copy`, `notify-send`, `xdg-open`; `soteria` for password prompts | swayfx; xdg-desktop-portal with its gtk and wlr backends |
 
 Arch packages for those programs: `networkmanager`, `iw`, `libpulse` (`pactl`, `parec`),
 `wireplumber` (`wpctl`), `playerctl`, `pavucontrol`, `ddcutil`, `bluez-utils`, `vdirsyncer`,
 `libnotify`, `wl-clipboard`, `zenity`, `fd`, `plocate`, `swaylock`, `xdg-utils`, `ghostty`, `firefox`, `socat`, `fastfetch`,
-`glib2` and `gsettings-desktop-schemas` (`gsettings`), `xdg-desktop-portal`, `xdg-desktop-portal-gtk`, `xdg-desktop-portal-wlr` (screen sharing), `grim`, `slurp`,
+`glib2` (`gio`) and `gsettings-desktop-schemas` (`gsettings`), `libarchive` (`bsdtar`), `ripgrep` (`rg`), `udisks2`, `shared-mime-info`, `xdg-desktop-portal`, `xdg-desktop-portal-gtk`, `xdg-desktop-portal-wlr` (screen sharing), `grim`, `slurp`,
 `brightnessctl`.
 `sunsetr`, `maccel`, `owly`, `signal-cli` and BlueFerry are installed from their own projects. The optional packages
 for making Qt and GTK apps follow the theme are listed under [Other apps follow](#other-apps-follow).
@@ -165,8 +167,9 @@ Each program's `install` target builds its release binaries with the versions in
 `Cargo.lock` and copies them, with the project's `*-toggle` and `*-detach` scripts, to
 `~/.local/bin`. `make install` inside a project folder does the same for that project. To
 install somewhere else, set `PREFIX`: `make install PREFIX=$HOME/opt` puts the programs in
-`~/opt/bin` and the rest (the colour schemes, the session's config, file-preview's launcher entry)
-under `~/opt/share`; the session's portal file still goes to `~/.config`. The bar and the sway setup
+`~/opt/bin` and the rest (the colour schemes, the session's config, the launcher entries of file-preview and file-explorer, file-explorer's D-Bus service)
+under `~/opt/share`; the session's portal file still goes to `~/.config`, and file-explorer's
+`rustop-mimeapps.list`, which makes it the session's program for folders, is written there only by an install into `~/.local`. The bar and the sway setup
 below expect `~/.local/bin`, and the programs look for the schemes only in
 `~/.local/share/rustop/themes/` (or under `XDG_DATA_HOME`) and `~/.config/rustop/themes/`.
 
@@ -413,7 +416,7 @@ would try again every 5 seconds, each time making every program read its colours
 ## How the popups behave
 
 Every popup (all products except statusbar, woodhouse, notifications, themed, and system-settings,
-rustop-dialog and file-preview, which open windows of their own) follows the same rules:
+rustop-dialog, file-preview and file-explorer, which open windows of their own) follows the same rules:
 
 - **One instance.** A second copy exits at once; the lock is `$XDG_RUNTIME_DIR/<name>.lock`.
 - **Toggle.** `<name>-toggle` closes the popup if it is open and starts it otherwise. The bar
@@ -1443,6 +1446,68 @@ are kept, 8 MiB in all. The rest is freed as you move on. Files over 64 MiB, or 
 more than 256 MiB decoded, are refused with a message. An svg is drawn once, into a square of
 2048 px, so it blurs when zoomed past that.
 
+## file-explorer
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="file-explorer/docs/screenshots/list-dark.png"><img alt="Files: a folder as a list, the sidebar at the left, and the preview of the selected picture at the right" src="file-explorer/docs/screenshots/list-light.png"></picture>
+
+The file manager, which the launcher calls **Files**. It is an app like file-preview: it tiles, stays open when the focus
+leaves it, and Escape goes back a step but never closes it.
+
+```sh
+file-explorer                     # Home
+file-explorer ~/Downloads /tmp    # each folder in a tab
+file-explorer notes.txt           # its folder, with it selected
+```
+
+Super+Shift+F opens it, and so does "Show in folder" of other programs. A later launch adds tabs to the open window and
+brings that forward; Ctrl+N opens another window.
+
+- **Views.** Icons with thumbnails, a list whose columns you choose, and columns side by side. The preview pane (F11) and
+  Quick Look (Space) show a file without opening it. Names in any script are drawn, with the system's fonts.
+- **Menus.** A right click anywhere in a row of the list is the item's. The folder's own menu (New folder, Paste, Sort
+  by, Open terminal here…) is under the last row, on the last part of the location, and in **⋯**. A tab's has Close,
+  Close others and Duplicate. The toolbar has a button for New folder.
+- **Finding.** Type a name's first letters to go to it, Ctrl+I to filter the folder, Ctrl+F to search it and those in it, in
+  the files' text too if `rg` is installed. Recent lists the files used last.
+- **Opening.** A file opens with its type's default application. **Open with ▸** has the others, and Properties changes the
+  default.
+- **Copying and moving** go on beside the window, with progress, Pause and Cancel. A name that is taken is asked about:
+  Replace, Skip, Keep both, or Merge for folders. Nothing half copied is left under its name, and a link never
+  replaces what it leads to. In a question Tab reaches the button that gives up first.
+- **Undo** (Ctrl+Z) takes back copying, moving, renaming and trashing, but not Delete, Empty Trash, extracting, or a file that
+  Replace overwrote.
+- **Drag and drop**, cut, copy and paste work with other programs.
+- **The sidebar** has your folders, the Trash, GTK's bookmarks, which [rustop-dialog](#rustop-dialog)'s file picker shows
+  too, and the volumes: a click mounts one, ⏏ lets go of it.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="file-explorer/docs/screenshots/split-dark.png"><img alt="Files: two folders side by side, and under them a copy with its progress, Pause and Cancel" src="file-explorer/docs/screenshots/split-light.png"></picture>
+
+| Key | What it does |
+|---|---|
+| Alt+← → ↑, Backspace | Back, forward, the folder above, back |
+| Ctrl+1, 2, 3 | Icons, list, columns |
+| Ctrl+L, or type `/` or `~` | Type a path; Tab completes, ↓ and ↑ go through what it found |
+| Ctrl+T, Ctrl+W, F3 | New tab, close it, split view |
+| Ctrl+H, F9, F11 | Hidden files, the sidebar, the preview pane |
+| F2 | Rename; several at once with a rule |
+| Ctrl+Shift+N, Ctrl+Shift+D | New folder, duplicate |
+| Delete, Shift+Delete | To the Trash; for good, after a question |
+| Alt+Enter, Shift+F4, Ctrl+, | Properties, a terminal here, settings |
+
+**What it writes:** its settings in `~/.config/file-explorer/`, how the window was left in `~/.local/state/file-explorer/`,
+GTK's bookmarks file when you change one, the shared thumbnail cache, and the Trash.
+
+**Folders open in it** in the Rustop session only: `make install` writes `~/.config/rustop-mimeapps.list` for that, or
+prints the line to add if the file is there. For every session:
+`xdg-mime default me.olenik.file-explorer.desktop inode/directory`. To remove it again, do what
+[its manual says](file-explorer/README.md#what-is-yours-to-do): without that "Show in folder" stops working everywhere.
+
+**Limits.** No servers of its own (what is mounted is browsed), no looking into archives, no index or tags. Not tried
+yet: the real portals, real volumes through polkit, and drag and drop with other real programs.
+
+Every key, the rules of each operation, all the limits and what is still to be tried:
+[file-explorer/README.md](file-explorer/README.md).
+
 ## Built for one machine
 
 These were written for one desktop, and some of that is still in the code. To use them
@@ -1451,8 +1516,8 @@ elsewhere, expect to change:
 - **Paths.** The bar runs `/home/matt/.local/bin/<name>-toggle`, and `woodhouse`, `system-settings` and
   `rustop-new-workspace` in the same folder (`statusbar/src/actions.rs`), and
   `wm/rustop.desktop` and `wm/sway/config` name the same folder. The
-  D-Bus service files of notifications and rustop-dialog name the same home folder, and so does
-  `file-preview/file-preview.desktop`.
+  D-Bus service files of notifications, rustop-dialog and file-explorer name the same home folder, and so do
+  `file-preview/file-preview.desktop` and `file-explorer/file-explorer.desktop`.
 - **Screen.** The `for_window` positions are for one 5120×1440 output.
 - **Network devices.** The bar reads Wi-Fi from `wlan0` and the cable from `enp4s0`
   (`statusbar/src/net.rs`).
@@ -1464,7 +1529,7 @@ elsewhere, expect to change:
 
 - **Layout.** One folder per product: `src/`, `scripts/` (the toggle and detach scripts),
   `docs/screenshots/`, and often `docs/superpowers/` with the design notes and plans it was
-  built from. Twelve products have a README of their own with more detail than this manual.
+  built from. Thirteen products have a README of their own with more detail than this manual.
   `rustop-common/` is the library they all depend on by path.
 - **Shared code lives in `rustop-common`, not in copies.** Besides the colour themes it holds
   the single-instance lock (`single_instance`), closing a popup when it loses focus (`Focus`),
@@ -1472,10 +1537,12 @@ elsewhere, expect to change:
   (`chrome`), a command runner with a time limit (`run`), Bluetooth state (`bt`), sway IPC
   (`sway`), the session and power commands (`power`), the window settings (`windows`,
   `sway_settings`) and the environment that lets a started program find the dialog shims
-  (`launch_env`). Four parts are Cargo features, so only the programs that need them build their
+  (`launch_env`), the natural order of names (`natural`), the names of users (`users`) and reading and
+  writing another program's pipe with a limit (`pipe`). Five parts are Cargo features, so only the programs that need them build their
   dependencies: `bar` (the bar's layout file and socket messages), `icons` (app-icon lookup, SVG and PNG loading),
   `dialogs` (what dialogs are drawn with: markup text, alert icons and buttons, the list, the month
-  grid, the progress bar, pictures and the file picker) and `layer` (pointer input,
+  grid, the progress bar, pictures and the file picker), `portal` (requests to the desktop's portal, and its
+  folder chooser) and `layer` (pointer input,
   dma-buf capture support and a test helper for the layer-shell programs). Before writing a
   helper in a widget, look there; when a second widget needs one, move it there.
 - **One toggle script, one detach script.** `rustop-common/scripts/rustop-toggle` and

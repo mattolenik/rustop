@@ -2,25 +2,15 @@
 //! does it (desktop file -> icon name -> file in a theme), rasterised to a square.
 //! Lookup code copied from ~/widgets/rustop/statusbar/src/icons.rs.
 use crate::store::Image;
-use rustop_common::icons::{app_dirs, find_desktop, find_icon, icon_name, icon_roots};
+use rustop_common::icons::{app_dirs, find_desktop, find_icon, icon_name, icon_roots, themes};
 use resvg::tiny_skia::{ColorU8, IntSize, Pixmap, PixmapPaint, Transform};
 use std::fs;
 use std::path::Path;
 
-/// Rasterise an SVG or PNG into a `size`x`size` image, scaled to fit.
-pub fn load(path: &Path, size: u32) -> Option<Image> {
-    let data = fs::read(path).ok()?;
-    if path.extension().is_some_and(|e| e == "svg") {
-        let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
-        let s = tree.size();
-        let k = (size as f32 / s.width()).min(size as f32 / s.height());
-        let mut p = Pixmap::new(size, size)?;
-        let (dx, dy) = ((size as f32 - s.width() * k) / 2.0, (size as f32 - s.height() * k) / 2.0);
-        resvg::render(&tree, Transform::from_scale(k, k).post_translate(dx, dy), &mut p.as_mut());
-        Some(image(&p))
-    } else {
-        fit(&Pixmap::decode_png(&data).ok()?, size)
-    }
+/// An SVG or PNG file as a `size`x`size` image, read as every program's icons are: another program names the file.
+fn load(path: &Path, size: u32) -> Option<Image> {
+    let icon = rustop_common::icons::load(path, size)?;
+    Some(Image { size: [size as usize; 2], rgba: icon.as_raw().to_vec() })
 }
 
 /// `src` scaled to fit a `size`x`size` square, centred.
@@ -66,14 +56,6 @@ pub fn from_data(raw: &RawImage, size: u32) -> Option<Image> {
     fit(&src, size)
 }
 
-/// Breeze's status icons are lines of one colour, light in breeze-dark and dark in breeze: the
-/// set that shows on the bubble's fill comes first.
-// shortcut: decided when the notification arrives, so one kept across a change between light and
-// dark keeps the icon it got; look it up again on a palette change if that shows.
-fn themes(dark: bool) -> [&'static str; 3] {
-    if dark { ["breeze-dark", "breeze", "hicolor"] } else { ["breeze", "breeze-dark", "hicolor"] }
-}
-
 /// An `app_icon` / `image-path` value (file:// URI, absolute path or theme icon name), or the
 /// icon of desktop entry `desktop` (a file name without `.desktop`), as an image.
 pub fn lookup(icon: &str, desktop: &str, size: u32) -> Option<Image> {
@@ -84,6 +66,9 @@ pub fn lookup(icon: &str, desktop: &str, size: u32) -> Option<Image> {
     } else {
         return None;
     };
+    // The set that shows on the bubble's fill comes first.
+    // shortcut: decided when the notification arrives, so one kept across a change between light and
+    // dark keeps the icon it got; look it up again on a palette change if that shows.
     load(&find_icon(&name, &icon_roots(), &themes(rustop_common::cur().dark), size)?, size)
 }
 
@@ -92,12 +77,6 @@ mod tests {
     use super::*;
 
     const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width="64" height="32" fill="red"/></svg>"#;
-
-    #[test]
-    fn a_light_theme_takes_breeze_s_dark_icons_first() {
-        assert_eq!(themes(false)[0], "breeze");
-        assert_eq!(themes(true)[0], "breeze-dark");
-    }
 
     #[test]
     fn image_data_rgb_with_padded_rows() {
@@ -131,6 +110,24 @@ mod tests {
         assert_eq!(&a.rgba[8 * 16 * 4..8 * 16 * 4 + 4], &[255, 0, 0, 255]);
         assert!(lookup("", "", 16).is_none());
         let _ = fs::remove_file(p);
+    }
+
+    #[test]
+    fn an_icon_is_read_as_every_program_s_are() {
+        let t = std::env::temp_dir().join(format!("notif-names-{}", std::process::id()));
+        fs::create_dir_all(&t).unwrap();
+        let (pipe, path) = (t.join("pipe"), t.join("names.svg"));
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        // Any program that sends a notification names the file: what the file names in turn is not read (a pipe never
+        // answers), and a pipe is no icon.
+        fs::write(&path, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image width="8" height="8" href="{}"/></svg>"#, pipe.display())).unwrap();
+        for (icon, found) in [(path, true), (pipe, false)] {
+            let (done, looked) = std::sync::mpsc::channel();
+            std::thread::spawn(move || done.send(lookup(icon.to_str().unwrap(), "", 8)));
+            let image = looked.recv_timeout(std::time::Duration::from_secs(10)).expect("it reads what never ends");
+            assert_eq!(image.is_some(), found);
+        }
+        let _ = fs::remove_dir_all(t);
     }
 
     #[test]

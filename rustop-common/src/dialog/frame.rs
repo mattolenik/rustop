@@ -119,16 +119,63 @@ pub fn outline(ui: &mut egui::Ui) {
 pub fn button_row(ui: &mut egui::Ui, labels: &[String], default: Option<usize>, enabled: &[bool]) -> Option<usize> {
     let mut clicked = None;
     ui.allocate_ui_with_layout(vec2(ui.available_width(), BUTTON.y), Layout::right_to_left(Align::Center), |ui| {
-        let rest = ui.visuals().widgets.inactive.bg_stroke;
         for (i, label) in labels.iter().enumerate().rev() {
-            // Only at rest: hovered and focused, it looks like the others.
-            let line = if default == Some(i) { Stroke::new(1.0, cur().accent) } else { rest };
-            ui.visuals_mut().widgets.inactive.bg_stroke = line;
-            let button = egui::Button::new(label.as_str()).min_size(BUTTON);
-            if ui.add_enabled(enabled.get(i).copied().unwrap_or(true), button).clicked() {
+            if ui.add(button(label, default == Some(i), enabled.get(i).copied().unwrap_or(true))).clicked() {
                 clicked = Some(i);
             }
         }
     });
+    clicked
+}
+
+/// One button of a row; the `default` one is outlined.
+fn button(label: &str, default: bool, enabled: bool) -> impl egui::Widget {
+    move |ui: &mut egui::Ui| {
+        let rest = ui.visuals().widgets.inactive.bg_stroke;
+        // Only at rest: hovered and focused, it looks like the others.
+        if default {
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, cur().accent);
+        }
+        let button = ui.add_enabled(enabled, egui::Button::new(label).min_size(BUTTON));
+        ui.visuals_mut().widgets.inactive.bg_stroke = rest;
+        button
+    }
+}
+
+/// As `button_row`, looking the same, but Tab reaches the first button first and goes on to the right: for a row whose
+/// last button cannot be taken back. (`button_row` adds them from the right, and so does Tab go through them.)
+/// One of them is outlined in the accent colour, the one that Enter presses: that with the keyboard, and the `default`
+/// only while none has it. What the button at `destroys` is called is in the colour of an error.
+pub fn button_row_from_first(ui: &mut egui::Ui, labels: &[String], default: Option<usize>, enabled: &[bool], destroys: Option<usize>) -> Option<usize> {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), BUTTON.y), egui::Sense::hover());
+    let mut left = row.right() - width(ui, "", labels);
+    let (mut clicked, mut outlined) = (None, None);
+    let ids = ui.scope_id().with("row from first");
+    for (i, label) in labels.iter().enumerate() {
+        let at = egui::Rect::from_min_size(egui::pos2(left, row.top()), vec2(width(ui, "", std::slice::from_ref(label)), BUTTON.y));
+        let mut label = egui::RichText::new(label);
+        if destroys == Some(i) {
+            // On the fill that it has now: as it was in the frame before, by which egui fills it as well.
+            let before = ui.data(|d| d.get_temp(ids.with(i))).and_then(|id| ui.ctx().read_response(id));
+            let style = before.map_or(ui.visuals().widgets.inactive, |before| *ui.style().interact(&before));
+            label = label.color(cur().on(style.weak_bg_fill, cur().error));
+        }
+        let enabled = enabled.get(i).copied().unwrap_or(true);
+        let button = ui.put(at, |ui: &mut egui::Ui| ui.add_enabled(enabled, egui::Button::new(label).min_size(BUTTON)));
+        ui.data_mut(|d| d.insert_temp(ids.with(i), button.id));
+        if button.clicked() {
+            clicked = Some(i);
+        }
+        if button.has_focus() || outlined.is_none() && default == Some(i) {
+            outlined = Some(button);
+        }
+        left = at.right() + ui.spacing().item_spacing.x;
+    }
+    if let Some(button) = outlined {
+        let style = ui.style().interact(&button);
+        // A greyed button's outline fades with it: Enter does nothing there.
+        let accent = if button.enabled() { cur().accent } else { ui.visuals().disable(cur().accent) };
+        ui.painter().rect_stroke(button.rect.expand(style.expansion), style.corner_radius, Stroke::new(1.0, accent), egui::StrokeKind::Inside);
+    }
     clicked
 }

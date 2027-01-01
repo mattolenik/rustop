@@ -196,7 +196,7 @@ pub fn spans(text: &str, markup: bool) -> Vec<Span> {
 
 /// The text with its entities replaced; None at a `&` that starts none, which a lenient reading
 /// leaves as it is.
-fn decode(mut s: &str, lenient: bool) -> Option<String> {
+pub fn decode(mut s: &str, lenient: bool) -> Option<String> {
     let mut out = String::with_capacity(s.len());
     while let Some(amp) = s.find('&') {
         out.push_str(&s[..amp]);

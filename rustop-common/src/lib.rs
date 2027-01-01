@@ -13,6 +13,7 @@ pub mod dirs;
 #[cfg(feature = "emoji")]
 pub mod emoji;
 pub mod focus;
+pub mod fonts;
 /// Not re-exported from the root, like `bt`.
 #[cfg(feature = "icons")]
 pub mod icons;
@@ -26,7 +27,9 @@ pub mod links;
 pub mod lock;
 /// Not re-exported from the root, like `bt`.
 pub mod matcher;
+pub mod natural;
 pub mod palette;
+pub mod pipe;
 /// Not re-exported from the root, like `bt`.
 #[cfg(feature = "portal")]
 pub mod portal;
@@ -39,6 +42,7 @@ pub mod sway;
 pub mod sway_settings;
 pub mod state;
 pub mod theme;
+pub mod users;
 pub mod visuals;
 /// Not re-exported from the root, like `bt`.
 pub mod windows;
@@ -46,10 +50,12 @@ pub mod windows;
 pub use chrome::*;
 pub use dirs::*;
 pub use focus::*;
+pub use fonts::system_fonts;
 pub use launch::launch_env;
 pub use lock::*;
+pub use natural::natural;
 pub use palette::*;
-pub use run::run;
+pub use run::{run, run_tied};
 pub use scheme::*;
 pub use state::*;
 pub use theme::*;

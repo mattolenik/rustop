@@ -89,15 +89,6 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<App> {
     out
 }
 
-pub fn app_dirs() -> Vec<PathBuf> {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let sys = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    std::iter::once(rustop_common::data_dir())
-        .chain(sys.split(':').filter(|s| !s.is_empty()).map(PathBuf::from))
-        .map(|d| d.join("applications"))
-        .collect()
-}
-
 /// shortcut: desktop-spec quoting is treated as shell quoting, correct for the entries on this machine; implement the spec's escape rules if an entry breaks.
 pub fn command_line(app: &App) -> String {
     let mut out = String::new();
@@ -238,7 +229,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_scan() {
-        let apps = scan(&app_dirs());
+        let apps = scan(&rustop_common::icons::app_dirs());
         println!("{} apps", apps.len());
         assert!(apps.len() > 50);
         assert!(apps.iter().any(|a| a.id == "firefox.desktop"));

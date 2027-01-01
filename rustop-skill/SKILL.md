@@ -19,6 +19,7 @@ nearest to the task:
 | Kind | Read | For |
 |---|---|---|
 | App | `system-settings` | one window with pages; a second launch hands its argument to the open one; embeds `theme-panel`'s picker; floats by a rule |
+| App | `file-explorer` | the largest: tabs and panes, a worker with a thread for each kind of request, long jobs with progress and undo, hand-over over a socket, a D-Bus name, drag and drop, an off-screen test kit (`dev/`) |
 | App | `dialog` | `rustop-dialog`: one process per window, resizable, sizes itself, a front-end per caller and one set of views; floats by a rule too |
 | Popup | `about-computer` | the smallest complete popup: one command run on a thread, refreshed on refocus |
 | Popup | `bluetooth-panel` | a worker thread, requests coalesced, refresh on refocus |
@@ -66,13 +67,13 @@ Two questions decide what a program gets:
 
 - **Does it stand on its own?** Something Matt opens to use, bar or no bar, gets a `.desktop`
   entry, so the launcher lists it: weather, fantical, theme-panel (Themes), signal-panel,
-  blueferry-panel (Messages), activity-monitor, and any new app such as a viewer or an editor.
+  blueferry-panel (Messages), activity-monitor, file-preview (File preview), file-explorer (Files), and any new app such as an editor.
   A control that belongs to its bar item gets none and is only ever opened from there: wifi,
   bluetooth, brightness, volume, the clock, notifications.
 - **Does the bar or a key open it?** Then it has the toggle link and a sway rule for its popup.
   A program with neither a bar item nor a key has no toggle and no rule.
 
-The six named above were written as popups only and are not launchable yet. One becomes so by
+The first six named above were written as popups only and are not launchable yet. One becomes so by
 taking the shape of the templates' `main.rs` and `ui.rs` (`--popup`, the two ids, `focus` as
 an `Option`) and a `.desktop` entry; check its view at sizes other than its popup's.
 
@@ -94,6 +95,7 @@ Used as `rustop_common::…`:
 |---|---|
 | `init(&ctx)` | once, in `App::new`: font, visuals, repaint on every theme change. An app that loads its own fonts calls `follow` instead (fantical) |
 | `cur()`, `current_id()` | the palette, read at draw time; the id of the scheme in use |
+| `system_fonts(&ctx)` | after `init`, only in a program that shows text of any script (file names): the system's fonts for what the house font and egui's own lack. fontconfig is asked on a thread; a font's file is mapped when a character first needs it (read, if it is one the user can write to), so a window without such text pays nothing |
 | `single_instance("<name>")` | first line of `main`; `None` means another copy runs. Bind it to `_lock`, not `_`, which would drop the lock at once |
 | `lock::acquire(&path)` | a lock at another path (daemons): `io::Result<Option<File>>` |
 | `Focus` | popups only. `Focus::new()` in `App::new`, `focus.tick(ctx, keep)` once a frame: closes the popup on a click elsewhere, and returns true on the frame focus arrives. `focused()` tells whether the window has it |
@@ -101,26 +103,30 @@ Used as `rustop_common::…`:
 | `MARGIN`, `close_corner(ui, window)` | the space between a window's edge and its content (the panel's `inner_margin`), which also places the window buttons; Close at that place in a window with no row for it (`file-preview`) |
 | `back_button(ui)`, `toggle(ui, on, "Wi-Fi")`, `clipped(…)` | the back chevron, the on/off switch, one line of text cut off with … |
 | `accent_edge(painter, rect, radius)`, `ACCENT_EDGE` | the accent edge on a card that sway does not frame (see "Theme") |
-| `run(&argv, limit)` | run a command with a time limit: stdout, or its last error line. It blocks, so call it on a worker thread |
-| `runtime_dir()`, `state_dir()`, `config_dir()`, `data_dir()` | the XDG folders (these are the roots: join your program's name) |
+| `run(&argv, limit)` | run a command with a time limit: stdout, or its last error line. The arguments are any `AsRef<OsStr>`, since a file's name need not be text. It blocks, so call it on a worker thread. `run_tied` is the same of a command that is to die with the thread that runs it, and `run::tied(&mut command)` makes any `Command` so |
+| `runtime_dir()`, `state_dir()`, `config_dir()`, `data_dir()`, `cache_dir()`, `home_dir()` | the XDG folders (these are the roots: join your program's name) |
 | `windows::{Windows, load, save, file}` | how the windows are set up (space between them, corner radius, space under the bar, drag delay) and the sway commands for it: saved by system-settings, sent to sway by it and by themed at start |
 | `sway_settings::{SETTINGS, Values, load, save, file}` | the table of sway's other settings on system-settings' Windows page: to offer another, add a row to `SETTINGS`. The windows' border is not one of them: `border_commands`, sent by themed, is their one look |
 | `sway::run_now(&socket, &cmds, limit)` | send sway commands and wait for the answers, in a program about to exit |
-| `write_atomic(&path, contents)` | write a file through a temporary one and a rename. It **replaces** what is there |
+| `natural(a, b)` | the order of names: without case, numbers as numbers |
+| `write_atomic(&path, contents)` | write a file through a temporary one and a rename. It **replaces** what is there, a link too: give it the link's target to keep the link. Two calls at once do not disturb each other |
+| `users::Users::{load, groups}` | the name of a user or a group by its number |
+| `pipe::{read_capped, write_timed}` | read or write another program's pipe (clipboard, drag and drop) with a cap and a time limit. They block |
 | `watch_path(path, f)` | call `f`, on another thread, when a file is written, replaced or deleted |
 | `power::{LOCK, SUSPEND, …}`, `power::can_hibernate()` | the session and power commands, and logind's answer on hibernation (blocks) |
 | `bar::{Item, Layout, load, save, path}` (feature `bar`) | statusbar's layout file: which items are shown, their side and order |
 | `bar::{socket_path, highlight_line, parse_highlight}` | the bar's socket and the one message it takes: light an item's background |
 | `bt::snapshot(parse)` | Bluetooth state: rfkill and BlueZ; `parse` reads `bluetoothctl show`. Blocks |
 | `sway::{Conn, Commander, socket_path}` | sway IPC from a program |
-| `icons::…` (feature `icons`) | find an app's icon and load SVG/PNG |
+| `icons::…` (feature `icons`) | find an app's icon and load SVG/PNG. `load` takes only a plain file of at most 64 MiB, a PNG of at most 64 megapixels, no packed SVG, and reads nothing an SVG names: use it for every icon, also one another program names. `app_dirs` and `icon_roots` are every folder of `$XDG_DATA_DIRS`, Flatpak's too; `themes(cur().dark)` is the order of icon themes for the fill it is drawn on |
 | `launch_env(&mut cmd, &path, &home)` | the environment of a program started for the user: the dialog shims first in `PATH`, `GTK_USE_PORTAL=1` |
 | `dialog::markup::{spans, label}` (feature `dialogs`, as all of `dialog`) | text with Pango or simple HTML tags as a label |
-| `dialog::frame::{icon, title_row, button_row, outline}` | the painted alert icons, a title with Close, buttons with a default one, a field's outline |
+| `dialog::frame::{icon, title_row, button_row, outline}` | the painted alert icons, a title with Close, buttons with a default one, a field's outline. `button_row_from_first` is the same row with Tab reaching the first button first: for a sheet whose last button cannot be taken back |
 | `dialog::list::List` | a list that filters and sorts: plain, multiple, check or radio, with pictures, editable |
 | `dialog::calendar::show`, `dialog::progress::bar` | a month grid; a progress bar, `None` pulses |
 | `dialog::picture::{load, size}` | a picture file scaled down to a side, with a memory limit. Blocks |
-| `dialog::files::…` | the file picker: `Picker` is the view, `Model` its rules without egui |
+| `dialog::picture::{fit, Tiles}` | the size a picture is drawn at; one of any size as textures, and painting it |
+| `dialog::files::…` | the file picker: `Picker` is the view, `Model` its rules without egui. Its parts, for a program that shows files: `PathField`, `crumbs`, `place_row`, `sidebar`, `bookmark`, `date_text`, `bytes_text`, `items_text`, and `places` (user folders, bookmarks, devices, `file://` URIs) |
 | `portal::{choose_folder, request, session}` (feature `portal`) | the desktop's folder chooser; any other portal request and its answer. They block |
 | `links::{spans, open}` (feature `portal`) | the web links in a plain text, drawn with `dialog::markup::clickable`; `open` has the portal open one, and blocks |
 | `layer::…` (feature `layer`) | pointer input and dma-buf capture for layer-shell programs |
@@ -259,8 +265,8 @@ Native, quick to appear, and costing nothing while open.
   all have a limit (`dialog::picture::load` takes one). Free what a closed document held.
   Measure memory and idle CPU after real use, not at start.
 - **A file chooser** is the XDG portal's, asked over D-Bus on a thread of its own, as
-  `file-preview/src/chooser.rs` does (its tests answer it from a stand-in portal on a private
-  bus), or `zenity --file-selection` run on the worker, as `signal-panel/src/worker.rs` does.
+  `portal::choose_folder` does (its tests answer it from a stand-in portal on a private
+  bus: `rustop-common/tests/bus/`), or `zenity --file-selection` run on the worker, as `signal-panel/src/worker.rs` does.
   In the session both end at rustop-dialog's picker. Embed `dialog::files::Picker` only if the
   picker must be part of the window.
 - **Starting another program** for the user goes through `launch_env`.

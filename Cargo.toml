@@ -4,6 +4,7 @@ resolver = "3"
 # A new project joins by adding its folder here.
 members = [
     "about-computer",
+    "file-explorer",
     "activity-monitor",
     "airdrop-panel",
     "blueferry-panel",

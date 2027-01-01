@@ -2,8 +2,8 @@
 
 use crate::folder::{self, Listing};
 use crate::view;
-use eframe::egui::{self, TextureFilter, TextureHandle, TextureOptions};
-use rustop_common::dialog::picture;
+use eframe::egui::{self, TextureHandle, TextureOptions};
+use rustop_common::dialog::picture::{self, Tiles};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -12,9 +12,6 @@ use std::sync::mpsc::{Receiver, Sender};
 pub const KEEP: usize = 64;
 /// A thumbnail's longer side in px: the strip's 64 points on a screen scaled by two.
 const THUMB: u32 = 128;
-/// The window caps textures at this side for the sake of the font atlas, whose width it also
-/// is; a larger picture is cut into textures of this size, drawn side by side.
-const TILE: usize = 2048;
 /// An svg has no pixels of its own: it is drawn once into a square of this side.
 // shortcut: an svg is not drawn again as one zooms in, so it blurs past 100 %; render per zoom if that matters.
 const SVG_SIDE: f32 = 2048.0;
@@ -48,15 +45,7 @@ pub struct Picture {
     /// The file's own width and height in px, which 100 % refers to.
     pub size: view::V,
     /// As loaded, which is smaller for a picture over `view::FULL_PIXELS`.
-    pub loaded: [usize; 2],
-    pub tiles: Vec<Tile>,
-}
-
-/// A part of the loaded picture: where it starts, its size, both in px.
-pub struct Tile {
-    pub at: [usize; 2],
-    pub size: [usize; 2],
-    pub texture: TextureHandle,
+    pub tiles: Tiles,
 }
 
 pub struct Thumb {
@@ -140,24 +129,13 @@ impl Queue {
 }
 
 fn own_size(path: &Path) -> Result<view::V, String> {
-    if path.extension().is_some_and(|e| e == "svg") { Ok([SVG_SIDE; 2]) } else { picture::size(path, u32::MAX) }
+    if picture::is_svg(path) { Ok([SVG_SIDE; 2]) } else { picture::size(path, u32::MAX) }
 }
 
 fn full(ctx: &egui::Context, path: &Path) -> Result<Picture, String> {
     let size = own_size(path)?;
     let image = picture::load(path, view::detail_side(size))?;
-    let loaded = [image.width(), image.height()];
-    // Mipmaps, so that a large picture fitted into a small window is smooth.
-    let options = TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR };
-    let mut tiles = Vec::new();
-    for y in (0..loaded[1]).step_by(TILE) {
-        for x in (0..loaded[0]).step_by(TILE) {
-            let size = [TILE.min(loaded[0] - x), TILE.min(loaded[1] - y)];
-            let texture = ctx.load_texture("picture", image.region_by_pixels([x, y], size), options);
-            tiles.push(Tile { at: [x, y], size, texture });
-        }
-    }
-    Ok(Picture { size, loaded, tiles })
+    Ok(Picture { size, tiles: Tiles::new(ctx, &image) })
 }
 
 fn thumb(ctx: &egui::Context, path: &Path) -> Option<Thumb> {
@@ -176,6 +154,14 @@ mod tests {
 
     fn drain(queue: &mut Queue) -> Vec<Req> {
         std::iter::from_fn(|| queue.next()).collect()
+    }
+
+    #[test]
+    fn an_svg_has_the_side_it_is_drawn_at_in_whatever_capitals() {
+        // (Nothing is read for it: the file need not be there.)
+        for name in ["/nowhere/logo.svg", "/nowhere/LOGO.SVG"] {
+            assert_eq!(own_size(Path::new(name)), Ok([SVG_SIDE; 2]), "{name}");
+        }
     }
 
     #[test]

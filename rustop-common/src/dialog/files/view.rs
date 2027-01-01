@@ -6,6 +6,10 @@ mod rows;
 mod sidebar;
 mod toolbar;
 
+pub use rows::{icon, icon_in};
+pub use sidebar::{nearest, place_row, section_title};
+pub use toolbar::{arrow, crumbs};
+
 use super::places::Place;
 use super::worker::{self, Found, Reply, Req, Roots, Sidebar, There};
 use super::{Filter, Mode, Model, absolute};
@@ -71,12 +75,24 @@ pub struct Picker {
     drawn: Vec<(OsString, Rect)>,
 }
 
+/// A path as a text field: Tab completes it, and under it is what Tab found or what is wrong.
 #[derive(Default)]
-struct PathField {
-    text: String,
+pub struct PathField {
+    pub text: String,
     /// What Tab found, if it is more than one.
     candidates: Vec<String>,
-    error: Option<String>,
+    pub error: Option<String>,
+    /// Which of them the arrows are on, and the text up to its last `/` as Tab left it: the one chosen goes after that.
+    on: Option<usize>,
+    head: String,
+}
+
+/// What was pressed in a path field.
+#[derive(Debug, PartialEq)]
+pub enum PathKey {
+    /// The text is to be completed: the answer goes to `PathField::completed`.
+    Tab,
+    Enter,
 }
 
 #[derive(Default)]
@@ -91,7 +107,7 @@ fn id(name: &str) -> Id {
 }
 
 /// Selects the characters `from..to` of a text field.
-fn select_text(ctx: &egui::Context, id: Id, from: usize, to: usize) {
+pub fn select_text(ctx: &egui::Context, id: Id, from: usize, to: usize) {
     let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
     state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(from), CCursor::new(to))));
     state.store(ctx, id);
@@ -101,8 +117,7 @@ impl Picker {
     /// `folder`: where to open (None: the folder last used, else home). `name` is the file to save
     /// as, or the one to select.
     pub fn new(ctx: &egui::Context, mode: Mode, folder: Option<PathBuf>, name: Option<OsString>, filters: Vec<Filter>, filter: usize) -> Picker {
-        let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute()).unwrap_or_else(|| "/".into());
-        let roots = Roots { home, config: crate::config_dir(), state: crate::state_dir() };
+        let roots = Roots { home: crate::home_dir(), config: crate::config_dir(), state: crate::state_dir() };
         Picker::with_roots(ctx, roots, Model::new(mode, folder.map(|f| absolute(&f)).unwrap_or_default(), filters, filter), name)
     }
 
@@ -360,11 +375,8 @@ impl Picker {
                 Reply::Listed(..) => {}
                 Reply::Preview(path, result) => self.previewed(&path, result),
                 Reply::Completed(text, full, candidates) => {
-                    if let Some(path) = self.path.as_mut().filter(|p| p.text == text) {
-                        path.candidates = if candidates.len() > 1 { candidates } else { Vec::new() };
-                        path.text = full;
-                        let end = path.text.chars().count();
-                        select_text(&self.ctx, id("path"), end, end);
+                    if let Some(path) = &mut self.path {
+                        path.completed(&self.ctx, &text, full, candidates);
                     }
                 }
                 Reply::Found(text, result) => {
@@ -458,11 +470,8 @@ impl Picker {
     }
 
     fn open_path(&mut self, text: String) {
-        let end = text.chars().count();
-        select_text(&self.ctx, id("path"), end, end);
-        self.ctx.memory_mut(|m| m.request_focus(id("path")));
         self.checking = None;
-        self.path = Some(PathField { text, ..Default::default() });
+        self.path = Some(PathField::open(&self.ctx, text));
     }
 
     /// Goes where the typed path leads, once that is known.
@@ -599,8 +608,8 @@ impl Picker {
     }
 }
 
-/// Draws a part of the picker in `rect` and nowhere else.
-fn part<R>(ui: &mut egui::Ui, name: &str, rect: Rect, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+/// Draws a part of a window in `rect` and nowhere else.
+pub fn part<R>(ui: &mut egui::Ui, name: &str, rect: Rect, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.scope_builder(UiBuilder::new().id_salt(name).max_rect(rect), |ui| {
         ui.shrink_clip_rect(rect);
         ui.spacing_mut().scroll.fade.strength = 0.0; // it dims a selected row at the edge
@@ -610,7 +619,7 @@ fn part<R>(ui: &mut egui::Ui, name: &str, rect: Rect, draw: impl FnOnce(&mut egu
 }
 
 /// The folders on the way to `path`, for the toolbar; those above home are left out.
-fn parts(path: &Path, home: &Path) -> Vec<Place> {
+pub fn parts(path: &Path, home: &Path) -> Vec<Place> {
     let mut parts: Vec<Place> = Vec::new();
     for folder in path.ancestors() {
         let at_home = folder == home;
@@ -624,18 +633,28 @@ fn parts(path: &Path, home: &Path) -> Vec<Place> {
     parts
 }
 
+/// The local calendar's reading of a time in seconds since 1970.
+pub fn local_time(seconds: i64) -> Option<libc::tm> {
+    // SAFETY: all zeros is a `tm`; `localtime_r` only writes to it, or answers null.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        (!libc::localtime_r(&seconds, &mut tm).is_null()).then_some(tm)
+    }
+}
+
+/// Seconds since 1970, negative before it.
+pub fn unix_seconds(t: std::time::SystemTime) -> i64 {
+    match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
+        Err(before) => i64::try_from(before.duration().as_secs()).map_or(i64::MIN, |s| -s),
+    }
+}
+
 /// `Dec 27 14:02`, or `Dec 27 2024` when that is more than a year from `now`; both in seconds.
-fn date_text(time: i64, now: i64) -> String {
+pub fn date_text(time: i64, now: i64) -> String {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const YEAR: u64 = 365 * 24 * 3600;
-    // SAFETY: all zeros is a `tm`; `localtime_r` only writes to it, or answers null.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&time, &mut tm).is_null() {
-            return String::new();
-        }
-        tm
-    };
+    let Some(tm) = local_time(time) else { return String::new() };
     let month = MONTHS[tm.tm_mon.rem_euclid(12) as usize];
     if time.abs_diff(now) > YEAR {
         format!("{month} {:02} {}", tm.tm_mday, i64::from(tm.tm_year) + 1900)
@@ -646,11 +665,7 @@ fn date_text(time: i64, now: i64) -> String {
 
 /// When an entry was changed, as text.
 fn modified(e: &super::Entry) -> String {
-    let seconds = |t: std::time::SystemTime| match t.duration_since(std::time::UNIX_EPOCH) {
-        Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
-        Err(before) => i64::try_from(before.duration().as_secs()).map_or(i64::MIN, |s| -s),
-    };
-    e.modified.map(|t| date_text(seconds(t), seconds(std::time::SystemTime::now()))).unwrap_or_default()
+    e.modified.map(|t| date_text(unix_seconds(t), unix_seconds(std::time::SystemTime::now()))).unwrap_or_default()
 }
 
 #[cfg(test)]

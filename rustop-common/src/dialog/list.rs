@@ -619,7 +619,7 @@ fn font(ui: &egui::Ui) -> egui::FontId {
     egui::TextStyle::Body.resolve(ui.style())
 }
 
-pub(super) fn row_height(ui: &egui::Ui) -> f32 {
+pub fn row_height(ui: &egui::Ui) -> f32 {
     ui.text_style_height(&egui::TextStyle::Body).ceil() + 9.0
 }
 
@@ -654,7 +654,7 @@ fn fit(natural: &[f32], room: f32) -> Vec<f32> {
 
 /// A column's title, with an arrow if the rows are sorted by it: `Some(true)` is descending. True
 /// when it was clicked.
-pub(super) fn header(ui: &egui::Ui, id: Id, rect: Rect, name: &str, sorted: Option<bool>, at_right: bool) -> bool {
+pub fn header(ui: &egui::Ui, id: Id, rect: Rect, name: &str, sorted: Option<bool>, at_right: bool) -> bool {
     let t = cur();
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
@@ -677,7 +677,7 @@ pub(super) fn header(ui: &egui::Ui, id: Id, rect: Rect, name: &str, sorted: Opti
 }
 
 /// One line of text in `rect`, at its left or right. Where it is, and whether it was cut off.
-pub(super) fn cell(ui: &egui::Ui, rect: Rect, text: &str, color: Color32, right: bool) -> (Rect, bool) {
+pub fn cell(ui: &egui::Ui, rect: Rect, text: &str, color: Color32, right: bool) -> (Rect, bool) {
     let mut job = egui::text::LayoutJob::simple_singleline(start(text), font(ui), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
     let galley = ui.fonts_mut(|f| f.layout_job(job));

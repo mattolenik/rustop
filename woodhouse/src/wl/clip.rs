@@ -6,8 +6,9 @@ use std::path::Path;
 use crate::daemon::Msg;
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::reexports::calloop::channel;
-use std::io::{Read, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use rustop_common::pipe::{read_capped, write_timed};
+use std::io::Write;
+use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use wayland_client::backend::ObjectData;
@@ -24,7 +25,7 @@ use wayland_protocols::ext::data_control::v1::client::{
 /// KeePassXC and `wl-copy --sensitive` mark secrets with this type: never read those.
 const SECRET_HINT: &str = "x-kde-passwordManagerHint";
 /// How long a source may go silent while we read its data.
-const READ_TIMEOUT_MS: i32 = 2000;
+pub(super) const READ_TIMEOUT_MS: i32 = 2000;
 
 const TEXT_MIMES: [&str; 5] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT", "STRING"];
 const PNG_MIMES: [&str; 1] = ["image/png"];
@@ -48,58 +49,6 @@ pub fn choose_mime(mimes: &[String]) -> Option<&str> {
         .map(String::as_str)
 }
 
-/// All of `fd` up to `cap` bytes; None past the cap, on an error, or after the source went
-/// silent for `READ_TIMEOUT_MS`.
-pub(super) fn read_capped(fd: OwnedFd, cap: usize) -> Option<Vec<u8>> {
-    let mut f = std::fs::File::from(fd);
-    let mut out = Vec::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd for the duration of the call.
-        if unsafe { libc::poll(&mut p, 1, READ_TIMEOUT_MS) } <= 0 {
-            return None;
-        }
-        match f.read(&mut buf) {
-            Ok(0) => return Some(out),
-            Ok(n) if out.len() + n <= cap => out.extend_from_slice(&buf[..n]),
-            Ok(_) => return None,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return None,
-        }
-    }
-}
-
-/// Writes all of `data` to `fd`; errors if the reader takes nothing for `timeout_ms`.
-fn write_timed(fd: OwnedFd, data: &[u8], timeout_ms: i32) -> std::io::Result<()> {
-    let mut f = std::fs::File::from(fd);
-    // SAFETY: fcntl on an fd we own; O_NONBLOCK lets a full pipe return WouldBlock to the poll.
-    unsafe {
-        let fl = libc::fcntl(f.as_raw_fd(), libc::F_GETFL);
-        if fl < 0 || libc::fcntl(f.as_raw_fd(), libc::F_SETFL, fl | libc::O_NONBLOCK) < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    let mut rest = data;
-    while !rest.is_empty() {
-        let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
-        // SAFETY: one valid pollfd for the duration of the call.
-        match unsafe { libc::poll(&mut p, 1, timeout_ms) } {
-            0 => return Err(std::io::ErrorKind::TimedOut.into()),
-            n if n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted => {
-                return Err(std::io::Error::last_os_error())
-            }
-            _ => {}
-        }
-        match f.write(rest) {
-            Ok(n) => rest = &rest[n..],
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-
 /// Asks the selection's owner for its data as `mime` and reads it on a thread; the result
 /// comes back as `Msg::Clip`.
 fn receive(offer: &Offer, mime: &str, conn: &Connection, tx: channel::Sender<Msg>, seq: Arc<AtomicU64>) {
@@ -115,7 +64,7 @@ fn receive(offer: &Offer, mime: &str, conn: &Connection, tx: channel::Sender<Msg
     let _ = conn.flush();
     let png = mime == "image/png";
     std::thread::spawn(move || {
-        let data = read_capped(r, if png { MAX_PNG } else { MAX_TEXT });
+        let data = read_capped(r, if png { MAX_PNG } else { MAX_TEXT }, READ_TIMEOUT_MS);
         let clip = match data {
             Some(b) if png => ClipData::Png(Arc::from(b)),
             Some(b) => match String::from_utf8(b) {
@@ -355,38 +304,6 @@ mod tests {
     fn image_only_offer_and_nothing_usable() {
         assert_eq!(choose_mime(&m(&["image/png", "image/jpeg"])), Some("image/png"));
         assert_eq!(choose_mime(&m(&["image/jpeg", "text/uri-list"])), None);
-    }
-
-    #[test]
-    fn stalled_reader_times_out() {
-        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
-        let t = std::time::Instant::now();
-        assert!(write_timed(a.into(), &vec![0; 16 << 20], 200).is_err());
-        assert!(t.elapsed() < std::time::Duration::from_secs(2));
-    }
-
-    #[test]
-    fn draining_reader_gets_every_byte() {
-        use std::io::Read;
-        let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
-        let data: Vec<u8> = (0..4 << 20).map(|i| (i % 251) as u8).collect();
-        let reader = std::thread::spawn(move || {
-            let mut got = Vec::new();
-            b.read_to_end(&mut got).unwrap();
-            got
-        });
-        assert!(write_timed(a.into(), &data, 2000).is_ok());
-        assert!(reader.join().unwrap() == data);
-    }
-
-    #[test]
-    fn read_capped_stops_over_the_cap() {
-        let (r, mut w) = std::io::pipe().unwrap();
-        std::thread::spawn(move || w.write_all(&[1u8; 100]));
-        assert_eq!(read_capped(r.into(), 50), None);
-        let (r, mut w) = std::io::pipe().unwrap();
-        std::thread::spawn(move || w.write_all(b"hi"));
-        assert_eq!(read_capped(r.into(), 50), Some(b"hi".to_vec()));
     }
 
     #[test]
