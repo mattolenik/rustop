@@ -186,9 +186,11 @@ while you are in another window sends a notification. Closing the window while s
   **Skip**, **Keep both** (`name 2.ext`), or Cancel; for two folders **Merge**. "For all the rest" answers for the
   others of the same kind: merging folders does not allow replacing files. A folder never replaces a file, nor a file a
   folder. If the file in the way was saved while the question stood open, Replace asks again, with what is there now.
-  A link is never put in the place of what it leads to or into ("it leads to, or into, what it would replace"): that
-  would be gone, and the link would lead to itself. This is judged by what the system reads through both, so it also
-  refuses a link over another link to the same thing; remove what is in the way first if that is what you want.
+  A link is never put in the place of what it leads to or into, nor of anything that its way only passes: another
+  link that leads on elsewhere or nowhere (a drive that is not mounted), a file that its text names as if it were a
+  folder ("it leads to, or into, what it would replace"). That would be gone, and the link would lead to itself. This
+  is judged by what the system reads through both and by every name the link's way comes by, so it also refuses a link
+  over another link to the same thing; remove what is in the way first if that is what you want.
 - **Two things of one name in one job** (from two folders of a search, two trashed versions of a file, names that differ
   only in their capitals on FAT) are both kept, the second as `name 2.ext`, and nothing is asked: an answer "for all the
   rest" was about what was there before. So it is when one of the things chosen is already in the folder the others go

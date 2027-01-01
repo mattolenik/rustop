@@ -106,6 +106,44 @@ fn reads_into(path: &Path, there: &fs::Metadata) -> bool {
     fs::canonicalize(path).is_ok_and(|real| real.ancestors().any(|at| fs::metadata(at).is_ok_and(|at| same(&at, there))))
 }
 
+/// Whether the way the system takes through `text`, read in `folder`, comes by the thing that is `at` (`id`). Gone
+/// name by name as the system goes, every link on the way read and gone through in its turn: where two paths end
+/// does not say what they pass. Nothing is opened, and it ends: after forty links, as the system's own way does.
+fn passes_through(text: &Path, folder: &Path, at: (u64, u64)) -> bool {
+    // (Whole, so that `..` is the folder above and no text's.)
+    let Ok(mut here) = fs::canonicalize(folder) else { return false };
+    // The names yet to come, the next one last.
+    let mut names: Vec<OsString> = Vec::new();
+    let read = |names: &mut Vec<OsString>, text: &Path| names.extend(text.components().rev().map(|part| part.as_os_str().to_owned()));
+    read(&mut names, text);
+    let mut links = 0;
+    while let Some(name) = names.pop() {
+        match name.as_bytes() {
+            b"/" => here = "/".into(),
+            b"." => {}
+            b".." => drop(here.pop()),
+            _ => {
+                let next = here.join(&name);
+                // Nothing of that name: the way ends here.
+                let Ok(meta) = next.symlink_metadata() else { return false };
+                if id(&meta) == at {
+                    return true;
+                }
+                if meta.is_symlink() {
+                    links += 1;
+                    let Some(text) = fs::read_link(&next).ok().filter(|_| links <= 40) else { return false };
+                    read(&mut names, &text);
+                } else if meta.is_dir() {
+                    here = next;
+                } else {
+                    return false; // a file, which nothing is in
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Whether `to` is only another spelling of the name of the thing at `from`, in its own folder: the thing is found
 /// under it, and the folder has no such name of its own (which would be a second name of one file, where capitals
 /// make another name).
@@ -634,10 +672,22 @@ impl Run<'_> {
             // A link is not put in the place of what it leads to or into, nor is one made there: it would lead to
             // itself, and what it led to would be out of reach. Both are read as the system reads them, every link
             // followed, whatever their text: the link where it is, and as it would be read from the new place (out of
-            // an archive or a trash it leads nowhere yet). One that leads nowhere depends on nothing, and is placed.
-            if (meta.is_symlink() || self.how == How::Link) && let Ok(there) = fs::metadata(to) {
+            // an archive or a trash it leads nowhere yet).
+            if meta.is_symlink() || self.how == How::Link {
                 let placed = || fs::read_link(from).ok().zip(to.parent()).map(|(text, folder)| folder.join(text)).filter(|_| self.how != How::Link);
-                if reads_into(from, &there) || placed().is_some_and(|path| reads_into(&path, &there)) {
+                let ends_in = fs::metadata(to).is_ok_and(|there| reads_into(from, &there) || placed().is_some_and(|path| reads_into(&path, &there)));
+                // Nor in the place of what its way only passes: a link there that leads on elsewhere, or nowhere (a
+                // drive that is not mounted), or a file that its text names as if it were a folder. Where the way
+                // ends does not say that. Of a link that is made it is the way to the thing; of one that is copied
+                // or moved, the way its own text takes, from where it is and from where it would be.
+                let folder = |path: &Path| path.parent().unwrap_or(path).to_owned();
+                let passes = |text: &Path, path: &Path| passes_through(text, &folder(path), id(&at));
+                let passes = match fs::read_link(from) {
+                    _ if self.how == How::Link => passes(from, to),
+                    Ok(text) => passes(&text, from) || passes(&text, to),
+                    Err(_) => false,
+                };
+                if ends_in || passes {
                     return Err(io::Error::other("it leads to, or into, what it would replace"));
                 }
             }

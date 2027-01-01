@@ -2612,3 +2612,250 @@ fn a_thing_left_under_the_name_between_its_two_is_said_where_it_is() {
     let failed = run::respell_by(&from, &to, &second_fails).unwrap_err();
     assert_eq!((failed.kind(), text(&from), names(&t.0).iter().filter(|name| *name != "Trash").count()), (std::io::ErrorKind::PermissionDenied, "foo".into(), 1));
 }
+
+#[test]
+fn a_link_does_not_replace_what_its_way_passes() {
+    let t = Dir::new("leads-past");
+    // The folder that the way passes through holds a link that leads out of it.
+    t.file("shared/bin/run", "run");
+    symlink(t.path("shared/bin"), t.folder("releases/42").join("bin")).unwrap();
+    symlink(t.path("releases/42"), t.folder("app").join("current")).unwrap();
+    symlink(t.path("app/current/bin"), t.folder("desk").join("current")).unwrap();
+    // The same by a text that is read so only at the new place.
+    symlink("current/bin", t.folder("beside").join("current")).unwrap();
+    // Out of it again by `..`.
+    t.folder("releases/43");
+    symlink(t.path("app/current/../43"), t.folder("next").join("current")).unwrap();
+    // The link in the way leads nowhere: a drive that is not mounted.
+    symlink("/nonexistent/usb/report", t.folder("docs").join("report")).unwrap();
+    symlink(t.path("docs/report"), t.path("desk/report")).unwrap();
+    // And a file in the way, which the text names as if it were a folder.
+    t.file("docs/notes", "notes");
+    symlink(t.path("docs/notes/old"), t.path("desk/notes")).unwrap();
+    let was = tree(&t.0);
+    for (from, to) in [("desk/current", "app/current"), ("beside/current", "app/current"), ("next/current", "app/current"), ("desk/report", "docs/report"), ("desk/notes", "docs/notes")] {
+        for (op, name) in [(Op::Copy as fn(_) -> _, "copy"), (Op::Move, "move"), (Op::Link, "link")] {
+            // (A link made to the one that is read so only at the new place is a link to what leads nowhere where it is.)
+            if (from, name) == ("beside/current", "link") {
+                continue;
+            }
+            let (done, asked) = replaced_with(&t, op(vec![(t.path(from), t.path(to))]));
+            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if error == "it leads to, or into, what it would replace"), "{name} {from}: {asked:?}");
+            assert_eq!((tree(&t.0), done.replaced, done.made.len(), done.skipped.len()), (was.clone(), 0, 0, 1), "{name} {from}");
+        }
+    }
+    // In a folder merged into the one that the link in the way is in, with "Replace, for all the rest".
+    symlink(t.path("app/current/bin"), t.folder("stage/app").join("current")).unwrap();
+    let was = tree(&t.0);
+    for op in [Op::Copy, Op::Move] {
+        let (done, _) = t.asked(op(vec![(t.path("stage/app"), t.path("app"))]), &[(Replace, false), (Replace, true), (Skip, true)]);
+        assert_eq!((tree(&t.0), done.replaced, done.skipped.len()), (was.clone(), 0, 1));
+    }
+    // A link whose way passes other links, and not the one in the way, replaces that as asked.
+    symlink(t.path("releases/43"), t.path("app/previous")).unwrap();
+    let (done, _) = t.asked(Op::Copy(vec![(t.path("desk/current"), t.path("app/previous"))]), &[(Replace, false)]);
+    assert_eq!((fs::read_link(t.path("app/previous")).unwrap(), done.replaced), (t.path("app/current/bin"), 1));
+}
+
+/// Numbers that are the same every time, from a seed (splitmix64).
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    }
+
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+
+    fn of<'a, T>(&mut self, all: &'a [T]) -> &'a T {
+        &all[self.below(all.len())]
+    }
+}
+
+/// What is at each path under `root`, no link followed: which thing it is, and that it is a folder, a link's text or a file's bytes.
+fn state(root: &Path) -> BTreeMap<PathBuf, (u64, String)> {
+    let (mut all, mut todo) = (BTreeMap::new(), vec![root.to_owned()]);
+    while let Some(path) = todo.pop() {
+        let meta = path.symlink_metadata().unwrap();
+        let what = if meta.is_dir() {
+            todo.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            "folder".into()
+        } else if meta.is_symlink() {
+            format!("link to {}", fs::read_link(&path).unwrap().display())
+        } else {
+            format!("file {}", text(&path))
+        };
+        all.insert(path, (meta.ino(), what));
+    }
+    all.remove(root);
+    all
+}
+
+/// Everything under `root` by its path, and what is in the folders that its links lead to by way of the link: all that can be named.
+fn nameable(root: &Path) -> Vec<PathBuf> {
+    let (mut all, mut todo) = (Vec::new(), vec![(root.to_owned(), true)]);
+    while let Some((folder, real)) = todo.pop() {
+        for name in copy::names_in(&folder).unwrap() {
+            let path = folder.join(name);
+            let link = path.is_symlink();
+            if real && path.is_dir() && (!link || fs::canonicalize(&path).is_ok_and(|real| real.starts_with(root))) {
+                todo.push((path.clone(), !link));
+            }
+            all.push(path);
+        }
+    }
+    all.sort();
+    all
+}
+
+/// `to` as it is written from `folder`, both being whole paths.
+fn written_from(folder: &Path, to: &Path) -> PathBuf {
+    let shared = folder.components().zip(to.components()).take_while(|(a, b)| a == b).count();
+    let up = folder.components().skip(shared).map(|_| std::path::Component::ParentDir);
+    let text: PathBuf = up.chain(to.components().skip(shared)).collect();
+    if text.as_os_str().is_empty() { ".".into() } else { text }
+}
+
+fn loops(path: &Path) -> bool {
+    fs::metadata(path).is_err_and(|e| e.raw_os_error() == Some(libc::ELOOP))
+}
+
+/// Whether the way the system takes from this link comes by the link itself: it is a loop, and none with the link out of its place.
+fn leads_through_itself(link: &Path) -> bool {
+    let aside = link.with_file_name(".aside");
+    let through = loops(link) && {
+        fs::rename(link, &aside).unwrap();
+        !loops(&aside)
+    };
+    let _ = fs::rename(&aside, link);
+    through
+}
+
+/// One case of the test below: a small forest made from the seed, one thing of it put over another. How many things
+/// were replaced, or what is wrong afterwards.
+fn replaced_at_random(t: &Dir, seed: u64) -> Result<usize, String> {
+    let mut rng = Rng(seed);
+    let root = t.folder(seed.to_string());
+    for name in ["a", "b"] {
+        t.folder(root.join(name));
+    }
+    // Each file has its own bytes: where they are afterwards says what became of it.
+    for name in ["f", "a/f", "a/g", "b/f", "a/c/g"] {
+        if rng.one_in(2) {
+            t.file(root.join(name), name);
+        }
+    }
+    let mut folders = vec![root.clone()];
+    folders.extend(["a", "b", "a/c"].map(|name| root.join(name)).into_iter().filter(|folder| folder.is_dir()));
+    const NAMES: [&str; 5] = ["l", "m", "n", "f", "g"];
+    for _ in 0..4 + rng.below(4) {
+        let place = rng.of(&folders).join(rng.of(&NAMES));
+        if there(&place) {
+            continue;
+        }
+        // Mostly to something there is, by any path to it; else to nothing, or to a name beside it that a later link can have.
+        let (all, mut near) = (nameable(&root), Vec::new());
+        near.extend(all.iter().filter(|path| path.is_symlink() || path.parent().is_some_and(Path::is_symlink)).cloned());
+        let mut to = if rng.one_in(5) { PathBuf::from(rng.of(&["nowhere", "/nonexistent/usb/report", "l", "m", "n"])) } else if near.is_empty() || rng.one_in(2) { rng.of(&all).clone() } else { rng.of(&near).clone() };
+        // Into it, and out of it again by `..`.
+        if rng.one_in(4) {
+            to.push(rng.of(&NAMES));
+        }
+        if rng.one_in(5) {
+            to.push("..");
+            to.push(rng.of(&["a", "b", "l", "m", "n"]));
+        }
+        // Written whole, from where the link is, or from another folder: that one reads otherwise where it is.
+        let mut text = match rng.below(6) {
+            _ if to.is_relative() => to,
+            0..3 => to,
+            3..5 => written_from(place.parent().unwrap(), &to),
+            _ => written_from(rng.of(&folders), &to),
+        };
+        if rng.one_in(6) {
+            text.as_mut_os_string().push("/");
+        }
+        symlink(text, place).unwrap();
+    }
+
+    let all = nameable(&root);
+    let links: Vec<PathBuf> = all.iter().filter(|path| path.is_symlink()).cloned().collect();
+    let from = if links.is_empty() || rng.one_in(6) { rng.of(&all).clone() } else { rng.of(&links).clone() };
+    // Where a thing really is, which is in the forest.
+    let real = |path: &Path| Some(fs::canonicalize(path.parent()?).ok().filter(|folder| folder.starts_with(&root))?.join(path.file_name()?));
+    // In the way is, two times in three, something that the source's own text names on its way: any two things
+    // mostly have nothing to do with each other.
+    let way = fs::read_link(&from).map(|text| from.parent().unwrap().join(text)).unwrap_or_default();
+    let named: Vec<PathBuf> = way.ancestors().filter(|path| path.symlink_metadata().is_ok_and(|at| !at.is_dir()) && real(path).is_some()).map(Path::to_owned).collect();
+    let to = if named.is_empty() || rng.one_in(3) { rng.of(&all).clone() } else { rng.of(&named).clone() };
+    let (op, how) = *rng.of(&[(Op::Copy as fn(_) -> _, "copy"), (Op::Move, "move"), (Op::Link, "link")]);
+
+    let (real_from, real_to) = (real(&from).unwrap(), real(&to).unwrap());
+    let before = state(&root);
+    let led: BTreeMap<&PathBuf, Option<PathBuf>> = before.keys().map(|path| (path, fs::canonicalize(path).ok())).collect();
+    // "Replace, for all the rest" to every name that is taken; to what is then said of one, it is as good as Skip.
+    let asks = Saves(RefCell::default(), RefCell::default());
+    let done = run(op(vec![(from.clone(), to.clone())]), &t.1, &asks);
+    let after = state(&root);
+
+    let mut wrong = Vec::new();
+    let said = |path: &Path| path.strip_prefix(&root).unwrap().display().to_string();
+    let changed: Vec<&PathBuf> = before.iter().filter(|(path, was)| after.get(*path).is_some_and(|now| now != *was)).map(|(path, _)| path).collect();
+    let now: Vec<&String> = after.values().map(|(_, what)| what).collect();
+    for (path, (_, what)) in &before {
+        let (file, replaced) = (what.starts_with("file "), changed.contains(&path));
+        // 1. No file has lost its bytes but one that was in the way and replaced, and that not by what led to it.
+        if file && !replaced && !now.contains(&what) {
+            wrong.push(format!("the bytes of {} are gone", said(path)));
+        }
+        if file && replaced && path.strip_prefix(&real_to).is_ok_and(|inner| led.get(&real_from.join(inner)) == Some(&Some(path.clone()))) {
+            wrong.push(format!("the file {} was replaced by what led to it", said(path)));
+        }
+        // 3. Nothing else is other than it was: only what was in the way, as many as the job says it replaced, and
+        // of a move what was moved is gone from where it was.
+        if replaced && !path.starts_with(&real_to) {
+            wrong.push(format!("{} is another thing now, and was not in the way", said(path)));
+        }
+        if !after.contains_key(path) && !(how == "move" && path.starts_with(&real_from)) {
+            wrong.push(format!("{} is gone", said(path)));
+        }
+    }
+    if changed.len() != done.replaced {
+        wrong.push(format!("{} replaced, it says; {} are other things now", done.replaced, changed.len()));
+    }
+    // 2. What was put in something's place does not lead to itself.
+    for path in &changed {
+        if after[*path].1.starts_with("link ") && leads_through_itself(path) {
+            wrong.push(format!("{} now leads to itself", said(path)));
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+    if wrong.is_empty() {
+        return Ok(done.replaced);
+    }
+    let forest: Vec<String> = before.iter().map(|(path, (_, what))| format!("    {}: {what}", said(path))).collect();
+    Err(format!("seed {seed}: {how} {} over {}: {}\n{}", said(&from), said(&to), wrong.join("; "), forest.join("\n")))
+}
+
+#[test]
+fn whatever_replaces_whatever_nothing_is_lost_and_nothing_leads_to_itself() {
+    const CASES: u64 = 3000;
+    let t = &Dir::new("replace-any");
+    // On every processor: each case has a folder of its own, and is the same case whoever runs it.
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let mut tried: Vec<(u64, Result<usize, String>)> = std::thread::scope(|scope| {
+        let tried: Vec<_> = (0..workers).map(|first| scope.spawn(move || (first as u64..CASES).step_by(workers).map(|seed| (seed, replaced_at_random(t, seed))).collect::<Vec<_>>())).collect();
+        tried.into_iter().flat_map(|tried| tried.join().unwrap()).collect()
+    });
+    tried.sort();
+    let failed: Vec<&str> = tried.iter().filter_map(|(_, case)| case.as_ref().err().map(|wrong| &**wrong)).collect();
+    assert!(failed.is_empty(), "{} of {CASES} cases, the first of them:\n{}", failed.len(), failed[..failed.len().min(10)].join("\n"));
+    // And it is no test of a job that does nothing: of the cases many replaced, and many did not.
+    let replaced = tried.iter().filter(|(_, case)| *case != Ok(0)).count() as u64;
+    assert!((CASES / 5..CASES * 4 / 5).contains(&replaced), "{replaced} of {CASES} replaced something");
+}
