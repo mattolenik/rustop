@@ -61,6 +61,15 @@ pub(super) fn select(w: &mut Window, names: &[&str]) {
     }
 }
 
+/// A second passes without a key: until then what is typed is dropped after a name was refused, and after a field
+/// went away under the keys.
+pub(super) fn pause(w: &mut Window) {
+    if let Some(at) = w.app.keys.clock.as_mut().and_then(|clock| clock.dropped.as_mut()) {
+        *at = at.checked_sub(Duration::from_secs(1)).unwrap();
+    }
+    w.draw(Vec::new(), NONE);
+}
+
 /// What is typed in the field over a name, if there is one.
 pub(super) fn typed(w: &Window) -> Option<&str> {
     w.app.tabs.pane().renaming.as_ref().map(|renaming| renaming.text.as_str())
@@ -168,7 +177,11 @@ fn a_name_is_changed_in_place() {
         let renaming = w.app.tabs.pane().renaming.clone().unwrap();
         assert_eq!((renaming.text, renaming.error.as_deref()), (format!("{text}.txt"), Some(error)));
         assert_eq!((listed(&w.app), w.app.running()), (vec!["sub", "a.txt", "b.tar.gz", "c.txt"].into_iter().map(String::from).collect::<Vec<_>>(), 0));
-        // It still has the keyboard, and typing takes the error away.
+        // It still has the keyboard, and typing takes the error away: once a second has passed, since what is typed
+        // on at once was typed before the refusal could be seen, and is dropped.
+        w.type_text("q");
+        assert_eq!(typed(&w), Some(format!("{text}.txt").as_str()));
+        pause(&mut w);
         w.press(CTRL, Key::A);
         w.type_text("a");
         let renaming = w.app.tabs.pane().renaming.clone().unwrap();
@@ -186,6 +199,7 @@ fn a_name_is_changed_in_place() {
     assert_eq!((typed(&w), w.app.tabs.pane().renaming.as_ref().unwrap().error.as_deref()), (Some(""), Some("A name can't be empty")));
 
     // Enter renames, and the item is selected under its new name; `.tar.gz` is one extension.
+    pause(&mut w);
     w.type_text("one.txt");
     w.press(NONE, Key::Enter);
     lists(&mut w, &["sub", "b.tar.gz", "c.txt", "one.txt"]);
@@ -212,9 +226,8 @@ fn a_name_is_changed_in_place() {
     w.press(NONE, Key::Tab);
     assert_eq!((typed(&w), w.app.undo.len(), w.shown().1), (None, 3, vec!["two.tar.gz".to_string()]));
 
-    // A click elsewhere renames. (It is chosen by a click: what is typed right after Tab on the last item is nobody's.)
-    let one = w.labels.iter().find(|(label, _)| label.starts_with("one.txt, ")).unwrap().1;
-    w.click_at(pos2(one.left() + 30.0, one.center().y), PointerButton::Primary, NONE);
+    // A click elsewhere renames. (F2 asks for a name also straight after Tab on the last item.)
+    select(&mut w, &["one.txt"]);
     w.press(NONE, Key::F2);
     w.type_text("clicked");
     let elsewhere = w.app.panes[0].center() + vec2(0.0, 150.0);
@@ -813,6 +826,8 @@ fn a_sheet_over_a_name_being_typed_leaves_it_as_it_is() {
     w.press(NONE, Key::Escape);
     w.draw(Vec::new(), NONE);
     w.draw(Vec::new(), NONE);
+    // (A second after the refusal, what is typed is the field's.)
+    pause(&mut w);
     w.type_text("b");
     assert_eq!(typed(&w), Some("ab.txt"));
 }
@@ -1205,13 +1220,25 @@ fn a_name_that_failed_or_is_taken_takes_the_keyboard_from_nothing() {
     w.type_text("half");
     let job = u64::MAX;
     w.app.tabs.pane_mut().renaming.as_mut().unwrap().job = Some(job);
-    w.press(CTRL, Key::I);
+    w.run(Cmd::Filter);
+    (0..2).for_each(|_| w.draw(Vec::new(), NONE));
     w.type_text("f");
     let done = crate::ops::Done { refused: Some("No".into()), ..Default::default() };
     assert!(w.app.rename_ended(job, &done));
     w.type_text(".");
     w.type_text("t");
     assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("f.t", Some("half.txt")));
+    // Asked for by its key while the job is at the name, the filter waits for it; refused, what waited is dropped.
+    let mut w = Window::new("failed-late-keys", &["sub"]);
+    select(&mut w, &["f.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    w.app.tabs.pane_mut().renaming.as_mut().unwrap().job = Some(job);
+    w.press(CTRL, Key::I);
+    w.type_text("f");
+    assert!(w.app.rename_ended(job, &done));
+    w.type_text(".");
+    assert_eq!((w.app.tabs.pane().filtering, w.app.tabs.pane().filter(), typed(&w), said(&w)), (false, "", Some("half.txt"), "What was typed while “f.txt” was renamed is dropped"));
 
     // A name that is taken, and then the filter.
     let mut w = Window::new("taken-left", &["sub"]);
@@ -1221,6 +1248,7 @@ fn a_name_that_failed_or_is_taken_takes_the_keyboard_from_nothing() {
     w.press(NONE, Key::F2);
     w.type_text("f");
     w.press(NONE, Key::Enter);
+    pause(&mut w); // (what is typed at once after a name was refused is dropped)
     w.press(CTRL, Key::I);
     w.type_text("x");
     assert_eq!((w.app.tabs.pane().filter(), typed(&w), w.app.running()), ("x", Some("f.txt"), 0));
@@ -1284,7 +1312,11 @@ fn what_takes_the_keyboard_from_a_name_does_not_give_it() {
         assert_eq!((both_typed(w)[0], w.home.join("a.txt").is_file(), w.app.undo.len()), (Some("half.txt"), true, 0), "{what}");
     };
     let begin = |w: &mut Window| {
+        // (Taken away by the test's own hand, as nothing does it: a field that goes from under the keys leaves them
+        // nobody's for a second.)
         w.app.tabs.shown_mut().panes[0].renaming = None;
+        w.draw(Vec::new(), NONE);
+        pause(w);
         if w.app.tabs.shown().focused == 1 {
             w.run(Cmd::OtherPane);
         }

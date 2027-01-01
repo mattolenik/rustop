@@ -170,7 +170,8 @@ fn keys_wait_while_a_job_gives_the_name() {
         assert!(!w.app.keys_left(), "it does not draw itself again and again");
         w
     };
-    // It could not be given: they are for the field, which is there again.
+    // It could not be given: its field is there again, and what was typed behind the name is dropped and said to
+    // be, not typed blind into a name that was refused.
     let mut w = slow_rename("slow-refused");
     for event in [key(Key::Backspace, NONE), text("t")] {
         w.draw(vec![event], NONE);
@@ -178,7 +179,7 @@ fn keys_wait_while_a_job_gives_the_name() {
     w.app.rename_ended(u64::MAX, &Done { refused: Some("no".into()), ..Default::default() });
     w.draw(Vec::new(), NONE);
     burst(&mut w, Vec::new());
-    assert_eq!((typed(&w), w.shown()), (Some("net.txt"), at("", &["a.txt"])));
+    assert_eq!((typed(&w), w.shown(), said(&w)), (Some("new.txt"), at("", &["a.txt"]), "What was typed while “a.txt” was renamed is dropped"));
     // It was: they are the view's, as they would have been a moment later.
     let mut w = slow_rename("slow-given");
     w.draw(vec![key(Key::ArrowDown, NONE)], NONE);
@@ -319,6 +320,9 @@ fn slow_make(tag: &str) -> Window {
     let row = w.app.jobs.last_mut().unwrap();
     row.job.set_paused(true);
     (row.rename, row.makes_in) = (true, Some(home));
+    // As New folder says it: the keys are for the name of what this job makes.
+    let id = row.job.id;
+    w.app.new_asked(id);
     w.draw(Vec::new(), NONE);
     assert_eq!(w.app.running(), 1);
     w
@@ -407,7 +411,8 @@ fn what_is_typed_on_for_a_name_that_takes_too_long_is_no_command() {
         burst(&mut w, vec![key(Key::Escape, NONE), key(Key::Home, NONE)]);
         assert_eq!(w.shown(), at("", &["sub"]));
     }
-    // It ends after all: the field is as it would have been, and nothing is said of an answer that did not come.
+    // It ends after all: the field is as it would have been. That keys are dropped is said until the run has ended,
+    // which was cut off (`a_run_of_typing_that_was_cut_off_…`); then nothing is said of an answer that did come.
     let mut w = slow_make("typed-ends");
     typed_slowly(&mut w, vec![text("m")]);
     waited(&mut w, 10);
@@ -417,11 +422,10 @@ fn what_is_typed_on_for_a_name_that_takes_too_long_is_no_command() {
     w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
     w.draw(Vec::new(), NONE);
     w.draw(Vec::new(), NONE);
-    assert_eq!((typed(&w), said(&w)), (Some("sub"), ""));
-    // (What is typed on without a pause is of the run that was cut off: `a_run_of_typing_that_was_cut_off_…`.)
+    assert_eq!((typed(&w), said(&w)), (Some("sub"), DROPPED));
     paused(&mut w);
     w.type_text("new");
-    assert_eq!(typed(&w), Some("new"));
+    assert_eq!((typed(&w), said(&w)), (Some("new"), ""));
 }
 
 #[test]
@@ -500,6 +504,7 @@ fn slow_tab(tag: &str, next: &str) -> Window {
 }
 
 const FOR_B: &str = "What was typed for the name of “b.txt” is dropped";
+const NEXT: &str = "What was typed for the next name is dropped";
 
 #[test]
 fn keys_for_the_next_name_are_no_commands_where_the_pane_has_gone_meanwhile() {
@@ -550,10 +555,10 @@ fn a_refused_name_does_not_get_what_was_typed_for_the_next() {
     typed_slowly(&mut w, vec![text("z"), key(Key::Enter, NONE)]);
     w.draw(Vec::new(), NONE);
     assert_eq!((typed(&w), w.app.running()), (Some("new.txt"), 0));
-    // After a pause the field, which has the keyboard, has what is typed.
+    // After a pause the field, which has the keyboard, has what is typed, in place of the name that was refused.
     paused(&mut w);
     w.type_text("q");
-    assert_eq!(typed(&w), Some("newq.txt"));
+    assert_eq!(typed(&w), Some("q.txt"));
 
     // For real, in a folder that cannot be written to.
     let mut w = window("next-read-only");
@@ -682,13 +687,18 @@ fn no_key_is_swallowed_that_was_not_typed_for_a_name() {
     ends(&mut w);
     burst(&mut w, vec![key(Key::Home, NONE)]);
     assert_eq!(w.shown(), at("", &["sub"]));
-    // A click ends the wait: the key after it is for what was clicked, at once, though the job still runs.
+    // A click leaves the keys for no name, and what was typed before it is dropped. The key after it is a command for
+    // what was clicked: it waits while the job still gives the name, and is done when that has ended. No field
+    // opens for the item that Tab had asked for.
     let mut w = slow_tab("after-click", "b.txt");
     typed_slowly(&mut w, vec![text("x")]);
     let c = w.labels.iter().find(|(name, _)| name.starts_with("c.txt")).unwrap().1;
     w.click_at(egui::pos2(c.left() + 40.0, c.center().y), PointerButton::Primary, NONE);
     w.press(NONE, Key::ArrowUp);
-    assert_eq!((w.shown(), w.app.keys.for_name.len()), (at("", &["b.txt"]), 0));
+    assert_eq!((w.shown(), w.app.keys.for_name.len(), said(&w)), (at("", &["c.txt"]), 2, FOR_B));
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    burst(&mut w, Vec::new());
+    assert_eq!((w.shown(), w.app.keys.for_name.len(), typed(&w)), (at("", &["b.txt"]), 0, None));
     // Nor is a key that comes to a window with nothing awaited.
     let mut w = window("no-wait");
     let keys = vec![key(Key::ArrowDown, NONE), text("c"), key(Key::ArrowUp, NONE), key(Key::F2, NONE), text("n"), key(Key::Escape, NONE), key(Key::Delete, NONE)];
@@ -761,12 +771,12 @@ fn what_was_made_does_not_take_the_place_of_a_name_begun_meanwhile() {
     (0..3).for_each(|_| w.draw(Vec::new(), NONE));
     let name = w.app.tabs.pane().renaming.as_ref().unwrap();
     assert_eq!((name.path.clone(), name.text.as_str(), w.app.to_rename.is_none()), (w.home.join("a.txt"), "half.txt", true));
-    // With nothing typed in it, a field gives way.
+    // Nor of one that was asked for meanwhile and has nothing typed in it yet: the keys are for that one.
     w.press(NONE, Key::Escape);
     w.press(NONE, Key::F2);
     w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
     (0..3).for_each(|_| w.draw(Vec::new(), NONE));
-    assert_eq!(w.app.tabs.pane().renaming.as_ref().map(|name| name.path.clone()), Some(w.home.join("sub")));
+    assert_eq!((w.app.tabs.pane().renaming.as_ref().map(|name| name.path.clone()), w.app.to_rename.is_none()), (Some(w.home.join("a.txt")), true));
 }
 
 // ---- The mode: what the re-review of round 2 ran (K-1 to K-6), and chains of keys at random.
@@ -779,11 +789,12 @@ fn a_name_refused_at_once_does_not_get_what_was_typed_for_the_next() {
     ends(&mut w);
     assert_eq!((w.names(), typed(&w), w.app.running()), (vec!["sub".into(), "a.txt".into(), "b.txt".into(), "c.txt".into()], Some("b.txt"), 0));
     assert!(said(&w).ends_with("What was typed for the next name is dropped"), "{}", said(&w));
-    // After a pause the field, which is still there, has what is typed.
+    // After a pause the field, which is still there, has what is typed: in place of the name that was refused,
+    // which is marked as a new field's is.
     paused(&mut w);
     w.draw(Vec::new(), NONE);
     w.type_text("q");
-    assert_eq!(typed(&w), Some("bq.txt"));
+    assert_eq!(typed(&w), Some("q.txt"));
     // A name that cannot be.
     let mut w = window("tab-no-name");
     burst(&mut w, vec![key(Key::F2, NONE), text("/"), key(Key::Tab, NONE), text("z"), key(Key::Enter, NONE)]);
@@ -943,6 +954,195 @@ fn naming_begins_with_a_click_into_a_name_and_with_a_bookmark_s_field() {
     paused(&mut w);
     w.press(NONE, Key::ArrowDown);
     assert_eq!(w.shown(), at("", &["b.txt"]));
+}
+
+// ---- The condition: what the third review of round 2 ran (N-1 to N-8), each as it was run.
+
+/// Where an item's row is, to be pressed beside its name.
+fn row(w: &Window, name: &str) -> egui::Pos2 {
+    let row = w.labels.iter().find(|(label, _)| label.starts_with(name)).unwrap().1;
+    egui::pos2(row.left() + 40.0, row.center().y)
+}
+
+// N-1.
+#[test]
+fn a_name_refused_at_enter_does_not_get_what_is_typed_on() {
+    // Taken: refused at once. Down, F2 and the next item's name are dropped, and Enter gives nothing.
+    let mut w = window("enter-taken");
+    burst(&mut w, vec![key(Key::F2, NONE), text("b"), key(Key::Enter, NONE), key(Key::ArrowDown, NONE), key(Key::F2, NONE), text("zzz"), key(Key::Enter, NONE)]);
+    ends(&mut w);
+    let name = w.app.tabs.pane().renaming.clone().unwrap();
+    assert_eq!((w.names().len(), name.text.as_str(), name.error.as_deref(), w.app.running()), (4, "b.txt", Some("“b.txt” is taken"), 0));
+    assert!(w.home.join("a.txt").exists() && said(&w).ends_with("What was typed after the name of “a.txt” was refused is dropped"), "{}", said(&w));
+    // Refused by its job: what waited behind Enter is dropped, and what is typed on before a pause.
+    let mut w = window("enter-refused");
+    w.app.keys.standin = Some((0, Vec::new()));
+    burst(&mut w, vec![key(Key::F2, NONE), text("new"), key(Key::Enter, NONE), key(Key::ArrowDown, NONE), key(Key::F2, NONE), text("zzz")]);
+    assert_eq!(w.app.keys.for_name.len(), 5, "they wait for the job: Down and F2, their letting go, and the letters");
+    let (id, ..) = w.app.keys.standin.as_mut().unwrap().1.remove(0);
+    w.app.rename_ended(id, &Done { refused: Some("no".into()), ..Default::default() });
+    burst(&mut w, vec![text("z"), key(Key::Enter, NONE)]);
+    assert_eq!((typed(&w), w.app.keys.standin.as_ref().unwrap().1.len(), w.shown()), (Some("new.txt"), 0, at("", &["a.txt"])));
+    assert_eq!(said(&w), "What was typed while “a.txt” was renamed is dropped");
+    // The name is marked, as a new field's is: after a pause what is typed takes its place.
+    paused(&mut w);
+    w.type_text("q");
+    assert_eq!(typed(&w), Some("q.txt"));
+}
+
+// N-2.
+#[test]
+fn the_keys_are_for_the_newest_thing_that_is_made() {
+    let mut w = slow_make("second-make");
+    w.click_at(row(&w, "c.txt"), PointerButton::Primary, NONE);
+    w.app.run(Cmd::NewFolder);
+    typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+    until(&mut w, "the second one's name is a field", |app| app.tabs.pane().renaming.as_ref().is_some_and(|name| name.path.ends_with("New folder")));
+    burst(&mut w, Vec::new());
+    assert_eq!((typed(&w), w.home.join("b.txt").exists(), super::trashed::held(&w)), (Some("b"), true, (0, 0)));
+    // The first one ends: no field opens for it.
+    w.app.jobs[0].rename = false;
+    w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
+    (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    assert!(w.app.tabs.pane().renaming.as_ref().is_some_and(|name| name.path.ends_with("New folder")) && w.app.to_rename.is_none());
+}
+
+// N-3.
+#[test]
+fn the_window_losing_the_keyboard_makes_no_commands_of_what_is_typed_for_a_name() {
+    let away = |w: &mut Window| typed_slowly(w, vec![Event::WindowFocused(false), Event::WindowFocused(true)]);
+    // What is being made.
+    let mut w = slow_make("away-make");
+    away(&mut w);
+    typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+    assert_eq!((w.app.keys.for_name.len(), w.shown(), said(&w)), (2, at("", &["a.txt"]), ""));
+    w.app.jobs[0].rename = false;
+    w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
+    burst(&mut w, Vec::new());
+    assert_eq!((typed(&w), w.home.join("b.txt").exists(), w.app.running()), (Some("b"), true, 1));
+    // The next item that Tab asked for.
+    let mut w = slow_tab("away-tab", "b.txt");
+    away(&mut w);
+    typed_slowly(&mut w, vec![text("c"), key(Key::Delete, NONE)]);
+    assert_eq!(w.app.keys.for_name.len(), 2);
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    burst(&mut w, Vec::new());
+    ends(&mut w);
+    // (`c` in place of the name that was marked, and Delete took the letter behind it: no file.)
+    assert_eq!((typed(&w), w.names().len(), super::trashed::held(&w)), (Some("ctxt"), 4, (0, 0)));
+    assert!(w.app.tabs.pane().renaming.as_ref().is_some_and(|name| name.path.ends_with("b.txt")));
+}
+
+// N-4.
+#[test]
+fn f2_typed_before_the_renamed_item_is_listed_again_names_that_item() {
+    for n in 0..8 {
+        let mut w = window(&format!("f2-early-{n}"));
+        burst(&mut w, vec![key(Key::F2, NONE), text("n"), key(Key::Enter, NONE), key(Key::F2, NONE)]);
+        typed_slowly(&mut w, vec![text("c"), key(Key::Delete, NONE)]);
+        // (`c` takes the place of the name that is marked, and Delete takes the letter behind it: no file.)
+        until(&mut w, "the renamed item's name is a field", |app| app.running() == 0 && app.tabs.pane().renaming.as_ref().is_some_and(|name| name.path.ends_with("n.txt") && name.text == "ctxt"));
+        ends(&mut w);
+        assert_eq!((w.names(), super::trashed::held(&w)), (vec!["sub".to_string(), "b.txt".into(), "c.txt".into(), "n.txt".into()], (0, 0)), "{n}");
+    }
+}
+
+// N-5.
+#[test]
+fn after_a_press_no_field_opens_by_itself() {
+    // Tab asked for the next item's name; a press elsewhere; the job ends.
+    let mut w = slow_tab("press-then", "b.txt");
+    w.click_at(row(&w, "c.txt"), PointerButton::Primary, NONE);
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    burst(&mut w, vec![text("s")]);
+    assert_eq!((typed(&w), w.shown()), (None, at("", &["sub"])), "`s` found `sub`, and no name has it");
+    // New folder; a press on an item and F2, which waits for the job; the job ends: the name is the item's.
+    let mut w = slow_make("press-make");
+    w.click_at(row(&w, "c.txt"), PointerButton::Primary, NONE);
+    typed_slowly(&mut w, vec![key(Key::F2, NONE)]);
+    assert_eq!((typed(&w), w.app.keys.for_name.len()), (None, 1));
+    w.app.jobs[0].rename = false;
+    w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
+    burst(&mut w, vec![text("x")]);
+    assert_eq!((typed(&w), w.app.tabs.pane().renaming.as_ref().map(|name| name.path.clone()), w.app.to_rename.is_none()), (Some("x.txt"), Some(w.home.join("c.txt")), true));
+}
+
+// N-6 and N-8.
+#[test]
+fn f2_in_a_name_s_field_and_the_keys_behind_it_stay_with_the_names() {
+    // Straight after Tab on the last item, F2 asks for that item's name again.
+    let mut w = window("f2-after-tab");
+    select(&mut w, &["c.txt"]);
+    w.draw(Vec::new(), NONE);
+    burst(&mut w, vec![key(Key::F2, NONE), key(Key::Tab, NONE), key(Key::F2, NONE), text("x")]);
+    assert_eq!((typed(&w), w.app.tabs.pane().renaming.as_ref().map(|name| name.path.clone())), (Some("x.txt"), Some(w.home.join("c.txt"))));
+    // F2 in a field that is there, and Tab in the very next frame: on to the next item's name.
+    let mut w = window("f2-then-tab");
+    w.app.run(Cmd::NewFolder);
+    until(&mut w, "its name is a field", |app| app.running() == 0 && app.tabs.pane().renaming.is_some());
+    (0..2).for_each(|_| w.draw(Vec::new(), NONE));
+    burst(&mut w, vec![key(Key::F2, NONE), key(Key::Tab, NONE), text("b"), key(Key::Delete, NONE)]);
+    ends(&mut w);
+    assert_eq!((typed(&w), w.app.tabs.pane().renaming.as_ref().map(|name| name.path.clone()), w.home.join("b.txt").exists(), super::trashed::held(&w)), (Some("b"), Some(w.home.join("sub")), true, (0, 0)));
+    // A bookmark's field: F2, for the item selected, leads back to the name that is typed; Down and Delete are its own.
+    let mut w = window("f2-bookmark");
+    w.app.ask(Req::Bookmarks(worker::Edit::Add(w.home.join("sub"))));
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    w.run(Cmd::RenameBookmark(w.home.join("sub")));
+    w.draw(Vec::new(), NONE);
+    burst(&mut w, vec![text("m"), key(Key::F2, NONE), key(Key::ArrowDown, NONE), key(Key::Delete, NONE)]);
+    ends(&mut w);
+    assert_eq!((w.app.sidebar.renaming.as_ref().map(|name| name.text.as_str()), w.names().len(), super::trashed::held(&w)), (Some("m"), 4, (0, 0)));
+}
+
+// N-7.
+#[test]
+fn that_keys_are_dropped_is_said_until_the_run_has_ended() {
+    // Tab on the last item and a key, and then the job's news: that is shown after.
+    let mut w = window("said-on");
+    select(&mut w, &["c.txt"]);
+    w.draw(Vec::new(), NONE);
+    burst(&mut w, vec![key(Key::F2, NONE), text("new"), key(Key::Tab, NONE), text("x")]);
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("new.txt").exists());
+    ends(&mut w);
+    assert_eq!(said(&w), NEXT);
+    paused(&mut w);
+    w.draw(Vec::new(), NONE);
+    assert!(said(&w).starts_with("Renamed “c.txt”"), "{}", said(&w));
+}
+
+// What "nothing typed, nothing swallowed" cost: a field that goes from under the keys leaves them nobody's.
+#[test]
+fn a_name_s_field_that_goes_away_before_anything_was_typed_leaves_the_keys_nobody_s() {
+    let mut w = window("field-gone-untyped");
+    w.press(NONE, Key::F2);
+    fs::remove_file(w.home.join("a.txt")).unwrap();
+    until(&mut w, "it is listed no more", |app| app.tabs.pane().entries().len() == 3);
+    typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+    ends(&mut w);
+    assert_eq!((w.home.join("b.txt").exists(), super::trashed::held(&w)), (true, (0, 0)));
+    assert!(said(&w).ends_with("What was typed for the name of “a.txt” is dropped"), "{}", said(&w));
+    // After a pause the keys are commands again.
+    paused(&mut w);
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(w.shown().1.len(), 1);
+}
+
+// Not closed by the rule of `ui/keys.rs`, and left for a ruling (the chains found it: seed 1683 with hidden files not
+// shown). F2 is for "the focused item, followed to its new path"; an item that is given a name with a dot first, or
+// that New folder with selection moves away, is listed no more when F2 is done, and F2 then names nothing: what was
+// typed behind it for a name are commands. `letters_after_f2_are_the_name_s` ends with keys after an F2 that finds
+// nothing selected, and has them as commands.
+#[test]
+#[ignore = "not ruled on: F2 typed ahead for an item that is listed no more names nothing, and what follows are commands"]
+fn f2_for_an_item_that_is_listed_no_more_leaves_what_is_typed_behind_it_nobody_s() {
+    let mut w = window("f2-hidden");
+    burst(&mut w, vec![key(Key::F2, NONE), key(Key::Home, NONE), text("."), key(Key::Enter, NONE), key(Key::F2, NONE), text("b"), key(Key::Delete, NONE)]);
+    until(&mut w, "it has its name", |app| app.running() == 0 && app.roots.home.join(".a.txt").exists());
+    ends(&mut w);
+    burst(&mut w, Vec::new());
+    ends(&mut w);
+    assert!(w.home.join("b.txt").exists(), "`b.txt` was not trashed");
 }
 
 /// Chains of what a user does at random, typed ahead of the program: keys, presses of the pointer, the window losing
@@ -1188,7 +1388,7 @@ mod chains {
         let view = [View::List, View::Icons, View::Columns][(seed / 3 % 3) as usize];
         w.run(Cmd::SetView(view));
         // Hidden files are shown: an item given a name with a dot first is gone from the list else, and F2 typed
-        // for it names nothing (a case that is not decided: the next commit has it as a test).
+        // for it names nothing (`f2_for_an_item_that_is_listed_no_more_…`, which is not decided).
         let two = seed % 4 == 1 && view != View::Columns;
         if two {
             w.run(Cmd::Split);
@@ -1732,7 +1932,6 @@ mod chains {
     const FOUND: [u64; 11] = [118, 137, 357, 436, 824, 1166, 1255, 1346, 2596, 2849, 3343];
 
     #[test]
-    #[ignore = "red until the rule of ui/keys.rs is built, which is the next commit"]
     fn whatever_is_typed_for_names_nothing_else_comes_of_it() {
         let failed = run((1..=48).chain(FOUND).collect());
         assert!(failed.is_empty(), "{} of 59 chains:\n{}", failed.len(), failed.join("\n"));

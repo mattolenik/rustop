@@ -3,58 +3,97 @@
 //! view and the fields do with their keys as it is drawn; so of the events that came together a frame gets only those
 //! that are for the same thing, and the next frame the rest. This is done before egui sees them.
 //!
-//! And whose the keys are while a name is asked for or typed. That is a mode of the window, **naming** (`Naming`),
-//! with its entries and its exits in one place each:
+//! And whose the keys are while a name is asked for or typed, by a user who types ahead of the window. That is no mode
+//! with a beginning and an end: it is a condition read from what is outstanding, and one place that routes each key.
 //!
-//! - **It begins** (`App::entry`) when a name is asked for or being typed: a name's field has the keyboard (F2, a
-//!   click into it, a bookmark's), or is drawn and has it in a moment, or what is to be named is still being made
-//!   (New folder and New file, with a selection too: the folder is filled first).
-//! - **While naming there is one name the keys are for** (`Naming::of`: a path or a thing being made, in a pane and
-//!   place), **or none.** A key goes to that name's field if the field has the keyboard; it is held while the field
-//!   is still awaited (five seconds, `MOST` events); else it is dropped. It never becomes a command, and never goes
-//!   to another name's field.
-//! - **Tab and Shift+Tab change which name the keys are for**, whatever becomes of the name just given
-//!   (`App::turned`): the next item's if there is one and the name was accepted, else none, though the refused
-//!   field still shows and has the keyboard.
-//! - **If the field the keys are for goes away** (its item is removed, its job refused or too slow, another place
-//!   is shown) **they are for none from then on** (`App::nobody`, the one place where held keys are dropped). None
-//!   stays none: once a key of a run of typing was dropped, no later one is handed on.
-//! - **It ends** (`App::settle`, `App::turn_away`) with Enter in the field; with Escape, which also takes back what Tab
-//!   asked for; with a press of the pointer; with a command of the user's own that leads away from the field; and,
-//!   while the keys are nobody's, with a second without a key. Who typed nothing for the name loses nothing: then
-//!   it ends at once when the name goes. (A job that still hangs is the exception: what is typed then is for its
-//!   name whenever it comes, so the first run of it is dropped.)
-//! - After Enter the keys are commands again, but wait in their order until the job that gives the name has ended
-//!   (`What::Given`): then they are the view's, as a moment later, or that name's field's if it was refused.
+//! **A name is pending** (`App::names_pending`) while any of these holds, each read from the state there is:
+//! 1. a name's field has the keyboard, or is about to have it (`App::field`);
+//! 2. a rename that a field began has not ended (`Renaming::job`), or has ended and its item is not yet listed under
+//!    its new name (`Keys::landed`);
+//! 3. something being made in the folder shown is to be named and is not yet there with its field (`Row::names`,
+//!    `App::to_rename`): every such job, the newest too;
+//! 4. a next field is planned (`Renaming::then`): that goes with its job, which is 2.
 //!
-//! The status row says once that what was typed is dropped, and only when something was.
+//! What is on its way counts for `NAME_WITHIN` (`Clock`, which begins anew whenever a job begins or ends and when
+//! what was made is to be listed); then it "does not answer", and counts no more. So the condition cannot stay true.
+//! Nothing else ends it: not a press, not the window losing the keyboard, not a job's end or a listing.
+//!
+//! **The keys are for one name or for none** (`Keys::of`): the newest thing the user asked to name. It changes by the
+//! user's own act only, said where the act is done and not found out afterwards: F2 and Rename (`App::rename`: the
+//! item, or the name that is typed already and is shown instead), New folder and New file (`App::make`: that job's
+//! thing, which has a path once it is made), Tab and Shift+Tab (`App::renamed`: the next item; none if there is none
+//! or the name was refused), Enter (none), a press into a name's field (that field), a press anywhere else and Escape
+//! (none), a command typed in the field that leads away from it (none). An ask drops what still waited: that was
+//! typed for the name before. **Only what the keys are for is given a field by the window itself**
+//! (`App::rename_made`, `App::rename_ended`): so with none, nothing opens later.
+//!
+//! **One place routes a key** (`App::route`, asked for every event of the keyboard by `App::for_name`):
+//! - to the field of the name the keys are for, if that has the keyboard;
+//! - held (`Keys::for_name`) while that field is on its way, and, with no name, while a name is pending: those are
+//!   commands in waiting, done in their order once nothing is pending (F2 after Enter is one: it names the item
+//!   under its new path);
+//! - dropped, while the keys are nobody's (`Clock::dropped`);
+//! - else it is a command, or the view's, as ever. (A path's, a search's or a filter's field that has the keyboard
+//!   has its own keys, whatever is pending: the user put the keyboard there.)
+//!
+//! Escape and Ctrl+Q are the exception: they are never held or dropped, and Escape, like a press, leaves the keys
+//! for no name and drops what waited. A key that no text field keeps (F5, Ctrl+L) is the user's command wherever it
+//! is typed: in its order, it is done in the frame it comes to.
+//!
+//! **The keys are nobody's**, and what is typed is dropped until `PAUSE` has passed without a key, or a press or
+//! Escape came (`App::nobody`, the one place where what waited is dropped):
+//! - the field the keys were for did not come (its job refused or too slow, its item gone, more than `MOST` waiting,
+//!   the window lost the keyboard) and a key was held for it;
+//! - a field that had the keyboard went away other than by the user's Enter, Tab, Escape, press or command, whether
+//!   or not anything was typed;
+//! - a name given by Enter or Tab was refused, at once or by its job: its field shows why and marks its name anew,
+//!   and nothing is typed blind into it. (Refused at once after a press, by which the user turned to something
+//!   else, it only says why and waits for a click in it.)
+//!
+//! After Tab with nothing next, and while a job that did not answer still hangs, the keys are nobody's too, but the
+//! run has not begun: a key that no field keeps (F2) is still the user's command, and only a key that a name would
+//! have kept begins the run. Where nothing was typed and no field had the keyboard (New folder refused at once),
+//! nothing is dropped. The status row says that what was typed is dropped from the first key that is, until the run
+//! has ended: what a job has to say meanwhile is shown after. When the run has ended, the field that has the keyboard
+//! is the one the keys are for.
 //!
 //! What holds on every path, each with its test in `ui/tests/keys.rs`, and all of them in the chains at random there:
 //! 1. Each event comes to a frame once, in the order it came in, or is dropped and never comes.
 //! 2. A key is a command or a field's, never both.
-//! 3. What is held is bounded: `MOST` events, and `NAME_WITHIN` for a job and again for the field after it. (The time
-//!    under a sheet or a menu does not count: nothing is typed for a name there.)
-//! 4. No key typed while naming becomes a command, or a part of another name.
-//! 5. No key is swallowed unless it was typed while naming for a name that did not come, and the status row says so.
+//! 3. What is held is bounded: `MOST` events, and `NAME_WITHIN` for each thing on its way. (The time under a sheet or
+//!    a menu does not count: nothing is typed for a name there.)
+//! 4. While a name is pending, no key that a field would keep is a command or the view's, and none reaches a name's
+//!    field other than the one the keys are for.
+//! 5. No key is swallowed unless a name was pending or the keys were nobody's, and the status row says so whenever
+//!    one is dropped.
+//!
+//! Not decided (`f2_for_an_item_that_is_listed_no_more_…`, ignored there): F2 that finds nothing to name, its item
+//! having a hidden name by now or being moved away, is no ask, and what is typed behind it are commands.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, Key, Modifiers, Popup};
+use eframe::egui::{Event, Key, Modifiers, Popup, Pos2};
 
 use super::{App, FAILED, jobs, rename, sidebar, title};
 use crate::cmd::{self, Cmd};
-use crate::pane::{Pane, View};
+use crate::ops::Done;
+use crate::pane::{Pane, Renaming, View};
 use crate::place::Place;
 
 #[derive(Default)]
 pub struct Keys {
     /// What came behind the last frame's: the next frame's first.
     pub(super) held: Vec<Event>,
-    /// The keyboard is naming, or commands wait behind a name that is being given.
+    /// What waits while a name is pending: for the field of `of`, or with no name, commands in their order.
     pub(super) for_name: Wait,
-    /// How long the name that the keys are for has been awaited. It outlives the naming: what did not come is not
-    /// waited for again.
+    /// The name the keys are for: the newest thing the user asked to name.
+    of: Option<Of>,
+    /// Its field had the keyboard as the frame before began.
+    had: bool,
+    /// What a field's job has renamed and the pane does not list yet: the pane, its place, the new path.
+    landed: Option<(usize, Place, PathBuf)>,
+    /// How long what is on its way has been awaited, and since when the keys are nobody's.
     pub(super) clock: Option<Clock>,
     /// So many events were left for a frame that has not been drawn: a hidden window has none, and gets them again.
     left: usize,
@@ -68,48 +107,53 @@ pub struct Keys {
 #[cfg(test)]
 pub(super) type Standin = (u64, PathBuf, PathBuf);
 
-/// A job is waited for so long at the most, which may be on a mount that hangs; and then its field as long.
+/// What is on its way is waited for so long at the most: a job, which may be on a mount that hangs; and then what it
+/// made as long.
 const NAME_WITHIN: Duration = Duration::from_secs(5);
 /// Keys that are nobody's are dropped until so long nothing is typed.
 const PAUSE: Duration = Duration::from_secs(1);
 /// So many events wait at the most: more than anybody types for a name before it is there.
 const MOST: usize = 256;
 
-/// What keys wait for.
+/// What a name is of.
 #[derive(Clone, PartialEq)]
 enum What {
-    /// The field of this item's name, or this bookmark's.
+    /// An item, or a bookmark, by its path.
     Name(PathBuf),
-    /// The field of what a job is making in the folder shown, whose path is not known before it has ended.
-    Made,
-    /// The end of the job that gives this item its name, after Enter: no name's, but commands in waiting. Then they
-    /// are the view's again; or this name's field's, if it was refused.
-    Given(PathBuf),
+    /// What this job is making, whose path is the job's to say.
+    Made(u64),
 }
 
-/// The name the keys are for, as it was when they began to be: nothing else gets them.
+/// A name that the keys are for.
 #[derive(Clone, PartialEq)]
 struct Of {
     what: What,
-    /// The pane it is in and the place that showed; none: the sidebar.
-    at: Option<(u64, Place)>,
-    /// The job it comes of, if one does.
-    job: Option<u64>,
+    /// The pane of the tab shown and the place it is at there, in whichever column; none: the sidebar.
+    at: Option<(usize, Place)>,
 }
 
-/// The mode: a name is asked for or typed, and the keys are that name's or nobody's.
-struct Naming {
-    /// The name the keys are for. None: nobody's, and they are dropped; it stays so until this ends.
-    of: Option<Of>,
-    /// Held for it while its field is awaited.
+/// What waits for a name's field, or for nothing to be pending.
+#[derive(Default)]
+pub(super) struct Wait {
     keys: Vec<Event>,
-    /// A key has come since this began: only then is anything dropped when the name goes.
-    typed: bool,
-    /// What the frame before was given that may have ended this or changed whose the keys are: Enter, Tab, Escape or
-    /// a command, in the field.
-    turn: Option<Turn>,
-    /// So many of that frame's events were handed on from `keys`.
+    /// So many of the frame before's events were handed on from `keys`.
     handed: usize,
+    /// The frame before was given keys for the field that had the keyboard.
+    gave: bool,
+    /// What that frame was given that may have changed whose the keys are: Escape or a command, in the field; and
+    /// in a bookmark's, which says nothing itself, Enter or Tab.
+    turn: Option<Turn>,
+}
+
+impl Wait {
+    /// How many events it holds.
+    pub(super) fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -121,57 +165,68 @@ enum Turn {
     Command,
 }
 
-/// The mode there is, if there is one.
-#[derive(Default)]
-pub(super) struct Wait(Option<Naming>);
-
-impl Wait {
-    /// How many events it holds.
-    pub(super) fn len(&self) -> usize {
-        self.0.as_ref().map_or(0, |naming| naming.keys.len())
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
+/// What is on its way: the jobs that give a name or make what is named, what is made or renamed and not listed yet,
+/// a field that is about to have the keyboard.
+#[derive(Clone, Default, PartialEq)]
+struct Stage {
+    jobs: Vec<u64>,
+    listing: Option<PathBuf>,
+    soon: bool,
 }
 
-/// How long a name has been awaited, and what came of that.
+/// How long what is on its way has been awaited; and the keys being nobody's.
 pub(super) struct Clock {
-    of: Of,
-    /// Since when: the job, and once that has ended (`ended`) the field after it.
+    stage: Option<Stage>,
+    /// Since when: it begins anew with every change of what is on its way.
     pub(super) since: Instant,
-    ended: bool,
     /// Since when a sheet or a menu lies over the window: that time does not count.
     pub(super) over: Option<Instant>,
-    /// It did not come, or the user turned away: there is no waiting for this again; and whether because it took too long.
-    spent: bool,
+    /// It did not come in time: it counts no more. `armed`: and what is typed first while it still hangs is dropped.
     late: bool,
-    /// When a key was dropped last, or the keys became nobody's: the pause that ends the naming counts from here.
+    armed: bool,
+    /// The keys are nobody's since then, or since the last one that was dropped: until `PAUSE` after it.
     pub(super) dropped: Option<Instant>,
-    /// What the status row is to say at the first key dropped, and what it was told of a job that took too long.
+    /// The run has begun: also a key that no field keeps is dropped.
+    run: bool,
+    /// What the status row is to say at the first key dropped.
     line: Option<String>,
-    told: Option<String>,
+    /// What it said, which stays there until the run has ended, and whether that was of something that does not
+    /// answer; and what a job had to say meanwhile, with its offer to undo.
+    told: Option<(String, bool)>,
+    news: Option<(String, bool)>,
 }
 
 impl Clock {
-    fn new(of: Of) -> Clock {
-        Clock { of, since: Instant::now(), ended: false, over: None, spent: false, late: false, dropped: None, line: None, told: None }
+    fn new() -> Clock {
+        Clock { stage: None, since: Instant::now(), over: None, late: false, armed: false, dropped: None, run: false, line: None, told: None, news: None }
     }
 }
 
 /// How things are for the name the keys are for.
 #[derive(Clone, Copy, PartialEq)]
 enum Stands {
-    /// Still on its way; `field`: its field is there, and has the keyboard in a moment.
-    Waits { field: bool },
-    /// It has the keyboard.
+    /// Its field has the keyboard, and has had it for a frame: egui lets it keep Tab and the arrows.
     Has,
-    /// Its field is there, but waits for a click in it: the user has turned to something else.
+    /// Its field is there and has the keyboard in a moment.
+    Soon,
+    /// Still on its way: being made, filled, listed, or next after a name that is being given.
+    Waits,
+    /// Its field is there, but waits for a click in it.
     Rests,
     /// It does not come, or not where it was awaited.
-    Ended,
+    Gone,
 }
+
+/// Where a key goes.
+#[derive(PartialEq)]
+enum Route {
+    /// On to the frame: to the field that has the keyboard, or as a command, or to the view.
+    Pass,
+    Hold,
+    Drop,
+}
+
+pub(super) const NEXT: &str = "What was typed for the next name is dropped";
 
 /// Who has the keyboard as a frame begins.
 #[derive(Clone, Copy, Default)]
@@ -286,14 +341,9 @@ fn turn_of(event: &Event) -> Option<Turn> {
     }
 }
 
-impl Keys {
-    /// A name's field gave its name, by Enter or a press (`step` 0) or by Tab, which goes on so far: said as it
-    /// happens, before it is known what becomes of the name.
-    pub(super) fn name_given(&mut self, step: isize) {
-        if let Some(naming) = &mut self.for_name.0 {
-            naming.turn = Some(if step == 0 { Turn::Enter } else { Turn::Tab });
-        }
-    }
+/// Whether a key is the user's command whatever has the keyboard: no text field keeps it.
+fn commands(event: &Event) -> bool {
+    matches!(event, Event::Key { key, modifiers, .. } if cmd::for_key(*key, *modifiers).is_some() && !cmd::for_widget(*key, *modifiers, true))
 }
 
 impl App {
@@ -302,11 +352,12 @@ impl App {
         // What was left last time and not drawn is older than what was held then, and than what waits for a name.
         let again = self.keys.left.min(events.len());
         let mut all: Vec<Event> = events.drain(..again).collect();
-        if let Some(naming) = self.keys.for_name.0.as_mut().filter(|_| again > 0) {
+        if again > 0 {
             // Nothing came of that frame: what was handed on for it waits again, and its keys have turned nothing.
-            let back: Vec<Event> = all.drain(..naming.handed.min(again)).collect();
-            naming.keys.splice(0..0, back);
-            naming.turn = None;
+            let wait = &mut self.keys.for_name;
+            let back: Vec<Event> = all.drain(..wait.handed.min(again)).collect();
+            wait.keys.splice(0..0, back);
+            (wait.turn, wait.gave) = (None, false);
         }
         all.append(&mut self.keys.held);
         all.append(events);
@@ -325,14 +376,12 @@ impl App {
         let part = self.ctx.input(|i| first_part(&all, to, |key| i.keys_down.contains(&key)));
         self.keys.held = all.split_off(part);
         self.keys.left = all.len();
-        // What this frame's keys make of the name is looked at as the next begins: it is not known before.
-        let has = |of: &Of| !matches!(of.what, What::Given(_)) && self.stands(of) == Stands::Has;
-        // (A bookmark's field says nothing of Enter and Tab: there it is the keys that say it.)
-        let of = self.keys.for_name.0.as_ref().and_then(|naming| naming.of.as_ref()).filter(|of| has(of));
-        let turn = all.iter().find_map(turn_of).filter(|turn| of.is_some_and(|of| of.at.is_none() || matches!(turn, Turn::Escape | Turn::Command)));
-        if let Some(naming) = &mut self.keys.for_name.0 {
-            naming.turn = turn;
-        }
+        // What this frame's keys make of the name is looked at as the next begins: it is not known before. (An item's
+        // field says itself that Enter or Tab gave its name, `App::renamed`; a bookmark's does not.)
+        let has = self.keys.of.as_ref().filter(|of| !self.over() && self.stands(of) == Stands::Has);
+        let turn = all.iter().find_map(turn_of).filter(|turn| has.is_some_and(|of| of.at.is_none() || matches!(turn, Turn::Escape | Turn::Command)));
+        let gave = has.is_some() && all.iter().any(|event| of_keyboard(event) && !let_go(event));
+        (self.keys.for_name.turn, self.keys.for_name.gave) = (turn, gave);
         *events = all;
     }
 
@@ -346,283 +395,453 @@ impl App {
         self.sheet.is_some() || self.quick.is_some() || Popup::is_any_open(&self.ctx)
     }
 
-    /// Takes out of the events those that are a name's and not yet its field's, and puts before the others what is
-    /// handed on.
+    /// The condition: a name is asked for or typed, or on its way. Read from what there is, and from nothing that
+    /// happened.
+    pub(super) fn names_pending(&self) -> bool {
+        self.field().is_some_and(|(_, has)| has) || self.awaited().is_some_and(|stage| !self.late(&stage))
+    }
+
+    /// The name's field that has the keyboard (true), or is about to have it, which nothing else has: whose it is.
+    fn field(&self) -> Option<(Of, bool)> {
+        let focused = self.ctx.memory(|m| m.focused());
+        let has = !rename::keyboard_is_new(&self.ctx);
+        let mark = |name: &Renaming| Of { what: What::Name(name.path.clone()), at: None };
+        let typed = |name: &&Renaming| name.job.is_none();
+        if focused == Some(sidebar::field_id()) {
+            return self.sidebar.renaming.as_ref().filter(typed).map(|name| (mark(name), has));
+        }
+        let tab = self.tabs.shown();
+        let parts = || tab.panes.iter().enumerate().flat_map(|(i, pane)| pane.all().map(move |part| (i, part)));
+        let of = |i: usize, part: &Pane, name: &Renaming| Of { what: What::Name(name.path.clone()), at: Some((i, part.place().clone())) };
+        if let Some((i, part)) = parts().find(|(_, part)| focused == Some(rename::id(part.id()))) {
+            return part.renaming.as_ref().filter(typed).map(|name| (of(i, part, name), has));
+        }
+        if focused.is_some() {
+            return None;
+        }
+        let soon = |name: &&Renaming| name.job.is_none() && (name.fresh || name.covered);
+        let pane = tab.pane();
+        if let Some(name) = pane.renaming.as_ref().filter(soon).filter(|name| pane.entries().iter().any(|e| e.path == name.path)) {
+            return Some((of(tab.focused, pane, name), false));
+        }
+        self.sidebar.renaming.as_ref().filter(soon).map(|name| (mark(name), false))
+    }
+
+    /// What is on its way, if anything is: 2 and 3 of the condition, and a field that is about to have the keyboard.
+    fn awaited(&self) -> Option<Stage> {
+        let pane = self.tabs.pane();
+        let here = |folder: Option<&Path>| folder.is_some() && folder == pane.place().folder();
+        let given = self.tabs.shown().panes.iter().flat_map(Pane::all).filter_map(|part| part.renaming.as_ref()?.job);
+        let made = self.jobs.iter().filter(|row| row.names() && (here(row.makes_in.as_deref()) || here(row.filled.as_deref().and_then(Path::parent)))).map(|row| row.job.id);
+        let mut jobs: Vec<u64> = given.chain(made).collect();
+        jobs.sort_unstable();
+        let to_list = self.to_rename.as_ref().filter(|(path, _)| here(path.parent())).map(|(path, _)| path.clone());
+        let listing = to_list.or_else(|| self.keys.landed.as_ref().map(|(.., path)| path.clone()));
+        let stage = Stage { jobs, listing, soon: self.field().is_some_and(|(_, has)| !has) };
+        (stage != Stage::default()).then_some(stage)
+    }
+
+    /// Whether this was awaited too long already: it counts no more.
+    fn late(&self, stage: &Stage) -> bool {
+        self.keys.clock.as_ref().is_some_and(|clock| clock.late && clock.stage.as_ref() == Some(stage))
+    }
+
+    /// The keys are nobody's: what is typed is dropped.
+    fn cut(&self) -> bool {
+        self.keys.clock.as_ref().is_some_and(|clock| clock.dropped.is_some() || clock.late && clock.armed)
+    }
+
+    /// The part of the tab shown that a name is awaited in.
+    fn part_of(&self, of: &Of) -> Option<&Pane> {
+        let (pane, place) = of.at.as_ref()?;
+        self.tabs.shown().panes.get(*pane)?.all().find(|part| part.place() == place)
+    }
+
+    /// How things are for a name: by what there is, whatever happened.
+    fn stands(&self, of: &Of) -> Stands {
+        let focused = self.ctx.memory(|m| m.focused());
+        // Only in the pane with the focus does a field take the keyboard by itself.
+        let (name, field, here) = match &of.at {
+            Some(_) => match self.part_of(of) {
+                Some(part) => (part.renaming.as_ref(), rename::id(part.id()), self.tabs.pane().id() == part.id()),
+                None => return Stands::Gone,
+            },
+            None => (self.sidebar.renaming.as_ref(), sidebar::field_id(), true),
+        };
+        match (&of.what, name) {
+            // Its field is there.
+            (What::Name(path), Some(name)) if name.job.is_none() && name.path == *path => match () {
+                _ if focused == Some(field) => if rename::keyboard_is_new(&self.ctx) { Stands::Soon } else { Stands::Has },
+                _ if focused.is_none() && here && (name.fresh || name.covered) => Stands::Soon,
+                _ => Stands::Rests,
+            },
+            // Tab asked for it, and the name before it is still being given.
+            (What::Name(path), Some(name)) if name.job.is_some() && name.then.as_ref() == Some(path) => Stands::Waits,
+            // Made, and not listed yet; or filled first.
+            (What::Name(path), _) if self.to_rename.as_ref().is_some_and(|(made, _)| made == path) => Stands::Waits,
+            (What::Name(path), _) if self.jobs.iter().any(|row| row.names() && row.filled.as_ref() == Some(path)) => Stands::Waits,
+            (What::Made(job), _) if self.jobs.iter().any(|row| row.job.id == *job && row.names()) => Stands::Waits,
+            _ => Stands::Gone,
+        }
+    }
+
+    /// What the status row says of keys dropped that were for the name the keys are for now.
+    fn line(&self) -> String {
+        match self.keys.of.as_ref().map(|of| &of.what) {
+            Some(What::Name(path)) => format!("What was typed for the name of “{}” is dropped", jobs::shown(path)),
+            Some(What::Made(_)) => "What was typed for the new name is dropped".into(),
+            None => "What was typed is dropped".into(),
+        }
+    }
+
+    /// The keys are for this name from here on, or for none. What the frame before was given was for the one before.
+    fn keys_are_for(&mut self, of: Option<Of>) {
+        (self.keys.of, self.keys.had) = (of, false);
+        (self.keys.for_name.turn, self.keys.for_name.gave) = (None, false);
+    }
+
+    /// The user asked for this item's name in the pane with the focus, or this bookmark's (`mark`): the keys are for
+    /// it from here on.
+    pub(super) fn name_asked(&mut self, path: PathBuf, mark: bool) {
+        let tab = self.tabs.shown();
+        let at = (!mark).then(|| (tab.focused, tab.pane().place().clone()));
+        self.keys_asked(Of { what: What::Name(path), at });
+    }
+
+    /// The user asked for something new in the folder shown, which this job makes: the keys are for its name.
+    pub(super) fn new_asked(&mut self, job: u64) {
+        let tab = self.tabs.shown();
+        self.keys_asked(Of { what: What::Made(job), at: Some((tab.focused, tab.pane().place().clone())) });
+    }
+
+    /// The newest thing the user asked to name. What still waits was typed before that, for another name or for none:
+    /// it is not this one's, and is dropped; and no run of typing that was dropped goes on.
+    fn keys_asked(&mut self, of: Of) {
+        let let_go = self.turn_away();
+        self.keys.held.splice(0..0, let_go);
+        self.keys_are_for(Some(of));
+    }
+
+    /// The item whose name the keys are for, and the place it is at.
+    pub(super) fn asked_name(&self) -> Option<(PathBuf, Place)> {
+        let Some(Of { what: What::Name(path), at: Some((_, place)) }) = &self.keys.of else { return None };
+        Some((path.clone(), place.clone()))
+    }
+
+    /// Whether the keys are for the name of this, at this place: only then does the window give it a field itself.
+    pub(super) fn asked_for(&self, path: &Path, place: &Place) -> bool {
+        matches!(&self.keys.of, Some(Of { what: What::Name(of), at: Some((_, at)) }) if of == path && at == place)
+    }
+
+    /// What became of a name in a field of the part `id`, as it is given or left. `next`: the keys are for that
+    /// item's name now (Tab), or for none (Enter, a press). `Err`: they are nobody's, with what to say of it; `true`
+    /// if the name was refused, where the run begins at once. Nothing of this if the keys were not for this name: a
+    /// press gave it, by which the user turned to something else, or they are for another name by now.
+    pub(super) fn name_given(&mut self, id: u64, was: &Path, next: Result<Option<PathBuf>, (String, bool)>) {
+        let at = self.tabs.shown().panes.iter().enumerate().find_map(|(i, pane)| pane.all().find(|part| part.id() == id).map(|part| (i, part.place().clone())));
+        let its = at.as_ref().is_some_and(|(_, place)| self.asked_for(was, place));
+        match next {
+            Ok(next) if its => self.keys_are_for(next.map(|path| Of { what: What::Name(path), at })),
+            Err((line, refused)) if its => {
+                self.keys_are_for(None);
+                self.nobody_between_frames(line, refused);
+            }
+            _ => {}
+        }
+    }
+
+    /// A job has ended. If it made what the keys are for, that has its path now; not made, it does not come: what was
+    /// typed for its name is dropped, and with nothing typed nothing is.
+    pub(super) fn made_ended(&mut self, job: u64, done: &Done) {
+        let Some(Of { what: What::Made(of), at }) = &self.keys.of else { return };
+        if *of != job {
+            return;
+        }
+        match &done.made[..] {
+            [made] => self.keys.of = Some(Of { what: What::Name(made.clone()), at: at.clone() }),
+            _ => {
+                let line = self.line();
+                self.keys_are_for(None);
+                if !self.keys.for_name.is_empty() {
+                    self.nobody_between_frames(line, true);
+                }
+            }
+        }
+    }
+
+    /// A field's job has renamed its item (`to`), in the part `id`. The next one that Tab asked for was `then`, and
+    /// is not listed any more (`gone`): the keys are nobody's. And the name is pending until its item is listed.
+    pub(super) fn name_landed(&mut self, id: u64, to: &Path, gone: bool) {
+        let at = self.tabs.shown().panes.iter().enumerate().find_map(|(i, pane)| pane.all().find(|part| part.id() == id).map(|part| (i, part.place().clone(), part.lists(to))));
+        if let Some((i, place, false)) = at {
+            self.keys.landed = Some((i, place, to.to_owned()));
+        }
+        if gone {
+            let line = self.line();
+            self.keys_are_for(None);
+            self.nobody_between_frames(line, false);
+        }
+    }
+
+    /// A field's job could not give the name of `path`: its field is there again. What was typed behind it is
+    /// dropped, unless the user is typing another name by now.
+    pub(super) fn name_refused(&mut self, path: &Path) {
+        if self.keys.of.as_ref().is_some_and(|of| matches!(self.stands(of), Stands::Has | Stands::Soon)) {
+            return;
+        }
+        let line = if self.keys.of.is_some() { self.line() } else { format!("What was typed while “{}” was renamed is dropped", jobs::shown(path)) };
+        self.keys_are_for(None);
+        self.nobody_between_frames(line, true);
+    }
+
+    /// `nobody`, where no frame's events are at hand: the keys let go among those dropped are the next frame's first.
+    fn nobody_between_frames(&mut self, line: String, run: bool) {
+        let let_go = self.nobody(line, run);
+        self.keys.held.splice(0..0, let_go);
+    }
+
+    /// Takes out of the events those that wait or are dropped, and puts before the others what is handed on.
     fn for_name(&mut self, all: Vec<Event>) -> Vec<Event> {
         let over = self.over();
         self.tick(over);
-        // They are the sheet's or the menu's. The naming is as it was once that is gone.
+        // They are the sheet's or the menu's. All is as it was once that is gone.
         if over {
             return all;
         }
-        let mut first = Vec::new();
-        let mut mode = self.keys.for_name.0.take();
-        if let Some(naming) = mode.take() {
-            (first, mode) = self.settle(naming, &all);
-        }
-        // The one entry: a name is asked for or being typed. (Not for what did not come before, unless its field is
-        // there after all.)
-        if mode.is_none()
-            && let Some(of) = self.entry()
-        {
-            let known = self.keys.clock.as_ref().is_some_and(|clock| clock.of == of || of.job.is_some() && clock.of.job == of.job);
-            let spent = known && self.keys.clock.as_ref().is_some_and(|clock| clock.spent);
-            if !spent || self.stands(&of) == Stands::Has {
-                if !known || spent {
-                    self.keys.clock = Some(Clock::new(of.clone()));
-                }
-                mode = Some(Naming { of: Some(of), keys: Vec::new(), typed: false, turn: None, handed: 0 });
-            }
-        }
-        let stands = mode.as_ref().and_then(|naming| naming.of.as_ref()).map(|of| self.fate(of));
-        // Escape is the field's if that is there; else it and Ctrl+Q are never held.
-        let field = matches!(stands, Some(Stands::Has | Stands::Waits { field: true }));
-        let leaves = |event: &Event| match event {
-            // By a press the user turns to something else; and a key pressed as the window loses the keyboard is let
-            // go where this one does not hear of it.
-            Event::PointerButton { pressed: true, .. } | Event::WindowFocused(false) => true,
-            Event::Key { key, pressed: true, modifiers, .. } => !field && matches!(cmd::for_key(*key, *modifiers), Some(Cmd::Escape | Cmd::Quit)),
-            _ => false,
-        };
+        let mut first = self.settle();
         for event in all {
-            if leaves(&event) {
-                if let Some(naming) = mode.take() {
-                    first.append(&mut self.turn_away(naming, matches!(event, Event::Key { .. })));
+            let field = || matches!(self.keys.of.as_ref().map(|of| self.stands(of)), Some(Stands::Has | Stands::Soon));
+            match &event {
+                // A press into a name's field: the keys are for that name. Anywhere else the user turns to something
+                // else: no name, and nothing of what waited is done to what was pressed.
+                Event::PointerButton { pos, pressed: true, .. } => {
+                    match self.field_at(*pos) {
+                        Some(of) if self.keys.of.as_ref() == Some(&of) => self.run_ends(),
+                        pressed => {
+                            first.append(&mut self.turn_away());
+                            self.keys_are_for(pressed);
+                        }
+                    }
+                    first.push(event);
                 }
-                first.push(event);
-            } else if !of_keyboard(&event) {
-                first.push(event);
-            } else if let Event::Key { key, pressed: false, .. } = &event {
+                // A key pressed as the window loses the keyboard is let go where this one does not hear of it: what
+                // waits is dropped. Whose the keys are is as it was.
+                Event::WindowFocused(false) => {
+                    if !self.keys.for_name.is_empty() {
+                        first.append(&mut self.nobody(self.line(), true));
+                    }
+                    first.push(event);
+                }
+                // Escape is the field's if that is there; else it and Ctrl+Q are never held, and never dropped.
+                Event::Key { key, pressed: true, modifiers, .. } if matches!(cmd::for_key(*key, *modifiers), Some(Cmd::Escape | Cmd::Quit)) && (self.cut() || !field()) => {
+                    first.append(&mut self.turn_away());
+                    first.push(event);
+                }
+                _ if !of_keyboard(&event) => first.push(event),
                 // Behind its press if that waits; else egui has seen the press, and would take the key for held.
-                let waits = |held: &Event| matches!(held, Event::Key { key: other, pressed: true, .. } if other == key);
-                match &mut mode {
-                    Some(naming) if naming.keys.iter().any(waits) => naming.keys.push(event),
-                    _ => first.push(event),
+                Event::Key { key, pressed: false, .. } => {
+                    let waits = |held: &Event| matches!(held, Event::Key { key: other, pressed: true, .. } if other == key);
+                    if self.keys.for_name.keys.iter().any(waits) { self.keys.for_name.keys.push(event) } else { first.push(event) }
                 }
-            } else if let Some(naming) = &mut mode {
-                naming.typed = true;
-                match (&naming.of, stands) {
-                    (None, _) => self.dropped_one(),
-                    // Straight to its field, behind nothing that waits.
-                    (Some(_), Some(Stands::Has)) if naming.keys.is_empty() => first.push(event),
-                    _ => naming.keys.push(event),
+                _ => {
+                    // Nobody's, but no run yet: a key that no field keeps is the user's command, and the keys are
+                    // as they would be without.
+                    if commands(&event) && self.keys.clock.as_ref().is_some_and(|clock| !clock.run) && self.cut() {
+                        self.run_ends();
+                        first.append(&mut self.settle());
+                    }
+                    match self.route(&event) {
+                        Route::Pass => first.push(event),
+                        Route::Hold => self.keys.for_name.keys.push(event),
+                        Route::Drop => self.dropped_one(),
+                    }
                 }
-            } else {
-                first.push(event);
             }
         }
-        if let Some(naming) = mode.as_mut().filter(|naming| naming.keys.len() > MOST) {
-            first.append(&mut self.nobody(naming, false));
+        if self.keys.for_name.len() > MOST {
+            first.append(&mut self.nobody(self.line(), true));
         }
-        self.keys.for_name.0 = mode;
         first
     }
 
-    /// Once a frame while naming: what the last frame's keys made of the name, whether the name the keys are for is
-    /// still on its way, there or gone, and whether the naming ends. The answer is what is handed on for this frame,
-    /// and the mode as it is now.
-    fn settle(&mut self, mut naming: Naming, came: &[Event]) -> (Vec<Event>, Option<Naming>) {
-        let mut first = Vec::new();
-        let turn = naming.turn.take();
-        naming.handed = 0;
-        // (The name given by Enter or Tab has its job by now, if it was accepted; and is told so where no key said it.)
-        if let Some(of) = naming.of.clone().filter(|of| turn.is_some() || self.given(of).is_some()) {
-            // (A bookmark's field that still has its name has not given it: out of view it only waits.)
-            let turn = turn.filter(|turn| of.at.is_some() || !matches!(turn, Turn::Enter | Turn::Tab) || self.stands(&of) == Stands::Ended);
-            match (turn, self.after(&of, turn == Some(Turn::Tab))) {
-                // It ends with Enter, and with Escape, which also takes back what Tab asked for; and where a command
-                // of the user's own has led away from the field.
-                (Some(Turn::Enter), None) => return (naming.keys, None),
-                (Some(Turn::Escape), _) => {
-                    self.forget_next();
-                    return (naming.keys, None);
-                }
-                (Some(Turn::Command), _) => {
-                    if matches!(self.stands(&of), Stands::Ended | Stands::Rests) {
-                        return (naming.keys, None);
-                    }
-                }
-                // Tab, with no next name or a name that was refused.
-                (Some(Turn::Tab), None) => {
-                    naming.of = None;
-                    first = self.nobody(&mut naming, false);
-                }
-                (_, Some(next)) => {
-                    self.keys.clock = Some(Clock::new(next.clone()));
-                    naming.of = Some(next);
-                }
-                (None, None) => {}
-            }
+    /// The one place where it is said whose a key is.
+    fn route(&self, event: &Event) -> Route {
+        let waits = !self.keys.for_name.is_empty();
+        // Another field has the keyboard, by the user's own act: what a field keeps is that one's, whatever is
+        // pending, and whatever was refused meanwhile.
+        if !waits && !commands(event) && self.ctx.text_edit_focused() && !self.name_has_keyboard() {
+            return Route::Pass;
         }
-        if let Some(of) = &mut naming.of {
-            self.follow(of);
-            let of = of.clone();
-            match self.fate(&of) {
-                Stands::Waits { .. } => {}
-                // The name waits for a click in it: the keys are for what the user has turned to.
-                Stands::Rests if naming.keys.is_empty() => return (first, None),
-                Stands::Has => {
-                    let done;
-                    (first, done) = self.hand_on(&mut naming, came);
-                    if done {
-                        return (first, None);
-                    }
-                }
-                Stands::Rests | Stands::Ended => {
-                    // Still on its way, it is its job that took too long.
-                    let late = matches!(self.stands(&of), Stands::Waits { .. }) && self.keys.clock.as_ref().is_some_and(|clock| !clock.ended && clock.of.job.is_some());
-                    first = self.nobody(&mut naming, late);
-                }
-            }
+        if self.cut() {
+            return Route::Drop;
         }
-        // The keys are nobody's: that ends when nothing was typed (nothing is swallowed then), or with a pause. While
-        // a job still hangs, what is typed first is for its name whenever it comes.
-        if naming.of.is_none() {
-            let clock = self.keys.clock.as_ref();
-            let hangs = clock.is_some_and(|clock| clock.late && !clock.ended);
-            let dropped = clock.and_then(|clock| clock.dropped);
-            if dropped.is_some_and(|at| at.elapsed() >= PAUSE) || !hangs && (!naming.typed || dropped.is_none()) {
-                return (first, None);
-            }
+        match self.keys.of.as_ref().map(|of| self.stands(of)) {
+            // Straight to its field, behind nothing that waits.
+            Some(Stands::Has) => if waits { Route::Hold } else { Route::Pass },
+            Some(Stands::Soon | Stands::Waits) if self.awaited().is_none_or(|stage| !self.late(&stage)) => Route::Hold,
+            // No name, or one that does not come: commands, which wait while any name is pending.
+            _ if waits || self.names_pending() => Route::Hold,
+            _ => Route::Pass,
         }
-        (first, Some(naming))
     }
 
-    /// The one entry: the name that is asked for or being typed now, if one is and the keyboard is not naming yet. A
-    /// name's field has the keyboard; or the name that a job gives in the pane with the focus was given with Enter;
-    /// or a field is about to have the keyboard, which nothing else has; or what is to be named is being made in the
-    /// folder shown, or filled first.
-    fn entry(&self) -> Option<Of> {
+    /// Whether the field of a name has the keyboard: also one whose name is given, which has it for a frame more
+    /// (`App::leave_given_names`).
+    fn name_has_keyboard(&self) -> bool {
         let focused = self.ctx.memory(|m| m.focused());
-        if self.ctx.text_edit_focused() {
-            if focused == Some(sidebar::field_id()) {
-                return self.sidebar.renaming.as_ref().map(|name| Of { what: What::Name(name.path.clone()), at: None, job: None });
-            }
-            let part = self.tabs.shown().panes.iter().flat_map(Pane::all).find(|part| focused == Some(rename::id(part.id())))?;
-            let name = part.renaming.as_ref().filter(|name| name.job.is_none())?;
-            return Some(Of { what: What::Name(name.path.clone()), at: Some((part.id(), part.place().clone())), job: None });
-        }
-        let free = focused.is_none();
-        let pane = self.tabs.pane();
-        let at = Some((pane.id(), pane.place().clone()));
-        if let Some(name) = &pane.renaming {
-            if name.job.is_some() {
-                return Some(Of { what: What::Given(name.path.clone()), at, job: name.job });
-            }
-            if free && (name.fresh || name.covered) && pane.entries().iter().any(|e| e.path == name.path) {
-                return Some(Of { what: What::Name(name.path.clone()), at, job: None });
-            }
-        }
-        if !free {
-            return None;
-        }
-        if let Some(name) = self.sidebar.renaming.as_ref().filter(|name| name.fresh || name.covered) {
-            return Some(Of { what: What::Name(name.path.clone()), at: None, job: None });
-        }
-        let here = |folder: Option<&Path>| folder.is_some() && folder == pane.place().folder();
-        if let Some((path, _)) = self.to_rename.as_ref().filter(|(path, _)| here(path.parent())) {
-            return Some(Of { what: What::Name(path.clone()), at, job: None });
-        }
-        let row = self.jobs.iter().find(|row| row.names() && (here(row.makes_in.as_deref()) || here(row.filled.as_deref().and_then(Path::parent))))?;
-        let what = row.filled.clone().map_or(What::Made, What::Name);
-        Some(Of { what, at, job: Some(row.job.id) })
+        focused == Some(sidebar::field_id()) || self.tabs.shown().panes.iter().flat_map(Pane::all).any(|part| focused == Some(rename::id(part.id())))
     }
 
-    /// The name that an item's is given to by its job, if it has one: the field's own name is with the job.
-    fn given<'a>(&'a self, of: &Of) -> Option<&'a crate::pane::Renaming> {
-        let (What::Name(path), Some((id, _))) = (&of.what, &of.at) else { return None };
-        self.part(*id)?.renaming.as_ref().filter(|name| name.path == *path && name.job.is_some() && name.job != of.job)
+    /// The name whose field a press is in.
+    fn field_at(&self, pos: Pos2) -> Option<Of> {
+        let inside = |field| self.ctx.read_response(field).is_some_and(|field| field.interact_rect.contains(pos));
+        let typed = |name: &&Renaming| name.job.is_none();
+        if let Some(name) = self.sidebar.renaming.as_ref().filter(typed).filter(|_| inside(sidebar::field_id())) {
+            return Some(Of { what: What::Name(name.path.clone()), at: None });
+        }
+        let parts = self.tabs.shown().panes.iter().enumerate().flat_map(|(i, pane)| pane.all().map(move |part| (i, part)));
+        parts.filter(|(_, part)| inside(rename::id(part.id()))).find_map(|(i, part)| {
+            let name = part.renaming.as_ref().filter(typed)?;
+            Some(Of { what: What::Name(name.path.clone()), at: Some((i, part.place().clone())) })
+        })
     }
 
-    /// Whose the keys are after the name they were for was given, by what became of it. `tab`: with Tab, which asks
-    /// for the next item's: that one's if the name was accepted and there is a next, else nobody's (None). With
-    /// Enter: commands in waiting while a job gives the name (`What::Given`), else nothing (None).
-    fn after(&self, of: &Of, tab: bool) -> Option<Of> {
-        let (What::Name(path), Some((id, _))) = (&of.what, &of.at) else { return None };
-        let at = of.at.clone();
-        match self.part(*id)?.renaming.as_ref() {
-            Some(name) if name.path == *path && name.job.is_some() => match &name.then {
-                Some(next) => Some(Of { what: What::Name(next.clone()), at, job: name.job }),
-                None if tab => None,
-                None => Some(Of { what: What::Given(path.clone()), at, job: name.job }),
+    /// Once a frame: what the last frame's keys made of the name, where the name the keys are for stands, and what
+    /// is handed on of what waited.
+    fn settle(&mut self) -> Vec<Event> {
+        let mut first = Vec::new();
+        let wait = &mut self.keys.for_name;
+        let (turn, gave) = (wait.turn.take(), std::mem::take(&mut wait.gave));
+        wait.handed = 0;
+        let had = std::mem::take(&mut self.keys.had);
+        self.follow();
+        if let (Some(turn), Some(of)) = (turn, self.keys.of.clone()) {
+            let left = matches!(self.stands(&of), Stands::Rests | Stands::Gone);
+            match turn {
+                // Given up.
+                Turn::Escape => self.keys_are_for(None),
+                // A command that led away from the field; a bookmark's name given by Enter.
+                Turn::Command | Turn::Enter if left => self.keys_are_for(None),
+                // A bookmark's name given by Tab: there is no next one.
+                Turn::Tab if left => {
+                    self.keys_are_for(None);
+                    first.append(&mut self.nobody(NEXT.into(), false));
+                }
+                _ => {}
+            }
+        }
+        // What is on its way has taken too long: it counts no more. What waited for it is dropped; and with nothing
+        // waiting, what is typed first while it still hangs, which is for its name whenever that comes.
+        if let Some(clock) = self.keys.clock.as_mut().filter(|clock| clock.stage.is_some() && !clock.late && clock.since.elapsed() >= NAME_WITHIN) {
+            clock.late = true;
+            let hangs = clock.stage.as_ref().is_some_and(|stage| !stage.jobs.is_empty());
+            let line = if hangs || self.keys.of.is_none() { format!("“{}” does not answer: what was typed is dropped", title(self.tabs.pane().place(), &self.roots.home)) } else { self.line() };
+            // (What a job still makes has its field when it comes; what is only not listed does not come.)
+            if !hangs {
+                self.keys_are_for(None);
+            }
+            if self.keys.for_name.is_empty() {
+                let clock = self.keys.clock.as_mut().filter(|clock| clock.dropped.is_none());
+                clock.into_iter().for_each(|clock| (clock.armed, clock.line) = (true, Some(line.clone())));
+            } else {
+                first.append(&mut self.nobody(line, true));
+            }
+        }
+        if let Some(of) = self.keys.of.clone() {
+            match self.stands(&of) {
+                Stands::Has => {
+                    self.keys.had = true;
+                    first.append(&mut self.hand_on());
+                }
+                Stands::Soon | Stands::Waits => {}
+                // Its field went away under the keys, or it does not come where keys wait for it. (Not by Enter, Tab,
+                // Escape or a press: after those the keys are for another name, or for none.) A field that is still
+                // there and only lost the keyboard was left by a command of the user's own, from a menu; unless a
+                // button has the keyboard now, which only egui's own Tab and arrows give it.
+                stands => {
+                    let line = self.line();
+                    self.keys_are_for(None);
+                    let taken = stands == Stands::Gone || self.ctx.memory(|m| m.focused()).is_some() && !self.ctx.text_edit_focused();
+                    if had && taken || !self.keys.for_name.is_empty() {
+                        first.append(&mut self.nobody(line, true));
+                        // (What the frame before was given for it went nowhere.)
+                        if gave {
+                            self.dropped_one();
+                        }
+                    }
+                }
+            }
+        }
+        if self.keys.of.is_none() && !self.cut() {
+            match self.field() {
+                // A field has the keyboard, or is about to, and the keys are for no name: the user sees it, and what
+                // is typed from here on is its own. Not what was typed before it was there.
+                Some((field, _)) if self.keys.for_name.is_empty() => self.keys_are_for(Some(field)),
+                Some(_) => first.append(&mut self.nobody(self.line(), true)),
+                // Commands that waited: nothing is pending any more.
+                None if !self.names_pending() => {
+                    let wait = &mut self.keys.for_name;
+                    wait.handed = wait.keys.len();
+                    first.append(&mut wait.keys);
+                }
+                None => {}
+            }
+        }
+        first
+    }
+
+    /// Whose the keys are follows what became of the name: given to a job, it is the next one's that Tab asked for,
+    /// or no name's; and what was being made has its path when it is there.
+    pub(super) fn follow(&mut self) {
+        let Some(of) = &self.keys.of else { return };
+        let next = match &of.what {
+            What::Name(path) => match self.part_of(of).and_then(|part| part.renaming.as_ref()) {
+                Some(name) if name.path == *path && name.job.is_some() => Some(name.then.clone().map(What::Name)),
+                _ => None,
             },
-            // Left as it was, and the next one's field is there already.
-            Some(name) if tab && name.path != *path && name.job.is_none() => Some(Of { what: What::Name(name.path.clone()), at, job: None }),
-            _ => None,
+            // (`App::made_ended` says so for a job that ends; a test that ends one by hand says it by `to_rename`.)
+            What::Made(job) if !self.jobs.iter().any(|row| row.job.id == *job && row.names()) => {
+                let folder = of.at.as_ref().and_then(|(_, place)| place.folder());
+                self.to_rename.as_ref().filter(|(path, _)| path.parent() == folder).map(|(path, _)| Some(What::Name(path.clone())))
+            }
+            What::Made(_) => None,
+        };
+        if let Some(next) = next {
+            let at = of.at.clone();
+            self.keys_are_for(next.map(|what| Of { what, at }));
         }
     }
 
-    /// The pane, or column of one, with this id in the tab shown.
-    fn part(&self, id: u64) -> Option<&Pane> {
-        self.tabs.shown().panes.iter().flat_map(Pane::all).find(|part| part.id() == id)
-    }
-
-    /// Escape: the item that Tab was to go on to is not gone on to.
-    fn forget_next(&mut self) {
-        let forget = |part: &mut Pane| part.renaming.iter_mut().for_each(|name| name.then = None);
-        for pane in &mut self.tabs.shown_mut().panes {
-            forget(pane);
-            pane.others.iter_mut().for_each(forget);
-        }
-    }
-
-    /// The folder that was being made is there and is filled now: its name is awaited by its path, and with that job.
-    fn follow(&mut self, of: &mut Of) {
-        let folder = of.at.as_ref().and_then(|(_, place)| place.folder());
-        let filled = |row: &jobs::Row| Some((row.filled.clone().filter(|path| row.names() && path.parent() == folder)?, row.job.id));
-        if of.what == What::Made
-            && let Some((path, job)) = self.jobs.iter().find_map(filled)
-        {
-            (of.what, of.job) = (What::Name(path), Some(job));
-            self.keys.clock = Some(Clock::new(of.clone()));
-        }
-    }
-
-    /// Hands keys that waited to what they waited for, which has the keyboard: a name's field gets a frame's part of
-    /// them at a time, and only while it has the keyboard. Enter, Tab, Escape or a command is the last that is the
-    /// field's for now: what was typed behind it is in the order again, and is looked at when that key has done what
-    /// it does. The answer is what this frame gets, and whether that was all there is to wait for.
-    fn hand_on(&mut self, naming: &mut Naming, came: &[Event]) -> (Vec<Event>, bool) {
-        // After Enter the view has them, as it would have had them a moment later.
-        if !self.ctx.text_edit_focused() {
-            return (std::mem::take(&mut naming.keys), true);
-        }
-        // (Refused after Enter, the name's field is there again, and being typed in.)
-        if let Some(Of { what, .. }) = &mut naming.of
-            && let What::Given(path) = what
-        {
-            *what = What::Name(path.clone());
-        }
-        if naming.keys.is_empty() || rename::keyboard_is_new(&self.ctx) && naming.keys.iter().chain(came).any(moves) {
-            return (Vec::new(), false);
+    /// Hands keys that waited to the field they waited for, which has the keyboard: a frame's part of them at a time.
+    /// Enter, Tab, Escape or a command is the last that is the field's for now: what was typed behind it is in the
+    /// order again, and whose it is is looked at when that key has done what it does.
+    fn hand_on(&mut self) -> Vec<Event> {
+        let wait = &mut self.keys.for_name;
+        if wait.keys.is_empty() {
+            return Vec::new();
         }
         let to = Keyboard { held: true, typing: true, over: false, columns: false };
-        let part = self.ctx.input(|i| first_part(&naming.keys, to, |key| i.keys_down.contains(&key)));
-        let mut now: Vec<Event> = naming.keys.drain(..part).collect();
-        naming.handed = now.len();
+        let part = self.ctx.input(|i| first_part(&wait.keys, to, |key| i.keys_down.contains(&key)));
+        let mut now: Vec<Event> = wait.keys.drain(..part).collect();
+        wait.handed = now.len();
         if now.iter().any(|event| turn_of(event).is_some()) {
-            now.append(&mut naming.keys);
+            now.append(&mut wait.keys);
         }
-        (now, false)
+        now
     }
 
-    /// The keys are nobody's from here on: the name they were for does not come, or not where it was awaited. The one
-    /// place where keys that waited are dropped. The status row says so if any were, or at the first that is typed
-    /// on. There is no waiting for the same again. The answer is the keys let go among those dropped, which egui may
-    /// as well have.
-    fn nobody(&mut self, naming: &mut Naming, late: bool) -> Vec<Event> {
-        let (let_go, typed): (Vec<Event>, Vec<Event>) = std::mem::take(&mut naming.keys).into_iter().partition(let_go);
-        let line = match naming.of.take().map(|of| of.what) {
-            _ if late => format!("“{}” does not answer: what was typed is dropped", title(self.tabs.pane().place(), &self.roots.home)),
-            Some(What::Name(path)) => format!("What was typed for the name of “{}” is dropped", jobs::shown(&path)),
-            Some(What::Made) => "What was typed for the new name is dropped".into(),
-            Some(What::Given(path)) => format!("What was typed while “{}” was renamed is dropped", jobs::shown(&path)),
-            None => "What was typed for the next name is dropped".into(),
-        };
-        if let Some(clock) = &mut self.keys.clock {
-            (clock.line, clock.late, clock.spent) = (Some(line), late, true);
-            // (Of a job that still hangs nothing is seen: the pause counts from the first key that is dropped.)
-            clock.dropped = (!late).then(Instant::now);
+    /// The keys are nobody's from here on. The one place where keys that waited are dropped. `run`: the run has
+    /// begun, in which every key is dropped; else a key that no field keeps is still a command. The status row says
+    /// so if any waited, or at the first that is dropped. The answer is the keys let go among those dropped, which
+    /// egui may as well have.
+    fn nobody(&mut self, line: String, run: bool) -> Vec<Event> {
+        let (let_go, typed): (Vec<Event>, Vec<Event>) = std::mem::take(&mut self.keys.for_name.keys).into_iter().partition(let_go);
+        let clock = self.keys.clock.get_or_insert_with(Clock::new);
+        clock.run |= run;
+        clock.dropped = Some(Instant::now());
+        // (Of one run it is said once.)
+        if clock.told.is_none() {
+            clock.line = Some(line);
         }
         if !typed.is_empty() {
             self.dropped_one();
@@ -630,19 +849,24 @@ impl App {
         let_go
     }
 
-    /// The user's own end of a naming: a press, Escape or Ctrl+Q (`by_key`), or the window losing the keyboard. What
-    /// was typed for the name and waited is dropped, and said to be.
-    fn turn_away(&mut self, mut naming: Naming, by_key: bool) -> Vec<Event> {
-        if by_key {
-            self.forget_next();
+    /// The user's own turning to something else: a press, Escape, Ctrl+Q. The keys are for no name; what waited is
+    /// dropped, and said to be; and a run of typing that was dropped has ended.
+    fn turn_away(&mut self) -> Vec<Event> {
+        let (let_go, typed): (Vec<Event>, Vec<Event>) = std::mem::take(&mut self.keys.for_name.keys).into_iter().partition(let_go);
+        let line = self.line();
+        self.keys_are_for(None);
+        self.run_ends();
+        if !typed.is_empty() {
+            self.say(line);
+            self.news = FAILED;
         }
-        self.nobody(&mut naming, false)
+        let_go
     }
 
-    /// A key typed for a name was dropped: the status row says so, once.
+    /// A key was dropped: the run has begun, and the status row says so, once.
     fn dropped_one(&mut self) {
         let Some(clock) = &mut self.keys.clock else { return };
-        clock.dropped = Some(Instant::now());
+        (clock.dropped, clock.run, clock.armed) = (Some(Instant::now()), true, false);
         let Some(line) = clock.line.take() else { return };
         let late = clock.late;
         // After what was said of why: "“sub” is gone".
@@ -651,51 +875,63 @@ impl App {
             _ => self.say(line),
         }
         self.news = FAILED;
-        if let (true, Some(clock)) = (late, &mut self.keys.clock) {
-            clock.told = self.said.as_ref().map(|(said, _)| said.clone());
+        let told = self.said.as_ref().map(|(said, _)| (said.clone(), late));
+        self.keys.clock.iter_mut().for_each(|clock| clock.told = told.clone());
+    }
+
+    /// The keys are nobody's no more: a pause, a press, Escape, or a command of the user's own before anything was
+    /// dropped. What a job had to say meanwhile is said now; and that something did not answer is said no longer
+    /// once it has.
+    fn run_ends(&mut self) {
+        let Some(clock) = &mut self.keys.clock else { return };
+        (clock.dropped, clock.run, clock.armed, clock.line) = (None, false, false, None);
+        let (told, news, late) = (clock.told.take(), clock.news.take(), clock.late);
+        match (told, news) {
+            (Some(_), Some((news, undo))) => {
+                self.say(news);
+                self.offers_undo = undo;
+            }
+            (Some((told, true)), None) if !late => drop(self.said.take_if(|(said, _)| *said == told)),
+            _ => {}
         }
     }
 
-    /// Once a frame: the clock of what is, or was, awaited.
+    /// Once a frame: what is on its way and how long it has been, and the end of a run that was dropped.
     fn tick(&mut self, over: bool) {
-        let Some(mut clock) = self.keys.clock.take() else { return };
+        // Listed under its new name, or its pane is elsewhere: that rename is pending no more.
+        let unlisted = |(pane, place, path): &(usize, Place, PathBuf)| self.tabs.shown().panes.get(*pane).and_then(|pane| pane.all().find(|part| part.place() == place)).is_some_and(|part| !part.lists(path));
+        if !self.keys.landed.as_ref().is_some_and(unlisted) {
+            self.keys.landed = None;
+        }
+        let stage = self.awaited();
+        let Some(mut clock) = self.keys.clock.take().or_else(|| stage.is_some().then(Clock::new)) else { return };
         let now = Instant::now();
         match (over, clock.over) {
             (true, None) => clock.over = Some(now),
             (false, Some(since)) => (clock.since, clock.over) = (clock.since + since.elapsed(), None),
             _ => {}
         }
-        // The job has ended: its field, if one comes of it, has as long again.
-        if !clock.ended && clock.of.job.is_some_and(|job| !self.gives_a_name(job)) {
-            (clock.ended, clock.since, clock.late) = (true, now, false);
+        // Something began or ended: what is on its way now has as long again.
+        if clock.stage != stage {
+            (clock.stage, clock.since, clock.late, clock.armed) = (stage, now, false, false);
             clock.over = clock.over.map(|_| now);
-            // It has answered after all.
-            if let Some(told) = clock.told.take() {
-                self.said.take_if(|(said, _)| *said == told);
-            }
         }
-        // It goes with its job, and not before: a job that hangs is waited for once.
-        let hangs = clock.of.job.is_some() && !clock.ended;
-        if self.keys.for_name.0.is_some() || hangs || self.entry().is_some_and(|of| of == clock.of) {
-            self.keys.clock = Some(clock);
+        let ended = !over && clock.dropped.is_some_and(|at| at.elapsed() >= PAUSE);
+        // The status row says that keys are dropped until the run has ended: what a job says meanwhile waits.
+        if let Some((told, _)) = clock.told.as_ref().filter(|_| !ended)
+            && self.said.as_ref().map(|(said, _)| said) != Some(told)
+        {
+            let told = told.clone();
+            clock.news = self.said.take().map(|(said, _)| (said, self.offers_undo)).or(clock.news.take());
+            self.say(told);
+            self.news = FAILED;
         }
-    }
-
-    /// Whether a job still gives a name, or makes or fills what is then named: in any tab.
-    fn gives_a_name(&self, job: u64) -> bool {
-        let names = |pane: &Pane| pane.all().any(|part| part.renaming.as_ref().is_some_and(|name| name.job == Some(job)));
-        (0..self.tabs.len()).any(|tab| self.tabs.tab(tab).panes.iter().any(names)) || self.jobs.iter().any(|row| row.job.id == job && row.names())
-    }
-
-    /// What was being made has this path: its field is the one awaited from now on.
-    pub(super) fn made(&mut self, path: &Path) {
-        let becomes = |of: &mut Of| {
-            if of.what == What::Made && of.at.as_ref().is_some_and(|(_, place)| place.folder() == path.parent()) {
-                of.what = What::Name(path.to_owned());
-            }
-        };
-        self.keys.for_name.0.iter_mut().filter_map(|naming| naming.of.as_mut()).for_each(becomes);
-        self.keys.clock.iter_mut().for_each(|clock| becomes(&mut clock.of));
+        self.keys.clock = Some(clock);
+        if ended {
+            self.run_ends();
+        }
+        // Nothing is on its way and the keys are somebody's: there is nothing to keep.
+        self.keys.clock.take_if(|clock| clock.stage.is_none() && clock.dropped.is_none());
     }
 
     /// A job moved things in a place that nothing watches (`Pane::became`): the name the keys are for is still its
@@ -706,70 +942,20 @@ impl App {
             let (was, now) = path.ancestors().find_map(went)?;
             Some(path.strip_prefix(was).ok().filter(|rest| !rest.as_os_str().is_empty()).map_or_else(|| now.path.clone(), |rest| now.path.join(rest)))
         };
-        let follow = |of: &mut Of| {
-            let unwatched = of.at.as_ref().is_some_and(|(_, place)| matches!(place, Place::Search { .. } | Place::Recent));
-            if let (What::Name(path) | What::Given(path), true) = (&mut of.what, unwatched)
-                && let Some(now) = moved(path)
-            {
-                *path = now;
-            }
-        };
-        self.keys.for_name.0.iter_mut().filter_map(|naming| naming.of.as_mut()).for_each(follow);
-        self.keys.clock.iter_mut().for_each(|clock| follow(&mut clock.of));
-    }
-
-    /// How things are for the name the keys are for: by that value alone, whatever else there is by now.
-    fn stands(&self, of: &Of) -> Stands {
-        let waits = Stands::Waits { field: false };
-        let focused = self.ctx.memory(|m| m.focused());
-        // Where it was awaited: that pane, at the place it showed. Only in the pane with the focus does a field take
-        // the keyboard by itself, and has the view the keys.
-        let (part, name, field, here) = match &of.at {
-            Some((id, place)) => match self.part(*id).filter(|part| part.place() == place) {
-                Some(part) => (Some(part), part.renaming.as_ref(), rename::id(*id), self.tabs.pane().id() == *id),
-                None => return Stands::Ended,
-            },
-            None => (None, self.sidebar.renaming.as_ref(), sidebar::field_id(), true),
-        };
-        let free = focused.is_none() && here;
-        let folder = |path: &Path| of.at.as_ref().is_some_and(|(_, place)| place.folder() == path.parent());
-        match (&of.what, name) {
-            // The job still runs: the one that this began with, for the same next name.
-            (What::Name(next), Some(name)) if here && name.job.is_some() && name.job == of.job && name.then.as_ref() == Some(next) => waits,
-            (What::Given(path), Some(name)) if here && name.job.is_some() && name.job == of.job && name.path == *path => waits,
-            // Its field is there.
-            (What::Name(path) | What::Given(path), Some(name)) if name.job.is_none() && name.path == *path => match () {
-                _ if focused == Some(field) => Stands::Has,
-                _ if free && (name.fresh || name.covered) => Stands::Waits { field: true },
-                _ => Stands::Rests,
-            },
-            // Given, and nothing else has the keyboard.
-            (What::Given(_), None) if free => Stands::Has,
-            // Made, and filled first or not listed yet.
-            (What::Name(path), None) if free && self.to_rename.as_ref().is_some_and(|(made, _)| made == path) => waits,
-            (What::Name(path), None) if free && self.jobs.iter().any(|row| row.names() && row.filled.as_ref() == Some(path)) => waits,
-            (What::Made, None) if free && self.to_rename.as_ref().is_some_and(|(made, _)| folder(made)) => waits,
-            (What::Made, None) if free && self.jobs.iter().any(|row| of.job == Some(row.job.id) && row.names()) => waits,
-            // No field, and its item is there as before: nothing was made of the name, and it is typed no more.
-            (What::Name(path), None) if part.is_some_and(|part| part.lists(path)) => Stands::Rests,
-            // Another name's field, or none and its item gone, or something else with the keyboard.
-            _ => Stands::Ended,
+        if let Some(Of { what: What::Name(path), at: Some((_, Place::Search { .. } | Place::Recent)) }) = &mut self.keys.of
+            && let Some(now) = moved(path)
+        {
+            *path = now;
         }
     }
 
-    /// The same, and that it is awaited no longer than it may be.
-    fn fate(&self, of: &Of) -> Stands {
-        let late = self.keys.clock.as_ref().is_some_and(|clock| clock.since.elapsed() >= NAME_WITHIN);
-        match self.stands(of) {
-            Stands::Waits { .. } if late => Stands::Ended,
-            stands => stands,
-        }
-    }
-
-    /// When it is to be said that the name does not come, if keys wait for it.
+    /// When the window is to be drawn again by itself: to say that a name does not come, if keys wait for it; and to
+    /// take away what it says of a run that was dropped.
     pub(super) fn name_due(&self) -> Option<Duration> {
-        let clock = self.keys.clock.as_ref().filter(|clock| !self.keys.for_name.is_empty() && clock.over.is_none())?;
-        Some(NAME_WITHIN.saturating_sub(clock.since.elapsed()))
+        let clock = self.keys.clock.as_ref().filter(|clock| clock.over.is_none())?;
+        let waits = (!self.keys.for_name.is_empty() && clock.stage.is_some() && !clock.late).then(|| NAME_WITHIN.saturating_sub(clock.since.elapsed()));
+        let run = clock.dropped.filter(|_| clock.told.is_some()).map(|at| PAUSE.saturating_sub(at.elapsed()));
+        waits.into_iter().chain(run).min()
     }
 
     /// The field of a name that is given, or left as it was, lets go of the keyboard at once: egui would leave it that
@@ -784,8 +970,15 @@ impl App {
 
     /// Whether there are keys for the next frame, or something to make of the last one's, so that it is to come at once.
     pub(super) fn keys_left(&self) -> bool {
-        let ready = |naming: &Naming| naming.turn.is_some() || !naming.keys.is_empty() && !self.over() && naming.of.as_ref().is_none_or(|of| !matches!(self.fate(of), Stands::Waits { .. }));
-        !self.keys.held.is_empty() || self.keys.for_name.0.as_ref().is_some_and(ready)
+        let wait = &self.keys.for_name;
+        // What waits can go on: its field has the keyboard, or has it in the next frame; or nothing is pending any
+        // more; or it is to be dropped.
+        let ready = || match self.keys.of.as_ref().map(|of| self.stands(of)) {
+            Some(Stands::Waits) => false,
+            None => !self.names_pending(),
+            _ => true,
+        };
+        !self.keys.held.is_empty() || wait.turn.is_some() || !wait.keys.is_empty() && !self.over() && ready()
     }
 }
 
