@@ -407,8 +407,11 @@ impl Run<'_> {
             }
             // The folder itself among those `to` is in, by inode: two mounts of one folder have two paths.
             let within = |folder: fs::Metadata| folder.is_dir() && real_to.ancestors().skip(1).any(|above| fs::metadata(above).is_ok_and(|above| same(&above, &folder)));
+            let leaves = || from.symlink_metadata().is_ok_and(|link| link.is_symlink() && passes_through(to.parent().unwrap_or(to), Path::new("/"), id(&link)));
             if real_from == real_to {
                 *to = from.clone(); // told apart by this below
+            } else if how == How::Move && leaves() {
+                *to = real_to; // the way there goes with the link: what it was moved to is found, and undone, by the real one
             } else if how != How::Link && from.symlink_metadata().is_ok_and(within) {
                 let verb = if how == How::Copy { "copied" } else { "moved" };
                 self.done.refused = Some(format!("“{}” can't be {verb} into itself", shown(from)));

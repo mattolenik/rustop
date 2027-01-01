@@ -293,6 +293,21 @@ fn a_merged_move_goes_back() {
 }
 
 #[test]
+fn a_link_moved_into_the_folder_it_leads_to_by_way_of_itself_comes_back() {
+    let t = Dir::new("link-into-itself");
+    let target = t.folder("target");
+    let link = t.path("b");
+    symlink(&target, &link).unwrap();
+    symlink("b", t.path("also")).unwrap();
+    for way in [link.clone(), t.path("also")] {
+        let done = t.run(Op::Move(vec![(link.clone(), way.join("b"))]));
+        assert_eq!((done.made, there(&link), fs::read_link(target.join("b")).unwrap()), (vec![target.join("b")], false, target.clone()));
+        let back = t.run(done.inverse.unwrap());
+        assert_eq!((back.made, fs::read_link(&link).unwrap(), names(&target).len()), (vec![link.clone()], target.clone(), 0));
+    }
+}
+
+#[test]
 fn a_folder_that_an_undo_makes_anew_is_as_closed_as_it_was() {
     let t = Dir::new("merge-modes");
     let (from, to) = (t.folder("src/keys"), t.folder("dst/keys"));
