@@ -545,9 +545,7 @@ impl App {
         let typing = self.field.close(&self.ctx);
         let pane = self.tabs.pane_mut();
         if pane.filtering && !typing {
-            pane.filtering = false;
-            pane.set_filter("");
-            return self.describe_kinds();
+            return self.end_filter(self.tabs.shown().focused);
         }
         let id = pane.id();
         if self.or_say_not_given(|app| app.leave_search(id)) || typing {
@@ -993,18 +991,49 @@ impl App {
         self.describe(seen.types);
     }
 
-    /// The field over the view: only the names that contain what is in it are listed.
+    /// The field over the view: only the names that contain what is in it are listed. It says what it is for before
+    /// what is typed in it (it is no second search field), and ends in a ✕ that takes it away, as Escape does.
     fn filter_field(&mut self, ui: &mut egui::Ui, i: usize) {
+        const CLOSE: f32 = 18.0;
+        let t = cur();
         let pane = &mut self.tabs.shown_mut().panes[i];
+        let id = filter_id(pane.id());
         let mut text = pane.filter().to_owned();
         frame::outline(ui);
+        let label = ui.painter().layout_no_wrap("Filter".into(), egui::TextStyle::Body.resolve(ui.style()), t.on(t.surface, t.dim));
+        let margin = egui::Margin { left: (16.0 + label.size().x) as i8, right: (CLOSE + 10.0) as i8, top: 5, bottom: 5 };
         // As the path field.
-        let field = egui::TextEdit::singleline(&mut text).id(filter_id(pane.id())).hint_text("Filter: names that contain this; * and ? stand for anything").margin(vec2(8.0, 5.0)).min_size(vec2(0.0, toolbar::HEIGHT)).align(egui::Align2::LEFT_CENTER);
-        if ui.add(field.desired_width(f32::INFINITY)).changed() {
+        let field = egui::TextEdit::singleline(&mut text).id(id).hint_text("by name: * and ? stand for anything").margin(margin).min_size(vec2(0.0, toolbar::HEIGHT)).align(egui::Align2::LEFT_CENTER);
+        let field = ui.add(field.desired_width(f32::INFINITY));
+        ui.painter().galley(pos2(field.rect.left() + 8.0, field.rect.center().y - label.size().y / 2.0), label, t.text);
+        let cross = Rect::from_center_size(pos2(field.rect.right() - 6.0 - CLOSE / 2.0, field.rect.center().y), vec2(CLOSE, CLOSE));
+        // (Not for Tab: Escape is its key, and Tab goes on from the field to the view's headers.)
+        let close = ui.interact(cross, id.with("close"), Sense::CLICK);
+        close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close the filter"));
+        let mut ink = t.on(t.surface, t.dim);
+        if close.hovered() {
+            ui.painter().rect_filled(cross, 4.0, t.raised);
+            ink = t.on(t.raised, t.text);
+        }
+        for end in [vec2(3.5, 3.5), vec2(3.5, -3.5)] {
+            ui.painter().line_segment([cross.center() - end, cross.center() + end], Stroke::new(1.3, ink));
+        }
+        if close.on_hover_text("Close the filter (Esc)").clicked() {
+            return self.end_filter(i);
+        }
+        if field.changed() {
             pane.set_filter(&text);
             pane.scroll = Scroll::Top;
             self.describe_kinds();
         }
+    }
+
+    /// The filter of the pane `i` of the tab shown goes, with its field: all the names are listed again.
+    fn end_filter(&mut self, i: usize) {
+        let pane = &mut self.tabs.shown_mut().panes[i];
+        pane.filtering = false;
+        pane.set_filter("");
+        self.describe_kinds();
     }
 
     /// The panes of the active tab, side by side, with a line between them.

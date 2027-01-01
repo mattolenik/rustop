@@ -242,6 +242,8 @@ pub struct Pane {
     ranks: Vec<usize>,
     /// The hidden and filtered-out ones, each with its place among all.
     rest: Vec<(usize, Entry)>,
+    /// How many of those only the filter keeps out.
+    filtered_out: usize,
     rows: Vec<Row>,
     /// The order that all of them are in, which is another than the pane's while a thread is at that.
     ordered: Ordered,
@@ -378,6 +380,7 @@ impl Pane {
             entries: Vec::new(),
             ranks: Vec::new(),
             rest: Vec::new(),
+            filtered_out: 0,
             rows: Vec::new(),
             ordered: Ordered { by: None, at: SystemTime::now(), heads: Vec::new() },
             sorting: None,
@@ -781,6 +784,7 @@ impl Pane {
                 self.ranks.push(rank);
                 self.entries.push(e);
             } else {
+                self.filtered_out += usize::from(self.hidden || !e.hidden);
                 self.rest.push((rank, e));
             }
         }
@@ -1005,6 +1009,11 @@ impl Pane {
         &self.filter
     }
 
+    /// How many entries there would be without the filter.
+    pub fn unfiltered(&self) -> usize {
+        self.entries.len() + self.filtered_out
+    }
+
     pub fn set_filter(&mut self, text: &str) {
         self.filter = text.into();
         self.arrange(None, Put::AsTheyAre);
@@ -1130,11 +1139,13 @@ impl Pane {
         if self.searching() {
             self.ordered.heads.clear();
         }
+        self.filtered_out = 0;
         for (rank, e) in all.into_iter().enumerate() {
             if self.passes(&e) {
                 self.ranks.push(rank);
                 self.entries.push(e);
             } else {
+                self.filtered_out += usize::from(self.hidden || !e.hidden);
                 self.rest.push((rank, e));
             }
         }
