@@ -21,12 +21,11 @@ pub fn cut(ctx: &egui::Context) -> Arc<HashSet<PathBuf>> {
     ctx.data(|d| d.get_temp(cut_id())).unwrap_or_default()
 }
 
-/// A text on its way into the field that asked for it.
+/// A text on its way into the field that asked for it. (A pane has one field for every item's name: between two of
+/// them it lets go of the keyboard for a frame, `App::leave_given_names`, so the text never follows Tab into the next.)
 pub struct FieldPaste {
     nth: u64,
     field: egui::Id,
-    /// Whose name was being changed: a pane has one field for every item's.
-    renaming: Option<PathBuf>,
     /// Once the worker has it.
     pub(super) text: Option<String>,
 }
@@ -34,13 +33,12 @@ pub struct FieldPaste {
 impl App {
     /// Cut, Copy and Paste of the text field that has the keyboard, whichever it is, a sheet's too: egui's fields know
     /// them as events, which egui-winit makes only by reading the clipboard on this thread. So the text to paste is
-    /// asked of the worker, and is dropped if the keyboard goes elsewhere before it comes, or on to another item's name.
+    /// asked of the worker, and is dropped if the keyboard goes elsewhere before it comes.
     pub(super) fn field_clip(&mut self) {
         let focused = self.ctx.memory(|m| m.focused());
         let typing = self.ctx.text_edit_focused();
-        let renaming = self.tabs.pane().renaming.as_ref().map(|renaming| renaming.path.clone());
         let mut paste = false;
-        self.field_paste.take_if(|paste| Some(paste.field) != focused || paste.renaming != renaming);
+        self.field_paste.take_if(|paste| Some(paste.field) != focused);
         let came = self.field_paste.take_if(|paste| paste.text.is_some());
         self.ctx.input_mut(|i| {
             i.events.retain_mut(|event| {
@@ -63,7 +61,7 @@ impl App {
         // One at a time: held down, the key waits for the one before.
         if let Some(field) = focused.filter(|_| paste && self.field_paste.is_none()) {
             self.texts_asked += 1;
-            self.field_paste = Some(FieldPaste { nth: self.texts_asked, field, renaming, text: None });
+            self.field_paste = Some(FieldPaste { nth: self.texts_asked, field, text: None });
             self.ask(Req::Text(self.texts_asked));
         }
     }

@@ -345,7 +345,7 @@ fn keys(ui: &egui::Ui, area: &Area, pane: &mut Pane) -> bool {
     ui.input(|i| {
         for event in &i.events {
             match event {
-                Event::Key { key, pressed: true, modifiers, .. } if !modifiers.alt => {
+                Event::Key { key, pressed: true, repeat, modifiers, .. } if !modifiers.alt => {
                     if matches!(key, Key::ArrowUp | Key::ArrowDown) && area.columns > 1 {
                         // Without a focus onto the first item, not the first line's last.
                         let by = pane.focused().map_or(1, |from| vertical(pane.rows(), area.columns, from, *key == Key::ArrowDown) as isize - from as isize);
@@ -354,8 +354,9 @@ fn keys(ui: &egui::Ui, area: &Area, pane: &mut Pane) -> bool {
                     } else if let Some(by) = arrow_steps(*key, area.columns, area.page) {
                         pane.step(by, Mods { ctrl: modifiers.ctrl, shift: modifiers.shift });
                         any = true;
-                    } else if *key == Key::Space && !button && !pane.typing(now) {
-                        // After Ctrl with an arrow: the focused one on or off. In a name being typed it is a letter.
+                    } else if *key == Key::Space && !repeat && !button && !pane.typing(now) {
+                        // After Ctrl with an arrow: the focused one on or off, once however long it is held. In a name
+                        // being typed it is a letter.
                         pane.toggle_focused();
                         any = true;
                     }
@@ -593,6 +594,17 @@ mod tests {
         assert_eq!(v.selected(), [1, 2, 4, 5]);
         v.click(beside(2), PointerButton::Primary, NONE);
         assert_eq!((v.selected(), &v.cmds), (vec![], &vec![]));
+    }
+
+    #[test]
+    fn space_held_down_toggles_once() {
+        let mut v = View::new();
+        v.key(CTRL, Key::ArrowDown);
+        let space = |repeat| Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat, modifiers: NONE };
+        v.frame(vec![space(false)], NONE);
+        assert_eq!(v.selected(), [0]);
+        (0..3).for_each(|_| v.frame(vec![space(true)], NONE));
+        assert_eq!(v.selected(), [0], "a key that is held is one press");
     }
 
     #[test]

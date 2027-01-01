@@ -200,11 +200,7 @@ pub struct Landing {
 fn landing(from: Option<&Path>, to: &Path) -> Landing {
     use std::os::unix::fs::MetadataExt;
     let device = |path: &Path| path.metadata().ok().map(|m| m.dev());
-    let writable = std::ffi::CString::new(to.as_os_str().as_bytes()).is_ok_and(|to| {
-        // SAFETY: the path ends in a zero.
-        unsafe { libc::access(to.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
-    });
-    Landing { same_fs: from.and_then(device).is_some_and(|from| Some(from) == device(to)), writable }
+    Landing { same_fs: from.and_then(device).is_some_and(|from| Some(from) == device(to)), writable: crate::ops::copy::writable(to) }
 }
 
 /// One of the two things of a conflict.

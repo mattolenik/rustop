@@ -183,7 +183,8 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
 
     let (mut change, mut remove) = (Vec::new(), Vec::new());
     if !trashed {
-        change.push(item(if pane.several_selected() { "Rename…" } else { "Rename" }, Cmd::Rename));
+        // (As the command counts them: those that are shown.)
+        change.push(item(if pane.selected().len() > 1 { "Rename…" } else { "Rename" }, Cmd::Rename));
         // A copy or a link beside it is made in the folder shown: among what a search found there is none.
         if here {
             change.extend([item("Duplicate", Cmd::Duplicate), item("Make link", Cmd::MakeLink)]);
@@ -245,17 +246,21 @@ pub fn more<R>(ui: &egui::Ui, scrolled: &egui::scroll_area::ScrollAreaOutput<R>)
         if !cut {
             continue;
         }
-        let mut fade = egui::Mesh::default();
-        for (y, ink) in [(edge, t.bg), (edge + to * FADE, Color32::TRANSPARENT)] {
-            fade.colored_vertex(pos2(rect.left(), y), ink);
-            fade.colored_vertex(pos2(rect.right(), y), ink);
-        }
-        fade.add_triangle(0, 1, 2);
-        fade.add_triangle(1, 2, 3);
-        ui.painter().add(fade);
+        fade(ui.painter(), [pos2(rect.left(), edge), pos2(rect.right(), edge)], vec2(0.0, to * FADE));
         let at = pos2(rect.center().x, edge + to * 6.0);
         ui.painter().line(vec![at + vec2(-4.0, to * 2.0), at + vec2(0.0, -to * 2.0), at + vec2(4.0, to * 2.0)], Stroke::new(1.5, t.subtle));
     }
+}
+
+/// What is cut off at an edge fades into the background there: from the two ends of the edge, so far `across` it.
+pub fn fade(painter: &egui::Painter, edge: [egui::Pos2; 2], across: egui::Vec2) {
+    let mut fade = egui::Mesh::default();
+    for (by, ink) in [(egui::Vec2::ZERO, cur().bg), (across, Color32::TRANSPARENT)] {
+        edge.iter().for_each(|at| fade.colored_vertex(*at + by, ink));
+    }
+    fade.add_triangle(0, 1, 2);
+    fade.add_triangle(1, 2, 3);
+    painter.add(fade);
 }
 
 /// Draws a menu's items; the commands of those clicked go to `cmds`. An entry says the key that sends its command,

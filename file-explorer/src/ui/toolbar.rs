@@ -160,7 +160,7 @@ fn folders(ui: &mut egui::Ui, inside: &FoldersIn, hidden: bool, room: f32, cmds:
     ui.set_width(FOLDERS[0]);
     let all = match &inside.folders {
         None => return drop(ui.colored_label(t.dim, "Reading this folder…")),
-        Some(Err(e)) => return drop(ui.colored_label(t.error, e)),
+        Some(Err(e)) => return drop(ui.colored_label(t.error, crate::names::plain(e))),
         Some(Ok(all)) => all,
     };
     let shown: Vec<&Entry> = all.iter().filter(|e| hidden || !e.hidden).collect();
@@ -205,7 +205,7 @@ fn history(ui: &egui::Ui, button: &egui::Response, places: &[&Place], step: isiz
 fn entry(ui: &mut egui::Ui, name: &str, within: Option<&str>) -> egui::Response {
     ui.set_max_width(WIDEST);
     let t = rustop_common::cur();
-    let one_line = |text: &str| text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    let one_line = |text: &str| crate::names::one_line(text.as_ref());
     let font = egui::TextStyle::Button.resolve(ui.style());
     let mut line = egui::text::LayoutJob::default();
     line.append(&one_line(name), 0.0, egui::TextFormat::simple(font.clone(), t.text));

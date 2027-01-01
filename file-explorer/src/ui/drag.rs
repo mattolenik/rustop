@@ -80,11 +80,7 @@ impl Does {
     /// What the source is told of it. A bookmark leaves the folder where it is, as a copy does. What is to be asked is
     /// answered with "ask", which `Dnd::accept` does wherever the source has it.
     fn told(&self) -> DndAction {
-        match self {
-            Does::Into(drop, ..) => drop.told(),
-            Does::Trash | Does::Ask(_) | Does::Restore(_) => DndAction::Move,
-            Does::Bookmark => DndAction::Copy,
-        }
+        self.agreed().told()
     }
 
     /// What is agreed on with it while the drag is held: let go, the drop takes no more from its source than this. To

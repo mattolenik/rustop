@@ -54,14 +54,7 @@ pub fn show(ui: &mut egui::Ui, tabs: &Tabs, home: &Path, cmds: &mut Vec<Cmd>) {
         let (before, after) = (out.state.clamped_offset().x, out.content_size.x - out.inner_rect.width() - out.state.clamped_offset().x);
         for (cut, edge, to) in [(before > 1.0, bar.left(), 1.0), (after > 1.0, bar.right(), -1.0)] {
             if cut {
-                let mut fade = egui::Mesh::default();
-                for (x, ink) in [(edge, cur().bg), (edge + to * FADE, egui::Color32::TRANSPARENT)] {
-                    fade.colored_vertex(pos2(x, bar.top()), ink);
-                    fade.colored_vertex(pos2(x, bar.bottom()), ink);
-                }
-                fade.add_triangle(0, 1, 2);
-                fade.add_triangle(1, 2, 3);
-                ui.painter().add(fade);
+                super::menu::fade(ui.painter(), [pos2(edge, bar.top()), pos2(edge, bar.bottom())], vec2(to * FADE, 0.0));
             }
         }
     });

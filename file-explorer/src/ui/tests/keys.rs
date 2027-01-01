@@ -734,3 +734,35 @@ fn a_click_is_made_with_the_keys_held_then_and_two_in_one_frame_are_two() {
 fn at_home(selected: &[&str]) -> (String, Vec<String>) {
     at("", selected)
 }
+
+#[test]
+fn a_click_that_comes_with_the_keyboard_s_going_and_coming_back_gives_no_name() {
+    let mut w = window("back-in-one-batch");
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    let beside = w.app.panes[0].center() + vec2(0.0, 150.0);
+    let press = |pressed: bool| Event::PointerButton { pos: beside, button: PointerButton::Primary, pressed, modifiers: NONE };
+    // As a window hears it that drew nothing meanwhile: the keyboard gone, back again, and the press that brought it.
+    w.draw(vec![Event::WindowFocused(false), Event::WindowFocused(true), Event::PointerMoved(beside), press(true)], NONE);
+    w.draw(vec![press(false)], NONE);
+    ends(&mut w);
+    assert_eq!((typed(&w), w.home.join("a.txt").is_file(), w.app.undo.len()), (Some("half.txt"), true, 0));
+}
+
+#[test]
+fn what_was_made_does_not_take_the_place_of_a_name_begun_meanwhile() {
+    let mut w = window("made-meanwhile");
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    // A folder made a moment ago is listed now: its name would be typed next.
+    w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
+    (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    let name = w.app.tabs.pane().renaming.as_ref().unwrap();
+    assert_eq!((name.path.clone(), name.text.as_str(), w.app.to_rename.is_none()), (w.home.join("a.txt"), "half.txt", true));
+    // With nothing typed in it, a field gives way.
+    w.press(NONE, Key::Escape);
+    w.press(NONE, Key::F2);
+    w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
+    (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    assert_eq!(w.app.tabs.pane().renaming.as_ref().map(|name| name.path.clone()), Some(w.home.join("sub")));
+}
