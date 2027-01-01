@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::channel;
 use std::time::Duration;
 use zbus::blocking::{Connection, MessageIterator, connection::Builder};
 use zbus::export::serde::Serialize;
@@ -29,8 +28,8 @@ pub fn session() -> Result<Connection, String> {
 
 /// Calls a portal's method and waits for the answer to that request: 0 is done, 1 cancelled, 2 ended some other
 /// way; and the results. `body` makes the arguments, whose options must have the `handle_token` it is given.
-/// `limit` is for the answer: None where a person gives it.
-pub fn request<B: Serialize + DynamicType>(bus: &Connection, interface: &str, method: &str, body: impl FnOnce(&str) -> B, limit: Option<Duration>) -> Result<(u32, HashMap<String, OwnedValue>), String> {
+/// The answer is a person's, and takes as long as that person does: the wait ends with the portal, not with a clock.
+pub fn request<B: Serialize + DynamicType>(bus: &Connection, interface: &str, method: &str, body: impl FnOnce(&str) -> B) -> Result<(u32, HashMap<String, OwnedValue>), String> {
     let ask = || -> zbus::Result<_> {
         static ASKED: AtomicU32 = AtomicU32::new(0);
         let token = format!("rustop_{}_{}", std::process::id(), ASKED.fetch_add(1, Ordering::Relaxed));
@@ -50,7 +49,7 @@ pub fn request<B: Serialize + DynamicType>(bus: &Connection, interface: &str, me
         // gone when the name is no longer that program's, whether nobody's or another's.
         let portal = taken.header().sender().map(|sender| sender.to_string()).unwrap_or_default();
 
-        let wait = move || {
+        let wait = || {
             let _asked = asked;
             for message in all {
                 let message = message?;
@@ -67,16 +66,7 @@ pub fn request<B: Serialize + DynamicType>(bus: &Connection, interface: &str, me
             }
             Err(zbus::Error::Failure("the session bus went away".into()))
         };
-        let answer = match limit {
-            None => wait(),
-            Some(limit) => {
-                let (tx, rx) = channel();
-                // shortcut: unanswered, this thread stays as long as the portal and the connection; read with a deadline if they add up.
-                std::thread::spawn(move || tx.send(wait()));
-                rx.recv_timeout(limit).map_err(|_| zbus::Error::Failure("the portal did not answer".into()))?
-            }
-        };
-        answer?.body().deserialize()
+        wait()?.body().deserialize()
     };
     ask().map_err(|e| e.to_string())
 }
@@ -97,7 +87,7 @@ fn folder_on(bus: &Connection, title: &str, start: Option<&Path>) -> Result<Opti
         // No parent window is named: rustop's dialogs are centred on the screen anyway.
         ("", title, options)
     };
-    let (code, results) = request(bus, "org.freedesktop.portal.FileChooser", "OpenFile", body, None)?;
+    let (code, results) = request(bus, "org.freedesktop.portal.FileChooser", "OpenFile", body)?;
     if code != 0 {
         return Ok(None);
     }
@@ -113,6 +103,7 @@ mod bus;
 mod tests {
     use super::bus::Bus;
     use super::*;
+    use std::sync::mpsc::channel;
     use std::sync::{Arc, Mutex};
     use zbus::zvariant::ObjectPath;
 
@@ -245,21 +236,5 @@ mod tests {
         assert!(answered.recv_timeout(Duration::from_millis(300)).is_err(), "somebody else's answer was taken");
         portal.emit_signal(None::<&str>, request.as_str(), "org.freedesktop.portal.Request", "Response", &(0u32, HashMap::from([("uris", Value::from(vec!["file:///its%20own"]))]))).unwrap();
         assert_eq!(answered.recv_timeout(Duration::from_secs(5)).unwrap(), Ok(Some("/its own".into())));
-    }
-
-    /// Asks the stand-in, which always answers, with this token instead of the one given.
-    fn ask(bus: &Connection, token: Option<&str>, limit: Duration) -> Result<(u32, HashMap<String, OwnedValue>), String> {
-        let body = |given: &str| ("", "", HashMap::from([("handle_token", Value::from(token.unwrap_or(given).to_owned()))]));
-        request(bus, "org.freedesktop.portal.FileChooser", "OpenFile", body, Some(limit))
-    }
-
-    #[test]
-    fn a_limit_ends_the_wait_for_an_answer() {
-        let bus = Bus::new();
-        let (_portal, _) = portal(&bus, 2, &[]);
-        let bus = bus.connect();
-        assert_eq!(ask(&bus, None, Duration::from_secs(10)).unwrap().0, 2);
-        // The answer goes to another request.
-        assert!(ask(&bus, Some("other"), Duration::from_millis(100)).unwrap_err().contains("did not answer"));
     }
 }
