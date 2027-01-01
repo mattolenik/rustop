@@ -2123,3 +2123,79 @@ fn a_trashed_item_that_becomes_another_while_a_question_stands_open_is_not_taken
         assert!(matches!(&done.skipped[..], [(_, why)] if why == trash::GONE), "{answer:?}: {:?}", done.skipped);
     }
 }
+
+/// Replace answered for the name that is taken, then Skip for what is said of it: what is asked, and what is left out.
+fn replaced_with(t: &Dir, op: Op) -> (Done, Vec<Question>) {
+    t.asked(op, &[(Replace, false), (Skip, false)])
+}
+
+#[test]
+fn nothing_is_replaced_by_what_is_or_leads_to_itself() {
+    let t = Dir::new("leads-to-itself");
+    let report = t.file("docs/report", "the report");
+    // A link with the whole path, one with a path from where it is, one that gets there by way of those two, one that
+    // is only called so in its own folder (a rename), and another name of the file itself.
+    symlink(&report, t.folder("whole").join("report")).unwrap();
+    symlink("../docs/report", t.folder("beside").join("report")).unwrap();
+    symlink("../beside/report", t.folder("deep").join("report")).unwrap();
+    symlink("report", t.path("docs/alias")).unwrap();
+    fs::hard_link(&report, t.folder("twin").join("report")).unwrap();
+    let before = tree(&t.0);
+    for from in ["whole/report", "beside/report", "deep/report", "docs/alias", "twin/report"] {
+        for (op, name) in [(Op::Copy as fn(_) -> _, "copy"), (Op::Move, "move"), (Op::Link, "link")] {
+            let from = t.path(from);
+            let (done, asked) = replaced_with(&t, op(vec![(from.clone(), report.clone())]));
+            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if error.contains("this file itself")), "{name} {from:?}: {asked:?}");
+            assert_eq!((tree(&t.0), done.replaced, done.made.len(), done.inverse, done.skipped.len()), (before.clone(), 0, 0, None, 1), "{name} {from:?}");
+        }
+    }
+    // A link that would lead to the file only from the file's own place: it leads nowhere where it is.
+    symlink("report", t.folder("loop").join("report")).unwrap();
+    let before = tree(&t.0);
+    for op in [Op::Copy, Op::Move] {
+        let (done, _) = replaced_with(&t, op(vec![(t.path("loop/report"), report.clone())]));
+        assert_eq!((tree(&t.0), done.replaced), (before.clone(), 0));
+    }
+    // A link to something else replaces it, as asked.
+    let other = t.file("docs/other", "other");
+    symlink(&other, t.folder("else").join("report")).unwrap();
+    let (done, _) = t.asked(Op::Copy(vec![(t.path("else/report"), report.clone())]), &[(Replace, false)]);
+    assert_eq!((fs::read_link(&report).unwrap(), done.replaced), (other, 1));
+}
+
+#[test]
+fn a_folder_of_links_merged_into_the_folder_they_lead_to_takes_nothing_away() {
+    // A dotfiles layout: each thing in the one folder is a link to the thing of its name in the other.
+    let t = Dir::new("links-merged");
+    let (real, links) = (t.folder("home/cfg"), t.folder("dotfiles/cfg"));
+    for name in ["a", "b", "c"] {
+        t.file(format!("home/cfg/{name}"), name);
+        symlink(real.join(name), links.join(name)).unwrap();
+    }
+    let before = tree(&t.0);
+    for op in [Op::Copy, Op::Move] {
+        // Merge, then "Replace, for all the rest", then "Skip, for all the rest" of what is said of each.
+        let (done, asked) = t.asked(op(vec![(links.clone(), real.clone())]), &[(Replace, false), (Replace, true), (Skip, true)]);
+        assert_eq!((tree(&t.0), done.replaced, done.skipped.len(), asked.len()), (before.clone(), 0, 3, 3));
+    }
+}
+
+#[test]
+fn a_restored_or_extracted_link_does_not_replace_what_it_would_lead_to() {
+    let t = Dir::new("leads-restored");
+    // A link to its own name, thrown away; a file has its name by now.
+    let at = t.folder("sub").join("a");
+    symlink("a", &at).unwrap();
+    let Some(Op::Restore(items)) = t.run(Op::Trash(vec![at.clone()])).inverse else { panic!() };
+    t.file("sub/a", "mine");
+    let (done, _) = replaced_with(&t, Op::Restore(items.clone()));
+    assert_eq!((text(&at), done.replaced, trash::list(&t.1.trash)), ("mine".into(), 0, items));
+    // The same out of an archive.
+    if no_bsdtar() {
+        return;
+    }
+    symlink("a", t.folder("packed").join("a")).unwrap();
+    bsdtar(&t.path("packed"), &["-cf", "../links.tar", "a"]);
+    let (done, _) = replaced_with(&t, extract(&t.path("links.tar"), &t.path("sub"), false));
+    assert_eq!((text(&at), done.replaced, names(&t.path("sub"))), ("mine".into(), 0, vec!["a".to_string()]));
+}

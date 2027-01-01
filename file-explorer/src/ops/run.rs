@@ -534,9 +534,20 @@ impl Run<'_> {
 
     /// Puts one thing where nothing is, or over the file there if `over`.
     fn put(&mut self, from: &Path, meta: &fs::Metadata, to: &Path, over: bool) -> io::Result<()> {
-        // One file by two names or two mounts: a link over it, or its original removed, would take the file away.
-        if over && to.symlink_metadata().is_ok_and(|at| same(&at, meta)) {
-            return Err(io::Error::other("it is this file itself, by another path"));
+        // Nothing is replaced by what is, or leads to, itself. Every replacing of the engine comes through here.
+        if over && let Ok(at) = to.symlink_metadata() {
+            // One file by two names or two mounts: a link over it, or its original removed, would take the file away.
+            if same(&at, meta) {
+                return Err(io::Error::other("it is this file itself, by another path"));
+            }
+            // A link that leads to what is there, through however many: in its place it would lead to itself, and the
+            // file would be nowhere. So for a link made to `from`. And one whose text leads there only from the new
+            // place (out of an archive or a trash, where it led nowhere).
+            let leads = |path: &Path| fs::metadata(path).is_ok_and(|end| same(&at, &end));
+            let from_there = || fs::read_link(from).ok().zip(to.parent()).is_some_and(|(text, folder)| leads(&folder.join(text)));
+            if leads(from) || (meta.is_symlink() && self.how != How::Link && from_there()) {
+                return Err(io::Error::other("it is a link to this file itself"));
+            }
         }
         match self.how {
             How::Link => copy::link(from, to, over)?,
