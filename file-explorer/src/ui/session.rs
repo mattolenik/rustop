@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event};
 
-use super::sheets::{Confirm, GRACE, Sheet, Then};
+use super::sheets::{GRACE, Sheet};
 use super::{App, FAILED};
 use crate::ipc::Request;
 use crate::pane::{Pane, Renaming};
@@ -145,7 +145,7 @@ impl App {
     /// Whether later launches are to go elsewhere. `going`: the window closes now.
     pub(super) fn refuse(&mut self, going: bool) {
         // Asked whether to stop the jobs and close, the user may say yes: what waits under that would be lost.
-        let asks = matches!(self.sheet, Some(Sheet::Confirm(Confirm { then: Then::Close(_), .. })));
+        let asks = self.asks_to_close();
         self.session.closing.store(going || asks || self.closing, Ordering::Relaxed);
         // Whoever asked for these was told that they are taken. Not what this window was itself started for: on a mount
         // that hangs, each window that is closed would start the next. Nor what was looked at for long without an answer;

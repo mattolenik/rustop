@@ -313,7 +313,7 @@ fn a_hidden_window_is_not_closed_over_its_jobs() {
     assert!(hidden(&mut w, false).is_empty() && w.app.running() == 1 && !refuses());
     // Asked once it is seen again; until that is answered later launches go elsewhere.
     w.draw(Vec::new(), NONE);
-    assert!(matches!(&w.app.sheet, Some(Sheet::Confirm(_))));
+    assert!(w.app.asks_to_close());
     w.draw(Vec::new(), NONE);
     assert!(refuses());
     w.time += 1.0;

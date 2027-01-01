@@ -51,6 +51,13 @@ const PAD: f32 = 16.0;
 /// meant for the question before it, would land on it.
 pub const GRACE: f64 = 0.4;
 
+/// Whether the question before closing lies over another sheet. That one stays where it is meanwhile, under its own
+/// number: what the worker answers for it still finds it, and what was typed in it is there when it is seen again.
+// shortcut: kept in the context's data, as what Empty Trash waits with is; a field of `App` when `ui/mod.rs` is next changed.
+fn closing_over() -> egui::Id {
+    egui::Id::unique("file-explorer: the question before closing is over a sheet")
+}
+
 fn over_id() -> egui::Id {
     egui::Id::unique("file-explorer sheet over the window")
 }
@@ -234,10 +241,35 @@ impl App {
         }
     }
 
+    /// Whether the window asks whether to stop the jobs and close: as a sheet, or over another one.
+    pub(super) fn asks_to_close(&self) -> bool {
+        matches!(self.sheet, Some(Sheet::Confirm(Confirm { then: Then::Close, .. }))) || self.covered()
+    }
+
+    fn covered(&self) -> bool {
+        self.ctx.data(|d| d.get_temp(closing_over())).unwrap_or(false)
+    }
+
+    /// The question before closing comes over the sheet that is open.
+    pub(super) fn close_over(&mut self) {
+        egui::Popup::close_all(&self.ctx);
+        unfocus(&self.ctx);
+        // (Its own moment in which it takes no answer.)
+        self.sheet_opened.1 = self.ctx.input(|i| i.time);
+        self.ctx.data_mut(|d| d.insert_temp(closing_over(), true));
+        self.ctx.request_repaint();
+    }
+
     /// Draws the sheet, if there is one, over all that was drawn, and does what it is answered with.
     pub(super) fn sheet(&mut self, ui: &egui::Ui) {
         self.ask_to_empty();
         self.asked();
+        // The sheet under the question before closing went by itself (its job ended, or the worker answered and it
+        // was done): the question is the sheet now.
+        if self.sheet.is_none() && self.covered() {
+            self.ctx.data_mut(|d| d.remove::<bool>(closing_over()));
+            self.sheet = Some(Sheet::Confirm(self.stop_question()));
+        }
         let was = self.sheet.is_some();
         self.draw(ui);
         // Answered: the key that did it is nothing else's, whatever is drawn after the sheet in this frame. A button
@@ -259,7 +291,9 @@ impl App {
         let Some(sheet) = self.sheet.take() else { return };
         let (ctx, t) = (ui.ctx(), cur());
         let (nth, opened) = self.sheet_opened;
-        let id = egui::Id::unique(("file-explorer sheet", nth));
+        let covered = self.covered();
+        // (The question over a sheet is another to egui: the button that Tab reached under it is not its own.)
+        let id = egui::Id::unique(("file-explorer sheet", nth, covered));
         let now = ctx.input(|i| i.time);
         // Whoever is typing when it comes is not answering it: each key begins the moment again.
         let typed = |event: &Event| matches!(event, Event::Key { pressed: true, .. } | Event::Text(_));
@@ -296,6 +330,24 @@ impl App {
             };
             modal.show(ctx, sheet).inner
         }
+        if covered {
+            let question = self.stop_question();
+            let answered = within(modal, ctx, width, |ui| confirm::show(ui, &question, ready));
+            // Under it, as it was.
+            self.sheet = Some(sheet);
+            if let Some(stop) = answered {
+                ctx.data_mut(|d| d.remove::<bool>(closing_over()));
+                unfocus(ctx);
+                if stop {
+                    self.sheet = None;
+                    self.stop_and_close();
+                }
+                // The sheet that is seen again takes no answer for a moment: the key was the question's.
+                self.sheet_opened.1 = now;
+                ctx.request_repaint();
+            }
+            return;
+        }
         match sheet {
             Sheet::Asked(mut asked) => {
                 let answered = within(modal, ctx, width, |ui| conflict::show(ui, &mut asked, ready));
@@ -308,10 +360,9 @@ impl App {
                 let answered = within(modal, ctx, width, |ui| confirm::show(ui, &confirm, ready));
                 match (answered, confirm.then) {
                     (None, then) => self.sheet = Some(Sheet::Confirm(Confirm { then, ..confirm })),
-                    (Some(false), Then::Close(Some(under))) => self.open(*under),
                     (Some(false), _) => {}
                     (Some(true), Then::Start(op)) => drop(self.start(op)),
-                    (Some(true), Then::Close(_)) => self.stop_and_close(),
+                    (Some(true), Then::Close) => self.stop_and_close(),
                     (Some(true), Then::Open(files, how)) => self.open_now(files, how),
                 }
             }

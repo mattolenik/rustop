@@ -74,6 +74,11 @@ fn in_trash(w: &Window) -> Vec<String> {
 
 /// What the sheet over the window asks.
 fn sheet(w: &Window) -> Option<String> {
+    // (Over whatever sheet it lies, the question before closing is what is seen.)
+    if w.app.asks_to_close() {
+        let question = w.app.stop_question();
+        return Some(format!("{} {}", question.title, question.detail));
+    }
     match w.app.sheet.as_ref()? {
         Sheet::Confirm(confirm) => Some(format!("{} {}", confirm.title, confirm.detail).trim().into()),
         Sheet::Asked(asked) => Some(asked.title()),
@@ -464,6 +469,29 @@ fn one_undo_at_a_time() {
     assert_eq!((w.app.jobs.len(), w.app.undo.len(), said(&w), w.home.join("made").is_dir()), (1, 1, "Still busy with the last one", true));
     w.press(NONE, Key::Escape);
     ends(&mut w);
+}
+
+#[test]
+fn what_the_worker_answers_for_a_sheet_under_the_question_before_closing_reaches_it() {
+    let mut w = Window::new("kept-answer", &[]);
+    select(&mut w, &["a.txt", "sub"]);
+    w.press(NONE, Key::F2);
+    asks(&mut w);
+    w.type_text("a.");
+    w.press(NONE, Key::Tab);
+    w.type_text("b.");
+    assert!(w.find("a.txt → b.txt").is_some(), "{:?}", w.labels);
+    // Rename; and in the same moment, before the worker has looked at the folder, the window is asked to close.
+    let enter = [true, false].map(|pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: NONE });
+    w.draw(enter.to_vec(), NONE);
+    assert!(matches!(&w.app.sheet, Some(Sheet::RenameMany(_))) && w.home.join("a.txt").is_file());
+    w.app.stop_first();
+    // The answer is the sheet's all the same: the names are looked at, and the file renamed.
+    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("b.txt").is_file());
+    ready(&mut w);
+    assert!(w.find("Keep working").is_some(), "{:?}", w.labels);
+    w.press(NONE, Key::Enter);
+    assert_eq!((sheet(&w), w.app.closing), (None, false));
 }
 
 /// A window with two panes: Home, with the focus, and `sub` beside it; `a.txt` is in both.
