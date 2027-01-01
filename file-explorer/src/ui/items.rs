@@ -23,11 +23,10 @@ pub struct Drawn {
     pub index: usize,
     /// All of it: what a rubber band takes it by.
     pub rect: Rect,
-    /// What is the item itself: the icon and the name. A press there that moves drags it, and the other button
-    /// has its menu.
+    /// What is the item itself: the icon and the name. A press there that moves drags it.
     pub hit: Rect,
-    /// A click anywhere in `rect` selects it, as one on `hit` does: the list's rows. A press beside `hit` that moves
-    /// is still a rubber band, and the other button there has the folder's menu.
+    /// All of `rect` is the item, for every button and for what is dropped on it: the list's rows. Only a press beside
+    /// `hit` that moves is not the item's: it is a rubber band.
     pub whole: bool,
     /// What a screen reader says of it: all that the view shows.
     pub label: String,
@@ -95,13 +94,14 @@ fn menu_id() -> Id {
 
 /// Draws a view with one item a line, each `height` high: `draw` paints a row that is in view in its place, and answers
 /// what it drew unless that is a heading. It scrolls as `Pane::scroll` says, and only downwards where `across` says what
-/// is in view of a view that is scrolled sideways itself; then it does what is asked of the items (`interact`).
+/// is in view of a view that is scrolled sideways itself; then it does what is asked of the items (`interact`). Under the
+/// last one it leaves the room of `spare` more: empty space, which has the folder's menu.
 #[allow(clippy::too_many_arguments)]
-pub fn rows(ui: &mut egui::Ui, area: egui::ScrollArea, id: Id, height: f32, pane: &mut Pane, keys: bool, across: Option<f32>, mut draw: impl FnMut(&mut egui::Ui, Rect, &Pane, &Row) -> Option<Drawn>) -> Vec<Cmd> {
+pub fn rows(ui: &mut egui::Ui, area: egui::ScrollArea, id: Id, height: f32, pane: &mut Pane, keys: bool, across: Option<f32>, spare: usize, mut draw: impl FnMut(&mut egui::Ui, Rect, &Pane, &Row) -> Option<Drawn>) -> Vec<Cmd> {
     let space = ui.available_rect_before_wrap();
     let to = std::mem::replace(&mut pane.scroll, Scroll::Stay);
     let area = if to == Scroll::Top { area.vertical_scroll_offset(0.0) } else { area };
-    let rows = area.auto_shrink(false).show_rows(ui, height, pane.rows().len(), |ui, range| {
+    let rows = area.auto_shrink(false).show_rows(ui, height, pane.rows().len() + spare, |ui, range| {
         let all = ui.max_rect();
         let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(all.width(), height));
         if to == Scroll::Focus
@@ -110,7 +110,7 @@ pub fn rows(ui: &mut egui::Ui, area: egui::ScrollArea, id: Id, height: f32, pane
             let row = across.map_or(rect(n), |x| Rect::from_x_y_ranges(x..=x, rect(n).y_range()));
             ui.scroll_to_rect_animation(row, None, egui::style::ScrollAnimation::none());
         }
-        let drawn: Vec<Drawn> = range.clone().filter_map(|n| draw(ui, rect(n), pane, &pane.rows()[n])).collect();
+        let drawn: Vec<Drawn> = range.clone().filter_map(|n| draw(ui, rect(n), pane, pane.rows().get(n)?)).collect();
         let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize, keys };
         interact(ui, &area, &drawn, pane)
     });
@@ -163,20 +163,47 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
     if let Some(at) = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.press_origin().or(i.pointer.interact_pos())).flatten()) {
         ui.data_mut(|d| d.insert_temp(pressed_beside, row_at(at).map(|(_, path)| path)));
     }
-    if space.clicked() {
+    // Whichever button it was: on a row beside its name (`Some`), on the empty space (`None`), or on nothing at all.
+    let on_row = if space.clicked() || space.secondary_clicked() || space.middle_clicked() {
         let pressed: Option<std::path::PathBuf> = ui.data_mut(|d| d.remove_temp(pressed_beside)).flatten();
-        let let_go = space.interact_pointer_pos().and_then(row_at);
-        match (pressed, let_go) {
-            (Some(pressed), Some((index, path))) if pressed == path => cmds.extend(click(pane, index, &space, mods, single)),
-            (None, None) if !mods.ctrl => pane.select_none(),
+        match (pressed, space.interact_pointer_pos().and_then(row_at)) {
+            (Some(pressed), Some((index, path))) if pressed == path => Ok(Some(index)),
+            (None, None) => Ok(None),
+            _ => Err(()),
+        }
+    } else {
+        Err(())
+    };
+    if space.clicked() {
+        match on_row {
+            Ok(Some(index)) => cmds.extend(click(pane, index, &space, mods, single)),
+            Ok(None) if !mods.ctrl => pane.select_none(),
             _ => {}
         }
         changed = true;
     }
     if space.secondary_clicked() {
-        // The folder's own menu.
-        pane.select_none();
-        (menu, changed) = (Some(false), true);
+        match on_row {
+            // The row's menu, as on its name.
+            Ok(Some(index)) => {
+                if !pane.is_selected(index) {
+                    pane.click(index, Mods::default());
+                }
+                (menu, changed) = (Some(true), true);
+            }
+            // The folder's own menu.
+            Ok(None) => {
+                pane.select_none();
+                (menu, changed) = (Some(false), true);
+            }
+            Err(()) => {}
+        }
+    }
+    if space.middle_clicked()
+        && let Ok(Some(index)) = on_row
+        && let Some(Entry { kind: Kind::Folder, path, .. }) = pane.entries().get(index)
+    {
+        cmds.push(Cmd::OpenTab(Place::Folder(path.clone())));
     }
     changed |= band(ui, area, drawn, pane, &space, mods.ctrl);
 
@@ -190,7 +217,9 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
             super::drag::offer(ui.ctx(), d.rect.intersect(ui.clip_rect()), || Some(Target::Dragged));
         // (A folder that lies in the Trash takes nothing: the Trash does.)
         } else if e.kind == Kind::Folder && *pane.place() != Place::Trash {
-            super::drag::offer(ui.ctx(), response.interact_rect, || Some(Target::Item(pane.id(), e.path.clone())));
+            // All of a row that is one thing, as far as it is seen.
+            let rect = if d.whole { d.rect.intersect(ui.clip_rect()) } else { response.interact_rect };
+            super::drag::offer(ui.ctx(), rect, || Some(Target::Item(pane.id(), e.path.clone())));
         }
         pane.pressed |= on(&response);
         // A press on an item that moves drags it out: with all that is selected if it is, else alone, and then it is.
@@ -414,7 +443,8 @@ fn arrow_steps(key: Key, columns: usize, page: usize) -> Option<isize> {
     })
 }
 
-fn open_menu(ctx: &egui::Context, at: Pos2, on_item: bool) {
+/// Opens the context menu at `at`: the selection's (`on_item`), or the folder's.
+pub fn open_menu(ctx: &egui::Context, at: Pos2, on_item: bool) {
     ctx.data_mut(|d| d.insert_temp(menu_id(), Menu { at, on_item, new: true }));
     ctx.request_repaint();
 }
@@ -679,19 +709,50 @@ mod tests {
         v.release(name(9));
         assert_eq!((v.selected(), std::mem::take(&mut v.cmds)), (vec![5], vec![Cmd::Drag(vec!["/d/f5".into()], false)]));
 
-        // The other button: the item's menu on its name, the folder's beside it, where nothing is selected then.
-        v.click(name(3), PointerButton::Secondary, NONE);
-        v.frame(Vec::new(), NONE);
-        assert_eq!((v.selected(), v.menu), (vec![3], Some(true)));
-        v.click(beside(3), PointerButton::Secondary, NONE);
-        v.frame(Vec::new(), NONE);
-        assert_eq!((v.selected(), v.menu), (vec![], Some(false)));
-        v.key(NONE, Key::Escape);
         // With one click to open, one beside the name opens too.
         set_single_click(&v.ctx, true);
         v.time += 1.0;
         v.click(beside(7), PointerButton::Primary, NONE);
         assert_eq!((v.selected(), &v.cmds), (vec![7], &vec![Cmd::Open]));
+    }
+
+    #[test]
+    fn a_row_of_the_list_is_one_thing_for_the_other_buttons_too() {
+        let mut v = View::new();
+        v.whole = true;
+        let menu = |v: &mut View, at: Pos2| {
+            v.click(at, PointerButton::Secondary, NONE);
+            v.frame(Vec::new(), NONE);
+            let seen = (v.selected(), v.menu);
+            v.key(NONE, Key::Escape);
+            seen
+        };
+        v.click(name(1), PointerButton::Primary, NONE);
+        // Beside a name as on it: the row alone if it was not selected, and its menu.
+        assert_eq!(menu(&mut v, name(3)), (vec![3], Some(true)));
+        assert_eq!(menu(&mut v, beside(6)), (vec![6], Some(true)));
+        // Beside one of several selected: all of them.
+        v.click(beside(8), PointerButton::Primary, CTRL);
+        assert_eq!(menu(&mut v, beside(6)), (vec![6, 8], Some(true)));
+        // Under the rows and right of them is the empty space, which has the folder's own: nothing is selected then.
+        assert_eq!(menu(&mut v, pos2(350.0, 50.0)), (vec![], Some(false)));
+        v.click(beside(2), PointerButton::Primary, NONE);
+        assert_eq!(menu(&mut v, pos2(50.0, 220.0)), (vec![], Some(false)));
+        // Pressed beside `f1` and let go when the listing has put `f0` there: no menu, of neither.
+        v.button(beside(1), PointerButton::Secondary, true, NONE);
+        let place = Place::Folder("/d".into());
+        let mut entries = vec![Entry::bare("/d/a".into(), Kind::Folder)];
+        entries.extend((0..10).map(|i| Entry::bare(format!("/d/f{i}").into(), Kind::File)));
+        v.pane.loaded(&place, Ok(entries));
+        v.frame(Vec::new(), NONE);
+        v.button(beside(1), PointerButton::Secondary, false, NONE);
+        v.frame(Vec::new(), NONE);
+        assert_eq!((v.selected(), v.menu), (vec![], None));
+        // The middle button anywhere in a folder's row opens it in a tab, and selects nothing; a file's does nothing.
+        v.click(beside(1), PointerButton::Middle, NONE);
+        assert_eq!(v.cmds, []);
+        v.click(beside(0), PointerButton::Middle, NONE);
+        assert_eq!((v.selected(), &v.cmds), (vec![], &vec![Cmd::OpenTab(Place::Folder("/d/a".into()))]));
     }
 
     #[test]

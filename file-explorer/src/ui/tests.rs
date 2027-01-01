@@ -468,7 +468,7 @@ fn the_menus() {
     w.run(Cmd::Split);
     w.run(Cmd::ToggleHidden);
     w.run(Cmd::SortBy(crate::order::SortKey::Size));
-    assert_eq!(labels(&menu::main(&w.app)), ["New tab", "New window", "-", "New folder", "New file ▸ 1", "-", "Undo (off)", "Redo (off)", "-", "Select ▸ 3", "-", "Sort by ▸ 4", "Group by ▸ 4", "Show hidden files ✓", "Filter…", "Reload", "-", "Show ▸ 3", "-", "Add to bookmarks", "-", "Settings…"]);
+    assert_eq!(labels(&menu::main(&w.app)), ["New tab", "New window", "-", "New folder", "New file ▸ 1", "Paste (off)", "-", "Undo (off)", "Redo (off)", "-", "Select ▸ 3", "-", "Sort by ▸ 4", "Group by ▸ 4", "Show hidden files ✓", "Filter…", "Reload", "-", "Show ▸ 3", "-", "Add to bookmarks", "Open terminal here", "Properties", "-", "Settings…"]);
     let menu = menu::main(&w.app);
     let sub = |name: &str| menu.iter().find_map(|item| if let menu::MenuItem::Sub(label, items) = item { (label == name).then(|| labels(items)) } else { None }).unwrap_or_default();
     assert_eq!(sub("Sort by"), ["Name ○", "Size ●", "Modified ○", "Kind ○"]);
@@ -481,7 +481,7 @@ fn the_menus() {
         let key = |item: &menu::MenuItem| if let menu::MenuItem::Cmd { label, cmd, .. } = item { cmd::key_text(cmd).map(|key| format!("{label} {key}")) } else { None };
         items.iter().filter_map(key).collect()
     };
-    assert_eq!(keys(&menu), ["New tab Ctrl+T", "New window Ctrl+N", "New folder Ctrl+Shift+N", "Undo Ctrl+Z", "Redo Ctrl+Y", "Show hidden files Ctrl+H", "Filter… Ctrl+I", "Reload F5", "Add to bookmarks Ctrl+D", "Settings… Ctrl+,"]);
+    assert_eq!(keys(&menu), ["New tab Ctrl+T", "New window Ctrl+N", "New folder Ctrl+Shift+N", "Paste Ctrl+V", "Undo Ctrl+Z", "Redo Ctrl+Y", "Show hidden files Ctrl+H", "Filter… Ctrl+I", "Reload F5", "Add to bookmarks Ctrl+D", "Open terminal here Shift+F4", "Properties Alt+Enter", "Settings… Ctrl+,"]);
     let subs: Vec<String> = menu.iter().filter_map(|item| if let menu::MenuItem::Sub(_, items) = item { Some(keys(items)) } else { None }).flatten().collect();
     assert_eq!(subs, ["All Ctrl+A", "Invert Ctrl+Shift+A", "Sidebar F9", "Preview pane Alt+P", "Split view F3"]);
     assert_eq!(keys(&menu::context(&w.app, true)), ["Open Enter", "Quick Look Space", "Cut Ctrl+X", "Copy Ctrl+C", "Paste Ctrl+V", "Copy path Ctrl+Shift+C", "Rename F2", "Duplicate Ctrl+Shift+D", "Move to Trash Delete", "Delete… Shift+Delete", "Properties Alt+Enter"]);
@@ -1567,6 +1567,8 @@ mod merged;
 mod open;
 mod frame;
 mod hangs;
+mod rows;
+mod chrome;
 
 #[test]
 fn a_huge_folder_is_put_in_order_without_the_window() {

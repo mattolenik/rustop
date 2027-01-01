@@ -528,6 +528,10 @@ impl App {
             Cmd::Drag(paths, from_trash) => self.drag(paths, from_trash),
             Cmd::DropAs(how) => self.drop_as(how),
             Cmd::ExtractTo => self.extract_to(),
+            Cmd::FolderMenu(at) => {
+                self.tabs.pane_mut().select_none();
+                items::open_menu(&self.ctx, at, false);
+            }
         }
     }
 

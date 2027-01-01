@@ -127,8 +127,16 @@ fn location(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
             });
         };
         // Things can be dropped on each of them.
-        let mut each = |crumb: &egui::Response, folder: &Path| super::drag::offer(&crumb.ctx, crumb.interact_rect, || folder.is_absolute().then(|| super::drag::Target::Crumb(folder.into())));
+        let mut menu = None;
+        let mut each = |crumb: &egui::Response, folder: &Path| {
+            super::drag::offer(&crumb.ctx, crumb.interact_rect, || folder.is_absolute().then(|| super::drag::Target::Crumb(folder.into())));
+            // The place shown has its menu here too, as on the empty space of its view.
+            if crumb.secondary_clicked() && pane.place().folder().is_none_or(|shown| shown == folder) {
+                menu = Some(Cmd::FolderMenu(crumb.rect.left_bottom() + vec2(0.0, 2.0)));
+            }
+        };
         let clicked = ui.scope(|ui| crumbs(ui, &way, Some(&mut opens), &mut each)).inner;
+        cmds.extend(menu);
         cmds.extend(clicked.filter(|path| path.is_absolute()).map(|path| Cmd::Go(Place::Folder(path))));
         let blank = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("blank"), Sense::CLICK);
         if blank.on_hover_cursor(egui::CursorIcon::Text).on_hover_text("Type a path (Ctrl+L)").clicked() {

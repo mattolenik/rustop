@@ -1,0 +1,145 @@
+//! A row of the list is one thing: for every button of the pointer and for what is dropped on it. The folder's own
+//! menu is under the rows, on the crumb of the place shown, and in ⋯.
+
+use super::ops::{lists, select};
+use super::*;
+use crate::dnd::{Dnd, DndAction, Event as Heard};
+use crate::ui::drag::Target;
+
+/// Home with `sub/`, `a.txt` and `b.txt`.
+fn window(tag: &str) -> Window {
+    let mut w = Window::new(tag, &[]);
+    fs::write(w.home.join("b.txt"), "").unwrap();
+    lists(&mut w, &["sub", "a.txt", "b.txt"]);
+    w
+}
+
+/// The item of this name as it is drawn: the icon and the name, as high as its row or tile.
+fn item(w: &mut Window, name: &str) -> Rect {
+    w.draw(Vec::new(), NONE);
+    w.labels.iter().rfind(|(label, _)| label == name || label.starts_with(&format!("{name}, "))).unwrap_or_else(|| panic!("no {name} in {:?}", w.labels)).1
+}
+
+/// In the row of this name, far right of the name.
+fn beside(w: &mut Window, name: &str) -> egui::Pos2 {
+    pos2(w.app.panes[0].right() - 40.0, item(w, name).center().y)
+}
+
+/// The other button there: whether a menu came, whether it is the items', and what is selected. The menu is closed again.
+fn menu_at(w: &mut Window, at: egui::Pos2) -> (bool, bool, Vec<String>) {
+    w.click_at(at, PointerButton::Secondary, NONE);
+    let seen = (w.menu_open(), w.find("Move to Trash").is_some(), w.shown().1);
+    w.press(NONE, Key::Escape);
+    assert!(!w.menu_open());
+    seen
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+#[test]
+fn the_other_button_anywhere_in_a_row_has_the_item_s_menu() {
+    let mut w = window("row-menu");
+    // Beside the name: the row is selected, and the menu is its own.
+    let at = beside(&mut w, "a.txt");
+    assert_eq!(menu_at(&mut w, at), (true, true, names(&["a.txt"])));
+    // Another row: that one alone. One of several selected: all of them.
+    let at = beside(&mut w, "b.txt");
+    assert_eq!(menu_at(&mut w, at), (true, true, names(&["b.txt"])));
+    select(&mut w, &["sub", "b.txt"]);
+    assert_eq!(menu_at(&mut w, at), (true, true, names(&["sub", "b.txt"])));
+    // The middle button beside a folder's name opens it in a tab; beside a file's it does nothing.
+    w.click_at(at, PointerButton::Middle, NONE);
+    assert_eq!(w.app.tabs.len(), 1);
+    let at = beside(&mut w, "sub");
+    w.click_at(at, PointerButton::Middle, NONE);
+    assert_eq!((w.app.tabs.len(), w.app.tabs.pane().place().clone()), (2, Place::Folder(w.home.join("sub"))));
+}
+
+#[test]
+fn the_folder_s_own_menu_is_under_the_rows_and_on_its_crumb() {
+    let mut w = window("folder-menu");
+    select(&mut w, &["a.txt"]);
+    // Under the last row.
+    let last = item(&mut w, "b.txt");
+    assert_eq!(menu_at(&mut w, pos2(last.center().x, last.bottom() + last.height() / 2.0)), (true, false, names(&[])));
+    // On the crumb of the folder shown (the first thing called so from the top: the sidebar's is under it): what was
+    // selected no longer is, as on the empty space, and the menu is of the folder.
+    select(&mut w, &["a.txt"]);
+    w.click("Home", PointerButton::Secondary, NONE);
+    assert!(w.menu_open() && w.find("New folder").is_some() && w.find("Move to Trash").is_none() && w.shown().1.is_empty(), "{:?}", w.shown());
+    w.click("Properties", PointerButton::Primary, NONE);
+    assert!(matches!(w.app.sheet, Some(sheets::Sheet::Properties(_))), "the folder's");
+    w.press(NONE, Key::Escape);
+    // Not on a crumb of a folder above it: that one is not shown.
+    w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
+    w.click("Home", PointerButton::Secondary, NONE);
+    assert!(!w.menu_open());
+    w.click("sub", PointerButton::Secondary, NONE);
+    assert!(w.menu_open() && w.find("New folder").is_some());
+    w.press(NONE, Key::Escape);
+    // A place that is no folder has its one crumb, and what its own menu has.
+    w.run(Cmd::Go(Place::Recent));
+    w.click("Recent", PointerButton::Secondary, NONE);
+    assert!(w.menu_open() && w.find("Select all").is_some() && w.find("New folder").is_none());
+}
+
+#[test]
+fn a_list_that_scrolls_ends_with_a_row_of_empty_space() {
+    let mut w = Window::new("row-spare", &["sub"]);
+    for i in 0..60 {
+        fs::write(w.home.join(format!("sub/file {i:02}")), "").unwrap();
+    }
+    w.wait(|app| app.tabs.pane().entries().len() == 62);
+    w.draw(Vec::new(), NONE);
+    w.press(NONE, Key::End);
+    w.draw(Vec::new(), NONE);
+    // Scrolled as far as it goes, with the wheel too.
+    let middle = w.app.panes[0].center();
+    w.draw(vec![Event::PointerMoved(middle), Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, -50.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: NONE }], NONE);
+    (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    let last = item(&mut w, "file 59");
+    let room = w.app.panes[0].bottom() - last.bottom();
+    assert!(room >= last.height() - 0.5 && room < 2.0 * last.height(), "{room} under a row of {}", last.height());
+    assert_eq!(menu_at(&mut w, pos2(last.center().x, last.bottom() + last.height() / 2.0)), (true, false, names(&[])));
+}
+
+#[test]
+fn all_of_a_folder_s_row_takes_what_is_dropped() {
+    let mut w = window("row-drop");
+    w.app.drags.dnd = Some(Dnd::standin(&w.app.ctx));
+    w.draw(Vec::new(), NONE);
+    let (home, pane) = (w.home.clone(), w.app.tabs.pane().id());
+    let (folder, file) = (beside(&mut w, "sub"), beside(&mut w, "a.txt"));
+    w.app.drags.dnd.as_mut().unwrap().feed(Heard::Over { pos: folder, own: false, files: true, actions: DndAction::Copy | DndAction::Move });
+    w.draw(Vec::new(), NONE);
+    w.app.drags.dnd.as_mut().unwrap().feed(Heard::Files(vec!["/elsewhere/x".into()]));
+    w.draw(Vec::new(), NONE);
+    w.wait(|app| app.drags.settled());
+    w.draw(Vec::new(), NONE);
+    // Beside the folder's name it is the folder; beside a file's it is the folder shown, as under the rows.
+    assert_eq!(w.app.target_at(folder), Some(Target::Item(pane, home.join("sub"))));
+    assert_eq!(w.app.drags.says.as_deref(), Some("Copying “x” to “sub”"));
+    assert_eq!(w.app.target_at(file), Some(Target::Pane(home.clone())));
+}
+
+#[test]
+fn the_icons_and_the_columns_are_as_they_were() {
+    let mut w = window("row-other-views");
+    // Icons: the other button on the icon or the name is the item's, in the space right of the tiles the folder's.
+    w.press(CTRL, Key::Num1);
+    let tile = item(&mut w, "a.txt");
+    assert_eq!(menu_at(&mut w, tile.center()), (true, true, names(&["a.txt"])));
+    let right = w.app.panes[0].right() - 40.0;
+    assert_eq!(menu_at(&mut w, pos2(right, tile.center().y)), (true, false, names(&[])));
+    // Columns: a file is its icon and name, and beside them is the column's own space.
+    w.press(CTRL, Key::Num3);
+    super::columns(&mut w);
+    let file = item(&mut w, "a.txt");
+    assert_eq!(menu_at(&mut w, file.center()), (true, true, names(&["a.txt"])));
+    assert_eq!(menu_at(&mut w, pos2(file.right() + 30.0, file.center().y)), (true, false, names(&[])));
+    let place = w.app.tabs.pane().place().clone();
+    w.click_at(pos2(file.right() + 30.0, file.center().y), PointerButton::Primary, NONE);
+    assert_eq!((w.shown().1, w.app.tabs.pane().place().clone()), (names(&[]), place), "a click there selects nothing");
+}

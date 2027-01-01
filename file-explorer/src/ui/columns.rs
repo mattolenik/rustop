@@ -176,7 +176,7 @@ fn show(ui: &mut egui::Ui, pane: &mut Pane, id: Id, middle: f32, keys: bool, own
     ui.spacing_mut().item_spacing.y = 0.0;
     let side = ICONS[pane.zoom.min(ZOOMS - 1)];
     let height = row_height(ui).max(side + 4.0);
-    items::rows(ui, ScrollArea::vertical().id_salt(id), id, height, pane, keys, Some(middle), |ui, rect, pane, line| match line {
+    items::rows(ui, ScrollArea::vertical().id_salt(id), id, height, pane, keys, Some(middle), 0, |ui, rect, pane, line| match line {
         Row::Header(title) => {
             items::heading(ui, rect.shrink2(vec2(PAD, 0.0)), title);
             None

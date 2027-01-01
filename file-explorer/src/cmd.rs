@@ -163,6 +163,8 @@ pub enum Cmd {
     DropAs(Option<crate::dnd::Drop>),
     /// Unpacks the archives selected into a folder that the desktop's dialog asks for.
     ExtractTo,
+    /// The menu of the folder shown, at this place in the window; nothing is selected then.
+    FolderMenu(eframe::egui::Pos2),
 }
 
 /// The command a key sends, if any.

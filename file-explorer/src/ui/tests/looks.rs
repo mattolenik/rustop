@@ -51,10 +51,10 @@ fn a_row_of_the_list_is_one_thing_to_click() {
     assert_eq!((selected(&w), w.app.drags.busy()), (vec!["b.txt".into(), "c.txt".into()], false));
     w.time += 1.0;
 
-    // The other button: the folder's menu beside the name, and nothing selected; the item's on the name.
+    // The other button: the item's menu beside the name as on it, and the row selected (`tests/rows.rs` has the rest).
     let at = cell(&mut w, "a.txt", "Size");
     w.click_at(at, PointerButton::Secondary, NONE);
-    assert!(selected(&w).is_empty() && w.menu_open() && w.find("New folder").is_some() && w.find("Rename").is_none());
+    assert!(selected(&w) == ["a.txt"] && w.menu_open() && w.find("New folder").is_none() && w.find("Rename").is_some());
     w.press(NONE, Key::Escape);
     let at = item(&mut w, "a.txt").center();
     w.click_at(at, PointerButton::Secondary, NONE);

@@ -208,15 +208,21 @@ pub fn main(app: &App) -> Vec<MenuItem> {
     let pane = app.tabs.pane();
     let select = vec![item("All", Cmd::SelectAll), item("Invert", Cmd::Invert), item("Matching…", Cmd::SelectMatching)];
     let show = vec![switch(app.state.sidebar, "Sidebar", Cmd::ToggleSidebar), switch(app.state.preview, "Preview pane", Cmd::TogglePreview), switch(app.tabs.other().is_some(), "Split view", Cmd::Split)];
+    // What the folder's own menu has of the folder, which has little room to be opened on in a full list: it acts,
+    // as every entry here, on the pane as it is when it is chosen.
+    let here = pane.place().folder().is_some() && !app.in_trash();
+    let mut new = new_items(app);
+    new.extend(here.then(|| item_if(app.can_paste(), "Paste", Cmd::Paste)));
+    let known = pane.place().folder().is_some() || !pane.selected().is_empty();
     parts(vec![
         vec![item("New tab", Cmd::NewTab), item("New window", Cmd::NewWindow)],
-        new_items(app),
+        new,
         vec![item_if(!app.undo.is_empty(), "Undo", Cmd::Undo), item_if(!app.redo.is_empty(), "Redo", Cmd::Redo)],
         vec![MenuItem::Sub("Select".into(), select)],
         vec![sort_by(app), group_by(app), switch(pane.hidden(), "Show hidden files", Cmd::ToggleHidden), item("Filter…", Cmd::Filter), item("Reload", Cmd::Reload)],
         vec![MenuItem::Sub("Show".into(), show)],
         // The one selected, or the one shown, if that is a folder.
-        vec![item_if((app.tabs.pane().chosen_folder().is_some() || pane.place().folder().is_some()) && !app.in_trash(), "Add to bookmarks", Cmd::Bookmark)],
+        vec![item_if((app.tabs.pane().chosen_folder().is_some() || pane.place().folder().is_some()) && !app.in_trash(), "Add to bookmarks", Cmd::Bookmark), item_if(here, "Open terminal here", Cmd::OpenTerminal), item_if(known, "Properties", Cmd::Properties)],
         vec![item("Settings…", Cmd::Settings)],
     ])
 }
