@@ -29,7 +29,7 @@ pub struct Found {
 
 /// Said when `more` folders than `MOST` were asked for.
 pub fn too_many(more: usize) -> Option<String> {
-    (more > 0).then(|| format!("{MOST} folders are shown, {more} more are not"))
+    (more > 0).then(|| format!("{MOST} folders are shown, {} more are not", crate::names::count(more as u64)))
 }
 
 /// What was not there: the first by its name, and how many.
@@ -39,7 +39,7 @@ fn lost(lost: &[(PathBuf, io::Error)]) -> Option<String> {
     Some(match lost.len() - 1 {
         0 if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => format!("“{name}” is not there"),
         0 => format!("“{name}” can't be shown: {error}"),
-        more => format!("“{name}” and {more} more can't be shown"),
+        more => format!("“{name}” and {} more can't be shown", crate::names::count(more as u64)),
     })
 }
 

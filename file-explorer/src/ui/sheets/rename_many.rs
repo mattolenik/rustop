@@ -109,19 +109,20 @@ impl RenameMany {
     /// What there is to say under the list, and whether it is what kept or keeps them from being renamed.
     pub(in super::super) fn summary(&self) -> (String, bool) {
         let Some(New { names, wrong, .. }) = &self.new else { return Default::default() };
-        let all = self.items.len();
+        let count = |n: usize| crate::names::count(n as u64);
+        let all = count(self.items.len());
         let mut clashes = wrong.iter().flatten();
         if let Some(first) = clashes.next() {
-            return (format!("{} of {all} can't be renamed to that: {}", clashes.count() + 1, first.to_lowercase()), true);
+            return (format!("{} of {all} can't be renamed to that: {}", count(clashes.count() + 1), first.to_lowercase()), true);
         }
         if let Some(error) = &self.error {
             return (error.clone(), true);
         }
-        let changed = names.iter().zip(&self.names).filter(|(new, old)| new != old).count();
+        let changed = count(names.iter().zip(&self.names).filter(|(new, old)| new != old).count());
         let gone = match self.gone {
             0 => String::new(),
             1 => " · 1 item is gone and was left out".into(),
-            n => format!(" · {n} items are gone and were left out"),
+            n => format!(" · {} items are gone and were left out", count(n)),
         };
         (if self.waiting { "Looking at the folder…".into() } else { format!("{changed} of {all} get another name{gone}") }, false)
     }
@@ -129,7 +130,7 @@ impl RenameMany {
 
 /// Some(true): they are to be renamed; Some(false): it is given up. Nothing is an answer until the sheet is `ready`.
 pub fn show(ui: &mut egui::Ui, many: &mut RenameMany, ready: bool) -> Option<bool> {
-    super::head(ui, None, &format!("Rename {} items", many.items.len()));
+    super::head(ui, None, &format!("Rename {}", crate::names::items(many.items.len() as u64)));
     let entered = ui.add_enabled_ui(!many.waiting, |ui| fields(ui, many)).inner;
     ui.add_space(8.0);
     let changed = many.refresh();

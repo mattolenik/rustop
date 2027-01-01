@@ -440,7 +440,7 @@ impl App {
         if files.len() <= MANY {
             return self.open_now(files, how);
         }
-        let title = format!("Open {} files?", files.len());
+        let title = format!("Open {} files?", crate::names::count(files.len() as u64));
         self.confirm(Confirm { title, detail: "", no: "Cancel", yes: "Open", enter_is_yes: true, then: Then::Open(files, how) });
     }
 

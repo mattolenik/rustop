@@ -62,7 +62,7 @@ impl Unread {
     }
 
     fn said(&self) -> Option<String> {
-        let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
+        let count = |n: usize, what: &str| (n > 0).then(|| format!("{} {what}{}", crate::names::count(n as u64), if n == 1 { "" } else { "s" }));
         let what: Vec<String> = [count(self.folders.len(), "folder"), count(self.files, "file")].into_iter().flatten().collect();
         (!what.is_empty()).then(|| format!("{} could not be read", what.join(" and ")))
     }

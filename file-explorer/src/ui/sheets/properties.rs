@@ -93,7 +93,7 @@ impl All {
             0 if facts.target.is_some() => Some("A link has no permissions of its own: these are of what it leads to.".into()),
             _ if foreign == 0 => None,
             1 => Some("Only its owner can change them.".into()),
-            all => Some(format!("Only the owner can change them, and {foreign} of the {all} are not yours.")),
+            all => Some(format!("Only the owner can change them, and {} of the {} are not yours.", names::count(foreign as u64), names::count(all as u64))),
         };
         if whose.is_empty() {
             whose.extend(facts.target);
@@ -370,7 +370,7 @@ fn permissions(ui: &mut egui::Ui, of: &mut Properties, ready: bool) {
     if let Some(why) = fixed {
         super::note(ui, why, t.subtle);
     } else if links > 0 {
-        super::note(ui, &if links == 1 { "A link has no permissions of its own: 1 is left out.".into() } else { format!("Links have no permissions of their own: {links} are left out.") }, t.subtle);
+        super::note(ui, &if links == 1 { "A link has no permissions of its own: 1 is left out.".into() } else { format!("Links have no permissions of their own: {} are left out.", names::count(links as u64)) }, t.subtle);
     }
 }
 

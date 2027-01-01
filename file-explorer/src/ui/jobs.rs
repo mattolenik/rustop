@@ -215,7 +215,7 @@ impl App {
     pub(super) fn stop_question(&self) -> Confirm {
         let title = match self.running() {
             1 => "1 operation is still running".into(),
-            n => format!("{n} operations are still running"),
+            n => format!("{} operations are still running", names::count(n as u64)),
         };
         Confirm { title, detail: STOPPED, no: "Keep working", yes: "Stop them and close", enter_is_yes: false, then: Then::Close }
     }
@@ -429,8 +429,10 @@ fn news(row: &Row, done: &Done, given_up: bool) -> Option<String> {
         Whose::Undo => "Undo: ",
         Whose::Redo => "Redo: ",
     };
+    // (As every count is written: `names::count`.)
+    let count = |n: usize| names::count(n as u64);
     if let Some(stopped) = &done.stopped {
-        let (all, left) = (format!("{} of {}", stopped.done, stopped.of), stopped.of - stopped.done);
+        let (all, left) = (format!("{} of {}", count(stopped.done), count(stopped.of)), count(stopped.of - stopped.done));
         let far = match row.whose {
             Whose::New => format!("{all} were renamed"),
             Whose::Undo => format!("{all} were put back, {left} left to undo"),
@@ -454,7 +456,7 @@ fn news(row: &Row, done: &Done, given_up: bool) -> Option<String> {
         // An undo that could not do all of it says what is left, and why.
         (false, Whose::Undo | Whose::Redo) if !done.skipped.is_empty() => {
             let (path, why) = &done.skipped[0];
-            let what = if done.skipped.len() == 1 { format!("“{}”", shown(path)) } else { format!("“{}” and {} more", shown(path), done.skipped.len() - 1) };
+            let what = if done.skipped.len() == 1 { format!("“{}”", shown(path)) } else { format!("“{}” and {} more", shown(path), count(done.skipped.len() - 1)) };
             let could_not = if row.trashes { format!("could not move {what} to Trash") } else { format!("left out {what}") };
             return Some(format!("{}{could_not}: {}", who.replace(": ", " "), names::reason(why)));
         }
@@ -463,27 +465,27 @@ fn news(row: &Row, done: &Done, given_up: bool) -> Option<String> {
         (false, _) if row.makes && done.made.is_empty() || row.counts && done.did == done.deleted => {
             let mut text = format!("{who}{}", row.undone);
             if done.deleted > 0 {
-                text += &format!(" · {} deleted for good", done.deleted);
+                text += &format!(" · {} deleted for good", count(done.deleted));
             }
             if !done.skipped.is_empty() {
-                text += &format!("{} {} left out", if done.deleted > 0 { " ·" } else { ":" }, done.skipped.len());
+                text += &format!("{} {} left out", if done.deleted > 0 { " ·" } else { ":" }, count(done.skipped.len()));
             }
             return Some(text);
         }
         (false, _) => format!("{who}{}", row.past),
     };
     if done.replaced > 0 {
-        text += &format!(" · {} replaced, which Undo does not bring back", done.replaced);
+        text += &format!(" · {} replaced, which Undo does not bring back", count(done.replaced));
     }
     if done.kept > 0 {
-        text += &format!(" · {} kept under another name", done.kept);
+        text += &format!(" · {} kept under another name", count(done.kept));
     }
     // (In the Trash they will be looked for.)
     if done.deleted > 0 {
-        text += &format!(" · {} deleted for good", done.deleted);
+        text += &format!(" · {} deleted for good", count(done.deleted));
     }
     if !done.skipped.is_empty() {
-        text += &format!(" · {} left out", done.skipped.len());
+        text += &format!(" · {} left out", count(done.skipped.len()));
     }
     Some(text)
 }
@@ -809,6 +811,13 @@ mod tests {
         assert_eq!(say(modes(&one), Done { did: 1, ..Done::default() }), "Changed the permissions of “a”");
         assert_eq!(say(modes(&three), Done { did: 2, skipped: left_out(1), ..Done::default() }), "Changed the permissions of 3 items · 1 left out");
         assert_eq!(say(modes(&one), Done { skipped: left_out(1), ..Done::default() }), "No permissions were changed: 1 left out");
+        // From ten thousand up every count has its digits in threes, as everywhere.
+        let many: Vec<PathBuf> = (0..12_000).map(|n| PathBuf::from(format!("/nonexistent/{n}"))).collect();
+        assert_eq!(say(Op::Copy(ops::into(&many, "/nonexistent/to".as_ref())), Done { made: paths(&one), replaced: 10_000, kept: 11_000, skipped: left_out(11_999), ..Done::default() }), "Copied 12,000 items · 10,000 replaced, which Undo does not bring back · 11,000 kept under another name · 11,999 left out");
+        assert_eq!(say(Op::Trash(many.clone()), Done { did: 10_500, deleted: 10_500, skipped: left_out(1500), ..Done::default() }), "Nothing was moved to Trash · 10,500 deleted for good · 1500 left out");
+        assert_eq!(say(Op::Trash(many.clone()), Done { did: 12_000, deleted: 10_500, ..Done::default() }), "Moved 12,000 items to Trash · 10,500 deleted for good");
+        assert_eq!(say(Op::Delete(many.clone()), Done { skipped: left_out(12_000), ..Done::default() }), "Nothing was deleted: 12,000 left out");
+        assert_eq!(said(Op::Move(ops::into(&many, "/nonexistent/to".as_ref())), Whose::Undo, Done { skipped: left_out(12_000), ..Done::default() }).unwrap_or_default(), "Undo left out “a” and 11,999 more: permission denied");
         // What makes one thing does, or says why not.
         assert_eq!(say(Op::NewFolder("/nonexistent/New folder".into()), Done { made: paths(&["New folder"]), ..Done::default() }), "Made “New folder”");
         assert_eq!(say(Op::NewFolder("/nonexistent/New folder".into()), Done { refused: Some("“New folder” can't be made: permission denied".into()), ..Done::default() }), "“New folder” can't be made: permission denied");
