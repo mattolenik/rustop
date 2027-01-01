@@ -375,6 +375,11 @@ fn renames(event: &Event) -> bool {
     matches!(event, Event::Key { key, pressed: true, modifiers, .. } if cmd::for_key(*key, *modifiers) == Some(Cmd::Rename))
 }
 
+/// Ctrl+Shift+N, pressed.
+fn makes(event: &Event) -> bool {
+    matches!(event, Event::Key { key, pressed: true, modifiers, .. } if cmd::for_key(*key, *modifiers) == Some(Cmd::NewFolder))
+}
+
 /// Whether a key is the user's command whatever has the keyboard: no text field keeps it.
 fn commands(event: &Event) -> bool {
     matches!(event, Event::Key { key, modifiers, .. } if cmd::for_key(*key, *modifiers).is_some() && !cmd::for_widget(*key, *modifiers, true))
@@ -675,6 +680,8 @@ impl App {
             // Escape is for a field that is about to have the keyboard, once it has it.
             let escapes = matches!(&event, Event::Key { key: Key::Escape, pressed: true, .. });
             let early = new && moves(&event) || !over && escapes && self.field().is_some_and(|(_, has)| !has) && !self.late(&Awaited::Keyboard);
+            // An arrow that leaves a refused name: what was typed in its field before it is done first.
+            let early = early || !over && leaves_a_refused_name(&event) && self.field().is_some() && now.iter().any(|event| of_keyboard(event) && !let_go(event));
             now.push(event);
             let fits = self.ctx.input(|i| first_part(&now, to, |key| i.keys_down.contains(&key))) == now.len();
             let Some(event) = now.pop() else { break };
@@ -742,7 +749,8 @@ impl App {
                     }
                     // In a refused name's field an arrow up or down leaves it, and chooses another item.
                     if !cut && there && leaves_a_refused_name(&event) {
-                        self.close_refused();
+                        // (And a command behind it is for what it chooses.)
+                        turned |= self.close_refused();
                     }
                     // (The user's command, with a refused name's field there, waits for nothing: no name is on its way.)
                     let route = if command && there { Route::Pass } else { self.route(&event, cut && !command) };
@@ -784,13 +792,14 @@ impl App {
     }
 
     /// The name the keys are for was refused, and the user turns from its field to the list.
-    fn close_refused(&mut self) {
+    fn close_refused(&mut self) -> bool {
         let refused = self.keys.of.as_ref().filter(|of| self.stands(of) == Stands::Has).and_then(|of| self.part_of(of)).filter(|part| part.renaming.as_ref().is_some_and(|name| name.error.is_some())).map(Pane::id);
         if let Some(id) = refused {
             self.ctx.memory_mut(|m| m.surrender_focus(rename::id(id)));
             self.keys_are_for(None);
             self.leave_refused();
         }
+        refused.is_some()
     }
 
     /// Whether the field of a name has the keyboard: also one whose name is given, which has it for a frame more
@@ -967,7 +976,9 @@ impl App {
         let waited = std::mem::take(&mut self.keys.for_name.keys);
         let named = waited.iter().position(|event| !let_go(event) && !a_name_takes(event) && !renames(event)).unwrap_or(waited.len());
         let count = waited.len();
-        let kept: Vec<Event> = waited.into_iter().enumerate().filter(|(i, event)| let_go(event) || *i >= named && !renames(event)).map(|(_, event)| event).collect();
+        // (Behind another New folder an F2 is for that one.)
+        let own = waited.iter().position(makes).unwrap_or(waited.len());
+        let kept: Vec<Event> = waited.into_iter().enumerate().filter(|(i, event)| let_go(event) || *i >= named && (!renames(event) || *i > own)).map(|(_, event)| event).collect();
         let any = kept.len() < count;
         self.keys.held.splice(0..0, kept);
         let clock = self.keys.clock.get_or_insert_with(Clock::new);

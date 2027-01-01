@@ -1222,6 +1222,10 @@ impl eframe::App for App {
         }
         self.wheel_is_a_menu_s(&mut i.events);
         self.in_order(&mut i.events);
+        // The window's keyboard is as the events say that this frame gets: its going may wait behind keys typed before.
+        if let Some(Event::WindowFocused(focused)) = self.keys.held.iter().find(|event| matches!(event, Event::WindowFocused(_))) {
+            i.focused = !focused;
+        }
     }
 
     // Before each frame, and all there is while the window is hidden: a job that ends then, and the window being closed,

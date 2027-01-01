@@ -246,6 +246,17 @@ impl App {
     /// whole window: while one is, no other is begun. Its field is shown and has the keyboard instead, in whatever tab
     /// and pane it is, and the status row says what to do with it, which is then true. False if none is being typed.
     pub(super) fn name_waits(&mut self, asked: Option<(Whose, &Path)>) -> bool {
+        // A name that was refused is left where another is asked for: that one's letters are not typed into it.
+        let other = |name: &Renaming| name.job.is_none() && name.error.is_some() && asked.is_none_or(|(_, path)| path != name.path);
+        let left = self.tabs.panes_mut().find_map(|pane| {
+            let part = pane.part_mut(|part| part.renaming.as_ref().is_some_and(other))?;
+            part.renaming.iter_mut().for_each(|name| (name.covered, name.fresh) = (false, false));
+            Some(id(part.id()))
+        });
+        if let Some(field) = left {
+            self.ctx.memory_mut(|m| m.surrender_focus(field));
+            self.leave_refused();
+        }
         let Some((whose, path)) = self.typed() else {
             self.no_names();
             return false;
@@ -575,7 +586,7 @@ pub fn name_field(ui: &mut egui::Ui, field: Id, name: &mut Renaming, at: At) -> 
         }
     };
     // A click in it makes it a new one to egui, which would then let Tab, Escape and the arrows lead away from it.
-    if response.has_focus() {
+    if ui.memory(|m| m.has_focus(field)) {
         ui.memory_mut(|m| m.set_focus_lock_filter(field, KEPT));
     }
     // (Not under a sheet: egui marks nothing in a field that is drawn without the keyboard.)

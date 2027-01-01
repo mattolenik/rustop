@@ -230,7 +230,7 @@ impl App {
             Some(job) => Some(job) != but,
             None => name.fresh || name.covered || Some(&name.path) == keyboard.as_ref(),
         };
-        let made = self.to_rename.is_some() || self.jobs.iter().any(|row| row.names() && Some(row.job.id) != but);
+        let made = self.to_rename.is_some() || self.jobs.iter().any(|row| row.names() && Some(row.job.id) != but && row.asks().is_none());
         let named = |name: &Option<Renaming>| name.as_ref().is_some_and(typed);
         made || named(&self.sidebar.renaming) || self.tabs.shown().panes.iter().any(|pane| pane.all().any(|part| named(&part.renaming)))
     }
