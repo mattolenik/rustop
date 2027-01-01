@@ -269,6 +269,9 @@ fn what_is_in_several_folders_is_not_compressed_together() {
     assert_eq!(line(&w.app, "Location").as_deref(), Some("Several folders"));
 }
 
+/// What text opens with by the desktop's own word: what `gio mime` says after it has written, or not.
+static DEFAULT: std::sync::Mutex<&str> = std::sync::Mutex::new("edit");
+
 #[test]
 fn what_a_type_opens_with_is_said_and_changed() {
     use crate::ui::open::Ask;
@@ -293,6 +296,11 @@ fn what_a_type_opens_with_is_said_and_changed() {
     w.press(NONE, Key::Escape);
     assert_eq!(opens(&mut w, &["a.txt", "c.pdf"]), None);
     w.press(NONE, Key::Escape);
+    w.app.opening.desktop.apps_for = |_| {
+        let default = *DEFAULT.lock().unwrap();
+        crate::apps::Apps { default: Some(default.into()), others: ["edit", "view"].into_iter().filter(|id| *id != default).map(Into::into).collect() }
+    };
+    // Nor for a folder, though one has a default: the session's own list names it, which `gio` does not write.
     assert_eq!(opens(&mut w, &["sub"]), None);
     w.press(NONE, Key::Escape);
 
@@ -306,22 +314,27 @@ fn what_a_type_opens_with_is_said_and_changed() {
     w.click("Change…", PointerButton::Primary, NONE);
     w.click("The viewor", PointerButton::Primary, NONE);
     assert_eq!(desktop.asked(&mut w, 1), [Ask::SetDefault("text/plain".into(), "view".into())]);
-    assert!(w.app.sheet.is_some() && w.find("The viewor").is_none());
+    // Written, and yet another is read back: a list that outranks the one written names it, which is said.
+    until(&mut w, "it is the other still", |app| line(app, "Opens with").as_deref() == Some("The editor"));
+    until(&mut w, "it is said", |app| matches!(&app.sheet, Some(Sheet::Properties(of)) if of.unset.is_some()));
+    assert!(w.find("The session's own list names another: rustop-mimeapps.list").is_some(), "{:?}", w.labels);
     // If that fails it is said, and the line is as it was.
     *desktop.answer.lock().unwrap() = Err("gio could not write mimeapps.list".into());
     w.click("Change…", PointerButton::Primary, NONE);
     w.click("The viewor", PointerButton::Primary, NONE);
     desktop.asked(&mut w, 1);
     // In the sheet, under the line, and not under the sheet in the status row.
-    until(&mut w, "it is said", |app| matches!(&app.sheet, Some(Sheet::Properties(of)) if of.unset.is_some()));
+    until(&mut w, "it is said", |app| matches!(&app.sheet, Some(Sheet::Properties(of)) if of.unset.as_ref().is_some_and(|why| why.starts_with("gio"))));
     assert!(w.find("gio could not write mimeapps.list").is_some() && w.app.said.is_none(), "{:?}", w.app.said);
     assert_eq!(line(&w.app, "Opens with").as_deref(), Some("The editor"));
     // The next pick takes it away again.
+    *DEFAULT.lock().unwrap() = "view";
     *desktop.answer.lock().unwrap() = Ok(None);
     w.click("Change…", PointerButton::Primary, NONE);
     w.click("The viewor", PointerButton::Primary, NONE);
     desktop.asked(&mut w, 1);
     until(&mut w, "it is gone", |app| matches!(&app.sheet, Some(Sheet::Properties(of)) if of.unset.is_none()));
+    until(&mut w, "it is the default", |app| line(app, "Opens with").as_deref() == Some("The viewor"));
     w.press(NONE, Key::Escape);
     assert!(w.app.sheet.is_none());
 
