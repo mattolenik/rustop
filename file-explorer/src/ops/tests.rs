@@ -2246,3 +2246,50 @@ fn an_archive_does_not_replace_what_it_is_made_of_or_from() {
     let done = t.run(extract(&tar, &out, false));
     assert_eq!((fs::read(&tar).unwrap() == packed, text(&out.join("a 2.tar")), done.replaced, done.kept), (true, "inner".into(), 0, 1));
 }
+
+/// Answers a taken name with "Replace, for all the rest", each time having done what comes next on its list: what
+/// another program does while the question stands open.
+struct Saves<'a>(RefCell<VecDeque<Box<dyn Fn() + 'a>>>, RefCell<Vec<Question>>);
+
+impl Control for Saves<'_> {
+    fn progress(&self, _: &Progress) {}
+
+    fn ask(&self, q: Question) -> (Answer, bool) {
+        if let Some(act) = self.0.borrow_mut().pop_front() {
+            act();
+        }
+        self.1.borrow_mut().push(q);
+        (Replace, true)
+    }
+
+    fn wait_if_paused(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn what_was_saved_while_the_question_stood_open_is_asked_about_again() {
+    for (op, name) in [(Op::Copy as fn(_) -> _, "copy"), (Op::Move, "move")] {
+        let t = Dir::new(&format!("saved-meanwhile-{name}"));
+        let (from, to, later) = (t.file("src/a.txt", "MINE"), t.file("dst/a.txt", "OLD"), t.file("dst/b.txt", "OLD B"));
+        t.file("src/b.txt", "MINE B");
+        // As an editor saves: a new file under the old name. Then once more, written in place.
+        let by_rename = || {
+            fs::write(t.path("dst/.a.txt.tmp"), "SAVED").unwrap();
+            fs::rename(t.path("dst/.a.txt.tmp"), &to).unwrap();
+        };
+        let in_place = || fs::write(&to, "SAVED AGAIN, AND LONGER").unwrap();
+        let asks = Saves(RefCell::new(VecDeque::from([Box::new(by_rename) as Box<dyn Fn()>, Box::new(in_place), Box::new(|| {})])), RefCell::default());
+        let done = run(op(into(&[from.clone(), t.path("src/b.txt")], &t.path("dst"))), &t.1, &asks);
+        // Asked three times about the one, each time of what is there by then; "for all the rest" is for the rest, which
+        // is not asked about.
+        assert_eq!(*asks.1.borrow(), vec![conflict(&from, &to, false); 3], "{name}");
+        assert_eq!((text(&to), text(&later), done.replaced), ("MINE".into(), "MINE B".into(), 2), "{name}");
+    }
+    // Gone while it was asked about, there is nothing to replace, and nothing more to ask.
+    let t = Dir::new("saved-meanwhile-gone");
+    let (from, to) = (t.file("src/a.txt", "MINE"), t.file("dst/a.txt", "OLD"));
+    let asks = Saves(RefCell::new(VecDeque::from([Box::new(|| fs::remove_file(&to).unwrap()) as Box<dyn Fn()>])), RefCell::default());
+    let done = run(Op::Copy(vec![(from, to.clone())]), &t.1, &asks);
+    assert_eq!((asks.1.borrow().len(), text(&to), done.replaced, done.inverse), (1, "MINE".into(), 0, Some(Op::Trash(vec![to.clone()]))));
+}

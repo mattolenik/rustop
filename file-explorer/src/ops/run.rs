@@ -93,6 +93,11 @@ fn same(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     id(a) == id(b)
 }
 
+/// Whether it is the same file with the same bytes, as far as can be told without reading it: saved again, it is not.
+fn unchanged(then: &fs::Metadata, now: &fs::Metadata) -> bool {
+    (id(now), now.len(), now.mtime(), now.mtime_nsec()) == (id(then), then.len(), then.mtime(), then.mtime_nsec())
+}
+
 /// A path as a number, for a set of many, and in small letters: where capitals make no other name (FAT, exFAT), nor here.
 fn folded(path: &Path) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -504,7 +509,10 @@ impl Run<'_> {
                     // (Another name of the very thing that comes is not: that is asked about, and then refused.)
                     let own = |there: &fs::Metadata| self.own.contains(&id(there)) && !from.symlink_metadata().is_ok_and(|from| same(&from, there));
                     kept = self.own_at.contains(&folded(&to)) || self.own_at.contains(&folded(&copy::real(&to))) || there.as_ref().is_ok_and(own);
-                    let answer = if kept { Answer::KeepBoth } else { self.ask(Question::Conflict { from: from.into(), to: to.clone(), merge, mixed }) };
+                    let question = Question::Conflict { from: from.into(), to: to.clone(), merge, mixed };
+                    // (An answer given before, for all the rest, is no question that stands open.)
+                    let (kind, waits) = (kind(&question), !kept && self.for_all[kind(&question)].is_none());
+                    let answer = if kept { Answer::KeepBoth } else { self.ask(question) };
                     match answer {
                         Answer::Replace if merge => way = Way::Merge,
                         // An answer for all gets here too.
@@ -512,6 +520,10 @@ impl Run<'_> {
                             self.skip(from, "a folder and a file can't replace each other".into());
                             return None;
                         }
+                        // Saved by its program while the question stood open, it is not what was asked about: asked
+                        // again, with what is there now (and if nothing is, there is nothing to ask).
+                        // shortcut: between this look and the replacing there is still an instant, as in `copy`.
+                        Answer::Replace if waits && !to.symlink_metadata().is_ok_and(|now| there.as_ref().is_ok_and(|then| unchanged(then, &now))) => self.for_all[kind] = None,
                         Answer::Replace => way = Way::Over,
                         Answer::KeepBoth => to = names::free(to.parent()?, |n| names::both(to.file_name().unwrap_or_default(), n, folder)),
                         _ => return None,
@@ -619,9 +631,8 @@ impl Run<'_> {
             // Saved again while it was copied (an editor puts a new file there, or writes on), it is no longer what the
             // copy is of: taken away, the newer one would be gone from both places.
             // shortcut: between this look and the removal there is still an instant; nothing on Linux removes a file only if it is unchanged.
-            let as_it_was = |now: &fs::Metadata| (id(now), now.len(), now.mtime(), now.mtime_nsec()) == (id(meta), meta.len(), meta.mtime(), meta.mtime_nsec());
             match from.symlink_metadata() {
-                Ok(now) if !as_it_was(&now) => self.skip(from, "it changed while it was copied: it stays where it was, and the copy is not of what it is now".into()),
+                Ok(now) if !unchanged(meta, &now) => self.skip(from, "it changed while it was copied: it stays where it was, and the copy is not of what it is now".into()),
                 // shortcut: the folder the copy is in is not synced before the original goes, so a power cut in that moment can still lose the new name; sync the folder too if that must not be.
                 _ => {
                     if let Err(e) = fs::remove_file(from) {
