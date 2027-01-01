@@ -332,6 +332,7 @@ fn a_job_that_hangs_does_not_keep_the_keyboard() {
     w.app.turned();
     w.settle();
     w.draw(Vec::new(), NONE);
+    w.click("sub", PointerButton::Primary, NONE); // the tab: the user has turned to it
     w.press(NONE, Key::ArrowDown);
     assert_eq!(w.shown(), at("sub", &["deep"]));
 
@@ -426,9 +427,13 @@ fn what_is_typed_on_for_a_name_that_takes_too_long_is_no_command() {
 fn the_time_under_a_sheet_and_that_of_a_field_do_not_count() {
     for mut w in [slow_make("sheet-make"), slow_rename("sheet-rename")] {
         typed_slowly(&mut w, vec![text("m")]);
-        waited(&mut w, 10);
         w.app.confirm(sheets::Confirm { title: "?".into(), detail: "", no: "No", yes: "Yes", enter_is_yes: false, then: sheets::Then::Close });
         w.draw(Vec::new(), NONE);
+        // Ten seconds pass under it.
+        let clock = w.app.keys.clock.as_mut().unwrap();
+        let ago = |at: Instant| at.checked_sub(Duration::from_secs(10)).unwrap();
+        (clock.since, clock.over) = (ago(clock.since), clock.over.map(ago));
+        assert!(clock.over.is_some());
         w.app.sheet = None;
         for _ in 0..3 {
             w.draw(Vec::new(), NONE);
@@ -479,4 +484,227 @@ fn a_new_name_listed_under_a_sheet_is_marked_once_that_is_gone() {
     burst(&mut w, vec![text("m"), text("y"), key(Key::Enter, NONE)]);
     until(&mut w, "it has its name", |app| app.running() == 0 && app.roots.home.join("my").is_dir());
     assert!(!w.home.join("New folder").exists());
+}
+
+/// As `slow_rename`, where Tab asked for the name of `next` after it: the job of the first name has not ended.
+fn slow_tab(tag: &str, next: &str) -> Window {
+    let mut w = window(tag);
+    w.press(NONE, Key::F2);
+    w.type_text("new");
+    let next = w.home.join(next);
+    let name = w.app.tabs.pane_mut().renaming.as_mut().unwrap();
+    (name.job, name.then) = (Some(u64::MAX), Some(next));
+    w.draw(Vec::new(), NONE);
+    w
+}
+
+const FOR_B: &str = "What was typed for the name of “b.txt” is dropped";
+
+#[test]
+fn keys_for_the_next_name_are_no_commands_where_the_pane_has_gone_meanwhile() {
+    let mut w = window("next-elsewhere");
+    fs::write(w.home.join("sub/g.txt"), "").unwrap();
+    w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
+    lists(&mut w, &["deep", "f.txt", "g.txt"]);
+    select(&mut w, &["f.txt"]);
+    w.draw(Vec::new(), NONE);
+    w.press(NONE, Key::F2);
+    w.type_text("new");
+    let next = w.home.join("sub/g.txt");
+    let name = w.app.tabs.pane_mut().renaming.as_mut().unwrap();
+    (name.job, name.then) = (Some(u64::MAX), Some(next));
+    w.draw(Vec::new(), NONE);
+    typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+    // The folder goes, and the pane to Home, where `b` would choose `b.txt`.
+    fs::remove_dir_all(w.home.join("sub")).unwrap();
+    until(&mut w, "it shows Home", |app| app.tabs.pane().place().folder() == Some(&app.roots.home) && !app.tabs.pane().loading());
+    burst(&mut w, Vec::new());
+    ends(&mut w);
+    assert!(w.home.join("b.txt").exists(), "`b.txt` was not trashed");
+    assert_eq!(w.shown(), at("", &[]));
+    assert!(said(&w).ends_with("What was typed for the name of “g.txt” is dropped"), "{}", said(&w));
+}
+
+#[test]
+fn keys_for_a_next_name_that_is_gone_are_no_commands() {
+    let mut w = slow_tab("next-gone", "b.txt");
+    typed_slowly(&mut w, vec![text("c"), key(Key::Delete, NONE)]);
+    fs::remove_file(w.home.join("b.txt")).unwrap();
+    until(&mut w, "it is listed no more", |app| app.tabs.pane().entries().len() == 3);
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    burst(&mut w, Vec::new());
+    ends(&mut w);
+    assert!(w.home.join("c.txt").exists(), "`c.txt` was not trashed");
+    assert_eq!((typed(&w), said(&w)), (None, FOR_B));
+}
+
+#[test]
+fn a_refused_name_does_not_get_what_was_typed_for_the_next() {
+    let mut w = slow_tab("next-refused", "b.txt");
+    typed_slowly(&mut w, vec![text("z"), text("z"), key(Key::Enter, NONE)]);
+    w.app.rename_ended(u64::MAX, &Done { refused: Some("no".into()), ..Default::default() });
+    burst(&mut w, Vec::new());
+    assert_eq!((typed(&w), w.app.running(), said(&w)), (Some("new.txt"), 0, FOR_B));
+    // Nor the rest of it, typed before the user can have seen that.
+    typed_slowly(&mut w, vec![text("z"), key(Key::Enter, NONE)]);
+    w.draw(Vec::new(), NONE);
+    assert_eq!((typed(&w), w.app.running()), (Some("new.txt"), 0));
+    // After a pause the field, which has the keyboard, has what is typed.
+    paused(&mut w);
+    w.type_text("q");
+    assert_eq!(typed(&w), Some("newq.txt"));
+
+    // For real, in a folder that cannot be written to.
+    let mut w = window("next-read-only");
+    let mode = |w: &Window, mode| fs::set_permissions(&w.home, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    mode(&w, 0o555);
+    burst(&mut w, vec![key(Key::F2, NONE), text("new"), key(Key::Tab, NONE), text("zzz"), key(Key::Enter, NONE)]);
+    until(&mut w, "it has failed", |app| app.running() == 0 || app.sheet.is_some());
+    mode(&w, 0o755);
+    if w.app.sheet.is_some() {
+        w.time += 1.0;
+        w.draw(Vec::new(), NONE);
+        w.press(NONE, Key::Escape);
+    }
+    ends(&mut w);
+    burst(&mut w, Vec::new());
+    ends(&mut w);
+    assert_eq!(w.names(), ["sub", "a.txt", "b.txt", "c.txt"]);
+    assert_eq!(typed(&w), Some("new.txt"));
+}
+
+#[test]
+fn a_job_that_hangs_is_waited_for_once_whatever_comes_over_the_window() {
+    for mut w in [slow_make("once-make"), slow_rename("once-rename")] {
+        typed_slowly(&mut w, vec![text("m")]);
+        waited(&mut w, 10);
+        w.draw(Vec::new(), NONE);
+        assert_eq!(said(&w), DROPPED);
+        // A sheet comes and goes. The job still hangs, which is still said; and it is not waited for another five seconds.
+        w.app.confirm(sheets::Confirm { title: "?".into(), detail: "", no: "No", yes: "Yes", enter_is_yes: false, then: sheets::Then::Close });
+        w.draw(Vec::new(), NONE);
+        w.app.sheet = None;
+        (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+        typed_slowly(&mut w, vec![key(Key::ArrowDown, NONE)]);
+        assert_eq!((w.shown(), said(&w), w.app.keys.for_name.len()), (at("", &["a.txt"]), DROPPED, 0));
+        paused(&mut w);
+        typed_slowly(&mut w, vec![key(Key::ArrowDown, NONE)]);
+        assert_eq!((w.shown(), w.app.keys.for_name.len()), (at("", &["b.txt"]), 0));
+    }
+}
+
+/// A frame with these events; the answer is what of them, or of those before, the window was given for it.
+fn given(w: &mut Window, events: Vec<Event>) -> Vec<Event> {
+    w.time += 0.05;
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, w.size);
+    let mut input = egui::RawInput { screen_rect: Some(screen), time: Some(w.time), focused: true, events, ..Default::default() };
+    let (ctx, app) = (w.app.ctx.clone(), &mut w.app);
+    eframe::App::raw_input_hook(app, &ctx, &mut input);
+    let given = input.events.clone();
+    ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
+    given
+}
+
+// The first of the module's invariants, and the fifth: nothing is swallowed where every wait ends with its field.
+#[test]
+fn each_key_comes_to_a_frame_once_and_in_its_order_whatever_it_waited_for() {
+    // F2, a name, Tab, the next one's name, Enter, and keys of the view: two jobs and three fields are waited for.
+    let keys = vec![key(Key::F2, NONE), text("0"), text("1"), key(Key::Tab, NONE), text("2"), key(Key::Backspace, NONE), text("3"), key(Key::Enter, NONE), key(Key::ArrowDown, NONE), key(Key::ArrowUp, NONE)];
+    let pressed = |events: Vec<Event>| events.into_iter().filter(|event| matches!(event, Event::Key { pressed: true, .. } | Event::Text(_)));
+    let run = |tag: &str, frames: Vec<Vec<Event>>| {
+        let mut w = window(tag);
+        let mut got: Vec<Event> = frames.into_iter().flat_map(|frame| pressed(given(&mut w, frame)).collect::<Vec<_>>()).collect();
+        for _ in 0..2000 {
+            if w.app.running() == 0 && !w.app.keys_left() && w.app.keys.for_name.is_empty() && w.home.join("3.txt").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            got.extend(pressed(given(&mut w, Vec::new())));
+        }
+        assert_eq!(got, keys, "{tag}");
+        assert!(w.home.join("01.txt").exists() && w.home.join("3.txt").exists(), "{tag}");
+    };
+    run("once-together", vec![keys.clone()]);
+    run("once-apart", keys.iter().map(|key| vec![key.clone()]).collect());
+}
+
+// The second: a key that waited is the field's, and no command too.
+#[test]
+fn a_key_that_waited_for_a_name_is_its_field_s_and_no_command() {
+    let mut w = slow_tab("field-not-command", "b.txt");
+    typed_slowly(&mut w, vec![key(Key::Delete, NONE), text("x")]);
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    burst(&mut w, Vec::new());
+    ends(&mut w);
+    // Delete took what was marked of the name, and no file.
+    assert_eq!((typed(&w), w.names().len(), w.app.running()), (Some("x.txt"), 4, 0));
+}
+
+// The third: what is held is bounded in number and in time.
+#[test]
+fn what_waits_for_a_name_is_bounded() {
+    let mut w = slow_tab("too-many", "b.txt");
+    for _ in 0..300 {
+        w.draw(vec![text("x")], NONE);
+        assert!(w.app.keys.for_name.len() <= 256);
+    }
+    assert_eq!((w.app.keys.for_name.len(), said(&w), typed(&w)), (0, FOR_B, Some("new.txt")));
+    // In time: a job has five seconds (`what_is_typed_on_for_a_name_that_takes_too_long_is_no_command`), and what it
+    // made as long again to be there.
+    let mut w = slow_make("made-late");
+    typed_slowly(&mut w, vec![text("m")]);
+    w.app.jobs[0].rename = false;
+    w.app.to_rename = Some((w.home.join("zz"), Instant::now()));
+    w.draw(Vec::new(), NONE);
+    assert_eq!(w.app.keys.for_name.len(), 1);
+    waited(&mut w, 4);
+    w.draw(Vec::new(), NONE);
+    assert_eq!(w.app.keys.for_name.len(), 1);
+    waited(&mut w, 1);
+    w.app.to_rename = Some((w.home.join("zz"), Instant::now()));
+    w.draw(Vec::new(), NONE);
+    assert_eq!((w.app.keys.for_name.len(), said(&w)), (0, "What was typed for the name of “zz” is dropped"));
+}
+
+// The fifth: a key that was typed into no wait is done, also right after one.
+#[test]
+fn no_key_is_swallowed_that_was_not_typed_for_a_name() {
+    // The field came, and had its keys: the next ones are as ever.
+    let mut w = slow_tab("after-field", "b.txt");
+    typed_slowly(&mut w, vec![text("x")]);
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    burst(&mut w, Vec::new());
+    assert_eq!(typed(&w), Some("x.txt"));
+    burst(&mut w, vec![text("y"), key(Key::Enter, NONE), key(Key::ArrowUp, NONE)]);
+    until(&mut w, "it has its name", |app| app.running() == 0 && app.roots.home.join("xy.txt").exists());
+    ends(&mut w);
+    burst(&mut w, vec![key(Key::Home, NONE)]);
+    assert_eq!(w.shown(), at("", &["sub"]));
+    // A click ends the wait: the key after it is for what was clicked, at once, though the job still runs.
+    let mut w = slow_tab("after-click", "b.txt");
+    typed_slowly(&mut w, vec![text("x")]);
+    let c = w.labels.iter().find(|(name, _)| name.starts_with("c.txt")).unwrap().1;
+    w.click_at(egui::pos2(c.left() + 40.0, c.center().y), PointerButton::Primary, NONE);
+    w.press(NONE, Key::ArrowUp);
+    assert_eq!((w.shown(), w.app.keys.for_name.len()), (at("", &["b.txt"]), 0));
+    // Nor is a key that comes to a window with nothing awaited.
+    let mut w = window("no-wait");
+    let keys = vec![key(Key::ArrowDown, NONE), text("c"), key(Key::ArrowUp, NONE), key(Key::F2, NONE), text("n"), key(Key::Escape, NONE), key(Key::Delete, NONE)];
+    let mut got = given(&mut w, keys.clone());
+    for _ in 0..50 {
+        got.extend(given(&mut w, Vec::new()));
+    }
+    got.retain(|event| matches!(event, Event::Key { pressed: true, .. } | Event::Text(_)));
+    assert_eq!(got, keys);
+}
+
+#[test]
+fn what_waits_is_dropped_when_the_window_loses_the_keyboard() {
+    // The key is let go where this window does not hear of it: handed on later, egui would take it for held down.
+    let mut w = slow_tab("focus-lost", "b.txt");
+    typed_slowly(&mut w, vec![key(Key::ArrowDown, NONE), Event::WindowFocused(false), Event::WindowFocused(true)]);
+    assert_eq!((w.app.keys.for_name.len(), said(&w)), (0, FOR_B));
+    w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
+    burst(&mut w, Vec::new());
+    assert_eq!((typed(&w), w.app.ctx.input(|i| i.keys_down.is_empty())), (Some("b.txt"), true));
 }

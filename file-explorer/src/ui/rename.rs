@@ -369,6 +369,7 @@ impl App {
     /// What a job just made (New folder, New file) is put into rename as soon as it is listed.
     pub(super) fn rename_made(&mut self) {
         let Some((path, made)) = self.to_rename.clone() else { return };
+        self.made(&path); // the keys that wait for it know it by its path from here on
         let pane = self.tabs.pane();
         if let Some(i) = pane.entries().iter().position(|e| e.path == path) {
             // Not in place of a name that the user began to type meanwhile, wherever that is.
