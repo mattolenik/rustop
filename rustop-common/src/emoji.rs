@@ -21,7 +21,22 @@ pub fn drawable(e: &str, has_glyph: impl Fn(char) -> bool) -> bool {
     !chars.contains(&'\u{200d}') && chars.iter().all(|&c| has_glyph(c))
 }
 
-/// Emoji matching `q` by name or shortcode, best first (ties: more used first), with the
+/// How closely `q` names emoji `e`, by its name or a shortcode: 0 is the whole of it, 1 a whole
+/// word, 2 the start of a word, 3 anything looser.
+pub fn distance(q: &str, e: &str) -> u8 {
+    let words = |s: &str| format!(" {} ", s.trim().to_lowercase().replace(['_', '-'], " "));
+    let q = words(q);
+    let of = |text: &str| match words(text) {
+        t if t == q => 0,
+        t if t.contains(&q) => 1,
+        t if t.contains(q.trim_end()) => 2,
+        _ => 3,
+    };
+    emojis::get(e).map_or(3, |x| x.shortcodes().chain([x.name()]).map(of).min().unwrap_or(3))
+}
+
+/// Emoji matching `q` by name or shortcode, best first: by `distance`, since letters scattered
+/// over a long name can outscore a whole word, then by score (ties: more used first), with the
 /// matched positions in the name. Empty `q`: the used ones by use, then the table in order.
 pub fn search(q: &str, usage: &dyn Fn(&str) -> u32) -> Vec<(&'static str, Vec<usize>)> {
     let q = q.trim();
@@ -40,7 +55,7 @@ pub fn search(q: &str, usage: &dyn Fn(&str) -> u32) -> Vec<(&'static str, Vec<us
             Some((best, usage(&key(e.as_str())), e.as_str(), hl))
         })
         .collect();
-    hits.sort_by_key(|(s, u, ..)| (std::cmp::Reverse(*s), std::cmp::Reverse(*u)));
+    hits.sort_by_cached_key(|(s, u, e, _)| (distance(q, e), std::cmp::Reverse(*s), std::cmp::Reverse(*u)));
     hits.into_iter().map(|(_, _, e, hl)| (e, hl)).collect()
 }
 
@@ -60,6 +75,16 @@ mod tests {
     #[test]
     fn shortcode_matches() {
         assert_eq!(search("tada", &none)[0].0, "🎉");
+    }
+
+    #[test]
+    fn words_come_before_scattered_letters() {
+        for (q, e) in [("cat", "🐱"), ("fire", "🔥"), ("cow", "🐮"), ("car", "🚗"), ("red heart", "❤️")] {
+            assert_eq!(search(q, &none)[0].0, e, "{q}");
+        }
+        let sad = search("sad", &none)[0].0;
+        assert!(distance("sad", sad) == 1, "{sad}");
+        assert_eq!((distance("+1", "👍"), distance("thum", "👍"), distance("yes", "🟨")), (0, 2, 3));
     }
 
     #[test]

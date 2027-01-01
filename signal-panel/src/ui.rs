@@ -97,8 +97,10 @@ impl Picker {
     }
 }
 
+/// Only emoji with a word that starts as typed: Enter sends the first to someone, so a loose
+/// match is no match here.
 fn find(text: &str) -> Vec<&'static str> {
-    emoji::search(text, &|_| 0).into_iter().map(|(e, _)| e).collect()
+    emoji::search(text, &|_| 0).into_iter().map(|(e, _)| e).filter(|e| emoji::distance(text, e) < 3).collect()
 }
 
 /// Whether picking `emoji` takes my reaction back: it is the one I have there.
@@ -470,9 +472,13 @@ impl App {
     }
 
     /// The emoji picker at its button: the common ones, and a search over all of them. Enter
-    /// takes the first. Without the button the message is gone, or signal-cli, and it closes.
+    /// takes the first that a search found. Without the button the message is gone, or signal-cli, and it closes.
     fn picker(&mut self, ui: &mut egui::Ui, v: &View, anchor: Option<egui::Rect>) {
-        let (Some(mut p), Some(mut anchor)) = (self.reacting.take(), anchor) else { return };
+        let Some(mut p) = self.reacting.take() else { return };
+        let Some(mut anchor) = anchor else {
+            self.focus_input = true;
+            return;
+        };
         // Started where its width fits: egui then only chooses between below and above, and
         // doesn't cover the button.
         anchor.min.x = anchor.min.x.min(ui.ctx().content_rect().right() - MARGIN - PICKER_W).max(MARGIN);
@@ -498,7 +504,8 @@ impl App {
                 p.found = find(&p.text);
             }
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if enter {
+            // With nothing typed, Enter was meant for something else.
+            if enter && !p.text.trim().is_empty() {
                 chosen = p.found.first().copied();
             }
             if self.focus_input || enter {
@@ -928,5 +935,12 @@ mod tests {
         assert!(toggle(&tallies, "❤"), "the variation selector makes no difference");
         assert!(!toggle(&tallies, "👍"), "someone else's");
         assert!(!toggle(&tallies, "😂"));
+    }
+
+    #[test]
+    fn the_search_finds_what_was_typed_and_nothing_loose() {
+        assert!(find("").len() > 1000, "everything, until something is typed");
+        assert_eq!(find("fire")[0], "🔥");
+        assert_eq!(find("sick"), Vec::<&str>::new(), "six o'clock has the letters, not the word");
     }
 }

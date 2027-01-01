@@ -62,8 +62,8 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
 - Reactions are chips under a message, one for each emoji, with a count when several people
   made it. Yours has an outline in the accent colour, and hovering a chip names who reacted. To
   react, point at a message (or press Tab until it shows) and click the smiley beside it: pick
-  one of the six common emoji, or search all of them by name or GitHub shortcode (Enter takes
-  the first). Clicking someone else's chip adds the same one. You have one reaction a message: a
+  one of the six common emoji, or search all of them by the start of a word in the name or GitHub
+  shortcode (Enter takes the first found, and does nothing while the search is empty). Clicking someone else's chip adds the same one. You have one reaction a message: a
   new one replaces it, and clicking your own chip, or picking the same emoji again, takes it
   back. The chips change once signal-cli has sent it; a refusal shows above the reply field.
 - Emoji are drawn in one colour. One the font lacks is a dot: the list has its name, and so
