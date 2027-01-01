@@ -136,12 +136,11 @@ fn emptying_says_how_many_and_takes_what_is_not_listed_too() {
     until(&mut w, "it is counted", |app| app.trash_count == 4);
     assert_eq!(w.names().len(), 2);
     assert!(w.find("2 more items can't be restored: Empty Trash deletes them too").is_some());
-    w.click("Empty Trash", PointerButton::Primary, NONE);
+    w.click("Empty Trash…", PointerButton::Primary, NONE);
     asks(&mut w);
     assert_eq!(question(&w), "Delete 4 items in the Trash for good?");
     // What comes while it is asked is not among them.
     trash::put(&w.home.join("sub"), &trash::Roots::of(&w.app.roots), std::time::SystemTime::now()).unwrap();
-    // The button of the strip under the sheet has the same name.
     let yes = *w.labels_named("Empty Trash").iter().max_by_key(|rect| rect.top() as i32).unwrap();
     w.click_at(yes.center(), PointerButton::Primary, NONE);
     lists(&mut w, &["sub"]);
@@ -162,7 +161,7 @@ fn emptying_says_how_many_and_takes_what_is_not_listed_too() {
 fn what_is_in_the_trash_is_not_changed() {
     let mut w = trashed("trash-read-only", &["a.txt", "sub"]);
     let sort = ["Select all", "Select matching…", "-", "Sort by ▸", "Group by ▸"];
-    assert_eq!(labels(&menu::context(&w.app, false)), [&["Empty Trash", "-"][..], &sort].concat());
+    assert_eq!(labels(&menu::context(&w.app, false)), [&["Empty Trash…", "-"][..], &sort].concat());
     let main = |w: &Window| labels(&menu::main(&w.app)).contains(&"New folder".to_string());
     assert!(!main(&w));
     select(&mut w, &["a.txt"]);
@@ -438,7 +437,7 @@ fn nothing_is_taken_out_of_the_trash_while_a_job_deletes_there() {
         // An undo that is refused is still to be undone.
         w.app.said = None;
         w.app.undo();
-        assert_eq!((said(&w), w.app.undo.len(), w.app.running()), ("Wait until what is being deleted in the Trash is gone", 1, 1));
+        assert_eq!((said(&w), w.app.undo.len(), w.app.running()), (wait, 1, 1));
         fs::set_permissions(&files, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         w.app.jobs[0].job.cancel();
         ends(&mut w);

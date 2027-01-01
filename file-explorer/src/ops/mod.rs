@@ -9,6 +9,7 @@ mod run;
 mod tests;
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -155,7 +156,20 @@ impl Op {
     /// What is said of it once it is done: "Copied 3 items".
     pub fn past(&self) -> String {
         let (_, did, what) = self.words();
-        format!("{did} {what}")
+        match self {
+            Op::Move(pairs) | Op::MoveBack { pairs, .. } if let [(from, to)] = &pairs[..] && from.parent() == to.parent() => format!("{did} {what} to “{}”", names::shown(to)),
+            _ => format!("{did} {what}"),
+        }
+    }
+
+    /// The one thing that it puts somewhere, by the name it had.
+    pub fn one(&self) -> Option<&OsStr> {
+        match self {
+            Op::Copy(pairs) | Op::Move(pairs) | Op::MoveBack { pairs, .. } | Op::Link(pairs) if let [(from, _)] = &pairs[..] => from.file_name(),
+            // (In the Trash its name can be another.)
+            Op::Restore(items) | Op::CopyOut(items) if let [item] = &items[..] => item.original.file_name(),
+            _ => None,
+        }
     }
 
     /// What is said of it when it ended and none of it was done: "Nothing was copied".
@@ -177,6 +191,8 @@ pub struct Progress {
     pub bytes: u64,
     pub bytes_total: Option<u64>,
     pub current: PathBuf,
+    /// It is a job of one thing, and no folder: after a question about it there is no rest to answer for.
+    pub alone: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -187,7 +203,8 @@ pub enum Question {
     /// one for files never merges folders.
     Conflict { from: PathBuf, to: PathBuf, merge: bool, mixed: bool },
     /// Retry, Skip or Cancel.
-    Failed { path: PathBuf, error: String },
+    /// `helps`: trying again can end otherwise.
+    Failed { path: PathBuf, error: String, helps: bool },
     /// Its file system has no Trash: Delete (for good), Skip or Cancel.
     NoTrash { path: PathBuf },
 }

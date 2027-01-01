@@ -208,6 +208,8 @@ fn landing(from: Option<&Path>, to: &Path) -> Landing {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Side {
     pub folder: bool,
+    /// Itself a link, whatever it leads to.
+    pub link: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
 }
@@ -364,7 +366,6 @@ struct Asked {
     wakes: Option<Instant>,
 }
 
-// shortcut: a dead place asked for again and again takes all the threads there are for its kind, one each time (sixteen in a quarter of an hour); allow one place only so many if that is met.
 /// How old the last reading of a place must be before another is begun, with so many that have not answered: twice
 /// as old each time, and a minute at the most, after which a place that is healthy again is read.
 fn again_after(threads: u32) -> Duration {
@@ -653,7 +654,7 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
         }
         Req::Templates => vec![Reply::Templates(templates(roots))],
         Req::Sides(from, to) => {
-            let side = |path: &Path| path.symlink_metadata().ok().map(|m| Side { folder: m.is_dir(), size: m.len(), modified: m.modified().ok() });
+            let side = |path: &Path| path.symlink_metadata().ok().map(|m| Side { folder: m.is_dir(), link: m.is_symlink(), size: m.len(), modified: m.modified().ok() });
             let sides = [side(&from), side(&to)];
             vec![Reply::Sides(from, to, sides)]
         }
@@ -817,11 +818,11 @@ mod tests {
         done(&mut asked, list(2, "/b"));
         assert_eq!(begun(&mut asked), [list(2, "/b")]);
         // So many and no more, until one is done; a kind has its own number. The last asked of a pane is the one that waits.
-        [list(5, "/d"), list(6, "/e"), list(6, "/f"), complete("/x")].into_iter().for_each(|req| asked.add(req));
         for n in asked.running.len()..AT_ONCE - 1 {
             asked.add(list(10 + n as u64, &format!("/more{n}")));
             assert_eq!(begun(&mut asked).len(), 1);
         }
+        [list(5, "/d"), list(6, "/e"), list(6, "/f"), complete("/x")].into_iter().for_each(|req| asked.add(req));
         assert_eq!(begun(&mut asked), [list(5, "/d"), complete("/x")]);
         done(&mut asked, list(1, "/c"));
         assert_eq!(begun(&mut asked), [list(6, "/f")]);
@@ -950,7 +951,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn a_dead_place_asked_for_again_and_again_leaves_the_others_their_threads() {
         let (requests, replies) = start(egui::Context::default(), nowhere(), hangs);
         for _ in 0..OF_ONE + 1 {
@@ -972,6 +972,7 @@ mod tests {
         assert_eq!((requests.apart.running(), requests.apart.asked().waiting.len()), (OF_ONE, 0));
     }
 
+    #[test]
     fn a_request_that_waits_for_a_reading_begins_by_itself_and_within_a_minute() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let minute = Duration::from_secs(60);

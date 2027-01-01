@@ -93,7 +93,7 @@ pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Pla
             row.context_menu(|ui| {
                 let mut items = vec![item("Open in new tab", Cmd::OpenTab(p.clone()))];
                 if p == Place::Trash {
-                    items.push(menu::item_if(trash_full, "Empty Trash", Cmd::EmptyTrash));
+                    items.push(menu::item_if(trash_full, "Empty Trash…", Cmd::EmptyTrash));
                 }
                 menu::show(ui, &items, cmds);
             });

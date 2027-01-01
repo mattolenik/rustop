@@ -30,11 +30,13 @@ pub struct QuickLook {
     asked: Option<(Entry, Vec2, Instant)>,
     /// What is known of it: the one picture that is kept.
     look: Option<Look>,
+    /// It is a text longer than the window, which ↑ and ↓ scroll: else they go on as ← and → do.
+    scrolls: bool,
 }
 
 impl QuickLook {
     pub fn new(ctx: &egui::Context) -> QuickLook {
-        QuickLook { looker: Looker::new(ctx), asked: None, look: None }
+        QuickLook { looker: Looker::new(ctx), asked: None, look: None, scrolls: false }
     }
 
     #[cfg(test)]
@@ -127,6 +129,7 @@ impl App {
         });
         let page = (ui.max_rect().height() - 3.0 * STEP).max(STEP);
         let mut scroll = 0.0;
+        let scrolls = self.quick.as_ref().is_some_and(|quick| quick.scrolls);
         for (key, modifiers, repeat) in pressed {
             if cmd::for_key(key, modifiers) == Some(Cmd::Quit) {
                 self.run(Cmd::Quit);
@@ -135,9 +138,9 @@ impl App {
                 continue;
             }
             match key {
-                Key::ArrowLeft | Key::ArrowRight => {
+                Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if !scrolls || matches!(key, Key::ArrowLeft | Key::ArrowRight) => {
                     let pane = self.tabs.pane_mut();
-                    pane.step(if key == Key::ArrowLeft { -1 } else { 1 }, Mods::default());
+                    pane.step(if matches!(key, Key::ArrowLeft | Key::ArrowUp) { -1 } else { 1 }, Mods::default());
                     pane.scroll = Scroll::Focus;
                 }
                 Key::ArrowUp => scroll += STEP,
@@ -186,7 +189,7 @@ impl App {
             Some(Look::Text(_, true)) => lines[0].push_str(&format!(" · the first {}", bytes_text(TEXT))),
             _ => {}
         }
-        let mut close = false;
+        let (mut close, mut scrolls) = (false, false);
         ui.painter().rect_filled(ui.max_rect(), 0.0, t.bg);
         part(ui, "quick look's name", top.shrink(MARGIN), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -216,7 +219,7 @@ impl App {
                 let rows = rows(text, ((ui.available_width() - MARGIN) / letter) as usize);
                 // Whole lines only: the last is not cut off at the window's edge, nor by a key that scrolls.
                 let whole = |points: f32| (points / height).trunc() * height;
-                ScrollArea::vertical().id_salt(&e.path).auto_shrink(false).max_height(whole(ui.available_height())).show_rows(ui, height, rows.len(), |ui, range| {
+                let out = ScrollArea::vertical().id_salt(&e.path).auto_shrink(false).max_height(whole(ui.available_height())).show_rows(ui, height, rows.len(), |ui, range| {
                     for row in &rows[range] {
                         ui.add(Label::new(RichText::new(&text[row.clone()]).font(font.clone()).color(t.text)).extend());
                     }
@@ -224,6 +227,7 @@ impl App {
                         ui.scroll_with_delta_animation(vec2(0.0, whole(scroll.clamp(-1e7, 1e7))), egui::style::ScrollAnimation::none());
                     }
                 });
+                scrolls = out.content_size.y > out.inner_rect.height() + 1.0;
             }
             Some(Look::Folder(_)) => facts(ui, &e, &name, &lines, None, &mut self.icons),
             Some(Look::Nothing(why)) => {
@@ -246,6 +250,7 @@ impl App {
                 facts(ui, &e, &name, &lines, None, &mut self.icons);
             }
         });
+        quick.scrolls = scrolls;
         if close {
             self.quick = None;
             ui.ctx().request_repaint();
@@ -272,7 +277,7 @@ fn facts(ui: &mut egui::Ui, e: &Entry, name: &str, lines: &[String], why: Option
                 ui.add(Label::new(RichText::new(line).size(12.0).color(t.subtle)).wrap());
             }
             if let Some(why) = why {
-                ui.add(Label::new(RichText::new(format!("It can't be shown: {}", crate::names::reason(why))).size(12.0).color(t.error)).wrap());
+                ui.add(Label::new(RichText::new(why).size(12.0).color(t.error)).wrap());
             }
         });
     });

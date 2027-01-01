@@ -22,6 +22,8 @@ pub struct Asked {
     pub for_all: bool,
     /// Of a conflict: what is coming and what is there, once the worker has looked at both.
     pub sides: Option<[Option<Side>; 2]>,
+    /// There is no rest that the answer could be for (`Progress::alone`).
+    pub alone: bool,
 }
 
 impl Asked {
@@ -62,11 +64,11 @@ pub fn show(ui: &mut egui::Ui, asked: &mut Asked, ready: bool) -> Option<(Answer
                 (&["Cancel", "Keep both", "Skip", "Replace"], &[Answer::Cancel, Answer::KeepBoth, Answer::Skip, Answer::Replace], 2)
             }
         }
-        Question::Failed { path, error } => {
+        Question::Failed { path, error, helps } => {
             super::head(ui, Some(Icon::Error), &title);
             super::note(ui, &names::plain(error), t.error);
             super::note(ui, &crate::ui::list::folder_text(path, &rustop_common::home_dir()), t.dim);
-            (&["Cancel", "Skip", "Retry"], &[Answer::Cancel, Answer::Skip, Answer::Retry], 2)
+            (&["Cancel", "Skip", "Retry"], &[Answer::Cancel, Answer::Skip, Answer::Retry], if *helps { 2 } else { 1 })
         }
         Question::NoTrash { .. } => {
             super::head(ui, Some(Icon::Warning), &title);
@@ -74,11 +76,13 @@ pub fn show(ui: &mut egui::Ui, asked: &mut Asked, ready: bool) -> Option<(Answer
             (&["Cancel", "Skip", "Delete for good"], &[Answer::Cancel, Answer::Skip, Answer::Delete], 1)
         }
     };
-    ui.add_space(8.0);
-    let mut for_all = asked.for_all;
-    crate::ui::marks::check(ui, &mut for_all, "For all the rest");
-    if ready {
-        asked.for_all = for_all;
+    if !asked.alone {
+        ui.add_space(8.0);
+        let mut for_all = asked.for_all;
+        crate::ui::marks::check(ui, &mut for_all, "For all the rest");
+        if ready {
+            asked.for_all = for_all;
+        }
     }
     super::buttons(ui, labels, outlined, ready).map(|pressed| (answers[pressed], asked.for_all))
 }
@@ -95,7 +99,11 @@ fn sides(ui: &mut egui::Ui, sides: Option<[Option<Side>; 2]>) {
                 None => drop(ui.colored_label(t.dim, "…")),
                 Some(None) => drop(ui.colored_label(t.dim, "can't be read")),
                 Some(Some(side)) => {
-                    ui.label(if side.folder { "Folder".into() } else { bytes_text(side.size) });
+                    ui.label(match side {
+                        _ if side.link => "Link".into(),
+                        _ if side.folder => "Folder".into(),
+                        _ => bytes_text(side.size),
+                    });
                     ui.label(side.modified.map(|at| date_text(unix_seconds(at), now)).unwrap_or_default());
                     if newer == Some(which) {
                         ui.colored_label(t.accent, "newer");
@@ -114,7 +122,7 @@ mod tests {
 
     #[test]
     fn the_newer_of_the_two_is_marked() {
-        let at = |secs: u64| Some(Side { folder: false, size: 1, modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)) });
+        let at = |secs: u64| Some(Side { folder: false, link: false, size: 1, modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)) });
         assert_eq!(newer(Some([at(5), at(3)])), Some(0), "the one coming");
         assert_eq!(newer(Some([at(3), at(5)])), Some(1), "the one there");
         assert_eq!(newer(Some([at(3), at(3)])), None);
@@ -124,9 +132,9 @@ mod tests {
 
     #[test]
     fn the_question_in_a_line() {
-        let asked = |question| Asked { job: 1, title: "Copying 3 items".into(), question, for_all: false, sides: None }.title();
+        let asked = |question| Asked { job: 1, title: "Copying 3 items".into(), question, for_all: false, sides: None, alone: false }.title();
         assert_eq!(asked(Question::Conflict { from: "/a/x.txt".into(), to: "/b/in here/x.txt".into(), merge: false, mixed: false }), "“x.txt” is already in “in here”");
-        assert_eq!(asked(Question::Failed { path: "/a/two\nlines".into(), error: "No".into() }), "Copying 3 items stopped at “two lines”");
+        assert_eq!(asked(Question::Failed { path: "/a/two\nlines".into(), error: "No".into(), helps: true }), "Copying 3 items stopped at “two lines”");
         assert_eq!(asked(Question::NoTrash { path: "/a/x".into() }), "“x” can't be moved to the Trash");
     }
 }

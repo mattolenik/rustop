@@ -60,6 +60,9 @@ pub fn over(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(over_id())).unwrap_or(false)
 }
 
+/// What is written on the buttons that take something away for good, or stop it half-way.
+const DESTROY: [&str; 5] = ["Delete", "Empty Trash", "Delete for good", "Replace", "Stop them and close"];
+
 /// How far an arrow key scrolls what is in a sheet.
 const STEP: f32 = 48.0;
 
@@ -135,7 +138,7 @@ fn keyboard(ui: &egui::Ui, field: &egui::Response) {
 }
 
 /// The buttons of a sheet, and its keys: Escape is the first button's, which gives up; Enter is the
-/// outlined one's, unless a button that Tab reached has the keyboard, which Enter then presses. Tab reaches the
+/// outlined one's: that is a button that Tab reached, and else the one at `outlined`. Tab reaches the
 /// first one first: keys meant for something else never land on the last, which is the one that can't be taken
 /// back. Until the sheet is `ready` none of them answers it.
 fn buttons(ui: &mut egui::Ui, labels: &[&str], outlined: usize, ready: bool) -> Option<usize> {
@@ -146,7 +149,8 @@ fn buttons(ui: &mut egui::Ui, labels: &[&str], outlined: usize, ready: bool) -> 
 fn buttons_if(ui: &mut egui::Ui, labels: &[&str], enabled: &[bool], outlined: usize, ready: bool) -> Option<usize> {
     ui.add_space(12.0);
     let labels: Vec<String> = labels.iter().map(|label| label.to_string()).collect();
-    let clicked = frame::button_row_from_first(ui, &labels, Some(outlined), enabled);
+    let destroys = labels.iter().position(|label| DESTROY.contains(&&**label));
+    let clicked = frame::button_row_from_first(ui, &labels, Some(outlined), enabled, destroys);
     let escape = pressed(ui, Key::Escape);
     let enter = ui.memory(|m| m.focused().is_none()) && pressed(ui, Key::Enter);
     match (ready, escape, enter) {
@@ -206,12 +210,12 @@ impl App {
         }
         // The first that asks and need not wait for a name: the job that gives the name is asked about before one that
         // began to ask earlier, which would wait for it for ever.
-        let asking: Vec<_> = self.jobs.iter().filter_map(|row| Some((row.job.id, row.job.title.clone(), row.asks()?))).collect();
-        let Some((job, title, question)) = asking.into_iter().find(|(job, ..)| !self.names(Some(*job))) else { return };
+        let asking: Vec<_> = self.jobs.iter().filter_map(|row| Some((row.job.id, row.job.title.clone(), row.asks()?, row.job.progress().alone))).collect();
+        let Some((job, title, question, alone)) = asking.into_iter().find(|(job, ..)| !self.names(Some(*job))) else { return };
         if let Question::Conflict { from, to, .. } = &question {
             self.ask(Req::Sides(from.clone(), to.clone()));
         }
-        self.open(Sheet::Asked(Asked { job, title, question, for_all: false, sides: None }));
+        self.open(Sheet::Asked(Asked { job, title, question, for_all: false, sides: None, alone }));
     }
 
     /// Whether a name is being typed in the tab shown, or is about to be: its field has the keyboard or gets it by

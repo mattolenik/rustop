@@ -155,7 +155,7 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     let here = pane.place().folder().is_some() && !trashed;
     if !on_item {
         let paste = if here { vec![item_if(app.can_paste(), "Paste", Cmd::Paste)] } else { Vec::new() };
-        let empty = if listing { vec![item_if(app.trash_count > 0, "Empty Trash", Cmd::EmptyTrash)] } else { Vec::new() };
+        let empty = if listing { vec![item_if(app.trash_count > 0, "Empty Trash…", Cmd::EmptyTrash)] } else { Vec::new() };
         let terminal = if here { vec![item("Open terminal here", Cmd::OpenTerminal)] } else { Vec::new() };
         let properties = if pane.place().folder().is_some() { vec![item("Properties", Cmd::Properties)] } else { Vec::new() };
         return parts(vec![new_items(app), paste, empty, vec![item("Select all", Cmd::SelectAll), item("Select matching…", Cmd::SelectMatching)], vec![sort_by(app), group_by(app)], terminal, properties]);

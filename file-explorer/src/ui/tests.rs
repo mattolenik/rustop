@@ -31,6 +31,8 @@ struct Window {
     copied: Option<String>,
     /// What a screen reader was told of in it: what it is called, and where it is.
     labels: Vec<(String, Rect)>,
+    /// What it painted.
+    shapes: Vec<egui::Shape>,
     // After `app`, which writes its state when it goes.
     _dir: Dir,
 }
@@ -71,7 +73,7 @@ impl Window {
         // (Its Trash is `Trash` in `dir`: `trash::Roots::of`.)
         let app = App::with(egui::Context::default(), roots, dir.join("cache"), launch);
         app.ctx.enable_accesskit();
-        let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), focused: true, asked: Vec::new(), copied: None, labels: Vec::new(), _dir: Dir(dir) };
+        let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), focused: true, asked: Vec::new(), copied: None, labels: Vec::new(), shapes: Vec::new(), _dir: Dir(dir) };
         window.settle();
         window
     }
@@ -111,6 +113,11 @@ impl Window {
         eframe::App::raw_input_hook(app, &ctx, &mut input); // a drag's release, and where it is
         let mut out = ctx.run_ui(input, |ui| app.frame(ui));
         out.textures_delta.clear(); // epaint insists they are handled
+        self.shapes.clear();
+        let mut painted: Vec<egui::Shape> = std::mem::take(&mut out.shapes).into_iter().map(|clipped| clipped.shape).collect();
+        while let Some(shape) = painted.pop() {
+            if let egui::Shape::Vec(inner) = shape { painted.extend(inner) } else { self.shapes.push(shape) }
+        }
         self.copied = out.platform_output.commands.iter().find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None });
         let nodes = out.platform_output.accesskit_update.map(|update| update.nodes).unwrap_or_default();
         let label = |node: &egui::accesskit::Node| {
@@ -1122,7 +1129,7 @@ fn the_icon_view() {
 fn a_held_divider_brings_no_column_back() {
     let mut w = Window::new("held", &["sub"]);
     w.press(NONE, Key::F9);
-    w.size.x = 546.0; // 538 for a row, 22 short of Kind
+    w.size.x = 554.0; // 538 for a row, beside the handle's room, 22 short of Kind
     assert_eq!(headers(&mut w), ["Name", "Size", "Modified"]);
     for (title, back) in [("Size", false), ("Modified", true)] {
         w.app.state.columns.clear();
@@ -1466,6 +1473,17 @@ fn quick_look_covers_the_window_and_goes_to_the_neighbours() {
     fs::write(w.home.join("sub/p.png"), "no picture now").unwrap();
     w.wait(|app| app.tabs.pane().entries()[2].size == 14);
     look(&mut w, |look| matches!(look, Look::Nothing(Some(_))));
+    // Where nothing scrolls ↑ and ↓ go on as well: on the picture, and on a text that fits; a longer one they scroll.
+    w.press(NONE, Key::ArrowUp);
+    look(&mut w, |look| matches!(look, Look::Text(..)));
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(w.shown().1, ["p.png"]);
+    w.press(NONE, Key::ArrowUp);
+    fs::write(w.home.join("sub/f.txt"), "line\n".repeat(500)).unwrap();
+    look(&mut w, |look| matches!(look, Look::Text(text, _) if text.len() > 2000));
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(w.shown().1, ["f.txt"]);
+    w.press(NONE, Key::ArrowRight);
     // No other key gets through, and the window under it is not to be clicked.
     w.press(NONE, Key::Backspace);
     w.press(CTRL, Key::A);

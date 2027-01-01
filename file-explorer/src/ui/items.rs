@@ -128,7 +128,9 @@ pub fn rows(ui: &mut egui::Ui, area: egui::ScrollArea, id: Id, height: f32, pane
     let area = if to == Scroll::Top { area.vertical_scroll_offset(0.0) } else { area };
     let rows = area.auto_shrink(false).show_rows(ui, height, pane.rows().len() + spare, |ui, range| {
         let all = ui.max_rect();
-        let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(all.width(), height));
+        // (A list keeps the scroll handle its room also without one: its columns stay where they are from folder to folder.)
+        let width = if across.is_none() { space.width() - super::menu::GUTTER } else { all.width() };
+        let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(width, height));
         if to == Scroll::Focus
             && let Some(n) = pane.focused().and_then(|i| pane.rows().iter().position(|row| *row == Row::Item(i)))
         {
@@ -416,7 +418,8 @@ fn nothing(pane: &Pane) -> Option<(String, bool)> {
         Place::Search { text, .. } => format!("No names or files contain “{text}”"),
         Place::Recent => "No recent files".into(),
         // (There may be broken things in it, which the strip over it tells of.)
-        Place::Trash => "Nothing to restore".into(),
+        Place::Trash if pane.leftovers => "Nothing to restore".into(),
+        Place::Trash => "The Trash is empty".into(),
         Place::Folder(_) => "Empty folder".into(),
     };
     Some((text, false))
@@ -1092,7 +1095,7 @@ mod tests {
         // What failed is said as that, with the reason and without the system's number.
         pane.loaded(&place, Err("Permission denied (os error 13)".into()));
         assert_eq!(said(&pane), Some(("“d” can't be read: permission denied".into(), true)));
-        for (place, want) in [(Place::Recent, "No recent files"), (Place::Trash, "Nothing to restore"), (Place::Search { root: "/d".into(), text: "x".into(), contents: false }, "No names contain “x”")] {
+        for (place, want) in [(Place::Recent, "No recent files"), (Place::Trash, "The Trash is empty"), (Place::Search { root: "/d".into(), text: "x".into(), contents: false }, "No names contain “x”")] {
             let mut pane = Pane::new(place.clone());
             if matches!(place, Place::Search { .. }) {
                 assert_eq!(said(&pane), quiet("Searching…"), "before anything is found");

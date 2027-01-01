@@ -666,7 +666,7 @@ impl App {
                 });
                 // Why it is no move is said with what was done.
                 if let (Some(why), Some(row)) = (why, self.jobs.iter_mut().find(|row| row.job.id == job)) {
-                    row.past = format!("{}, {why}", row.past);
+                    row.why = why.into();
                 }
                 job
             }

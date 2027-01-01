@@ -54,8 +54,10 @@ pub struct Row {
     pub(super) job: Job,
     whose: Whose,
     /// What is said of it once it is done: "Copied 3 items"; and if none of it was: "Nothing was copied".
-    pub(super) past: String,
+    past: String,
     undone: String,
+    /// Why it did that and not something else, said after it.
+    pub(super) why: String,
     /// It moves things to the Trash, which an undo says if it could not.
     trashes: bool,
     /// It puts things at a place, so with nothing there it did nothing.
@@ -111,13 +113,28 @@ fn done_title(past: &str, makes: bool, made: usize) -> String {
     }
 }
 
+/// What it did, and under which name the one thing is there, if that is not the name it had: what it was called with
+/// "Keep both", a duplicate's, a link's.
+fn past(row: &Row, done: &Done) -> String {
+    let named = match (&done.made[..], row.op.one()) {
+        // (A rename says the name that was asked for.)
+        ([made], Some(was)) if made.file_name() != Some(was) && !row.past.ends_with(&format!("to “{}”", shown(made))) => format!(" as “{}”", shown(made)),
+        _ => String::new(),
+    };
+    let why = if row.why.is_empty() { String::new() } else { format!(", {}", row.why) };
+    format!("{}{named}{why}", row.past)
+}
+
 /// What the row of a job that ended with things left out calls it. None of it done is never called done: as the
 /// status row has it (`news`).
 fn ended_title(row: &Row, done: &Done) -> String {
+    if done.cancelled {
+        return format!("{} was cancelled", row.job.title);
+    }
     if row.counts && done.did == done.deleted || row.makes && !row.each && done.made.is_empty() {
         return row.undone.clone();
     }
-    done_title(&row.past, row.each, done.made.len())
+    done_title(&past(row, done), row.each, done.made.len())
 }
 
 /// A line of what a job left out: "“a.txt”: permission denied".
@@ -337,8 +354,8 @@ impl App {
             self.ask(Req::Became(touched));
         }
         let row = &mut self.jobs[i];
-        // Cancelled, refused or skipped before it did anything, an undo is still to be undone, and a redo to be done
-        // again. Not one that nobody was asked about, since it can never be done: it would be in the way of all before it.
+        // Cancelled or refused before it did anything, an undo is still to be undone, and a redo to be done again. Not
+        // one of which all was skipped: that gives it up, and it would be in the way of every undo before it.
         let nothing = done.inverse.is_none() && done.made.is_empty() && done.replaced == 0;
         let given_up = (done.cancelled || done.refused.is_some()) && nothing;
         let news = news(row, &done, given_up);
@@ -487,12 +504,17 @@ fn news(row: &Row, done: &Done, given_up: bool) -> Option<String> {
             }
             return Some(text);
         }
-        (false, _) => format!("{who}{}", row.past),
+        (false, whose) => match (whose, past(row, done)) {
+            (Whose::New, past) => past,
+            // What it did, as what was undone: "Undone: moved “a.txt”".
+            (whose, past) => format!("{}{}{}", if whose == Whose::Undo { "Undone: " } else { "Redone: " }, past[..1].to_lowercase(), &past[1..]),
+        },
     };
     if done.replaced > 0 {
         text += &format!(" · {} replaced, which Undo does not bring back", count(done.replaced));
     }
-    if done.kept > 0 {
+    // (Of one thing its name is said.)
+    if done.kept > 0 && row.op.one().is_none() {
         text += &format!(" · {} kept under another name", count(done.kept));
     }
     // (In the Trash they will be looked for.)
@@ -574,7 +596,7 @@ impl Row {
             _ => None,
         };
         let makes_in = if let Op::NewFolder(path) | Op::NewFile { path, .. } = &op { path.parent().map(Path::to_owned) } else { None };
-        Row { op: op.clone(), job: start(op), whose, past, undone, trashes, makes, each, counts, rename: false, makes_in, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, fill: Vec::new(), filled: None, into, choice: last_choice() }
+        Row { op: op.clone(), job: start(op), whose, past, undone, why: String::new(), trashes, makes, each, counts, rename: false, makes_in, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, fill: Vec::new(), filled: None, into, choice: last_choice() }
     }
 
     /// It runs, and what it makes is then given a name by the user.
@@ -749,12 +771,14 @@ mod tests {
         assert_eq!(title(Op::Trash(paths(&three)), Done { skipped: left_out(3), ..Done::default() }), "Nothing was moved to Trash");
         assert_eq!(title(Op::Trash(paths(&three)), Done { did: 1, deleted: 1, skipped: left_out(2), ..Done::default() }), "Nothing was moved to Trash");
         assert_eq!(title(Op::Delete(paths(&three)), Done { skipped: left_out(3), ..Done::default() }), "Nothing was deleted");
+        // Cancelled, it is called that, whatever was done and left out by then.
+        assert_eq!(title(Op::Copy(ops::into(&paths(&three), "/nonexistent/to".as_ref())), Done { cancelled: true, made: paths(&["a"]), skipped: left_out(1), ..Done::default() }), "Copying 3 items was cancelled");
         assert_eq!(title(Op::EmptyTrash(Vec::new()), Done { skipped: left_out(4), ..Done::default() }), "The Trash was not emptied");
     }
 
     #[test]
     fn a_row_s_words() {
-        let p = |files, files_total, bytes, bytes_total, current: &str| Progress { files, files_total, bytes, bytes_total, current: current.into() };
+        let p = |files, files_total, bytes, bytes_total, current: &str| Progress { files, files_total, bytes, bytes_total, current: current.into(), ..Progress::default() };
         let mb = 1_000_000;
         assert_eq!(line(&p(13, Some(230), 500 * mb, Some(3862 * mb), "/a/big.iso"), Some(82 * mb), None, true), "14 of 230 · big.iso · 82.0 MB/s · 0:41 left");
         assert_eq!(line(&p(13, Some(230), 500 * mb, Some(3862 * mb), "/a/big.iso"), Some(82 * mb), None, false), "14 of 230 · 82.0 MB/s · 0:41 left");
@@ -846,7 +870,14 @@ mod tests {
         assert_eq!(say(trash(&one), Done { cancelled: true, skipped: in_part.clone(), ..Done::default() }), "Moving “a” to Trash was cancelled · 1 deleted for good in part");
         assert_eq!(say(trash(&three), Done { did: 1, cancelled: true, skipped: [in_part, left_out(1)].concat(), ..Done::default() }), "Moving 3 items to Trash was cancelled · 1 deleted for good in part · 1 left out");
         let undo = |op: Op, done: Done| said(op, Whose::Undo, done).unwrap_or_default();
-        assert_eq!(undo(trash(&one), Done { did: 1, ..Done::default() }), "Undo: Moved “a” to Trash");
+        assert_eq!(undo(trash(&one), Done { did: 1, ..Done::default() }), "Undone: moved “a” to Trash");
+        assert_eq!(said(Op::Copy(pairs(&three)), Whose::Redo, Done { made: paths(&three), ..Done::default() }).unwrap_or_default(), "Redone: copied 3 items");
+        // One thing by the name it got, and a rename by both.
+        assert_eq!(say(Op::Copy(pairs(&one)), Done { made: paths(&["to/a 2"]), ..Done::default() }), "Copied “a” as “a 2”");
+        assert_eq!(say(Op::Copy(pairs(&one)), Done { made: paths(&["to/a 2"]), kept: 1, ..Done::default() }), "Copied “a” as “a 2”");
+        let renamed = || Op::Move(vec![("/nonexistent/a".into(), "/nonexistent/b".into())]);
+        assert_eq!(say(renamed(), Done { made: paths(&["b"]), ..Done::default() }), "Renamed “a” to “b”");
+        assert_eq!(undo(renamed(), Done { made: paths(&["b"]), ..Done::default() }), "Undone: renamed “a” to “b”");
         assert_eq!(undo(trash(&one), Done { skipped: left_out(1), ..Done::default() }), "Undo could not move “a” to Trash: permission denied");
         assert_eq!(undo(Op::Move(pairs(&three)), Done { made: paths(&one), skipped: left_out(2), ..Done::default() }), "Undo left out “a” and 1 more: permission denied");
     }

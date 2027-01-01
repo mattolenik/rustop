@@ -189,7 +189,7 @@ fn show(ui: &mut egui::Ui, pane: &mut Pane, id: Id, middle: f32, keys: bool, own
 fn row(ui: &egui::Ui, rect: Rect, side: f32, id: Id, e: &Entry, selected: bool, own: bool, icons: &mut Icons) -> (Rect, Rect) {
     let t = cur();
     let before = ui.ctx().read_response(id);
-    let hovered = before.as_ref().is_some_and(|r| r.hovered());
+    let hovered = items::lights(ui.ctx()) && before.as_ref().is_some_and(|r| r.hovered());
     // What is selected in the other columns is only the way to this one.
     let fill = if selected && own { t.raised } else if selected || hovered { t.surface } else { t.bg };
     if fill != t.bg {

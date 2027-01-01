@@ -57,7 +57,7 @@ fn a_search_from_the_field() {
     pause(&mut w);
     assert_eq!((place(&w), w.names(), w.app.tabs.pane().history().0.len()), (&search(&w, "tx"), vec!["a.txt".into(), "f.txt".into()], 1));
     // Where each is, is in its row: from the folder searched on.
-    for label in ["a.txt, ., ", "f.txt, sub, "] {
+    for label in ["a.txt, home, ", "f.txt, sub, "] {
         assert!(w.labels.iter().any(|(name, _)| name.starts_with(label)), "{label} {:?}", w.labels);
     }
     // Escape leaves it from the field as from the list, with what was selected before.

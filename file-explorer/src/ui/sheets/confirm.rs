@@ -33,6 +33,6 @@ pub enum Then {
 /// Some(true) when it is answered with yes. Nothing is an answer until the sheet is `ready`.
 pub fn show(ui: &mut egui::Ui, confirm: &Confirm, ready: bool) -> Option<bool> {
     super::head(ui, Some(Icon::Warning), &confirm.title);
-    super::note(ui, confirm.detail, cur().subtle);
+    super::note(ui, confirm.detail, cur().text);
     super::buttons(ui, &[confirm.no, confirm.yes], usize::from(confirm.enter_is_yes), ready).map(|pressed| pressed == 1)
 }

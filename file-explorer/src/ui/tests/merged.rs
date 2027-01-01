@@ -648,7 +648,7 @@ fn a_name_that_waits_among_the_results_follows_its_item_when_the_folder_is_moved
     until(&mut w, "the folder has its name again", |app| app.running() == 0 && paths(app) == ["rep", "rep/rep1.txt", "rep/rep2.txt"]);
     w.draw(Vec::new(), NONE);
     let name = w.app.tabs.pane().renaming.clone().expect("the name is gone");
-    assert_eq!((name.path, name.text.as_str(), said(&w)), (w.home.join("rep/rep1.txt"), "half.txt", "Undo: Renamed “new”"));
+    assert_eq!((name.path, name.text.as_str(), said(&w)), (w.home.join("rep/rep1.txt"), "half.txt", "Undone: renamed “new” to “rep”"));
     // It is given where the file is now.
     click_in_the_name(&mut w);
     w.press(NONE, Key::Enter);

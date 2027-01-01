@@ -1248,7 +1248,9 @@ impl App {
             self.ask(Req::Clipboard);
         }
         self.receive();
-        let crowded = |pane: &mut Pane| pane.crowded_out = pane.silent() && self.requests.crowded_out(pane.place());
+        items::follow_hand(ui.ctx(), false);
+        let trashed = self.trash_count;
+        let crowded = |pane: &mut Pane| (pane.crowded_out, pane.leftovers) = (pane.silent() && self.requests.crowded_out(pane.place()), *pane.place() == Place::Trash && trashed > pane.unfiltered());
         self.tabs.shown_mut().panes.iter_mut().for_each(|pane| {
             crowded(pane);
             pane.others.iter_mut().for_each(crowded);
@@ -1345,6 +1347,8 @@ impl App {
 
     /// The frame is drawn.
     fn drawn(&mut self) {
+        let chosen = self.tabs.shown().panes.iter().flat_map(Pane::all).any(|pane| pane.choice() > self.chosen_before);
+        items::follow_hand(&self.ctx, chosen);
         self.drags_end();
         self.icons.thumbs.frame_done();
         self.remember();

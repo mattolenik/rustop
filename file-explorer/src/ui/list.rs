@@ -197,7 +197,7 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
     let side = ICONS[pane.zoom.min(ZOOMS - 1)];
     let longest = side + GAP + longest_name(ui, pane);
     let id = ui.scope_id().with("items");
-    let most = headers(ui, pane, saved, longest, items::gutter(ui, id), cmds);
+    let most = headers(ui, pane, saved, longest, menu::GUTTER, cmds);
     ui.add_space(3.0);
     // The rows end short of the scroll handle, which would lie over the end of what is selected else.
     menu::beside_handle(ui);
@@ -227,7 +227,7 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
         }
         let texts: Vec<String> = layout.columns.iter().map(|(column, _)| text(column, e, pane, now)).collect();
         // While something is dragged over the view only what would take it lights up: a folder.
-        let lit = !dragging || e.kind == Kind::Folder && *pane.place() != Place::Trash;
+        let lit = items::lights(ui.ctx()) && !dragging || dragging && e.kind == Kind::Folder && *pane.place() != Place::Trash;
         let over = lit.then(|| pointer.is_some_and(|at| rect.contains(at)));
         let (hit, name) = row(ui, rect, side, items::id(id, e), e, pane.is_selected(i), over, layout, &texts, icons);
         let label = std::iter::once(e.name.to_string_lossy().into_owned()).chain(texts).collect::<Vec<_>>().join(", ");
@@ -287,11 +287,11 @@ fn short_date(date: &str, today: &str) -> String {
 }
 
 /// Where something that a place gathered from many folders is: among what a search found, from the folder searched
-/// on, which is `.` itself (every row would begin with the same path else); in Recent and the Trash, the whole path.
+/// on, which is called as its crumb is (every row would begin with the same path else); in Recent and the Trash, the whole path.
 fn location(folder: &Path, place: &Place, home: &Path) -> String {
     match place {
         Place::Search { root, .. } => match folder.strip_prefix(root) {
-            Ok(inside) if inside.as_os_str().is_empty() => ".".into(),
+            Ok(inside) if inside.as_os_str().is_empty() => super::title(&Place::Folder(root.clone()), home),
             Ok(inside) => inside.display().to_string(),
             Err(_) => folder_text(folder, home),
         },
@@ -483,7 +483,7 @@ mod tests {
     #[test]
     fn where_a_found_thing_is_is_said_from_the_folder_searched_on() {
         let search = Place::Search { root: "/h/work".into(), text: "x".into(), contents: false };
-        for (folder, place, want) in [("/h/work/d012", &search, "d012"), ("/h/work", &search, "."), ("/h/work/reports/2024", &search, "reports/2024"), ("/h/worker", &search, "~/worker"), ("/h/work/d012", &Place::Recent, "~/work/d012"), ("/h", &Place::Trash, "~"), ("/usr/share", &Place::Recent, "/usr/share")] {
+        for (folder, place, want) in [("/h/work/d012", &search, "d012"), ("/h/work", &search, "work"), ("/h/work/reports/2024", &search, "reports/2024"), ("/h/worker", &search, "~/worker"), ("/h/work/d012", &Place::Recent, "~/work/d012"), ("/h", &Place::Trash, "~"), ("/usr/share", &Place::Recent, "/usr/share")] {
             assert_eq!(location(folder.as_ref(), place, "/h".as_ref()), want, "{folder}");
         }
         // In its column, through `text`: a file in the folder searched, and one deeper.
@@ -491,7 +491,7 @@ mod tests {
         let column = &COLUMNS[0];
         assert_eq!(column.title, "Location");
         let at = |pane: &Pane, path: &str| text(column, &Entry::bare(path.into(), Kind::File), pane, 0);
-        assert_eq!([at(&pane, "/h/work/f.txt"), at(&pane, "/h/work/a/b/f.txt")], [".", "a/b"]);
+        assert_eq!([at(&pane, "/h/work/f.txt"), at(&pane, "/h/work/a/b/f.txt")], ["work", "a/b"]);
         pane.go(Place::Recent);
         assert_eq!(at(&pane, "/var/log/f.txt"), "/var/log");
     }

@@ -105,7 +105,7 @@ impl All {
         });
         let first = facts.entries.first().and_then(place);
         let one = facts.entries.iter().all(|e| place(e) == first);
-        let place = if one { first.map(|folder| one_line(folder.as_os_str())) } else { Some("Several folders".into()) };
+        let place = if one { first.map(|folder| one_line(crate::ui::list::folder_text(folder, &rustop_common::home_dir()).as_ref())) } else { Some("Several folders".into()) };
         All { place, links, permissions, fixed }
     }
 }

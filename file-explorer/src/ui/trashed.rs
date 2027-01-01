@@ -23,7 +23,7 @@ pub(super) const UNCHANGED: &str = "What is in the Trash can't be changed: resto
 pub fn strip(ui: &mut egui::Ui, pane: &Pane, full: bool, broken: usize, cmds: &mut Vec<Cmd>) {
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        for (label, enabled, cmd) in [("Restore", !pane.selected().is_empty(), Cmd::Restore), ("Empty Trash", full, Cmd::EmptyTrash)] {
+        for (label, enabled, cmd) in [("Restore", !pane.selected().is_empty(), Cmd::Restore), ("Empty Trash…", full, Cmd::EmptyTrash)] {
             if ui.add_enabled(enabled, egui::Button::new(label).min_size(vec2(0.0, toolbar::HEIGHT))).clicked() {
                 cmds.push(cmd);
             }

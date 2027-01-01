@@ -187,8 +187,8 @@ fn the_places_have_menus() {
     // The Trash's: it is emptied from there, once there is something in it.
     let trash = place(&mut w, "Trash");
     w.click_at(trash, PointerButton::Secondary, NONE);
-    assert!(w.find("Open in new tab").is_some() && w.find("Open in new window").is_none() && w.find("Empty Trash").is_some());
-    w.click("Empty Trash", PointerButton::Primary, NONE);
+    assert!(w.find("Open in new tab").is_some() && w.find("Open in new window").is_none() && w.find("Empty Trash…").is_some());
+    w.click("Empty Trash…", PointerButton::Primary, NONE);
     assert!(w.app.sheet.is_none() && w.app.running() == 0, "greyed out: nothing is asked or done");
     w.press(NONE, Key::Escape);
     let recent = place(&mut w, "Recent");
