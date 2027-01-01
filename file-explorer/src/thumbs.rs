@@ -708,7 +708,7 @@ mod tests {
         let good = t.file("good.svg", &svg(r#"<rect width="64" height="32" fill="red"/>"#));
         let begun = std::time::Instant::now();
         assert!(maker.make(&job(never.clone(), "image/svg+xml")).is_none());
-        assert!(begun.elapsed() < svg::LIMIT + Duration::from_secs(5), "{:?}", begun.elapsed());
+        assert!(begun.elapsed() < svg::WAIT + Duration::from_secs(5), "{:?}", begun.elapsed());
         // It is remembered, and not drawn again for as long as it is that file.
         let again = std::time::Instant::now();
         assert!(fail_file(&maker.cache, &uri(&never)).exists() && maker.make(&job(never, "image/svg+xml")).is_none());

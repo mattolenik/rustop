@@ -20,7 +20,7 @@ pub const LIMIT: Duration = Duration::from_secs(10);
 const MEMORY: u64 = 1 << 30;
 /// How long it is waited for: on a busy machine it does not get a processor all the time, and is to be ended by its own
 /// limit, which tells that it is the file's fault.
-const WAIT: Duration = LIMIT.saturating_mul(2);
+pub const WAIT: Duration = LIMIT.saturating_mul(2);
 /// What `load` says where that is not known: the child could not be started, or was stopped while still at it.
 pub const UNSURE: &str = "it could not be drawn in time";
 /// The most pixels a side that an SVG is drawn at: its pixels, three times over, are well within that memory.
