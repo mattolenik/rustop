@@ -88,7 +88,7 @@ pub struct Row {
     /// The name of the folder it puts things into, for the notification.
     into: Option<String>,
     /// The last choice that was made in a pane as it began: what it makes is selected only where none was since.
-    choice: u64,
+    pub(super) choice: u64,
 }
 
 struct Ended {

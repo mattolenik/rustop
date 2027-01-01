@@ -364,6 +364,12 @@ impl App {
             return self.name_given(id, &was, nobody(true));
         }
         let job = self.give(renaming.path.clone(), to);
+        // Given by a press, it was given before that press chose anything: what the press chose stands when the job
+        // ends, also where its release came in the same frame and was seen first.
+        let before = self.chosen_before;
+        if let Some(row) = self.jobs.iter_mut().find(|row| row.job.id == job).filter(|_| !by_key) {
+            row.choice = row.choice.min(before);
+        }
         if let Some(pane) = self.tabs.panes_mut().find_map(|other| other.part_mut(|part| part.id() == id)) {
             // (None was started if the window is closing: the field stays as it was.)
             pane.renaming = Some(Renaming { job: (job != 0).then_some(job), then: then.clone(), ..renaming });

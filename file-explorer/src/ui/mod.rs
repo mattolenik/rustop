@@ -171,6 +171,9 @@ pub struct App {
     /// The question before closing lies over another sheet. That one stays where it is meanwhile, under its own number:
     /// what the worker answers for it still finds it, and what was typed in it is there when it is seen again.
     closing_over: bool,
+    /// The number of the last choice made in a pane as this frame began (`pane::last_choice`): what a press in this
+    /// frame gives or begins was asked for before that press chose anything.
+    chosen_before: u64,
     /// What Empty Trash would delete, waiting for its question: that comes with the next frame, or once a name that is
     /// being typed is given or left.
     to_empty: Option<Vec<crate::trash::Item>>,
@@ -309,7 +312,7 @@ impl App {
         });
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache.clone(), &settings));
         let trash_home = trash::Roots::of(&roots).home;
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, completing: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, keys: Default::default(), quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, menu_for: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, closing_over: false, to_empty: None, opening: open::Opening::new(), drags: Default::default(), makes_in: None };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, completing: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, keys: Default::default(), quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, menu_for: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, closing_over: false, chosen_before: 0, to_empty: None, opening: open::Opening::new(), drags: Default::default(), makes_in: None };
         app.ask(Req::Sidebar); // first: a folder can take long
         app.ask(Req::InTrash);
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
@@ -1231,6 +1234,7 @@ impl App {
     /// One frame: the worker's answers, the keys, and the window drawn.
     fn frame(&mut self, ui: &mut egui::Ui) {
         own_colours(ui);
+        self.chosen_before = crate::pane::last_choice();
         self.keys_drawn();
         // Bookmarks, mounts and the clipboard may have changed while the user was elsewhere.
         if ui.input(|i| i.events.contains(&Event::WindowFocused(true))) {
