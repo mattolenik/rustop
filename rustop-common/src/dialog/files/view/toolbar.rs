@@ -171,18 +171,18 @@ impl PathField {
     }
 
     /// The arrows go through what Tab found, so many on: the one they come to is put into the field after its folder,
-    /// so that Enter goes to it and Tab goes on from it. False if Tab found nothing to go through.
-    pub fn step(&mut self, ctx: &egui::Context, by: isize) -> bool {
+    /// so that Enter goes to it and Tab goes on from it.
+    pub fn step(&mut self, ctx: &egui::Context, by: isize) {
         let shown = self.candidates.len().min(MOST) as isize;
         if shown == 0 {
-            return false;
+            return;
         }
         let on = self.on.map_or(if by < 0 { shown - 1 } else { 0 }, |on| (on as isize + by).rem_euclid(shown)) as usize;
         self.on = Some(on);
         self.text = format!("{}{}", self.head, self.candidates[on]);
+        self.error = None; // it was of the text before
         let end = self.text.chars().count();
         select_text(ctx, id("path"), end, end);
-        true
     }
 
     /// The field, as wide as there is room, and under it what Tab found or what is wrong.

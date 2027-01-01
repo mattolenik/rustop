@@ -45,7 +45,7 @@ status row says so. At most 20 folders are opened at once. `--service` is how D-
 - **The sidebar** (F9): your folders, Recent and the Trash; the bookmarks, which are GTK's and so shared with
   [rustop-dialog](../dialog/README.md)'s file picker and other programs; and the [devices](#devices). Drag its edge to
   make it wider. A right click on a place or a bookmark has **Open in new tab** (a folder of yours and a bookmark also
-  **Open in new window**); a bookmark's menu renames or removes it too, and the Trash's has **Empty Trash**. Drag a
+  **Open in new window**); a bookmark's menu renames or removes it too, and the Trash's has **Empty Trash…**. Drag a
   bookmark to move it.
 - **Split view** (F3) puts two folders side by side. The toolbar and the keys act on the one with the focus, whose name
   is in the accent over a line of it; F6 or a click changes that. F3 again closes the other one.
@@ -70,7 +70,7 @@ Names are in natural order (`img2` before `img10`), folders first unless the set
 menus puts headings between kinds, dates or sizes. Ctrl+H shows hidden files: those whose name starts with a dot, and
 those that the folder's `.hidden` file names; shown, they have quieter names and fainter icons. A folder's size is the
 number of items in it. What a view has to say instead of items is in its middle: that the folder is empty, is being
-read, can't be read and why, or does not answer.
+read, can't be read and why, or is slow or does not answer.
 
 In the list **a row is one thing**: a click, a double click, the right button and the middle button anywhere in it
 are the item's, and a folder's whole row takes what is dropped on it. Only a press beside the name that then moves is
@@ -85,24 +85,28 @@ A folder is read again by itself when something in it changes. One with more tha
 in the background; the status row says "Sorting…" and the old order stays until then. Two panes can show such a folder
 in two orders: read again, each keeps what it showed until its own order is ready.
 
-**A folder that does not answer** (a network mount that hangs) says "This folder does not answer" in the middle of
-the view after ten seconds. One that was listed before keeps what it shows, and the status row says that this may be
-old. Wait, or take the mount away (`umount -l`, as root) and press F5. It is asked again by itself five times: ten
-seconds after the first try, then twenty, forty, and twice a minute apart. Once it answers, it is listed as ever and
-the line goes. After the five the view says "This folder does not answer, and is not asked again: Reload asks it", and
-only F5 asks. Meanwhile opening a file there says "“x” does not answer" after ten seconds, Tab in
-the path field says it under the field, a drop into the folder is given up after five ("Nothing was dropped: “x” does
-not answer"), and everything on other disks goes on as ever.
+**A folder that does not answer** (a network mount that hangs) says "This folder is slow to answer" in the middle of
+the view after ten seconds: a share far away takes longer than that for a few dozen entries, and its listing still
+comes. After a minute it says "This folder does not answer. Reload (F5) asks it again." One that was listed before
+keeps what it shows, and the status row says that this may be old. It is not asked again by itself: F5 does that, and
+so do going to its tab and the end of a job; but once six readings of one folder have no answer, the next waits until
+one of them returns. Pressed soon after the last time, F5 waits its turn: another reading
+begins once the last one is ten seconds old, then twenty, forty, and at the most a minute. So wait, or take the mount
+away (`umount -l`, as root) and press F5. Once the folder answers it is listed as ever, and the line goes. Meanwhile
+opening a file there says "“x” does not answer" after ten seconds, Tab in the path field says it under the field, a
+drop into the folder is given up after five ("Nothing was dropped: “x” does not answer"), and everything on other
+disks goes on as ever.
 
 **Thumbnails** of pictures are made here, and those of other types by the installed thumbnailers
 (`thumbnailers/` in `~/.local/share`, `/usr/share` and the other folders of `XDG_DATA_DIRS`). They are kept in the cache that all programs share. Files over 100 MB (a setting) and files
 on network mounts get none, and a picture over 64 MiB never gets one, whatever the setting. An SVG is drawn, for a
-thumbnail, the preview and Quick Look, by a second process of the program that may take ten seconds and a gigabyte of
-memory: one that asks for more keeps its type's icon, and Quick Look says that it can't be drawn.
+thumbnail, the preview and Quick Look, by a second process of the program that may take ten seconds of processor time and a
+gigabyte of memory: one that asks for more keeps its type's icon, and Quick Look says that it can't be drawn.
 
 **Quick Look** (Space) covers the window with the selected item: a picture at the window's size, the first 256 kB of a
 text, a thumbnailer's picture of anything else, or a folder's size, which is counted as you look. Of a video it is one
-frame, and says so under it: nothing plays. ← and → go on to the next item, Enter opens it, Space or Escape closes.
+frame, and says so under it: nothing plays. ← and → go on to the next item, and so do ↑ and ↓ where there is no long
+text for them to scroll, Enter opens it, Space or Escape closes.
 
 ## Keys
 
@@ -145,7 +149,7 @@ frame, and says so under it: nothing plays. ← and → go on to the next item, 
 | Ctrl+1, Ctrl+2, Ctrl+3 | Icons, list, columns |
 | Ctrl++, Ctrl+−, Ctrl+0; Ctrl and the wheel | Larger icons, smaller, the usual size |
 | Ctrl+H | Show hidden files |
-| Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close it (the last one closes the window), open a closed one again |
+| Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close it (the last one closes the window), open a closed one again (the last fifty) |
 | Ctrl+Tab, Ctrl+Shift+Tab, Alt+1 … Alt+9 | The next tab, the one before, by number |
 | Ctrl+N | New window |
 | F3, F6 | Split view, the other pane |
@@ -157,7 +161,8 @@ frame, and says so under it: nothing plays. ← and → go on to the next item, 
 In a text field the keys that edit text are the field's (Ctrl+A, C, X, V, Z, the arrows, Delete and so on). In a sheet,
 Enter presses the outlined button, which is never one that cannot be taken back, and Escape gives up. Tab goes through
 a sheet's boxes and buttons from the left, Shift+Tab back; of a question's buttons the first that Tab reaches is the
-one that gives up, and Space or Enter presses the button that Tab is on, whichever it is.
+one that gives up, and Space or Enter presses the button that Tab is on, whichever it is. That one is then the one that
+is outlined. A button that deletes, replaces or stops something is written in red.
 
 Keys are done in the order they were pressed, however fast they come: ↓ and then Delete trashes what the arrow chose.
 
@@ -210,7 +215,7 @@ folder under it.
 **The folder's own menu** has New folder, **New file ▸** (an empty one, or a copy of a file of your Templates folder;
 one entry while there are no templates), Paste, Select all, **Select matching…**, **Sort by ▸** (↑ or ↓ is at the key
 in use, and choosing that again turns it round), **Group by ▸**, **Open terminal here** and Properties; in the Trash
-also **Empty Trash**. There are three ways to it: a right click on an empty spot of a view, which in the list is the
+also **Empty Trash…**. There are three ways to it: a right click on an empty spot of a view, which in the list is the
 room under the last row (a list always has a row's height of it, also when it scrolls) and in the icons and columns
 also the room beside an item; a right click on the last button of the location; and its Paste, Open terminal here
 and Properties are in ⋯ too.
@@ -226,7 +231,8 @@ A file opens at once with its type's default application. Several selected files
 getting its own; more than ten are asked about first. Several selected folders open in tabs, the first of them shown,
 twenty at the most; files selected with them open as well. The desktop's "Open with" dialog comes for **Other…** and for a
 type that has no default. Properties shows what a type **opens with**, and **Change…** makes another application the
-default. A type goes by the file's name, and by its first bytes where the name says nothing.
+default; where another list of the session (`rustop-mimeapps.list`, say) names another one for the type, the sheet says
+that it does, and that one stays. For a folder there is no such line: what opens folders is set [there](#its-place-in-the-desktop). A type goes by the file's name, and by its first bytes where the name says nothing.
 
 ## Copying, moving and the rest
 
@@ -240,22 +246,26 @@ while you are in another window sends a notification. Closing the window while s
   that one stays where it was, and is listed. Cancelled, what was done stays and nothing half is left.
 - **A name that is taken** stops the job with a question that shows both sides and which is newer: **Replace**,
   **Skip**, **Keep both** (`name 2.ext`), or Cancel; for two folders **Merge**. "For all the rest" answers for the
-  others of the same kind: merging folders does not allow replacing files. A folder never replaces a file, nor a file a
+  others of the same kind: merging folders does not allow replacing files (of one file there are no others, and it is not
+offered). A folder never replaces a file, nor a file a
   folder. If the file in the way was saved while the question stood open, Replace asks again, with what is there now.
   A link is never put in the place of what it leads to or into, nor of anything that its way only passes: another
   link that leads on elsewhere or nowhere (a drive that is not mounted), a file that its text names as if it were a
-  folder ("it leads to, or into, what it would replace"). That would be gone, and the link would lead to itself. This
+  folder ("“x” is a link to what it would replace", "leads into", "leads through"). That would be gone, and the link would lead to itself. This
   is judged by what the system reads through both and by every name the link's way comes by, so it also refuses a link
   over another link to the same thing; remove what is in the way first if that is what you want.
 - **Two things of one name in one job** (from two folders of a search, two trashed versions of a file, names that differ
   only in their capitals on FAT) are both kept, the second as `name 2.ext`, and nothing is asked: an answer "for all the
   rest" was about what was there before. So it is when one of the things chosen is already in the folder the others go
   to: a job never replaces something it was itself given. The status row says how many were "kept under another name".
-- **An error** (no permission, a full disk) asks for Retry, Skip or Cancel, and names what failed: the thing itself,
+- **An error** (no permission, a full disk) asks for Retry, Skip or Cancel (Enter is Skip where trying again can only fail again), and names what failed: the thing itself,
   or the folder it was to go into ("“backup” can't be written to: read-only file system"). What was left out is listed
   in the job's row until you dismiss it, under what was done: "Copied 3 of 4 items · 1 item was left out", or
   "Nothing was copied".
 - **What is mounted in a folder** is not copied with it, and a folder with something mounted in it is not deleted.
+- **Nothing is deleted that is still on its way.** While a job copies or moves something, or takes it out of the
+  Trash, also paused or waiting for an answer, neither it nor what it is in or has in it is deleted or moved to the
+  Trash: "Wait until “Moving 3 items” has finished". Nor is anything copied or moved that is just being deleted.
 - Links are copied as links. Times and permissions are kept. Pipes, sockets and devices are left out and named.
 
 **A question waits for a name.** A job's question, and the one before the Trash is emptied, do not come over the window
@@ -266,13 +276,18 @@ gives up. Closing the window while something runs asks over whatever question is
 one back as it was.
 
 **What the status row says of a job** is what was done: "Nothing was moved to Trash: 1 left out" when the one thing
-could not go there, "1 deleted for good" when you chose that for something whose volume has no Trash, "Nothing was
-deleted", "The Trash was not emptied".
+could not go there, "1 deleted for good" when you chose that for something whose volume has no Trash, "Renamed “New folder” to “2025”",
+"Copied “real.txt” as “real 2.txt”", "Undone: moved “a.txt”", "Nothing was
+deleted", "The Trash was not emptied". A deletion in place of the Trash that you cancel half-way says "1 deleted for
+good in part".
 
 **Undo** takes back copying, moving, linking, renaming, new folders and files, moving to the Trash, restoring,
 compressing and changed permissions: the last fifty, for this window. It never deletes: what a copy made goes to the
 Trash. It does **not** bring back a file that Replace overwrote (the status row says how many there were), nor take back
-Delete, Empty Trash or extracting.
+Delete, Empty Trash or extracting. An undo that you cancel before it did anything is still the
+next one to be undone; one that you answer with Skip is given up. So to keep an undo for later (its drive is not
+plugged in), answer Cancel, not Skip. A folder that went when it was merged into another is made again with the permissions
+it had.
 
 **Renaming.** F2 turns the name into a field with everything but the extension selected. Enter gives the name; so does Tab, which
 goes on to the next item, and a click elsewhere while you type. Escape leaves it as it was. A name that is empty, has a
@@ -325,8 +340,12 @@ for a file on another file system, so other file managers see the same Trash. Wh
 whether to delete instead.
 
 The Trash in the sidebar lists all of them, the last deleted first, with where each thing was. **Restore** puts it back
-there, and asks if the name is taken by now. **Delete** and **Empty Trash** (over the list, and in the menu of the Trash
-in the sidebar) are for good; Empty Trash deletes exactly what was counted when it asked. Each of them, and Undo of a trashing, acts on the very thing that was listed: if that
+there, and asks if the name is taken by now; a folder that it was in and that is gone is made again, for you alone
+(mode 0700). **Delete** and **Empty Trash** (over the list, and in the menu of the Trash
+in the sidebar) are for good; Empty Trash deletes exactly what was counted when it asked.
+While anything is being restored or copied out of a Trash, in any window of the program, neither deletes anything
+("Wait until “Restoring 3 items” has finished"); and while one of them deletes, nothing is taken out and nothing else is
+deleted there. Each of them, and Undo of a trashing, acts on the very thing that was listed: if that
 is gone by then (emptied, or restored by another program) it says "it is no longer in the Trash", and leaves alone
 whatever has got its name there since. Things whose record is lost cannot be restored: the strip counts them, and Empty Trash
 deletes them too.
@@ -343,7 +362,7 @@ what is in the Trash. A folder and something thrown away out of it earlier go ba
 **Search** (Ctrl+F) looks for names under the folder shown and lists them as they are found, the nearest first; when it
 ends they are put in order. **Contents**, beside the field, adds the files that have the text in them (it needs `rg`). Hidden files
 are looked at only while they are shown. It stops at 10 000. Escape goes back to the folder. From Recent and the Trash it
-searches Home. The Location column says where each thing is from the folder searched (`.` is that folder itself); a
+searches Home. The Location column says where each thing is from the folder searched (that folder itself by its name); a
 path too long for the column is cut at its start. Recent and the Trash say the whole path, from `~` on. Folders and
 files that could not be read are counted in the status row ("2 folders and 1 file could not be read"), by a search
 for names as by one for contents, and under "No names or files contain …" when nothing was found. A new search is
@@ -411,10 +430,17 @@ folders from the install on.
 
 ## What is yours to do
 
-- **Install it**: `make install-file-explorer` and `make install-wm` at the repository's root, then Super+Shift+C, which
-  reloads sway's config, for the key.
-- After the first install the session bus has to read the new service file: log in again, or run
-  `busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig`.
+- **Install it**: `make install` at the repository's root, then log in again. Not `make install-file-explorer` alone:
+  this work also repaired the library that the other programs share, and each has the repair only once it is built and
+  started anew (see the table under **Other programs**). Logging in again also has the session bus read the new
+  service file, and sway its config, for the key.
+- **To give it up again.** Do not only delete the program: the service file would go on hiding the one of Nautilus or
+  Dolphin, and "Show in folder" would do nothing in any session. For "Show in folder" alone, delete
+  `~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service` and have the bus read its configuration again:
+  `busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig`, or log in again.
+  To remove everything, do that, and also `cargo uninstall --root ~/.local file-explorer`, delete
+  `~/.local/share/applications/me.olenik.file-explorer.desktop`, and take the `inode/directory` line out of
+  `~/.config/rustop-mimeapps.list`. The key in `wm/sway/config` then starts nothing.
 - **In other sessions** (KDE, plain sway) folders keep opening in their file manager. To change that everywhere:
   `xdg-mime default me.olenik.file-explorer.desktop inode/directory`. "Show in folder" goes to Files in every session
   from the install on, unless another file manager is running and has the name.
@@ -433,19 +459,25 @@ Everything here was tried on an off-screen sway, never on the live desktop. **St
 - Dolphin or Nautilus reading a Trash that Files wrote, and the other way round;
 - a scaled screen, a touchpad, a mouse's side buttons, a keyboard layout without Latin letters.
 
-**Other programs**, for whoever works on them next. This work changed two of them through the shared library, and
-left two as they were:
+**Other programs**, for whoever works on them next. What this work changed in the shared library (`rustop-common`), and
+which programs have it once they are installed and started anew:
 
-- **The notification daemon** now reads a notification's icon through the shared loader (`rustop_common::icons::load`),
-  as every program reads its icons. Its own copy had no limit of size, read what is no plain file (a program that
-  named a pipe as its icon held the thread for ever) and followed the links inside an SVG. Now: plain files of at most
-  64 MiB, a PNG of at most 64 megapixels (so a whole screenshot still is an icon), no packed SVG. Its PNG icons are
-  scaled with the bilinear filter of every program's icons, where its own copy used bicubic.
+| Changed | Programs | What is different |
+|---|---|---|
+| `write_atomic` | dialog, fantical, file-preview, statusbar, system-settings, themed, weather, woodhouse | The same result. The temporary name has a counter, so two writes at once no longer fail |
+| `icons::load`, `is_svg` | statusbar (icons and tray), volume-panel, woodhouse, notifications, dialog's pictures | A file of at most 64 MiB, a PNG of at most 64 megapixels; an SVG follows no `href` and is not unpacked if it is gzip; `.SVG` is an SVG too |
+| `app_dirs`, `icon_roots` | statusbar, volume-panel, notifications, dialog, woodhouse | Every folder of `XDG_DATA_DIRS` is looked in, and `/usr/share` always |
+| `places::NETWORK` | The file picker, so every file dialog | smb3, rclone, davfs, 9p and ceph mounts are listed as devices |
+| `portal::choose_folder` | file-preview | It ends when the portal goes away, and each call has 25 seconds |
+
+- **The notification daemon** reads a notification's icon through the shared loader now. Its own copy had no limit of
+  size, read what is no plain file (a program that named a pipe as its icon held the thread for ever) and followed the
+  links inside an SVG. Its PNG icons are scaled with the bilinear filter of every program's icons, where its own copy
+  used bicubic.
 - **The launcher** (woodhouse) lost its own check of an icon (at most 4096 px a side, a file of at most 4 MiB): the
   shared loader's limits hold there now, and a PNG is refused by what its header claims before anything is set aside
-  for it. A packed SVG (`.svgz`) is no icon any more.
-- In all of them an SVG is one by its ending in whatever capitals (`LOGO.SVG`); file-preview lists and sizes such a
-  file as the SVG it is.
+  for it. A gzip file that is *named* `.svg` was unpacked and is no icon any more (one named `.svgz` never was one).
+- file-preview lists and sizes `LOGO.SVG` as the SVG it is.
 - **Not changed: file-preview and the shared file picker** (rustop-dialog's, `dialog::picture` in `rustop-common`)
   still draw an SVG that the user merely looks at inside their own process, without a limit of time. Only Files
   draws one in a child that is ended after ten seconds. A hostile SVG shown in either holds its worker for as long as
@@ -482,8 +514,10 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
 - A folder of links that lead to each other in a circle (`w` to `x`, `x` to `w`), merged over a folder that has a file
   `w`, replaces that file if you answer Replace, and the two links then lead to each other there as they did where they
   came from: each is judged as it is put, against what is there then, and the second comes where nothing was.
-- A hostile SVG costs its ten seconds once, and the thumbnails behind it wait that long; it is then remembered as one
-  without a thumbnail. An installed thumbnailer is never asked for an SVG, nor for a packed one (`.svgz`): an SVG is
+- In Quick Look, too, the next item waits until a hostile SVG is given up.
+- A hostile SVG costs its ten seconds (of processor time: up to twenty on a busy machine) once, and the thumbnails behind it wait that long; it is then remembered as one
+  without a thumbnail. What a busy machine did not get done in time is not remembered so, and is tried again the next
+  time the window is opened; nor is a file whose thumbnailer never ends. An installed thumbnailer is never asked for an SVG, nor for a packed one (`.svgz`): an SVG is
   drawn here or not at all. So a packed one has its type's icon (unpacked, it could be of any size), and so has one
   that is SVG by what is in it but not by its name (`.svg`, in whatever capitals).
 - A name changed only in its capitals, where both are one name (FAT, exFAT, a folder that folds them), goes by way of a
@@ -508,6 +542,17 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
   another name, a file that only differs in them from one the job brought gets a second name without a question too.
 - A name that is not valid text can be used like any other, but editing it, or copying its path, makes the unreadable
   letters `�`.
+- A folder whose copy is cancelled is left open to you alone (mode 0700), with what was copied into it.
+- After a folder is moved to the Trash its size is added up, for other programs; on a huge one Pause and Cancel wait for that.
+- What is deleted is not held back for a job that puts things **into** it: delete a folder that something is being moved
+  into, and what has arrived there goes with it; the rest stays where it was. Nor for what another program takes: a
+  drag out of the Trash into one, or another window's copy of something outside the Trash. Two jobs at one thing (two
+  restores of one item, a copy and a restore) lose nothing, but what they take can end up in two places.
+- A job that hangs on a dead mount never ends, also when it is cancelled, and until then what it copies can't be deleted,
+  nor the Trash emptied if it takes something out of one. Closing the window ends it.
+- Something renamed or moved within its file system while a job still copies it is not known for the same thing by its
+  new path, and can be deleted under the job.
+- "The same thing" is told by its path there: reached by a link or a second mount, it is not known for it.
 - An undo that is cancelled part-way cannot be gone on with, except one of a rename.
 - New folder with selection is two operations, and is undone in two: the first Undo puts the items back where they
   were, the second takes the folder away.
@@ -521,7 +566,8 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
 
 *What the window knows*
 
-- A folder whose parent is renamed is not told; F5 reads it again. Other volumes' trashes are looked at when the window
+- A folder whose parent is renamed is not told, nor one that is deleted while a program holds it open, nor
+  a change in the instant between reading a folder and beginning to watch it; F5 reads it again. Other volumes' trashes are looked at when the window
   gets the focus or a job ends.
 - In a search's results, a thing renamed together with the folder it is in is missing until F5. Nothing new is added to
   results.
@@ -532,8 +578,7 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
   the next items in Quick Look until it is opened again, the Trash's count and Empty Trash if a volume's Trash is
   there, the bookmarks and templates, and what search results and Recent hear of later jobs. Sixteen such folders
   asked for at once keep the next from being read ("Too many folders do not answer"), and each time a dead folder is
-  asked again one more of the sixteen is taken until one answers: six for a folder at the most, unless you press F5
-  again and again. With sixteen files on dead mounts being opened, a seventeenth is said not to answer though it only
+  asked again one more of the sixteen is taken until one answers: six for one folder at the most. With sixteen files on dead mounts being opened, a seventeenth is said not to answer though it only
   waits.
 - What is dropped on Bookmarks from a folder that does not answer is not bookmarked, and nothing says so.
 - Keys typed for a name are dropped (see "Typing ahead for a name") also where you had seen what happened: within a
@@ -560,6 +605,8 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
 - Properties asked of tens of thousands of files goes on looking for their application after it is closed, and a menu
   opened on as many goes on looking at their types.
 - Only the first seat's pointer can drag.
+- A folder can be shown twice if the window that was open stood still for more than four seconds just as another launch
+  handed it over: that launch then shows it in a window of its own, and the first shows it too once it goes on.
 - If another file manager was running when this one started, "Show in folder" stays that one's, and works again only once
   this window is opened anew.
 - In Quick Look, rows of rare wide letters may be cut off. The frame it shows of a small video is blurred: the
@@ -569,7 +616,7 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
 
 Measured on this machine, off screen: see the section "Task 20: Sizes, speed, memory, the manual" of
 [the ledger](docs/superpowers/plans/2026-12-31-file-explorer-ledger.md). Bounds: 96 MiB of thumbnails, 100 places of history a
-tab, 50 undos, 10 closed tabs, 10 000 found files. Idle it uses no CPU.
+tab, 50 undos, 50 closed tabs, 10 000 found files. Idle it uses no CPU.
 
 ## Working on it
 

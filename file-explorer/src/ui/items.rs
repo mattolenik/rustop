@@ -89,6 +89,30 @@ pub fn set_single_click(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(single_click_id(), on));
 }
 
+fn by_keyboard_id() -> Id {
+    Id::unique("file-explorer used by the keyboard")
+}
+
+/// Whether a button is down in the window. Once the pointer has left it, its release may never be told: egui goes on
+/// taking the button for down until the next click.
+pub fn held(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.pointer.any_down() && i.pointer.has_pointer())
+}
+
+/// Once a frame, before and after what it draws: `chosen`: the focus or the selection was changed in it, and not by the
+/// pointer. From then on nothing lights up under a pointer that only rests there, until it moves (`lights`).
+pub fn follow_hand(ctx: &egui::Context, chosen: bool) {
+    let moved = held(ctx) || ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_released());
+    if moved || chosen {
+        ctx.data_mut(|d| d.insert_temp(by_keyboard_id(), !moved));
+    }
+}
+
+/// Whether what is under the pointer lights up in a view: for every view the one place that says so.
+pub fn lights(ctx: &egui::Context) -> bool {
+    !ctx.data(|d| d.get_temp(by_keyboard_id())).unwrap_or(false)
+}
+
 fn menu_id() -> Id {
     Id::unique("file-explorer context menu")
 }
@@ -104,7 +128,9 @@ pub fn rows(ui: &mut egui::Ui, area: egui::ScrollArea, id: Id, height: f32, pane
     let area = if to == Scroll::Top { area.vertical_scroll_offset(0.0) } else { area };
     let rows = area.auto_shrink(false).show_rows(ui, height, pane.rows().len() + spare, |ui, range| {
         let all = ui.max_rect();
-        let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(all.width(), height));
+        // (A list keeps the scroll handle its room also without one: its columns stay where they are from folder to folder.)
+        let width = if across.is_none() { space.width() - super::menu::GUTTER } else { all.width() };
+        let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(width, height));
         if to == Scroll::Focus
             && let Some(n) = pane.focused().and_then(|i| pane.rows().iter().position(|row| *row == Row::Item(i)))
         {
@@ -380,10 +406,9 @@ fn nothing(pane: &Pane) -> Option<(String, bool)> {
     if pane.loading() {
         return match pane.waited() {
             waited if waited < SLOW => None,
-            _ if pane.silent() => {
-                let silent = if pane.given_up { "This folder does not answer, and is not asked again: Reload asks it" } else { "This folder does not answer" };
-                Some((if pane.crowded_out { "Too many folders do not answer: this one waits for them" } else { silent }.into(), true))
-            }
+            _ if pane.silent() && pane.crowded_out => Some(("Too many folders do not answer: this one waits for them".into(), true)),
+            _ if pane.silent() && pane.slow() => Some(("This folder is slow to answer".into(), false)),
+            _ if pane.silent() => Some(("This folder does not answer. Reload (F5) asks it again.".into(), true)),
             _ => Some(("Reading this folder…".into(), false)),
         };
     }
@@ -393,7 +418,8 @@ fn nothing(pane: &Pane) -> Option<(String, bool)> {
         Place::Search { text, .. } => format!("No names or files contain “{text}”"),
         Place::Recent => "No recent files".into(),
         // (There may be broken things in it, which the strip over it tells of.)
-        Place::Trash => "Nothing to restore".into(),
+        Place::Trash if pane.leftovers => "Nothing to restore".into(),
+        Place::Trash => "The Trash is empty".into(),
         Place::Folder(_) => "Empty folder".into(),
     };
     Some((text, false))
@@ -407,6 +433,7 @@ fn band(ui: &egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane, space: &eg
     if space.drag_started_by(PointerButton::Primary)
         && let Some(from) = ui.input(|i| i.pointer.press_origin())
     {
+        pane.band_end(); // one that was cut off, its view having gone from under the button, is over
         ui.data_mut(|d| d.insert_temp(id, Band { from: from - area.origin, add }));
         changed = pane.band([], add);
     }
@@ -1053,9 +1080,9 @@ mod tests {
         pane.asked -= SLOW;
         assert_eq!(said(&pane), quiet("Reading this folder…"));
         pane.asked -= crate::ui::SILENT;
-        assert_eq!(said(&pane), Some(("This folder does not answer".into(), true)));
-        pane.given_up = true;
-        assert_eq!(said(&pane), Some(("This folder does not answer, and is not asked again: Reload asks it".into(), true)));
+        assert_eq!(said(&pane), quiet("This folder is slow to answer"));
+        pane.asked -= crate::ui::DEAD - crate::ui::SILENT;
+        assert_eq!(said(&pane), Some(("This folder does not answer. Reload (F5) asks it again.".into(), true)));
         pane.crowded_out = true;
         assert_eq!(said(&pane), Some(("Too many folders do not answer: this one waits for them".into(), true)));
         pane.loaded(&place, Ok(Vec::new()));
@@ -1068,7 +1095,7 @@ mod tests {
         // What failed is said as that, with the reason and without the system's number.
         pane.loaded(&place, Err("Permission denied (os error 13)".into()));
         assert_eq!(said(&pane), Some(("“d” can't be read: permission denied".into(), true)));
-        for (place, want) in [(Place::Recent, "No recent files"), (Place::Trash, "Nothing to restore"), (Place::Search { root: "/d".into(), text: "x".into(), contents: false }, "No names contain “x”")] {
+        for (place, want) in [(Place::Recent, "No recent files"), (Place::Trash, "The Trash is empty"), (Place::Search { root: "/d".into(), text: "x".into(), contents: false }, "No names contain “x”")] {
             let mut pane = Pane::new(place.clone());
             if matches!(place, Place::Search { .. }) {
                 assert_eq!(said(&pane), quiet("Searching…"), "before anything is found");

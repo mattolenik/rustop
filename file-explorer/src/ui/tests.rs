@@ -31,6 +31,8 @@ struct Window {
     copied: Option<String>,
     /// What a screen reader was told of in it: what it is called, and where it is.
     labels: Vec<(String, Rect)>,
+    /// What it painted.
+    shapes: Vec<egui::Shape>,
     // After `app`, which writes its state when it goes.
     _dir: Dir,
 }
@@ -71,7 +73,7 @@ impl Window {
         // (Its Trash is `Trash` in `dir`: `trash::Roots::of`.)
         let app = App::with(egui::Context::default(), roots, dir.join("cache"), launch);
         app.ctx.enable_accesskit();
-        let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), focused: true, asked: Vec::new(), copied: None, labels: Vec::new(), _dir: Dir(dir) };
+        let mut window = Window { app, home, time: 0.0, size: vec2(900.0, 500.0), focused: true, asked: Vec::new(), copied: None, labels: Vec::new(), shapes: Vec::new(), _dir: Dir(dir) };
         window.settle();
         window
     }
@@ -111,6 +113,11 @@ impl Window {
         eframe::App::raw_input_hook(app, &ctx, &mut input); // a drag's release, and where it is
         let mut out = ctx.run_ui(input, |ui| app.frame(ui));
         out.textures_delta.clear(); // epaint insists they are handled
+        self.shapes.clear();
+        let mut painted: Vec<egui::Shape> = std::mem::take(&mut out.shapes).into_iter().map(|clipped| clipped.shape).collect();
+        while let Some(shape) = painted.pop() {
+            if let egui::Shape::Vec(inner) = shape { painted.extend(inner) } else { self.shapes.push(shape) }
+        }
         self.copied = out.platform_output.commands.iter().find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None });
         let nodes = out.platform_output.accesskit_update.map(|update| update.nodes).unwrap_or_default();
         let label = |node: &egui::accesskit::Node| {
@@ -1122,7 +1129,7 @@ fn the_icon_view() {
 fn a_held_divider_brings_no_column_back() {
     let mut w = Window::new("held", &["sub"]);
     w.press(NONE, Key::F9);
-    w.size.x = 546.0; // 538 for a row, 22 short of Kind
+    w.size.x = 554.0; // 538 for a row, beside the handle's room, 22 short of Kind
     assert_eq!(headers(&mut w), ["Name", "Size", "Modified"]);
     for (title, back) in [("Size", false), ("Modified", true)] {
         w.app.state.columns.clear();
@@ -1466,6 +1473,17 @@ fn quick_look_covers_the_window_and_goes_to_the_neighbours() {
     fs::write(w.home.join("sub/p.png"), "no picture now").unwrap();
     w.wait(|app| app.tabs.pane().entries()[2].size == 14);
     look(&mut w, |look| matches!(look, Look::Nothing(Some(_))));
+    // Where nothing scrolls ↑ and ↓ go on as well: on the picture, and on a text that fits; a longer one they scroll.
+    w.press(NONE, Key::ArrowUp);
+    look(&mut w, |look| matches!(look, Look::Text(..)));
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(w.shown().1, ["p.png"]);
+    w.press(NONE, Key::ArrowUp);
+    fs::write(w.home.join("sub/f.txt"), "line\n".repeat(500)).unwrap();
+    look(&mut w, |look| matches!(look, Look::Text(text, _) if text.len() > 2000));
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(w.shown().1, ["f.txt"]);
+    w.press(NONE, Key::ArrowRight);
     // No other key gets through, and the window under it is not to be clicked.
     w.press(NONE, Key::Backspace);
     w.press(CTRL, Key::A);
@@ -1543,6 +1561,42 @@ fn a_column_left_before_it_was_read_is_read() {
         w.run(Cmd::Go(Place::Folder(w.home.join("sub/deep"))));
         columns(&mut w);
     }
+}
+
+#[test]
+fn a_column_left_while_its_change_was_still_to_be_read_has_the_change() {
+    // What `other` has is read at once, and told only once `closed` in `busy` is gone.
+    fn held(req: Req, roots: &Roots) -> Vec<Reply> {
+        let waits = matches!(&req, Req::List(_, Place::Folder(dir), _) if dir.ends_with("other"));
+        let said = worker::answer(req, roots);
+        while waits && roots.home.join("busy/closed").exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        said
+    }
+    let mut w = Window::new("left-changed", &["sub/deep"]);
+    let (busy, other) = (w.home.join("busy"), Place::Folder(w.home.join("sub/other")));
+    fs::create_dir(&busy).unwrap();
+    fs::create_dir(other.folder().unwrap()).unwrap();
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), held);
+    w.run(Cmd::Go(other.clone()));
+    w.press(CTRL, Key::Num3);
+    columns(&mut w);
+    // The column with the focus is read again, and changes once more while that is under way: that waits. Then it is left.
+    fs::write(busy.join("closed"), "").unwrap();
+    let id = w.app.tabs.pane().id();
+    w.app.list(|pane| pane.id() == id);
+    std::thread::sleep(Duration::from_millis(50));
+    fs::write(other.folder().unwrap().join("new"), "").unwrap();
+    // (Told by the watcher, which says it once.)
+    for _ in 0..100 {
+        w.app.receive();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    w.app.run(Cmd::Up);
+    assert_eq!(w.app.tabs.pane().place(), &Place::Folder(w.home.join("sub")));
+    fs::remove_file(busy.join("closed")).unwrap();
+    w.wait(|app| app.tabs.pane().all().any(|pane| pane.place() == &other && pane.entries().len() == 1));
 }
 
 #[test]
@@ -1625,15 +1679,15 @@ fn a_folder_that_gives_no_answer_says_so_and_holds_up_no_other() {
     let mut w = Window::new("silent", &["sub"]);
     (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), hangs);
     fs::create_dir(w.home.join("hangs")).unwrap();
-    let long_ago = || Instant::now().checked_sub(SILENT);
+    let long_ago = || Instant::now().checked_sub(DEAD);
     let dead = Place::Folder(w.home.join("hangs"));
     w.app.run(Cmd::OpenTab(dead.clone()));
-    assert!(w.find("This folder does not answer").is_none());
+    assert!(w.find("This folder does not answer. Reload (F5) asks it again.").is_none());
     w.app.tabs.pane_mut().unanswered = long_ago();
-    assert!(w.find("This folder does not answer").is_some());
+    assert!(w.find("This folder does not answer. Reload (F5) asks it again.").is_some());
     // Asked again, also when a job has ended, it says so still.
     w.app.run(Cmd::Reload);
-    assert!(w.find("This folder does not answer").is_some());
+    assert!(w.find("This folder does not answer. Reload (F5) asks it again.").is_some());
     // Every other place is read as ever, the Trash too.
     for place in [Place::Folder(w.home.join("sub/deep")), Place::Trash, Place::Folder(w.home.clone())] {
         w.run(Cmd::Go(place));

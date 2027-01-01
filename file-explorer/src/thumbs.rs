@@ -1,10 +1,12 @@
 //! Thumbnails by the freedesktop standard: the cache that all programs share, read and written;
 //! pictures scaled here, and other types drawn by the installed thumbnailers, on a thread.
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufReader, Write};
+use std::panic::AssertUnwindSafe;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -21,7 +23,7 @@ use crate::settings::Settings;
 use crate::{apps, svg, volumes};
 
 /// How long a thumbnailer may take.
-const LIMIT: Duration = svg::LIMIT;
+const LIMIT: Duration = if cfg!(test) { Duration::from_secs(3) } else { Duration::from_secs(10) };
 /// What the file that a thumbnailer is to write is called, before a number and `.png`; and how old one is that was
 /// left behind: its window was closed, or the program killed, while the thumbnailer ran.
 const TEMP: &str = ".rustop-file-explorer-";
@@ -320,25 +322,35 @@ impl Maker {
         let px = job.size.pixels();
         // A picture that makes the decoder panic must not cost the others theirs.
         // (An SVG is drawn by a child, which can do worse than panic.)
-        let load = |path: &Path| std::panic::catch_unwind(|| svg::load(path, px).ok()).ok().flatten();
-        let image = ours.then(|| load(&job.path)).flatten().or_else(|| self.run(by?, &job.path, px, load));
+        // What was not started, or was stopped while it was still at it, on a busy machine say, tells nothing of the file.
+        let unsure = Cell::new(false);
+        let drawn = |path: &Path| svg::load(path, px).inspect_err(|e| unsure.set(unsure.get() || e == svg::UNSURE)).ok();
+        let load = |path: &Path| std::panic::catch_unwind(AssertUnwindSafe(|| drawn(path))).ok().flatten();
+        let image = ours.then(|| load(&job.path)).flatten().or_else(|| self.run(by?, &job.path, px, load, &unsure));
         // If it was written to meanwhile, this is of neither.
         if fs::metadata(&real).is_ok_and(|now| (now.mtime(), now.len()) == (facts.mtime(), facts.len())) {
             // Without a cache it is made again the next time.
             let _ = match &image {
                 Some(image) => write(&file, image, &meta),
+                None if unsure.get() => Ok(()),
                 None => write(&failed, &ColorImage::filled([1, 1], Color32::TRANSPARENT), &meta),
             };
         }
         image
     }
 
-    fn run(&self, by: &Thumbnailer, input: &Path, px: u32, load: impl Fn(&Path) -> Option<ColorImage>) -> Option<ColorImage> {
+    fn run(&self, by: &Thumbnailer, input: &Path, px: u32, load: impl Fn(&Path) -> Option<ColorImage>, unsure: &Cell<bool>) -> Option<ColorImage> {
         let folder = self.cache.join("thumbnails");
         make_folder(&folder).ok()?;
         let output = folder.join(format!("{TEMP}{}.png", unique()));
         // (Tied to this thread: a thumbnailer whose window is gone draws for nobody.)
-        let done = rustop_common::run_tied(&command(by, input, &output, px), LIMIT);
+        let argv = command(by, input, &output, px);
+        let done = rustop_common::run_tied(&argv, LIMIT);
+        if let Err(why) = &done {
+            // (Not started, it has the system's words, with their number, which a thumbnailer's own have not.)
+            let unstarted = argv.first().is_some_and(|name| why.starts_with(&format!("{}: ", name.display()))) && why.contains("(os error ");
+            unsure.set(why == "timed out" || unstarted);
+        }
         let image = done.ok().and_then(|_| load(&output));
         let _ = fs::remove_file(&output);
         image
@@ -390,7 +402,7 @@ fn serve(shared: &Shared, ctx: &egui::Context, maker: &Maker) {
         };
         queue.doing = Some(job.clone());
         drop(queue);
-        let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| maker.make(&job))).unwrap_or_default();
+        let image = std::panic::catch_unwind(AssertUnwindSafe(|| maker.make(&job))).unwrap_or_default();
         let mut queue = lock(shared);
         queue.jobs.retain(|other| *other != job); // two panes may show it
         queue.doing = None;
@@ -696,7 +708,7 @@ mod tests {
         let good = t.file("good.svg", &svg(r#"<rect width="64" height="32" fill="red"/>"#));
         let begun = std::time::Instant::now();
         assert!(maker.make(&job(never.clone(), "image/svg+xml")).is_none());
-        assert!(begun.elapsed() < LIMIT + Duration::from_secs(5), "{:?}", begun.elapsed());
+        assert!(begun.elapsed() < svg::WAIT + Duration::from_secs(5), "{:?}", begun.elapsed());
         // It is remembered, and not drawn again for as long as it is that file.
         let again = std::time::Instant::now();
         assert!(fail_file(&maker.cache, &uri(&never)).exists() && maker.make(&job(never, "image/svg+xml")).is_none());
@@ -711,6 +723,25 @@ mod tests {
         let packed = t.file("packed.svgz", "\u{1f}");
         assert!(maker.make(&job(packed, "image/svg+xml-compressed")).is_none());
         assert!(installed(&maker.thumbnailers[0]) && !t.0.join("ran").exists(), "the thumbnailer was asked");
+    }
+
+    #[test]
+    fn what_was_not_tried_to_its_end_is_tried_again() {
+        let t = dir("unsure");
+        let program = |name: &str, text: &str| {
+            let path = t.0.join(name);
+            fs::write(&path, text).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            Thumbnailer { mimes: vec![format!("x/{name}")], exec: format!("'{}' %i %o", path.display()), try_exec: None }
+        };
+        // One that is stopped for its time, one that the system does not start, and one that has a word of its own to say.
+        let thumbnailers = vec![program("late", "#!/bin/sh\nexec sleep 30\n"), program("unstarted", "#!/no/such/interpreter\n"), program("says", "#!/bin/sh\necho \"$0: no picture in it\" >&2\nexit 1\n")];
+        let maker = Maker { cache: t.0.join("cache"), limit: 1 << 20, thumbnailers };
+        for (kind, failed) in [("late", false), ("unstarted", false), ("says", true)] {
+            let file = t.file(format!("a.{kind}"), "x");
+            assert!(maker.make(&job(file.clone(), &format!("x/{kind}"))).is_none());
+            assert_eq!(fail_file(&maker.cache, &uri(&file)).exists(), failed, "{kind}");
+        }
     }
 
     #[test]

@@ -13,6 +13,7 @@ use rustop_common::{MARGIN, cur};
 use super::App;
 use super::sheets::{Confirm, Then};
 use crate::names;
+pub use crate::names::shown;
 use crate::pane::last_choice;
 use crate::ops::{self, Answer, Done, Env, Job, Op, Progress, Question};
 use crate::place::Place;
@@ -53,8 +54,10 @@ pub struct Row {
     pub(super) job: Job,
     whose: Whose,
     /// What is said of it once it is done: "Copied 3 items"; and if none of it was: "Nothing was copied".
-    pub(super) past: String,
+    past: String,
     undone: String,
+    /// Why it did that and not something else, said after it.
+    pub(super) why: String,
     /// It moves things to the Trash, which an undo says if it could not.
     trashes: bool,
     /// It puts things at a place, so with nothing there it did nothing.
@@ -79,8 +82,8 @@ pub struct Row {
     outdated: bool,
     /// It moves what was cut, which is these: when it ends, the clipboard is left with those still in their place.
     pub(super) cut: Option<Vec<PathBuf>>,
-    /// What it takes from its place, and where to: `Op::takes`.
-    takes: Vec<(PathBuf, Option<PathBuf>)>,
+    /// What it does: what may not begin while it runs is told by that, and at its end what it took from its place.
+    op: Op,
     /// These go into the folder it makes, as another job.
     pub(super) fill: Vec<PathBuf>,
     /// The folder it fills, whose name is typed once it has ended.
@@ -110,18 +113,28 @@ fn done_title(past: &str, makes: bool, made: usize) -> String {
     }
 }
 
+/// What it did, and under which name the one thing is there, if that is not the name it had: what it was called with
+/// "Keep both", a duplicate's, a link's.
+fn past(row: &Row, done: &Done) -> String {
+    let named = match (&done.made[..], row.op.one()) {
+        // (A rename says the name that was asked for.)
+        ([made], Some(was)) if made.file_name() != Some(was) && !row.past.ends_with(&format!("to “{}”", shown(made))) => format!(" as “{}”", shown(made)),
+        _ => String::new(),
+    };
+    let why = if row.why.is_empty() { String::new() } else { format!(", {}", row.why) };
+    format!("{}{named}{why}", row.past)
+}
+
 /// What the row of a job that ended with things left out calls it. None of it done is never called done: as the
 /// status row has it (`news`).
 fn ended_title(row: &Row, done: &Done) -> String {
+    if done.cancelled {
+        return format!("{} was cancelled", row.job.title);
+    }
     if row.counts && done.did == done.deleted || row.makes && !row.each && done.made.is_empty() {
         return row.undone.clone();
     }
-    done_title(&row.past, row.each, done.made.len())
-}
-
-/// A name on one line, whatever is in it.
-pub fn shown(path: &Path) -> String {
-    names::one_line(path.file_name().unwrap_or(path.as_os_str()))
+    done_title(&past(row, done), row.each, done.made.len())
 }
 
 /// A line of what a job left out: "“a.txt”: permission denied".
@@ -152,6 +165,11 @@ impl App {
         if self.closing {
             return 0;
         }
+        // Here every job begins, also one whose question was answered long after it was asked.
+        if let Some(why) = self.must_wait(&op) {
+            self.say(why);
+            return 0;
+        }
         if whose == Whose::New {
             self.redo.clear();
             // Nor does an undo that still runs put anything there when it ends.
@@ -166,6 +184,14 @@ impl App {
         let id = row.job.id;
         self.jobs.push(row);
         id
+    }
+
+    /// Why `op` may not begin yet: nothing is deleted for good that a running job, paused or asking too, still takes
+    /// elsewhere, nor is anything taken from under one that deletes it.
+    // shortcut: by the paths alone, so one thing reached by two paths is not known for it, nor what another window deletes outside the Trash (there see `trash::busy`); compare inodes on the job's thread if that is ever met.
+    pub(super) fn must_wait(&self, op: &Op) -> Option<String> {
+        let holds = trash::holds(&self.trash_home);
+        self.jobs.iter().filter(|row| row.ended.is_none()).find_map(|row| op.waits_for(&row.op, &row.job.title, &holds))
     }
 
     /// How many jobs have not ended.
@@ -190,6 +216,11 @@ impl App {
         // Nothing begins while the window waits to close: the operation stays where it is.
         if self.closing {
             return;
+        }
+        // What has to wait stays where it is, too.
+        let next = if whose == Whose::Undo { self.undo.last() } else { self.redo.last() };
+        if let Some(why) = next.and_then(|op| self.must_wait(op)) {
+            return self.say(why);
         }
         let (stack, nothing) = if whose == Whose::Undo { (&mut self.undo, "Nothing to undo") } else { (&mut self.redo, "Nothing to redo") };
         match stack.pop() {
@@ -310,12 +341,12 @@ impl App {
         // A search and Recent are watched by nothing: what became of the things it took from their places, or put
         // back there, is looked at for them. Where a move really put each is in what undoes it.
         if self.tabs.panes_mut().any(|pane| matches!(pane.place(), Place::Search { .. } | Place::Recent)) {
-            let mut touched = std::mem::take(&mut self.jobs[i].takes);
+            let mut touched = self.jobs[i].op.takes();
             if let Some(Op::Rename(back)) = &done.inverse {
                 // What it made can have the path that another had: it is told of only as what went there.
                 touched.extend(went(back));
             } else {
-                if let Some(Op::Move(back)) = &done.inverse {
+                if let Some(Op::Move(back) | Op::MoveBack { pairs: back, .. }) = &done.inverse {
                     touched.extend(back.iter().map(|(now, was)| (was.clone(), Some(now.clone()))));
                 }
                 touched.extend(done.made.iter().map(|path| (path.clone(), None)));
@@ -323,8 +354,9 @@ impl App {
             self.ask(Req::Became(touched));
         }
         let row = &mut self.jobs[i];
-        // Cancelled or refused before it did anything, an undo is still to be undone, and a redo to be done again.
-        let nothing = done.inverse.is_none() && done.made.is_empty() && done.replaced == 0 && done.skipped.is_empty();
+        // Cancelled or refused before it did anything, an undo is still to be undone, and a redo to be done again. Not
+        // one of which all was skipped: that gives it up, and it would be in the way of every undo before it.
+        let nothing = done.inverse.is_none() && done.made.is_empty() && done.replaced == 0;
         let given_up = (done.cancelled || done.refused.is_some()) && nothing;
         let news = news(row, &done, given_up);
         if worth_notifying(row.started.elapsed(), focused)
@@ -472,20 +504,29 @@ fn news(row: &Row, done: &Done, given_up: bool) -> Option<String> {
             }
             return Some(text);
         }
-        (false, _) => format!("{who}{}", row.past),
+        (false, whose) => match (whose, past(row, done)) {
+            (Whose::New, past) => past,
+            // What it did, as what was undone: "Undone: moved “a.txt”".
+            (whose, past) => format!("{}{}{}", if whose == Whose::Undo { "Undone: " } else { "Redone: " }, past[..1].to_lowercase(), &past[1..]),
+        },
     };
     if done.replaced > 0 {
         text += &format!(" · {} replaced, which Undo does not bring back", count(done.replaced));
     }
-    if done.kept > 0 {
+    // (Of one thing its name is said.)
+    if done.kept > 0 && row.op.one().is_none() {
         text += &format!(" · {} kept under another name", count(done.kept));
     }
     // (In the Trash they will be looked for.)
     if done.deleted > 0 {
         text += &format!(" · {} deleted for good", count(done.deleted));
     }
-    if !done.skipped.is_empty() {
-        text += &format!(" · {} left out", count(done.skipped.len()));
+    let in_part = done.skipped.iter().filter(|(_, why)| why == trash::IN_PART).count();
+    if in_part > 0 {
+        text += &format!(" · {} deleted for good in part", count(in_part));
+    }
+    if done.skipped.len() > in_part {
+        text += &format!(" · {} left out", count(done.skipped.len() - in_part));
     }
     Some(text)
 }
@@ -546,17 +587,16 @@ impl Row {
     /// The row of `op`, which `start` runs as a job.
     fn of(op: Op, whose: Whose, again: Option<(Op, usize)>, start: impl FnOnce(Op) -> Job) -> Row {
         let (past, undone, trashes) = (op.past(), op.undone(), matches!(op, Op::Trash(_)));
-        let each = matches!(op, Op::Copy(_) | Op::Move(_) | Op::Link(_) | Op::Restore(_) | Op::CopyOut(_));
+        let each = matches!(op, Op::Copy(_) | Op::Move(_) | Op::MoveBack { .. } | Op::Link(_) | Op::Restore(_) | Op::CopyOut(_));
         let makes = each || matches!(op, Op::Compress { .. } | Op::Extract { .. });
         let counts = matches!(op, Op::Trash(_) | Op::Delete(_) | Op::DeleteTrashed(_) | Op::EmptyTrash(_) | Op::Chmod(_));
-        let takes = op.takes();
         let into = match &op {
-            Op::Copy(pairs) | Op::Move(pairs) | Op::Link(pairs) => pairs.first().filter(|(from, to)| from.parent() != to.parent()).and_then(|(_, to)| to.parent()).map(shown),
+            Op::Copy(pairs) | Op::Move(pairs) | Op::MoveBack { pairs, .. } | Op::Link(pairs) => pairs.first().filter(|(from, to)| from.parent() != to.parent()).and_then(|(_, to)| to.parent()).map(shown),
             Op::CopyOut(items) => items.first().and_then(|item| item.original.parent()).map(shown),
             _ => None,
         };
         let makes_in = if let Op::NewFolder(path) | Op::NewFile { path, .. } = &op { path.parent().map(Path::to_owned) } else { None };
-        Row { job: start(op), whose, past, undone, trashes, makes, each, counts, rename: false, makes_in, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None, into, choice: last_choice() }
+        Row { op: op.clone(), job: start(op), whose, past, undone, why: String::new(), trashes, makes, each, counts, rename: false, makes_in, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, fill: Vec::new(), filled: None, into, choice: last_choice() }
     }
 
     /// It runs, and what it makes is then given a name by the user.
@@ -731,12 +771,14 @@ mod tests {
         assert_eq!(title(Op::Trash(paths(&three)), Done { skipped: left_out(3), ..Done::default() }), "Nothing was moved to Trash");
         assert_eq!(title(Op::Trash(paths(&three)), Done { did: 1, deleted: 1, skipped: left_out(2), ..Done::default() }), "Nothing was moved to Trash");
         assert_eq!(title(Op::Delete(paths(&three)), Done { skipped: left_out(3), ..Done::default() }), "Nothing was deleted");
+        // Cancelled, it is called that, whatever was done and left out by then.
+        assert_eq!(title(Op::Copy(ops::into(&paths(&three), "/nonexistent/to".as_ref())), Done { cancelled: true, made: paths(&["a"]), skipped: left_out(1), ..Done::default() }), "Copying 3 items was cancelled");
         assert_eq!(title(Op::EmptyTrash(Vec::new()), Done { skipped: left_out(4), ..Done::default() }), "The Trash was not emptied");
     }
 
     #[test]
     fn a_row_s_words() {
-        let p = |files, files_total, bytes, bytes_total, current: &str| Progress { files, files_total, bytes, bytes_total, current: current.into() };
+        let p = |files, files_total, bytes, bytes_total, current: &str| Progress { files, files_total, bytes, bytes_total, current: current.into(), ..Progress::default() };
         let mb = 1_000_000;
         assert_eq!(line(&p(13, Some(230), 500 * mb, Some(3862 * mb), "/a/big.iso"), Some(82 * mb), None, true), "14 of 230 · big.iso · 82.0 MB/s · 0:41 left");
         assert_eq!(line(&p(13, Some(230), 500 * mb, Some(3862 * mb), "/a/big.iso"), Some(82 * mb), None, false), "14 of 230 · 82.0 MB/s · 0:41 left");
@@ -824,8 +866,18 @@ mod tests {
         assert_eq!(say(Op::NewFolder("/nonexistent/New folder".into()), Done { refused: Some("“New folder” can't be made: permission denied".into()), ..Done::default() }), "“New folder” can't be made: permission denied");
         // Cancelled, and what an undo could not do.
         assert_eq!(say(trash(&three), Done { did: 1, cancelled: true, ..Done::default() }), "Moving 3 items to Trash was cancelled");
+        let in_part = vec![(PathBuf::from("/nonexistent/a"), trash::IN_PART.to_string())];
+        assert_eq!(say(trash(&one), Done { cancelled: true, skipped: in_part.clone(), ..Done::default() }), "Moving “a” to Trash was cancelled · 1 deleted for good in part");
+        assert_eq!(say(trash(&three), Done { did: 1, cancelled: true, skipped: [in_part, left_out(1)].concat(), ..Done::default() }), "Moving 3 items to Trash was cancelled · 1 deleted for good in part · 1 left out");
         let undo = |op: Op, done: Done| said(op, Whose::Undo, done).unwrap_or_default();
-        assert_eq!(undo(trash(&one), Done { did: 1, ..Done::default() }), "Undo: Moved “a” to Trash");
+        assert_eq!(undo(trash(&one), Done { did: 1, ..Done::default() }), "Undone: moved “a” to Trash");
+        assert_eq!(said(Op::Copy(pairs(&three)), Whose::Redo, Done { made: paths(&three), ..Done::default() }).unwrap_or_default(), "Redone: copied 3 items");
+        // One thing by the name it got, and a rename by both.
+        assert_eq!(say(Op::Copy(pairs(&one)), Done { made: paths(&["to/a 2"]), ..Done::default() }), "Copied “a” as “a 2”");
+        assert_eq!(say(Op::Copy(pairs(&one)), Done { made: paths(&["to/a 2"]), kept: 1, ..Done::default() }), "Copied “a” as “a 2”");
+        let renamed = || Op::Move(vec![("/nonexistent/a".into(), "/nonexistent/b".into())]);
+        assert_eq!(say(renamed(), Done { made: paths(&["b"]), ..Done::default() }), "Renamed “a” to “b”");
+        assert_eq!(undo(renamed(), Done { made: paths(&["b"]), ..Done::default() }), "Undone: renamed “a” to “b”");
         assert_eq!(undo(trash(&one), Done { skipped: left_out(1), ..Done::default() }), "Undo could not move “a” to Trash: permission denied");
         assert_eq!(undo(Op::Move(pairs(&three)), Done { made: paths(&one), skipped: left_out(2), ..Done::default() }), "Undo left out “a” and 1 more: permission denied");
     }

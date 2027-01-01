@@ -4,7 +4,7 @@ use crate::pane::{Look, Pane};
 use crate::place::Place;
 
 /// How many closed tabs can be opened again.
-const CLOSED: usize = 10;
+const CLOSED: usize = 50;
 
 pub struct Tab {
     /// One, or two when it is split.
@@ -257,20 +257,20 @@ mod tests {
     }
 
     #[test]
-    fn reopen_brings_back_the_last_ten() {
+    fn reopen_brings_back_the_last_fifty() {
         let mut t = tabs(&["/a"]);
         assert!(!t.reopen());
-        for n in 0..12 {
+        for n in 0..CLOSED + 2 {
             t.open(folder(&format!("/{n}")));
             t.close(1);
         }
         assert!(t.reopen());
-        assert_eq!(shown(&t), "a [11]");
+        assert_eq!(shown(&t), "a [51]");
         let mut again = 1;
         while t.reopen() {
             again += 1;
         }
-        assert_eq!((again, shown(&t)), (CLOSED, "a 11 10 9 8 7 6 5 4 3 [2]".into()));
+        assert_eq!((again, t.pane().place()), (50, &folder("/2")));
     }
 
     #[test]

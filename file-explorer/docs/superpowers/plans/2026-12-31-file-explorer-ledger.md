@@ -1555,3 +1555,59 @@ Looked at off screen (release build, Gruvbox dark and Solarized light, 1100×700
 One failure that is not explained: in the ninth of the first ten whole runs in a row on the final code, the test of the 62 earlier chains failed once. Only the line of its panic was kept, not which chain or why. It did not come back in 30 more whole runs in a row, in 80 runs of the two chain tests alone, or in the root `make test`; the same 62 seeds pass in every hunt. Whoever sees it again: the assertion prints the chain and its steps.
 
 Not checked: the silent place's five readings and its last sentence on a real mount that hangs (its table and the view's test); a touchpad, whose tap may be what puts a press and its release into one frame.
+
+## Review round 3
+
+The third and last reading of the whole program, and what was done about it. (The keys typed ahead for a name have a section of their own, by another hand.)
+
+The user's data
+- **A3-1: nothing is deleted for good that a running job still takes elsewhere.** `Op::needs` and `Op::deletes` say what a job takes and what it can delete, `Op::waits_for` whether two of them harm each other: the same thing, one in the other, or anything in a trash while anything is taken out of one. `App::must_wait` asks that of every running job (paused and asking ones too) in `App::begin`, where every job starts, in `App::again`, so that a refused undo stays on its stack, and in `App::confirm`, so that nothing is asked that would then be refused. Both orders are refused, none waits. It counts as taking out of the Trash also when Copy and Paste or a copy out of a trashed folder does it (`Op::Copy`). Beyond the Trash the same loss was there for Delete on what is being moved to another drive, and for Move to Trash where there is none and the user says Delete: the same rule.
+- **Another window is another process, which the window's check cannot see.** The engine marks the trash's `files` folder with a lock for the whole of a job (`trash::busy`): shared to take out, alone to delete. It is taken away explicitly and not only closed, since a program that is just being started has the open file for a moment too (found by two tests failing now and then).
+- **Pairs that were looked at and lose nothing**: two restores of one item, a copy and a restore, a copy or move with a Trash or a second move of its source (`two_jobs_that_take_one_thing_leave_every_file_somewhere`); Empty Trash while something is being trashed (what came after the count stays, and a record whose file comes later is known: tests of earlier rounds).
+- **A3-2.** What undoes a move that merged folders is `Op::MoveBack`, with the mode of each folder that went; they are set once all is back in them. Any other folder made for what goes back (`trash::with_parents`) is 0700.
+- **A3-3.** `trash::IN_PART` is what an interrupted deletion fails with once something is gone. Only Move to Trash lists it: a cancelled Delete is what it says.
+- **A3-4.** A link moved to a place that is reached through itself is moved to the real place, and that is what is recorded.
+- **A3-5.** No record of failure for a child that was not started or was stopped for its time. So that a hostile SVG is ended by its processor limit (10 s) and not by the clock, it is waited for 20 s.
+- **A3-6.** (Taken back: see "Review round 3: how it looks".) An undo of which everything was skipped stays on its stack. Not one that nobody was asked about since it can never be done (gone from the Trash, no Trash there): it would be in the way of every undo before it. Left: one whose file another program deleted is asked about each time, and is in the way.
+- **A3-7.** A warning is listed once after Retry; a closed folder deep in an archive is merged (`Run::unpacked`). `names::shown` and `ops::counted` are the one of each. Recorded as limits: the mode of a cancelled folder, the size summed without Pause.
+
+The window
+- **B3-1.** A band that begins ends the one before; what another launch asks for waits while a button is down.
+- **B3-2.** The five readings by itself (fix round 3 of round 2, N-9) never happened and are not promised any more: `RETRIES`, `given_up`, `anew` are gone. `DEAD` (60 s) parts "is slow to answer" from "does not answer". What went with them is the cap on one place: (since changed, below: `OF_ONE`).
+- A late reading could still be believed in the instant between the newer answer being sent and its being noted (a test failed once): the older ones are passed before the newer one is told.
+- **B3-3 to B3-5.** Fifty closed tabs; the New folder button keeps its last answer until the next; only closing the tab shown gives up the path typed.
+- **B3-6.** All held, the column too: left by Up or a click while a change of it was still to be read, it kept its old listing.
+
+The whole
+- **C3-1.** A folder has no "Opens with"; a default that is read back as another than the one picked is said.
+- **C3-2 to C3-4** are the manual's: removing the program, `make install` for all, the table of what each program has.
+- **C3-5.** (a) said now; (b) and (c) did not hold (tests of round 1 pin both); (d) a limit in the manual.
+
+## Review round 3: how it looks
+
+Three decisions on the section above
+- **The refusal names the job**: "Wait until “Copying 3 items” has finished" (`Op::waits_for`); a job that is paused or asks counts as running. Two deletions in a trash are refused too, by "Wait until what is being deleted has gone", before the second is asked about: the lock in the trash is one deletion's alone, and it was refused after its question with a false reason. Of another window it is only said that the Trash is in use.
+- **A3-6 is taken back.** Skip gives an undo up, Cancel keeps it: kept after Skip it would be in the way of every undo before it. Cancel also keeps one of which something was skipped first and nothing done.
+- **The cap on one place is back** (`worker::OF_ONE`, six readings without an answer), without the retries. (In tests eight of a kind run at once in place of three, or the cap could not be met.)
+
+The findings
+- **Y-2.** `frame::button_row_from_first` draws the one outline itself, after the buttons: on the one with the keyboard, else on the default, also under the pointer. Which button destroys is known by its label (`sheets::DESTROY`) and handed in. `button` and `button_row` are as they were.
+- **Y-3.** `Question::Failed` has `helps`; the engine's own failures that a retry cannot mend are `ErrorKind::InvalidInput`. Three sentences, since a way can also only come by what would be replaced: "is a link to", "leads into", "leads through what it would replace"; and one for a link that is being made. "A folder and a file can't replace each other" is never asked about: it is left out and listed. A link is called "Link" in the conflict.
+- **Y-4.** `Progress::alone`, said by the engine, which knows what is a folder.
+- **Y-5.** What the status row says after a job, as it is now:
+
+| Job | All of it | Undone, done again |
+|---|---|---|
+| Copy, move, link, restore of several | "Copied 3 items" | "Undone: moved 3 items to Trash", "Redone: copied 3 items" |
+| The same of one, under its name | "Copied “a”" | "Undone: moved “a” to Trash" |
+| The same of one, under another (Keep both, a duplicate, a link) | "Copied “a” as “a 2”" | "Undone: moved “a 2” to Trash" |
+| A rename of one; of several | "Renamed “a” to “b”"; "Renamed 3 items" | "Undone: renamed “b” to “a”" |
+| Several, some under other names | "Copied 3 items · 1 kept under another name" | |
+| Cancelled | "Copying 3 items was cancelled · 1 left out", and its row "Copying 3 items was cancelled" | "Undo: … was cancelled" |
+
+  What an undo could not do is said as before ("Undo left out “a”: …").
+- **Y-6.** `items::lights` is the one condition, `items::follow_hand` keeps it: a choice made in a frame without the pointer puts the light out, and the pointer's next move lights it again.
+- **Y-7.** `QuickLook::scrolls`, from the frame before.
+- **Y-8.** The Location of what lies in the searched folder itself is its name. "Empty Trash…" in the menus and over the list. "The Trash is empty", but "Nothing to restore" where things lie in it that cannot be (`Pane::leftovers`). Properties' Location and "Was in" from `~` on. "This picture can't be drawn". The detail of a question in `text`. Settings that scroll end with the card's margin. A list always keeps the 8 px of the scroll handle.
+- **SVGs behind a hostile one**: see the limit in the manual. Thumbnails and the preview pane share one thread, and Quick Look has one of its own, which also finishes the SVG it is at before it looks at the next item.
+- A button counts as down only while the pointer is in the window (`items::held`): its release outside may never be told.

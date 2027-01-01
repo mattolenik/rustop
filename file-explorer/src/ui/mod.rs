@@ -74,6 +74,8 @@ const HEADER: f32 = 25.0;
 const SLOW: Duration = Duration::from_millis(300);
 /// After so long it is said to give no answer: a mount can hang for ever. It is still listed if it does.
 pub const SILENT: Duration = Duration::from_secs(10);
+/// Until then the folder shown is only said to be slow: a share far away takes longer than `SILENT` for a few dozen entries.
+pub const DEAD: Duration = Duration::from_secs(60);
 /// How long the status row says what just happened.
 const NEWS: Duration = Duration::from_secs(2);
 /// How long it says why something could not be done to a volume: UDisks2's sentences are long.
@@ -176,7 +178,7 @@ pub struct App {
     chosen_before: u64,
     /// What Empty Trash would delete, waiting for its question: that comes with the next frame, or once a name that is
     /// being typed is given or left.
-    to_empty: Option<Vec<crate::trash::Item>>,
+    to_empty: Option<crate::ops::Op>,
     /// The applications, the terminal and the desktop's dialogs.
     opening: open::Opening,
     /// What is dragged out of the window and over it.
@@ -349,8 +351,6 @@ impl App {
                     pane.again(pane.place().clone()); // it is looked for anew
                 }
                 let ids: Vec<u64> = self.tabs.pane().all().map(Pane::id).collect();
-                // (Also a place that gave no answer so often that nothing else reads it again.)
-                self.tabs.pane().all().for_each(|pane| self.requests.anew(pane.place()));
                 self.list(|pane| ids.contains(&pane.id()));
             }
             Cmd::EditLocation => {
@@ -425,24 +425,27 @@ impl App {
             Cmd::NewTab => self.run(Cmd::OpenTab(self.tabs.pane().place().clone())),
             Cmd::CloseTab => self.run(Cmd::CloseTabAt(self.tabs.active())),
             Cmd::CloseTabAt(i) => {
-                if self.tabs.close(i) {
-                    self.turned();
-                } else {
+                let shown = i == self.tabs.active();
+                if !self.tabs.close(i) {
                     self.run(Cmd::Quit);
+                } else if shown {
+                    self.turned();
                 }
             }
             Cmd::CloseOtherTabs(keep) => {
-                // From the last one: those before it keep their numbers. Each can be opened again.
+                let stays = keep == self.tabs.active();
+                // From the last one: those before it keep their numbers. Each can be opened again, up to `tabs::CLOSED`.
                 for i in (0..self.tabs.len()).rev().filter(|i| *i != keep) {
                     self.tabs.close(i);
                 }
-                self.turned();
+                if !stays {
+                    self.turned();
+                }
             }
-            Cmd::DuplicateTab(i) if i < self.tabs.len() => {
+            Cmd::DuplicateTab(i) => {
                 self.tabs.activate(i);
                 self.run(Cmd::OpenTab(self.tabs.pane().place().clone()));
             }
-            Cmd::DuplicateTab(_) => {}
             Cmd::ReopenTab => {
                 if self.tabs.reopen() {
                     self.turned();
@@ -669,11 +672,11 @@ impl App {
         self.list(|_| true);
     }
 
-    /// The place of the pane with the focus, and every column still to be read: `Pane::focus_column`
+    /// The place of the pane with the focus, and every column still to be read, or read again: `Pane::focus_column`
     /// may have given its id, which the worker keeps one listing for, to another.
     fn list_focused(&mut self) {
         let id = self.tabs.pane().id();
-        self.list(|pane| pane.id() == id || pane.loading());
+        self.list(|pane| pane.id() == id || pane.loading() || pane.asks());
     }
 
     /// Reads the places of these panes of the active tab, for the first time or again, and watches
@@ -732,8 +735,10 @@ impl App {
     /// The one place where a listing is handed to the panes that show it. One whose order is another than it was read
     /// in puts it in that itself.
     fn listed(&mut self, place: &Place, result: Result<Vec<Entry>, String>, ordered: Option<Ordered>) {
-        // (Its permissions may be others by now.)
-        self.makes_in.take_if(|(asked, _)| place.folder() == Some(asked));
+        // Its permissions may be others by now. Until that is known they are what they were: the button would flash.
+        if let Some((folder, _)) = self.makes_in.as_ref().filter(|(asked, _)| place.folder() == Some(asked)) {
+            self.ask(Req::Landing(None, folder.clone()));
+        }
         let mut showing: Vec<&mut Pane> = self.tabs.panes_mut().filter(|pane| !pane.starting && pane.shows(place)).collect();
         let last = showing.pop();
         showing.into_iter().for_each(|pane| pane.listed(place, result.clone(), ordered.clone()));
@@ -1243,7 +1248,9 @@ impl App {
             self.ask(Req::Clipboard);
         }
         self.receive();
-        let crowded = |pane: &mut Pane| (pane.crowded_out, pane.given_up) = (pane.silent() && self.requests.crowded_out(pane.place()), pane.silent() && self.requests.given_up(pane.place()));
+        items::follow_hand(ui.ctx(), false);
+        let trashed = self.trash_count;
+        let crowded = |pane: &mut Pane| (pane.crowded_out, pane.leftovers) = (pane.silent() && self.requests.crowded_out(pane.place()), *pane.place() == Place::Trash && trashed > pane.unfiltered());
         self.tabs.shown_mut().panes.iter_mut().for_each(|pane| {
             crowded(pane);
             pane.others.iter_mut().for_each(crowded);
@@ -1340,13 +1347,15 @@ impl App {
 
     /// The frame is drawn.
     fn drawn(&mut self) {
+        let chosen = self.tabs.shown().panes.iter().flat_map(Pane::all).any(|pane| pane.choice() > self.chosen_before);
+        items::follow_hand(&self.ctx, chosen);
         self.drags_end();
         self.icons.thumbs.frame_done();
         self.remember();
         self.leave_given_names();
-        // Until it can be said that one does not answer.
+        // Until it can be said that one is slow to answer, and then that it does not.
         let waits = self.name_due().into_iter().chain(self.types_due()).chain(self.completion_due()).min();
-        let silent = self.tabs.shown().panes.iter().flat_map(Pane::all).filter(|pane| pane.asks()).filter_map(|pane| SILENT.checked_sub(pane.waited()));
+        let silent = self.tabs.shown().panes.iter().flat_map(Pane::all).filter(|pane| pane.asks()).filter_map(|pane| [SILENT, DEAD].into_iter().find_map(|after| after.checked_sub(pane.waited())));
         if let Some(left) = silent.chain(waits).min() {
             self.ctx.request_repaint_after(left);
         }
@@ -1355,8 +1364,8 @@ impl App {
             self.ctx.request_repaint();
         }
         self.keep_ordered(); // a command of this frame may have asked for another order
-        // The field was left in this frame, or the drag ended in it. (While the window closes nothing is shown any more.)
-        if !self.session.found.is_empty() && self.sheet.is_none() && !self.types() && !self.drags.busy() && !self.closing {
+        // The field was left in this frame, or the drag ended in it; a button let go wakes the window itself. (While the window closes nothing is shown any more.)
+        if !self.session.found.is_empty() && self.sheet.is_none() && !self.types() && !self.drags.busy() && !self.closing && !items::held(&self.ctx) {
             self.ctx.request_repaint();
         }
     }

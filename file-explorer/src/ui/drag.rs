@@ -9,14 +9,13 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Id, Pos2, Rect, Stroke, StrokeKind};
 use rustop_common::cur;
 
-use super::act::counted;
 use super::jobs::shown;
 use super::menu::{self, MenuItem, item};
 use super::trashed::UNCHANGED;
 use super::{App, FAILED, title};
 use crate::cmd::Cmd;
 use crate::dnd::{self, Decision, Dnd, DndAction, Drop, DropId, Event};
-use crate::ops::{self, Op};
+use crate::ops::{self, Op, counted};
 use crate::place::Place;
 use crate::trash::{self, Item};
 use crate::worker::{Landing, Req};
@@ -95,7 +94,7 @@ impl Does {
 
     /// For the status row, while the drag is held there.
     fn says(&self, paths: &[PathBuf], home: &Path) -> String {
-        let what = counted(paths);
+        let what = counted(paths.iter());
         let name = |folder: &Path| title(&Place::Folder(folder.into()), home);
         match self {
             Does::Into(Drop::Copy, to, _) => format!("Copying {what} to “{}”", name(to)),
@@ -667,7 +666,7 @@ impl App {
                 });
                 // Why it is no move is said with what was done.
                 if let (Some(why), Some(row)) = (why, self.jobs.iter_mut().find(|row| row.job.id == job)) {
-                    row.past = format!("{}, {why}", row.past);
+                    row.why = why.into();
                 }
                 job
             }

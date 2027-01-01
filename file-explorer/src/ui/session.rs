@@ -180,7 +180,11 @@ impl App {
         // (One that has shown nothing yet says so in place of its entries.)
         let pane = self.tabs.pane();
         if pane.silent() && !pane.loading() {
-            return Some(if pane.crowded_out { "Too many folders do not answer: what is shown may be old" } else { "This folder does not answer: what is shown may be old" });
+            return Some(match () {
+                _ if pane.crowded_out => "Too many folders do not answer: what is shown may be old",
+                _ if pane.slow() => "This folder is slow to answer: what is shown may be old",
+                _ => "This folder does not answer: what is shown may be old",
+            });
         }
         let late = self.session.looking.iter().filter(|(_, since, found)| found.is_none() && since.elapsed() >= IN_TURN).count();
         (late > worker::AT_ONCE).then_some("Too many folders do not answer: what was asked for waits")
@@ -204,11 +208,14 @@ impl App {
             self.look_at(request);
         }
         self.in_turn();
-        // Nor while something is dragged: the drop would land on what is shown in place of what it was held over.
+        // Nor while something is dragged: the drop would land on what is shown in place of what it was held over. Nor
+        // while a button is down: a rubber band would be cut off.
+        let held = super::items::held(&self.ctx);
         while self.sheet.is_none()
             && !self.closing
             && !self.types()
             && !self.drags.busy()
+            && !held
             && let Some((_, found)) = self.session.found.pop_front()
         {
             self.show(found);

@@ -36,7 +36,7 @@ pub enum Look {
     /// The start of a text, and whether that is not all of it.
     Text(String, bool),
     Folder(Sum),
-    /// There is nothing to show but what is known of any file; and why, if something went wrong.
+    /// There is nothing to show but what is known of any file; and what is said of it, if something went wrong.
     Nothing(Option<String>),
 }
 
@@ -100,7 +100,7 @@ fn serve(ctx: &egui::Context, asked: &Receiver<(u64, Ask)>, found: &Sender<(u64,
         // A picture that makes the decoder panic.
         let work = std::panic::AssertUnwindSafe(|| look(ctx, &ask, &go_on, &say));
         if std::panic::catch_unwind(work).is_err() {
-            say(Look::Nothing(Some("it can't be read".into())));
+            say(Look::Nothing(Some("It can't be shown: it can't be read".into())));
         }
     }
 }
@@ -114,8 +114,9 @@ fn look(ctx: &egui::Context, ask: &Ask, go_on: &dyn Fn() -> bool, say: &dyn Fn(L
     if thumbs::PICTURES.contains(&ask.mime.as_str()) {
         return match load(ctx, &ask.path, ask.room, go_on) {
             Ok(picture) => picture.into_iter().for_each(say),
+            Err(_) if picture::is_svg(&ask.path) => say(Look::Nothing(Some("This picture can't be drawn".into()))),
             // The path is on the screen already.
-            Err(e) => say(Look::Nothing(Some(e.strip_prefix(&format!("{}: ", ask.path.display())).unwrap_or(&e).into()))),
+            Err(e) => say(Look::Nothing(Some(format!("It can't be shown: {}", crate::names::reason(e.strip_prefix(&format!("{}: ", ask.path.display())).unwrap_or(&e)))))),
         };
     }
     say(match worker::text(&ask.path, &ask.mime, TEXT) {
@@ -290,10 +291,13 @@ mod tests {
         assert_eq!(size, Vec2::new(300.0, 200.0));
         fs::write(dir.0.join("bad.png"), "no picture").unwrap();
         fs::File::create(dir.0.join("big.png")).unwrap().set_len((64 << 20) + 1).unwrap();
-        for (name, why) in [("bad.png", ""), ("big.png", "larger than 64 MiB")] {
+        for (name, why) in [("bad.png", "It can't be shown: "), ("big.png", "It can't be shown: larger than 64 MiB")] {
             let Look::Nothing(Some(e)) = look(name, "image/png") else { panic!("{name} was shown") };
             assert!(e.starts_with(why) && !e.contains(name), "{e}");
         }
+
+        fs::write(dir.0.join("bad.svg"), "no picture").unwrap();
+        assert!(matches!(look("bad.svg", "image/svg+xml"), Look::Nothing(Some(e)) if e == "This picture can't be drawn"));
 
         fs::write(dir.0.join("t"), "ab\n".repeat(100_000)).unwrap();
         let Look::Text(text, true) = look("t", "application/octet-stream") else { panic!("no text") };

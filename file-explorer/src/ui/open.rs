@@ -13,13 +13,12 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, TextureHandle, TextureOptions};
 use rustop_common::icons;
 
-use super::act::counted;
 use super::sheets::{Confirm, Sheet, Then};
 use super::{App, FAILED, SILENT};
 use crate::apps::{self, Apps};
 use crate::entry::{Entry, Kind};
 use crate::mime;
-use crate::ops::Op;
+use crate::ops::{Op, counted};
 use crate::place::Place;
 use crate::portal;
 use crate::request;
@@ -269,8 +268,12 @@ fn one_type(types: &[Result<String, String>]) -> Option<String> {
     types[1..].iter().all(|other| other.as_ref() == Ok(&mime)).then_some(mime)
 }
 
-/// The applications for a type, its default first: None if there is none at all.
+/// The applications for a type, its default first: None if there is none at all, and for a folder: what opens folders
+/// is for `rustop-mimeapps.list` to say, and `gio` would change it for every session but this one.
 fn opens_with(desktop: &Desktop, ctx: &egui::Context, mime: String) -> Option<OpensWith> {
+    if mime == "inode/directory" {
+        return None;
+    }
     let apps = (desktop.apps_for)(&mime);
     let listed = named(desktop, ctx, apps.default.iter().cloned().chain(apps.others).collect());
     let default = listed.first().is_some_and(|first| Some(&first.id) == apps.default.as_ref());
@@ -360,7 +363,7 @@ impl App {
     pub(super) fn hear_opening(&mut self) {
         // What was to be opened, or have its menu, and is on a mount that hangs.
         let mut silent = self.opening.typing.iter_mut().filter(|typing| !typing.told && typing.since.elapsed() >= SILENT).peekable();
-        if let Some(line) = silent.peek().map(|typing| format!("{} does not answer", counted(&typing.files))) {
+        if let Some(line) = silent.peek().map(|typing| format!("{} does not answer", counted(typing.files.iter()))) {
             silent.for_each(|typing| typing.told = true);
             self.say(line);
             self.news = FAILED;
@@ -497,9 +500,20 @@ impl App {
 
     /// Makes an application the one that a type opens with, and tells the sheet what the type opens with then.
     pub(super) fn set_default(&mut self, mime: String, app: String) {
-        let (sheet, ctx) = (self.sheet_opened.0, self.ctx.clone());
-        self.aside(move |desktop, tell| match (desktop.ask)(Ask::SetDefault(mime.clone(), app)) {
-            Ok(_) => tell(Told::OpensWith(sheet, opens_with(desktop, &ctx, mime))),
+        let (sheet, ctx, list) = (self.sheet_opened.0, self.ctx.clone(), self.roots.config.join("rustop-mimeapps.list"));
+        self.aside(move |desktop, tell| match (desktop.ask)(Ask::SetDefault(mime.clone(), app.clone())) {
+            Ok(_) => {
+                // Named only if it is that one: in another session it can be another list.
+                let names = std::fs::read_to_string(&list).is_ok_and(|text| text.lines().any(|line| line.split_once('=').is_some_and(|(key, _)| key.trim() == mime)));
+                let found = opens_with(desktop, &ctx, mime);
+                let set = found.as_ref().is_some_and(|found| found.default && found.apps[0].id == app);
+                tell(Told::OpensWith(sheet, found));
+                // `gio` writes `mimeapps.list` and calls that done, also where the session's own list outranks it.
+                if !set {
+                    let why = if names { "The session's own list names another: rustop-mimeapps.list" } else { "Another list of this session names another program for this type" };
+                    tell(Told::NotSet(sheet, why.into()));
+                }
+            }
             Err(e) => tell(Told::NotSet(sheet, e)),
         });
     }
@@ -523,7 +537,7 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        let title = format!("{verb} {} to", counted(&names));
+        let title = format!("{verb} {} to", counted(names.iter()));
         // What the Trash lists is copied as the item that is listed now (`App::copy_out`): the folder is chosen later.
         let items = self.copy_out(Path::new("")).map(|out| if let Op::CopyOut(items) = out { items } else { Vec::new() });
         self.choose_folder(title, move |folder| match items {

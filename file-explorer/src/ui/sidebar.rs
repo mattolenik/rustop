@@ -93,7 +93,7 @@ pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Pla
             row.context_menu(|ui| {
                 let mut items = vec![item("Open in new tab", Cmd::OpenTab(p.clone()))];
                 if p == Place::Trash {
-                    items.push(menu::item_if(trash_full, "Empty Trash", Cmd::EmptyTrash));
+                    items.push(menu::item_if(trash_full, "Empty Trash…", Cmd::EmptyTrash));
                 }
                 menu::show(ui, &items, cmds);
             });
@@ -184,7 +184,8 @@ fn device_row(ui: &mut egui::Ui, icons: &mut Icons, devices: &Devices, device: &
     let row = ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| row_with(ui, icons, &names, &device.name, here, Sense::click(), if can_eject { EJECT } else { 0.0 })).inner;
     let busy = volume.is_some_and(|volume| devices.busy(volume));
     match (&device.mounted, volume) {
-        // Reading from it now could keep it from being ejected.
+        // Reading from it now could keep it from being ejected: that is said (`open_volume`).
+        (Some(_), Some(volume)) if busy => cmds.extend(opened(&row).map(|tab| Cmd::OpenVolume { id: volume.id.clone(), tab })),
         _ if busy => {}
         (Some(at), _) => {
             drag::offer(&row.ctx, row.interact_rect, || Some(Target::Place(at.path.clone())));

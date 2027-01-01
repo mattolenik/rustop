@@ -119,7 +119,7 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
                 let tile = Rect::from_center_size(pos2(row.left() + (n as f32 + 0.5) * width, row.center().y), vec2(cell_width.min(width), height)).shrink(MARGIN);
                 let before = ui.ctx().read_response(items::id(id, e));
                 let selected = pane.is_selected(i);
-                let fill = if selected { t.raised } else if before.as_ref().is_some_and(|r| r.hovered()) { t.surface } else { t.bg };
+                let fill = if selected { t.raised } else if items::lights(ui.ctx()) && before.as_ref().is_some_and(|r| r.hovered()) { t.surface } else { t.bg };
                 if fill != t.bg {
                     ui.painter().rect_filled(tile, 6.0, fill);
                 }

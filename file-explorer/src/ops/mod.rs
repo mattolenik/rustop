@@ -8,6 +8,8 @@ mod run;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -22,6 +24,9 @@ pub use run::run;
 pub enum Op {
     Copy(Vec<(PathBuf, PathBuf)>),
     Move(Vec<(PathBuf, PathBuf)>),
+    /// What undoes a move that merged folders: with the mode of each that went once it was empty, which it gets again
+    /// when it is made anew for what goes back into it.
+    MoveBack { pairs: Vec<(PathBuf, PathBuf)>, modes: Vec<(PathBuf, u32)> },
     /// (what the link leads to, the link's own path).
     Link(Vec<(PathBuf, PathBuf)>),
     Trash(Vec<PathBuf>),
@@ -58,7 +63,7 @@ pub fn into(sources: &[PathBuf], folder: &Path) -> Vec<(PathBuf, PathBuf)> {
 /// "“a.txt”", or "3 items": what a title, a question or the status row is about. The name on one line, whatever is in it.
 pub fn counted<'a>(mut paths: impl ExactSizeIterator<Item = &'a PathBuf>) -> String {
     match (paths.len(), paths.next()) {
-        (1, Some(path)) => format!("“{}”", names::one_line(path.file_name().unwrap_or(path.as_os_str()))),
+        (1, Some(path)) => format!("“{}”", names::shown(path)),
         (n, _) => names::items(n as u64),
     }
 }
@@ -68,7 +73,7 @@ impl Op {
     fn words(&self) -> (&'static str, &'static str, String) {
         match self {
             Op::Copy(pairs) => ("Copying", "Copied", counted(pairs.iter().map(|(from, _)| from))),
-            Op::Move(pairs) => match &pairs[..] {
+            Op::Move(pairs) | Op::MoveBack { pairs, .. } => match &pairs[..] {
                 [(from, to)] if from.parent() == to.parent() => ("Renaming", "Renamed", counted([from].into_iter())),
                 _ => ("Moving", "Moved", counted(pairs.iter().map(|(from, _)| from))),
             },
@@ -97,16 +102,74 @@ impl Op {
     /// nothing tells of the change. (Of a rename of several only what undoes it says where each went.)
     pub fn takes(&self) -> Vec<(PathBuf, Option<PathBuf>)> {
         match self {
-            Op::Move(pairs) => pairs.iter().map(|(from, to)| (from.clone(), Some(to.clone()))).collect(),
+            Op::Move(pairs) | Op::MoveBack { pairs, .. } => pairs.iter().map(|(from, to)| (from.clone(), Some(to.clone()))).collect(),
             Op::Trash(paths) | Op::Delete(paths) => paths.iter().map(|path| (path.clone(), None)).collect(),
             _ => Vec::new(),
         }
     }
 
+    /// What it takes elsewhere piece by piece, and so needs to stay where it is until the job has ended. Not of a
+    /// rename in one folder, which is over at once.
+    pub fn needs(&self) -> Vec<&Path> {
+        match self {
+            Op::Copy(pairs) => pairs.iter().map(|(from, _)| from.as_path()).collect(),
+            Op::Move(pairs) | Op::MoveBack { pairs, .. } => pairs.iter().filter(|(from, to)| from.parent() != to.parent()).map(|(from, _)| from.as_path()).collect(),
+            Op::Restore(items) | Op::CopyOut(items) => items.iter().map(|item| item.file.as_path()).collect(),
+            Op::Compress { sources, .. } => sources.iter().map(PathBuf::as_path).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What it deletes for good, or can: of a move to the Trash, where there is none and the user says so.
+    pub fn deletes(&self) -> Vec<&Path> {
+        match self {
+            Op::Trash(paths) | Op::Delete(paths) => paths.iter().map(PathBuf::as_path).collect(),
+            Op::EmptyTrash(items) | Op::DeleteTrashed(items) => items.iter().map(|item| item.file.as_path()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether this would delete what `other` still takes elsewhere: the same thing, one in the other, or anything in a
+    /// trash (`holds`) while something is taken out of one. What was not taken yet would then be in neither place.
+    fn deletes_under(&self, other: &Op, holds: &dyn Fn(&Path) -> bool) -> bool {
+        let (gone, needed) = (self.deletes(), other.needs());
+        if gone.is_empty() || needed.is_empty() {
+            return false;
+        }
+        let meet = |some: &[&Path], others: &[&Path]| {
+            let some: HashSet<&Path> = some.iter().copied().collect();
+            others.iter().any(|path| path.ancestors().any(|above| some.contains(above)))
+        };
+        gone.iter().any(|path| holds(path)) && needed.iter().any(|path| holds(path)) || meet(&gone, &needed) || meet(&needed, &gone)
+    }
+
+    /// Why this can't begin while `other`, a job of this title, runs, if it can't: one would delete what the other still
+    /// needs, or both delete in a trash, which is one job's alone for that (`trash::busy`).
+    pub fn waits_for(&self, other: &Op, title: &str, holds: &dyn Fn(&Path) -> bool) -> Option<String> {
+        let empties = |op: &Op| op.deletes().iter().any(|path| holds(path));
+        if empties(self) && empties(other) {
+            return Some("Wait until what is being deleted has gone".into());
+        }
+        (self.deletes_under(other, holds) || other.deletes_under(self, holds)).then(|| format!("Wait until “{title}” has finished"))
+    }
+
     /// What is said of it once it is done: "Copied 3 items".
     pub fn past(&self) -> String {
         let (_, did, what) = self.words();
-        format!("{did} {what}")
+        match self {
+            Op::Move(pairs) | Op::MoveBack { pairs, .. } if let [(from, to)] = &pairs[..] && from.parent() == to.parent() => format!("{did} {what} to “{}”", names::shown(to)),
+            _ => format!("{did} {what}"),
+        }
+    }
+
+    /// The one thing that it puts somewhere, by the name it had.
+    pub fn one(&self) -> Option<&OsStr> {
+        match self {
+            Op::Copy(pairs) | Op::Move(pairs) | Op::MoveBack { pairs, .. } | Op::Link(pairs) if let [(from, _)] = &pairs[..] => from.file_name(),
+            // (In the Trash its name can be another.)
+            Op::Restore(items) | Op::CopyOut(items) if let [item] = &items[..] => item.original.file_name(),
+            _ => None,
+        }
     }
 
     /// What is said of it when it ended and none of it was done: "Nothing was copied".
@@ -128,6 +191,8 @@ pub struct Progress {
     pub bytes: u64,
     pub bytes_total: Option<u64>,
     pub current: PathBuf,
+    /// It is a job of one thing, and no folder: after a question about it there is no rest to answer for.
+    pub alone: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -138,7 +203,8 @@ pub enum Question {
     /// one for files never merges folders.
     Conflict { from: PathBuf, to: PathBuf, merge: bool, mixed: bool },
     /// Retry, Skip or Cancel.
-    Failed { path: PathBuf, error: String },
+    /// `helps`: trying again can end otherwise.
+    Failed { path: PathBuf, error: String, helps: bool },
     /// Its file system has no Trash: Delete (for good), Skip or Cancel.
     NoTrash { path: PathBuf },
 }

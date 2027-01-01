@@ -1151,7 +1151,7 @@ fn f2_for_an_item_that_is_listed_no_more_leaves_what_is_typed_behind_it_nobody_s
     burst(&mut w, Vec::new());
     ends(&mut w);
     assert!(w.home.join("b.txt").exists(), "`b.txt` was not trashed");
-    assert_eq!((super::trashed::held(&w), said(&w)), ((0, 0), "Renamed “a.txt” · Nothing is selected to rename: what was typed for the name is dropped"));
+    assert_eq!((super::trashed::held(&w), said(&w)), ((0, 0), "Renamed “a.txt” to “.a.txt” · Nothing is selected to rename: what was typed for the name is dropped"));
     // The same where New folder with selection moves the item away before F2 is done.
     let mut w = window("f2-moved");
     w.app.run(Cmd::NewFolderWithSelection);

@@ -11,6 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use Answer::{Cancel, Delete, KeepBoth, Replace, Retry, Skip};
 
+/// What is said of a link that would take the place of what it needs.
+const WOULD_LOSE: [&str; 4] = ["is a link to what it would replace", "leads into what it would replace", "leads through what it would replace", "would lead to, or through, what it replaces"];
+
 /// A folder of the test's own, with a home trash in it, removed on drop. Never the real Trash or home.
 struct Dir(PathBuf, Env);
 
@@ -20,7 +23,15 @@ impl Dir {
     }
 
     fn under(base: &Path, tag: &str) -> Dir {
-        let dir = base.join(format!("file-explorer-ops-{tag}-{}", std::process::id()));
+        let name = format!("file-explorer-ops-{tag}-");
+        // What a run that was killed left, which nothing in it could clear: of this test, and of a process that is gone.
+        for left in fs::read_dir(base).into_iter().flatten().flatten() {
+            let process = left.file_name().to_str().and_then(|left| left.strip_prefix(&name)?.parse::<u32>().ok());
+            if process.is_some_and(|id| !Path::new("/proc").join(id.to_string()).exists()) {
+                drop(Dir(left.path(), Env { trash: trash::Roots { home: left.path(), mountinfo: String::new() } }));
+            }
+        }
+        let dir = base.join(format!("{name}{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let dir = fs::canonicalize(dir).unwrap();
@@ -293,6 +304,43 @@ fn a_merged_move_goes_back() {
 }
 
 #[test]
+fn a_link_moved_into_the_folder_it_leads_to_by_way_of_itself_comes_back() {
+    let t = Dir::new("link-into-itself");
+    let target = t.folder("target");
+    let link = t.path("b");
+    symlink(&target, &link).unwrap();
+    symlink("b", t.path("also")).unwrap();
+    for way in [link.clone(), t.path("also")] {
+        let done = t.run(Op::Move(vec![(link.clone(), way.join("b"))]));
+        assert_eq!((done.made, there(&link), fs::read_link(target.join("b")).unwrap()), (vec![target.join("b")], false, target.clone()));
+        let back = t.run(done.inverse.unwrap());
+        assert_eq!((back.made, fs::read_link(&link).unwrap(), names(&target).len()), (vec![link.clone()], target.clone(), 0));
+    }
+}
+
+#[test]
+fn a_folder_that_an_undo_makes_anew_is_as_closed_as_it_was() {
+    let t = Dir::new("merge-modes");
+    let (from, to) = (t.folder("src/keys"), t.folder("dst/keys"));
+    t.file("src/keys/id", "secret");
+    t.file("src/keys/sub/deep/more", "secret");
+    t.folder("dst/keys/sub/deep");
+    for (folder, mode) in [("", 0o700), ("sub", 0o750), ("sub/deep", 0o1711)] {
+        chmod(&from.join(folder), mode);
+    }
+    let before = tree(&from);
+    let (done, _) = t.asked(Op::Move(vec![(from.clone(), to.clone())]), &[(Replace, true)]);
+    assert!(!there(&from));
+    t.run(done.inverse.unwrap());
+    assert_eq!(tree(&from), before);
+    // Of a folder that is gone otherwise nobody knows who could look into it: only the user can, then.
+    let Some(Op::Restore(items)) = t.run(Op::Trash(vec![from.join("sub/deep/more")])).inverse else { panic!() };
+    fs::remove_dir_all(&from).unwrap();
+    t.run(Op::Restore(items));
+    assert_eq!(["", "sub", "sub/deep"].map(|folder| from.join(folder).metadata().unwrap().mode() & 0o7777), [0o700; 3]);
+}
+
+#[test]
 fn a_move_and_a_restore_make_the_folder_they_go_to() {
     let t = Dir::new("parents");
     let a = t.file("a", "a");
@@ -506,7 +554,7 @@ fn an_unreadable_file_is_asked_about_and_skipped() {
     let secret = t.file("src/secret", "secret");
     chmod(&secret, 0o000);
     let (done, asked) = t.asked(Op::Copy(vec![(t.path("src"), t.path("dst"))]), &[(Retry, false), (Skip, false)]);
-    let Question::Failed { path, error } = &asked[1] else { panic!("{asked:?}") };
+    let Question::Failed { path, error, .. } = &asked[1] else { panic!("{asked:?}") };
     assert_eq!((asked.len(), &asked[0], path), (2, &asked[1], &secret));
     assert!(error.contains("denied"), "{error}");
     assert_eq!(done.skipped, [(secret, error.clone())]);
@@ -751,7 +799,7 @@ fn each_restored_item_s_trash_is_looked_at_when_it_is_its_turn() {
     let swap = Swap(&t, RefCell::default());
     let done = run(Op::Restore(items.clone()), &t.1, &swap);
     let asked = swap.1.into_inner();
-    assert!(matches!(&asked[..], [Question::Conflict { from, .. }, Question::Failed { path, error }] if *from == items[0].file && *path == items[1].file && error.contains("is left alone")), "{asked:?}");
+    assert!(matches!(&asked[..], [Question::Conflict { from, .. }, Question::Failed { path, error, .. }] if *from == items[0].file && *path == items[1].file && error.contains("is left alone")), "{asked:?}");
     // The one that was looked at came from there; the other is not taken from where the link leads.
     assert_eq!((text(&t.path("a 2")), done.made, there(&paths[1])), ("thrown away".into(), vec![t.path("a 2")], false));
     assert_eq!((names(&t.path("real")), names(&t.path("aside"))), (vec!["a".to_string(), "b".into()], vec!["b".to_string()]));
@@ -840,6 +888,22 @@ fn what_has_no_trash_is_asked_about() {
 }
 
 #[test]
+fn a_deletion_in_place_of_the_trash_that_is_cancelled_half_way_is_said() {
+    let Some(far) = elsewhere("half-gone") else { return };
+    let t = Dir::new("half-gone");
+    for name in ["a", "b", "c"] {
+        far.file(Path::new("big").join(name), "");
+    }
+    let big = far.path("big");
+    // Waits: one for the folder, three to look through it, and then one before each that is deleted.
+    for (waits, left, said) in [(3, 3, vec![]), (4, 3, vec![]), (5, 2, vec![(big.clone(), trash::IN_PART.to_string())])] {
+        let script = Script { answers: RefCell::new([(Delete, false)].into()), waits: Cell::new(Some(waits)), ..Script::default() };
+        let done = run(Op::Trash(vec![big.clone()]), &t.1, &script);
+        assert_eq!((done.cancelled, done.deleted, names(&big).len(), done.skipped), (true, 0, left, said), "{waits}");
+    }
+}
+
+#[test]
 fn what_was_done_is_counted() {
     let t = Dir::new("counted");
     let (a, b) = (t.file("d/a", "a"), t.file("b", "b"));
@@ -884,7 +948,7 @@ fn real_mounts() {
     mount(&full, "size=1m");
     let four = t.file("four", &"x".repeat(4 << 20));
     let (done, asked) = t.asked(Op::Copy(into(std::slice::from_ref(&four), &full)), &[(Skip, false)]);
-    let [Question::Failed { path, error }] = &asked[..] else { panic!("{asked:?}") };
+    let [Question::Failed { path, error, .. }] = &asked[..] else { panic!("{asked:?}") };
     // (Asked about the place that is full, by the folder's name.)
     assert!(path == &full.join("four") && error == "“full” can't be written to: no space left on device", "{path:?}: {error}");
     assert_eq!((names(&full), done.skipped.len(), done.made.len()), (vec![], 1, 0));
@@ -1123,7 +1187,7 @@ fn titles() {
     assert_eq!(Op::Extract { archive: "/a/z.zip".into(), into: "/a".into(), own_folder: true }.title(), "Extracting “z.zip”");
     assert_eq!(Op::Chmod(vec![("/a/x".into(), 0o777, 0o644)]).title(), "Changing the permissions of “x”");
     // And what is said of each once it is done.
-    assert_eq!(Op::Move(vec![("/a/x".into(), "/a/y".into())]).past(), "Renamed “x”");
+    assert_eq!(Op::Move(vec![("/a/x".into(), "/a/y".into())]).past(), "Renamed “x” to “y”");
     assert_eq!(Op::Trash(paths(&["/a/x", "/a/y"])).past(), "Moved 2 items to Trash");
     // An item that goes through a temporary name is one.
     let ring = Op::Rename([("/a/x", "/a/x 2"), ("/a/y", "/a/x"), ("/a/x 2", "/a/y")].map(|(from, to)| (from.into(), to.into())).to_vec());
@@ -1421,7 +1485,7 @@ fn what_cannot_be_extracted_leaves_nothing() {
     let out = t.folder("out");
     for (archive, why) in [(t.path("cut.tar.gz"), "runcated"), (text, "Unrecognized archive format")] {
         let (done, asked) = t.asked(extract(&archive, &out, true), &[(Retry, false), (Skip, false)]);
-        assert!(asked.len() == 2 && matches!(&asked[0], Question::Failed { path, error } if path == &archive && error.contains(why)), "{asked:?}");
+        assert!(asked.len() == 2 && matches!(&asked[0], Question::Failed { path, error, .. } if path == &archive && error.contains(why)), "{asked:?}");
         assert_eq!((done.made.len(), done.skipped.len(), names(&out)), (0, 1, vec![]));
     }
     // One with a password says so instead of asking for it.
@@ -1849,7 +1913,7 @@ fn a_folder_that_cannot_be_read_does_not_keep_the_rest_from_moving_to_another_fi
     chmod(&t.path("d/shut"), 0);
     let (done, asked) = t.asked(Op::Move(vec![(t.path("d"), far.path("d"))]), &[(Skip, false)]);
     // Asked about the folder that is closed, by its own name; the rest has gone, and it stays where it was.
-    assert!(matches!(&asked[..], [Question::Failed { path, error }] if *path == t.path("d/shut") && error.contains("denied")), "{asked:?}");
+    assert!(matches!(&asked[..], [Question::Failed { path, error, .. }] if *path == t.path("d/shut") && error.contains("denied")), "{asked:?}");
     assert_eq!((text(&far.path("d/ok")), names(&t.path("d")), done.skipped.len()), ("ok".into(), vec!["shut".to_string()], 1));
 }
 
@@ -2045,20 +2109,20 @@ fn what_cannot_be_written_to_is_asked_about_by_its_own_name() {
     for (op, from) in [(Op::Copy(into(std::slice::from_ref(&a), &backup)), &a), (Op::Copy(into(std::slice::from_ref(&sub), &backup)), &sub), (Op::Copy(into(std::slice::from_ref(&link), &backup)), &link), (Op::Move(into(std::slice::from_ref(&a), &backup)), &a)] {
         let (done, asked) = t.asked(op, &[(Skip, false)]);
         let to = backup.join(from.file_name().unwrap());
-        assert!(matches!(&asked[..], [Question::Failed { path, error }] if *path == to && error == why), "{from:?}: {asked:?}");
+        assert!(matches!(&asked[..], [Question::Failed { path, error, .. }] if *path == to && error == why), "{from:?}: {asked:?}");
         assert_eq!((done.skipped, there(from)), (vec![(from.clone(), why.to_string())], true), "{from:?}");
     }
     // What cannot be read is still asked about itself, as the system says it.
     chmod(&backup, 0o755);
     chmod(&a, 0);
     let (_, asked) = t.asked(Op::Copy(into(std::slice::from_ref(&a), &backup)), &[(Skip, false)]);
-    assert!(matches!(&asked[..], [Question::Failed { path, error }] if *path == a && error == "Permission denied (os error 13)"), "{asked:?}");
+    assert!(matches!(&asked[..], [Question::Failed { path, error, .. }] if *path == a && error == "Permission denied (os error 13)"), "{asked:?}");
     // A move out of a folder that nothing can be taken from: that is not the place it goes to.
     chmod(&a, 0o644);
     let held = t.file("held/b", "b");
     chmod(&t.path("held"), 0o555);
     let (_, asked) = t.asked(Op::Move(into(std::slice::from_ref(&held), &backup)), &[(Skip, false)]);
-    assert!(matches!(&asked[..], [Question::Failed { path, error }] if *path == held && error == "Permission denied (os error 13)"), "{asked:?}");
+    assert!(matches!(&asked[..], [Question::Failed { path, error, .. }] if *path == held && error == "Permission denied (os error 13)"), "{asked:?}");
     // And a disk that is full is the place's, though the system says it of the file.
     let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
     let failed = copy::fill(&fs::File::open(&a).unwrap(), &full, 1, &mut |_| true).unwrap_err();
@@ -2167,7 +2231,7 @@ fn nothing_is_replaced_by_what_is_or_leads_to_itself() {
         for (op, name) in [(Op::Copy as fn(_) -> _, "copy"), (Op::Move, "move"), (Op::Link, "link")] {
             let from = t.path(from);
             let (done, asked) = replaced_with(&t, op(vec![(from.clone(), report.clone())]));
-            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if (error.contains("this file itself") || error == "it leads to, or into, what it would replace")), "{name} {from:?}: {asked:?}");
+            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if (error.contains("this file itself") || WOULD_LOSE.iter().any(|why| error.contains(why)))), "{name} {from:?}: {asked:?}");
             assert_eq!((tree(&t.0), done.replaced, done.made.len(), done.inverse, done.skipped.len()), (before.clone(), 0, 0, None, 1), "{name} {from:?}");
         }
     }
@@ -2419,7 +2483,7 @@ fn a_link_does_not_replace_a_link_that_it_leads_through() {
     for from in ["desk/report", "far/report"] {
         for (op, name) in [(Op::Copy as fn(_) -> _, "copy"), (Op::Move, "move"), (Op::Link, "link")] {
             let (done, asked) = replaced_with(&t, op(vec![(t.path(from), t.path("docs/report"))]));
-            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if (error.contains("this file itself") || error == "it leads to, or into, what it would replace")), "{name} {from}: {asked:?}");
+            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if (error.contains("this file itself") || WOULD_LOSE.iter().any(|why| error.contains(why)))), "{name} {from}: {asked:?}");
             assert_eq!((tree(&t.0), done.replaced, done.made.len()), (before.clone(), 0, 0), "{name} {from}");
         }
     }
@@ -2558,7 +2622,7 @@ fn a_link_does_not_replace_what_the_system_reads_it_through() {
     for (from, to) in [("desk/report", "docs/report"), ("desk/current", "app/current")] {
         for (op, name) in [(Op::Copy as fn(_) -> _, "copy"), (Op::Move, "move"), (Op::Link, "link")] {
             let (done, asked) = replaced_with(&t, op(vec![(t.path(from), t.path(to))]));
-            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if error == "it leads to, or into, what it would replace"), "{name} {from}: {asked:?}");
+            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if WOULD_LOSE.iter().any(|why| error.contains(why))), "{name} {from}: {asked:?}");
             assert_eq!((before(&t), done.replaced, done.made.len()), (was.clone(), 0, 0), "{name} {from}");
         }
     }
@@ -2640,7 +2704,7 @@ fn a_link_does_not_replace_what_its_way_passes() {
                 continue;
             }
             let (done, asked) = replaced_with(&t, op(vec![(t.path(from), t.path(to))]));
-            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if error == "it leads to, or into, what it would replace"), "{name} {from}: {asked:?}");
+            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if WOULD_LOSE.iter().any(|why| error.contains(why))), "{name} {from}: {asked:?}");
             assert_eq!((tree(&t.0), done.replaced, done.made.len(), done.skipped.len()), (was.clone(), 0, 0, 1), "{name} {from}");
         }
     }
@@ -2861,4 +2925,124 @@ fn whatever_replaces_whatever_nothing_is_lost_and_nothing_leads_to_itself() {
     // And it is no test of a job that does nothing: of the cases many replaced, and many did not.
     let replaced = tried.iter().filter(|(_, case)| *case != Ok(0)).count() as u64;
     assert!((CASES / 5..CASES * 4 / 5).contains(&replaced), "{replaced} of {CASES} replaced something");
+}
+
+#[test]
+fn another_window_s_job_empties_no_trash_that_something_is_taken_out_of() {
+    let Some(far) = elsewhere("taken") else { return };
+    let t = Dir::new("taken");
+    for (take, kept) in [(Op::Restore as fn(_) -> Op, 0), (Op::CopyOut, 1), (|items: Vec<trash::Item>| Op::Copy(items.into_iter().map(|item| (item.file, item.original)).collect()), 1)] {
+        for name in ["1", "2", "3"] {
+            t.file(Path::new("big").join(name), name);
+        }
+        far.file("big/1", "in the way");
+        t.run(Op::Trash(vec![t.path("big")]));
+        let items = trash::everything(&t.1.trash);
+        let to = trash::Item { original: far.path("big"), ..items[0].clone() };
+        for delete in [Op::EmptyTrash as fn(_) -> Op, Op::DeleteTrashed] {
+            // (The second time a restore has nothing left to take.)
+            if !there(&items[0].file) {
+                continue;
+            }
+            let other = RefCell::new(None);
+            let meanwhile = Meanwhile(|| *other.borrow_mut() = Some(t.run(delete(items.clone()))), Replace, RefCell::default());
+            let done = run(take(vec![to.clone()]), &t.1, &meanwhile);
+            let other = other.into_inner().unwrap();
+            assert_eq!((done.skipped, other.refused.as_deref(), other.did), (vec![], Some("The Trash is in use by another window of Files: try again when it has finished"), 0));
+            assert_eq!((names(&far.path("big")), trash::list(&t.1.trash).len()), (vec!["1".to_string(), "2".into(), "3".into()], kept));
+        }
+        // And the other way round: a deletion that stands at a question.
+        t.run(Op::EmptyTrash(trash::everything(&t.1.trash)));
+        t.run(Op::Trash(vec![t.file("one", ""), t.file("two", "")]));
+        let busy = trash::busy(&t.1.trash.home, &[&t.1.trash.home.join("files/one")], true).unwrap();
+        let taken = t.run(take(trash::list(&t.1.trash)));
+        assert_eq!((taken.refused.as_deref(), trash::list(&t.1.trash).len()), (Some("The Trash is in use by another window of Files: try again when it has finished"), 2));
+        drop(busy);
+        t.run(Op::EmptyTrash(trash::everything(&t.1.trash)));
+    }
+}
+
+#[test]
+fn two_jobs_that_take_one_thing_leave_every_file_somewhere() {
+    let Some(far) = elsewhere("pairs") else { return };
+    let t = Dir::new("pairs");
+    let all = ["1", "2", "3", "4", "5"];
+    // What the other job does, at the third file of the first, which goes to the other drive.
+    for (n, other) in ["restore", "copy out", "move", "trash"].into_iter().enumerate() {
+        for first in [How::Takes, How::Copies] {
+            let tag = format!("{n}{}", first as u8);
+            all.iter().for_each(|name| drop(t.file(Path::new(&tag).join(name), name)));
+            let (from, to) = (t.path(&tag), far.path(&tag));
+            far.file(to.join("3"), "in the way");
+            let trashed = n < 2;
+            let item = trashed.then(|| match t.run(Op::Trash(vec![from.clone()])).inverse {
+                Some(Op::Restore(items)) => items[0].clone(),
+                other => panic!("{other:?}"),
+            });
+            let at = |to: &Path| vec![trash::Item { original: to.into(), ..item.clone().unwrap() }];
+            let op = match (first, trashed) {
+                (How::Takes, true) => Op::Restore(at(&to)),
+                (How::Copies, true) => Op::CopyOut(at(&to)),
+                (How::Takes, false) => Op::Move(vec![(from.clone(), to.clone())]),
+                (How::Copies, false) => Op::Copy(vec![(from.clone(), to.clone())]),
+            };
+            let second = t.path(format!("second{tag}"));
+            let meanwhile = || drop(t.run(match other {
+                "restore" => Op::Restore(at(&second)),
+                "copy out" => Op::CopyOut(at(&second)),
+                "move" => Op::Move(vec![(from.clone(), second.clone())]),
+                _ => Op::Trash(vec![from.clone()]),
+            }));
+            // The first question is about the two folders; the next is asked at the file.
+            let asked = Cell::new(0);
+            let control = Each(|q| {
+                asked.set(asked.get() + 1);
+                if asked.get() == 2 {
+                    meanwhile();
+                }
+                if matches!(q, Question::Failed { .. }) { Skip } else { Replace }
+            });
+            run(op, &t.1, &control);
+            let kept: Vec<String> = [&t.0, &far.0].iter().flat_map(|dir| tree(dir)).filter(|(path, _)| path.to_string_lossy().contains(&tag)).map(|(_, text)| text).collect();
+            for name in all {
+                assert!(kept.iter().any(|text| text.ends_with(&format!("{name:?}"))), "{other}, {tag}: {name} is nowhere");
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum How {
+    Takes,
+    Copies,
+}
+
+/// Answers each question with what this says to it.
+struct Each<F: Fn(&Question) -> Answer>(F);
+
+impl<F: Fn(&Question) -> Answer> Control for Each<F> {
+    fn progress(&self, _: &Progress) {}
+
+    fn ask(&self, q: Question) -> (Answer, bool) {
+        ((self.0)(&q), false)
+    }
+
+    fn wait_if_paused(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_closed_folder_in_an_archive_is_merged_into_the_one_there() {
+    if no_bsdtar() {
+        return;
+    }
+    let t = Dir::new("extract-closed");
+    t.file("src/top/closed/f", "f");
+    chmod(&t.path("src/top/closed"), 0o555);
+    bsdtar(&t.path("src"), &["-cf", "../a.tar", "top"]);
+    t.folder("into/top/closed");
+    let (done, _) = t.asked(extract(&t.path("a.tar"), &t.path("into"), false), &[(Replace, true)]);
+    assert_eq!((done.skipped, text(&t.path("into/top/closed/f"))), (vec![], "f".into()));
+    assert_eq!((t.path("into/top/closed").metadata().unwrap().mode() & 0o777, names(&t.path("into"))), (0o755, vec!["top".to_string()]));
 }

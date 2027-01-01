@@ -62,6 +62,10 @@ pub fn show(ui: &mut egui::Ui, of: &mut Settings, to: &mut Chosen, error: Option
         row(ui, "Terminal", |ui, name| {
             field(ui, name, &mut to.terminal, "The first one found");
         });
+        // Cut off, it ends with the card's margin, and not with the field's own edge.
+        if ui.min_rect().height() > most {
+            ui.add_space(super::PAD);
+        }
     });
     super::super::menu::more(ui, &scrolled);
     if let Some(error) = error {

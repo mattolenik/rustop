@@ -24,6 +24,9 @@ const INFO: &str = ".trashinfo";
 /// What is said of an item that is not in its trash as it was looked at.
 pub const GONE: &str = "it is no longer in the Trash";
 
+/// What is said of a folder of which some is deleted for good and some is left, the job having been stopped.
+pub const IN_PART: &str = "deleted in part";
+
 /// Where the trashes are.
 pub struct Roots {
     /// The home trash, `$XDG_DATA_HOME/Trash`.
@@ -136,8 +139,43 @@ fn volume_trashes(uid: u32) -> [PathBuf; 2] {
 /// ask for many paths, which has the names made once.
 // shortcut: a way in by a link is not noticed; ask the worker for the real path if that is ever met.
 pub fn holds(home: &Path) -> impl Fn(&Path) -> bool {
+    let trash = trash_of(home);
+    move |path| trash(path).is_some()
+}
+
+/// The trash a path is in, as `holds` tells it.
+fn trash_of(home: &Path) -> impl Fn(&Path) -> Option<PathBuf> {
     let [own, shared] = volume_trashes(own_uid());
-    move |path| path.starts_with(home) || path.ancestors().any(|above| above.ends_with(&own) || above.ends_with(&shared))
+    move |path| path.ancestors().find(|above| *above == home || above.ends_with(&own) || above.ends_with(&shared)).map(Path::to_owned)
+}
+
+/// The marks of `busy`.
+pub struct Busy(Vec<fs::File>);
+
+impl Drop for Busy {
+    /// Taken away, and not only closed: a program that is just being started has the open files for a moment too.
+    fn drop(&mut self) {
+        self.0.iter().for_each(|files| drop(files.unlock()));
+    }
+}
+
+/// Marks the trashes that these paths are in as having things taken out of them, or `deleting` as being emptied, for as
+/// long as the answer is kept. Fails with `ErrorKind::WouldBlock` while the other is done there by any window of the
+/// program: each can be a process of its own, and none sees the others' jobs. Taking out goes on beside taking out.
+/// A file system without such locks has no mark, and nothing fails there.
+pub fn busy(home: &Path, paths: &[&Path], deleting: bool) -> io::Result<Busy> {
+    let trash_of = trash_of(home);
+    let trashes: HashSet<PathBuf> = paths.iter().filter_map(|path| trash_of(path)).collect();
+    let mut marks = Busy(Vec::new());
+    for trash in trashes {
+        let Ok(files) = fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(trash.join("files")) else { continue };
+        let marked = if deleting { files.try_lock() } else { files.try_lock_shared() };
+        if matches!(marked, Err(fs::TryLockError::WouldBlock)) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        marks.0.push(files);
+    }
+    Ok(marks)
 }
 
 fn encode(path: &Path) -> String {
@@ -618,12 +656,13 @@ fn item(info: &fs::DirEntry, trash: &Path, base: &Path) -> Option<Item> {
 }
 
 /// Makes the folder `to` is to be in, then runs `put`. When either fails, the folders made are taken away again.
+/// They are the user's alone: who could look into the ones that were there before is not known here.
 /// `ErrorKind::NotADirectory` when a file is where a folder would be.
 pub fn with_parents<T>(to: &Path, put: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     let parent = to.parent().unwrap_or(to);
     // The deepest first.
     let missing: Vec<&Path> = parent.ancestors().take_while(|dir| dir.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)).collect();
-    let made = fs::create_dir_all(parent).map_err(|e| match e.kind() {
+    let made = make_private(parent).map_err(|e| match e.kind() {
         // Nothing is at `to`, so it is no conflict to ask about.
         io::ErrorKind::AlreadyExists => io::Error::new(io::ErrorKind::NotADirectory, format!("{} is not a folder", parent.display())),
         _ => e,
@@ -687,6 +726,8 @@ struct Walk<'a> {
     rights: u32,
     /// A folder that may not be read is passed over, and not an error.
     pass_closed: bool,
+    /// Something was deleted.
+    gone: bool,
     go_on: &'a mut dyn FnMut(&Path) -> bool,
 }
 
@@ -713,9 +754,11 @@ fn walk(dir: &fs::File, shown: &Path, deep: usize, how: &mut Walk) -> io::Result
             walk(&sub, &shown, deep + 1, how)?;
             if how.delete {
                 fs::remove_dir(&path)?;
+                how.gone = true;
             }
         } else if how.delete {
             fs::remove_file(&path)?;
+            how.gone = true;
         }
     }
     Ok(())
@@ -743,7 +786,7 @@ fn tree_in(parent: &fs::File, name: &OsStr, shown: &Path, delete: Option<&dyn Fn
     let mount = mount_of(parent)?;
     let (look, empty) = if unlock { (0o500, 0o700) } else { (0, 0) };
     let open = |rights| enter(&path, mount, rights)?.ok_or_else(|| io::Error::new(io::ErrorKind::ResourceBusy, "something is mounted on it"));
-    let mut how = Walk { mount, delete: false, rights: look, pass_closed: delete.is_none(), go_on };
+    let mut how = Walk { mount, delete: false, rights: look, pass_closed: delete.is_none(), gone: false, go_on };
     if folder {
         match open(look) {
             Err(e) if how.pass_closed && e.kind() == io::ErrorKind::PermissionDenied => {}
@@ -756,7 +799,8 @@ fn tree_in(parent: &fs::File, name: &OsStr, shown: &Path, delete: Option<&dyn Fn
         return fs::remove_file(path);
     }
     (how.delete, how.rights) = (true, empty);
-    walk(&open(empty)?, shown, 1, &mut how)?;
+    let emptied = walk(&open(empty)?, shown, 1, &mut how);
+    emptied.map_err(|e| if how.gone && e.kind() == io::ErrorKind::Interrupted { io::Error::new(e.kind(), IN_PART) } else { e })?;
     fs::remove_dir(path)
 }
 
@@ -769,7 +813,7 @@ pub fn no_mounts(path: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Resul
 /// Deletes for good: a link itself, never what it leads to, and never what is mounted.
 /// With something mounted on a folder or in it (`ErrorKind::ResourceBusy`) nothing is deleted.
 /// `go_on` is asked at each thing in a folder, with its path, while the folder is looked through and again as
-/// it is deleted: false stops there (`ErrorKind::Interrupted`), and what is deleted by then stays deleted.
+/// it is deleted: false stops there (`ErrorKind::Interrupted`), and what is deleted by then stays deleted: the error is then `IN_PART`.
 pub fn delete(path: &Path, go_on: &mut dyn FnMut(&Path) -> bool) -> io::Result<()> {
     tree(path, true, go_on)
 }

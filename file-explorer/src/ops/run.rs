@@ -14,12 +14,20 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::SystemTime;
 
 use super::{Answer, Control, Done, Env, Op, Progress, Question, Stopped, child, copy};
-use crate::{archive, names, rename, trash};
+use crate::{archive, names, names::shown, rename, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
-    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), own: HashSet::new(), own_at: HashSet::new(), made: HashSet::new(), parents: HashSet::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None, taken: None };
+    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), own: HashSet::new(), own_at: HashSet::new(), made: HashSet::new(), parents: HashSet::new(), emptied: Vec::new(), anew: Vec::new(), unpacked: false, inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None, taken: None };
+    // The window lets no such job begin beside one of its own (`App::must_wait`); this is for those of another window.
+    let (needs, deletes) = (op.needs(), op.deletes());
+    let busy = trash::busy(&env.trash.home, if deletes.is_empty() { &needs } else { &deletes }, !deletes.is_empty());
+    let Ok(_busy) = busy else {
+        run.done.refused = Some("The Trash is in use by another window of Files: try again when it has finished".into());
+        return run.done;
+    };
     let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();
+    let (op, modes) = if let Op::MoveBack { pairs, modes } = op { (Op::Move(pairs), modes) } else { (op, Vec::new()) };
     match op {
         Op::Copy(pairs) => {
             run.transfer(How::Copy, pairs, |_| None);
@@ -37,8 +45,15 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
             run.transfer(How::Move, pairs, |_| None);
             // The last first: names shifted along (b to c, then a to b) go back without one in the other's way.
             let back: Vec<_> = std::mem::take(&mut run.fresh).into_iter().rev().map(|(from, to)| (to, from)).collect();
-            run.done.inverse = (!back.is_empty()).then_some(Op::Move(back));
+            let merged = std::mem::take(&mut run.emptied);
+            run.done.inverse = (!back.is_empty()).then_some(if merged.is_empty() { Op::Move(back) } else { Op::MoveBack { pairs: back, modes: merged } });
+            // Only now that all is in them, and the deepest first: a mode can keep the job itself out.
+            let modes: HashMap<PathBuf, u32> = modes.into_iter().collect();
+            for folder in run.anew.iter().rev() {
+                modes.get(folder).map(|mode| chmod(folder, *mode));
+            }
         }
+        Op::MoveBack { .. } => {} // a move by now
         Op::Rename(pairs) => run.rename(pairs),
         Op::Restore(mut items) => {
             // The shallowest first: a folder goes back before what was thrown away out of it, which then goes into it,
@@ -84,11 +99,6 @@ fn lies_in(path: &Path, outer: &HashSet<PathBuf>) -> bool {
 fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let all: HashSet<PathBuf> = paths.iter().cloned().collect();
     paths.into_iter().filter(|path| !lies_in(path, &all)).collect()
-}
-
-/// Its name as it is said.
-fn shown(path: &Path) -> String {
-    names::one_line(path.file_name().unwrap_or_default())
 }
 
 /// Which thing it is, by whatever path and in whatever capitals its file system takes for the same name.
@@ -264,6 +274,12 @@ struct Run<'a> {
     /// The folders this job made for something to go into, its own being gone (`trash::with_parents`). A folder that
     /// then comes to one of them by its name goes into it, and nothing is asked: it is no folder of the user's.
     parents: HashSet<(u64, u64)>,
+    /// The folders that a merge took away once they were empty, with the mode each had: for what undoes it.
+    emptied: Vec<(PathBuf, u32)>,
+    /// Those of `parents` by their paths, one in another after that one.
+    anew: Vec<PathBuf>,
+    /// What is moved is the job's own, unpacked a moment ago, and not the user's.
+    unpacked: bool,
     /// How many folders that this job made the work is in.
     inside: u32,
     /// Whether everything so far got to its place.
@@ -321,7 +337,7 @@ impl Run<'_> {
         }
         let q = match q {
             Question::Conflict { from, to, merge, mixed } => Question::Conflict { from: self.said(&from), to, merge, mixed },
-            Question::Failed { path, error } => Question::Failed { path: self.said(&path), error: self.worded(error) },
+            Question::Failed { path, error, helps } => Question::Failed { path: self.said(&path), error: self.worded(error), helps },
             q => q,
         };
         let (answer, all) = self.control.ask(q);
@@ -347,20 +363,20 @@ impl Run<'_> {
         self.done.skipped.push((self.said(path), self.worded(why)));
     }
 
-    /// Asks about what failed. True to try again; skipped, it is on the list.
+    /// Asks about what failed (`ErrorKind::InvalidInput`: trying again can only fail again). True to try again; skipped, it is on the list.
     fn failed(&mut self, path: &Path, error: &io::Error) -> bool {
-        self.failed_at(path, path, error.to_string())
+        self.failed_at(path, path, error.to_string(), error.kind() != ErrorKind::InvalidInput)
     }
 
     /// The same of something that could not be put at `to` because the folder there can't be written to: the question
     /// is about that place and names the folder, and what is left out is the thing.
     fn failed_there(&mut self, from: &Path, to: &Path, error: &io::Error) -> bool {
         let folder = to.parent().unwrap_or(to);
-        self.failed_at(to, from, format!("“{}” can't be written to: {}", shown(folder), names::reason(&error.to_string())))
+        self.failed_at(to, from, format!("“{}” can't be written to: {}", shown(folder), names::reason(&error.to_string())), true)
     }
 
-    fn failed_at(&mut self, path: &Path, left_out: &Path, error: String) -> bool {
-        match self.ask(Question::Failed { path: path.into(), error: error.clone() }) {
+    fn failed_at(&mut self, path: &Path, left_out: &Path, error: String, helps: bool) -> bool {
+        match self.ask(Question::Failed { path: path.into(), error: error.clone(), helps }) {
             Answer::Retry => true,
             Answer::Cancel => false,
             _ => {
@@ -374,6 +390,7 @@ impl Run<'_> {
     /// the item that a pair takes out of a trash: that is looked at, and held open, when it is the pair's turn.
     fn transfer<'a>(&mut self, how: How, mut pairs: Vec<(PathBuf, PathBuf)>, trashed: impl Fn(usize) -> Option<&'a trash::Item>) {
         self.how = how;
+        self.progress.alone = matches!(&pairs[..], [(from, _)] if !from.symlink_metadata().is_ok_and(|at| at.is_dir()));
         // Before anything is touched.
         for (from, to) in &mut pairs {
             (*from, *to) = (clean(from), clean(to));
@@ -387,8 +404,11 @@ impl Run<'_> {
             }
             // The folder itself among those `to` is in, by inode: two mounts of one folder have two paths.
             let within = |folder: fs::Metadata| folder.is_dir() && real_to.ancestors().skip(1).any(|above| fs::metadata(above).is_ok_and(|above| same(&above, &folder)));
+            let leaves = || from.symlink_metadata().is_ok_and(|link| link.is_symlink() && passes_through(to.parent().unwrap_or(to), Path::new("/"), id(&link)));
             if real_from == real_to {
                 *to = from.clone(); // told apart by this below
+            } else if how == How::Move && leaves() {
+                *to = real_to; // the way there goes with the link: what it was moved to is found, and undone, by the real one
             } else if how != How::Link && from.symlink_metadata().is_ok_and(within) {
                 let verb = if how == How::Copy { "copied" } else { "moved" };
                 self.done.refused = Some(format!("“{}” can't be {verb} into itself", shown(from)));
@@ -578,6 +598,7 @@ impl Run<'_> {
                         let missing: Vec<&Path> = to.ancestors().skip(1).take_while(|folder| folder.symlink_metadata().is_err()).collect();
                         trash::with_parents(&to, || self.put(from, &meta, &to, way == Way::Over))?;
                         self.parents.extend(missing.iter().filter_map(|folder| folder.symlink_metadata().ok()).map(|made| id(&made)));
+                        self.anew.extend(missing.iter().rev().map(|folder| folder.to_path_buf()));
                         Ok(())
                     }
                     _ => self.put(from, &meta, &to, way == Way::Over),
@@ -672,7 +693,7 @@ impl Run<'_> {
         if over && let Ok(at) = to.symlink_metadata() {
             // One file by two names or two mounts: a link over it, or its original removed, would take the file away.
             if same(&at, meta) {
-                return Err(io::Error::other("it is this file itself, by another path"));
+                return Err(io::Error::new(ErrorKind::InvalidInput, "it is this file itself, by another path"));
             }
             // A link is not put in the place of what it leads to or into, nor is one made there: it would lead to
             // itself, and what it led to would be out of reach. Both are read as the system reads them, every link
@@ -680,7 +701,11 @@ impl Run<'_> {
             // an archive or a trash it leads nowhere yet).
             if meta.is_symlink() || self.how == How::Link {
                 let placed = || fs::read_link(from).ok().zip(to.parent()).map(|(text, folder)| folder.join(text)).filter(|_| self.how != How::Link);
-                let ends_in = fs::metadata(to).is_ok_and(|there| reads_into(from, &there) || placed().is_some_and(|path| reads_into(&path, &there)));
+                // (From where it is, and from where it would be: out of an archive or a trash it leads nowhere yet.)
+                let ways: Vec<PathBuf> = [from.to_owned()].into_iter().chain(placed()).collect();
+                let there = fs::metadata(to).ok();
+                let is_it = there.as_ref().is_some_and(|there| ways.iter().any(|way| fs::metadata(way).is_ok_and(|it| same(&it, there))));
+                let ends_in = there.as_ref().is_some_and(|there| ways.iter().any(|way| reads_into(way, there)));
                 // Nor in the place of what its way only passes: a link there that leads on elsewhere, or nowhere (a
                 // drive that is not mounted), or a file that its text names as if it were a folder. Where the way
                 // ends does not say that. Of a link that is made it is the way to the thing; of one that is copied
@@ -693,7 +718,13 @@ impl Run<'_> {
                     Err(_) => false,
                 };
                 if ends_in || passes {
-                    return Err(io::Error::other("it leads to, or into, what it would replace"));
+                    let name = shown(from);
+                    return Err(io::Error::new(ErrorKind::InvalidInput, match self.how {
+                        How::Link => format!("the link to “{name}” would lead to, or through, what it replaces"),
+                        _ if is_it => format!("“{name}” is a link to what it would replace"),
+                        _ if ends_in => format!("“{name}” leads into what it would replace"),
+                        _ => format!("“{name}” leads through what it would replace"),
+                    }));
                 }
             }
         }
@@ -797,12 +828,17 @@ impl Run<'_> {
     fn merge(&mut self, from: &Path, meta: &fs::Metadata, to: &Path) -> io::Result<()> {
         // One folder by two paths: emptied into itself, a move would then take its empty folders away.
         if to.symlink_metadata().is_ok_and(|at| same(&at, meta)) {
-            return Err(io::Error::other("it is this folder itself, by another path"));
+            return Err(io::Error::new(ErrorKind::InvalidInput, "it is this folder itself, by another path"));
+        }
+        // (One that nothing may be taken out of goes in a moment, and the folder there has its own mode.)
+        if self.unpacked {
+            open_up(from)?;
         }
         let (names, mount) = (copy::names_in(from)?, trash::mount_at(from)?);
         self.children(from, to, &names, mount);
-        if self.how == How::Move && !self.done.cancelled && self.held_still().is_ok() {
-            let _ = fs::remove_dir(from); // what was skipped stays in it
+        // (What was skipped stays in it, and so does the folder.)
+        if self.how == How::Move && !self.done.cancelled && self.held_still().is_ok() && fs::remove_dir(from).is_ok() {
+            self.emptied.push((from.into(), meta.mode() & 0o7777));
         }
         Ok(())
     }
@@ -826,7 +862,7 @@ impl Run<'_> {
 
     /// Does `act` to each thing, asking about what fails.
     fn each<T>(&mut self, things: &[T], path: impl Fn(&T) -> &Path, mut act: impl FnMut(&mut Self, &T) -> io::Result<()>) {
-        self.progress.files_total = Some(things.len() as u64);
+        (self.progress.files_total, self.progress.alone) = (Some(things.len() as u64), things.len() == 1);
         for thing in things {
             self.progress.current = path(thing).into();
             self.report();
@@ -859,7 +895,14 @@ impl Run<'_> {
             // Never copied to a trash elsewhere: the user says whether it goes for good. Not what has
             // something mounted in it (`ResourceBusy`): that fails like anything else.
             Err(e) if e.kind() == ErrorKind::CrossesDevices => match run.ask(Question::NoTrash { path: path.clone() }) {
-                Answer::Delete => trash::delete(path, &mut |at| run.step(at)).map(|()| run.done.deleted += 1),
+                Answer::Delete => match trash::delete(path, &mut |at| run.step(at)) {
+                    // Stopped half-way: what is gone is neither here nor in the Trash, where it will be looked for.
+                    Err(e) if e.kind() == ErrorKind::Interrupted && e.to_string() == trash::IN_PART => {
+                        run.skip(path, e.to_string());
+                        Ok(())
+                    }
+                    deleted => deleted.map(|()| run.done.deleted += 1),
+                },
                 Answer::Cancel => Ok(()),
                 _ => {
                     run.skip(path, "its file system has no Trash".into());
@@ -986,18 +1029,19 @@ impl Run<'_> {
     /// that is not whole gets there. `path` is what a failure is about.
     fn by_way_of(&mut self, path: &Path, beside: &Path, mut make: impl FnMut(&mut Self, &Path) -> io::Result<Vec<(PathBuf, PathBuf)>>) {
         while self.go_on() {
-            self.progress = Progress { current: path.into(), ..Progress::default() };
+            self.progress = Progress { current: path.into(), alone: true, ..Progress::default() };
             self.report();
-            let part = copy::part(beside);
+            let (part, left_out) = (copy::part(beside), self.done.skipped.len());
             let made = fs::create_dir(&part).and_then(|()| make(self, &part).inspect_err(|_| discard(&part)));
             match made {
                 Ok(pairs) => {
-                    self.progress = Progress::default();
+                    (self.progress, self.unpacked) = (Progress::default(), true);
                     self.transfer(How::Move, pairs, |_| None);
                     return discard(&part);
                 }
                 Err(e) if self.done.cancelled || !self.failed(path, &e) => return,
-                Err(_) => {}
+                // What was complained of is complained of again.
+                Err(_) => self.done.skipped.truncate(left_out),
             }
         }
     }

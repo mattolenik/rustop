@@ -223,3 +223,112 @@ fn the_icons_end_short_of_the_scroll_handle_when_there_is_one() {
     let more = more_at_the_right(&mut w);
     assert!((more - crate::ui::menu::GUTTER).abs() < 0.5, "{more}");
 }
+
+#[test]
+fn a_rubber_band_that_was_cut_off_is_over() {
+    for way in ["a new tab", "another view", "another launch"] {
+        let mut w = Window::new("band-cut", &[]);
+        for n in 10..70 {
+            fs::write(w.home.join(format!("b{n}.txt")), "").unwrap();
+        }
+        super::ops::until(&mut w, "all are listed", |app| app.tabs.pane().entries().len() == 62);
+        let (to, asked) = std::sync::mpsc::channel();
+        w.app.session.asked = asked;
+        let (first, last) = (beside(&mut w, "a.txt"), beside(&mut w, "b13.txt"));
+        w.button(first, PointerButton::Primary, true, NONE);
+        w.draw(vec![Event::PointerMoved(last)], NONE);
+        w.draw(vec![Event::PointerMoved(last)], NONE);
+        assert_eq!(w.shown().1, ["a.txt", "b10.txt", "b11.txt", "b12.txt", "b13.txt"], "{way}");
+        match way {
+            "a new tab" => w.run(Cmd::NewTab),
+            "another view" => w.run(Cmd::SetView(crate::pane::View::Icons)),
+            _ => {
+                to.send(crate::ipc::Request::Open(vec![w.home.join("sub")])).unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+                w.settle();
+                w.draw(Vec::new(), NONE);
+                assert_eq!(w.app.tabs.len(), 1, "what another launch asks for waits while a button is down");
+            }
+        }
+        w.draw(Vec::new(), NONE);
+        w.button(last, PointerButton::Primary, false, NONE);
+        match way {
+            "a new tab" => w.run(Cmd::CloseTab),
+            "another view" => w.run(Cmd::SetView(crate::pane::View::List)),
+            _ => {
+                super::ops::until(&mut w, "it is shown once the button is up", |app| app.tabs.len() == 2);
+                w.settle();
+                w.run(Cmd::CloseTab);
+            }
+        }
+        w.time += 1.0;
+        assert_eq!(w.shown().1.len(), 5, "{way}");
+        // The next band is another one: what the first had is no longer in view.
+        let middle = w.app.panes[0].center();
+        w.draw(vec![Event::PointerMoved(middle), Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, -200.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: NONE }], NONE);
+        (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+        let last = beside(&mut w, "b68.txt");
+        let first = beside(&mut w, "b69.txt") + vec2(0.0, 25.0); // under the rows, where a press alone chooses nothing
+        w.button(first, PointerButton::Primary, true, NONE);
+        w.draw(vec![Event::PointerMoved(last)], NONE);
+        w.draw(vec![Event::PointerMoved(last)], NONE);
+        w.button(last, PointerButton::Primary, false, NONE);
+        assert_eq!(w.shown().1, ["b68.txt", "b69.txt"], "{way}");
+    }
+}
+
+#[test]
+fn a_pointer_that_rests_lights_nothing_once_the_keys_are_used() {
+    for view in [crate::pane::View::List, crate::pane::View::Icons, crate::pane::View::Columns] {
+        let mut w = window(&format!("rests-{view:?}"));
+        w.run(Cmd::SetView(view));
+        let at = item(&mut w, "b.txt").center();
+        let lit = |w: &Window| {
+            let t = rustop_common::cur();
+            w.shapes.iter().any(|shape| matches!(shape, egui::Shape::Rect(r) if r.fill == t.surface && r.rect.contains(at) && r.rect.height() < 200.0))
+        };
+        let moved = |w: &mut Window, by: f32| (0..2).for_each(|_| w.draw(vec![Event::PointerMoved(at + vec2(by, 0.0))], NONE));
+        moved(&mut w, 0.0);
+        assert!(lit(&w), "{view:?}");
+        w.press(NONE, Key::Home);
+        assert_eq!((lit(&w), w.shown().1), (false, names(&["sub"])), "{view:?}");
+        w.draw(Vec::new(), NONE);
+        assert!(!lit(&w), "{view:?}: it rests still");
+        w.draw(vec![Event::PointerMoved(at + vec2(2.0, 0.0))], NONE);
+        w.draw(Vec::new(), NONE);
+        assert!(lit(&w), "{view:?}: it moved");
+        // By a command too.
+        w.press(CTRL, Key::A);
+        w.press(NONE, Key::Escape);
+        assert!(!lit(&w), "{view:?}");
+    }
+}
+
+#[test]
+fn the_columns_are_where_they_are_whether_the_folder_scrolls_or_not() {
+    let mut w = window("columns-stay");
+    let at = |w: &mut Window| ["Size", "Modified", "Kind"].map(|title| w.find(title).unwrap().left());
+    let short = at(&mut w);
+    for n in 0..60 {
+        fs::write(w.home.join(format!("c{n}")), "").unwrap();
+    }
+    super::ops::until(&mut w, "all are listed", |app| app.tabs.pane().entries().len() == 63);
+    w.draw(Vec::new(), NONE);
+    assert_eq!(at(&mut w), short);
+}
+
+#[test]
+fn a_button_whose_release_is_never_told_holds_up_no_other_launch() {
+    let mut w = window("pointer-gone");
+    let (to, asked) = std::sync::mpsc::channel();
+    w.app.session.asked = asked;
+    let at = beside(&mut w, "a.txt");
+    w.button(at, PointerButton::Primary, true, NONE);
+    to.send(crate::ipc::Request::Open(vec![w.home.join("sub")])).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    w.settle();
+    w.draw(Vec::new(), NONE);
+    assert_eq!(w.app.tabs.len(), 1);
+    w.draw(vec![Event::PointerGone], NONE);
+    super::ops::until(&mut w, "it is shown", |app| app.tabs.len() == 2);
+}

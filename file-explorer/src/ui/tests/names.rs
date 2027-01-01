@@ -70,7 +70,7 @@ fn several_are_renamed_by_each_rule_and_each_is_one_undo() {
     assert_eq!(w.shown().1, ["Trip 1.jpg", "Trip 2.jpg", "Trip 3.png"]);
     w.press(CTRL, Key::Z);
     lists(&mut w, &["IMG 1.jpg", "IMG 2.jpg", "img 3.png", "other.txt"]);
-    assert_eq!((said(&w), w.app.undo.len()), ("Undo: Renamed 3 items", 0));
+    assert_eq!((said(&w), w.app.undo.len()), ("Undone: renamed 3 items", 0));
     w.press(CTRL, Key::Y);
     lists(&mut w, &["other.txt", "Trip 1.jpg", "Trip 2.jpg", "Trip 3.png"]);
 

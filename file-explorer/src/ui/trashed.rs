@@ -1,17 +1,16 @@
 //! The Trash as a place: what can be done there, and the strip over it. What is in it is restored, deleted or copied
 //! out, and changed in no other way, nor is what is in a trashed folder.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use eframe::egui::{self, Align, Layout, vec2};
 use rustop_common::cur;
 use crate::names::items as items_text;
 
-use super::act::counted;
 use super::sheets::{Confirm, Then};
 use super::{App, toolbar};
 use crate::cmd::Cmd;
-use crate::ops::Op;
+use crate::ops::{Op, counted};
 use crate::pane::Pane;
 use crate::place::Place;
 use crate::trash::{self, Item};
@@ -24,7 +23,7 @@ pub(super) const UNCHANGED: &str = "What is in the Trash can't be changed: resto
 pub fn strip(ui: &mut egui::Ui, pane: &Pane, full: bool, broken: usize, cmds: &mut Vec<Cmd>) {
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        for (label, enabled, cmd) in [("Restore", !pane.selected().is_empty(), Cmd::Restore), ("Empty Trash", full, Cmd::EmptyTrash)] {
+        for (label, enabled, cmd) in [("Restore", !pane.selected().is_empty(), Cmd::Restore), ("Empty Trash…", full, Cmd::EmptyTrash)] {
             if ui.add_enabled(enabled, egui::Button::new(label).min_size(vec2(0.0, toolbar::HEIGHT))).clicked() {
                 cmds.push(cmd);
             }
@@ -117,8 +116,7 @@ impl App {
     fn delete_trashed(&mut self) {
         let items = self.selected_items();
         if !items.is_empty() {
-            let originals: Vec<PathBuf> = items.iter().map(|item| item.original.clone()).collect();
-            self.confirm(Confirm { title: format!("Delete {} for good?", counted(&originals)), detail: "This cannot be undone.", no: "Cancel", yes: "Delete", enter_is_yes: false, then: Then::Start(Op::DeleteTrashed(items)) });
+            self.confirm(Confirm { title: format!("Delete {} for good?", counted(items.iter().map(|item| &item.original))), detail: "This cannot be undone.", no: "Cancel", yes: "Delete", enter_is_yes: false, then: Then::Start(Op::DeleteTrashed(items)) });
         }
     }
 
@@ -127,14 +125,18 @@ impl App {
         if items.is_empty() {
             return self.say("The Trash is empty".into());
         }
+        let op = Op::EmptyTrash(items);
+        if let Some(why) = self.must_wait(&op) {
+            return self.say(why);
+        }
         if !self.settings.confirm_empty {
-            self.start(Op::EmptyTrash(items));
+            self.start(op);
         } else if self.sheet.is_some() {
             // Something else that is asked by now is not to be taken away.
             self.say("The Trash was not emptied: another question was open. Choose Empty Trash again".into());
         } else {
             // The question comes with the next frame, or once a name that is being typed is given or left.
-            self.to_empty = Some(items);
+            self.to_empty = Some(op);
             self.ctx.request_repaint();
         }
     }
@@ -144,9 +146,9 @@ impl App {
         if self.sheet.is_some() || self.closing || self.names(None) {
             return;
         }
-        let Some(items) = self.to_empty.take() else { return };
-        let title = format!("Delete {} in the Trash for good?", items_text(items.len() as u64));
-        self.confirm(Confirm { title, detail: "This cannot be undone.", no: "Cancel", yes: "Empty Trash", enter_is_yes: false, then: Then::Start(Op::EmptyTrash(items)) });
+        let Some(op) = self.to_empty.take() else { return };
+        let title = format!("Delete {} in the Trash for good?", items_text(op.deletes().len() as u64));
+        self.confirm(Confirm { title, detail: "This cannot be undone.", no: "Cancel", yes: "Empty Trash", enter_is_yes: false, then: Then::Start(op) });
     }
 
     /// Something came into the home trash or left it.

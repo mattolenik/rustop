@@ -134,7 +134,7 @@ pub fn start(root: PathBuf, text: String, contents: bool, hidden: bool, walking:
         let more = loop {
             match entries.recv_timeout(due.saturating_duration_since(Instant::now())) {
                 Ok(Ok(entry)) if seen.contains(&entry.path) => {}
-                Ok(Ok(_)) if seen.len() == MAX => break Some("more than 10 000 were found, and only the first are shown".into()),
+                Ok(Ok(_)) if seen.len() == MAX => break Some(format!("more than {} were found, and only the first are shown", crate::names::count(MAX as u64))),
                 Ok(Ok(entry)) => {
                     seen.insert(entry.path.clone());
                     batch.push(entry);
@@ -651,6 +651,6 @@ mod tests {
         let (_search, heard) = begin(&t.0, "x", false, false);
         let (all, say) = end(&heard);
         assert_eq!(all.len(), MAX);
-        assert!(say.unwrap().unwrap().starts_with("more than 10 000"));
+        assert!(say.unwrap().unwrap().starts_with("more than 50 were"));
     }
 }
