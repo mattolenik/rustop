@@ -115,6 +115,19 @@ pub fn save(dir: &Path, uid: &str, ics: &str) -> std::io::Result<PathBuf> {
     Ok(dest)
 }
 
+/// Reads the file again, applies `change` and replaces it. Ok(false), nothing written:
+/// the file is gone, or `change` no longer finds what it was to change.
+pub fn edit(path: &Path, change: impl FnOnce(&str) -> Option<String>) -> std::io::Result<bool> {
+    // Strict, unlike the loader: lossily decoded text must never be written back.
+    let old = match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        read => read?,
+    };
+    let Some(new) = change(&old) else { return Ok(false) };
+    rustop_common::write_atomic(path, new)?;
+    Ok(true)
+}
+
 // shortcut: the pair name is the one in Matt's vdirsyncer config, read it from there if it changes
 pub const PAIR: &str = "fastmail_cal";
 
@@ -209,7 +222,7 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap()
     }
     fn back(ics: String, from: NaiveDate, to: NaiveDate) -> Vec<crate::events::Occurrence> {
-        occurrences(&from_texts(vec![cal()], vec![(0, ics)]), from, to, LA)
+        occurrences(&from_texts(vec![cal()], vec![(0, PathBuf::new(), ics)]), from, to, LA)
     }
 
     #[test]
@@ -285,6 +298,46 @@ mod tests {
         // Its cache could not be read: the local folders, as before.
         assert_eq!(args(&[], &["a", "b", "s"], &["b"]).as_deref(), Some("fastmail_cal/a fastmail_cal/s"));
         assert_eq!(args(&[], &["a", "b"], &["a", "b"]), None);
+    }
+
+    /// A fresh folder holding one event file with these bytes.
+    fn one_file(name: &str, bytes: &[u8]) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("fantical-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("e.ics");
+        std::fs::write(&path, bytes).unwrap();
+        (dir, path)
+    }
+    fn names(dir: &Path) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).collect()
+    }
+
+    #[test]
+    fn edit_replaces_the_file() {
+        let (dir, path) = one_file("edit", b"old");
+        assert!(edit(&path, |t| Some(t.replace("old", "new"))).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(names(&dir), ["e.ics"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn edit_refuses_a_changed_file() {
+        let (dir, path) = one_file("edit-changed", b"old");
+        assert!(!edit(&path, |_| None).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        assert!(!edit(&dir.join("gone.ics"), |_| Some("new".into())).unwrap());
+        assert_eq!(names(&dir), ["e.ics"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn edit_refuses_what_is_not_utf8() {
+        let (dir, path) = one_file("edit-latin1", b"caf\xE9");
+        assert!(edit(&path, |_| panic!("change called")).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"caf\xE9");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

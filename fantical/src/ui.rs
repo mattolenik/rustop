@@ -947,6 +947,8 @@ mod tests {
             rrule: None,
             organizer: None,
             attendees: Vec::new(),
+            file: Default::default(),
+            event: None,
         }
     }
 

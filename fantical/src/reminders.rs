@@ -488,7 +488,7 @@ mod tests {
         let seen = |text: String| {
             let cal = Calendar { name: "A".into(), color: None, dir: Default::default(), read_only: false, hidden: false };
             let day = |d| NaiveDate::from_ymd_opt(2027, 1, d).unwrap();
-            let o = occurrences(&from_texts(vec![cal], vec![(0, text)]), day(1), day(20), chrono_tz::UTC);
+            let o = occurrences(&from_texts(vec![cal], vec![(0, Default::default(), text)]), day(1), day(20), chrono_tz::UTC);
             o.into_iter().map(|o| (o.title, o.start, o.end, o.rrule)).collect::<Vec<_>>()
         };
         let added = add(&text, &one(&text), "Keep", TimeDelta::minutes(15)).unwrap();
