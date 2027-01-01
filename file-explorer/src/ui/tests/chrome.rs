@@ -227,3 +227,18 @@ fn a_path_that_leads_nowhere_says_so_as_every_error_does() {
     w.wait(|app| app.location.as_ref().is_some_and(|path| path.error.is_some()));
     assert_eq!(w.app.location.as_ref().unwrap().error.as_deref(), Some("“~/nope” can't be opened: no such file or directory"));
 }
+
+#[test]
+fn an_arrow_in_the_path_field_takes_the_error_of_the_text_before_away() {
+    let mut w = Window::new("path-arrow-error", &[]);
+    fs::create_dir(w.home.join("sub2")).unwrap();
+    w.press(CTRL, Key::L);
+    w.app.location.as_mut().unwrap().text = format!("{}/su", w.home.display());
+    w.draw(Vec::new(), NONE);
+    w.press(NONE, Key::Tab);
+    super::ops::until(&mut w, "both are found", |app| app.location.as_ref().is_some_and(|path| path.text.ends_with("/sub")));
+    w.app.location.as_mut().unwrap().error = Some("there is no such folder".into());
+    w.press(NONE, Key::ArrowDown);
+    let path = w.app.location.as_ref().unwrap();
+    assert!(path.text.ends_with("/sub/") && path.error.is_none(), "{} {:?}", path.text, path.error);
+}

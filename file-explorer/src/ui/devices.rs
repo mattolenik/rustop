@@ -143,7 +143,11 @@ impl Devices {
 
     /// Whether something is being done to it, or to another volume of its drive: an eject is of the whole drive.
     pub fn busy(&self, volume: &Volume) -> bool {
-        self.busy.iter().any(|busy| busy.id == volume.id || volume.drive.is_some() && busy.drive == volume.drive)
+        self.doing(volume).is_some()
+    }
+
+    fn doing(&self, volume: &Volume) -> Option<&Busy> {
+        self.busy.iter().find(|busy| busy.id == volume.id || volume.drive.is_some() && busy.drive == volume.drive)
     }
 
     /// Asks for the space of the volume a path is on, unless that is being asked: apart, since a mount that hangs
@@ -332,6 +336,9 @@ impl App {
 
     pub(super) fn open_volume(&mut self, id: &str, tab: bool) {
         let Some(volume) = self.devices.volumes.iter().find(|volume| volume.id == id).cloned() else { return };
+        if let Some(busy) = self.devices.doing(&volume) {
+            return self.say(format!("“{}” can't be opened now: {}", volume.name, busy.doing));
+        }
         let pane = self.tabs.pane();
         let goal = Goal { pane: pane.id(), from: pane.place().clone(), tab };
         if volume.locked {

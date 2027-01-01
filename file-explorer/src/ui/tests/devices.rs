@@ -392,6 +392,10 @@ fn a_drive_is_ejected_once() {
     w.click("Eject a", PointerButton::Primary, NONE);
     w.click("Eject b", PointerButton::Primary, NONE);
     w.click("b", PointerButton::Primary, NONE);
+    // The mounted one is not gone to either, which could keep it from being ejected; and that is said.
+    assert_eq!(said(&w), "");
+    w.click("a", PointerButton::Primary, NONE);
+    assert_eq!((said(&w), place(&w)), ("“a” can't be opened now: Ejecting a…", &Place::Folder(w.home.clone())));
     udisks.answer(&mut w, Ok(Done::Ejected));
     assert_eq!(udisks.asked(), ["eject a"]);
     // Two that name no drive are not on one.
