@@ -2,6 +2,7 @@ mod agenda;
 mod events;
 mod permissions;
 mod quickadd;
+mod reminders;
 mod theme;
 mod ui;
 mod write;

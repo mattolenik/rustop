@@ -9,12 +9,12 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace(';', "\\;").replace(',', "\\,").replace('\r', "").replace('\n', "\\n")
 }
 
 /// Append one content line, folded at 75 octets on char boundaries.
-fn push_line(out: &mut String, line: &str) {
+pub(crate) fn push_line(out: &mut String, line: &str) {
     let (mut len, mut first) = (0, true);
     for ch in line.chars() {
         let limit = if first { 75 } else { 74 };
@@ -26,6 +26,17 @@ fn push_line(out: &mut String, line: &str) {
         len += ch.len_utf8();
     }
     out.push_str("\r\n");
+}
+
+/// A reminder's lines, unfolded: a new event's and one added to a file later.
+pub fn alarm_lines(title: &str, before: TimeDelta) -> [String; 5] {
+    [
+        "BEGIN:VALARM".into(),
+        "ACTION:DISPLAY".into(),
+        format!("DESCRIPTION:{}", escape(title)),
+        format!("TRIGGER:-PT{}M", before.num_minutes()),
+        "END:VALARM".into(),
+    ]
 }
 
 pub fn to_ics(d: &Draft, uid: &str, local: chrono_tz::Tz, now_utc: DateTime<Utc>) -> String {
@@ -76,13 +87,7 @@ pub fn to_ics(d: &Draft, uid: &str, local: chrono_tz::Tz, now_utc: DateTime<Utc>
         l.push(rule);
     }
     match d.alarm {
-        Some(a) => l.extend([
-            "BEGIN:VALARM".into(),
-            "ACTION:DISPLAY".into(),
-            format!("DESCRIPTION:{}", escape(&d.title)),
-            format!("TRIGGER:-PT{}M", a.num_minutes()),
-            "END:VALARM".into(),
-        ]),
+        Some(a) => l.extend(alarm_lines(&d.title, a)),
         // Fastmail's own marker: the server adds the calendar's default reminders, as set in
         // its settings, to what it stores. Our file keeps only this line; other servers ignore it.
         None => l.push("X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE".into()),
