@@ -417,17 +417,21 @@ impl Asked {
         self.waiting.iter().filter_map(|req| self.read_from(req)).filter(|from| *from > now).min()
     }
 
-    /// The one that began then has answered: the older readings of its place are passed.
-    fn done(&mut self, req: &Req, nth: u64) {
+    /// The one that began then has answered.
+    fn done(&mut self, nth: u64) {
         self.running.retain(|(.., other)| *other != nth);
         self.passed.retain(|other| *other != nth);
-        let older = self.running.iter().filter(|(other, _, began)| same(other, req) && *began < nth).map(|(.., began)| *began);
-        self.passed.extend(older);
     }
 
-    /// Whether what that request has to say is still to be told.
-    fn believed(&self, nth: u64) -> bool {
-        !self.passed.contains(&nth)
+    /// Whether what that request has to say is still to be told. If so the older readings of its place are passed, and
+    /// that before it is told: one of them can answer in the very next moment.
+    fn believed(&mut self, req: &Req, nth: u64) -> bool {
+        if self.passed.contains(&nth) {
+            return false;
+        }
+        let older = self.running.iter().filter(|(other, _, began)| same(other, req) && *began < nth).map(|(.., began)| *began);
+        self.passed.extend(older);
+        true
     }
 }
 
@@ -457,8 +461,8 @@ impl Apart {
         while let Some((req, nth)) = { self.asked().next(now) } {
             let apart = self.clone();
             std::thread::spawn(move || {
-                (apart.answer)(req.clone(), &|| apart.asked().believed(nth));
-                apart.asked().done(&req, nth);
+                (apart.answer)(req.clone(), &|| apart.asked().believed(&req, nth));
+                apart.asked().done(nth);
                 apart.begin();
             });
         }
@@ -797,7 +801,7 @@ mod tests {
         let begun = |asked: &mut Asked| std::iter::from_fn(|| asked.next(Instant::now())).map(|(req, _)| req).collect::<Vec<_>>();
         let done = |asked: &mut Asked, req: Req| {
             let nth = asked.running.iter().find(|(other, ..)| *other == req).unwrap().2;
-            asked.done(&req, nth);
+            asked.done(nth);
         };
         // Two that show one folder need it listed once; another pane's are its own.
         [list(1, "/a"), list(2, "/b"), list(1, "/c"), list(3, "/b")].into_iter().for_each(|req| asked.add(req));
@@ -922,7 +926,7 @@ mod tests {
         assert_eq!(asked.running.len(), 3);
         // One that answers takes only itself off.
         let last = asked.running[2].2;
-        asked.done(&list(1, "/nas"), last);
+        asked.done(last);
         assert_eq!(asked.running.len(), 2);
         // What becomes old enough between the look for what may begin and the look for when to wake is not lost: both
         // go by one reading of the clock.

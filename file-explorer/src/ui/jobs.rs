@@ -341,9 +341,11 @@ impl App {
             self.ask(Req::Became(touched));
         }
         let row = &mut self.jobs[i];
-        // Cancelled or refused before it did anything, an undo is still to be undone, and a redo to be done again.
-        let nothing = done.inverse.is_none() && done.made.is_empty() && done.replaced == 0 && done.skipped.is_empty();
-        let given_up = (done.cancelled || done.refused.is_some()) && nothing;
+        // Cancelled, refused or skipped before it did anything, an undo is still to be undone, and a redo to be done
+        // again. Not one that nobody was asked about, since it can never be done: it would be in the way of all before it.
+        let nothing = done.inverse.is_none() && done.made.is_empty() && done.replaced == 0;
+        let never = !done.cancelled && !done.skipped.is_empty() && done.skipped.iter().all(|(_, why)| [trash::GONE, trash::NONE].contains(&&**why));
+        let given_up = nothing && !never;
         let news = news(row, &done, given_up);
         if worth_notifying(row.started.elapsed(), focused)
             && !done.cancelled

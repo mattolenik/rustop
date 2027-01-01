@@ -1020,6 +1020,51 @@ fn an_undo_that_is_given_up_is_still_to_be_undone() {
 }
 
 #[test]
+fn an_undo_of_which_everything_was_skipped_is_still_to_be_undone() {
+    // SAFETY: only reads the process's own id.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root writes everywhere
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let mut w = two_panes("undo-skipped");
+    fs::write(w.home.join("c.txt"), "c").unwrap();
+    until(&mut w, "c.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    select(&mut w, &["c.txt"]);
+    w.run(Cmd::MoveToOther);
+    ends(&mut w);
+    // It can't be taken out of the folder it is in now: asked about, and skipped.
+    let sub = w.home.join("sub");
+    let may = |mode| fs::set_permissions(&sub, fs::Permissions::from_mode(mode)).unwrap();
+    may(0o555);
+    w.press(CTRL, Key::Z);
+    asks(&mut w);
+    w.click("Skip", PointerButton::Primary, NONE);
+    ends(&mut w);
+    may(0o755);
+    assert_eq!((w.app.undo.len(), w.app.redo.len(), said(&w)), (1, 0, "Undo left out “c.txt”: permission denied"));
+    // Nor is what was skipped for the one in its way.
+    fs::write(w.home.join("c.txt"), "another").unwrap();
+    w.press(CTRL, Key::Z);
+    asks(&mut w);
+    w.click("Skip", PointerButton::Primary, NONE);
+    ends(&mut w);
+    assert_eq!((w.app.undo.len(), w.app.redo.len()), (1, 0));
+    fs::remove_file(w.home.join("c.txt")).unwrap();
+    w.press(CTRL, Key::Z);
+    until(&mut w, "it is back", |app| app.running() == 0 && app.roots.home.join("c.txt").is_file());
+    // What can never be done, and is not asked about, makes way for the undo before it.
+    select(&mut w, &["c.txt"]);
+    w.press(NONE, Key::Delete);
+    ends(&mut w);
+    let roots = trash::Roots::of(&w.app.roots);
+    trash::list(&roots).iter().for_each(|item| assert!(trash::remove(item, &mut |_| true).unwrap()));
+    assert_eq!(w.app.undo.len(), 1);
+    w.press(CTRL, Key::Z);
+    ends(&mut w);
+    assert_eq!((w.app.undo.len(), said(&w)), (0, "Undo left out “c.txt”: it is no longer in the Trash"));
+}
+
+#[test]
 fn an_undo_given_up_goes_back_under_what_was_done_since() {
     let mut w = two_panes("undo-order");
     fs::write(w.home.join("c.txt"), "c").unwrap();
