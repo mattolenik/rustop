@@ -20,6 +20,8 @@ use crate::portal::worth_notifying;
 use crate::trash;
 use crate::worker::Req;
 
+/// What the question before closing says under its title: by this it is known as that question.
+pub(super) const STOPPED: &str = "Stopped, each leaves what it has done so far.";
 /// So many operations can be undone, and as many done again.
 const KEPT: usize = 50;
 /// How often the strip is drawn again while a job runs.
@@ -190,7 +192,7 @@ impl App {
             1 => "1 operation is still running".into(),
             n => format!("{n} operations are still running"),
         };
-        Confirm { title, detail: "Stopped, each leaves what it has done so far.", no: "Keep working", yes: "Stop them and close", enter_is_yes: false, then: Then::Close }
+        Confirm { title, detail: STOPPED, no: "Keep working", yes: "Stop them and close", enter_is_yes: false, then: Then::Close }
     }
 
     /// Stops every job; the window closes once they have ended, each having cleared up after itself.

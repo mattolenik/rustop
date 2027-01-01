@@ -388,21 +388,24 @@ fn the_first_button_that_tab_reaches_gives_the_question_up() {
     let mut w = Window::new("tab-first", &["sub"]);
     fs::write(w.home.join("f.txt"), "newer").unwrap();
     let file = w.home.join("sub/f.txt");
-    // Delete for good, and the question before the window closes: Tab, then Space.
+    // Delete for good: Tab, then Space.
     select(&mut w, &["f.txt"]);
     w.app.run(Cmd::Delete);
     ready(&mut w);
     w.press(NONE, Key::Tab);
     w.press(NONE, Key::Space);
     assert_eq!((sheet(&w), file.is_file(), w.app.running()), (None, true, 0));
-    w.app.stop_first();
-    ready(&mut w);
-    w.press(NONE, Key::Tab);
-    w.press(NONE, Key::Space);
-    assert_eq!((sheet(&w), w.app.closing), (None, false));
-    // A name that is taken: the box comes first, which Space ticks; then Cancel, and Replace last. Shift+Tab goes back.
     w.app.start(Op::Copy(vec![(w.home.join("f.txt"), file.clone())]));
     asks(&mut w);
+    // The question before the window closes, over the job's own: Tab, then Space.
+    w.app.stop_first();
+    ready(&mut w);
+    assert!(w.find("Stop them and close").is_some());
+    w.press(NONE, Key::Tab);
+    w.press(NONE, Key::Space);
+    assert_eq!((sheet(&w).as_deref(), w.app.closing, w.app.running()), (Some("“f.txt” is already in “sub”"), false, 1));
+    ready(&mut w);
+    // A name that is taken: the box comes first, which Space ticks; then Cancel, and Replace last. Shift+Tab goes back.
     let for_all = |w: &Window| matches!(&w.app.sheet, Some(Sheet::Asked(asked)) if asked.for_all);
     w.press(NONE, Key::Tab);
     w.press(NONE, Key::Space);
@@ -430,27 +433,50 @@ fn the_first_button_that_tab_reaches_gives_the_question_up() {
 #[test]
 fn a_sheet_that_the_question_before_closing_came_over_is_there_again() {
     let mut w = Window::new("kept-under", &[]);
+    fs::write(w.home.join("sub/a.txt"), "old").unwrap();
     w.app.run(Cmd::SelectMatching);
     asks(&mut w);
     w.type_text("*.tx");
     assert_eq!(sheet(&w).as_deref(), Some("Select matching *.tx"));
-    // The window is asked to close while jobs run; "Keep working".
+    // A job runs (it asks, and waits behind the sheet), and the window is asked to close; "Keep working".
+    let conflict = Some("“a.txt” is already in “sub”".to_string());
+    let copy = |w: &mut Window| w.app.start(Op::Copy(vec![(w.home.join("a.txt"), w.home.join("sub/a.txt"))]));
+    copy(&mut w);
     w.app.stop_first();
     ready(&mut w);
-    assert!(w.find("Keep working").is_some());
+    assert!(w.find("Keep working").is_some() && w.find("1 operation is still running").is_some(), "{:?}", w.labels);
     w.press(NONE, Key::Enter);
     assert_eq!(sheet(&w).as_deref(), Some("Select matching *.tx"));
     ready(&mut w);
     w.type_text("t");
     w.press(NONE, Key::Enter);
-    assert_eq!((sheet(&w), w.shown().1), (None, vec!["a.txt".to_string()]));
+    asks(&mut w);
+    assert_eq!((sheet(&w), w.shown().1), (conflict.clone(), vec!["a.txt".to_string()]));
     // Asked twice, it is one question, and what is under it is still the one.
-    w.app.run(Cmd::SelectMatching);
     w.app.stop_first();
     w.app.stop_first();
     ready(&mut w);
     w.press(NONE, Key::Escape);
-    assert_eq!(sheet(&w).as_deref(), Some("Select matching "));
+    assert_eq!(sheet(&w), conflict);
+    // With nothing running any more there is nothing to ask: the question goes, and so does the sheet of a job that ended.
+    w.app.stop_first();
+    ready(&mut w);
+    w.app.jobs[0].job.cancel();
+    until(&mut w, "the job has ended", |app| app.running() == 0);
+    w.draw(Vec::new(), NONE);
+    assert_eq!((sheet(&w), w.app.asks_to_close(), w.app.closing, w.find("Keep working")), (None, false, false, None));
+    // And over a sheet that is nothing of the job's, that sheet is there again.
+    w.app.run(Cmd::SelectMatching);
+    asks(&mut w);
+    w.type_text("f");
+    copy(&mut w);
+    w.app.stop_first();
+    ready(&mut w);
+    assert!(w.find("Keep working").is_some());
+    w.app.jobs.iter().for_each(|row| row.job.cancel());
+    until(&mut w, "the job has ended", |app| app.running() == 0);
+    w.draw(Vec::new(), NONE);
+    assert_eq!((sheet(&w).as_deref(), w.app.asks_to_close(), w.find("Keep working")), (Some("Select matching f"), false, None));
 }
 
 #[test]
@@ -488,10 +514,9 @@ fn what_the_worker_answers_for_a_sheet_under_the_question_before_closing_reaches
     w.app.stop_first();
     // The answer is the sheet's all the same: the names are looked at, and the file renamed.
     until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("b.txt").is_file());
-    ready(&mut w);
-    assert!(w.find("Keep working").is_some(), "{:?}", w.labels);
-    w.press(NONE, Key::Enter);
-    assert_eq!((sheet(&w), w.app.closing), (None, false));
+    // And with that done nothing runs, so nothing is asked any more.
+    w.draw(Vec::new(), NONE);
+    assert_eq!((sheet(&w), w.app.asks_to_close(), w.app.closing), (None, false, false));
 }
 
 /// A window with two panes: Home, with the focus, and `sub` beside it; `a.txt` is in both.
