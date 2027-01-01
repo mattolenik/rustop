@@ -101,19 +101,9 @@ fn unchanged(then: &fs::Metadata, now: &fs::Metadata) -> bool {
     (id(now), now.len(), now.mtime(), now.mtime_nsec()) == (id(then), then.len(), then.mtime(), then.mtime_nsec())
 }
 
-/// Whether `path` is the thing `at`, or a link that leads to it or by way of it: every link on the way is looked at,
-/// not only where the way ends. As far as the system itself follows links.
-fn leads(path: &Path, at: &fs::Metadata) -> bool {
-    let mut path = path.to_owned();
-    for _ in 0..40 {
-        let Ok(here) = path.symlink_metadata() else { return false };
-        if same(&here, at) {
-            return true;
-        }
-        let Some(text) = here.is_symlink().then(|| fs::read_link(&path).ok()).flatten() else { return false };
-        path = path.parent().unwrap_or(Path::new("/")).join(text);
-    }
-    false
+/// Whether what the system reads at `path`, every link followed, is `there` or lies in it.
+fn reads_into(path: &Path, there: &fs::Metadata) -> bool {
+    fs::canonicalize(path).is_ok_and(|real| real.ancestors().any(|at| fs::metadata(at).is_ok_and(|at| same(&at, there))))
 }
 
 /// Whether `to` is only another spelling of the name of the thing at `from`, in its own folder: the thing is found
@@ -630,12 +620,15 @@ impl Run<'_> {
             if same(&at, meta) {
                 return Err(io::Error::other("it is this file itself, by another path"));
             }
-            // A link that leads to what is there, or by way of it, through however many: in its place it would lead to
-            // itself, and what it led to would be out of reach. So for a link made to `from`. And one whose text leads
-            // there only from the new place (out of an archive or a trash, where it led nowhere).
-            let from_there = || fs::read_link(from).ok().zip(to.parent()).is_some_and(|(text, folder)| leads(&folder.join(text), &at));
-            if leads(from, &at) || (meta.is_symlink() && self.how != How::Link && from_there()) {
-                return Err(io::Error::other("it is a link to this file itself"));
+            // A link is not put in the place of what it leads to or into, nor is one made there: it would lead to
+            // itself, and what it led to would be out of reach. Both are read as the system reads them, every link
+            // followed, whatever their text: the link where it is, and as it would be read from the new place (out of
+            // an archive or a trash it leads nowhere yet). One that leads nowhere depends on nothing, and is placed.
+            if (meta.is_symlink() || self.how == How::Link) && let Ok(there) = fs::metadata(to) {
+                let placed = || fs::read_link(from).ok().zip(to.parent()).map(|(text, folder)| folder.join(text)).filter(|_| self.how != How::Link);
+                if reads_into(from, &there) || placed().is_some_and(|path| reads_into(&path, &there)) {
+                    return Err(io::Error::other("it leads to, or into, what it would replace"));
+                }
             }
         }
         match self.how {

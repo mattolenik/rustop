@@ -2167,7 +2167,7 @@ fn nothing_is_replaced_by_what_is_or_leads_to_itself() {
         for (op, name) in [(Op::Copy as fn(_) -> _, "copy"), (Op::Move, "move"), (Op::Link, "link")] {
             let from = t.path(from);
             let (done, asked) = replaced_with(&t, op(vec![(from.clone(), report.clone())]));
-            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if error.contains("this file itself")), "{name} {from:?}: {asked:?}");
+            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if (error.contains("this file itself") || error == "it leads to, or into, what it would replace")), "{name} {from:?}: {asked:?}");
             assert_eq!((tree(&t.0), done.replaced, done.made.len(), done.inverse, done.skipped.len()), (before.clone(), 0, 0, None, 1), "{name} {from:?}");
         }
     }
@@ -2419,7 +2419,7 @@ fn a_link_does_not_replace_a_link_that_it_leads_through() {
     for from in ["desk/report", "far/report"] {
         for (op, name) in [(Op::Copy as fn(_) -> _, "copy"), (Op::Move, "move"), (Op::Link, "link")] {
             let (done, asked) = replaced_with(&t, op(vec![(t.path(from), t.path("docs/report"))]));
-            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if error.contains("this file itself")), "{name} {from}: {asked:?}");
+            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if (error.contains("this file itself") || error == "it leads to, or into, what it would replace")), "{name} {from}: {asked:?}");
             assert_eq!((tree(&t.0), done.replaced, done.made.len()), (before.clone(), 0, 0), "{name} {from}");
         }
     }
@@ -2540,4 +2540,45 @@ fn what_is_left_out_of_a_change_of_permissions_is_looked_up_not_looked_for() {
     assert_eq!((done.skipped.len(), done.did), (20_000, 0));
     // (A tenth of a second as it is; half a minute and more when each step went through all that was left out.)
     assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", begun.elapsed());
+}
+
+#[test]
+fn a_link_does_not_replace_what_the_system_reads_it_through() {
+    let t = Dir::new("leads-resolved");
+    let before = |t: &Dir| tree(&t.0);
+    // A link whose text ends in a slash, as a shell completes it, to a link to a folder.
+    t.file("store/real/inside", "inside");
+    symlink(t.path("store/real"), t.folder("docs").join("report")).unwrap();
+    symlink(format!("{}/", t.path("docs/report").display()), t.folder("desk").join("report")).unwrap();
+    // A link that passes through the link in the way as a folder on its path.
+    t.file("releases/42/bin/run", "run");
+    symlink(t.path("releases/42"), t.folder("app").join("current")).unwrap();
+    symlink(t.path("app/current/bin"), t.path("desk/current")).unwrap();
+    let was = before(&t);
+    for (from, to) in [("desk/report", "docs/report"), ("desk/current", "app/current")] {
+        for (op, name) in [(Op::Copy as fn(_) -> _, "copy"), (Op::Move, "move"), (Op::Link, "link")] {
+            let (done, asked) = replaced_with(&t, op(vec![(t.path(from), t.path(to))]));
+            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if error == "it leads to, or into, what it would replace"), "{name} {from}: {asked:?}");
+            assert_eq!((before(&t), done.replaced, done.made.len()), (was.clone(), 0, 0), "{name} {from}");
+        }
+    }
+    // A link into a real folder is not put in that folder's place: a folder is replaced by nothing.
+    symlink(t.path("releases/42/bin"), t.path("desk/42")).unwrap();
+    let was = before(&t);
+    let (done, _) = t.asked(Op::Copy(vec![(t.path("desk/42"), t.path("releases/42"))]), &[(Replace, false)]);
+    assert_eq!((before(&t), done.replaced, done.skipped.len()), (was, 0, 1));
+    // A link that leads nowhere, and two that lead to each other, depend on nothing: copied over a file as asked.
+    symlink("nowhere", t.path("desk/dangling")).unwrap();
+    symlink("two", t.path("desk/one")).unwrap();
+    symlink("one", t.path("desk/two")).unwrap();
+    for (link, text) in [("dangling", "nowhere"), ("one", "two")] {
+        let over = t.file(format!("files/{link}"), "a file");
+        let (done, _) = t.asked(Op::Copy(vec![(t.path("desk").join(link), over.clone())]), &[(Replace, false)]);
+        assert_eq!((fs::read_link(&over).unwrap(), done.replaced), (PathBuf::from(text), 1), "{link}");
+    }
+    // And a file over a link that leads to it is only the link gone.
+    let file = t.file("files/plain", "plain");
+    symlink(&file, t.path("desk/plain")).unwrap();
+    let (done, _) = t.asked(Op::Copy(vec![(file.clone(), t.path("desk/plain"))]), &[(Replace, false)]);
+    assert_eq!((text(&t.path("desk/plain")), t.path("desk/plain").symlink_metadata().unwrap().is_file(), text(&file), done.replaced), ("plain".into(), true, "plain".into(), 1));
 }
