@@ -135,3 +135,32 @@ fn the_name_s_column_grows_with_a_name_that_got_longer() {
     (0..2).for_each(|_| w.draw(Vec::new(), NONE));
     assert!(size(&mut w) > before + 100.0, "{} after {before}", size(&mut w));
 }
+
+#[test]
+fn a_copy_out_of_the_trash_is_of_the_item_that_was_listed_or_of_nothing() {
+    let mut w = super::trashed::trashed("copy-out-stale", &["a.txt"]);
+    w.run(Cmd::Split);
+    w.app.tabs.focus_other();
+    w.run(Cmd::Go(Place::Folder(w.home.join("sub"))));
+    w.app.tabs.focus_other();
+    w.draw(Vec::new(), NONE);
+    assert_eq!((w.names(), w.app.tabs.other().map(|pane| pane.place().clone())), (vec!["a.txt".into()], Some(Place::Folder(w.home.join("sub")))));
+    select(&mut w, &["a.txt"]);
+    // Behind the window's back the item is deleted, and another thing is thrown away that gets its name in the Trash.
+    let trash = super::trashed::trash_folder(&w);
+    fs::remove_file(trash.join("files/a.txt")).unwrap();
+    fs::remove_file(trash.join("info/a.txt.trashinfo")).unwrap();
+    fs::write(w.home.join("a.txt"), "another").unwrap();
+    crate::trash::put(&w.home.join("a.txt"), &crate::trash::Roots::of(&w.app.roots), std::time::SystemTime::now()).unwrap();
+    assert_eq!(fs::read_to_string(trash.join("files/a.txt")).unwrap(), "another");
+    // Copied to the other pane before the listing knows: not the other thing under the first one's name.
+    w.app.run(Cmd::CopyToOther);
+    until(&mut w, "it has ended", |app| app.running() == 0);
+    assert!(!w.home.join("sub/a.txt").exists(), "{:?}", fs::read_to_string(w.home.join("sub/a.txt")));
+    // What is listed as it is, is copied, and stays in the Trash.
+    w.run(Cmd::Reload);
+    select(&mut w, &["a.txt"]);
+    w.app.run(Cmd::CopyToOther);
+    until(&mut w, "it is copied", |app| app.running() == 0 && app.roots.home.join("sub/a.txt").exists());
+    assert_eq!((fs::read_to_string(w.home.join("sub/a.txt")).unwrap(), trash.join("files/a.txt").exists(), trash.join("info/a.txt.trashinfo").exists()), ("another".into(), true, true));
+}

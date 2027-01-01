@@ -46,6 +46,11 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
             run.transfer(How::Move, pairs, |i| items.get(i));
             run.undone_by_trash();
         }
+        Op::CopyOut(items) => {
+            let pairs = items.iter().map(|item| (item.file.clone(), item.original.clone())).collect();
+            run.transfer(How::Copy, pairs, |i| items.get(i));
+            run.undone_by_trash();
+        }
         Op::Trash(paths) => run.trash(&outermost(cleaned(paths))),
         Op::Delete(paths) => run.each(&outermost(cleaned(paths)), |path| path, |run, path| trash::delete(path, &mut |at| run.step(at))),
         // What came since it was asked stays, as Empty Trash says; of one thing that was to go, it is said.

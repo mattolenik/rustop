@@ -524,7 +524,12 @@ impl App {
             return;
         }
         let title = format!("{verb} {} to", counted(&names));
-        self.choose_folder(title, move |folder| vec![op(paths.into_iter().zip(names).map(|(path, name)| (path, folder.join(name))).collect())]);
+        // What the Trash lists is copied as the item that is listed now (`App::copy_out`): the folder is chosen later.
+        let items = self.copy_out(Path::new("")).map(|out| if let Op::CopyOut(items) = out { items } else { Vec::new() });
+        self.choose_folder(title, move |folder| match items {
+            Some(items) => vec![Op::CopyOut(items.into_iter().map(|item| crate::trash::Item { original: folder.join(&item.original), ..item }).collect())],
+            None => vec![op(paths.into_iter().zip(names).map(|(path, name)| (path, folder.join(name))).collect())],
+        });
     }
 
     /// Asks for a folder in the desktop's dialog, which begins in the folder shown or searched; `ops` are then started,

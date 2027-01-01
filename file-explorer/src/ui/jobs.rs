@@ -130,7 +130,7 @@ impl App {
         let was_at = if whose == Whose::Undo { self.undo.len() } else { self.redo.len() };
         let again = (whose != Whose::New).then(|| (op.clone(), was_at));
         let (past, trashes) = (op.past(), matches!(op, Op::Trash(_)));
-        let makes = matches!(op, Op::Copy(_) | Op::Move(_) | Op::Link(_) | Op::Restore(_));
+        let makes = matches!(op, Op::Copy(_) | Op::Move(_) | Op::Link(_) | Op::Restore(_) | Op::CopyOut(_));
         let takes = op.takes();
         let into = match &op {
             Op::Copy(pairs) | Op::Move(pairs) | Op::Link(pairs) => pairs.first().filter(|(from, to)| from.parent() != to.parent()).and_then(|(_, to)| to.parent()).map(shown),
