@@ -268,7 +268,7 @@ fn text(column: &Column, e: &Entry, pane: &Pane, now: i64) -> String {
         SortKey::Permissions | SortKey::Owner if e.mode == 0 => String::new(),
         SortKey::Permissions => entry::permissions(e.mode),
         SortKey::Owner => entry::owner(e.uid),
-        SortKey::Location => e.origin.as_ref().unwrap_or(&e.path).parent().map(|folder| folder_text(folder, &rustop_common::home_dir())).unwrap_or_default(),
+        SortKey::Location => e.origin.as_ref().unwrap_or(&e.path).parent().map(|folder| location(folder, pane.place(), &rustop_common::home_dir())).unwrap_or_default(),
         SortKey::Name => String::new(),
     }
 }
@@ -281,6 +281,36 @@ fn short_date(date: &str, today: &str) -> String {
         Some((day, year)) => format!("{} {year}", day.split(' ').next().unwrap_or_default()),
         None => date.into(),
     }
+}
+
+/// Where something that a place gathered from many folders is: among what a search found, from the folder searched
+/// on, which is `.` itself (every row would begin with the same path else); in Recent and the Trash, the whole path.
+fn location(folder: &Path, place: &Place, home: &Path) -> String {
+    match place {
+        Place::Search { root, .. } => match folder.strip_prefix(root) {
+            Ok(inside) if inside.as_os_str().is_empty() => ".".into(),
+            Ok(inside) => inside.display().to_string(),
+            Err(_) => folder_text(folder, home),
+        },
+        _ => folder_text(folder, home),
+    }
+}
+
+/// A path that is too long for its cell is cut at its start, before a slash: its end says where the thing is. One
+/// folder's name that is too long by itself is left to be cut at its end.
+fn tail(path: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(path) {
+        return path.into();
+    }
+    let mut rest = path;
+    while let Some((_, after)) = rest.trim_start_matches('/').split_once('/') {
+        rest = after;
+        let cut = format!("…/{rest}");
+        if fits(&cut) || !rest.contains('/') {
+            return cut;
+        }
+    }
+    path.into()
 }
 
 /// A folder's path as it is typed: what is in the home folder from `~` on.
@@ -387,6 +417,7 @@ fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: 
             let now = unix_seconds(SystemTime::now());
             short_date(text, &date_text(now, now))
         });
+        let short = short.or_else(|| (column.key == SortKey::Location && wide()).then(|| tail(text, |path| ui.painter().layout_no_wrap(path.to_owned(), egui::TextStyle::Body.resolve(ui.style()), t.text).size().x <= rect.width())));
         cell(ui, *rect, short.as_ref().unwrap_or(text), t.on(fill, t.subtle), column.key == SortKey::Size);
     }
     if elided && let Some(response) = before {
@@ -439,6 +470,41 @@ mod tests {
     fn a_location_in_the_home_folder() {
         for (folder, home, want) in [("/h/a b/c", "/h", "~/a b/c"), ("/h", "/h", "~"), ("/hat", "/h", "/hat"), ("/usr", "/", "/usr")] {
             assert_eq!(folder_text(folder.as_ref(), home.as_ref()), want);
+        }
+    }
+
+    #[test]
+    fn where_a_found_thing_is_is_said_from_the_folder_searched_on() {
+        let search = Place::Search { root: "/h/work".into(), text: "x".into(), contents: false };
+        for (folder, place, want) in [("/h/work/d012", &search, "d012"), ("/h/work", &search, "."), ("/h/work/reports/2024", &search, "reports/2024"), ("/h/worker", &search, "~/worker"), ("/h/work/d012", &Place::Recent, "~/work/d012"), ("/h", &Place::Trash, "~"), ("/usr/share", &Place::Recent, "/usr/share")] {
+            assert_eq!(location(folder.as_ref(), place, "/h".as_ref()), want, "{folder}");
+        }
+        // In its column, through `text`: a file in the folder searched, and one deeper.
+        let mut pane = Pane::new(search.clone());
+        let column = &COLUMNS[0];
+        assert_eq!(column.title, "Location");
+        let at = |pane: &Pane, path: &str| text(column, &Entry::bare(path.into(), Kind::File), pane, 0);
+        assert_eq!([at(&pane, "/h/work/f.txt"), at(&pane, "/h/work/a/b/f.txt")], [".", "a/b"]);
+        pane.go(Place::Recent);
+        assert_eq!(at(&pane, "/var/log/f.txt"), "/var/log");
+    }
+
+    #[test]
+    fn a_long_location_is_cut_at_its_start() {
+        // (A letter is as wide as another here.)
+        let cut = |path: &str, room: usize| tail(path, |text| text.chars().count() <= room);
+        for (path, room, want) in [
+            ("~/work/reports/2024", 30, "~/work/reports/2024"),
+            ("~/work/reports/2024", 18, "…/reports/2024"),
+            ("~/work/reports/2024", 14, "…/reports/2024"),
+            ("~/work/reports/2024", 13, "…/2024"),
+            ("/usr/share/icons/breeze", 16, "…/icons/breeze"),
+            ("/usr/share/icons/breeze", 3, "…/breeze"),
+            ("a-single-long-name", 5, "a-single-long-name"),
+            ("reports/2024", 12, "reports/2024"),
+            (".", 0, "."),
+        ] {
+            assert_eq!(cut(path, room), want, "{path} in {room}");
         }
     }
 

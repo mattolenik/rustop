@@ -56,9 +56,10 @@ fn a_search_from_the_field() {
     w.type_text("tx"); // in place of what was there
     pause(&mut w);
     assert_eq!((place(&w), w.names(), w.app.tabs.pane().history().0.len()), (&search(&w, "tx"), vec!["a.txt".into(), "f.txt".into()], 1));
-    // Where each is, is in its row.
-    let label = format!("f.txt, {}", w.home.join("sub").display());
-    assert!(w.labels.iter().any(|(name, _)| name.starts_with(&label)), "{label} {:?}", w.labels);
+    // Where each is, is in its row: from the folder searched on.
+    for label in ["a.txt, ., ", "f.txt, sub, "] {
+        assert!(w.labels.iter().any(|(name, _)| name.starts_with(label)), "{label} {:?}", w.labels);
+    }
     // Escape leaves it from the field as from the list, with what was selected before.
     w.press(NONE, Key::Escape);
     assert_eq!((w.shown(), number(&w), w.app.ctx.text_edit_focused()), (at("", &["sub"]), None, false));
