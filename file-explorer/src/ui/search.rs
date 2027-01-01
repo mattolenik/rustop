@@ -34,6 +34,8 @@ pub struct Searches {
     tell: Sender<(u64, Heard)>,
     heard: Receiver<(u64, Heard)>,
     last: u64,
+    /// How many threads walk for them (`search::AT_ONCE`).
+    walking: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Whether `rg` is there, once that has been looked up.
@@ -43,7 +45,7 @@ impl Default for Searches {
     fn default() -> Searches {
         std::thread::spawn(|| RG.get_or_init(|| apps::installed("rg")));
         let (tell, heard) = channel();
-        Searches { tell, heard, last: 0 }
+        Searches { tell, heard, last: 0, walking: Default::default() }
     }
 }
 
@@ -65,7 +67,7 @@ impl Searches {
             }
         };
         let (found, done) = (teller(), teller());
-        let search = crate::search::start(root, text, contents, pane.hidden(), move |new| found(Heard::Found(new)), move |say| done(Heard::Done(say)));
+        let search = crate::search::start(root, text, contents, pane.hidden(), &self.walking, move |new| found(Heard::Found(new)), move |say| done(Heard::Done(say)));
         pane.search = Some((number, search));
     }
 }
