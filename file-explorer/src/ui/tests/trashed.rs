@@ -273,3 +273,59 @@ fn the_sidebar_knows_whether_there_is_anything_in_it() {
     trash::remove(&trash::list(&roots)[0], &mut |_| true).unwrap();
     until(&mut w, "it is told that it is empty", |app| app.trash_count == 0);
 }
+
+#[test]
+fn keys_typed_for_a_name_do_not_empty_the_trash() {
+    let mut w = trashed("trash-typed", &["a.txt"]);
+    fs::write(w.home.join("b.txt"), "").unwrap();
+    w.run(Cmd::Home);
+    super::ops::select(&mut w, &["sub"]);
+    // Empty Trash; the worker looks through every trash first, and meanwhile a name is begun.
+    w.app.run(Cmd::EmptyTrash);
+    w.press(NONE, Key::F2);
+    std::thread::sleep(Duration::from_millis(200));
+    w.settle();
+    w.time += 1.0;
+    w.draw(Vec::new(), NONE);
+    // Tab is "the next name", and Space is typed into that: neither is for a question that came by itself.
+    w.press(NONE, Key::Tab);
+    w.type_text(" ");
+    w.press(NONE, Key::Space);
+    assert_eq!((question(&w), held(&w), w.app.running()), (String::new(), (1, 1), 0));
+    assert!(w.app.tabs.pane().renaming.is_some());
+    // The name given up, the question comes; and while keys are still pressed it takes none of them for an answer.
+    w.press(NONE, Key::Escape);
+    until(&mut w, "it is asked", |app| app.sheet.is_some());
+    for _ in 0..12 {
+        w.press(NONE, Key::Tab);
+        w.press(NONE, Key::Space);
+        w.press(NONE, Key::Enter);
+    }
+    assert_eq!((question(&w), held(&w)), ("Delete 1 item in the Trash for good?".into(), (1, 1)));
+    // Left alone for a moment, it takes its keys: the first that Tab reaches is the one that gives it up.
+    w.time += 1.0;
+    w.draw(Vec::new(), NONE);
+    w.press(NONE, Key::Tab);
+    w.press(NONE, Key::Space);
+    assert_eq!((question(&w), held(&w), w.app.running()), (String::new(), (1, 1), 0));
+}
+
+#[test]
+fn a_question_to_empty_the_trash_takes_no_other_s_place_and_enter_gives_it_up() {
+    let mut w = trashed("trash-late", &["a.txt"]);
+    // Another question is open when the worker has looked through the Trash: it stays, and that is said.
+    w.app.tabs.pane_mut().click(0, Default::default());
+    w.app.run(Cmd::EmptyTrash);
+    w.app.run(Cmd::Delete);
+    until(&mut w, "it is said", |app| app.said.as_ref().is_some_and(|(what, _)| what.starts_with("The Trash was not emptied")));
+    assert_eq!(question(&w), "Delete “a.txt” for good?");
+    asks(&mut w);
+    w.press(NONE, Key::Escape);
+    assert_eq!(question(&w), "");
+    // Asked, Enter is not a yes.
+    w.run(Cmd::EmptyTrash);
+    asks(&mut w);
+    assert_eq!(question(&w), "Delete 1 item in the Trash for good?");
+    w.press(NONE, Key::Enter);
+    assert_eq!((question(&w), held(&w), w.app.running()), (String::new(), (1, 1), 0));
+}

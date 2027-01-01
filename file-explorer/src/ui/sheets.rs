@@ -21,6 +21,7 @@ use rustop_common::{MARGIN, cur};
 use super::App;
 use super::jobs::Row;
 use crate::ops::{Answer, Question};
+use crate::pane::Renaming;
 use crate::worker::{Req, Side};
 
 pub use confirm::{Confirm, Then};
@@ -120,8 +121,9 @@ fn keyboard(ui: &egui::Ui, field: &egui::Response) {
 }
 
 /// The buttons of a sheet, and its keys: Escape is the first button's, which gives up; Enter is the
-/// outlined one's, unless a button that Tab reached has the keyboard, which Enter then presses. Until
-/// the sheet is `ready` none of them answers it.
+/// outlined one's, unless a button that Tab reached has the keyboard, which Enter then presses. Tab reaches the
+/// first one first: keys meant for something else never land on the last, which is the one that can't be taken
+/// back. Until the sheet is `ready` none of them answers it.
 fn buttons(ui: &mut egui::Ui, labels: &[&str], outlined: usize, ready: bool) -> Option<usize> {
     buttons_if(ui, labels, &[], outlined, ready)
 }
@@ -130,7 +132,7 @@ fn buttons(ui: &mut egui::Ui, labels: &[&str], outlined: usize, ready: bool) -> 
 fn buttons_if(ui: &mut egui::Ui, labels: &[&str], enabled: &[bool], outlined: usize, ready: bool) -> Option<usize> {
     ui.add_space(12.0);
     let labels: Vec<String> = labels.iter().map(|label| label.to_string()).collect();
-    let clicked = frame::button_row(ui, &labels, Some(outlined), enabled);
+    let clicked = frame::button_row_from_first(ui, &labels, Some(outlined), enabled);
     let escape = pressed(ui, Key::Escape);
     let enter = ui.memory(|m| m.focused().is_none()) && pressed(ui, Key::Enter);
     match (ready, escape, enter) {
@@ -186,10 +188,30 @@ impl App {
             return;
         }
         let Some((job, title, question)) = self.jobs.iter().find_map(|row| Some((row.job.id, row.job.title.clone(), row.asks()?))) else { return };
+        if self.names(Some(job)) {
+            return;
+        }
         if let Question::Conflict { from, to, .. } = &question {
             self.ask(Req::Sides(from.clone(), to.clone()));
         }
         self.open(Sheet::Asked(Asked { job, title, question, for_all: false, sides: None }));
+    }
+
+    /// Whether a name is being typed in the tab shown, or is about to be: its field has the keyboard or gets it by
+    /// itself, a job is giving it, or what is to be named is being made. What would come over the window by itself
+    /// (a job's question, the question before the Trash is emptied) then waits until the name is given or left, as
+    /// what another launch asks for does: Tab and Space are the name's, and would answer it. Not the question of the
+    /// job `but`, if that is what the name itself waits for.
+    pub(super) fn names(&mut self, but: Option<u64>) -> bool {
+        let field = self.ctx.memory(|m| m.focused());
+        let keyboard = field.and_then(|field| self.name_of(field)).and_then(|name| name.as_ref()).map(|name| name.path.clone());
+        let typed = |name: &Renaming| match name.job {
+            Some(job) => Some(job) != but,
+            None => name.fresh || name.covered || Some(&name.path) == keyboard.as_ref(),
+        };
+        let made = self.to_rename.is_some() || self.jobs.iter().any(|row| row.names() && Some(row.job.id) != but);
+        let named = |name: &Option<Renaming>| name.as_ref().is_some_and(typed);
+        made || named(&self.sidebar.renaming) || self.tabs.shown().panes.iter().any(|pane| pane.all().any(|part| named(&part.renaming)))
     }
 
     fn answer(&mut self, job: u64, answer: Answer, for_all: bool) {
@@ -200,6 +222,7 @@ impl App {
 
     /// Draws the sheet, if there is one, over all that was drawn, and does what it is answered with.
     pub(super) fn sheet(&mut self, ui: &egui::Ui) {
+        self.ask_to_empty();
         self.asked();
         let was = self.sheet.is_some();
         self.draw(ui);
@@ -223,7 +246,13 @@ impl App {
         let (ctx, t) = (ui.ctx(), cur());
         let (nth, opened) = self.sheet_opened;
         let id = egui::Id::unique(("file-explorer sheet", nth));
-        let mut ready = ctx.input(|i| i.time) - opened >= GRACE;
+        let now = ctx.input(|i| i.time);
+        // Whoever is typing when it comes is not answering it: each key begins the moment again.
+        let typed = |event: &Event| matches!(event, Event::Key { pressed: true, .. } | Event::Text(_));
+        if now - opened < GRACE && ctx.input(|i| i.events.iter().any(typed)) {
+            self.sheet_opened.1 = now;
+        }
+        let mut ready = now - opened >= GRACE;
         // Nor does a press that began in that moment answer it, whenever it is let go.
         let early = id.with("pressed too early");
         let (pressed, released) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_released()));

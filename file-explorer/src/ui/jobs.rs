@@ -456,9 +456,9 @@ fn clock(secs: u64) -> String {
     }
 }
 
-/// "14 of 230 · big.iso · 82 MB/s · 0:41 left": which one it is at, its name if `named`, and how fast; the
-/// time left only once the total is known.
-fn line(p: &Progress, speed: Option<u64>, paused: bool, named: bool) -> String {
+/// "14 of 230 · big.iso · 82 MB/s · 0:41 left": which one it is at, its name if `named`, and how fast, or why it
+/// `stands` still; the time left only once the total is known.
+fn line(p: &Progress, speed: Option<u64>, stands: Option<&str>, named: bool) -> String {
     let mut parts = Vec::new();
     // It is at the one after those dealt with. A merge can deal with more than were counted.
     match p.files_total {
@@ -469,8 +469,8 @@ fn line(p: &Progress, speed: Option<u64>, paused: bool, named: bool) -> String {
     if named && p.current.file_name().is_some() {
         parts.push(shown(&p.current));
     }
-    if paused {
-        parts.push("Paused".into());
+    if let Some(why) = stands {
+        parts.push(why.into());
     } else if let Some(speed) = speed.filter(|speed| *speed > 0) {
         parts.push(format!("{}/s", bytes_text(speed)));
         if let Some(total) = p.bytes_total {
@@ -562,10 +562,12 @@ impl Row {
             ui.allocate_ui(vec2(bar, 8.0), |ui| progress::bar(ui, done));
             ui.add_space(6.0);
             let speed = speed(&self.samples);
-            let mut words = lay(ui, &self.job.title, &line(&p, speed, paused, true), t.text);
+            // (Its question can wait with it: for a name that is being typed.)
+            let stands = if paused { Some("Paused") } else { self.asks().map(|_| "Waiting for an answer") };
+            let mut words = lay(ui, &self.job.title, &line(&p, speed, stands, true), t.text);
             // Without room for all of it the name goes: how fast it is and how long it takes say more.
             if words.elided {
-                words = lay(ui, &self.job.title, &line(&p, speed, paused, false), t.text);
+                words = lay(ui, &self.job.title, &line(&p, speed, stands, false), t.text);
             }
             put(ui, words);
         });
@@ -616,14 +618,14 @@ mod tests {
     fn a_row_s_words() {
         let p = |files, files_total, bytes, bytes_total, current: &str| Progress { files, files_total, bytes, bytes_total, current: current.into() };
         let mb = 1_000_000;
-        assert_eq!(line(&p(13, Some(230), 500 * mb, Some(3862 * mb), "/a/big.iso"), Some(82 * mb), false, true), "14 of 230 · big.iso · 82.0 MB/s · 0:41 left");
-        assert_eq!(line(&p(13, Some(230), 500 * mb, Some(3862 * mb), "/a/big.iso"), Some(82 * mb), false, false), "14 of 230 · 82.0 MB/s · 0:41 left");
+        assert_eq!(line(&p(13, Some(230), 500 * mb, Some(3862 * mb), "/a/big.iso"), Some(82 * mb), None, true), "14 of 230 · big.iso · 82.0 MB/s · 0:41 left");
+        assert_eq!(line(&p(13, Some(230), 500 * mb, Some(3862 * mb), "/a/big.iso"), Some(82 * mb), None, false), "14 of 230 · 82.0 MB/s · 0:41 left");
         // Until it is counted there is neither a total nor a time.
-        assert_eq!(line(&p(13, None, 500 * mb, None, "/a/big.iso"), Some(82 * mb), false, true), "13 done · big.iso · 82.0 MB/s");
-        assert_eq!(line(&p(0, None, 0, None, ""), None, false, true), "");
+        assert_eq!(line(&p(13, None, 500 * mb, None, "/a/big.iso"), Some(82 * mb), None, true), "13 done · big.iso · 82.0 MB/s");
+        assert_eq!(line(&p(0, None, 0, None, ""), None, None, true), "");
         // One thing has no count; a move within a file system and a deletion have no speed.
-        assert_eq!(line(&p(0, Some(1), 0, Some(0), "/a/x\ny"), None, false, true), "x y");
-        assert_eq!(line(&p(250, Some(230), 0, Some(0), "/a/b"), None, true, true), "230 of 230 · b · Paused");
+        assert_eq!(line(&p(0, Some(1), 0, Some(0), "/a/x\ny"), None, None, true), "x y");
+        assert_eq!(line(&p(250, Some(230), 0, Some(0), "/a/b"), None, Some("Paused"), true), "230 of 230 · b · Paused");
         assert_eq!([clock(0), clock(41), clock(725), clock(3723)], ["0:00", "0:41", "12:05", "1:02:03"]);
 
         assert_eq!(fraction(&p(1, Some(4), 50, Some(200), "")), Some(0.25));

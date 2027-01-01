@@ -363,11 +363,10 @@ fn under_a_sheet_nothing_takes_a_key_or_a_click() {
     w.click_at(view, PointerButton::Secondary, NONE);
     w.click_at(up, PointerButton::Primary, NONE);
     assert_eq!((w.shown(), w.menu_open(), sheet(&w).is_some()), (at("sub", &["f.txt"]), false, true));
-    // Tab goes through the sheet's buttons only, from the right, and Enter presses the one it reached.
-    w.press(NONE, Key::Tab);
+    // Tab goes through the sheet's buttons only, from the left, and Enter presses the one it reached.
     w.press(NONE, Key::Tab);
     w.press(NONE, Key::Enter);
-    assert_eq!((sheet(&w), w.home.join("sub/f.txt").is_file(), w.app.running()), (None, true, 0), "the second one is Cancel");
+    assert_eq!((sheet(&w), w.home.join("sub/f.txt").is_file(), w.app.running()), (None, true, 0), "the first one is Cancel");
 
     // A file where a folder is, or the other way round: Replace cannot be, and is not offered.
     fs::write(w.home.join("deep"), "a file of that name").unwrap();
@@ -377,6 +376,50 @@ fn under_a_sheet_nothing_takes_a_key_or_a_click() {
     w.press(NONE, Key::Enter);
     ends(&mut w);
     assert!(w.home.join("sub/deep").is_dir());
+}
+
+#[test]
+fn the_first_button_that_tab_reaches_gives_the_question_up() {
+    let mut w = Window::new("tab-first", &["sub"]);
+    fs::write(w.home.join("f.txt"), "newer").unwrap();
+    let file = w.home.join("sub/f.txt");
+    // Delete for good, and the question before the window closes: Tab, then Space.
+    select(&mut w, &["f.txt"]);
+    w.app.run(Cmd::Delete);
+    ready(&mut w);
+    w.press(NONE, Key::Tab);
+    w.press(NONE, Key::Space);
+    assert_eq!((sheet(&w), file.is_file(), w.app.running()), (None, true, 0));
+    w.app.stop_first();
+    ready(&mut w);
+    w.press(NONE, Key::Tab);
+    w.press(NONE, Key::Space);
+    assert_eq!((sheet(&w), w.app.closing), (None, false));
+    // A name that is taken: the box comes first, which Space ticks; then Cancel, and Replace last. Shift+Tab goes back.
+    w.app.start(Op::Copy(vec![(w.home.join("f.txt"), file.clone())]));
+    asks(&mut w);
+    let for_all = |w: &Window| matches!(&w.app.sheet, Some(Sheet::Asked(asked)) if asked.for_all);
+    w.press(NONE, Key::Tab);
+    w.press(NONE, Key::Space);
+    assert!(for_all(&w) && sheet(&w).is_some());
+    for _ in 0..4 {
+        w.press(NONE, Key::Tab);
+    }
+    for _ in 0..3 {
+        w.press(SHIFT, Key::Tab);
+    }
+    w.press(NONE, Key::Space);
+    ends(&mut w);
+    assert_eq!((sheet(&w), fs::read_to_string(&file).unwrap(), said(&w)), (None, String::new(), "Copying “f.txt” was cancelled"));
+    // And from Cancel, four more is Replace.
+    w.app.start(Op::Copy(vec![(w.home.join("f.txt"), file.clone())]));
+    asks(&mut w);
+    for _ in 0..5 {
+        w.press(NONE, Key::Tab);
+    }
+    w.press(NONE, Key::Space);
+    ends(&mut w);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "newer");
 }
 
 /// A window with two panes: Home, with the focus, and `sub` beside it; `a.txt` is in both.
@@ -738,9 +781,10 @@ fn a_sheet_has_none_of_the_keyboard_of_the_one_before() {
     select(&mut w, &["a.txt", "b.txt"]);
     w.run(Cmd::CopyToOther);
     asks(&mut w);
-    // Tab to Replace: after the box, the buttons from the right.
-    w.press(NONE, Key::Tab);
-    w.press(NONE, Key::Tab);
+    // Tab to Replace: after the box, the buttons from the left, of which it is the last.
+    for _ in 0..5 {
+        w.press(NONE, Key::Tab);
+    }
     // Enter, and held down.
     let enter = |pressed| vec![Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: NONE }];
     w.draw(enter(true), NONE);
@@ -773,27 +817,31 @@ fn a_sheet_has_none_of_the_keyboard_of_the_one_before() {
 fn a_sheet_over_a_name_being_typed_leaves_it_as_it_is() {
     let mut w = two_panes("covered");
     fs::write(w.home.join("b.txt"), "b").unwrap();
-    until(&mut w, "b.txt is listed", |app| app.tabs.pane().entries().len() == 3);
+    fs::write(w.home.join("c.txt"), "c").unwrap();
+    until(&mut w, "b.txt is listed", |app| app.tabs.pane().entries().len() == 4);
     select(&mut w, &["b.txt"]);
     w.press(NONE, Key::F2);
     w.type_text("hal");
-    // A job in the background asks.
+    // A job in the background asks: its question waits for the name, whose keys would answer it.
     w.app.start(Op::Copy(vec![(w.home.join("a.txt"), w.home.join("sub/a.txt"))]));
-    asks(&mut w);
+    until(&mut w, "the job asks", |app| app.jobs.iter().any(|row| row.asks().is_some()));
     for _ in 0..3 {
         w.draw(Vec::new(), NONE);
     }
-    assert_eq!((typed(&w), w.home.join("b.txt").is_file(), w.app.running()), (Some("hal.txt"), true, 1));
-    // The keys are the sheet's meanwhile, and the field has them again when it is gone.
-    w.type_text("x");
+    assert_eq!((sheet(&w), typed(&w), w.home.join("b.txt").is_file(), w.app.running()), (None, Some("hal.txt"), true, 1));
+    // Nor does it come while the next name is on its way: Tab gives this one, and Space is typed into that.
+    w.type_text("f");
+    w.press(NONE, Key::Tab);
+    w.press(NONE, Key::Space);
+    until(&mut w, "the next name has its field", |app| app.roots.home.join("half.txt").is_file() && app.tabs.pane().renaming.as_ref().is_some_and(|name| name.job.is_none()));
+    assert_eq!((sheet(&w), w.app.running(), fs::read_to_string(w.home.join("sub/a.txt")).unwrap().as_str()), (None, 1, "old"));
+    // The name left, it is asked; Enter is Skip.
+    w.press(NONE, Key::Escape);
+    asks(&mut w);
+    assert_eq!((sheet(&w).as_deref(), typed(&w)), (Some("“a.txt” is already in “sub”"), None));
     w.press(NONE, Key::Enter);
     ends(&mut w);
-    assert_eq!((typed(&w), sheet(&w), w.home.join("b.txt").is_file()), (Some("hal.txt"), None, true));
-    w.type_text("f");
-    assert_eq!(typed(&w), Some("half.txt"));
-    w.press(NONE, Key::Enter);
-    until(&mut w, "it is renamed", |app| app.running() == 0 && app.roots.home.join("half.txt").is_file());
-    ends(&mut w); // and listed
+    assert_eq!((sheet(&w), fs::read_to_string(w.home.join("sub/a.txt")).unwrap().as_str()), (None, "old"));
 
     // One with an error, too: it asks for nothing while the sheet is there.
     select(&mut w, &["half.txt"]);
