@@ -204,11 +204,14 @@ impl App {
             self.look_at(request);
         }
         self.in_turn();
-        // Nor while something is dragged: the drop would land on what is shown in place of what it was held over.
+        // Nor while something is dragged: the drop would land on what is shown in place of what it was held over. Nor
+        // while a button is down: a rubber band would be cut off.
+        let held = self.ctx.input(|i| i.pointer.any_down());
         while self.sheet.is_none()
             && !self.closing
             && !self.types()
             && !self.drags.busy()
+            && !held
             && let Some((_, found)) = self.session.found.pop_front()
         {
             self.show(found);

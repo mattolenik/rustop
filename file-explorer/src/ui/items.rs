@@ -407,6 +407,7 @@ fn band(ui: &egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane, space: &eg
     if space.drag_started_by(PointerButton::Primary)
         && let Some(from) = ui.input(|i| i.pointer.press_origin())
     {
+        pane.band_end(); // one that was cut off, its view having gone from under the button, is over
         ui.data_mut(|d| d.insert_temp(id, Band { from: from - area.origin, add }));
         changed = pane.band([], add);
     }
