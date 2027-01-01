@@ -193,11 +193,10 @@ struct LetGo {
 }
 
 /// A drag of ours out of the Trash's listing, from its start until its source has ended or it is let go over this
-/// window: what it took, with where each was, and which record each had as it began (read on a thread of its own).
+/// window: what it took, with where each was, and which record each had when it was listed.
 struct Out {
     paths: Arc<[PathBuf]>,
     items: Vec<Item>,
-    records: std::thread::JoinHandle<Vec<trash::Record>>,
 }
 
 /// What was let go over the window, until it is known what becomes of it.
@@ -342,9 +341,7 @@ impl App {
         if self.drags.dnd.as_mut().is_some_and(|dnd| dnd.start(&paths, keys.0, keys.1)) {
             let paths: Arc<[PathBuf]> = paths.into();
             if !items.is_empty() {
-                let noted = items.clone();
-                let records = std::thread::spawn(move || trash::records(noted));
-                self.drags.out.push(Out { paths: paths.clone(), items, records });
+                self.drags.out.push(Out { paths: paths.clone(), items });
             }
             self.drags.own = Some(Own { paths, keys, from_trash, lying });
             self.show_dragged();
@@ -426,7 +423,7 @@ impl App {
         let out = self.drags.out.remove(at);
         if moved {
             // shortcut: a program that takes longer than this to move them leaves the records, which Empty Trash clears; watch the trash's `files` if that is met.
-            std::thread::spawn(move || trash::forget_gone(out.records.join().unwrap_or_default(), GONE_WITHIN));
+            std::thread::spawn(move || trash::forget_gone(out.items, GONE_WITHIN));
         }
     }
 

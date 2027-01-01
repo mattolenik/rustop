@@ -333,12 +333,6 @@ fn record_at(info: &Path) -> Option<RecordId> {
     Some(RecordId::of(&meta, &text))
 }
 
-/// An item with the record that was at its name when this was looked at, which need not be its own. None: there was none.
-pub struct Record {
-    item: Item,
-    id: Option<RecordId>,
-}
-
 /// The trash of an item, held for as long as the items that follow are in the same one.
 fn held_for<'a>(held: &'a mut Option<Held>, item: &Item) -> Option<&'a Held> {
     let trash = item.info.parent().and_then(Path::parent)?;
@@ -348,30 +342,24 @@ fn held_for<'a>(held: &'a mut Option<Held>, item: &Item) -> Option<&'a Held> {
     held.as_ref()
 }
 
-/// Which record each of these has now. It blocks.
-pub fn records(items: Vec<Item>) -> Vec<Record> {
-    let mut held = None;
-    let noted = |item: Item| Record { id: held_for(&mut held, &item).and_then(|held| held.record_id(&item)), item };
-    items.into_iter().map(noted).collect()
-}
-
-/// Forgets those of these records whose file is gone from its trash, looking again for so long: a program that took
-/// the files out moves them in its own time. What is still there by then keeps its record; and a record of the same
-/// name that is another file by now is a new one, of something trashed since, and is left alone. It blocks.
-pub fn forget_gone(mut records: Vec<Record>, patience: Duration) {
+/// Forgets the records of those of these items whose file is gone from its trash, looking again for so long: a
+/// program that took the files out moves them in its own time. What is still there by then keeps its record; and a
+/// record of the same name that is not the one the item was listed with (`Held::has`) is a new one, of something
+/// trashed since, and is left alone. It blocks.
+pub fn forget_gone(mut items: Vec<Item>, patience: Duration) {
     let until = std::time::Instant::now() + patience;
     loop {
         let mut held = None;
-        records.retain(|Record { item, id }| {
+        items.retain(|item| {
             let Some(held) = held_for(&mut held, item) else { return true };
             let Ok((files, _)) = held.files() else { return true };
             let gone = files.join(item.file.file_name().unwrap_or_default()).symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-            if gone && id.is_some() && held.record_id(item) == *id {
+            if gone && item.record.is_some() && held.has(item) {
                 held.forget(item);
             }
             !gone
         });
-        if records.is_empty() || std::time::Instant::now() >= until {
+        if items.is_empty() || std::time::Instant::now() >= until {
             return;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -972,8 +960,8 @@ pub(crate) mod tests {
     fn of_what_was_taken_away_only_its_very_record_is_forgotten() {
         let t = Dir::new("forget-gone");
         let [taken, kept, again] = ["taken", "kept", "again"].map(|name| t.put(&t.file(name, name)));
-        let noted = records(vec![taken.clone(), kept.clone(), again.clone()]);
-        assert!(noted.iter().all(|record| record.id.is_some()));
+        let noted = vec![taken.clone(), kept.clone(), again.clone()];
+        assert!(noted.iter().all(|item| item.record.is_some()));
         // Another program moves one away. A second one went another way, and something of its name was trashed since,
         // whose record is there before its file is: that one is a new record, and stays.
         fs::rename(&taken.file, t.0.join("elsewhere")).unwrap();
@@ -985,13 +973,11 @@ pub(crate) mod tests {
         assert!(!taken.info.exists(), "its file is gone: forgotten");
         assert!(kept.info.exists() && kept.file.exists(), "its file is still there");
         assert!(again.info.exists(), "a new record of the same name");
-        // One that had no record as the drag began has none to forget, whatever is there later.
+        // One that was listed without a record has none to forget, whatever is there later.
         let late = t.put(&t.file("late", ""));
-        fs::remove_file(&late.info).unwrap();
-        let noted = records(vec![late.clone()]);
         fs::write(&late.info, "new").unwrap();
         fs::remove_file(&late.file).unwrap();
-        forget_gone(noted, Duration::ZERO);
+        forget_gone(vec![Item { record: None, ..late.clone() }], Duration::ZERO);
         assert!(late.info.exists());
     }
 
