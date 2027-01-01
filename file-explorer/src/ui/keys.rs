@@ -63,11 +63,11 @@
 //! known not to come begins another. (Ctrl+W is one that a field takes, where it deletes a word: typed blind it is
 //! dropped, and closes no tab.) So it is with those that waited, too, but that an F2 among them was for the name that
 //! does not come and is dropped; not one behind another New folder, which is for that one. F2 is an entry until a run
-//! has begun, and is dropped in one. While a refused name's field is there, an arrow is dropped with the rest of the run, and a
-//! command is done without ending it unless it leads away from the field: what follows would be typed into that name.
-//! The status row says that what was typed is dropped, why, and how to end that (`HOW`), from the first key that is
-//! until the run has ended: what a job has to say meanwhile is shown after. When the run has ended, the field that has the keyboard is the one
-//! the keys are for.
+//! has begun, and is dropped in one. While a refused name's field is there, an arrow is dropped with the rest of the
+//! run, and a command is done without ending it unless it leads away from the field: what follows would be typed into
+//! that name. The status row says that what was typed is dropped, why, and how to end that (`HOW`), from the first key
+//! that is until the run has ended: what a job has to say meanwhile is shown after. When the run has ended, the field
+//! that has the keyboard is the one the keys are for.
 //!
 //! **A refused name is left with its field** (`App::leave_refused`): by a press elsewhere, Escape, a command that leads
 //! away, and an arrow up or down after the run. The item shows its own name again, and the status row says why. So it
