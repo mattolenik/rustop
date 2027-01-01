@@ -1152,6 +1152,97 @@ fn f2_for_an_item_that_is_listed_no_more_leaves_what_is_typed_behind_it_nobody_s
     assert_eq!((w.home.join("b.txt").exists(), super::trashed::held(&w), typed(&w)), (true, (0, 0), None));
 }
 
+/// In the row of this name, far right of the name: where the list's row is the item's for every button.
+fn in_row(w: &mut Window, name: &str) -> egui::Pos2 {
+    w.draw(Vec::new(), NONE);
+    let row = w.labels.iter().rfind(|(label, _)| label == name || label.starts_with(&format!("{name}, "))).unwrap_or_else(|| panic!("no {name} in {:?}", w.labels)).1;
+    pos2(w.app.panes[0].right() - 40.0, row.center().y)
+}
+
+/// A press and its release there, and these keys behind it, all in one frame: a user who does not wait.
+fn press_and(w: &mut Window, at: egui::Pos2, button: PointerButton, keys: Vec<Event>) {
+    let mut events = vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button, pressed: true, modifiers: NONE }, Event::PointerButton { pos: at, button, pressed: false, modifiers: NONE }];
+    events.extend(keys);
+    burst(w, events);
+}
+
+#[test]
+fn the_other_button_in_a_row_is_a_press_as_any_and_its_menu_leaves_no_key_for_the_list() {
+    // With a name being typed: the press gives the name, as a press anywhere does, and the menu is the row's.
+    let mut w = window("row-press-name");
+    burst(&mut w, vec![key(Key::F2, NONE), text("x")]);
+    let row = in_row(&mut w, "c.txt");
+    w.click_at(row, PointerButton::Secondary, NONE);
+    ends(&mut w);
+    assert_eq!((w.menu_open(), typed(&w), w.shown(), w.home.join("x.txt").exists()), (true, None, at("", &["c.txt"]), true));
+    // What is typed under the menu is the menu's, which does nothing with it; Escape closes it and does no more: the
+    // row is still selected, nothing waits, and nothing was trashed.
+    burst(&mut w, vec![key(Key::Delete, NONE)]);
+    assert_eq!((w.menu_open(), super::trashed::held(&w)), (true, (0, 0)));
+    burst(&mut w, vec![key(Key::Escape, NONE)]);
+    assert_eq!((w.menu_open(), w.shown(), w.app.keys_left(), w.app.keys.for_name.is_empty(), super::trashed::held(&w)), (false, at("", &["c.txt"]), false, true, (0, 0)));
+    // With a next name planned (Tab, its job held): the press takes the plan back. What is typed behind it is no
+    // name's: it waits while the job runs, and is then the list's, as after any press. The field of `b.txt` never
+    // comes.
+    let mut w = window("row-press-plan");
+    w.app.keys.standin = Some((0, Vec::new()));
+    burst(&mut w, vec![key(Key::F2, NONE), text("new"), key(Key::Tab, NONE)]);
+    let row = in_row(&mut w, "c.txt");
+    press_and(&mut w, row, PointerButton::Secondary, vec![key(Key::Escape, NONE), text("zz")]);
+    assert_eq!((w.menu_open(), w.app.keys.for_name.is_empty()), (false, false), "the menu is closed, and what was typed waits");
+    let (id, from, to) = w.app.keys.standin.as_mut().unwrap().1.remove(0);
+    fs::rename(&from, &to).unwrap();
+    w.app.rename_ended(id, &Done { made: vec![to], ..Default::default() });
+    burst(&mut w, Vec::new());
+    ends(&mut w);
+    burst(&mut w, Vec::new());
+    assert_eq!((typed(&w), w.app.keys.for_name.is_empty(), w.names()), (None, true, vec!["sub".to_string(), "b.txt".into(), "c.txt".into(), "new.txt".into()]));
+    // The same under the last row, where the list has the folder's own menu.
+    let mut w = window("row-press-under");
+    burst(&mut w, vec![key(Key::F2, NONE), text("y")]);
+    let last = in_row(&mut w, "c.txt");
+    w.click_at(pos2(last.x, last.y + 27.0), PointerButton::Secondary, NONE);
+    ends(&mut w);
+    assert_eq!((w.menu_open(), w.find("New folder").is_some(), typed(&w), w.home.join("y.txt").exists()), (true, true, None, true));
+    burst(&mut w, vec![key(Key::Escape, NONE)]);
+    assert_eq!((w.menu_open(), w.app.keys_left(), w.app.keys.for_name.is_empty()), (false, false, true));
+}
+
+#[test]
+fn new_folder_from_its_button_is_named_by_what_is_typed_behind_the_press() {
+    // The press, the name and Enter in one frame: as Ctrl+Shift+N, the name and Enter are.
+    let mut w = window("button-names");
+    let button = w.find("New folder (Ctrl+Shift+N)").unwrap().center();
+    press_and(&mut w, button, PointerButton::Primary, vec![text("nx"), key(Key::Enter, NONE)]);
+    until(&mut w, "it is made and named", |app| app.running() == 0 && app.roots.home.join("nx").is_dir());
+    assert_eq!((typed(&w), w.home.join("New folder").exists(), super::trashed::held(&w)), (None, false, (0, 0)));
+    // And with a name being typed elsewhere: the press gives that one first, as any press does, and the folder is
+    // made. What was typed behind the press is no command and no other item's name. (Whether it is the folder's: the
+    // ignored test below.)
+    let mut w = window("button-names-after");
+    burst(&mut w, vec![key(Key::F2, NONE), text("x")]);
+    press_and(&mut w, button, PointerButton::Primary, vec![text("ny"), key(Key::Enter, NONE)]);
+    until(&mut w, "the one is named and the other made", |app| app.running() == 0 && app.roots.home.join("x.txt").is_file() && ["New folder", "ny"].iter().any(|name| app.roots.home.join(name).is_dir()));
+    burst(&mut w, Vec::new());
+    let names = w.names();
+    assert!(names.iter().all(|name| !name.contains("ny") || name == "ny") && super::trashed::held(&w) == (0, 0) && w.shown().0.is_empty(), "{names:?} {:?}", w.shown());
+}
+
+/// Not so today: what is typed behind a press is routed before the press is done. With nothing pending it is passed
+/// on, and is held for the folder a frame later; with a name pending at the press (a field open, as here; a rename
+/// or a making still under way) it is held as commands in waiting, and the ask that the press makes then drops it
+/// ("What was typed is dropped", which the job's news replaces a frame later). Never a command; but not the name.
+/// The cure would be to route what follows a press in the frame after it, as it is drawn in the frame after it.
+#[test]
+#[ignore = "keys typed behind a press that asks for a name, while another name is pending, are dropped: not decided"]
+fn what_is_typed_behind_a_press_on_new_folder_while_a_name_is_pending_is_the_folder_s_name() {
+    let mut w = window("button-names-pending");
+    let button = w.find("New folder (Ctrl+Shift+N)").unwrap().center();
+    burst(&mut w, vec![key(Key::F2, NONE), text("x")]);
+    press_and(&mut w, button, PointerButton::Primary, vec![text("ny"), key(Key::Enter, NONE)]);
+    until(&mut w, "both are named", |app| app.running() == 0 && app.roots.home.join("x.txt").is_file() && app.roots.home.join("ny").is_dir());
+}
+
 /// Chains of what a user does at random, typed ahead of the program: keys, presses of the pointer, the window losing
 /// the keyboard, jobs that end at once, late, refused or never, files removed and renamed from outside; in the list,
 /// the icons and the columns, with one pane and two, and a bookmark's name. Whatever the chain: nothing is in the
@@ -1332,9 +1423,15 @@ mod chains {
         holds.iter().find(|(made, id)| *made == k && w.app.jobs.iter().any(|row| row.job.id == *id)).map(|(_, id)| *id)
     }
 
+    /// A job asks something, and its question is not shown: it waits for a name to be given or left.
+    fn asks_in_vain(w: &Window) -> bool {
+        w.app.sheet.is_none() && w.app.jobs.iter().any(|row| row.asks().is_some())
+    }
+
     /// Frames until a job that the test let go has ended, and the one that fills what it made: whatever they ask is
     /// left unanswered.
     fn let_go(w: &mut Window, id: u64) {
+        let mut waits = 0;
         for _ in 0..2000 {
             no_time(w);
             w.draw(Vec::new(), NONE);
@@ -1344,6 +1441,12 @@ mod chains {
                 w.press(NONE, Key::Escape);
             }
             if w.app.jobs.iter().all(|row| row.job.id != id && (row.job.paused() || !row.names())) {
+                break;
+            }
+            // (What the one that fills it asks does not come while a name is typed or another thing is to be named,
+            // `App::names`: it waits for that, and the chain goes on.)
+            waits = if asks_in_vain(w) { waits + 1 } else { 0 };
+            if waits > 10 && w.app.jobs.iter().all(|row| row.job.id != id) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -1369,8 +1472,42 @@ mod chains {
         true
     }
 
+    /// From this seed on a chain also does what came with the list's row as one thing, the folder's own menu under the
+    /// rows and the New folder button: the other button on an item (in the list anywhere in its row) and Escape for its
+    /// menu; a press in a row beside the name; a press, of either button, on the room under the last row; a press on
+    /// the New folder button with the name's first letter behind it. The chains before it are as they were, step by step.
+    pub(super) const ROWS: u64 = 100_000;
+    const NEW_FOLDER: &str = "New folder (Ctrl+Shift+N)";
+
+    /// A press and its release, and what is typed behind it, in one frame.
+    fn press(w: &mut Window, at: egui::Pos2, button: PointerButton, behind: Vec<Event>) {
+        no_time(w);
+        let mut events = vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button, pressed: true, modifiers: NONE }, Event::PointerButton { pos: at, button, pressed: false, modifiers: NONE }];
+        events.extend(behind);
+        burst(w, events);
+        w.time += 1.0; // the next is no double click
+    }
+
+    /// Escape for a menu that a press opened: it closes that and does no more. Else what is wrong.
+    fn escape_closes(w: &mut Window) -> Option<&'static str> {
+        if !w.menu_open() {
+            step(w, vec![key(Key::Escape, NONE)]);
+            return None;
+        }
+        let selected = w.app.tabs.pane().selected_paths();
+        step(w, vec![key(Key::Escape, NONE)]);
+        match () {
+            _ if w.menu_open() => Some("Escape left the menu open"),
+            _ if on_its_way(w) => Some("the menu's Escape left a key on its way"),
+            // (What a job's end lists meanwhile is another matter: only what is there to compare.)
+            _ if w.app.sheet.is_none() && quiet(w) && w.app.tabs.pane().selected_paths() != selected => Some("the menu's Escape reached the list too"),
+            _ => None,
+        }
+    }
+
     pub(super) fn chain(seed: u64) -> Result<(), String> {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let rows = seed >= ROWS;
         let mut w = Window::new(&format!("chain-{seed}"), &[]);
         for name in ["b", "c", "d", "e"] {
             fs::write(w.home.join(format!("{name}.txt")), name).unwrap();
@@ -1433,7 +1570,7 @@ mod chains {
             let naming = !matches!(m.mode, Mode::Commands | Mode::Unsure);
             // While a name is typed, mostly what one types for a name; else anything.
             const TYPING: [usize; 22] = [0, 0, 0, 0, 0, 7, 7, 9, 10, 10, 10, 16, 16, 16, 19, 20, 21, 22, 22, 23, 24, 24];
-            let what = if naming && rng.next(10) < 7 { TYPING[rng.next(TYPING.len())] } else { rng.next(48) };
+            let what = if naming && rng.next(10) < 7 { TYPING[rng.next(TYPING.len())] } else { rng.next(if rows { 58 } else { 48 }) };
             // Keys come alone or several in one frame, ahead of what the window makes of them; before anything
             // else, and before the chain looks at the window, they have all come.
             if !matches!(what, 0..=12 | 15..=27) && !batch.is_empty() {
@@ -1625,6 +1762,9 @@ mod chains {
                     }
                     let (name, path) = files[rng.next(files.len())].clone();
                     let Some(at) = at_item(&w, pane, &name) else { continue };
+                    // (In the list all of the row is the item's: far right of its name too.)
+                    let beside = rows && view == View::List && rng.next(2) == 0;
+                    let at = if beside { pos2(w.app.panes[pane].right() - 30.0, at.y) } else { at };
                     // Where its name is a field, the press is one into that.
                     let fields = w.app.tabs.shown().panes.iter().flat_map(Pane::all).filter(|part| part.renaming.as_ref().is_some_and(|name| name.job.is_none() && name.path == path));
                     let into = fields.filter_map(|part| w.app.ctx.read_response(rename::id(part.id()))).any(|field| field.interact_rect.contains(at));
@@ -1632,7 +1772,7 @@ mod chains {
                     if into && on_its_way(&w) {
                         continue;
                     }
-                    said.push(format!("a click on “{name}”{}", if into { ", into its name's field" } else { "" }));
+                    said.push(format!("a click {} “{name}”{}", if beside { "in the row of" } else { "on" }, if into { ", into its name's field" } else { "" }));
                     no_time(&mut w);
                     w.click_at(at, PointerButton::Primary, NONE);
                     pressed = true;
@@ -1811,6 +1951,80 @@ mod chains {
                     }
                     step(&mut w, Vec::new());
                 }
+                // The other button on an item, which in the list is anywhere in its row: a press as any, then its menu,
+                // which Escape closes.
+                48..=51 => {
+                    let pane = if two { rng.next(2) } else { w.app.tabs.shown().focused };
+                    let entries = w.app.tabs.shown().panes[pane].entries();
+                    let files: Vec<(String, PathBuf)> = entries.iter().filter(|e| view != View::Columns || e.path.is_file()).map(|e| (e.name.to_string_lossy().into_owned(), e.path.clone())).collect();
+                    if files.is_empty() {
+                        continue;
+                    }
+                    let (name, path) = files[rng.next(files.len())].clone();
+                    let Some(at) = at_item(&w, pane, &name) else { continue };
+                    let beside = view == View::List && rng.next(2) == 0;
+                    let at = if beside { pos2(w.app.panes[pane].right() - 30.0, at.y) } else { at };
+                    // (Not into a name's field, which has a menu of its own; nor with a key on its way to one.)
+                    let fields = w.app.tabs.shown().panes.iter().flat_map(Pane::all).filter(|part| part.renaming.as_ref().is_some_and(|name| name.job.is_none() && name.path == path));
+                    if fields.count() > 0 || on_its_way(&w) {
+                        continue;
+                    }
+                    said.push(format!("the other button {} “{name}”, and Escape", if beside { "in the row of" } else { "on" }));
+                    no_time(&mut w);
+                    w.click_at(at, PointerButton::Secondary, NONE);
+                    pressed = true;
+                    if let Some(wrong) = escape_closes(&mut w) {
+                        return Err(format!("{wrong} after {}", said.join(", ")));
+                    }
+                    let renamed = w.app.keys.standin.iter().flat_map(|(_, waiting)| waiting).any(|(_, from, _)| *from == path) || w.app.jobs.iter().any(|row| !row.names());
+                    // (F2 is for it only where it can be seen to be the one selected.)
+                    let its = ino(&path).map(Thing::Item);
+                    (m.mode, m.focus) = (Mode::Commands, its.filter(|_| quiet(&w) && selected(&w) == its && !waits(&w) && !renamed));
+                }
+                // A press on the room under the last row, which the list always has: with the other button the
+                // folder's own menu, which Escape closes.
+                what @ 52..=54 if view == View::List => {
+                    let focused = w.app.tabs.shown().focused;
+                    let Some(pane) = w.app.panes.get(focused).copied() else { continue };
+                    let names: Vec<String> = w.app.tabs.shown().panes[focused].entries().iter().map(|e| e.name.to_string_lossy().into_owned()).collect();
+                    let Some(last) = names.iter().filter_map(|name| at_item(&w, focused, name)).map(|at| at.y).reduce(f32::max) else { continue };
+                    let at = pos2(pane.center().x, last + 26.0);
+                    if !pane.shrink(8.0).contains(at) {
+                        continue;
+                    }
+                    let other = what == 54;
+                    said.push(if other { "the other button under the last row, and Escape" } else { "a click under the last row" }.into());
+                    (m.mode, m.focus) = (Mode::Commands, None);
+                    no_time(&mut w);
+                    w.click_at(at, if other { PointerButton::Secondary } else { PointerButton::Primary }, NONE);
+                    pressed = true;
+                    if other && let Some(wrong) = escape_closes(&mut w) {
+                        return Err(format!("{wrong} after {}", said.join(", ")));
+                    }
+                }
+                // A press on the New folder button, and the name's first letter behind it in the same frame: where
+                // New folder by its key would begin one, and the button is not greyed.
+                55..=57 if m.mode == Mode::Commands && !waits(&w) && real && !read_only && w.app.makes_in.as_ref().is_some_and(|(folder, known)| *folder == w.home && *known == Some(true)) => {
+                    let Some(at) = w.labels.iter().find(|(label, _)| label == NEW_FOLDER).map(|(_, rect)| rect.center()) else { continue };
+                    let folders = |w: &Window| fs::read_dir(&w.home).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("New folder")).count();
+                    let (k, before, jobs) = (m.made.len(), folders(&w), w.app.jobs.len());
+                    said.push("a press on the New folder button".into());
+                    m.letter(Mode::Name(Thing::Made(k)));
+                    let own = m.own();
+                    said.push(format!("“{own}”"));
+                    press(&mut w, at, PointerButton::Primary, vec![text(&own)]);
+                    pressed = true;
+                    m.focus = None;
+                    // (Begun, if a job is there or its folder is; else the press was a press, and its letter a letter.)
+                    if w.app.jobs.len() > jobs || folders(&w) > before || w.app.to_rename.is_some() {
+                        m.made.push(None);
+                        holds.push((k, 0));
+                        (m.typed, m.lettered) = (true, true);
+                    } else {
+                        *m.meant.last_mut().unwrap() = Thing::Nothing;
+                        m.mode = Mode::Commands;
+                    }
+                }
                 // The bookmark's name; or the folder can no longer be written to, or can again.
                 _ => {
                     // (Also in place of a step that does not go with whose the keys are now.)
@@ -1851,12 +2065,20 @@ mod chains {
                 m.made[k] = m.made[k].or(ino(&w.home.join(format!("made{}", "x".repeat(k + 1)))));
             }
         }
+        let mut waits = 0;
         for _ in 0..600 {
             w.draw(Vec::new(), NONE);
             if w.app.sheet.is_some() {
                 w.time += 1.0;
                 w.draw(Vec::new(), NONE);
                 w.press(NONE, Key::Escape);
+            }
+            // A job's question waits while a name is typed (`App::names`), and the chain may end in the middle of
+            // one: that name is left as it is, so that the question comes and is left unanswered as every other.
+            waits = if asks_in_vain(&w) { waits + 1 } else { 0 };
+            if waits > 10 {
+                w.press(NONE, Key::Escape);
+                waits = 0;
             }
             while let Some((id, from, to)) = w.app.keys.standin.as_mut().and_then(|(_, waiting)| (!waiting.is_empty()).then(|| waiting.remove(0))) {
                 given(&mut w, id, &from, to, since.get(&id).copied().unwrap_or(0));
@@ -1949,6 +2171,17 @@ mod chains {
     fn whatever_is_typed_for_names_nothing_else_comes_of_it() {
         let failed = run((1..=48).chain(FOUND).collect());
         assert!(failed.is_empty(), "{} of 62 chains:\n{}", failed.len(), failed.join("\n"));
+    }
+
+    /// And with the presses that the list's rows, the folder's own menu and the New folder button added (`ROWS`):
+    /// the first twenty-four of those; and three that ended with a job left asking when the two lines of work met
+    /// (799 of the earlier ones, 103696, 104143): what fills a new folder asked about an item that was gone, and its
+    /// question waited for a name that the chain had left half typed, which is the window's rule (`App::names`) and
+    /// was the generator's to know.
+    #[test]
+    fn whatever_is_pressed_in_a_row_under_the_rows_or_on_new_folder_nothing_else_comes_of_it() {
+        let failed = run((ROWS + 1..=ROWS + 24).chain([799, 103_696, 104_143]).collect());
+        assert!(failed.is_empty(), "{} of 27 chains:\n{}", failed.len(), failed.join("\n"));
     }
 
     /// The hunt: `CHAINS=1-5000 cargo test -p file-explorer chains::many -- --ignored --nocapture`.
