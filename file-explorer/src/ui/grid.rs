@@ -72,7 +72,14 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
     let cell_width = (size + BESIDE).max(NARROWEST);
     let columns = ((space.width() / cell_width) as usize).max(1);
     let width = space.width() / columns as f32;
-    let lines = lines(pane.rows(), columns, height, row_height(ui));
+    // Laid out anew only for other entries, or other sizes: it goes through all of them (0.4 ms for 200 000).
+    let laid_for = (pane.id(), pane.arranged(), columns, height.to_bits(), row_height(ui).to_bits());
+    let laid = ui.data(|d| d.get_temp::<((u64, u64, usize, u32, u32), Arc<Vec<Line>>)>(id.with("lines"))).filter(|(of, _)| *of == laid_for);
+    let lines = laid.map(|(_, lines)| lines).unwrap_or_else(|| {
+        let lines = Arc::new(lines(pane.rows(), columns, height, row_height(ui)));
+        ui.data_mut(|d| d.insert_temp(id.with("lines"), (laid_for, lines.clone())));
+        lines
+    });
     let line_of = |item: usize| lines.iter().find(|line| line.items.contains(&item));
     let was = ui.data(|d| d.get_temp::<Laid>(id)).filter(|_| to != Scroll::Top);
     let resized = was.filter(|was| (was.columns, was.zoom) != (columns, pane.zoom));
@@ -118,8 +125,9 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
                 let square = Rect::from_min_size(pos2(tile.center().x - side / 2.0, tile.top() + PAD), vec2(side, side));
                 let folder = e.kind == Kind::Folder;
                 icons.entry(ui, e, square, t.on(fill, if folder { t.accent } else { t.subtle }));
+                items::veil(ui, e, square, fill);
                 let name = crate::names::one_line(&e.name);
-                let (galley, whole) = label(ui, &name, tile.width() - 2.0 * PAD, t.on(fill, t.text));
+                let (galley, whole) = label(ui, &name, tile.width() - 2.0 * PAD, items::name_ink(e, fill));
                 let at = pos2(tile.center().x, square.bottom() + GAP);
                 let words = galley.rect.translate(at.to_vec2());
                 ui.painter().galley(at, galley, t.text);

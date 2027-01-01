@@ -59,15 +59,11 @@ pub fn show(ui: &mut egui::Ui, compress: &mut Compress, ready: bool) -> Option<b
         select_text(ui.ctx(), field.id, 0, stem(&compress.name).chars().count());
     }
     ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        // (`.tgz` is `.tar.gz` by another name: typed, it is still taken.)
-        for format in archive::FORMATS.into_iter().filter(|format| *format != ".tgz") {
-            let on = archive::format(compress.name.as_ref()) == Some(format);
-            if ui.selectable_label(on, &format[1..]).clicked() {
-                compress.name = format!("{}{format}", stem(&compress.name));
-            }
-        }
-    });
+    // (`.tgz` is `.tar.gz` by another name: typed, it is still taken.)
+    let formats: Vec<(&str, Option<&str>)> = archive::FORMATS.into_iter().filter(|format| *format != ".tgz").map(|format| (&format[1..], Some(format))).collect();
+    if let Some(Some(format)) = super::super::marks::segments(ui, archive::format(compress.name.as_ref()), &formats) {
+        compress.name = format!("{}{format}", stem(&compress.name));
+    }
     ui.add_space(4.0);
     let problem = compress.problem();
     // One line, always there: the buttons do not move as it changes.

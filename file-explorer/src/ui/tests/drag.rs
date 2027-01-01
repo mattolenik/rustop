@@ -1073,7 +1073,7 @@ fn a_drag_of_all_that_a_big_trash_lists_does_not_hold_up_the_window() {
     for _ in 0..10 {
         w.draw(Vec::new(), NONE);
     }
-    assert_eq!(w.app.drags.says.as_deref(), Some("Restoring 20000 items to “Home”"));
+    assert_eq!(w.app.drags.says.as_deref(), Some("Restoring 20,000 items to “Home”"));
     // (Each looked for among all that is dragged, as it was, the start alone took 27 s in a test's build.)
     assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
 }
@@ -1209,4 +1209,19 @@ fn a_drop_on_a_mount_that_gives_no_answer_is_given_up_and_holds_up_nothing() {
     asked.send(crate::ipc::Request::Open(vec![w.home.join("other")])).unwrap();
     super::session::tabs(&mut w, "Home sub [other]");
     assert!(w.home.join("a.txt").exists() && !w.app.drags.busy());
+}
+
+#[test]
+fn a_drop_that_its_source_would_end_otherwise_takes_nothing_and_says_so() {
+    let mut w = window("drop-too-soon");
+    let at = item(&mut w, "other").center();
+    over(&mut w, at, false, DndAction::Copy | DndAction::Move);
+    assert!(w.app.drags.says.is_some());
+    told(&mut w);
+    // Let go before the compositor had told its source of the last answer.
+    hears(&mut w, Heard::TooSoon);
+    ends(&mut w);
+    assert_eq!((said(&w), w.app.drags.says.clone(), w.app.jobs.len()), ("Nothing was dropped: let go a moment later", None, 0));
+    assert!(told(&mut w).iter().all(|told| !matches!(told, Told::Finish(..))), "nothing is finished: the offer was not taken");
+    assert_eq!(fs::read_dir(w.home.join("other")).unwrap().count(), 0);
 }

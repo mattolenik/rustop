@@ -136,6 +136,7 @@ pub fn show(ui: &mut egui::Ui, bar: &mut Sidebar, devices: &Devices, place: &Pla
                 row.context_menu(|ui| {
                     let items = [
                         item("Open in new tab", Cmd::OpenTab(folder(p))),
+                        item("Open in new window", Cmd::OpenWindow(p.path.clone())),
                         item("Rename", Cmd::RenameBookmark(p.path.clone())),
                         item("Remove", Cmd::EditBookmarks(Edit::Remove(p.path.clone()))),
                     ];

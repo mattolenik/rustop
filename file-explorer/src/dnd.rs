@@ -145,6 +145,32 @@ fn finishing(agreed: DndAction, allowed: DndAction, done: Option<DndAction>) -> 
     }
 }
 
+/// What becomes of a drag as it is let go over the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LetGo {
+    /// The window's last answer was not to take it.
+    Refused,
+    /// Its source has not heard of the window's last answer yet, and will hear of it after the drop: what was agreed
+    /// on is not what the source ends up with. Nothing is taken: a copy made here could be ended as a move there, and
+    /// the source delete its files.
+    TooSoon,
+    /// This was agreed on, and is what the source knows.
+    Agreed(DndAction),
+}
+
+/// `asked`: the action that the window's last answer put first, none if it refused; `told`: the one the compositor
+/// has told of. They differ for the moment in which an answer is on its way, and the compositor (wlroots) still acts on
+/// one that reaches it after the drop. Where what was agreed on is to ask, the last word is said with `finish` anyway.
+fn let_go(asked: DndAction, told: DndAction) -> LetGo {
+    match () {
+        // (Nor is it taken before anything was agreed on at all, as ever: a source from before actions were said
+        // never agrees on one.)
+        _ if asked.is_empty() || told.is_empty() => LetGo::Refused,
+        _ if told != asked && told != DndAction::Ask => LetGo::TooSoon,
+        _ => LetGo::Agreed(told),
+    }
+}
+
 /// What a drag of ours allows, by the keys held as it starts: no key is seen again until it ends.
 fn offered(ctrl: bool, shift: bool) -> DndAction {
     match (ctrl, shift) {
@@ -203,6 +229,9 @@ pub enum Event {
     /// the compositor had agreed on with its source by then, which can be older than the window's last answer. `id` is
     /// the drop's, whose `Dropped` follows: another drag can be let go here before that.
     LetGo { id: DropId, pos: egui::Pos2, own: bool, agreed: DndAction },
+    /// It was let go over the window before its source had heard what the window last answered: nothing is taken of
+    /// it, and it is over.
+    TooSoon,
     /// What was let go: its files (none: it had none after all, and is over), and the keys held (Ctrl, Shift) as they
     /// arrive right after that. None if they do not: the window does not have the keyboard.
     Dropped { id: DropId, pos: egui::Pos2, paths: Vec<PathBuf>, keys: Option<(bool, bool)>, actions: DndAction },
@@ -285,7 +314,7 @@ impl Dnd {
             Event::Over { pos, .. } => (self.moved, self.gone) = (Some(*pos), false),
             Event::Left => (self.moved, self.gone) = (None, true),
             // (Let go over the window, the pointer is still there, and the compositor says so itself.)
-            Event::LetGo { .. } => self.moved = None,
+            Event::LetGo { .. } | Event::TooSoon => self.moved = None,
             Event::Files(_) | Event::Dropped { .. } | Event::Ended | Event::Finished { .. } => {}
         }
         self.events.push_back(event);
@@ -382,8 +411,8 @@ struct Incoming {
     mime: Option<&'static str>,
     /// What its source allows.
     actions: DndAction,
-    /// The last answer was to take it.
-    accepted: bool,
+    /// The action that the last answer put first; none: it was not to take it.
+    asked: DndAction,
     /// Its files, once they are read.
     paths: Option<Vec<PathBuf>>,
     /// It is the drag this window started.
@@ -448,13 +477,14 @@ impl Live {
                 // Where the source lets us ask, the last word is said after the drop: only then are the keys known.
                 let preferred = if inc.actions.contains(DndAction::Ask) { DndAction::Ask } else { action };
                 inc.offer.set_actions(DndAction::Copy | DndAction::Move | DndAction::Ask, preferred);
+                inc.asked = preferred;
             }
             _ => {
                 inc.offer.accept(inc.serial, None);
                 inc.offer.set_actions(DndAction::empty(), DndAction::empty());
+                inc.asked = DndAction::empty();
             }
         }
-        inc.accepted = action.is_some() && inc.mime.is_some();
         let _ = wl.conn.flush();
     }
 
@@ -674,7 +704,7 @@ impl Dispatch<WlDataDevice, ()> for State {
                 // from, and its source is to hear what will be done while that can still be agreed on.
                 let reads = mime.and_then(|mime| Some((mime, state.receive(&offer, mime, conn)?)));
                 // Nothing is answered yet: the window says what a drop would do where it is, and until then it is not taken.
-                if let Some(stale) = sh.incoming.replace(Incoming { offer, serial, pos, mime, actions, accepted: false, paths: None, own }) {
+                if let Some(stale) = sh.incoming.replace(Incoming { offer, serial, pos, mime, actions, asked: DndAction::empty(), paths: None, own }) {
                     stale.offer.destroy();
                 }
                 drop(sh);
@@ -713,10 +743,14 @@ impl Dispatch<WlDataDevice, ()> for State {
                 let Some(inc) = sh.incoming.take() else { return };
                 drop(sh);
                 let mut inc = inc;
-                let action = inc.offer.data::<Mutex<Offered>>().and_then(|said| lock(said).action).unwrap_or(DndAction::empty());
-                let Some(mime) = inc.mime.filter(|_| inc.accepted && !action.is_empty()) else {
-                    inc.offer.destroy();
-                    return state.emit(Event::Left);
+                let told = inc.offer.data::<Mutex<Offered>>().and_then(|said| lock(said).action).unwrap_or(DndAction::empty());
+                let (action, mime) = match (let_go(inc.asked, told), inc.mime) {
+                    (LetGo::Agreed(action), Some(mime)) => (action, mime),
+                    // Destroyed without `finish`, the offer was not taken: its source hears that it was cancelled.
+                    (fate, _) => {
+                        inc.offer.destroy();
+                        return state.emit(if fate == LetGo::TooSoon { Event::TooSoon } else { Event::Left });
+                    }
                 };
                 // Where it was let go is said at once: what is under that place may change before the rest is known.
                 let id = {
@@ -829,6 +863,30 @@ mod tests {
     use super::*;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn a_drop_before_its_source_heard_the_last_answer_is_not_taken() {
+        let (none, copy, moved, ask) = (DndAction::empty(), DndAction::Copy, DndAction::Move, DndAction::Ask);
+        for (asked, told, fate) in [
+            (copy, copy, LetGo::Agreed(copy)),
+            (moved, moved, LetGo::Agreed(moved)),
+            (ask, ask, LetGo::Agreed(ask)),
+            // The pointer reached a folder where the answer is to move, and was let go before the compositor told of
+            // that: it tells the source after the drop, which then ends with "move" for what would be a copy here.
+            (moved, copy, LetGo::TooSoon),
+            (copy, moved, LetGo::TooSoon),
+            (ask, copy, LetGo::TooSoon),
+            // Nothing was agreed on yet.
+            (copy, none, LetGo::Refused),
+            // The window refused it where it was let go, whatever was agreed on before.
+            (none, copy, LetGo::Refused),
+            (none, none, LetGo::Refused),
+            // To ask is agreed on: the last word is said with `finish`.
+            (copy, ask, LetGo::Agreed(ask)),
+        ] {
+            assert_eq!(let_go(asked, told), fate, "asked {asked:?}, told {told:?}");
+        }
+    }
 
     #[test]
     fn the_action_for_the_keys() {

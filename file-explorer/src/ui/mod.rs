@@ -99,6 +99,8 @@ pub struct App {
     wheel: f32,
     /// The location of the pane with the focus, while it is a text field.
     location: Option<PathField>,
+    /// The path that Tab asked to have completed, and when, until its answer comes.
+    completing: Option<(String, Instant)>,
     /// What a crumb's menu shows.
     inside: Option<toolbar::FoldersIn>,
     sidebar: sidebar::Sidebar,
@@ -150,8 +152,9 @@ pub struct App {
     /// The home trash, and how many things all the trashes have, as far as is known.
     trash_home: PathBuf,
     trash_count: usize,
-    /// What the open context menu offers of archives.
+    /// What the open context menu offers of archives, and what it was opened for.
     packs: Option<sheets::Packs>,
+    menu_for: Option<menu::For>,
     /// What others ask of the window, and it of the desktop.
     session: session::Session,
     /// Where the thumbnails are.
@@ -169,6 +172,9 @@ pub struct App {
     opening: open::Opening,
     /// What is dragged out of the window and over it.
     drags: drag::Drags,
+    /// The folder that the toolbar's New folder was last asked about, and whether it can be written to, once the
+    /// worker has said.
+    makes_in: Option<(PathBuf, Option<bool>)>,
 }
 
 /// The colours of egui's that this program has of its own, put back whenever the house has set its own anew, which it
@@ -297,7 +303,7 @@ impl App {
         });
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache.clone(), &settings));
         let trash_home = trash::Roots::of(&roots).home;
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, keys: Default::default(), quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default() };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, completing: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, keys: Default::default(), quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, menu_for: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default(), makes_in: None };
         app.ask(Req::Sidebar); // first: a folder can take long
         app.ask(Req::InTrash);
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
@@ -348,7 +354,15 @@ impl App {
                 let from = self.tabs.pane().place().base().unwrap_or(&self.roots.home).to_owned();
                 self.ask(Req::Find { text, from });
             }
-            Cmd::Complete(text) => self.ask(Req::Complete(text)),
+            Cmd::Complete(text) => {
+                self.completing = Some((text.clone(), Instant::now()));
+                self.ask(Req::Complete(text));
+            }
+            Cmd::Candidate(by) => {
+                if let Some(path) = &mut self.location {
+                    path.step(&self.ctx, by);
+                }
+            }
             Cmd::ListFolders(folder) => self.ask(Req::Folders(folder)),
             // Columns are of folders.
             Cmd::SetView(View::Columns) if self.tabs.pane().place().folder().is_none() => {}
@@ -406,6 +420,18 @@ impl App {
                     self.run(Cmd::Quit);
                 }
             }
+            Cmd::CloseOtherTabs(keep) => {
+                // From the last one: those before it keep their numbers. Each can be opened again.
+                for i in (0..self.tabs.len()).rev().filter(|i| *i != keep) {
+                    self.tabs.close(i);
+                }
+                self.turned();
+            }
+            Cmd::DuplicateTab(i) if i < self.tabs.len() => {
+                self.tabs.activate(i);
+                self.run(Cmd::OpenTab(self.tabs.pane().place().clone()));
+            }
+            Cmd::DuplicateTab(_) => {}
             Cmd::ReopenTab => {
                 if self.tabs.reopen() {
                     self.turned();
@@ -522,6 +548,10 @@ impl App {
             Cmd::Drag(paths, from_trash) => self.drag(paths, from_trash),
             Cmd::DropAs(how) => self.drop_as(how),
             Cmd::ExtractTo => self.extract_to(),
+            Cmd::FolderMenu(at) => {
+                self.tabs.pane_mut().select_none();
+                items::open_menu(&self.ctx, at, false);
+            }
         }
     }
 
@@ -535,9 +565,7 @@ impl App {
         let typing = self.field.close(&self.ctx);
         let pane = self.tabs.pane_mut();
         if pane.filtering && !typing {
-            pane.filtering = false;
-            pane.set_filter("");
-            return self.describe_kinds();
+            return self.end_filter(self.tabs.shown().focused);
         }
         let id = pane.id();
         if self.or_say_not_given(|app| app.leave_search(id)) || typing {
@@ -679,9 +707,22 @@ impl App {
         self.watcher.set(folders.chain([self.trash_home.join("info")]).collect());
     }
 
+    /// Whether New folder has a point in the pane with the focus: it shows a folder, not one in a trash, and that can
+    /// be written to as far as is known. The worker is asked once for a folder, and again when that is listed anew.
+    fn can_make(&mut self) -> bool {
+        let Some(folder) = self.tabs.pane().place().folder().filter(|_| !self.in_trash()).map(Path::to_owned) else { return false };
+        if self.makes_in.as_ref().is_none_or(|(asked, _)| *asked != folder) {
+            self.ask(Req::Landing(None, folder.clone()));
+            self.makes_in = Some((folder, None));
+        }
+        self.makes_in.as_ref().and_then(|(_, writable)| *writable).unwrap_or(true)
+    }
+
     /// The one place where a listing is handed to the panes that show it. One whose order is another than it was read
     /// in puts it in that itself.
     fn listed(&mut self, place: &Place, result: Result<Vec<Entry>, String>, ordered: Option<Ordered>) {
+        // (Its permissions may be others by now.)
+        self.makes_in.take_if(|(asked, _)| place.folder() == Some(asked));
         let mut showing: Vec<&mut Pane> = self.tabs.panes_mut().filter(|pane| !pane.starting && pane.shows(place)).collect();
         let last = showing.pop();
         showing.into_iter().for_each(|pane| pane.listed(place, result.clone(), ordered.clone()));
@@ -751,8 +792,29 @@ impl App {
                 }
                 self.arrived();
             }
-            Err(e) => path.error = Some(names::plain(&e)),
+            // "“~/documents” can't be opened: no such file or directory": the worker says the path, a colon, and why.
+            Err(e) => {
+                let why = e.strip_prefix(&format!("{text}: ")).unwrap_or(&e);
+                path.error = Some(format!("“{}” can't be opened: {}", names::plain(&text), names::reason(why)));
+            }
         }
+    }
+
+    /// A path that Tab was to complete and that gives no answer, under a mount that hangs: its field says so. The
+    /// answer is when that is due, if it is waited for.
+    fn completion_due(&mut self) -> Option<Duration> {
+        let (text, since) = self.completing.as_ref()?;
+        // Typed on, or given up: nobody waits for it.
+        let path = self.location.as_mut().filter(|path| path.text == *text);
+        let left = SILENT.checked_sub(since.elapsed());
+        if let (Some(path), None) = (path, left) {
+            path.error = Some(format!("“{}” does not answer", names::plain(text)));
+        }
+        let waited_for = self.location.as_ref().is_some_and(|path| path.text == *text);
+        if !waited_for || left.is_none() {
+            self.completing = None;
+        }
+        left.filter(|_| waited_for)
     }
 
     /// `select`: all of it, as its field is drawn; else the caret is at its end.
@@ -778,6 +840,7 @@ impl App {
                 }
                 Reply::Icon(key, image) => self.icons.loaded(&self.ctx, &key, image),
                 Reply::Completed(text, full, candidates) => {
+                    self.completing.take_if(|(asked, _)| *asked == text);
                     if let Some(path) = &mut self.location {
                         path.completed(&self.ctx, &text, full, candidates);
                     }
@@ -808,7 +871,15 @@ impl App {
                 Reply::InTrash(count) => self.trash_count = count,
                 Reply::ToEmpty(items) => self.empty_trash(items),
                 Reply::Shown(request, found) => self.looked_at(request, found),
-                Reply::Landing(from, to, met) => self.landed(from, to, met),
+                Reply::Landing(from, to, met) => {
+                    if let Some((_, known)) = self.makes_in.as_mut().filter(|(asked, _)| from.is_none() && *asked == to) {
+                        *known = Some(met.writable);
+                    }
+                    self.landed(from, to, met)
+                }
+                Reply::Types(files, types) => self.types_found(files, types),
+                Reply::Space(path, space) => self.devices.measured(path, space),
+                Reply::AreFolders(folders) => self.ask(Req::Bookmarks(Edit::AddFolders(folders))),
             }
         }
         self.searched();
@@ -836,6 +907,23 @@ impl App {
         let ctx = self.ctx.clone();
         let wake = move || ctx.request_repaint();
         self.tabs.panes_mut().for_each(|pane| pane.keep_ordered(&wake));
+    }
+
+    /// The wheel is an open menu's: turned beside the menu, it scrolls nothing of what lies behind it and makes no icon
+    /// larger. Such turns are taken out of what egui is given.
+    fn wheel_is_a_menu_s(&self, events: &mut Vec<Event>) {
+        if !egui::Popup::is_any_open(&self.ctx) || !events.iter().any(|event| matches!(event, Event::MouseWheel { .. })) {
+            return;
+        }
+        // Where the pointer is as each turn comes: where it was, or where this batch has moved it since.
+        let mut at = self.ctx.input(|i| i.pointer.latest_pos());
+        events.retain(|event| {
+            if let Event::PointerMoved(to) = event {
+                at = Some(*to);
+            }
+            let behind = || at.is_none_or(|at| self.ctx.layer_id_at(at).is_none_or(|layer| layer.order == egui::Order::Background));
+            !(matches!(event, Event::MouseWheel { .. }) && behind())
+        });
     }
 
     /// A press in a pane gives it the focus before anything is made of the press.
@@ -933,10 +1021,6 @@ impl App {
     /// The entries, or why there are none.
     fn view(&mut self, ui: &mut egui::Ui, i: usize, focused: bool, cmds: &mut Vec<Cmd>) {
         let pane = &mut self.tabs.shown_mut().panes[i];
-        // Each column says so for itself.
-        if pane.view != View::Columns && unread(ui, pane) {
-            return;
-        }
         // Ctrl and the wheel, over this pane. egui makes a zoom of them, and scrolls nothing.
         if ui.rect_contains_pointer(ui.max_rect()) {
             let steps = |event: &Event| match event {
@@ -966,18 +1050,49 @@ impl App {
         self.describe(seen.types);
     }
 
-    /// The field over the view: only the names that contain what is in it are listed.
+    /// The field over the view: only the names that contain what is in it are listed. It says what it is for before
+    /// what is typed in it (it is no second search field), and ends in a ✕ that takes it away, as Escape does.
     fn filter_field(&mut self, ui: &mut egui::Ui, i: usize) {
+        const CLOSE: f32 = 18.0;
+        let t = cur();
         let pane = &mut self.tabs.shown_mut().panes[i];
+        let id = filter_id(pane.id());
         let mut text = pane.filter().to_owned();
         frame::outline(ui);
+        let label = ui.painter().layout_no_wrap("Filter".into(), egui::TextStyle::Body.resolve(ui.style()), t.on(t.surface, t.dim));
+        let margin = egui::Margin { left: (16.0 + label.size().x) as i8, right: (CLOSE + 10.0) as i8, top: 5, bottom: 5 };
         // As the path field.
-        let field = egui::TextEdit::singleline(&mut text).id(filter_id(pane.id())).hint_text("Filter: names that contain this; * and ? stand for anything").margin(vec2(8.0, 5.0)).min_size(vec2(0.0, toolbar::HEIGHT)).align(egui::Align2::LEFT_CENTER);
-        if ui.add(field.desired_width(f32::INFINITY)).changed() {
+        let field = egui::TextEdit::singleline(&mut text).id(id).hint_text("by name: * and ? stand for anything").margin(margin).min_size(vec2(0.0, toolbar::HEIGHT)).align(egui::Align2::LEFT_CENTER);
+        let field = ui.add(field.desired_width(f32::INFINITY));
+        ui.painter().galley(pos2(field.rect.left() + 8.0, field.rect.center().y - label.size().y / 2.0), label, t.text);
+        let cross = Rect::from_center_size(pos2(field.rect.right() - 6.0 - CLOSE / 2.0, field.rect.center().y), vec2(CLOSE, CLOSE));
+        // (Not for Tab: Escape is its key, and Tab goes on from the field to the view's headers.)
+        let close = ui.interact(cross, id.with("close"), Sense::CLICK);
+        close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close the filter"));
+        let mut ink = t.on(t.surface, t.dim);
+        if close.hovered() {
+            ui.painter().rect_filled(cross, 4.0, t.raised);
+            ink = t.on(t.raised, t.text);
+        }
+        for end in [vec2(3.5, 3.5), vec2(3.5, -3.5)] {
+            ui.painter().line_segment([cross.center() - end, cross.center() + end], Stroke::new(1.3, ink));
+        }
+        if close.on_hover_text("Close the filter (Esc)").clicked() {
+            return self.end_filter(i);
+        }
+        if field.changed() {
             pane.set_filter(&text);
             pane.scroll = Scroll::Top;
             self.describe_kinds();
         }
+    }
+
+    /// The filter of the pane `i` of the tab shown goes, with its field: all the names are listed again.
+    fn end_filter(&mut self, i: usize) {
+        let pane = &mut self.tabs.shown_mut().panes[i];
+        pane.filtering = false;
+        pane.set_filter("");
+        self.describe_kinds();
     }
 
     /// The panes of the active tab, side by side, with a line between them.
@@ -1080,43 +1195,6 @@ impl App {
     }
 }
 
-/// Says why there are no entries to show, if there is a reason: an error, or a folder that takes long to read.
-fn unread(ui: &mut egui::Ui, pane: &Pane) -> bool {
-    let t = cur();
-    if let Some(error) = pane.error() {
-        // By its name: the way to it is in the toolbar.
-        let (place, why) = (pane.place(), names::reason(error));
-        let text = match place.folder() {
-            Some(folder) => format!("“{}” can't be read: {why}", jobs::shown(folder)),
-            None => format!("{} can't be shown: {why}", title(place, &rustop_common::home_dir())),
-        };
-        note(ui, &text, t.error);
-        return true;
-    }
-    // (What a search has found so far is shown, and the status row says that it goes on.)
-    if pane.loading() && !pane.searching() {
-        let waited = pane.waited();
-        if let Some(left) = SLOW.checked_sub(waited) {
-            ui.ctx().request_repaint_after(left);
-            return false;
-        }
-        if pane.silent() {
-            note(ui, if pane.crowded_out { "Too many folders do not answer: this one waits for them" } else { "This folder does not answer" }, t.error);
-        } else { note(ui, "Reading this folder…", t.dim) }
-        return true;
-    }
-    false
-}
-
-/// A line in place of the entries.
-fn note(ui: &mut egui::Ui, text: &str, ink: egui::Color32) {
-    ui.add_space(PAD);
-    ui.horizontal(|ui| {
-        ui.add_space(PAD);
-        ui.add(egui::Label::new(egui::RichText::new(text).color(ink)).wrap());
-    });
-}
-
 impl eframe::App for App {
     // egui otherwise grows the font atlas up to the GPU max (16384 under glow).
     fn raw_input_hook(&mut self, _: &egui::Context, i: &mut egui::RawInput) {
@@ -1125,6 +1203,7 @@ impl eframe::App for App {
         if let Some(dnd) = &mut self.drags.dnd {
             dnd.raw_input(i);
         }
+        self.wheel_is_a_menu_s(&mut i.events);
         self.in_order(&mut i.events);
     }
 
@@ -1176,6 +1255,7 @@ impl App {
         }
         let t = cur();
         let more = menu::main(self);
+        let can_make = self.can_make();
         if self.said.as_ref().is_some_and(|(_, when)| when.elapsed() >= self.news) {
             self.said = None;
         }
@@ -1195,7 +1275,7 @@ impl App {
             let (middle, bottom) = rest.split_top_bottom_at_y((rest.bottom() - status::HEIGHT).max(rest.top()));
             // The jobs' strip, between the view and the status row, while there are any.
             let (middle, strip) = middle.split_top_bottom_at_y(middle.bottom() - jobs::height(&self.jobs, middle.height() / 2.0));
-            part(ui, "toolbar", top.shrink2(vec2(MARGIN, PAD)), |ui| toolbar::show(ui, self.tabs.pane(), &self.roots.home, &mut self.location, &mut self.inside, &more, &mut self.field, &mut cmds));
+            part(ui, "toolbar", top.shrink2(vec2(MARGIN, PAD)), |ui| toolbar::show(ui, self.tabs.pane(), &self.roots.home, &mut self.location, &mut self.inside, &more, can_make, &mut self.field, &mut cmds));
             let area = self.side(ui, middle, &mut cmds);
             // Before the panes, so that its thumbnail is the first to be made.
             let area = self.previewed(ui, area, all.width());
@@ -1229,6 +1309,7 @@ impl App {
         } else if !egui::Popup::is_any_open(ui.ctx()) {
             self.packs = None;
         }
+        self.keep_menu();
         items::menu(ui, |ui, on_item| menu::show(ui, &menu::context(self, on_item), &mut cmds));
         self.drop_menu(ui, &mut cmds);
         if !cmds.is_empty() {
@@ -1251,8 +1332,9 @@ impl App {
         self.remember();
         self.leave_given_names();
         // Until it can be said that one does not answer.
+        let waits = self.name_due().into_iter().chain(self.types_due()).chain(self.completion_due()).min();
         let silent = self.tabs.shown().panes.iter().flat_map(Pane::all).filter(|pane| pane.asks()).filter_map(|pane| SILENT.checked_sub(pane.waited()));
-        if let Some(left) = silent.chain(self.name_due()).min() {
+        if let Some(left) = silent.chain(waits).min() {
             self.ctx.request_repaint_after(left);
         }
         self.names_frame_ends();

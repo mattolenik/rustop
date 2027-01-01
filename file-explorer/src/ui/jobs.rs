@@ -59,6 +59,8 @@ pub struct Row {
     trashes: bool,
     /// It puts things at a place, so with nothing there it did nothing.
     makes: bool,
+    /// One for each thing it was given, so what it made can be counted against those: not an archive, or what was in one.
+    each: bool,
     /// It does one thing to each of a list, and says to how many (`Done::did`).
     counts: bool,
     /// What it makes is put into rename: New folder and New file.
@@ -92,6 +94,29 @@ pub struct Row {
 struct Ended {
     refused: Option<String>,
     skipped: Vec<(PathBuf, String)>,
+    /// What it did, said as done: `done_title`.
+    title: String,
+}
+
+/// What a job that has ended with things left out is called in its row: what it did, in the past, and of so many
+/// things how many, where it put fewer at their place than it was given ("Copied 0 of 4 items").
+fn done_title(past: &str, makes: bool, made: usize) -> String {
+    let made = names::count(made as u64);
+    // "Copied 4 items": what it did, and to how many.
+    match past.split_once(' ').and_then(|(did, what)| Some((did, what.strip_suffix(" items")?))) {
+        Some((did, of)) if makes && made != of => format!("{did} {made} of {of} items"),
+        None if makes && made == "0" => format!("Nothing was {}", past.split(' ').next().unwrap_or_default().to_lowercase()),
+        _ => past.into(),
+    }
+}
+
+/// What the row of a job that ended with things left out calls it. None of it done is never called done: as the
+/// status row has it (`news`).
+fn ended_title(row: &Row, done: &Done) -> String {
+    if row.counts && done.did == done.deleted || row.makes && !row.each && done.made.is_empty() {
+        return row.undone.clone();
+    }
+    done_title(&row.past, row.each, done.made.len())
 }
 
 /// A name on one line, whatever is in it.
@@ -374,7 +399,8 @@ impl App {
                 self.offers_undo = undoable;
             }
             if done.refused.is_some() || !done.skipped.is_empty() {
-                self.jobs[i].ended = Some(Ended { refused: done.refused, skipped: done.skipped });
+                let title = ended_title(&self.jobs[i], &done);
+                self.jobs[i].ended = Some(Ended { refused: done.refused, skipped: done.skipped, title });
             } else {
                 self.jobs.remove(i);
             }
@@ -478,13 +504,13 @@ fn clock(secs: u64) -> String {
 }
 
 /// "14 of 230 · big.iso · 82 MB/s · 0:41 left": which one it is at, its name if `named`, and how fast, or why it
-/// `stands` still; the time left only once the total is known.
+/// `stands` still; the time left only once the things are counted.
 fn line(p: &Progress, speed: Option<u64>, stands: Option<&str>, named: bool) -> String {
     let mut parts = Vec::new();
     // It is at the one after those dealt with. A merge can deal with more than were counted.
     match p.files_total {
-        Some(total) if total > 1 => parts.push(format!("{} of {total}", (p.files + 1).min(total))),
-        None if p.files > 0 => parts.push(format!("{} done", p.files)),
+        Some(total) if total > 1 => parts.push(format!("{} of {}", names::count((p.files + 1).min(total)), names::count(total))),
+        None if p.files > 0 => parts.push(format!("{} done", names::count(p.files))),
         _ => {}
     }
     if named && p.current.file_name().is_some() {
@@ -494,7 +520,9 @@ fn line(p: &Progress, speed: Option<u64>, stands: Option<&str>, named: bool) -> 
         parts.push(why.into());
     } else if let Some(speed) = speed.filter(|speed| *speed > 0) {
         parts.push(format!("{}/s", bytes_text(speed)));
-        if let Some(total) = p.bytes_total {
+        // Not of an archive, which has no count of its things: how much of it was read says little of how long
+        // unpacking or packing many small files still takes.
+        if let (Some(total), Some(_)) = (p.bytes_total, p.files_total) {
             parts.push(format!("{} left", clock(total.saturating_sub(p.bytes) / speed)));
         }
     }
@@ -504,6 +532,8 @@ fn line(p: &Progress, speed: Option<u64>, stands: Option<&str>, named: bool) -> 
 /// How much of it is done, once that can be said: of the bytes where there are any, else of the things.
 fn fraction(p: &Progress) -> Option<f32> {
     match (p.bytes_total, p.files_total) {
+        // An archive that is read to its end is not unpacked yet, nor packed: how far that is, is not known.
+        (Some(bytes), None) if p.bytes >= bytes => None,
         (Some(bytes), _) if bytes > 0 => Some(p.bytes as f32 / bytes as f32),
         (_, Some(files)) if files > 0 => Some(p.files as f32 / files as f32),
         _ => None,
@@ -514,7 +544,8 @@ impl Row {
     /// The row of `op`, which `start` runs as a job.
     fn of(op: Op, whose: Whose, again: Option<(Op, usize)>, start: impl FnOnce(Op) -> Job) -> Row {
         let (past, undone, trashes) = (op.past(), op.undone(), matches!(op, Op::Trash(_)));
-        let makes = matches!(op, Op::Copy(_) | Op::Move(_) | Op::Link(_) | Op::Restore(_) | Op::Compress { .. } | Op::Extract { .. });
+        let each = matches!(op, Op::Copy(_) | Op::Move(_) | Op::Link(_) | Op::Restore(_) | Op::CopyOut(_));
+        let makes = each || matches!(op, Op::Compress { .. } | Op::Extract { .. });
         let counts = matches!(op, Op::Trash(_) | Op::Delete(_) | Op::DeleteTrashed(_) | Op::EmptyTrash(_) | Op::Chmod(_));
         let takes = op.takes();
         let into = match &op {
@@ -522,7 +553,7 @@ impl Row {
             _ => None,
         };
         let makes_in = if let Op::NewFolder(path) | Op::NewFile { path, .. } = &op { path.parent().map(Path::to_owned) } else { None };
-        Row { job: start(op), whose, past, undone, trashes, makes, counts, rename: false, makes_in, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None, into, choice: last_choice() }
+        Row { job: start(op), whose, past, undone, trashes, makes, each, counts, rename: false, makes_in, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None, into, choice: last_choice() }
     }
 
     /// It runs, and what it makes is then given a name by the user.
@@ -551,10 +582,10 @@ impl Row {
         let cross: [&[(f32, f32)]; 2] = [&[(-4.0, -4.0), (4.0, 4.0)], &[(-4.0, 4.0), (4.0, -4.0)]];
         let mut dismissed = false;
         // One line in the room that is left: what it is called, and the rest fainter, cut off with … at the end.
-        let lay = |ui: &egui::Ui, strong: &str, rest: &str, ink: egui::Color32| {
+        let lay = |ui: &egui::Ui, strong: &str, rest: &str, [ink, fainter]: [egui::Color32; 2]| {
             let mut job = egui::text::LayoutJob::default();
             job.append(strong, 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT), ink));
-            job.append(rest, 12.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT), t.subtle));
+            job.append(rest, 12.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT), fainter));
             job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width().max(10.0));
             ui.fonts_mut(|f| f.layout_job(job))
         };
@@ -569,11 +600,12 @@ impl Row {
                 dismissed = arrow(ui, "Dismiss", true, &cross).clicked();
                 let left_out = match ended.skipped.len() {
                     1 => "1 item was left out".into(),
-                    n => format!("{n} items were left out"),
+                    n => format!("{} were left out", names::items(n as u64)),
                 };
+                // It has ended: what it did is said as done, and only what went wrong is in the error's colour.
                 let words = match &ended.refused {
-                    Some(refused) => lay(ui, refused, "", t.error),
-                    None => lay(ui, &self.job.title, &left_out, t.error),
+                    Some(refused) => lay(ui, refused, "", [t.error, t.subtle]),
+                    None => lay(ui, &ended.title, &left_out, [t.text, t.error]),
                 };
                 return put(ui, words);
             }
@@ -599,10 +631,12 @@ impl Row {
             let speed = speed(&self.samples);
             // (Its question can wait with it: for a name that is being typed.)
             let stands = if paused { Some("Paused") } else { self.asks().map(|_| "Waiting for an answer") };
-            let mut words = lay(ui, &self.job.title, &line(&p, speed, stands, true), t.text);
+            // (Not the name that the title has already: an archive being unpacked is all that is known of that.)
+            let named = !self.job.title.contains(&format!("“{}”", shown(&p.current)));
+            let mut words = lay(ui, &self.job.title, &line(&p, speed, stands, named), [t.text, t.subtle]);
             // Without room for all of it the name goes: how fast it is and how long it takes say more.
             if words.elided {
-                words = lay(ui, &self.job.title, &line(&p, speed, stands, false), t.text);
+                words = lay(ui, &self.job.title, &line(&p, speed, stands, false), [t.text, t.subtle]);
             }
             put(ui, words);
         });
@@ -617,7 +651,7 @@ impl Row {
                         response.on_hover_text(path.display().to_string());
                     }
                 });
-                super::menu::more(ui, &out); // there are more of them than the lines shown
+                super::menu::more_lines(ui, &out); // there are more of them than the lines shown
             });
             ui.advance_cursor_after_rect(rect.with_max_y(rect.bottom() + self.height() - ROW));
         }
@@ -650,11 +684,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_job_that_ended_is_called_by_what_it_did() {
+        for (past, makes, made, want) in [
+            ("Copied 4 items", true, 0, "Copied 0 of 4 items"),
+            ("Copied 4 items", true, 3, "Copied 3 of 4 items"),
+            // (A file in one of the four folders was left out: the four are there.)
+            ("Copied 4 items", true, 4, "Copied 4 items"),
+            ("Moved 12,345 items", true, 12_000, "Moved 12,000 of 12,345 items"),
+            ("Copied “a.txt”", true, 0, "Nothing was copied"),
+            ("Copied “a.txt”", true, 1, "Copied “a.txt”"),
+            ("Deleted 4 items", false, 0, "Deleted 4 items"),
+            ("Moved 3 items to Trash", false, 0, "Moved 3 items to Trash"),
+            ("Extracted “tree.zip”", false, 0, "Extracted “tree.zip”"),
+        ] {
+            assert_eq!(done_title(past, makes, made), want);
+        }
+    }
+
+    /// The row of `op`, whose job is one that copies nothing.
+    fn row(op: Op, whose: Whose) -> Row {
+        Row::of(op, whose, None, |op| {
+            let mut job = ops::start(Op::Copy(Vec::new()), Env { trash: trash::Roots { home: "/nonexistent".into(), mountinfo: String::new() } }, || {});
+            job.title = op.title();
+            job
+        })
+    }
+
+    #[test]
+    fn a_row_that_stays_calls_the_job_as_the_status_row_did() {
+        let paths = |names: &[&str]| names.iter().map(|name| PathBuf::from(format!("/nonexistent/{name}"))).collect::<Vec<_>>();
+        let left_out = |n: usize| vec![(PathBuf::from("/nonexistent/a"), "Permission denied (os error 13)".to_string()); n];
+        let title = |op: Op, done: Done| ended_title(&row(op, Whose::New), &done);
+        let three = ["a", "b", "c"];
+        // What puts each thing at a place: of how many.
+        assert_eq!(title(Op::Copy(ops::into(&paths(&three), "/nonexistent/to".as_ref())), Done { made: paths(&["a"]), skipped: left_out(2), ..Done::default() }), "Copied 1 of 3 items");
+        // An archive is one thing made of several, and what comes out of one is not counted: neither is "1 of 3".
+        let archive = || Op::Compress { sources: paths(&three), archive: "/nonexistent/a.zip".into() };
+        assert_eq!(title(archive(), Done { made: paths(&["a.zip"]), skipped: left_out(1), ..Done::default() }), "Compressed 3 items");
+        assert_eq!(title(archive(), Done { skipped: left_out(1), ..Done::default() }), "Nothing was compressed");
+        assert_eq!(title(Op::Extract { archive: "/nonexistent/a.zip".into(), into: "/nonexistent".into(), own_folder: true }, Done { skipped: left_out(1), ..Done::default() }), "Nothing was extracted");
+        // What does one thing to each of a list: done to none, it is not called done.
+        assert_eq!(title(Op::Trash(paths(&three)), Done { did: 2, skipped: left_out(1), ..Done::default() }), "Moved 3 items to Trash");
+        assert_eq!(title(Op::Trash(paths(&three)), Done { skipped: left_out(3), ..Done::default() }), "Nothing was moved to Trash");
+        assert_eq!(title(Op::Trash(paths(&three)), Done { did: 1, deleted: 1, skipped: left_out(2), ..Done::default() }), "Nothing was moved to Trash");
+        assert_eq!(title(Op::Delete(paths(&three)), Done { skipped: left_out(3), ..Done::default() }), "Nothing was deleted");
+        assert_eq!(title(Op::EmptyTrash(Vec::new()), Done { skipped: left_out(4), ..Done::default() }), "The Trash was not emptied");
+    }
+
+    #[test]
     fn a_row_s_words() {
         let p = |files, files_total, bytes, bytes_total, current: &str| Progress { files, files_total, bytes, bytes_total, current: current.into() };
         let mb = 1_000_000;
         assert_eq!(line(&p(13, Some(230), 500 * mb, Some(3862 * mb), "/a/big.iso"), Some(82 * mb), None, true), "14 of 230 · big.iso · 82.0 MB/s · 0:41 left");
         assert_eq!(line(&p(13, Some(230), 500 * mb, Some(3862 * mb), "/a/big.iso"), Some(82 * mb), None, false), "14 of 230 · 82.0 MB/s · 0:41 left");
+        // Of an archive there is the rate, and no time: what was read of it is not what takes the time. Read to its
+        // end, it is not known how far it is.
+        assert_eq!(line(&p(0, None, 40 * mb, Some(50 * mb), "/a/tree.zip"), Some(12 * mb), None, false), "12.0 MB/s");
+        assert_eq!([fraction(&p(0, None, 40 * mb, Some(50 * mb), "")), fraction(&p(0, None, 50 * mb, Some(50 * mb), "")), fraction(&p(3, Some(4), 50 * mb, Some(50 * mb), ""))], [Some(0.8), None, Some(1.0)]);
+        // From ten thousand up a count has its digits in threes.
+        assert_eq!(line(&p(115_108, Some(200_201), 0, Some(0), "/a/f0994.txt"), None, Some("Paused"), true), "115,109 of 200,201 · f0994.txt · Paused");
         // Until it is counted there is neither a total nor a time.
         assert_eq!(line(&p(13, None, 500 * mb, None, "/a/big.iso"), Some(82 * mb), None, true), "13 done · big.iso · 82.0 MB/s");
         assert_eq!(line(&p(0, None, 0, None, ""), None, None, true), "");
@@ -670,11 +758,7 @@ mod tests {
 
     /// What is said of `op` when it ended so. Nothing of it is done: the row's job is one that copies nothing.
     fn said(op: Op, whose: Whose, done: Done) -> Option<String> {
-        let row = Row::of(op, whose, None, |op| {
-            let mut job = ops::start(Op::Copy(Vec::new()), Env { trash: trash::Roots { home: "/nonexistent".into(), mountinfo: String::new() } }, || {});
-            job.title = op.title();
-            job
-        });
+        let row = row(op, whose);
         let nothing = done.inverse.is_none() && done.made.is_empty() && done.replaced == 0 && done.skipped.is_empty();
         news(&row, &done, (done.cancelled || done.refused.is_some()) && nothing)
     }
@@ -695,6 +779,12 @@ mod tests {
             assert_eq!(say(op(pairs(&three)), Done::default()), "");
         }
         assert_eq!(say(Op::Copy(pairs(&three)), Done { made: paths(&three), replaced: 1, kept: 1, ..Done::default() }), "Copied 3 items · 1 replaced, which Undo does not bring back · 1 kept under another name");
+        // A copy out of the Trash is said as a copy is.
+        let out = || Op::CopyOut(paths(&three).into_iter().map(|original| trash::Item { info: PathBuf::new(), file: PathBuf::new(), original, deleted: None, record: None }).collect());
+        assert_eq!(say(out(), Done { made: paths(&three), ..Done::default() }), "Copied 3 items");
+        assert_eq!(say(out(), Done { made: paths(&one), skipped: left_out(2), ..Done::default() }), "Copied 3 items · 2 left out");
+        assert_eq!(say(out(), Done { skipped: left_out(3), ..Done::default() }), "Nothing was copied: 3 left out");
+        assert_eq!(say(out(), Done::default()), "");
         let archive = || Op::Compress { sources: paths(&three), archive: "/nonexistent/a.zip".into() };
         assert_eq!(say(archive(), Done { made: paths(&["a.zip"]), skipped: left_out(1), ..Done::default() }), "Compressed 3 items · 1 left out");
         assert_eq!(say(archive(), Done { skipped: left_out(1), ..Done::default() }), "Nothing was compressed: 1 left out");

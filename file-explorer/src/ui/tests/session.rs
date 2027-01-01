@@ -230,8 +230,11 @@ fn sleep_is_held_off_once_while_jobs_run() {
         Some(Box::new(Counted(count.clone())))
     });
     let now = || *held.lock().unwrap();
-    // Not for one that is over at once.
+    // Not for one that is over at once. (It has ended before a frame sees it run: a frame that took long, with other
+    // tests running, would else have it held for a job of a moment.)
     w.run(Cmd::NewFolder);
+    w.wait(|app| app.roots.home.join("New folder").is_dir());
+    std::thread::sleep(Duration::from_millis(100));
     ends(&mut w);
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(now(), (0, 0));

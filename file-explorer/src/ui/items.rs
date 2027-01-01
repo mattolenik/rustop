@@ -7,6 +7,7 @@ use std::time::Instant;
 use eframe::egui::{self, Event, Id, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use rustop_common::cur;
 
+use super::SLOW;
 use super::drag::Target;
 use crate::cmd::Cmd;
 use crate::entry::{Entry, Kind};
@@ -23,11 +24,10 @@ pub struct Drawn {
     pub index: usize,
     /// All of it: what a rubber band takes it by.
     pub rect: Rect,
-    /// What is the item itself: the icon and the name. A press there that moves drags it, and the other button
-    /// has its menu.
+    /// What is the item itself: the icon and the name. A press there that moves drags it.
     pub hit: Rect,
-    /// A click anywhere in `rect` selects it, as one on `hit` does: the list's rows. A press beside `hit` that moves
-    /// is still a rubber band, and the other button there has the folder's menu.
+    /// All of `rect` is the item, for every button and for what is dropped on it: the list's rows. Only a press beside
+    /// `hit` that moves is not the item's: it is a rubber band.
     pub whole: bool,
     /// What a screen reader says of it: all that the view shows.
     pub label: String,
@@ -95,13 +95,14 @@ fn menu_id() -> Id {
 
 /// Draws a view with one item a line, each `height` high: `draw` paints a row that is in view in its place, and answers
 /// what it drew unless that is a heading. It scrolls as `Pane::scroll` says, and only downwards where `across` says what
-/// is in view of a view that is scrolled sideways itself; then it does what is asked of the items (`interact`).
+/// is in view of a view that is scrolled sideways itself; then it does what is asked of the items (`interact`). Under the
+/// last one it leaves the room of `spare` more: empty space, which has the folder's menu.
 #[allow(clippy::too_many_arguments)]
-pub fn rows(ui: &mut egui::Ui, area: egui::ScrollArea, id: Id, height: f32, pane: &mut Pane, keys: bool, across: Option<f32>, mut draw: impl FnMut(&mut egui::Ui, Rect, &Pane, &Row) -> Option<Drawn>) -> Vec<Cmd> {
+pub fn rows(ui: &mut egui::Ui, area: egui::ScrollArea, id: Id, height: f32, pane: &mut Pane, keys: bool, across: Option<f32>, spare: usize, mut draw: impl FnMut(&mut egui::Ui, Rect, &Pane, &Row) -> Option<Drawn>) -> Vec<Cmd> {
     let space = ui.available_rect_before_wrap();
     let to = std::mem::replace(&mut pane.scroll, Scroll::Stay);
     let area = if to == Scroll::Top { area.vertical_scroll_offset(0.0) } else { area };
-    let rows = area.auto_shrink(false).show_rows(ui, height, pane.rows().len(), |ui, range| {
+    let rows = area.auto_shrink(false).show_rows(ui, height, pane.rows().len() + spare, |ui, range| {
         let all = ui.max_rect();
         let rect = |n: usize| Rect::from_min_size(pos2(all.left(), all.top() + (n as f32 - range.start as f32) * height), vec2(all.width(), height));
         if to == Scroll::Focus
@@ -110,11 +111,22 @@ pub fn rows(ui: &mut egui::Ui, area: egui::ScrollArea, id: Id, height: f32, pane
             let row = across.map_or(rect(n), |x| Rect::from_x_y_ranges(x..=x, rect(n).y_range()));
             ui.scroll_to_rect_animation(row, None, egui::style::ScrollAnimation::none());
         }
-        let drawn: Vec<Drawn> = range.clone().filter_map(|n| draw(ui, rect(n), pane, &pane.rows()[n])).collect();
+        let drawn: Vec<Drawn> = range.clone().filter_map(|n| draw(ui, rect(n), pane, pane.rows().get(n)?)).collect();
         let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize, keys };
         interact(ui, &area, &drawn, pane)
     });
+    // What the scroll handle has of the view's width (`menu::beside_handle`) is remembered for `gutter`.
+    let beside = space.width() - rows.inner_rect.width();
+    if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id.with("gutter"), 0.0), beside)) != beside {
+        ui.ctx().request_repaint(); // what was drawn over the items went by the last frame's
+    }
     rows.inner
+}
+
+/// How much of its width the view `id` of `rows` left to its scroll handle in the frame before: what is drawn over
+/// the items and is to line up with them (a list's headers) ends as far from the edge.
+pub fn gutter(ui: &egui::Ui, id: Id) -> f32 {
+    ui.data(|d| d.get_temp(id.with("gutter"))).unwrap_or(0.0)
 }
 
 /// Does to the pane what the pointer and the keys ask of the items drawn, and answers what is for
@@ -154,19 +166,56 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
     let on = |r: &egui::Response| !side && (r.is_pointer_button_down_on() || r.clicked() || r.secondary_clicked() || r.middle_clicked());
     pane.pressed = on(&space);
     let single = ui.data(|d| d.get_temp(single_click_id())).unwrap_or(false);
-    // Beside the name of a row that is selected as a whole, a click is one on the row.
-    let beside = space.interact_pointer_pos().filter(|_| space.clicked()).and_then(|at| drawn.iter().find(|d| d.whole && d.rect.contains(at)));
-    if let Some(d) = beside {
-        cmds.extend(click(pane, d.index, &space, mods, single));
-        changed = true;
-    } else if space.clicked() && !mods.ctrl {
-        pane.select_none();
+    // Beside the name of a row that is selected as a whole, a click is one on the row: the row that was pressed. By the
+    // time the button is let go another one may be under the pointer, if the listing has changed; the click is then
+    // for nothing. (The names are known to egui by their paths, and take care of themselves.)
+    let row_at = |at: Pos2| drawn.iter().find(|d| d.whole && d.rect.contains(at)).and_then(|d| Some((d.index, pane.entries().get(d.index)?.path.clone())));
+    let pressed_beside = area.id.with("pressed beside");
+    // (Let go in the same frame, it was pressed where the pointer is.)
+    if let Some(at) = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.press_origin().or(i.pointer.interact_pos())).flatten()) {
+        ui.data_mut(|d| d.insert_temp(pressed_beside, row_at(at).map(|(_, path)| path)));
+    }
+    // Whichever button it was: on a row beside its name (`Some`), on the empty space (`None`), or on nothing at all.
+    let on_row = if space.clicked() || space.secondary_clicked() || space.middle_clicked() {
+        let pressed: Option<std::path::PathBuf> = ui.data_mut(|d| d.remove_temp(pressed_beside)).flatten();
+        match (pressed, space.interact_pointer_pos().and_then(row_at)) {
+            (Some(pressed), Some((index, path))) if pressed == path => Ok(Some(index)),
+            (None, None) => Ok(None),
+            _ => Err(()),
+        }
+    } else {
+        Err(())
+    };
+    if space.clicked() {
+        match on_row {
+            Ok(Some(index)) => cmds.extend(click(pane, index, &space, mods, single)),
+            Ok(None) if !mods.ctrl => pane.select_none(),
+            _ => {}
+        }
         changed = true;
     }
     if space.secondary_clicked() {
-        // The folder's own menu.
-        pane.select_none();
-        (menu, changed) = (Some(false), true);
+        match on_row {
+            // The row's menu, as on its name.
+            Ok(Some(index)) => {
+                if !pane.is_selected(index) {
+                    pane.click(index, Mods::default());
+                }
+                (menu, changed) = (Some(true), true);
+            }
+            // The folder's own menu.
+            Ok(None) => {
+                pane.select_none();
+                (menu, changed) = (Some(false), true);
+            }
+            Err(()) => {}
+        }
+    }
+    if space.middle_clicked()
+        && let Ok(Some(index)) = on_row
+        && let Some(Entry { kind: Kind::Folder, path, .. }) = pane.entries().get(index)
+    {
+        cmds.push(Cmd::OpenTab(Place::Folder(path.clone())));
     }
     changed |= band(ui, area, drawn, pane, &space, mods.ctrl);
 
@@ -180,7 +229,9 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
             super::drag::offer(ui.ctx(), d.rect.intersect(ui.clip_rect()), || Some(Target::Dragged));
         // (A folder that lies in the Trash takes nothing: the Trash does.)
         } else if e.kind == Kind::Folder && *pane.place() != Place::Trash {
-            super::drag::offer(ui.ctx(), response.interact_rect, || Some(Target::Item(pane.id(), e.path.clone())));
+            // All of a row that is one thing, as far as it is seen.
+            let rect = if d.whole { d.rect.intersect(ui.clip_rect()) } else { response.interact_rect };
+            super::drag::offer(ui.ctx(), rect, || Some(Target::Item(pane.id(), e.path.clone())));
         }
         pane.pressed |= on(&response);
         // A press on an item that moves drags it out: with all that is selected if it is, else alone, and then it is.
@@ -235,16 +286,29 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
     }
     cmds.extend(super::rename::field(ui, drawn, pane, area.keys));
 
-    if let Some(text) = nothing(pane) {
+    // What the view says in place of entries is said here, by every view: in its middle, over as many lines as it
+    // needs in a narrow column; and under it what there is to say of a search that found nothing (that some folders
+    // could not be read).
+    if let Some(left) = SLOW.checked_sub(pane.waited()).filter(|_| pane.loading() && !pane.searching()) {
+        ui.ctx().request_repaint_after(left);
+    }
+    if let Some((text, failed)) = nothing(pane) {
         let font = egui::TextStyle::Body.resolve(ui.style());
-        // In the middle of the view; and under it what there is to say of a search that found nothing: that some
-        // folders could not be read.
-        for (n, line) in [Some(text.as_str()), pane.remark()].into_iter().flatten().enumerate() {
-            let mut job = egui::text::LayoutJob::simple_singleline(line.to_owned(), font.clone(), t.dim);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(area.rect.width() - 16.0);
-            let words = ui.fonts_mut(|f| f.layout_job(job));
-            let at = area.rect.center() + vec2(-words.size().x / 2.0, n as f32 * (font.size + 8.0) - words.size().y / 2.0);
-            ui.painter().galley(at, words, t.dim);
+        let ink = if failed { t.error } else { t.dim };
+        let lines: Vec<_> = [Some((text.as_str(), ink)), pane.remark().map(|remark| (remark, t.dim))].into_iter().flatten().collect();
+        let laid: Vec<_> = lines.iter().map(|(line, ink)| {
+            let mut job = egui::text::LayoutJob::simple((*line).to_owned(), font.clone(), *ink, (area.rect.width() - 16.0).max(0.0));
+            (job.halign, job.wrap.max_rows) = (egui::Align::Center, 4);
+            ui.fonts_mut(|f| f.layout_job(job))
+        }).collect();
+        let mut top = area.rect.center().y - (laid.iter().map(|words| words.size().y + 8.0).sum::<f32>() - 8.0) / 2.0;
+        for (n, ((line, ink), words)) in lines.iter().zip(laid).enumerate() {
+            let at = pos2(area.rect.center().x, top);
+            top += words.size().y + 8.0;
+            // (It takes no click: under it is the view's own space.)
+            let said = ui.interact(words.rect.translate(at.to_vec2()), area.id.with(("said", n)), Sense::hover());
+            said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, *line));
+            ui.painter().galley(at, words, *ink);
         }
     }
     if changed {
@@ -257,6 +321,22 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
 fn faint(t: &rustop_common::Palette) -> f32 {
     let readable = |by: &f32| rustop_common::contrast(t.text.lerp_to_gamma(t.bg, *by), t.bg) >= rustop_common::FLOOR;
     [0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2].into_iter().find(readable).unwrap_or(0.15)
+}
+
+/// A hidden file, where those are shown, is quieter than the others in every view: its name is in the quieter of the
+/// two roles for text, and so much of its icon is the fill under it.
+const HIDDEN: f32 = 0.45;
+
+pub fn name_ink(e: &Entry, fill: egui::Color32) -> egui::Color32 {
+    let t = cur();
+    t.on(fill, if e.hidden { t.subtle } else { t.text })
+}
+
+/// To be called once the entry's icon is painted in `square`, on `fill`.
+pub fn veil(ui: &egui::Ui, e: &Entry, square: Rect, fill: egui::Color32) {
+    if e.hidden {
+        ui.painter().rect_filled(square, 0.0, fill.gamma_multiply(HIDDEN));
+    }
 }
 
 /// A group's heading in its row: quieter than the names under it, lower in the row than they are, and over a line.
@@ -276,20 +356,40 @@ fn click(pane: &mut Pane, index: usize, response: &egui::Response, mods: Mods, s
     (opens && !mods.ctrl && !mods.shift).then_some(Cmd::Open)
 }
 
-/// Said in an empty view: why there is nothing in it.
-fn nothing(pane: &Pane) -> Option<String> {
-    if !pane.entries().is_empty() || pane.loading() || pane.error().is_some() {
+/// Said in a view that has nothing to show: why, and whether that is something that failed. Nothing for the first
+/// moment of a folder being read, which most are within.
+fn nothing(pane: &Pane) -> Option<(String, bool)> {
+    if !pane.entries().is_empty() {
         return None;
     }
-    match pane.place() {
-        _ if !pane.filter().is_empty() => Some(format!("No names contain “{}”", pane.filter())),
-        Place::Search { text, contents: false, .. } => Some(format!("No names contain “{text}”")),
-        Place::Search { text, .. } => Some(format!("No names or files contain “{text}”")),
-        Place::Recent => Some("No recent files".into()),
-        // (There may be broken things in it, which the strip over it tells of.)
-        Place::Trash => Some("Nothing to restore".into()),
-        Place::Folder(_) => Some("Empty folder".into()),
+    if let Some(error) = pane.error() {
+        // By its name: the way to it is in the toolbar.
+        let (place, why) = (pane.place(), crate::names::reason(error));
+        return Some(match place.folder() {
+            Some(folder) => (format!("“{}” can't be read: {why}", super::jobs::shown(folder)), true),
+            None => (format!("{} can't be shown: {why}", super::title(place, &rustop_common::home_dir())), true),
+        });
     }
+    if pane.searching() {
+        return Some(("Searching…".into(), false));
+    }
+    if pane.loading() {
+        return match pane.waited() {
+            waited if waited < SLOW => None,
+            _ if pane.silent() => Some((if pane.crowded_out { "Too many folders do not answer: this one waits for them" } else { "This folder does not answer" }.into(), true)),
+            _ => Some(("Reading this folder…".into(), false)),
+        };
+    }
+    let text = match pane.place() {
+        _ if !pane.filter().is_empty() => format!("No names contain “{}”", pane.filter()),
+        Place::Search { text, contents: false, .. } => format!("No names contain “{text}”"),
+        Place::Search { text, .. } => format!("No names or files contain “{text}”"),
+        Place::Recent => "No recent files".into(),
+        // (There may be broken things in it, which the strip over it tells of.)
+        Place::Trash => "Nothing to restore".into(),
+        Place::Folder(_) => "Empty folder".into(),
+    };
+    Some((text, false))
 }
 
 /// The rubber band: from a press on the empty space, it selects what it covers, and scrolls the
@@ -335,7 +435,7 @@ fn keys(ui: &egui::Ui, area: &Area, pane: &mut Pane) -> bool {
     ui.input(|i| {
         for event in &i.events {
             match event {
-                Event::Key { key, pressed: true, modifiers, .. } if !modifiers.alt => {
+                Event::Key { key, pressed: true, repeat, modifiers, .. } if !modifiers.alt => {
                     if matches!(key, Key::ArrowUp | Key::ArrowDown) && area.columns > 1 {
                         // Without a focus onto the first item, not the first line's last.
                         let by = pane.focused().map_or(1, |from| vertical(pane.rows(), area.columns, from, *key == Key::ArrowDown) as isize - from as isize);
@@ -344,8 +444,9 @@ fn keys(ui: &egui::Ui, area: &Area, pane: &mut Pane) -> bool {
                     } else if let Some(by) = arrow_steps(*key, area.columns, area.page) {
                         pane.step(by, Mods { ctrl: modifiers.ctrl, shift: modifiers.shift });
                         any = true;
-                    } else if *key == Key::Space && !button && !pane.typing(now) {
-                        // After Ctrl with an arrow: the focused one on or off. In a name being typed it is a letter.
+                    } else if *key == Key::Space && !repeat && !button && !pane.typing(now) {
+                        // After Ctrl with an arrow: the focused one on or off, once however long it is held. In a name
+                        // being typed it is a letter.
                         pane.toggle_focused();
                         any = true;
                     }
@@ -403,7 +504,8 @@ fn arrow_steps(key: Key, columns: usize, page: usize) -> Option<isize> {
     })
 }
 
-fn open_menu(ctx: &egui::Context, at: Pos2, on_item: bool) {
+/// Opens the context menu at `at`: the selection's (`on_item`), or the folder's.
+pub fn open_menu(ctx: &egui::Context, at: Pos2, on_item: bool) {
     ctx.data_mut(|d| d.insert_temp(menu_id(), Menu { at, on_item, new: true }));
     ctx.request_repaint();
 }
@@ -414,6 +516,23 @@ pub fn open_menu_at_focus(ctx: &egui::Context, pane: &Pane) {
     let Some(spots) = ctx.data(|d| d.get_temp::<Spots>(menu_id().with("spots"))) else { return };
     let focused = spots.focused.filter(|_| pane.focused().is_some_and(|i| pane.is_selected(i)));
     open_menu(ctx, focused.unwrap_or(spots.corner), !pane.selected().is_empty());
+}
+
+/// Whether the context menu, of either kind, is about to be drawn for the first time since it was asked for.
+pub fn menu_is_new(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<Menu>(menu_id())).is_some_and(|menu| menu.new)
+}
+
+/// Whether it is open.
+pub fn menu_is_open(ctx: &egui::Context) -> bool {
+    egui::Popup::is_id_open(ctx, menu_id())
+}
+
+/// Closes it, with nothing done.
+pub fn close_menu(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Menu>(menu_id()));
+    egui::Popup::close_id(ctx, menu_id());
+    ctx.request_repaint();
 }
 
 /// Whether the selection's menu is about to be drawn for the first time since it was asked for.
@@ -569,6 +688,50 @@ mod tests {
     }
 
     #[test]
+    fn space_held_down_toggles_once() {
+        let mut v = View::new();
+        v.key(CTRL, Key::ArrowDown);
+        let space = |repeat| Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat, modifiers: NONE };
+        v.frame(vec![space(false)], NONE);
+        assert_eq!(v.selected(), [0]);
+        (0..3).for_each(|_| v.frame(vec![space(true)], NONE));
+        assert_eq!(v.selected(), [0], "a key that is held is one press");
+    }
+
+    #[test]
+    fn a_click_beside_a_name_is_for_the_row_that_was_pressed() {
+        let mut v = View::new();
+        v.whole = true;
+        set_single_click(&v.ctx, true);
+        // Pressed beside `f1`; before it is let go something is listed above it, and `f0` is under the pointer.
+        v.button(beside(1), PointerButton::Primary, true, NONE);
+        let place = Place::Folder("/d".into());
+        let with = |first: &str| std::iter::once(first.to_owned()).chain((0..10).map(|i| format!("/d/f{i}"))).map(|path| Entry::bare(path.into(), Kind::File)).collect::<Vec<_>>();
+        v.pane.loaded(&place, Ok(with("/d/e")));
+        v.frame(Vec::new(), NONE);
+        v.button(beside(1), PointerButton::Primary, false, NONE);
+        assert!(v.selected().is_empty() && v.cmds.is_empty(), "`f0` is neither opened nor selected");
+        // Nor is a press on the empty space for the row that is there when it is let go.
+        v.time += 1.0;
+        v.pane.loaded(&place, Ok(Vec::new()));
+        v.frame(Vec::new(), NONE);
+        v.button(beside(1), PointerButton::Primary, true, NONE);
+        v.pane.loaded(&place, Ok(with("/d/e")));
+        v.frame(Vec::new(), NONE);
+        v.button(beside(1), PointerButton::Primary, false, NONE);
+        assert!(v.selected().is_empty() && v.cmds.is_empty());
+        // The same row under both is as ever, also where both come in one frame.
+        v.time += 1.0;
+        v.click(beside(2), PointerButton::Primary, NONE);
+        assert_eq!((v.selected(), std::mem::take(&mut v.cmds)), (vec![2], vec![Cmd::Open]));
+        v.time += 1.0;
+        let button = |pressed| Event::PointerButton { pos: beside(4), button: PointerButton::Primary, pressed, modifiers: NONE };
+        v.frame(vec![Event::PointerMoved(beside(4))], NONE);
+        v.frame(vec![button(true), button(false)], NONE);
+        assert_eq!((v.selected(), std::mem::take(&mut v.cmds)), (vec![4], vec![Cmd::Open]));
+    }
+
+    #[test]
     fn a_row_of_the_list_is_selected_by_a_click_anywhere_in_it() {
         let mut v = View::new();
         v.whole = true;
@@ -593,7 +756,7 @@ mod tests {
         v.click(pos2(350.0, 50.0), PointerButton::Primary, CTRL);
         assert_eq!(v.selected(), [2]);
         v.click(pos2(50.0, 220.0), PointerButton::Primary, NONE);
-        assert_eq!(v.selected(), []);
+        assert!(v.selected().is_empty());
 
         // A press beside the name that moves is a rubber band, and selects nothing by itself; one on the name drags the item.
         v.time += 1.0;
@@ -607,19 +770,50 @@ mod tests {
         v.release(name(9));
         assert_eq!((v.selected(), std::mem::take(&mut v.cmds)), (vec![5], vec![Cmd::Drag(vec!["/d/f5".into()], false)]));
 
-        // The other button: the item's menu on its name, the folder's beside it, where nothing is selected then.
-        v.click(name(3), PointerButton::Secondary, NONE);
-        v.frame(Vec::new(), NONE);
-        assert_eq!((v.selected(), v.menu), (vec![3], Some(true)));
-        v.click(beside(3), PointerButton::Secondary, NONE);
-        v.frame(Vec::new(), NONE);
-        assert_eq!((v.selected(), v.menu), (vec![], Some(false)));
-        v.key(NONE, Key::Escape);
         // With one click to open, one beside the name opens too.
         set_single_click(&v.ctx, true);
         v.time += 1.0;
         v.click(beside(7), PointerButton::Primary, NONE);
         assert_eq!((v.selected(), &v.cmds), (vec![7], &vec![Cmd::Open]));
+    }
+
+    #[test]
+    fn a_row_of_the_list_is_one_thing_for_the_other_buttons_too() {
+        let mut v = View::new();
+        v.whole = true;
+        let menu = |v: &mut View, at: Pos2| {
+            v.click(at, PointerButton::Secondary, NONE);
+            v.frame(Vec::new(), NONE);
+            let seen = (v.selected(), v.menu);
+            v.key(NONE, Key::Escape);
+            seen
+        };
+        v.click(name(1), PointerButton::Primary, NONE);
+        // Beside a name as on it: the row alone if it was not selected, and its menu.
+        assert_eq!(menu(&mut v, name(3)), (vec![3], Some(true)));
+        assert_eq!(menu(&mut v, beside(6)), (vec![6], Some(true)));
+        // Beside one of several selected: all of them.
+        v.click(beside(8), PointerButton::Primary, CTRL);
+        assert_eq!(menu(&mut v, beside(6)), (vec![6, 8], Some(true)));
+        // Under the rows and right of them is the empty space, which has the folder's own: nothing is selected then.
+        assert_eq!(menu(&mut v, pos2(350.0, 50.0)), (vec![], Some(false)));
+        v.click(beside(2), PointerButton::Primary, NONE);
+        assert_eq!(menu(&mut v, pos2(50.0, 220.0)), (vec![], Some(false)));
+        // Pressed beside `f1` and let go when the listing has put `f0` there: no menu, of neither.
+        v.button(beside(1), PointerButton::Secondary, true, NONE);
+        let place = Place::Folder("/d".into());
+        let mut entries = vec![Entry::bare("/d/a".into(), Kind::Folder)];
+        entries.extend((0..10).map(|i| Entry::bare(format!("/d/f{i}").into(), Kind::File)));
+        v.pane.loaded(&place, Ok(entries));
+        v.frame(Vec::new(), NONE);
+        v.button(beside(1), PointerButton::Secondary, false, NONE);
+        v.frame(Vec::new(), NONE);
+        assert_eq!((v.selected(), v.menu), (vec![], None));
+        // The middle button anywhere in a folder's row opens it in a tab, and selects nothing; a file's does nothing.
+        v.click(beside(1), PointerButton::Middle, NONE);
+        assert_eq!(v.cmds, []);
+        v.click(beside(0), PointerButton::Middle, NONE);
+        assert_eq!((v.selected(), &v.cmds), (vec![], &vec![Cmd::OpenTab(Place::Folder("/d/a".into()))]));
     }
 
     #[test]
@@ -839,29 +1033,55 @@ mod tests {
     fn a_search_that_could_not_read_everything_has_still_ended() {
         let mut pane = Pane::new(Place::Search { root: "/d".into(), text: "zzz".into(), contents: true });
         pane.ended(Ok(Some("2 folders could not be read".into())));
-        assert_eq!((nothing(&pane).as_deref(), pane.remark(), pane.error()), (Some("No names or files contain “zzz”"), Some("2 folders could not be read"), None));
+        assert_eq!((nothing(&pane), pane.remark(), pane.error()), (Some(("No names or files contain “zzz”".into(), false)), Some("2 folders could not be read"), None));
     }
 
     #[test]
     fn an_empty_view_says_why() {
+        let said = nothing;
+        let quiet = |text: &str| Some((text.to_owned(), false));
         let place = Place::Folder("/d".into());
         let mut pane = Pane::new(place.clone());
-        assert_eq!(nothing(&pane), None, "not while it is read");
+        assert_eq!(said(&pane), None, "not in the first moment of its reading");
+        pane.asked -= SLOW;
+        assert_eq!(said(&pane), quiet("Reading this folder…"));
+        pane.asked -= crate::ui::SILENT;
+        assert_eq!(said(&pane), Some(("This folder does not answer".into(), true)));
+        pane.crowded_out = true;
+        assert_eq!(said(&pane), Some(("Too many folders do not answer: this one waits for them".into(), true)));
         pane.loaded(&place, Ok(Vec::new()));
-        assert_eq!(nothing(&pane).as_deref(), Some("Empty folder"));
+        assert_eq!(said(&pane), quiet("Empty folder"));
         pane.loaded(&place, Ok(vec![Entry::bare("/d/a".into(), Kind::File)]));
-        assert_eq!(nothing(&pane), None);
+        assert_eq!(said(&pane), None);
         pane.set_filter("zz");
-        assert_eq!(nothing(&pane).as_deref(), Some("No names contain “zz”"));
+        assert_eq!(said(&pane), quiet("No names contain “zz”"));
         pane.set_filter("");
-        pane.loaded(&place, Err("No".into()));
-        assert_eq!(nothing(&pane), None, "the error is said in its place");
+        // What failed is said as that, with the reason and without the system's number.
+        pane.loaded(&place, Err("Permission denied (os error 13)".into()));
+        assert_eq!(said(&pane), Some(("“d” can't be read: permission denied".into(), true)));
         for (place, want) in [(Place::Recent, "No recent files"), (Place::Trash, "Nothing to restore"), (Place::Search { root: "/d".into(), text: "x".into(), contents: false }, "No names contain “x”")] {
             let mut pane = Pane::new(place.clone());
+            if matches!(place, Place::Search { .. }) {
+                assert_eq!(said(&pane), quiet("Searching…"), "before anything is found");
+            }
             pane.loaded(&place, Ok(Vec::new()));
             pane.ended(Ok(None));
-            assert_eq!(nothing(&pane).as_deref(), Some(want));
+            assert_eq!(said(&pane), quiet(want));
         }
+        let mut pane = Pane::new(Place::Recent);
+        pane.loaded(&Place::Recent, Err("No".into()));
+        assert_eq!(said(&pane), Some(("Recent can't be shown: no".into(), true)));
+    }
+
+    #[test]
+    fn a_hidden_file_s_name_is_in_the_quieter_role() {
+        let t = cur();
+        let hidden = Entry { hidden: true, ..Entry::bare("/d/.profile".into(), Kind::File) };
+        for fill in [t.bg, t.surface, t.raised] {
+            assert_eq!(name_ink(&hidden, fill), t.on(fill, t.subtle));
+            assert_eq!(name_ink(&Entry::bare("/d/a".into(), Kind::File), fill), t.on(fill, t.text));
+        }
+        assert_ne!(t.subtle, t.text);
     }
 
     #[test]

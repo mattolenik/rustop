@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Layout, vec2};
 use rustop_common::cur;
-use rustop_common::dialog::files::items_text;
+use crate::names::items as items_text;
 
 use super::act::counted;
 use super::sheets::{Confirm, Then};
@@ -37,7 +37,7 @@ pub fn strip(ui: &mut egui::Ui, pane: &Pane, full: bool, broken: usize, cmds: &m
         if broken > 0 {
             let text = match broken {
                 1 => "1 more item can't be restored: Empty Trash deletes it too".into(),
-                n => format!("{n} more items can't be restored: Empty Trash deletes them too"),
+                n => format!("{} more items can't be restored: Empty Trash deletes them too", crate::names::count(n as u64)),
             };
             ui.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(cur().subtle)).truncate());
         }

@@ -82,6 +82,9 @@ pub struct PathField {
     /// What Tab found, if it is more than one.
     candidates: Vec<String>,
     pub error: Option<String>,
+    /// Which of them the arrows are on, and the text up to its last `/` as Tab left it: the one chosen goes after that.
+    on: Option<usize>,
+    head: String,
 }
 
 /// What was pressed in a path field.

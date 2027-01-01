@@ -3,7 +3,7 @@
 //! and cancelled, and answers with the operation that undoes it. No egui: the window draws what a `Job` says.
 
 mod child;
-mod copy;
+pub(crate) mod copy;
 mod run;
 #[cfg(test)]
 mod tests;
@@ -26,6 +26,8 @@ pub enum Op {
     Link(Vec<(PathBuf, PathBuf)>),
     Trash(Vec<PathBuf>),
     Restore(Vec<trash::Item>),
+    /// A copy of each of these, at its `original`: the item stays in the Trash, and is known as a restore knows it.
+    CopyOut(Vec<trash::Item>),
     /// For good.
     Delete(Vec<PathBuf>),
     /// These, which are all that was in the Trash when it was asked (`trash::everything`): what came since stays.
@@ -57,7 +59,7 @@ pub fn into(sources: &[PathBuf], folder: &Path) -> Vec<(PathBuf, PathBuf)> {
 pub fn counted<'a>(mut paths: impl ExactSizeIterator<Item = &'a PathBuf>) -> String {
     match (paths.len(), paths.next()) {
         (1, Some(path)) => format!("“{}”", names::one_line(path.file_name().unwrap_or(path.as_os_str()))),
-        (n, _) => format!("{n} items"),
+        (n, _) => names::items(n as u64),
     }
 }
 
@@ -73,6 +75,7 @@ impl Op {
             Op::Link(pairs) => ("Linking", "Linked", counted(pairs.iter().map(|(from, _)| from))),
             Op::Trash(paths) => ("Moving", "Moved", format!("{} to Trash", counted(paths.iter()))),
             Op::Restore(items) => ("Restoring", "Restored", counted(items.iter().map(|item| &item.original))),
+            Op::CopyOut(items) => ("Copying", "Copied", counted(items.iter().map(|item| &item.original))),
             Op::Delete(paths) => ("Deleting", "Deleted", counted(paths.iter())),
             Op::EmptyTrash(_) => ("Emptying", "Emptied", "Trash".into()),
             Op::DeleteTrashed(items) => ("Deleting", "Deleted", counted(items.iter().map(|item| &item.original))),

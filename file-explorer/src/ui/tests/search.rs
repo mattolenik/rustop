@@ -56,9 +56,10 @@ fn a_search_from_the_field() {
     w.type_text("tx"); // in place of what was there
     pause(&mut w);
     assert_eq!((place(&w), w.names(), w.app.tabs.pane().history().0.len()), (&search(&w, "tx"), vec!["a.txt".into(), "f.txt".into()], 1));
-    // Where each is, is in its row.
-    let label = format!("f.txt, {}", w.home.join("sub").display());
-    assert!(w.labels.iter().any(|(name, _)| name.starts_with(&label)), "{label} {:?}", w.labels);
+    // Where each is, is in its row: from the folder searched on.
+    for label in ["a.txt, ., ", "f.txt, sub, "] {
+        assert!(w.labels.iter().any(|(name, _)| name.starts_with(label)), "{label} {:?}", w.labels);
+    }
     // Escape leaves it from the field as from the list, with what was selected before.
     w.press(NONE, Key::Escape);
     assert_eq!((w.shown(), number(&w), w.app.ctx.text_edit_focused()), (at("", &["sub"]), None, false));
@@ -359,7 +360,8 @@ fn recent_begins_with_the_last_used_and_can_be_had_so_again() {
     // By name, from there back by the menu's own item, which only these places have.
     let own = |w: &Window, label: &str| match menu::main(&w.app).iter().find(|item| matches!(item, menu::MenuItem::Sub(label, _) if label == "Sort by")) {
         Some(menu::MenuItem::Sub(_, items)) => items.iter().find_map(|item| match item {
-            menu::MenuItem::Cmd { label: found, cmd, .. } if found == label => Some(cmd.clone()),
+            // (The one that it goes by says which way, after its name.)
+            menu::MenuItem::Cmd { label: found, cmd, .. } if found.split(' ').next() == Some(label) => Some(cmd.clone()),
             _ => None,
         }),
         _ => panic!("not the orders"),

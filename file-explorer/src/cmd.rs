@@ -25,6 +25,9 @@ pub enum Cmd {
     GoTo(String),
     /// Complete the path typed so far.
     Complete(String),
+    /// In the path field, so many on among what was found to complete it with: the arrows, which are the field's own
+    /// keys as Tab and Enter are.
+    Candidate(isize),
     SetView(View),
     ZoomIn,
     ZoomOut,
@@ -47,6 +50,10 @@ pub enum Cmd {
     /// The active one. The last one closes the window.
     CloseTab,
     CloseTabAt(usize),
+    /// Every tab but this one.
+    CloseOtherTabs(usize),
+    /// Another tab at the place of this one, after it, and shown.
+    DuplicateTab(usize),
     ReopenTab,
     NextTab,
     PreviousTab,
@@ -163,6 +170,8 @@ pub enum Cmd {
     DropAs(Option<crate::dnd::Drop>),
     /// Unpacks the archives selected into a folder that the desktop's dialog asks for.
     ExtractTo,
+    /// The menu of the folder shown, at this place in the window; nothing is selected then.
+    FolderMenu(eframe::egui::Pos2),
 }
 
 /// The command a key sends, if any.

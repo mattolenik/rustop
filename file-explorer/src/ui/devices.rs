@@ -1,7 +1,7 @@
 //! The volumes in the window: the sidebar's Devices, what a click on one and on its ⏏ does, and the free space in the
 //! status row.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -13,15 +13,18 @@ use rustop_common::dialog::files::{self, bytes_text, places};
 use rustop_common::{MARGIN, cur};
 
 use super::sheets::{Sheet, Unlock};
-use super::{App, FAILED, SLOW};
+use super::{App, FAILED, SILENT, SLOW};
 use crate::cmd::Cmd;
 use crate::pane::Pane;
 use crate::place::Place;
 use crate::volumes::{self, Act, Done, Volume, unnamed};
-use crate::worker::Req;
+use crate::worker::{Req, Requests};
 
 /// One stick plugged in is reported several times: so long after the first of them it is looked what there is.
 const QUIET: Duration = Duration::from_millis(300);
+/// A look that UDisks2 did not answer is made again so often, each so long after the one before.
+const AGAIN: usize = 3;
+const LATER: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 3 });
 
 /// An entry of the sidebar's Devices.
 #[derive(Debug, PartialEq)]
@@ -80,9 +83,7 @@ pub(super) struct Goal {
 
 pub(super) enum News {
     There(Vec<Volume>),
-    /// The free and the total bytes of the volume a path is on.
-    Space(PathBuf, Option<(u64, u64)>),
-    Acted(Volume, Option<Goal>, Result<Done, String>),
+    Acted(Box<Volume>, Option<Goal>, Result<Done, String>),
 }
 
 /// Mounts, unmounts and ejects: `volumes::act`, or a test's stand-in.
@@ -98,8 +99,9 @@ pub struct Devices {
     pub listed: Vec<Device>,
     /// The free and the total bytes of those that are mounted.
     spaces: HashMap<PathBuf, (u64, u64)>,
-    /// The paths whose space is being asked for. On a mount that hangs one stays here, and is not asked for again.
-    pub(super) asking: HashSet<PathBuf>,
+    /// The paths whose space is being asked for, and since when. On a mount that hangs one stays here, and is asked
+    /// for again only after a while (`worker::Apart`).
+    pub(super) asking: HashMap<PathBuf, Instant>,
     pub(super) busy: Vec<Busy>,
     /// The folder whose free space the status row asked for last, with which listing of it, and when.
     pub(super) asked: Option<(PathBuf, Instant, Instant)>,
@@ -112,7 +114,7 @@ impl Devices {
     pub fn new(ctx: &egui::Context) -> Devices {
         let (tell, heard) = channel();
         let act: Acts = Arc::new(|_, _| Err("UDisks2 is not in use".into()));
-        Devices { ctx: ctx.clone(), act, tell, heard, volumes: Vec::new(), listed: Vec::new(), spaces: HashMap::new(), asking: HashSet::new(), busy: Vec::new(), asked: None, free: None }
+        Devices { ctx: ctx.clone(), act, tell, heard, volumes: Vec::new(), listed: Vec::new(), spaces: HashMap::new(), asking: HashMap::new(), busy: Vec::new(), asked: None, free: None }
     }
 
     /// From now on they are the computer's.
@@ -144,21 +146,18 @@ impl Devices {
         self.busy.iter().any(|busy| busy.id == volume.id || volume.drive.is_some() && busy.drive == volume.drive)
     }
 
-    /// Asks for the space of the volume a path is on, unless that is being asked: on a thread of its own, since a mount
-    /// that hangs never answers.
-    fn measure(&mut self, path: &Path) -> bool {
-        if !self.asking.insert(path.into()) {
+    /// Asks for the space of the volume a path is on, unless that is being asked: apart, since a mount that hangs
+    /// never answers.
+    fn measure(&mut self, path: &Path, requests: &Requests) -> bool {
+        if self.asking.get(path).is_some_and(|since| since.elapsed() < SILENT) {
             return false;
         }
-        let (tell, path) = (self.teller(), path.to_owned());
-        std::thread::spawn(move || {
-            let space = volumes::free(&path);
-            tell(News::Space(path, space));
-        });
+        self.asking.insert(path.into(), Instant::now());
+        requests.send(Req::Space(path.into()));
         true
     }
 
-    fn measured(&mut self, path: PathBuf, space: Option<(u64, u64)>) {
+    pub(super) fn measured(&mut self, path: PathBuf, space: Option<(u64, u64)>) {
         self.asking.remove(&path);
         if self.asked.as_ref().is_some_and(|(asked, ..)| *asked == path) {
             self.free = space.map(|(free, _)| (path.clone(), free));
@@ -172,13 +171,13 @@ impl Devices {
     }
 
     /// Has the free space of the pane's volume asked for when it shows another folder, or has read it again.
-    fn follow(&mut self, pane: &Pane) {
+    fn follow(&mut self, pane: &Pane, requests: &Requests) {
         let Some(folder) = pane.place().base() else {
             (self.asked, self.free) = (None, None);
             return;
         };
         let same = self.asked.as_ref().is_some_and(|(path, listing, _)| path == folder && *listing == pane.asked);
-        if !same && self.measure(folder) {
+        if !same && self.measure(folder, requests) {
             self.asked = Some((folder.into(), pane.asked, Instant::now()));
         }
     }
@@ -208,16 +207,32 @@ impl Devices {
         let (acts, tell) = (self.act.clone(), self.teller());
         std::thread::spawn(move || {
             let result = acts(&volume, act);
-            tell(News::Acted(volume, goal, result));
+            tell(News::Acted(Box::new(volume), goal, result));
         });
     }
 }
 
 /// Looks what volumes there are, now and after each burst of changes. Without UDisks2 there are none: then what is
-/// mounted is all there is to list.
+/// mounted is all there is to list. A look that fails (UDisks2 took too long to answer) leaves the volumes as they were
+/// known, and is made again a few times: without them nothing could be mounted or ejected until the next change.
 pub(super) fn look(changes: &Receiver<()>, snapshot: impl Fn() -> Result<Vec<Volume>, String>, tell: impl Fn(News)) {
+    let mut again = AGAIN;
     loop {
-        tell(News::There(snapshot().unwrap_or_default()));
+        match snapshot() {
+            Ok(volumes) => {
+                again = AGAIN;
+                tell(News::There(volumes));
+            }
+            Err(_) if again > 0 => {
+                again -= 1;
+                // (A change that comes meanwhile is looked at with this.)
+                match changes.recv_timeout(LATER) {
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    _ => continue,
+                }
+            }
+            Err(_) => again = AGAIN,
+        }
         if changes.recv().is_err() {
             return;
         }
@@ -235,7 +250,6 @@ impl App {
                     self.devices.volumes = volumes;
                     self.ask(Req::Sidebar); // the mounts as they are since
                 }
-                News::Space(path, space) => self.devices.measured(path, space),
                 // (Mounted, it is shown in place of the folder that was; ejected, what was shown of it is left.)
                 News::Acted(volume, goal, result) => self.or_say_not_given(|app| app.acted(&volume, goal, result)),
             }
@@ -269,7 +283,7 @@ impl App {
         let mounted: Vec<PathBuf> = self.devices.listed.iter().filter_map(|device| Some(device.mounted.as_ref()?.path.clone())).collect();
         self.devices.spaces.retain(|path, _| mounted.contains(path));
         for path in mounted {
-            self.devices.measure(&path);
+            self.devices.measure(&path, &self.requests);
         }
         self.devices.asked = None; // and the status row's anew
     }
@@ -382,7 +396,7 @@ impl App {
 
     /// Writes the free space at the right of the status row; the answer is what is left of the row.
     pub(super) fn space_left(&mut self, ui: &egui::Ui, row: Rect) -> Rect {
-        self.devices.follow(self.tabs.pane());
+        self.devices.follow(self.tabs.pane(), &self.requests);
         let Some(text) = self.devices.text(self.tabs.pane()) else { return row };
         let ink = cur().subtle;
         let mut job = LayoutJob::simple_singleline(text, FontId::proportional(12.0), ink);

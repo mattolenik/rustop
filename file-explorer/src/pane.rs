@@ -99,6 +99,8 @@ struct Selected {
 /// The selected entries that are shown.
 #[derive(Default)]
 struct Shown {
+    /// Another number whenever they may be others than before.
+    rev: u64,
     indices: Vec<usize>,
     /// How many of them are files, and the bytes of those: more than a file system has fit in, so what is added can be taken off again.
     files: usize,
@@ -124,6 +126,7 @@ impl Selected {
             && let Err(at) = shown.indices.binary_search(&i)
         {
             looked_at(shown.indices.len() - at);
+            shown.rev = next_choice();
             shown.indices.insert(at, i);
             shown.files += Shown::bytes_of(e).is_some() as usize;
             shown.bytes += Shown::bytes_of(e).unwrap_or(0);
@@ -137,6 +140,7 @@ impl Selected {
             && let Ok(at) = shown.indices.binary_search(&i)
         {
             shown.indices.remove(at);
+            shown.rev = next_choice();
             looked_at(shown.indices.len() - at);
             shown.files -= Shown::bytes_of(e).is_some() as usize;
             shown.bytes -= Shown::bytes_of(e).unwrap_or(0);
@@ -238,6 +242,8 @@ pub struct Pane {
     ranks: Vec<usize>,
     /// The hidden and filtered-out ones, each with its place among all.
     rest: Vec<(usize, Entry)>,
+    /// How many of those only the filter keeps out.
+    filtered_out: usize,
     rows: Vec<Row>,
     /// The order that all of them are in, which is another than the pane's while a thread is at that.
     ordered: Ordered,
@@ -291,6 +297,8 @@ pub struct Pane {
     taken: Vec<(usize, Entry, PathBuf)>,
     /// It has just come to its place, and the view that the folder is remembered with, if it is, is still to be put on.
     pub fresh: bool,
+    /// How often the entries shown have become others, or more.
+    arranged: u64,
 }
 
 /// A name being changed in place: an item's, or a bookmark's.
@@ -372,6 +380,7 @@ impl Pane {
             entries: Vec::new(),
             ranks: Vec::new(),
             rest: Vec::new(),
+            filtered_out: 0,
             rows: Vec::new(),
             ordered: Ordered { by: None, at: SystemTime::now(), heads: Vec::new() },
             sorting: None,
@@ -402,6 +411,7 @@ impl Pane {
             renaming: None,
             taken: Vec::new(),
             fresh: true,
+            arranged: 0,
         };
         pane.dress();
         pane
@@ -764,6 +774,7 @@ impl Pane {
 
     /// More that the search has found. Until it ends they are in the order they come, without headings.
     pub fn found(&mut self, new: Vec<Entry>) {
+        self.arranged += 1;
         self.ordered.by = None;
         self.selected.shown.take();
         for e in new {
@@ -773,6 +784,7 @@ impl Pane {
                 self.ranks.push(rank);
                 self.entries.push(e);
             } else {
+                self.filtered_out += usize::from(self.hidden || !e.hidden);
                 self.rest.push((rank, e));
             }
         }
@@ -812,7 +824,18 @@ impl Pane {
         let went = |path: &'_ Path| -> Option<(PathBuf, Option<&Entry>)> {
             path.ancestors().find_map(|above| now.get(above).filter(|now| now.is_none_or(|now| now.path != above)).map(|now| (above.to_owned(), *now)))
         };
-        if !self.taken.iter().any(|(_, _, by)| there(by)) && !self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).any(|e| went(&e.path).is_some()) {
+        // What was taken out and is, or is in, something that has another path now goes by that one, and is asked about
+        // there: the answer that took it out may have looked where its folder no longer was.
+        let mut unseen = Vec::new();
+        for (_, e, by) in &mut self.taken {
+            let Some((was, Some(new))) = went(&e.path) else { continue };
+            let moved = |path: &Path| path.strip_prefix(&was).map_or_else(|_| path.to_owned(), |rest| new.path.join(rest));
+            (e.path, *by) = (moved(&e.path), moved(by));
+            if !unseen.contains(by) {
+                unseen.push(by.clone());
+            }
+        }
+        if unseen.is_empty() && !self.taken.iter().any(|(_, _, by)| there(by)) && !self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).any(|e| went(&e.path).is_some()) {
             return Vec::new();
         }
         let (back, taken): (Vec<_>, Vec<_>) = std::mem::take(&mut self.taken).into_iter().partition(|(_, _, by)| there(by));
@@ -858,7 +881,7 @@ impl Pane {
             }
         }
         self.selected.extend(selected);
-        let unseen = back.iter().filter(|(_, e, by)| e.path != *by).map(|(_, e, _)| e.path.clone()).collect();
+        unseen.extend(back.iter().filter(|(_, e, by)| e.path != *by).map(|(_, e, _)| e.path.clone()));
         for (rank, e, _) in back {
             kept.insert(rank.min(kept.len()), e);
         }
@@ -884,6 +907,12 @@ impl Pane {
     /// What kind of thing an entry is, in the words the Kind column and its order go by.
     pub fn kind(&self, e: &Entry) -> String {
         (self.kind)(e)
+    }
+
+    /// Another number whenever the entries shown are others than before, or more: what is worked out of all of them
+    /// is good for as long as this is the same.
+    pub fn arranged(&self) -> u64 {
+        self.arranged
     }
 
     /// The entries shown, in order.
@@ -980,6 +1009,11 @@ impl Pane {
         &self.filter
     }
 
+    /// How many entries there would be without the filter.
+    pub fn unfiltered(&self) -> usize {
+        self.entries.len() + self.filtered_out
+    }
+
     pub fn set_filter(&mut self, text: &str) {
         self.filter = text.into();
         self.arrange(None, Put::AsTheyAre);
@@ -1062,6 +1096,7 @@ impl Pane {
     /// entries they were on. If the focused one is not in a new listing the focus stays where it
     /// was in the list, so that the keys go on from there.
     fn arrange(&mut self, new: Option<Vec<Entry>>, put: Put) {
+        self.arranged += 1;
         let path = |i: Option<usize>| Some(self.entries.get(i?)?.path.clone());
         let (focus, anchor) = (path(self.focus), path(self.anchor));
         // Only where the entry is gone: one that is hidden or filtered out has no place to keep.
@@ -1104,11 +1139,13 @@ impl Pane {
         if self.searching() {
             self.ordered.heads.clear();
         }
+        self.filtered_out = 0;
         for (rank, e) in all.into_iter().enumerate() {
             if self.passes(&e) {
                 self.ranks.push(rank);
                 self.entries.push(e);
             } else {
+                self.filtered_out += usize::from(self.hidden || !e.hidden);
                 self.rest.push((rank, e));
             }
         }
@@ -1241,8 +1278,21 @@ impl Pane {
             };
             let bytes = || indices.iter().filter_map(|&i| Shown::bytes_of(&self.entries[i]));
             let (files, bytes) = (bytes().count(), bytes().sum());
-            Shown { indices, files, bytes }
+            Shown { rev: next_choice(), indices, files, bytes }
         })
+    }
+
+    /// Another number whenever the selected entries that are shown may be others than before: quick, where asking
+    /// `selects` every frame is not.
+    pub fn selection_rev(&self) -> u64 {
+        self.selection().rev
+    }
+
+    /// Whether exactly these are the selected entries that are shown.
+    pub fn selects(&self, paths: &HashSet<PathBuf>) -> bool {
+        let shown = &self.selection().indices;
+        looked_at(shown.len());
+        shown.len() == paths.len() && shown.iter().all(|&i| paths.contains(&self.entries[i].path))
     }
 
     /// Whether more than one is selected, those not shown counted too: quick, for what is drawn every frame.
@@ -1382,8 +1432,9 @@ impl Pane {
         found.len()
     }
 
-    /// A choice was made: it ends a rubber band, and what was still to be selected no longer is.
-    fn chosen(&mut self) {
+    /// A choice was made: it ends a rubber band, and what was still to be selected no longer is. (A menu opened for
+    /// what is selected is one too.)
+    pub fn chosen(&mut self) {
         (self.band, self.range, self.roaming, self.choice) = (None, None, false, next_choice());
         self.pending.clear();
         (self.found, self.reveal, self.to_focus) = (0, false, None);
@@ -2268,6 +2319,33 @@ mod tests {
         let mut p = pane(&["a", "b"]);
         became(&mut p, &[(at("a"), None)]);
         assert_eq!(shown(&p), ["a", "b"]);
+    }
+
+    #[test]
+    fn what_was_taken_out_in_a_folder_that_moved_since_is_looked_for_in_its_new_place() {
+        let at = |name: &str| PathBuf::from("/d").join(name);
+        let bare = |name: &str| Entry::bare(at(name), Kind::File);
+        let paths = |p: &Pane| p.entries().iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+        let mut p = Pane::new(Place::Search { root: "/d".into(), text: "sub".into(), contents: false });
+        p.found(vec![bare("sub"), bare("sub/subtle")]);
+        p.ended(Ok(None));
+        // The folder goes to the Trash and comes back: what was in it is to be looked at.
+        assert!(p.became(&[(at("sub"), None)]).is_empty());
+        assert_eq!(p.became(&[(at("sub"), Some(bare("sub")))]), [at("sub/subtle")]);
+        // Before the worker looks, the folder is renamed: the answer says that nothing is at the old path, and comes
+        // before what the rename's own end tells.
+        assert!(p.became(&[(at("sub/subtle"), None)]).is_empty());
+        assert_eq!(paths(&p), [at("sub")]);
+        // The rename: the folder has its new path, and what was in it is asked about there.
+        assert_eq!(p.became(&[(at("sub"), Some(bare("top")))]), [at("top/subtle")]);
+        assert_eq!(paths(&p), [at("top")]);
+        assert!(p.became(&[(at("top/subtle"), Some(bare("top/subtle")))]).is_empty());
+        assert_eq!(paths(&p), [at("top"), at("top/subtle")]);
+        // Taken out with its folder, which is then elsewhere: it comes back there with it.
+        assert!(p.became(&[(at("top"), None)]).is_empty() && paths(&p).is_empty());
+        assert_eq!(p.became(&[(at("top"), Some(bare("up")))]), [at("up")]);
+        assert_eq!(p.became(&[(at("up"), Some(bare("up")))]), [at("up/subtle")]);
+        assert_eq!(paths(&p), [at("up"), at("up/subtle")]);
     }
 
     #[test]

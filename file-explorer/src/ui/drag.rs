@@ -19,7 +19,7 @@ use crate::dnd::{self, Decision, Dnd, DndAction, Drop, DropId, Event};
 use crate::ops::{self, Op};
 use crate::place::Place;
 use crate::trash::{self, Item};
-use crate::worker::{Edit, Landing, Req};
+use crate::worker::{Landing, Req};
 
 /// How far a press on an item moves before it is a drag, in points.
 const START: f32 = 6.0;
@@ -80,11 +80,7 @@ impl Does {
     /// What the source is told of it. A bookmark leaves the folder where it is, as a copy does. What is to be asked is
     /// answered with "ask", which `Dnd::accept` does wherever the source has it.
     fn told(&self) -> DndAction {
-        match self {
-            Does::Into(drop, ..) => drop.told(),
-            Does::Trash | Does::Ask(_) | Does::Restore(_) => DndAction::Move,
-            Does::Bookmark => DndAction::Copy,
-        }
+        self.agreed().told()
     }
 
     /// What is agreed on with it while the drag is held: let go, the drop takes no more from its source than this. To
@@ -376,6 +372,11 @@ impl App {
                     }
                 }
                 Event::Left => self.drag_left(),
+                Event::TooSoon => {
+                    self.drag_left();
+                    self.say("Nothing was dropped: let go a moment later".into());
+                    self.news = FAILED;
+                }
                 // What it was let go over is settled now: the window may change under that place before the files and
                 // the keys are there, and nothing opens any more for being held.
                 Event::LetGo { id, pos, own, agreed } => {
@@ -683,7 +684,8 @@ impl App {
             }
             Does::Trash => self.trash_these(paths),
             Does::Bookmark => {
-                self.ask(Req::Bookmarks(Edit::AddFolders(paths)));
+                // Those of them that are folders: looked at apart, where a mount that hangs holds up nothing else.
+                self.ask(Req::AreFolders(paths));
                 return self.finish_drop(id, Some(told));
             }
             Does::Ask(_) => 0,

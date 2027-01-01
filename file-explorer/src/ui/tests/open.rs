@@ -361,7 +361,8 @@ fn looking_for_applications_stops_with_its_menu_and_once_there_can_be_none() {
     };
     let (desktop, ctx) = (w.app.opening.desktop.clone(), w.app.ctx.clone());
     let files = ["a.txt", "b.nosuchtype", "c.pdf"].map(|file| w.home.join(file));
-    let look = |wanted: bool| crate::ui::open::choices(&desktop, &ctx, &files, || wanted).map(|choices| choices.len());
+    let types = files.map(|file| mime::to_open(&file)); // as the worker finds them
+    let look = |wanted: bool| crate::ui::open::choices(&desktop, &ctx, &types, || wanted).map(|choices| choices.len());
     assert_eq!((look(false), ASKED.load(Ordering::Relaxed)), (None, 0));
     assert_eq!((look(true), ASKED.load(Ordering::Relaxed)), (Some(0), 1), "the first type has none, so the others are not looked up");
 }

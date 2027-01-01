@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use rustop_common::dialog::files::items_text;
+use crate::names::items as items_text;
 
 use super::App;
 use super::sheets::{Confirm, Then};
@@ -81,11 +81,28 @@ impl App {
         let pane = self.tabs.pane();
         // Not into a trashed folder.
         let Some(to) = self.tabs.other().filter(|other| !self.is_trashed(other.place())).and_then(|other| other.place().folder()) else { return };
+        // What the Trash lists is copied as the item that was listed, not as whatever has its name there by now.
+        if let Some(out) = self.copy_out(to) {
+            self.start(out);
+            return;
+        }
         // By the name shown: in the Trash the file's own can be another.
         let pairs: Vec<_> = pane.selected().into_iter().map(|i| &pane.entries()[i]).map(|e| (e.path.clone(), to.join(&e.name))).collect();
         if !pairs.is_empty() {
             self.start(op(pairs));
         }
+    }
+
+    /// What copies the selected items of the Trash's listing into a folder, each under the name it had. None where
+    /// the pane shows something else, or nothing is selected.
+    pub(super) fn copy_out(&self, to: &Path) -> Option<Op> {
+        let pane = self.tabs.pane();
+        if *pane.place() != crate::place::Place::Trash {
+            return None;
+        }
+        let there = |item: crate::trash::Item| crate::trash::Item { original: to.join(item.original.file_name().unwrap_or_default()), ..item };
+        let items: Vec<_> = pane.selected().into_iter().filter_map(|i| crate::trash::Item::of(&pane.entries()[i])).map(there).collect();
+        (!items.is_empty()).then_some(Op::CopyOut(items))
     }
 
     pub(super) fn trash(&mut self) {

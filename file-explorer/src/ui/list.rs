@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use eframe::egui::{self, Rect, ScrollArea, Sense, Stroke, pos2, vec2};
 use rustop_common::cur;
-use rustop_common::dialog::files::{bytes_text, date_text, items_text, unix_seconds};
+use rustop_common::dialog::files::{bytes_text, date_text, unix_seconds};
 use rustop_common::dialog::list::{cell, header, row_height};
 
 use super::items::{self, Drawn};
@@ -14,6 +14,7 @@ use super::textures::Icons;
 use crate::cmd::Cmd;
 use crate::entry::{self, Entry, Kind};
 use crate::mime;
+use crate::names::items as items_text;
 use crate::order::SortKey;
 use crate::pane::{HUGE, Pane, Row, ZOOMS};
 use crate::place::Place;
@@ -62,8 +63,8 @@ const COLUMNS: [Column; 10] = [
     Column { title: "From", key: SortKey::Location, width: 130.0, when: When::Trashed },
     Column { title: "Deleted", key: SortKey::Deleted, width: 104.0, when: When::Trashed },
     Column { title: "Used", key: SortKey::Deleted, width: 104.0, when: When::Used },
-    // Room for `200000 items`.
-    Column { title: "Size", key: SortKey::Size, width: 98.0, when: When::AtFirst },
+    // Room for `200,000 items`.
+    Column { title: "Size", key: SortKey::Size, width: 104.0, when: When::AtFirst },
     Column { title: "Modified", key: SortKey::Modified, width: 104.0, when: When::AtFirst },
     Column { title: "Kind", key: SortKey::Kind, width: 150.0, when: When::AtFirst },
     Column { title: "Created", key: SortKey::Created, width: 104.0, when: When::Chosen },
@@ -195,17 +196,20 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
     ui.spacing_mut().item_spacing.y = 0.0;
     let side = ICONS[pane.zoom.min(ZOOMS - 1)];
     let longest = side + GAP + longest_name(ui, pane);
-    let most = headers(ui, pane, saved, longest, cmds);
+    let id = ui.scope_id().with("items");
+    let most = headers(ui, pane, saved, longest, items::gutter(ui, id), cmds);
     ui.add_space(3.0);
+    // The rows end short of the scroll handle, which would lie over the end of what is selected else.
+    menu::beside_handle(ui);
 
     let height = row_height(ui).max(side + 4.0);
     let now = unix_seconds(SystemTime::now());
-    let id = ui.scope_id().with("items");
     let (mut seen, mut layout) = (Seen::default(), None);
     // Where the pointer is over the rows or the space beside their names, as the frame before knew it: a row is
     // one thing to click, and lights up as one.
     let pointer = ui.ctx().read_response(id).filter(|space| space.hovered()).and_then(|_| ui.input(|i| i.pointer.hover_pos()));
-    let asked = items::rows(ui, ScrollArea::vertical(), id, height, pane, keys, None, |ui, rect, pane, line| {
+    let dragging = super::drag::active(ui.ctx());
+    let asked = items::rows(ui, ScrollArea::vertical(), id, height, pane, keys, None, 1, |ui, rect, pane, line| {
         let layout = layout.get_or_insert_with(|| Layout::new(rect.width(), saved, pane.place(), most, longest));
         let has = |title: &str| layout.columns.iter().any(|(c, _)| c.title == title);
         let i = match line {
@@ -222,7 +226,9 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
             seen.types.push(mime::of(e));
         }
         let texts: Vec<String> = layout.columns.iter().map(|(column, _)| text(column, e, pane, now)).collect();
-        let over = pointer.is_some_and(|at| rect.contains(at));
+        // While something is dragged over the view only what would take it lights up: a folder.
+        let lit = !dragging || e.kind == Kind::Folder && *pane.place() != Place::Trash;
+        let over = lit.then(|| pointer.is_some_and(|at| rect.contains(at)));
         let (hit, name) = row(ui, rect, side, items::id(id, e), e, pane.is_selected(i), over, layout, &texts, icons);
         let label = std::iter::once(e.name.to_string_lossy().into_owned()).chain(texts).collect::<Vec<_>>().join(", ");
         Some(Drawn { index: i, rect, hit, whole: true, label, name })
@@ -231,10 +237,11 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
     seen
 }
 
-/// How wide the longest name listed is. Which one that is, is looked for once a listing: by its letters, and among
-/// more than `pane::HUGE` by its bytes, which is as good where the names are of one script.
+/// How wide the longest name listed is. Which one that is, is looked for once for the entries as they are (not once
+/// for each time they are asked for: a frame drawn before the answer would keep the old one's): by its letters, and
+/// among more than `pane::HUGE` by its bytes, which is as good where the names are of one script.
 fn longest_name(ui: &egui::Ui, pane: &Pane) -> f32 {
-    let (id, listing) = (ui.scope_id().with("longest name"), (pane.id(), pane.asked, pane.entries().len()));
+    let (id, listing) = (ui.scope_id().with("longest name"), (pane.id(), pane.arranged()));
     let found = ui.data(|d| d.get_temp::<(_, String)>(id)).filter(|(of, _)| *of == listing);
     let (_, name) = found.unwrap_or_else(|| {
         let entries = pane.entries();
@@ -264,7 +271,7 @@ fn text(column: &Column, e: &Entry, pane: &Pane, now: i64) -> String {
         SortKey::Permissions | SortKey::Owner if e.mode == 0 => String::new(),
         SortKey::Permissions => entry::permissions(e.mode),
         SortKey::Owner => entry::owner(e.uid),
-        SortKey::Location => e.origin.as_ref().unwrap_or(&e.path).parent().map(|folder| folder_text(folder, &rustop_common::home_dir())).unwrap_or_default(),
+        SortKey::Location => e.origin.as_ref().unwrap_or(&e.path).parent().map(|folder| location(folder, pane.place(), &rustop_common::home_dir())).unwrap_or_default(),
         SortKey::Name => String::new(),
     }
 }
@@ -279,6 +286,36 @@ fn short_date(date: &str, today: &str) -> String {
     }
 }
 
+/// Where something that a place gathered from many folders is: among what a search found, from the folder searched
+/// on, which is `.` itself (every row would begin with the same path else); in Recent and the Trash, the whole path.
+fn location(folder: &Path, place: &Place, home: &Path) -> String {
+    match place {
+        Place::Search { root, .. } => match folder.strip_prefix(root) {
+            Ok(inside) if inside.as_os_str().is_empty() => ".".into(),
+            Ok(inside) => inside.display().to_string(),
+            Err(_) => folder_text(folder, home),
+        },
+        _ => folder_text(folder, home),
+    }
+}
+
+/// A path that is too long for its cell is cut at its start, before a slash: its end says where the thing is. One
+/// folder's name that is too long by itself is left to be cut at its end.
+fn tail(path: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(path) {
+        return path.into();
+    }
+    let mut rest = path;
+    while let Some((_, after)) = rest.trim_start_matches('/').split_once('/') {
+        rest = after;
+        let cut = format!("…/{rest}");
+        if fits(&cut) || !rest.contains('/') {
+            return cut;
+        }
+    }
+    path.into()
+}
+
 /// A folder's path as it is typed: what is in the home folder from `~` on.
 pub(super) fn folder_text(folder: &Path, home: &Path) -> String {
     match folder.strip_prefix(home) {
@@ -288,8 +325,9 @@ pub(super) fn folder_text(folder: &Path, home: &Path) -> String {
     }
 }
 
-/// The answer is how many columns there may be: while a divider is held, no more than when it was taken.
-fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, longest: f32, cmds: &mut Vec<Cmd>) -> usize {
+/// The answer is how many columns there may be: while a divider is held, no more than when it was taken. `gutter` is
+/// what the rows leave free at their right end.
+fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, longest: f32, gutter: f32, cmds: &mut Vec<Cmd>) -> usize {
     let t = cur();
     let held = ui.scope_id().with("columns while a divider is held");
     let most = ui.data(|d| d.get_temp(held)).unwrap_or(usize::MAX);
@@ -297,7 +335,9 @@ fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, longest: f32, cmds
     let sort = pane.sort();
     ui.scope(|ui| {
         ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(11.5));
-        let (_, row) = ui.allocate_space(vec2(ui.available_width(), row_height(ui)));
+        let (_, whole) = ui.allocate_space(vec2(ui.available_width(), row_height(ui)));
+        // As wide as the rows under them, which leave the scroll handle its room.
+        let row = whole.with_max_x(whole.right() - gutter);
         // Beside the headers too a right click has the menu of columns.
         let mut all = ui.interact(row, ui.scope_id().with("headers"), Sense::CLICK);
         let layout = Layout::new(row.width(), saved, pane.place(), most, longest);
@@ -330,7 +370,7 @@ fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, longest: f32, cmds
             ui.painter().vline(x, row.shrink2(vec2(0.0, 5.0)).y_range(), Stroke::new(1.0, ink));
             grip.on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
         }
-        ui.painter().hline(row.x_range(), row.bottom(), Stroke::new(1.0, t.surface));
+        ui.painter().hline(whole.x_range(), row.bottom(), Stroke::new(1.0, t.surface));
         // It stays open while columns are ticked, one after the other.
         egui::Popup::context_menu(&all).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             // The text here is as in every other menu.
@@ -353,15 +393,16 @@ fn choices(saved: &Saved) -> Vec<MenuItem> {
     free.map(|c| menu::switch(on.iter().any(|(other, _)| other.title == c.title), c.title, Cmd::ToggleColumn(c.title))).collect()
 }
 
-/// Paints one entry in `rect`, with the texts of its other cells; `over`: the pointer is beside its name. The answer
+/// Paints one entry in `rect`, with the texts of its other cells; `over`: the pointer is beside its name, or None where
+/// the row is not to light up under it. The answer
 /// is what the item itself is, the icon and the name, which is what is dragged; and all the room the name has.
 #[allow(clippy::too_many_arguments)]
-fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: bool, over: bool, layout: &Layout, texts: &[String], icons: &mut Icons) -> (Rect, Rect) {
+fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: bool, over: Option<bool>, layout: &Layout, texts: &[String], icons: &mut Icons) -> (Rect, Rect) {
     let t = cur();
     // How wide the name is, is known once it is laid out, so the row is filled as the pointer was
     // in the frame before.
     let before = ui.ctx().read_response(id);
-    let hovered = over || before.as_ref().is_some_and(|r| r.hovered());
+    let hovered = over.is_some_and(|over| over || before.as_ref().is_some_and(|r| r.hovered()));
     let fill = if selected { t.raised } else if hovered { t.surface } else { t.bg };
     if fill != t.bg {
         ui.painter().rect_filled(rect, 5.0, fill);
@@ -373,8 +414,9 @@ fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: 
     let ink = if folder { t.accent } else if selected { t.text } else { t.subtle };
     let square = Rect::from_min_size(pos2(first.left(), first.center().y - side / 2.0), vec2(side, side));
     icons.entry(ui, e, square, t.on(fill, ink));
+    items::veil(ui, e, square, fill);
     let room = first.with_min_x((square.right() + GAP).min(first.right()));
-    let (drawn, elided) = cell(ui, room, &name, t.on(fill, t.text), false);
+    let (drawn, elided) = cell(ui, room, &name, items::name_ink(e, fill), false);
     for (((column, _), text), rect) in layout.columns.iter().zip(texts).zip(&cells[1..]) {
         let dated = matches!(column.key, SortKey::Modified | SortKey::Created | SortKey::Deleted);
         let wide = || ui.painter().layout_no_wrap(text.clone(), egui::TextStyle::Body.resolve(ui.style()), t.text).size().x > rect.width();
@@ -382,6 +424,7 @@ fn row(ui: &egui::Ui, rect: Rect, side: f32, id: egui::Id, e: &Entry, selected: 
             let now = unix_seconds(SystemTime::now());
             short_date(text, &date_text(now, now))
         });
+        let short = short.or_else(|| (column.key == SortKey::Location && wide()).then(|| tail(text, |path| ui.painter().layout_no_wrap(path.to_owned(), egui::TextStyle::Body.resolve(ui.style()), t.text).size().x <= rect.width())));
         cell(ui, *rect, short.as_ref().unwrap_or(text), t.on(fill, t.subtle), column.key == SortKey::Size);
     }
     if elided && let Some(response) = before {
@@ -438,6 +481,41 @@ mod tests {
     }
 
     #[test]
+    fn where_a_found_thing_is_is_said_from_the_folder_searched_on() {
+        let search = Place::Search { root: "/h/work".into(), text: "x".into(), contents: false };
+        for (folder, place, want) in [("/h/work/d012", &search, "d012"), ("/h/work", &search, "."), ("/h/work/reports/2024", &search, "reports/2024"), ("/h/worker", &search, "~/worker"), ("/h/work/d012", &Place::Recent, "~/work/d012"), ("/h", &Place::Trash, "~"), ("/usr/share", &Place::Recent, "/usr/share")] {
+            assert_eq!(location(folder.as_ref(), place, "/h".as_ref()), want, "{folder}");
+        }
+        // In its column, through `text`: a file in the folder searched, and one deeper.
+        let mut pane = Pane::new(search.clone());
+        let column = &COLUMNS[0];
+        assert_eq!(column.title, "Location");
+        let at = |pane: &Pane, path: &str| text(column, &Entry::bare(path.into(), Kind::File), pane, 0);
+        assert_eq!([at(&pane, "/h/work/f.txt"), at(&pane, "/h/work/a/b/f.txt")], [".", "a/b"]);
+        pane.go(Place::Recent);
+        assert_eq!(at(&pane, "/var/log/f.txt"), "/var/log");
+    }
+
+    #[test]
+    fn a_long_location_is_cut_at_its_start() {
+        // (A letter is as wide as another here.)
+        let cut = |path: &str, room: usize| tail(path, |text| text.chars().count() <= room);
+        for (path, room, want) in [
+            ("~/work/reports/2024", 30, "~/work/reports/2024"),
+            ("~/work/reports/2024", 18, "…/reports/2024"),
+            ("~/work/reports/2024", 14, "…/reports/2024"),
+            ("~/work/reports/2024", 13, "…/2024"),
+            ("/usr/share/icons/breeze", 16, "…/icons/breeze"),
+            ("/usr/share/icons/breeze", 3, "…/breeze"),
+            ("a-single-long-name", 5, "a-single-long-name"),
+            ("reports/2024", 12, "reports/2024"),
+            (".", 0, "."),
+        ] {
+            assert_eq!(cut(path, room), want, "{path} in {room}");
+        }
+    }
+
+    #[test]
     fn columns_without_room_go_from_the_right() {
         let at = |width: f32| {
             let layout = Layout::new(width, &Saved::new(), &folder(), usize::MAX, 0.0);
@@ -445,11 +523,11 @@ mod tests {
             assert!(layout.cells(row).iter().all(|cell| cell.right() <= width - PAD + 0.01), "{width}: none is cut");
             (titles(&layout.columns), layout.name)
         };
-        // 16 at the edges, 150 for the name, and 110, 116 and 162 for the others.
-        assert_eq!(at(554.0), ("Size Modified Kind".into(), 150.0));
-        assert_eq!(at(553.0), ("Size Modified".into(), 311.0));
-        assert_eq!(at(391.0), ("Size".into(), 265.0));
-        assert_eq!(at(275.0), ("".into(), 259.0));
+        // 16 at the edges, 150 for the name, and 116, 116 and 162 for the others.
+        assert_eq!(at(560.0), ("Size Modified Kind".into(), 150.0));
+        assert_eq!(at(559.0), ("Size Modified".into(), 311.0));
+        assert_eq!(at(397.0), ("Size".into(), 265.0));
+        assert_eq!(at(281.0), ("".into(), 265.0));
         assert_eq!(at(100.0), ("".into(), 84.0));
         assert_eq!(at(2000.0), ("Size Modified Kind".into(), 560.0));
     }
@@ -460,11 +538,11 @@ mod tests {
             let layout = Layout::new(row, saved, &folder(), usize::MAX, longest);
             (layout.name, layout.spare)
         };
-        // 2000 less 16 at the edges and 388 for the others leaves 1596.
-        assert_eq!(name(2000.0, &Saved::new(), 900.0), (900.0, 696.0));
-        assert_eq!(name(2000.0, &Saved::new(), 300.0), (560.0, 1036.0), "no narrower than it is by itself");
-        assert_eq!(name(2000.0, &Saved::new(), 5000.0), (1596.0, 0.0), "nor wider than there is room");
-        assert_eq!(name(700.0, &Saved::new(), 900.0), (296.0, 0.0));
+        // 2000 less 16 at the edges and 394 for the others leaves 1590.
+        assert_eq!(name(2000.0, &Saved::new(), 900.0), (900.0, 690.0));
+        assert_eq!(name(2000.0, &Saved::new(), 300.0), (560.0, 1030.0), "no narrower than it is by itself");
+        assert_eq!(name(2000.0, &Saved::new(), 5000.0), (1590.0, 0.0), "nor wider than there is room");
+        assert_eq!(name(700.0, &Saved::new(), 900.0), (290.0, 0.0));
         // A column shown or hidden writes the name's own width down, and it still grows; dragged, it is the user's.
         let mut saved = Saved::new();
         toggle(&mut saved, "Owner");
@@ -529,7 +607,7 @@ mod tests {
                     assert_eq!((titles(&after.columns), after.name >= before.name), ("Size Modified".into(), true), "{row}: let go, it is no narrower");
                     assert_eq!(width_of(&saved, "Modified").unwrap_or(104.0), 104.0);
                 } else {
-                    assert_eq!((width_of(&saved, "Size").unwrap_or(98.0), width_of(&saved, "Modified")), (98.0, Some(64.0)), "{row}");
+                    assert_eq!((width_of(&saved, "Size").unwrap_or(104.0), width_of(&saved, "Modified")), (104.0, Some(64.0)), "{row}");
                 }
             }
         }

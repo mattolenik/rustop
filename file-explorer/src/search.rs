@@ -10,7 +10,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -22,20 +22,23 @@ const MAX: usize = if cfg!(test) { 50 } else { 10_000 };
 const BATCH: usize = 200;
 /// What was found is handed over this often, if there is anything and no batch got full before.
 const EVERY: Duration = Duration::from_millis(100);
+/// So many threads walk at once, of all the searches of a window: on a mount that hangs one never ends, though its
+/// search was stopped long ago.
+pub const AT_ONCE: usize = 16;
 
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
     /// `rg`, while it runs.
     child: Mutex<Option<Child>>,
-    /// What `rg` could not read.
+    /// What could not be read, by either of the two that look.
     unread: Mutex<Unread>,
 }
 
-/// So many folders and files could not be read.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The folders that could not be read, each once though both the names and `rg` meet it; and so many files.
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Unread {
-    folders: usize,
+    folders: HashSet<PathBuf>,
     files: usize,
 }
 
@@ -49,14 +52,18 @@ impl Unread {
         // (One that has gone since it was found is not missed.)
         if !why.contains("(os error 2)") {
             // (A name that is no text is another in what `rg` says: a folder, which is what mostly cannot be read.)
-            if fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) { self.files += 1 } else { self.folders += 1 }
+            if fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+                self.files += 1;
+            } else {
+                self.folders.insert(path.into());
+            }
         }
         true
     }
 
-    fn said(self) -> Option<String> {
+    fn said(&self) -> Option<String> {
         let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
-        let what: Vec<String> = [count(self.folders, "folder"), count(self.files, "file")].into_iter().flatten().collect();
+        let what: Vec<String> = [count(self.folders.len(), "folder"), count(self.files, "file")].into_iter().flatten().collect();
         (!what.is_empty()).then(|| format!("{} could not be read", what.join(" and ")))
     }
 }
@@ -67,6 +74,10 @@ pub type Ended = Result<Option<String>, String>;
 impl Shared {
     fn child(&self) -> MutexGuard<'_, Option<Child>> {
         self.child.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unread(&self) -> MutexGuard<'_, Unread> {
+        self.unread.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn stopped(&self) -> bool {
@@ -94,13 +105,22 @@ impl Drop for Search {
 /// Looks under `root` for names that pass `text` as the filter does and, with `contents`, for files with `text` in
 /// them too; what is both comes once. Links are never followed; hidden names are passed over unless `hidden`. `done`
 /// comes once, last: with why either of the two failed, or else with whether there is more and what could not be read.
-pub fn start(root: PathBuf, text: String, contents: bool, hidden: bool, found: impl Fn(Vec<Entry>) + Send + 'static, done: impl Fn(Ended) + Send + 'static) -> Search {
+/// `walking` counts the threads that walk, of all searches: while there are `AT_ONCE` the search is not made, and `done`
+/// says so.
+pub fn start(root: PathBuf, text: String, contents: bool, hidden: bool, walking: &Arc<AtomicUsize>, found: impl Fn(Vec<Entry>) + Send + 'static, done: impl Fn(Ended) + Send + 'static) -> Search {
     let shared = Arc::new(Shared::default());
+    if walking.load(Ordering::Relaxed) >= AT_ONCE {
+        shared.end();
+        done(Err("Too many searches have not ended: what they look through does not answer".into()));
+        return Search(shared);
+    }
     let (send, entries) = sync_channel(BATCH);
     for contents in std::iter::once(false).chain(contents.then_some(true)) {
-        let (root, text, looking, send) = (root.clone(), text.clone(), shared.clone(), send.clone());
+        let (root, text, looking, send, walking) = (root.clone(), text.clone(), shared.clone(), send.clone(), walking.clone());
+        walking.fetch_add(1, Ordering::Relaxed);
         std::thread::spawn(move || {
             let looked = if contents { in_files(&root, rg(&root, &text, hidden), &looking, &send) } else { in_names(&root, &text, hidden, &looking, &send) };
+            walking.fetch_sub(1, Ordering::Relaxed);
             if let Err(why) = looked {
                 let _ = send.send(Err(why));
             }
@@ -142,7 +162,7 @@ pub fn start(root: PathBuf, text: String, contents: bool, hidden: bool, found: i
         }
         shared.end();
         done(failed.map_or_else(|| {
-            let unread = shared.unread.lock().unwrap_or_else(PoisonError::into_inner).said();
+            let unread = shared.unread().said();
             let said: Vec<String> = more.into_iter().chain(unread).collect();
             Ok((!said.is_empty()).then(|| said.join(" · ")))
         }, Err));
@@ -180,9 +200,14 @@ fn in_names(root: &Path, text: &str, hidden: bool, shared: &Shared, found: &Foun
         }
         items = loop {
             let Some(next) = folders.pop_front() else { return Ok(()) };
-            // One that cannot be read is passed over.
-            if let Ok(items) = fs::read_dir(next) {
-                break items;
+            match fs::read_dir(&next) {
+                Ok(items) => break items,
+                // (One that has gone since it was found is not missed.)
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                // One that cannot be read is passed over, and counted.
+                Err(_) => {
+                    shared.unread().folders.insert(next);
+                }
             }
         };
     }
@@ -254,10 +279,15 @@ fn in_files(root: &Path, mut rg: Command, shared: &Shared, found: &Found) -> Res
     }
     let failed = child.wait().is_ok_and(|status| status.code() == Some(2));
     let Some((unread, why)) = why.join().ok().flatten().filter(|_| !shared.stopped()) else { return Ok(()) };
-    *shared.unread.lock().unwrap_or_else(PoisonError::into_inner) = unread;
+    let nothing = unread == Unread::default();
+    {
+        let mut all = shared.unread();
+        all.folders.extend(unread.folders);
+        all.files += unread.files;
+    }
     // It ends so too where one folder of many cannot be read, which is no failure.
     match why {
-        Some(why) if failed && !any && unread == Unread::default() => Err(why),
+        Some(why) if failed && !any && nothing => Err(why),
         _ => Ok(()),
     }
 }
@@ -282,7 +312,7 @@ mod tests {
         let (found, heard) = channel();
         let done = found.clone();
         let found = move |batch| drop(found.send(Ok(batch)));
-        (start(root.into(), text.into(), contents, hidden, found, move |say| drop(done.send(Err(say)))), heard)
+        (start(root.into(), text.into(), contents, hidden, &Arc::default(), found, move |say| drop(done.send(Err(say)))), heard)
     }
 
     /// Everything until it is done, and what it said then.
@@ -508,6 +538,52 @@ mod tests {
         assert_eq!(ends(&[denied("closed"), gone].concat()).1.unwrap(), "1 folder could not be read");
         // It could not run at all.
         assert_eq!(ends("rg: the literal \"\\n\" is not allowed\n\nConsider\n"), (Err("rg: the literal \"\\n\" is not allowed".into()), None));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_counted_by_a_search_for_names_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = dir("closed");
+        t.file("closed/report", "text");
+        t.file("open/other", "text");
+        let mode = |mode| fs::set_permissions(t.0.join("closed"), fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        let found = |text: &str, contents: bool| {
+            let (_search, heard) = begin(&t.0, text, contents, false);
+            let (all, say) = end(&heard);
+            (all.len(), say)
+        };
+        let names = found("report", false);
+        // With the contents looked through too, `rg` meets the same folder: it is one.
+        let both = if no_rg() { None } else { Some(found("text", true)) };
+        mode(0o755);
+        assert_eq!(names, (0, Ok(Some("1 folder could not be read".into()))));
+        assert!(both.clone().is_none_or(|both| both == (1, Ok(Some("1 folder could not be read".into())))), "{both:?}");
+        // One that has gone since it was found is not missed.
+        assert_eq!(found("report", false), (1, Ok(None)));
+    }
+
+    #[test]
+    fn a_search_is_refused_while_too_many_have_not_ended() {
+        let t = dir("too-many");
+        t.file("report", "");
+        // As where folders on a mount that hangs were searched: their threads never end.
+        let walking = Arc::new(AtomicUsize::new(AT_ONCE));
+        let heard = |walking: &Arc<AtomicUsize>| {
+            let (found, heard) = channel();
+            let done = found.clone();
+            let _search = start(t.0.clone(), "report".into(), false, false, walking, move |batch: Vec<Entry>| drop(found.send(Ok(batch))), move |say| drop(done.send(Err(say))));
+            end(&heard)
+        };
+        let (found, say) = heard(&walking);
+        assert_eq!((found.len(), say), (0, Err("Too many searches have not ended: what they look through does not answer".into())));
+        assert_eq!(walking.load(Ordering::Relaxed), AT_ONCE, "none was begun");
+        // With room for one more it is made, and is counted only while it walks.
+        walking.fetch_sub(1, Ordering::Relaxed);
+        let (found, say) = heard(&walking);
+        assert_eq!((found.len(), say), (1, Ok(None)));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(walking.load(Ordering::Relaxed), AT_ONCE - 1);
     }
 
     #[test]

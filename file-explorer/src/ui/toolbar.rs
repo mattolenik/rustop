@@ -16,6 +16,8 @@ use crate::place::Place;
 
 pub const HEIGHT: f32 = frame::BUTTON_HEIGHT;
 const GAP: f32 = 6.0;
+/// A window narrower than this has no button for New folder.
+const NEW_FOLDER: f32 = 700.0;
 /// How many places a history's menu lists, and how wide a name in it may be.
 const MOST: usize = 12;
 const WIDEST: f32 = 280.0;
@@ -31,9 +33,10 @@ pub struct FoldersIn {
 }
 
 /// `inside` is what the crumbs' menu was last opened for; `location` is the path being typed, while it is; `more` is what the ⋯ menu has;
-/// `field` is the search field, which has the location's place while it is open in a narrow window.
+/// `field` is the search field, which has the location's place while it is open in a narrow window; `can_make`: a folder
+/// can be made in the place shown.
 #[allow(clippy::too_many_arguments)]
-pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<PathField>, inside: &mut Option<FoldersIn>, more: &[MenuItem], field: &mut search::Field, cmds: &mut Vec<Cmd>) {
+pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<PathField>, inside: &mut Option<FoldersIn>, more: &[MenuItem], can_make: bool, field: &mut search::Field, cmds: &mut Vec<Cmd>) {
     ui.allocate_ui_with_layout(vec2(ui.available_width(), HEIGHT), Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_height(HEIGHT);
         ui.spacing_mut().item_spacing.x = GAP;
@@ -63,6 +66,15 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
                 cmds.push(Cmd::Search);
             }
             views(ui, pane, cmds);
+            // New folder, where the window has room for it: a narrow one has it in ⋯ only. A folder with a plus in it
+            // (a plus alone is the new tab's).
+            if ui.ctx().content_rect().width() >= NEW_FOLDER {
+                let folder: [&[(f32, f32)]; 3] = [&[(-6.5, -5.0), (-2.5, -5.0), (-1.0, -3.0), (6.5, -3.0), (6.5, 5.5), (-6.5, 5.5), (-6.5, -5.0)], &[(0.0, -1.0), (0.0, 3.5)], &[(-2.25, 1.25), (2.25, 1.25)]];
+                let tip = format!("New folder ({})", crate::cmd::key_text(&Cmd::NewFolder).unwrap_or_default());
+                if arrow(ui, &tip, can_make, &folder).clicked() {
+                    cmds.push(Cmd::NewFolder);
+                }
+            }
             if narrow && field.open {
                 return search::show(ui, pane, field, true, cmds);
             }
@@ -71,8 +83,8 @@ pub fn show(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
     });
 }
 
-/// A button for each view, from the right; the one shown is filled with the accent, as the mode that is on is in
-/// system-settings (`theme-panel`'s `switch`): `accent` is readable on `bg`, so `bg` is on it.
+/// A button for each view, from the right; the one shown is filled as the one of several that is chosen is everywhere
+/// (`marks::chosen`).
 fn views(ui: &mut egui::Ui, pane: &Pane, cmds: &mut Vec<Cmd>) {
     let lines: [&[(f32, f32)]; 3] = [&[(-6.0, -4.5), (6.0, -4.5)], &[(-6.0, 0.0), (6.0, 0.0)], &[(-6.0, 4.5), (6.0, 4.5)]];
     let square = |x: f32, y: f32| [(x, y), (x + 4.5, y), (x + 4.5, y + 4.5), (x, y + 4.5), (x, y)];
@@ -82,11 +94,7 @@ fn views(ui: &mut egui::Ui, pane: &Pane, cmds: &mut Vec<Cmd>) {
     for (to, tip, glyph) in [(View::Columns, "Columns (Ctrl+3)", &columns[..]), (View::List, "List (Ctrl+2)", &lines[..]), (View::Icons, "Icons (Ctrl+1)", &squares[..])] {
         ui.scope(|ui| {
             if pane.view == to {
-                let t = rustop_common::cur();
-                let widgets = &mut ui.visuals_mut().widgets;
-                for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
-                    (state.weak_bg_fill, state.fg_stroke.color) = (t.accent, t.bg);
-                }
+                super::marks::chosen_button(ui);
             }
             // Columns are of folders.
             let enabled = to != View::Columns || pane.place().folder().is_some();
@@ -127,8 +135,16 @@ fn location(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
             });
         };
         // Things can be dropped on each of them.
-        let mut each = |crumb: &egui::Response, folder: &Path| super::drag::offer(&crumb.ctx, crumb.interact_rect, || folder.is_absolute().then(|| super::drag::Target::Crumb(folder.into())));
+        let mut menu = None;
+        let mut each = |crumb: &egui::Response, folder: &Path| {
+            super::drag::offer(&crumb.ctx, crumb.interact_rect, || folder.is_absolute().then(|| super::drag::Target::Crumb(folder.into())));
+            // The place shown has its menu here too, as on the empty space of its view.
+            if crumb.secondary_clicked() && pane.place().folder().is_none_or(|shown| shown == folder) {
+                menu = Some(Cmd::FolderMenu(crumb.rect.left_bottom() + vec2(0.0, 2.0)));
+            }
+        };
         let clicked = ui.scope(|ui| crumbs(ui, &way, Some(&mut opens), &mut each)).inner;
+        cmds.extend(menu);
         cmds.extend(clicked.filter(|path| path.is_absolute()).map(|path| Cmd::Go(Place::Folder(path))));
         let blank = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("blank"), Sense::CLICK);
         if blank.on_hover_cursor(egui::CursorIcon::Text).on_hover_text("Type a path (Ctrl+L)").clicked() {
@@ -137,7 +153,16 @@ fn location(ui: &mut egui::Ui, pane: &Pane, home: &Path, location: &mut Option<P
         return;
     };
     frame::outline(ui);
+    // What is selected of the path is as strong as the rest of it (`marks::strong_selection`).
+    let outline = super::marks::strong_selection(ui);
     let (field, key) = path.show(ui);
+    super::marks::outline_over(ui, &field, outline);
+    // The arrows go through what Tab found: they are the field's own keys, as Tab and Enter are.
+    if field.has_focus() {
+        for (key, by) in [(egui::Key::ArrowDown, 1), (egui::Key::ArrowUp, -1)] {
+            cmds.extend(std::iter::repeat_n(Cmd::Candidate(by), ui.input(|i| i.num_presses(key))));
+        }
+    }
     if ui.data_mut(|d| d.remove_temp(select_id())) == Some(true) {
         files::select_text(ui.ctx(), field.id, 0, path.text.chars().count());
         ui.ctx().request_repaint();
@@ -160,7 +185,7 @@ fn folders(ui: &mut egui::Ui, inside: &FoldersIn, hidden: bool, room: f32, cmds:
     ui.set_width(FOLDERS[0]);
     let all = match &inside.folders {
         None => return drop(ui.colored_label(t.dim, "Reading this folder…")),
-        Some(Err(e)) => return drop(ui.colored_label(t.error, e)),
+        Some(Err(e)) => return drop(ui.colored_label(t.error, crate::names::plain(e))),
         Some(Ok(all)) => all,
     };
     let shown: Vec<&Entry> = all.iter().filter(|e| hidden || !e.hidden).collect();
@@ -205,7 +230,7 @@ fn history(ui: &egui::Ui, button: &egui::Response, places: &[&Place], step: isiz
 fn entry(ui: &mut egui::Ui, name: &str, within: Option<&str>) -> egui::Response {
     ui.set_max_width(WIDEST);
     let t = rustop_common::cur();
-    let one_line = |text: &str| text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    let one_line = |text: &str| crate::names::one_line(text.as_ref());
     let font = egui::TextStyle::Button.resolve(ui.style());
     let mut line = egui::text::LayoutJob::default();
     line.append(&one_line(name), 0.0, egui::TextFormat::simple(font.clone(), t.text));

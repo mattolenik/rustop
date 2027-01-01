@@ -1,6 +1,8 @@
 //! The threads that read the disk for the window, so that the UI never waits. A mount that hangs may take
 //! for ever to answer: whatever names a folder or a file that can be on one is asked `Apart`, on a thread of its own,
-//! so that it holds up nothing else; and never more than so many at once.
+//! so that it holds up nothing else; and never more than so many at once. A place that gave no answer is asked again
+//! only after a while, and each time after twice as long: it may be mounted anew by then, and the thread that hung is
+//! never heard of again.
 
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
@@ -10,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use eframe::egui;
 use rustop_common::icons;
@@ -28,6 +30,7 @@ use crate::place::{Place, nearest_existing};
 use crate::recent;
 use crate::rename;
 use crate::trash;
+use crate::ui::SILENT;
 use crate::volumes;
 use crate::clipboard::still_there;
 #[cfg(not(test))]
@@ -89,6 +92,14 @@ pub enum Req {
     NewWindow(Option<PathBuf>),
     /// What a drop from this folder into that one would meet. No folder: the things dragged are of several, or not known yet.
     Landing(Option<PathBuf>, PathBuf),
+    /// The type that each of these files is opened by.
+    Types(Vec<PathBuf>),
+    /// The free and the total bytes of the volume a path is on.
+    Space(PathBuf),
+    /// Which of these, dropped on the bookmarks, are folders.
+    AreFolders(Vec<PathBuf>),
+    /// Watch a folder with this inotify descriptor: the watcher's own (`watch::Watcher`), which is told the answer.
+    Watch(i32, PathBuf),
 }
 
 /// The files on the clipboard, if there are any, and whether they were cut.
@@ -115,7 +126,7 @@ pub enum Edit {
     Rename(PathBuf, String),
     /// To this place among them.
     Move(PathBuf, usize),
-    /// Those of these that are folders.
+    /// These, which are folders (`Req::AreFolders`).
     AddFolders(Vec<PathBuf>),
 }
 
@@ -162,6 +173,11 @@ pub enum Reply {
     Shown(Request, request::Found),
     /// For the two folders asked about.
     Landing(Option<PathBuf>, PathBuf, Landing),
+    /// For the files asked about, each one's type or why it cannot be opened.
+    Types(Vec<PathBuf>, Vec<Result<String, String>>),
+    Space(PathBuf, Option<(u64, u64)>),
+    /// Of what was asked about, the folders.
+    AreFolders(Vec<PathBuf>),
 }
 
 /// What the disk has against new names: those that something else has, and the items that are not there any more.
@@ -184,11 +200,7 @@ pub struct Landing {
 fn landing(from: Option<&Path>, to: &Path) -> Landing {
     use std::os::unix::fs::MetadataExt;
     let device = |path: &Path| path.metadata().ok().map(|m| m.dev());
-    let writable = std::ffi::CString::new(to.as_os_str().as_bytes()).is_ok_and(|to| {
-        // SAFETY: the path ends in a zero.
-        unsafe { libc::access(to.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
-    });
-    Landing { same_fs: from.and_then(device).is_some_and(|from| Some(from) == device(to)), writable }
+    Landing { same_fs: from.and_then(device).is_some_and(|from| Some(from) == device(to)), writable: crate::ops::copy::writable(to) }
 }
 
 /// One of the two things of a conflict.
@@ -288,7 +300,7 @@ impl Requests {
             self.send(Req::Uncount(*pane));
         }
         let to = match &req {
-            Req::List(..) | Req::Complete(_) | Req::Find { .. } | Req::Locate(_) | Req::Folders(_) | Req::Preview(_) | Req::Sides(..) | Req::Names(..) | Req::Show(_) | Req::Landing(..) => return Apart::ask(&self.apart, req),
+            Req::List(..) | Req::Complete(_) | Req::Find { .. } | Req::Locate(_) | Req::Folders(_) | Req::Preview(_) | Req::Sides(..) | Req::Names(..) | Req::Show(_) | Req::Landing(..) | Req::Types(_) | Req::Space(_) | Req::AreFolders(_) | Req::Watch(..) => return Apart::ask(&self.apart, req),
             Req::Count(..) | Req::Uncount(_) => &self.counts,
             Req::InTrash | Req::ToEmpty => &self.trash,
             Req::Describe(_) | Req::Icon(..) | Req::NewWindow(_) => &self.types,
@@ -300,11 +312,17 @@ impl Requests {
         let _ = to.send(req);
     }
 
+    /// How many of what is asked apart have not answered.
+    #[cfg(test)]
+    pub fn unanswered(&self) -> usize {
+        self.apart.running()
+    }
+
     /// Whether a place is not even asked, since as many others as are asked at once give no answer.
     pub fn crowded_out(&self, place: &Place) -> bool {
         let of = |req: &Req| matches!(req, Req::List(_, other, _) if other == place);
         let asked = self.apart.asked();
-        asked.waiting.iter().any(of) && !asked.running.iter().any(of)
+        asked.waiting.iter().any(of) && !asked.running.iter().any(|(req, _)| of(req))
     }
 }
 
@@ -312,21 +330,22 @@ impl Requests {
 /// that hang the others wait as long as they do, and what they are for says that it has no answer.
 pub const AT_ONCE: usize = if cfg!(test) { 3 } else { 16 };
 
-/// Of the paths that Tab completes one is asked about at a time, and the last of the others waits.
+/// Of the paths that Tab completes three are asked about at a time, so that one under a path that hangs does not end
+/// completing; and the last of the others waits.
 fn at_once(req: &Req) -> usize {
-    if matches!(req, Req::Complete(_)) { 1 } else { AT_ONCE }
+    if matches!(req, Req::Complete(_)) { AT_ONCE.min(3) } else { AT_ONCE }
 }
 
 /// Answers each request on a thread of its own.
-struct Apart {
+pub(crate) struct Apart {
     asked: Mutex<Asked>,
     answer: Box<dyn Fn(Req) + Send + Sync>,
 }
 
 #[derive(Default)]
 struct Asked {
-    /// Those with a thread that has not answered.
-    running: Vec<Req>,
+    /// Those with a thread that has not answered, and since when.
+    running: Vec<(Req, Instant)>,
     waiting: Vec<Req>,
 }
 
@@ -341,7 +360,8 @@ fn same(a: &Req, b: &Req) -> bool {
 fn outdated(old: &Req, new: &Req) -> bool {
     match (old, new) {
         (Req::List(a, ..), Req::List(b, ..)) => a == b,
-        (Req::Locate(_) | Req::Show(_) | Req::Landing(..), _) => same(old, new),
+        // Each of these is wanted, whatever is asked after it.
+        (Req::Locate(_) | Req::Show(_) | Req::Landing(..) | Req::Types(_) | Req::Space(_) | Req::AreFolders(_) | Req::Watch(..), _) => same(old, new),
         _ => discriminant(old) == discriminant(new),
     }
 }
@@ -352,37 +372,57 @@ impl Asked {
         self.waiting.push(req);
     }
 
-    /// The next one to be answered. While a place is still being read, a newer request for it waits, and gives no other thread to a
-    /// mount that hangs.
-    fn next(&mut self) -> Option<Req> {
-        let ready = |req: &Req| !self.running.iter().any(|other| same(other, req)) && self.running.iter().filter(|other| discriminant(*other) == discriminant(req)).count() < at_once(req);
+    /// The next one to be answered, and when it began. While a place is still being read, a newer request for it
+    /// waits, and gives no other thread to a mount that hangs: until the reading is `SILENT` old, when it is given up
+    /// for a thread that will never answer; the third for a place waits twice as long after the second, and so on. The
+    /// threads given up still count among those of their kind.
+    fn next(&mut self) -> Option<(Req, Instant)> {
+        let ready = |req: &Req| {
+            let reading = self.running.iter().filter(|(other, _)| same(other, req));
+            let (threads, last) = reading.fold((0u32, None), |(threads, last): (u32, Option<Instant>), (_, since)| (threads + 1, last.max(Some(*since))));
+            let given_up = last.is_none_or(|last| last.elapsed() >= SILENT.saturating_mul(1 << threads.saturating_sub(1).min(16)));
+            given_up && self.running.iter().filter(|(other, _)| discriminant(other) == discriminant(req)).count() < at_once(req)
+        };
         let req = self.waiting.remove(self.waiting.iter().position(ready)?);
         self.waiting.retain(|other| !same(other, &req));
-        self.running.push(req.clone());
-        Some(req)
+        let now = Instant::now();
+        self.running.push((req.clone(), now));
+        Some((req, now))
     }
 
-    fn done(&mut self, req: &Req) {
-        self.running.retain(|other| other != req);
+    /// The one that began then has answered.
+    fn done(&mut self, req: &Req, began: Instant) {
+        self.running.retain(|(other, since)| other != req || *since != began);
     }
 }
 
 impl Apart {
+    /// `answer` is called on a thread of its own for each request.
+    pub(crate) fn new(answer: impl Fn(Req) + Send + Sync + 'static) -> Arc<Apart> {
+        Arc::new(Apart { asked: Mutex::default(), answer: Box::new(answer) })
+    }
+
     fn asked(&self) -> MutexGuard<'_, Asked> {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn ask(self: &Arc<Apart>, req: Req) {
+    pub(crate) fn ask(self: &Arc<Apart>, req: Req) {
         self.asked().add(req);
         self.begin();
     }
 
+    /// How many have not answered.
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> usize {
+        self.asked().running.len()
+    }
+
     fn begin(self: &Arc<Apart>) {
-        while let Some(req) = { self.asked().next() } {
+        while let Some((req, began)) = { self.asked().next() } {
             let apart = self.clone();
             std::thread::spawn(move || {
                 (apart.answer)(req.clone());
-                apart.asked().done(&req);
+                apart.asked().done(&req, began);
                 apart.begin();
             });
         }
@@ -412,10 +452,10 @@ pub(crate) fn start(ctx: egui::Context, roots: Roots, answer: fn(Req, &Roots) ->
         requests
     };
     let (first, became, counts, trash, types, clipboard) = (thread(), thread(), thread(), thread(), thread(), thread());
-    let apart = Apart { asked: Mutex::default(), answer: Box::new(move |req| {
+    let apart = Apart::new(move |req| {
         reply(req);
-    }) };
-    (Requests { first, became, counts, trash, types, clipboard, apart: Arc::new(apart) }, replies)
+    });
+    (Requests { first, became, counts, trash, types, clipboard, apart }, replies)
 }
 
 /// Answers until the window is gone.
@@ -452,8 +492,14 @@ fn no_answer(req: Req) -> Vec<Reply> {
         Req::Names(sheet, _) => Reply::Names(sheet, Err(Unfit { error: Some(why()), ..Unfit::default() })),
         Req::Show(request) => Reply::Shown(request, request::Found { news: Some(why()), ..Default::default() }),
         Req::Landing(from, to) => Reply::Landing(from, to, Landing { same_fs: false, writable: false }),
+        Req::Types(files) => {
+            let types = files.iter().map(|_| Err(why())).collect();
+            Reply::Types(files, types)
+        }
+        Req::Space(path) => Reply::Space(path, None),
+        Req::AreFolders(_) => Reply::AreFolders(Vec::new()),
         // Nobody waits for these, or what they are of is asked about again.
-        Req::Count(..) | Req::Uncount(_) | Req::Describe(_) | Req::Sidebar | Req::Templates | Req::Clipboard | Req::InTrash | Req::Became(_) => return Vec::new(),
+        Req::Watch(..) | Req::Count(..) | Req::Uncount(_) | Req::Describe(_) | Req::Sidebar | Req::Templates | Req::Clipboard | Req::InTrash | Req::Became(_) => return Vec::new(),
         Req::Bookmarks(_) | Req::Hold(..) | Req::HoldText(_) | Req::Release(_) | Req::ToEmpty | Req::NewWindow(_) => Reply::Failed(why()),
     }]
 }
@@ -539,7 +585,8 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
                         _ => text.into(),
                     }
                 }),
-                Edit::AddFolders(paths) => edit_bookmarks(&file, |text| paths.iter().filter(|path| path.is_dir()).fold(text.to_owned(), |text, folder| places::add_bookmark(&text, folder))),
+                // (Whether they are folders was looked at before, apart: this thread reads the sidebar too.)
+                Edit::AddFolders(folders) => edit_bookmarks(&file, |text| folders.iter().fold(text.to_owned(), |text, folder| places::add_bookmark(&text, folder))),
             };
             done.err().map(Reply::Failed).into_iter().chain([Reply::Sidebar(sidebar(roots))]).collect()
         }
@@ -620,6 +667,17 @@ pub(crate) fn answer(req: Req, roots: &Roots) -> Vec<Reply> {
             let met = landing(from.as_deref(), &to);
             vec![Reply::Landing(from, to, met)]
         }
+        Req::Types(files) => {
+            let types = files.iter().map(|file| mime::to_open(file)).collect();
+            vec![Reply::Types(files, types)]
+        }
+        Req::Space(path) => {
+            let space = volumes::free(&path);
+            vec![Reply::Space(path, space)]
+        }
+        Req::AreFolders(paths) => vec![Reply::AreFolders(paths.into_iter().filter(|path| path.is_dir()).collect())],
+        // The watcher answers these itself.
+        Req::Watch(..) => Vec::new(),
     }
 }
 
@@ -684,25 +742,33 @@ mod tests {
     fn one_listing_a_place_and_so_many_at_once() {
         let complete = |text: &str| Req::Complete(text.into());
         let mut asked = Asked::default();
-        let begun = |asked: &mut Asked| std::iter::from_fn(|| asked.next()).collect::<Vec<_>>();
+        let begun = |asked: &mut Asked| std::iter::from_fn(|| asked.next()).map(|(req, _)| req).collect::<Vec<_>>();
+        let done = |asked: &mut Asked, req: Req| {
+            let began = asked.running.iter().find(|(other, _)| *other == req).unwrap().1;
+            asked.done(&req, began);
+        };
         // Two that show one folder need it listed once; another pane's are its own.
         [list(1, "/a"), list(2, "/b"), list(1, "/c"), list(3, "/b")].into_iter().for_each(|req| asked.add(req));
         assert_eq!(begun(&mut asked), [list(2, "/b"), list(1, "/c")]);
         // Asked for again while it is read: once more after that, and no second thread meanwhile.
         [list(2, "/b"), list(4, "/b")].into_iter().for_each(|req| asked.add(req));
         assert_eq!(begun(&mut asked), []);
-        asked.done(&list(2, "/b"));
+        done(&mut asked, list(2, "/b"));
         assert_eq!(begun(&mut asked), [list(2, "/b")]);
         // So many and no more, until one is done; a kind has its own number. The last asked of a pane is the one that waits.
         [list(5, "/d"), list(6, "/e"), list(6, "/f"), complete("/x")].into_iter().for_each(|req| asked.add(req));
         assert_eq!(begun(&mut asked), [list(5, "/d"), complete("/x")]);
-        asked.done(&list(1, "/c"));
+        done(&mut asked, list(1, "/c"));
         assert_eq!(begun(&mut asked), [list(6, "/f")]);
-        // Of what is typed one at a time, and then the last.
-        [complete("/xy"), complete("/xyz")].into_iter().for_each(|req| asked.add(req));
+        // Of what is typed three at a time, and then the last.
+        for text in ["/xy", "/xyz"] {
+            asked.add(complete(text));
+            assert_eq!(begun(&mut asked), [complete(text)]);
+        }
+        [complete("/xyz1"), complete("/xyz12")].into_iter().for_each(|req| asked.add(req));
         assert_eq!(begun(&mut asked), []);
-        asked.done(&complete("/x"));
-        assert_eq!(begun(&mut asked), [complete("/xyz")]);
+        done(&mut asked, complete("/x"));
+        assert_eq!(begun(&mut asked), [complete("/xyz12")]);
         // Every path given at launch is looked at.
         [Req::Locate("/p".into()), Req::Locate("/q".into())].into_iter().for_each(|req| asked.add(req));
         assert_eq!(begun(&mut asked).len(), 2);
@@ -753,7 +819,7 @@ mod tests {
         requests.send(Req::Sidebar);
         assert!(matches!(next(), Reply::Sidebar(_)));
         for req in all("/ok") {
-            let answered = matches!(req, Req::List(..) | Req::Landing(..) | Req::Show(_) | Req::Preview(_));
+            let answered = matches!(req, Req::List(..) | Req::Landing(..) | Req::Show(_) | Req::Preview(_) | Req::Complete(_));
             requests.send(req);
             if answered {
                 next();
@@ -761,9 +827,51 @@ mod tests {
         }
         // Again and again the same folder: it has one thread, and the others are free for the rest.
         (0..50).for_each(|pane| requests.send(Req::List(pane, Place::Folder("/hangs/a".into()), BY_NAME)));
-        assert_eq!(requests.apart.asked().running.iter().filter(|req| matches!(req, Req::List(..))).count(), 1);
+        assert_eq!(requests.apart.asked().running.iter().filter(|(req, _)| matches!(req, Req::List(..))).count(), 1);
         requests.send(list(99, "/c"));
         assert!(matches!(next(), Reply::Listed(..)));
+    }
+
+    #[test]
+    fn a_place_whose_reading_hung_is_read_again_once_that_is_long_ago() {
+        // As a mount that hung when `/nas` was first read, and answers again after it was mounted anew.
+        static HEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn nas(req: Req, roots: &Roots) -> Vec<Reply> {
+            while format!("{req:?}").contains("/nas") && !HEALED.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::park();
+            }
+            hangs(req, roots)
+        }
+        let (requests, replies) = start(egui::Context::default(), nowhere(), nas);
+        requests.send(list(1, "/nas"));
+        std::thread::sleep(Duration::from_millis(50));
+        HEALED.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Asked again at once, it waits for the reading that is under way: no second thread for a mount that may hang.
+        requests.send(list(1, "/nas"));
+        assert!(replies.recv_timeout(Duration::from_millis(200)).is_err());
+        // Long after, that one is given up, and it is read again.
+        requests.apart.asked().running.iter_mut().for_each(|(_, since)| *since = since.checked_sub(SILENT).unwrap());
+        requests.send(list(1, "/nas"));
+        assert!(matches!(replies.recv_timeout(Duration::from_secs(10)), Ok(Reply::Listed(place, ..)) if place == Place::Folder("/nas".into())));
+        // The thread that hangs still counts among those of its kind; and each further one for the place waits twice as long.
+        let mut asked = Asked::default();
+        let begun = |asked: &mut Asked| std::iter::from_fn(|| asked.next()).map(|(req, _)| req).collect::<Vec<_>>();
+        let older = |asked: &mut Asked, by: Duration| asked.running.iter_mut().for_each(|(_, since)| *since = since.checked_sub(by).unwrap());
+        asked.add(list(1, "/nas"));
+        assert_eq!(begun(&mut asked), [list(1, "/nas")]);
+        older(&mut asked, SILENT);
+        asked.add(list(1, "/nas"));
+        assert_eq!(begun(&mut asked), [list(1, "/nas")]);
+        asked.add(list(1, "/nas"));
+        older(&mut asked, SILENT);
+        assert_eq!(begun(&mut asked), []);
+        older(&mut asked, SILENT);
+        assert_eq!(begun(&mut asked), [list(1, "/nas")]);
+        assert_eq!(asked.running.len(), 3);
+        // One that answers takes only itself off.
+        let last = asked.running[2].1;
+        asked.done(&list(1, "/nas"), last);
+        assert_eq!(asked.running.len(), 2);
     }
 
     #[test]
@@ -911,7 +1019,9 @@ mod tests {
         assert_eq!(edit(Edit::Remove("/x".into())), "z Why");
         assert_eq!(std::fs::read_to_string(dir.join("config/gtk-3.0/bookmarks")).unwrap(), "file:///z\nfile:///y Why\n");
         // Of what was dropped on them, the folders.
-        assert_eq!(edit(Edit::AddFolders(vec![dir.join("a"), dir.join("sub"), dir.join("missing"), "/z".into()])), "z Why sub");
+        let Reply::AreFolders(folders) = ask(Req::AreFolders(vec![dir.join("a"), dir.join("sub"), dir.join("missing"), "/".into()])) else { panic!("no folders") };
+        assert_eq!(folders, [dir.join("sub"), PathBuf::from("/")]);
+        assert_eq!(edit(Edit::AddFolders(vec![dir.join("sub"), "/z".into()])), "z Why sub");
         edit(Edit::Remove(dir.join("sub")));
 
         // What a drop into a folder meets: its own file system or another, and whether it can be written to.

@@ -5,7 +5,8 @@ use std::time::SystemTime;
 
 use eframe::egui::{self, Label, RichText, ScrollArea, UiBuilder, Vec2, vec2};
 use rustop_common::cur;
-use rustop_common::dialog::files::{bytes_text, date_text, items_text, unix_seconds};
+use crate::names::items as items_text;
+use rustop_common::dialog::files::{bytes_text, date_text, unix_seconds};
 use rustop_common::dialog::frame::Icon;
 use rustop_common::dialog::progress;
 
@@ -192,6 +193,7 @@ pub fn show(ui: &mut egui::Ui, of: &mut Properties, icons: &mut Icons, ready: bo
     let most = (ui.ctx().content_rect().height() - REST).max(60.0);
     // While Change…'s menu is open the keys are its own: the arrows go through it, and Escape closes it and no more.
     let menu = egui::Popup::is_any_open(ui.ctx());
+    menu::beside_handle(ui);
     let scrolled = ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
         if !menu {
             super::arrows(ui);
@@ -354,9 +356,7 @@ fn permissions(ui: &mut egui::Ui, of: &mut Properties, ready: bool) {
                         Some(on) => egui::WidgetInfo::selected(egui::Role::CheckBox, response.enabled(), on, &label),
                         None => egui::WidgetInfo::labeled(egui::Role::CheckBox, response.enabled(), &label),
                     });
-                    if response.gained_focus() {
-                        response.scroll_to_me(None);
-                    }
+                    menu::into_view(ui, &response);
                     if response.clicked() && ready && of.read {
                         // Back at what they all have, or once round (mixed, set, cleared, mixed): left as each has it.
                         let back = was == Some(on) || (now == Some(false) && was.is_none());
@@ -370,7 +370,7 @@ fn permissions(ui: &mut egui::Ui, of: &mut Properties, ready: bool) {
     if let Some(why) = fixed {
         super::note(ui, why, t.subtle);
     } else if links > 0 {
-        super::note(ui, &format!("Without {links} of them: a link has no permissions of its own."), t.subtle);
+        super::note(ui, &if links == 1 { "A link has no permissions of its own: 1 is left out.".into() } else { format!("Links have no permissions of their own: {links} are left out.") }, t.subtle);
     }
 }
 

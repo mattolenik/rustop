@@ -4,7 +4,8 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Event, FontId, Key, Label, Layout, Modifiers, Rect, RichText, ScrollArea, Stroke, Vec2, vec2};
-use rustop_common::dialog::files::{bytes_text, items_text, part};
+use crate::names::items as items_text;
+use rustop_common::dialog::files::{bytes_text, part};
 use rustop_common::dialog::picture::{fit, is_svg};
 use rustop_common::{MARGIN, WINDOW_BUTTON, close_button, cur};
 
@@ -63,7 +64,7 @@ impl QuickLook {
 pub(super) fn sum_lines(sum: &Sum) -> Vec<String> {
     // Without a folder in it, what is in it is all there is; else the count says which of the two it is.
     let deep = sum.items.is_none_or(|items| items != sum.all);
-    let mut lines: Vec<String> = sum.items.map(|items| if deep { format!("{} here, {} with what is inside", items_text(items), sum.all) } else { items_text(items) }).into_iter().collect();
+    let mut lines: Vec<String> = sum.items.map(|items| if deep { format!("{} here, {} with what is inside", items_text(items), crate::names::count(sum.all)) } else { items_text(items) }).into_iter().collect();
     if sum.items.is_some() || !sum.done {
         // Of several things there is no "here".
         let all = if deep && sum.items.is_none() { format!(" in {}", items_text(sum.all)) } else { String::new() };
@@ -72,8 +73,8 @@ pub(super) fn sum_lines(sum: &Sum) -> Vec<String> {
     match sum.left_out {
         0 => {}
         _ if sum.items.is_none() => lines.push("It can't be read".into()),
-        1 => lines.push("Without 1 folder that can't be read or is another volume".into()),
-        n => lines.push(format!("Without {n} folders that can't be read or are other volumes")),
+        1 => lines.push("1 folder could not be read and is not counted".into()),
+        n => lines.push(format!("{} folders could not be read and are not counted", crate::names::count(n))),
     }
     lines
 }
@@ -226,8 +227,13 @@ impl App {
             }
             Some(Look::Folder(_)) => facts(ui, &e, &name, &lines, None, &mut self.icons),
             Some(Look::Nothing(why)) => {
-                if !self.icons.thumbnail_of(ui, &e, body, Size::XXLarge.pixels()) {
+                // A video's thumbnail is one frame of it, which is said under it: nothing plays here.
+                let still = mime::of(&e).starts_with("video/");
+                let room = if still { body.with_max_y(body.bottom() - 22.0) } else { body };
+                if !self.icons.thumbnail_of(ui, &e, room, Size::XXLarge.pixels()) {
                     facts(ui, &e, &name, &lines, why.as_deref(), &mut self.icons);
+                } else if still {
+                    ui.painter().text(body.center_bottom(), egui::Align2::CENTER_BOTTOM, "A frame of the video", FontId::proportional(12.0), t.dim);
                 }
             }
             // Its icon from the first frame, in place of an empty window: the picture or the text takes its place.
@@ -307,7 +313,7 @@ mod tests {
         let sum = |items, all, bytes, left_out, done| sum_lines(&Sum { items, all, bytes, left_out, done }).join(" | ");
         assert_eq!(sum(None, 40, 1000, 0, false), "1 kB in 40 items, still counting…");
         assert_eq!(sum(Some(3), 40, 1000, 0, false), "3 items here, 40 with what is inside | 1 kB, still counting…");
-        assert_eq!(sum(Some(3), 60, 2000, 1, true), "3 items here, 60 with what is inside | 2 kB | Without 1 folder that can't be read or is another volume");
+        assert_eq!(sum(Some(3), 60, 2000, 1, true), "3 items here, 60 with what is inside | 2 kB | 1 folder could not be read and is not counted");
         assert_eq!(sum(Some(1), 1, 2000, 0, true), "1 item | 2 kB");
         assert_eq!(sum(None, 0, 0, 1, true), "It can't be read");
     }
