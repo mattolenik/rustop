@@ -61,6 +61,9 @@ These are facts about Fastmail and vdirsyncer that the design rests on.
 | M7 | An edit to an event still in the marker-only state (M2) is lost: conflict, server wins. |
 | M8 | Files fantical writes end lines with CRLF; files vdirsyncer pulls from Fastmail end them with LF. Long lines are folded (a continuation line starts with a space), the marker line among them. |
 | M9 | Real data: every reminder is `ACTION:DISPLAY`. Triggers are negative durations in many spellings (`-PT120M`, `-PT2H`, `-P1D`, `-P1W`, `-P6DT15H`, `-PT7H10M`). All-day events carry triggers counted back from midnight (`-PT430M` is 16:50 the day before). Blocks also hold `DESCRIPTION`, and sometimes `UID`, `X-WR-ALARMUID`, `ACKNOWLEDGED`, `X-JMAP-ID`, `X-APPLE-DEFAULT-ALARM`. Most events have three reminders; 27 files have reminders inside a moved occurrence (`RECURRENCE-ID`). |
+| M10 | (2027-01-01, the finished code through vdirsyncer.) Two removals and one addition, 0.5 s apart with their syncs overlapping, on an event with defaults: all three stuck. |
+| M11 | The same on a weekly series with a moved occurrence, both blocks on defaults: the server gives each block the defaults and its own marker; the three edits to the series stuck and the moved occurrence kept its three reminders. |
+| M12 | On a calendar without defaults ("House Stuff") the marker-only upload comes back with the marker `FALSE` and no reminders, so the event does not stay in the waiting state. |
 
 ## Approaches
 
@@ -263,14 +266,8 @@ reminders can be changed here; …".
    invitation (12 of the 13 real events on defaults have attendees). M5 covers
    fantical-made events only. Checked on the first such real event Matt edits: the card
    after the next sync must still lack the removed reminder.
-3. **A calendar with no default reminders.** What Fastmail returns for a marker-only
-   upload there was not measured. If its line came back without `X-JMAP-ATAG`, such an
-   event would read "arriving with the next sync" for good; the builder checks this on
-   a writable calendar other than "Matt Olenik", with Matt's leave, since the others
-   may be shared.
-4. **A series with a moved occurrence, on defaults.** Upload one, pull it back, see
-   which blocks carry the marker, remove a reminder from the main block and add one
-   straight after (the M4/M5 sequence): both must stick.
+3. **A calendar with no default reminders.** Done 2027-01-01: M12.
+4. **A series with a moved occurrence, on defaults.** Done 2027-01-01: M11.
 
 ## Left to the builder
 
