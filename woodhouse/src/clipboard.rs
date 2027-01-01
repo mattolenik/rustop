@@ -76,14 +76,7 @@ pub struct Store {
     _lock: Option<File>,
 }
 
-/// Width and height from a PNG's IHDR chunk.
-pub fn png_size(b: &[u8]) -> Option<(u32, u32)> {
-    if b.len() < 24 || &b[..8] != b"\x89PNG\r\n\x1a\n" || &b[12..16] != b"IHDR" {
-        return None;
-    }
-    let n = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap_or_default());
-    Some((n(16), n(20)))
-}
+pub use rustop_common::icons::png_size;
 
 fn preview(t: &str) -> String {
     let mut out = String::new();

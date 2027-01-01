@@ -151,13 +151,30 @@ fn find(name: &str, roots: &[PathBuf], themes: &[&str], size: u32, context: Cont
 /// The largest file that is read as a picture.
 pub const LARGEST: u64 = 64 << 20;
 
+/// The most pixels a side of a PNG that is decoded as an icon.
+pub const WIDEST: u32 = 4096;
+
+/// Width and height from a PNG's IHDR chunk.
+pub fn png_size(b: &[u8]) -> Option<(u32, u32)> {
+    if b.len() < 24 || &b[..8] != b"\x89PNG\r\n\x1a\n" || &b[12..16] != b"IHDR" {
+        return None;
+    }
+    let n = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap_or_default());
+    Some((n(16), n(20)))
+}
+
 /// Rasterise an SVG or PNG into a `size`x`size` image, scaled to fit. Only a plain file of a sane size: the path can
-/// be one that a desktop file or another program names, and a pipe never answers.
+/// be one that a desktop file or another program names, and a pipe never answers. A PNG of at most `WIDEST` a side:
+/// it is decoded whole, at the size its first bytes claim, and memory that is not to be had ends the program.
 pub fn load(path: &Path, size: u32) -> Option<ColorImage> {
     fs::metadata(path).ok().filter(|file| file.is_file() && file.len() <= LARGEST)?;
     let data = fs::read(path).ok()?;
     let mut out = Pixmap::new(size, size)?;
     let src = if path.extension().is_some_and(|e| e == "svg") {
+        // Packed (svgz), usvg would unpack it to whatever size: megabytes become gigabytes. No icon is packed.
+        if data.starts_with(&[0x1f, 0x8b]) {
+            return None;
+        }
         // A file that the picture names (`<image href="/dev/zero">`) is not read: it could be a pipe, or anything of
         // any size, and looking at a picture is not to read what it says. One that is in it (`data:`) is drawn.
         let mut options = resvg::usvg::Options::default();
@@ -170,6 +187,7 @@ pub fn load(path: &Path, size: u32) -> Option<ColorImage> {
         resvg::render(&tree, Transform::from_scale(k, k).post_translate(dx, dy), &mut p.as_mut());
         p
     } else {
+        png_size(&data).filter(|(w, h)| *w <= WIDEST && *h <= WIDEST)?;
         let png = Pixmap::decode_png(&data).ok()?;
         let k = (size as f32 / png.width() as f32).min(size as f32 / png.height() as f32);
         let (w, h) = (png.width() as f32 * k, png.height() as f32 * k);
@@ -337,6 +355,52 @@ mod tests {
         let p = t.0.join("a.svg");
         fs::write(&p, SVG).unwrap();
         assert_eq!(load(&p, 24).unwrap().resolution(), [24, 24]);
+    }
+
+    /// The checksum of a PNG's chunk and of a gzip's data.
+    fn crc(bytes: &[u8]) -> u32 {
+        let step = |crc: u32, _| (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+        !bytes.iter().fold(!0, |crc, byte| (0..8).fold(crc ^ u32::from(*byte), step))
+    }
+
+    /// Bytes as deflate has them when nothing is packed.
+    fn stored(raw: &[u8]) -> Vec<u8> {
+        let len = u16::try_from(raw.len()).unwrap();
+        [&[1][..], &len.to_le_bytes(), &(!len).to_le_bytes(), raw].concat()
+    }
+
+    /// A black PNG that says it is `w` by `h`, with so many `rows` of pixels in it.
+    fn png(w: u32, h: u32, rows: u32) -> Vec<u8> {
+        let chunk = |kind: &[u8; 4], data: &[u8]| {
+            let body = [kind, data].concat();
+            [&(data.len() as u32).to_be_bytes()[..], &body, &crc(&body).to_be_bytes()].concat()
+        };
+        let raw = vec![0; (rows * (w + 1)) as usize];
+        // (Of zeros, zlib's own checksum is how many there are, above a one.)
+        let packed = [&[0x78, 1][..], &stored(&raw), &((raw.len() as u32) << 16 | 1).to_be_bytes()].concat();
+        let head = [&w.to_be_bytes()[..], &h.to_be_bytes(), &[8, 0, 0, 0, 0]].concat();
+        [b"\x89PNG\r\n\x1a\n".to_vec(), chunk(b"IHDR", &head), chunk(b"IDAT", &packed), chunk(b"IEND", &[])].concat()
+    }
+
+    #[test]
+    fn a_png_is_decoded_only_at_an_icon_s_size() {
+        let t = tree("claims");
+        let path = t.0.join("a.png");
+        for (w, h, rows, loads) in [(4096, 1, 1, true), (4097, 1, 1, false), (1, 4097, 4097, false), (200_000, 200_000, 0, false)] {
+            fs::write(&path, png(w, h, rows)).unwrap();
+            assert_eq!(load(&path, 8).is_some(), loads, "{w} by {h}");
+        }
+    }
+
+    #[test]
+    fn a_packed_svg_is_not_unpacked() {
+        let t = tree("gzip");
+        let path = t.0.join("a.svg");
+        // As `gzip` writes it: usvg would unpack it, to whatever size.
+        let packed = [&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3][..], &stored(SVG.as_bytes()), &crc(SVG.as_bytes()).to_le_bytes(), &(SVG.len() as u32).to_le_bytes()].concat();
+        assert!(resvg::usvg::Tree::from_data(&packed, &resvg::usvg::Options::default()).is_ok(), "the test's own packing");
+        fs::write(&path, packed).unwrap();
+        assert!(load(&path, 8).is_none());
     }
 
     /// `load` on a thread: what would never come back fails the test instead of holding it.

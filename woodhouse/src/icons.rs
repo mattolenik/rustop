@@ -6,23 +6,10 @@ use resvg::tiny_skia::{Pixmap, PixmapPaint, Transform};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 
-/// Icons are tiny; refuse huge files and PNGs that would decode to a huge bitmap.
-fn icon_ok(len: u64, head: &[u8]) -> bool {
-    len <= 4 << 20 && crate::clipboard::png_size(head).is_none_or(|(w, h)| w <= 4096 && h <= 4096)
-}
-
-/// Rasterise an SVG or PNG into a `size`x`size` image, scaled to fit.
-pub fn load(path: &Path, size: u32) -> Option<ColorImage> {
-    let mut head = [0u8; 24];
-    let n = std::io::Read::read(&mut fs::File::open(path).ok()?, &mut head).ok()?;
-    if !icon_ok(fs::metadata(path).ok()?.len(), &head[..n]) {
-        return None;
-    }
-    rustop_common::icons::load(path, size)
-}
+pub use rustop_common::icons::load;
 
 /// A PNG scaled down (never up) to fit `max_w`x`max_h`, aspect kept. Decodes: not on the event loop.
 pub fn decode_fit(data: &[u8], max_w: u32, max_h: u32) -> Option<ColorImage> {
@@ -149,20 +136,6 @@ mod tests {
         let t = tree("png");
         let img = load(&t.0.join("icons/hicolor/48x48/apps/firefox.png"), 24).unwrap();
         assert_eq!(img.resolution(), [24, 24]);
-    }
-
-    #[test]
-    fn icon_ok_caps_size_and_png_dimensions() {
-        let head = |w: u32, h: u32| {
-            let mut v = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-            v.extend(w.to_be_bytes());
-            v.extend(h.to_be_bytes());
-            v
-        };
-        assert!(!icon_ok(5 << 20, b""));
-        assert!(!icon_ok(1000, &head(100000, 100000)));
-        assert!(icon_ok(1000, &head(256, 256)));
-        assert!(icon_ok(1000, b"<svg"));
     }
 
     #[test]
