@@ -18,6 +18,8 @@ use crate::args;
 /// How long the child may take, as a thumbnailer may, and how much memory it may have.
 pub const LIMIT: Duration = Duration::from_secs(10);
 const MEMORY: u64 = 1 << 30;
+/// The most pixels a side that an SVG is drawn at: its pixels, three times over, are well within that memory.
+const WIDEST: u32 = 4096;
 
 /// The child's whole work: `path` drawn into a square of `side` pixels, as its side and then its pixels.
 pub fn draw(path: &Path, side: u32) -> ! {
@@ -41,7 +43,7 @@ pub fn load(path: &Path, side: u32) -> Result<ColorImage, String> {
     if !picture::is_svg(path) {
         return picture::load(path, side);
     }
-    drawn(path, side.min(icons::WIDEST)).ok_or_else(|| format!("{}: it can't be drawn as an svg picture", path.display()))
+    drawn(path, side.min(WIDEST)).ok_or_else(|| format!("{}: it can't be drawn as an svg picture", path.display()))
 }
 
 /// None if the child fails, is ended by one of its limits, or says anything but a picture of that size.

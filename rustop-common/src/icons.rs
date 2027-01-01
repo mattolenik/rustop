@@ -151,8 +151,9 @@ fn find(name: &str, roots: &[PathBuf], themes: &[&str], size: u32, context: Cont
 /// The largest file that is read as a picture.
 pub const LARGEST: u64 = 64 << 20;
 
-/// The most pixels a side of a PNG that is decoded as an icon.
-pub const WIDEST: u32 = 4096;
+/// The most pixels of a PNG that is decoded: 64 megapixels, as `dialog::picture` takes of any picture. Not so many a
+/// side: a program may name a whole screenshot as its notification's icon, and a screen is wide.
+pub const MOST_PIXELS: u64 = 64 << 20;
 
 /// Width and height from a PNG's IHDR chunk.
 pub fn png_size(b: &[u8]) -> Option<(u32, u32)> {
@@ -164,7 +165,7 @@ pub fn png_size(b: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Rasterise an SVG or PNG into a `size`x`size` image, scaled to fit. Only a plain file of a sane size: the path can
-/// be one that a desktop file or another program names, and a pipe never answers. A PNG of at most `WIDEST` a side:
+/// be one that a desktop file or another program names, and a pipe never answers. A PNG of at most `MOST_PIXELS`:
 /// it is decoded whole, at the size its first bytes claim, and memory that is not to be had ends the program.
 pub fn load(path: &Path, size: u32) -> Option<ColorImage> {
     fs::metadata(path).ok().filter(|file| file.is_file() && file.len() <= LARGEST)?;
@@ -187,7 +188,7 @@ pub fn load(path: &Path, size: u32) -> Option<ColorImage> {
         resvg::render(&tree, Transform::from_scale(k, k).post_translate(dx, dy), &mut p.as_mut());
         p
     } else {
-        png_size(&data).filter(|(w, h)| *w <= WIDEST && *h <= WIDEST)?;
+        png_size(&data).filter(|(w, h)| u64::from(*w) * u64::from(*h) <= MOST_PIXELS)?;
         let png = Pixmap::decode_png(&data).ok()?;
         let k = (size as f32 / png.width() as f32).min(size as f32 / png.height() as f32);
         let (w, h) = (png.width() as f32 * k, png.height() as f32 * k);
@@ -363,10 +364,14 @@ mod tests {
         !bytes.iter().fold(!0, |crc, byte| (0..8).fold(crc ^ u32::from(*byte), step))
     }
 
-    /// Bytes as deflate has them when nothing is packed.
+    /// Bytes as deflate has them when nothing is packed: in blocks of what one holds, the last marked so.
     fn stored(raw: &[u8]) -> Vec<u8> {
-        let len = u16::try_from(raw.len()).unwrap();
-        [&[1][..], &len.to_le_bytes(), &(!len).to_le_bytes(), raw].concat()
+        let blocks: Vec<&[u8]> = if raw.is_empty() { vec![raw] } else { raw.chunks(0xffff).collect() };
+        let block = |(i, piece): (usize, &&[u8])| {
+            let len = piece.len() as u16;
+            [&[u8::from(i + 1 == blocks.len())][..], &len.to_le_bytes(), &(!len).to_le_bytes(), piece].concat()
+        };
+        blocks.iter().enumerate().flat_map(block).collect()
     }
 
     /// A black PNG that says it is `w` by `h`, with so many `rows` of pixels in it.
@@ -377,16 +382,18 @@ mod tests {
         };
         let raw = vec![0; (rows * (w + 1)) as usize];
         // (Of zeros, zlib's own checksum is how many there are, above a one.)
-        let packed = [&[0x78, 1][..], &stored(&raw), &((raw.len() as u32) << 16 | 1).to_be_bytes()].concat();
+        let packed = [&[0x78, 1][..], &stored(&raw), &((raw.len() as u32 % 65521) << 16 | 1).to_be_bytes()].concat();
         let head = [&w.to_be_bytes()[..], &h.to_be_bytes(), &[8, 0, 0, 0, 0]].concat();
         [b"\x89PNG\r\n\x1a\n".to_vec(), chunk(b"IHDR", &head), chunk(b"IDAT", &packed), chunk(b"IEND", &[])].concat()
     }
 
     #[test]
-    fn a_png_is_decoded_only_at_an_icon_s_size() {
+    fn a_png_is_decoded_only_if_its_pixels_are_not_too_many() {
         let t = tree("claims");
         let path = t.0.join("a.png");
-        for (w, h, rows, loads) in [(4096, 1, 1, true), (4097, 1, 1, false), (1, 4097, 4097, false), (200_000, 200_000, 0, false)] {
+        // A screenshot of a wide screen is a picture like any other, as a notification shows it: the pixels count,
+        // not a side. What only claims its size is refused before anything is set aside for it.
+        for (w, h, rows, loads) in [(5120, 1440, 1440, true), (8193, 8192, 0, false), (30_000, 30_000, 0, false), (200_000, 200_000, 0, false)] {
             fs::write(&path, png(w, h, rows)).unwrap();
             assert_eq!(load(&path, 8).is_some(), loads, "{w} by {h}");
         }
