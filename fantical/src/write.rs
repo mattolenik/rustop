@@ -7,6 +7,7 @@ use crate::quickadd::{Draft, Repeat, When};
 use chrono::{DateTime, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use std::collections::BTreeSet;
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn escape(s: &str) -> String {
@@ -100,18 +101,33 @@ pub fn to_ics(d: &Draft, uid: &str, local: chrono_tz::Tz, now_utc: DateTime<Utc>
     out
 }
 
-/// Write `.<uid>.ics.tmp` then rename to `<uid>.ics`; never overwrites an existing event.
+/// Beside `dest`, not ending in `.ics` so the loader and vdirsyncer skip it; the pid keeps two copies apart.
+fn temp_path(dest: &Path) -> PathBuf {
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    dest.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+}
+
+/// Puts `contents` at `dest` in one step, on disk and readable by us only, as vdirsyncer keeps events.
+fn replace(dest: &Path, contents: &str) -> std::io::Result<()> {
+    let tmp = temp_path(dest);
+    // A crash's leftover would keep its own mode; `create_new` insists on a new file.
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    f.write_all(contents.as_bytes())
+        .and_then(|()| f.sync_all())
+        .and_then(|()| std::fs::rename(&tmp, dest))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+}
+
+/// Write `<uid>.ics`; never overwrites an existing event.
 pub fn save(dir: &Path, uid: &str, ics: &str) -> std::io::Result<PathBuf> {
-    let (tmp, dest) = (dir.join(format!(".{uid}.ics.tmp")), dir.join(format!("{uid}.ics")));
+    let dest = dir.join(format!("{uid}.ics"));
     if dest.exists() {
         return Err(std::io::ErrorKind::AlreadyExists.into());
     }
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(ics.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, &dest).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })?;
+    replace(&dest, ics)?;
     Ok(dest)
 }
 
@@ -124,7 +140,8 @@ pub fn edit(path: &Path, change: impl FnOnce(&str) -> Option<String>) -> std::io
         read => read?,
     };
     let Some(new) = change(&old) else { return Ok(false) };
-    rustop_common::write_atomic(path, new)?;
+    // shortcut: a sync that changes or deletes the file between the read and this rename is overwritten, lock against vdirsyncer if that ever shows
+    replace(path, &new)?;
     Ok(true)
 }
 
@@ -205,6 +222,7 @@ mod tests {
     use crate::events::{from_texts, occurrences};
     use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
     use chrono_tz::America::Los_Angeles as LA;
+    use std::os::unix::fs::PermissionsExt;
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
@@ -313,10 +331,23 @@ mod tests {
         std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).collect()
     }
 
+    /// What a crash could leave behind, readable by all; `replace` must neither trip on it nor keep its mode.
+    fn leftover(path: &Path) {
+        let tmp = temp_path(path);
+        assert!(tmp.extension().is_some_and(|x| x != "ics"));
+        std::fs::write(&tmp, "half").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
     #[test]
     fn edit_replaces_the_file() {
         let (dir, path) = one_file("edit", b"old");
+        leftover(&path);
         assert!(edit(&path, |t| Some(t.replace("old", "new"))).unwrap());
+        assert_eq!(mode(&path), 0o600);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
         assert_eq!(names(&dir), ["e.ics"]);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -344,7 +375,9 @@ mod tests {
     fn save_is_atomic() {
         let dir = std::env::temp_dir().join(format!("fantical-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        leftover(&dir.join("abc.ics"));
         let p = save(&dir, "abc", "hello").unwrap();
+        assert_eq!(mode(&p), 0o600);
         assert_eq!(p, dir.join("abc.ics"));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "hello");
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
