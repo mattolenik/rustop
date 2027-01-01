@@ -1543,7 +1543,7 @@ The user's data
 - **A3-3.** `trash::IN_PART` is what an interrupted deletion fails with once something is gone. Only Move to Trash lists it: a cancelled Delete is what it says.
 - **A3-4.** A link moved to a place that is reached through itself is moved to the real place, and that is what is recorded.
 - **A3-5.** No record of failure for a child that was not started or was stopped for its time. So that a hostile SVG is ended by its processor limit (10 s) and not by the clock, it is waited for 20 s.
-- **A3-6.** An undo of which everything was skipped stays on its stack. Not one that nobody was asked about since it can never be done (gone from the Trash, no Trash there): it would be in the way of every undo before it. Left: one whose file another program deleted is asked about each time, and is in the way.
+- **A3-6.** (Taken back: see "Review round 3: how it looks".) An undo of which everything was skipped stays on its stack. Not one that nobody was asked about since it can never be done (gone from the Trash, no Trash there): it would be in the way of every undo before it. Left: one whose file another program deleted is asked about each time, and is in the way.
 - **A3-7.** A warning is listed once after Retry; a closed folder deep in an archive is merged (`Run::unpacked`). `names::shown` and `ops::counted` are the one of each. Recorded as limits: the mode of a cancelled folder, the size summed without Pause.
 
 The window
