@@ -87,9 +87,10 @@ in two orders: read again, each keeps what it showed until its own order is read
 
 **A folder that does not answer** (a network mount that hangs) says "This folder does not answer" in the middle of
 the view after ten seconds. One that was listed before keeps what it shows, and the status row says that this may be
-old. Wait, or take the mount away (`umount -l`, as root) and press F5. It is asked again when you ask (F5, or its tab
-shown again), but ten seconds after the last try at the earliest, then twenty, then forty; once it answers, it is
-listed as ever and the line goes. Meanwhile opening a file there says "“x” does not answer" after ten seconds, Tab in
+old. Wait, or take the mount away (`umount -l`, as root) and press F5. It is asked again by itself five times: ten
+seconds after the first try, then twenty, forty, and twice a minute apart. Once it answers, it is listed as ever and
+the line goes. After the five the view says "This folder does not answer, and is not asked again: Reload asks it", and
+only F5 asks. Meanwhile opening a file there says "“x” does not answer" after ten seconds, Tab in
 the path field says it under the field, a drop into the folder is given up after five ("Nothing was dropped: “x” does
 not answer"), and everything on other disks goes on as ever.
 
@@ -158,13 +159,29 @@ Enter presses the outlined button, which is never one that cannot be taken back,
 a sheet's boxes and buttons from the left, Shift+Tab back; of a question's buttons the first that Tab reaches is the
 one that gives up, and Space or Enter presses the button that Tab is on, whichever it is.
 
-<!-- For the agent who merges the rebuilt keys (ui/keys.rs, ui/rename.rs, worker.rs): the next paragraph, and the
-     line "Keys typed for a name whose field then does not come" under Limits, describe keys typed ahead for a name as
-     they were BEFORE that rebuild. They were left as they are at the merge of review round 2 on purpose: rewrite both
-     from the code once it is in, and take this comment out. -->
-Keys are done in the order they were pressed, however fast they come: ↓ and then Delete trashes what the arrow chose,
-and what is typed right after F2, New folder or New file goes into the name, also while the folder is still being
-made. A click in between drops the keys that were waiting for a name.
+Keys are done in the order they were pressed, however fast they come: ↓ and then Delete trashes what the arrow chose.
+
+**Typing ahead for a name.** What you type right after F2, New folder (by its key, its button or a menu) or New file
+goes into that name, also while the thing is still being made; and after Tab into the next item's name, also while the
+one before is still being given. While a name is on its way like that (its field is shown or due, a rename is not
+listed yet, a new thing is not there yet), **no key is a command** but Escape and Ctrl+Q: what you type is the name's,
+waits for its field, or is dropped. Only a key that no text field would keep (F5, Ctrl+L) is still your command, in
+its order. After Enter the keys are for no name: what is typed behind it waits until the item is listed under its new
+name and is then done as commands, so F2 behind Enter names that item again.
+
+What was typed is **dropped**, and the status row says so ("What was typed for the name of “b.txt” is dropped"), when
+the field it was for does not come: the name before it was refused (its field is there again with the reason, and its
+name marked), the item is gone, the window lost the keyboard, or it took more than five seconds ("“Documents” does not
+answer: what was typed is dropped"). So is what is typed after Tab on the last item, where there is no next name. From
+the first key that is dropped all of them are, until you pause for a second, click, or press Escape: nothing is typed
+blind into another name, and no word becomes commands half-way. F2 typed while a name is on its way always asks for a
+name: if its item is listed no more by then (its new name begins with a dot, say), what follows it is dropped too.
+
+A click, with any button and wherever it lands, and Escape take back what was planned: the click gives the name being
+typed and Escape leaves it as it was, no field opens by itself later, and what still waited is dropped. A click into a
+name's field makes the keys that name's. What is typed in the same breath behind a click on New folder (its button, or
+its entry in a menu) is the new folder's name, unless another name was still on its way at the click: then it is
+dropped, and the folder waits for its name.
 
 ## The menus
 
@@ -512,11 +529,14 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
   the next items in Quick Look until it is opened again, the Trash's count and Empty Trash if a volume's Trash is
   there, the bookmarks and templates, and what search results and Recent hear of later jobs. Sixteen such folders
   asked for at once keep the next from being read ("Too many folders do not answer"), and each time a dead folder is
-  asked again (ten, twenty, forty seconds apart) one more of the sixteen is taken until one answers. With sixteen files
-  on dead mounts being opened, a seventeenth is said not to answer though it only waits.
+  asked again one more of the sixteen is taken until one answers: six for a folder at the most, unless you press F5
+  again and again. With sixteen files on dead mounts being opened, a seventeenth is said not to answer though it only
+  waits.
 - What is dropped on Bookmarks from a folder that does not answer is not bookmarked, and nothing says so.
-- Keys typed for a name whose field then does not come (its item is gone, or the folder was left) are dropped, and the
-  status row says so: they are never taken for commands, nor for another name.
+- Keys typed for a name are dropped (see "Typing ahead for a name") also where you had seen what happened: within a
+  second after a name was refused, its field went away or Tab found nothing next. After a click, what is typed waits
+  for up to five seconds while a job that gives or makes a name still runs. The line about dropped keys can be replaced
+  a moment later by what the job itself has to say.
 - Keys that come before a folder just opened is listed choose nothing in it. Text pasted into a name's field comes when
   the clipboard's owner hands it over: behind what was typed meanwhile, and not at all if Enter or Tab ended the field
   first.
