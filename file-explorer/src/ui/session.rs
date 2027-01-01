@@ -180,7 +180,11 @@ impl App {
         // (One that has shown nothing yet says so in place of its entries.)
         let pane = self.tabs.pane();
         if pane.silent() && !pane.loading() {
-            return Some(if pane.crowded_out { "Too many folders do not answer: what is shown may be old" } else { "This folder does not answer: what is shown may be old" });
+            return Some(match () {
+                _ if pane.crowded_out => "Too many folders do not answer: what is shown may be old",
+                _ if pane.slow() => "This folder is slow to answer: what is shown may be old",
+                _ => "This folder does not answer: what is shown may be old",
+            });
         }
         let late = self.session.looking.iter().filter(|(_, since, found)| found.is_none() && since.elapsed() >= IN_TURN).count();
         (late > worker::AT_ONCE).then_some("Too many folders do not answer: what was asked for waits")

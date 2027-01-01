@@ -1625,15 +1625,15 @@ fn a_folder_that_gives_no_answer_says_so_and_holds_up_no_other() {
     let mut w = Window::new("silent", &["sub"]);
     (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), hangs);
     fs::create_dir(w.home.join("hangs")).unwrap();
-    let long_ago = || Instant::now().checked_sub(SILENT);
+    let long_ago = || Instant::now().checked_sub(DEAD);
     let dead = Place::Folder(w.home.join("hangs"));
     w.app.run(Cmd::OpenTab(dead.clone()));
-    assert!(w.find("This folder does not answer").is_none());
+    assert!(w.find("This folder does not answer. Reload (F5) asks it again.").is_none());
     w.app.tabs.pane_mut().unanswered = long_ago();
-    assert!(w.find("This folder does not answer").is_some());
+    assert!(w.find("This folder does not answer. Reload (F5) asks it again.").is_some());
     // Asked again, also when a job has ended, it says so still.
     w.app.run(Cmd::Reload);
-    assert!(w.find("This folder does not answer").is_some());
+    assert!(w.find("This folder does not answer. Reload (F5) asks it again.").is_some());
     // Every other place is read as ever, the Trash too.
     for place in [Place::Folder(w.home.join("sub/deep")), Place::Trash, Place::Folder(w.home.clone())] {
         w.run(Cmd::Go(place));

@@ -146,21 +146,31 @@ fn trash_of(home: &Path) -> impl Fn(&Path) -> Option<PathBuf> {
     move |path| path.ancestors().find(|above| *above == home || above.ends_with(&own) || above.ends_with(&shared)).map(Path::to_owned)
 }
 
+/// The marks of `busy`.
+pub struct Busy(Vec<fs::File>);
+
+impl Drop for Busy {
+    /// Taken away, and not only closed: a program that is just being started has the open files for a moment too.
+    fn drop(&mut self) {
+        self.0.iter().for_each(|files| drop(files.unlock()));
+    }
+}
+
 /// Marks the trashes that these paths are in as having things taken out of them, or `deleting` as being emptied, for as
 /// long as the answer is kept. Fails with `ErrorKind::WouldBlock` while the other is done there by any window of the
 /// program: each can be a process of its own, and none sees the others' jobs. Taking out goes on beside taking out.
 /// A file system without such locks has no mark, and nothing fails there.
-pub fn busy(home: &Path, paths: &[&Path], deleting: bool) -> io::Result<Vec<fs::File>> {
+pub fn busy(home: &Path, paths: &[&Path], deleting: bool) -> io::Result<Busy> {
     let trash_of = trash_of(home);
     let trashes: HashSet<PathBuf> = paths.iter().filter_map(|path| trash_of(path)).collect();
-    let mut marks = Vec::new();
+    let mut marks = Busy(Vec::new());
     for trash in trashes {
         let Ok(files) = fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(trash.join("files")) else { continue };
         let marked = if deleting { files.try_lock() } else { files.try_lock_shared() };
         if matches!(marked, Err(fs::TryLockError::WouldBlock)) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        marks.push(files);
+        marks.0.push(files);
     }
     Ok(marks)
 }

@@ -74,6 +74,8 @@ const HEADER: f32 = 25.0;
 const SLOW: Duration = Duration::from_millis(300);
 /// After so long it is said to give no answer: a mount can hang for ever. It is still listed if it does.
 pub const SILENT: Duration = Duration::from_secs(10);
+/// Until then the folder shown is only said to be slow: a share far away takes longer than `SILENT` for a few dozen entries.
+pub const DEAD: Duration = Duration::from_secs(60);
 /// How long the status row says what just happened.
 const NEWS: Duration = Duration::from_secs(2);
 /// How long it says why something could not be done to a volume: UDisks2's sentences are long.
@@ -349,8 +351,6 @@ impl App {
                     pane.again(pane.place().clone()); // it is looked for anew
                 }
                 let ids: Vec<u64> = self.tabs.pane().all().map(Pane::id).collect();
-                // (Also a place that gave no answer so often that nothing else reads it again.)
-                self.tabs.pane().all().for_each(|pane| self.requests.anew(pane.place()));
                 self.list(|pane| ids.contains(&pane.id()));
             }
             Cmd::EditLocation => {
@@ -1243,7 +1243,7 @@ impl App {
             self.ask(Req::Clipboard);
         }
         self.receive();
-        let crowded = |pane: &mut Pane| (pane.crowded_out, pane.given_up) = (pane.silent() && self.requests.crowded_out(pane.place()), pane.silent() && self.requests.given_up(pane.place()));
+        let crowded = |pane: &mut Pane| pane.crowded_out = pane.silent() && self.requests.crowded_out(pane.place());
         self.tabs.shown_mut().panes.iter_mut().for_each(|pane| {
             crowded(pane);
             pane.others.iter_mut().for_each(crowded);
@@ -1344,9 +1344,9 @@ impl App {
         self.icons.thumbs.frame_done();
         self.remember();
         self.leave_given_names();
-        // Until it can be said that one does not answer.
+        // Until it can be said that one is slow to answer, and then that it does not.
         let waits = self.name_due().into_iter().chain(self.types_due()).chain(self.completion_due()).min();
-        let silent = self.tabs.shown().panes.iter().flat_map(Pane::all).filter(|pane| pane.asks()).filter_map(|pane| SILENT.checked_sub(pane.waited()));
+        let silent = self.tabs.shown().panes.iter().flat_map(Pane::all).filter(|pane| pane.asks()).filter_map(|pane| [SILENT, DEAD].into_iter().find_map(|after| after.checked_sub(pane.waited())));
         if let Some(left) = silent.chain(waits).min() {
             self.ctx.request_repaint_after(left);
         }

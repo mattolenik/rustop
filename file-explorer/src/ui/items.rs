@@ -380,10 +380,9 @@ fn nothing(pane: &Pane) -> Option<(String, bool)> {
     if pane.loading() {
         return match pane.waited() {
             waited if waited < SLOW => None,
-            _ if pane.silent() => {
-                let silent = if pane.given_up { "This folder does not answer, and is not asked again: Reload asks it" } else { "This folder does not answer" };
-                Some((if pane.crowded_out { "Too many folders do not answer: this one waits for them" } else { silent }.into(), true))
-            }
+            _ if pane.silent() && pane.crowded_out => Some(("Too many folders do not answer: this one waits for them".into(), true)),
+            _ if pane.silent() && pane.slow() => Some(("This folder is slow to answer".into(), false)),
+            _ if pane.silent() => Some(("This folder does not answer. Reload (F5) asks it again.".into(), true)),
             _ => Some(("Reading this folder…".into(), false)),
         };
     }
@@ -1054,9 +1053,9 @@ mod tests {
         pane.asked -= SLOW;
         assert_eq!(said(&pane), quiet("Reading this folder…"));
         pane.asked -= crate::ui::SILENT;
-        assert_eq!(said(&pane), Some(("This folder does not answer".into(), true)));
-        pane.given_up = true;
-        assert_eq!(said(&pane), Some(("This folder does not answer, and is not asked again: Reload asks it".into(), true)));
+        assert_eq!(said(&pane), quiet("This folder is slow to answer"));
+        pane.asked -= crate::ui::DEAD - crate::ui::SILENT;
+        assert_eq!(said(&pane), Some(("This folder does not answer. Reload (F5) asks it again.".into(), true)));
         pane.crowded_out = true;
         assert_eq!(said(&pane), Some(("Too many folders do not answer: this one waits for them".into(), true)));
         pane.loaded(&place, Ok(Vec::new()));
