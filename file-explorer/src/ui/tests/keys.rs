@@ -1290,6 +1290,34 @@ fn tapped(k: Key, modifiers: Modifiers) -> Vec<Event> {
     vec![key(k, modifiers), Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers }]
 }
 
+/// From here on a listing takes the worker this long.
+fn lists_slowly(w: &mut Window) {
+    let slow = |req: Req, roots: &Roots| {
+        if matches!(req, Req::List(..)) {
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        worker::answer(req, roots)
+    };
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), slow);
+}
+
+// B.
+#[test]
+fn the_older_making_that_ends_last_takes_nothing_from_the_newer_one() {
+    let mut w = slow_make("older-ends-last");
+    lists_slowly(&mut w);
+    w.click_at(row(&w, "c.txt"), PointerButton::Primary, NONE);
+    w.app.run(Cmd::NewFolder);
+    until(&mut w, "the second is made", |app| app.to_rename.is_some());
+    w.app.jobs[0].job.set_paused(false);
+    until(&mut w, "the first has ended too", |app| app.running() == 0);
+    assert!(w.app.to_rename.as_ref().is_some_and(|(path, _)| path.ends_with("New folder")), "{:?}", w.app.to_rename);
+    typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+    until(&mut w, "the second has its field", |app| app.tabs.pane().renaming.is_some());
+    burst(&mut w, Vec::new());
+    assert_eq!((typed(&w), w.home.join("b.txt").exists(), super::trashed::held(&w)), (Some("b"), true, (0, 0)));
+}
+
 /// Chains of what a user does at random, typed ahead of the program: keys, presses of the pointer, the window losing
 /// the keyboard, jobs that end at once, late, refused or never, files removed and renamed from outside; in the list,
 /// the icons and the columns, with one pane and two, and a bookmark's name. Whatever the chain: nothing is in the

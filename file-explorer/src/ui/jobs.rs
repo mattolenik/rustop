@@ -341,17 +341,17 @@ impl App {
             // Another window of the program counts its jobs too.
             self.session.tell(format!("job-{}-{id}", std::process::id()), title, text);
         }
-        let fill = std::mem::take(&mut row.fill);
+        let (fill, filled) = (std::mem::take(&mut row.fill), row.filled.take());
         let mut into = None;
         if row.rename && let [made] = &done.made[..] {
-            if fill.is_empty() {
-                self.to_rename = Some((made.clone(), Instant::now()));
-            } else {
+            if !fill.is_empty() {
                 into = Some(made.clone());
+            } else if self.keys.to_be_named(id, made) {
+                self.to_rename = Some((made.clone(), Instant::now()));
             }
         }
         // Filled, or as far as it was: its name comes last, since what is on its way into it goes by the name it has.
-        if let Some(folder) = row.filled.take() {
+        if let Some(folder) = filled.filter(|folder| self.keys.to_be_named(id, folder)) {
             self.to_rename = Some((folder, Instant::now()));
         }
         // Of a rename of several the part that was not come to stays where the whole of it was.

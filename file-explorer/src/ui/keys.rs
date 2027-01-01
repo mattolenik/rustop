@@ -112,6 +112,13 @@ pub struct Keys {
 #[cfg(test)]
 pub(super) type Standin = (u64, PathBuf, PathBuf);
 
+impl Keys {
+    /// Whether the keys are for the name of what this job has made, or has filled: only that is listed to be named.
+    pub(super) fn to_be_named(&self, job: u64, made: &Path) -> bool {
+        self.of.as_ref().is_some_and(|of| of.what == What::Made(job) || matches!(&of.what, What::Name(path) if path == made))
+    }
+}
+
 /// What is on its way is waited for so long at the most: a job, which may be on a mount that hangs; and then what it
 /// made as long.
 const NAME_WITHIN: Duration = Duration::from_secs(5);
