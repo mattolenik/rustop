@@ -24,8 +24,9 @@ pub struct Confirm {
 /// What a yes does.
 pub enum Then {
     Start(Op),
-    /// Stops the jobs, and closes the window once they have ended.
-    Close,
+    /// Stops the jobs, and closes the window once they have ended. With it, the sheet that this question came
+    /// over: answered with no, that one is there again, with what was typed in it.
+    Close(Option<Box<super::Sheet>>),
     /// Opens these files so.
     Open(Vec<PathBuf>, How),
 }

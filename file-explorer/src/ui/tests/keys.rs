@@ -427,7 +427,7 @@ fn the_time_under_a_sheet_and_that_of_a_field_do_not_count() {
     for mut w in [slow_make("sheet-make"), slow_rename("sheet-rename")] {
         typed_slowly(&mut w, vec![text("m")]);
         waited(&mut w, 10);
-        w.app.confirm(sheets::Confirm { title: "?".into(), detail: "", no: "No", yes: "Yes", enter_is_yes: false, then: sheets::Then::Close });
+        w.app.confirm(sheets::Confirm { title: "?".into(), detail: "", no: "No", yes: "Yes", enter_is_yes: false, then: sheets::Then::Close(None) });
         w.draw(Vec::new(), NONE);
         w.app.sheet = None;
         for _ in 0..3 {
@@ -440,7 +440,7 @@ fn the_time_under_a_sheet_and_that_of_a_field_do_not_count() {
     let mut w = slow_make("sheet-field");
     typed_slowly(&mut w, vec![text("m")]);
     waited(&mut w, 10);
-    w.app.confirm(sheets::Confirm { title: "?".into(), detail: "", no: "No", yes: "Yes", enter_is_yes: false, then: sheets::Then::Close });
+    w.app.confirm(sheets::Confirm { title: "?".into(), detail: "", no: "No", yes: "Yes", enter_is_yes: false, then: sheets::Then::Close(None) });
     w.draw(Vec::new(), NONE);
     w.app.jobs[0].rename = false;
     w.app.to_rename = Some((w.home.join("sub"), Instant::now()));
@@ -470,7 +470,7 @@ fn a_key_before_a_press_in_one_frame_is_not_done_to_what_was_pressed() {
 fn a_new_name_listed_under_a_sheet_is_marked_once_that_is_gone() {
     let mut w = window("named-under-sheet");
     w.app.run(Cmd::NewFolder);
-    w.app.confirm(sheets::Confirm { title: "?".into(), detail: "", no: "No", yes: "Yes", enter_is_yes: false, then: sheets::Then::Close });
+    w.app.confirm(sheets::Confirm { title: "?".into(), detail: "", no: "No", yes: "Yes", enter_is_yes: false, then: sheets::Then::Close(None) });
     until(&mut w, "it is listed", |app| app.running() == 0 && app.tabs.pane().renaming.is_some());
     (0..3).for_each(|_| w.draw(Vec::new(), NONE));
     w.time += 1.0;

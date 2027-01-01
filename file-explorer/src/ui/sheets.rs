@@ -292,9 +292,10 @@ impl App {
                 });
                 match (answered.inner, confirm.then) {
                     (None, then) => self.sheet = Some(Sheet::Confirm(Confirm { then, ..confirm })),
+                    (Some(false), Then::Close(Some(under))) => self.open(*under),
                     (Some(false), _) => {}
                     (Some(true), Then::Start(op)) => drop(self.start(op)),
-                    (Some(true), Then::Close) => self.stop_and_close(),
+                    (Some(true), Then::Close(_)) => self.stop_and_close(),
                     (Some(true), Then::Open(files, how)) => self.open_now(files, how),
                 }
             }

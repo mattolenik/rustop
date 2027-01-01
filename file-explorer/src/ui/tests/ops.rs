@@ -422,6 +422,32 @@ fn the_first_button_that_tab_reaches_gives_the_question_up() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "newer");
 }
 
+#[test]
+fn a_sheet_that_the_question_before_closing_came_over_is_there_again() {
+    let mut w = Window::new("kept-under", &[]);
+    w.app.run(Cmd::SelectMatching);
+    asks(&mut w);
+    w.type_text("*.tx");
+    assert_eq!(sheet(&w).as_deref(), Some("Select matching *.tx"));
+    // The window is asked to close while jobs run; "Keep working".
+    w.app.stop_first();
+    ready(&mut w);
+    assert!(w.find("Keep working").is_some());
+    w.press(NONE, Key::Enter);
+    assert_eq!(sheet(&w).as_deref(), Some("Select matching *.tx"));
+    ready(&mut w);
+    w.type_text("t");
+    w.press(NONE, Key::Enter);
+    assert_eq!((sheet(&w), w.shown().1), (None, vec!["a.txt".to_string()]));
+    // Asked twice, it is one question, and what is under it is still the one.
+    w.app.run(Cmd::SelectMatching);
+    w.app.stop_first();
+    w.app.stop_first();
+    ready(&mut w);
+    w.press(NONE, Key::Escape);
+    assert_eq!(sheet(&w).as_deref(), Some("Select matching "));
+}
+
 /// A window with two panes: Home, with the focus, and `sub` beside it; `a.txt` is in both.
 fn two_panes(tag: &str) -> Window {
     let mut w = Window::new(tag, &[]);

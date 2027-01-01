@@ -11,7 +11,7 @@ use rustop_common::dialog::progress;
 use rustop_common::{MARGIN, cur};
 
 use super::App;
-use super::sheets::{Confirm, Then};
+use super::sheets::{Confirm, Sheet, Then};
 use crate::names;
 use crate::pane::last_choice;
 use crate::ops::{self, Answer, Done, Env, Job, Op, Progress, Question};
@@ -173,11 +173,17 @@ impl App {
 
     /// The window is to close while jobs run: asks whether to stop them.
     pub(super) fn stop_first(&mut self) {
+        // Asked already, it is the one question still.
+        if matches!(self.sheet, Some(Sheet::Confirm(Confirm { then: Then::Close(_), .. }))) {
+            return;
+        }
         let title = match self.running() {
             1 => "1 operation is still running".into(),
             n => format!("{n} operations are still running"),
         };
-        self.confirm(Confirm { title, detail: "Stopped, each leaves what it has done so far.", no: "Keep working", yes: "Stop them and close", enter_is_yes: false, then: Then::Close });
+        // A sheet that is open is kept under this one: a name half typed in it is not lost to "Keep working".
+        let under = self.sheet.take().map(Box::new);
+        self.confirm(Confirm { title, detail: "Stopped, each leaves what it has done so far.", no: "Keep working", yes: "Stop them and close", enter_is_yes: false, then: Then::Close(under) });
     }
 
     /// Stops every job; the window closes once they have ended, each having cleared up after itself.
