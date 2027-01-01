@@ -2199,3 +2199,50 @@ fn a_restored_or_extracted_link_does_not_replace_what_it_would_lead_to() {
     let (done, _) = replaced_with(&t, extract(&t.path("links.tar"), &t.path("sub"), false));
     assert_eq!((text(&at), done.replaced, names(&t.path("sub"))), ("mine".into(), 0, vec!["a".to_string()]));
 }
+
+#[test]
+fn a_job_never_replaces_one_of_its_own_sources() {
+    // Two of one name among what a search found, one of them in the folder they are pasted into.
+    for (op, name) in [(Op::Copy as fn(_) -> _, "copy"), (Op::Move, "move"), (Op::Link, "link")] {
+        for first in [0, 1] {
+            let t = Dir::new(&format!("sources-{name}-{first}"));
+            let (one, here) = (t.file("one/a.txt", "ONE"), t.file("dest/a.txt", "HERE"));
+            let mut sources = [one.clone(), here.clone()];
+            sources.rotate_left(first);
+            // Nothing is asked: the one in the way is the user's own, chosen with the other, and both are kept.
+            let done = t.run(op(into(&sources, &t.path("dest"))));
+            let second = t.path("dest/a 2.txt");
+            let of = |path: &Path| fs::read_to_string(path).unwrap();
+            assert_eq!((of(&here), of(&second), done.replaced, done.kept), ("HERE".into(), "ONE".into(), 0, 1), "{name} {first}");
+            assert_eq!(there(&one), name != "move", "{name} {first}");
+        }
+    }
+    // One that a later pair is yet to take away, and one that is there by another path.
+    let t = Dir::new("sources-later");
+    let (a, b) = (t.file("a", "A"), t.file("b", "B"));
+    let done = t.run(Op::Move(vec![(a.clone(), b.clone()), (b.clone(), t.path("c"))]));
+    assert_eq!((text(&t.path("b 2")), text(&t.path("c")), there(&a), there(&b), done.replaced, done.kept), ("A".into(), "B".into(), false, false, 0, 1));
+    let (one, here) = (t.file("one/a.txt", "ONE"), t.file("dest/a.txt", "HERE"));
+    symlink("dest", t.path("way")).unwrap();
+    let done = t.run(Op::Copy(into(&[one, t.path("way/a.txt")], &t.path("dest"))));
+    assert_eq!((text(&here), text(&t.path("dest/a 2.txt")), done.replaced, done.kept), ("HERE".into(), "ONE".into(), 0, 1));
+}
+
+#[test]
+fn an_archive_does_not_replace_what_it_is_made_of_or_from() {
+    if no_bsdtar() {
+        return;
+    }
+    let t = Dir::new("sources-archive");
+    // An archive that is to get the name of something that goes into it.
+    let (a, zip) = (t.file("in/a", "a"), t.file("in/old.zip", "not an archive"));
+    let done = t.run(compress(&[a, zip.clone()], &zip));
+    assert_eq!((text(&zip), done.made, done.replaced, done.kept), ("not an archive".into(), vec![t.path("in/old 2.zip")], 0, 1));
+    // One that has something of its own name in it, unpacked where it lies.
+    t.file("pack/a.tar", "inner");
+    let (out, tar) = (t.folder("out"), t.path("out/a.tar"));
+    bsdtar(&t.path("pack"), &["-cf", "../out/a.tar", "a.tar"]);
+    let packed = fs::read(&tar).unwrap();
+    let done = t.run(extract(&tar, &out, false));
+    assert_eq!((fs::read(&tar).unwrap() == packed, text(&out.join("a 2.tar")), done.replaced, done.kept), (true, "inner".into(), 0, 1));
+}

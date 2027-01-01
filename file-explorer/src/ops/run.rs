@@ -288,6 +288,7 @@ impl Run<'_> {
         for (from, to) in &mut pairs {
             (*from, *to) = (clean(from), clean(to));
             let (real_from, real_to) = (copy::real(from), copy::real(to));
+            self.source(&real_from);
             // The folder itself among those `to` is in, by inode: two mounts of one folder have two paths.
             let within = |folder: fs::Metadata| folder.is_dir() && real_to.ancestors().skip(1).any(|above| fs::metadata(above).is_ok_and(|above| same(&above, &folder)));
             if real_from == real_to {
@@ -336,6 +337,13 @@ impl Run<'_> {
             stop.store(self.done.cancelled || !self.whole, Ordering::Relaxed);
         });
         self.report();
+    }
+
+    /// Something this job is made of or from. A job never replaces or merges into one of its own sources, whether it
+    /// is in its place already or a later pair is to take it away: in the way, it is as what the job put there itself.
+    fn source(&mut self, path: &Path) {
+        self.own.extend(path.symlink_metadata().map(|at| id(&at)));
+        self.own_at.insert(folded(path));
     }
 
     /// Deletes each item in its trash for good. `say_gone`: one that is no longer there is said.
@@ -493,7 +501,9 @@ impl Run<'_> {
                     let mixed = !merge && (onto || (folder && self.how != How::Link));
                     // In the way is what this job put there: two of one name, from two folders or in other capitals.
                     // Both are the user's, so both are kept, and that is said at the end; nothing is asked.
-                    kept = self.own_at.contains(&folded(&to)) || there.is_ok_and(|there| self.own.contains(&id(&there)));
+                    // (Another name of the very thing that comes is not: that is asked about, and then refused.)
+                    let own = |there: &fs::Metadata| self.own.contains(&id(there)) && !from.symlink_metadata().is_ok_and(|from| same(&from, there));
+                    kept = self.own_at.contains(&folded(&to)) || self.own_at.contains(&folded(&copy::real(&to))) || there.as_ref().is_ok_and(own);
                     let answer = if kept { Answer::KeepBoth } else { self.ask(Question::Conflict { from: from.into(), to: to.clone(), merge, mixed }) };
                     match answer {
                         Answer::Replace if merge => way = Way::Merge,
@@ -757,6 +767,7 @@ impl Run<'_> {
             self.done.refused = Some("Only what is in one folder can be compressed together".into());
             return;
         }
+        sources.iter().for_each(|source| self.source(&copy::real(source)));
         self.by_way_of(to, to, |run, part| {
             // Counted, and nothing mounted gone into, before `bsdtar` goes through it all.
             let (mut bytes, mut text) = (0u64, true);
@@ -784,6 +795,7 @@ impl Run<'_> {
 
     fn extract(&mut self, from: &Path, into: &Path, own_folder: bool) {
         let name = archive::folder_name(from.file_name().unwrap_or_default());
+        self.source(&copy::real(from));
         self.by_way_of(from, &into.join(&name), |run, part| {
             run.progress.bytes_total = Some(fs::metadata(from)?.len());
             for warning in run.bsdtar(&archive::extract(from, part), child::TEXT)? {
