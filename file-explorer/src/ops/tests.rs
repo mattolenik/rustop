@@ -2937,7 +2937,7 @@ fn another_window_s_job_empties_no_trash_that_something_is_taken_out_of() {
             let meanwhile = Meanwhile(|| *other.borrow_mut() = Some(t.run(delete(items.clone()))), Replace, RefCell::default());
             let done = run(take(vec![to.clone()]), &t.1, &meanwhile);
             let other = other.into_inner().unwrap();
-            assert_eq!((done.skipped, other.refused.as_deref(), other.did), (vec![], Some("Wait until what another window takes out of the Trash has arrived"), 0));
+            assert_eq!((done.skipped, other.refused.as_deref(), other.did), (vec![], Some("The Trash is in use by another window of Files: try again when it has finished"), 0));
             assert_eq!((names(&far.path("big")), trash::list(&t.1.trash).len()), (vec!["1".to_string(), "2".into(), "3".into()], kept));
         }
         // And the other way round: a deletion that stands at a question.
@@ -2945,7 +2945,7 @@ fn another_window_s_job_empties_no_trash_that_something_is_taken_out_of() {
         t.run(Op::Trash(vec![t.file("one", ""), t.file("two", "")]));
         let busy = trash::busy(&t.1.trash.home, &[&t.1.trash.home.join("files/one")], true).unwrap();
         let taken = t.run(take(trash::list(&t.1.trash)));
-        assert_eq!((taken.refused.as_deref(), trash::list(&t.1.trash).len()), (Some(DELETING), 2));
+        assert_eq!((taken.refused.as_deref(), trash::list(&t.1.trash).len()), (Some("The Trash is in use by another window of Files: try again when it has finished"), 2));
         drop(busy);
         t.run(Op::EmptyTrash(trash::everything(&t.1.trash)));
     }

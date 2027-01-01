@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::SystemTime;
 
-use super::{Answer, Control, DELETING, Done, Env, Op, Progress, Question, Stopped, child, copy};
+use super::{Answer, Control, Done, Env, Op, Progress, Question, Stopped, child, copy};
 use crate::{archive, names, names::shown, rename, trash};
 
 /// The whole of an operation, on the caller's thread.
@@ -23,8 +23,7 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
     let (needs, deletes) = (op.needs(), op.deletes());
     let busy = trash::busy(&env.trash.home, if deletes.is_empty() { &needs } else { &deletes }, !deletes.is_empty());
     let Ok(_busy) = busy else {
-        let why = if deletes.is_empty() { DELETING } else { "Wait until what another window takes out of the Trash has arrived" };
-        run.done.refused = Some(why.into());
+        run.done.refused = Some("The Trash is in use by another window of Files: try again when it has finished".into());
         return run.done;
     };
     let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();

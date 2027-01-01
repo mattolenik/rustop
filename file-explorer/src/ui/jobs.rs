@@ -174,7 +174,7 @@ impl App {
     // shortcut: by the paths alone, so one thing reached by two paths is not known for it, nor what another window deletes outside the Trash (there see `trash::busy`); compare inodes on the job's thread if that is ever met.
     pub(super) fn must_wait(&self, op: &Op) -> Option<String> {
         let holds = trash::holds(&self.trash_home);
-        self.jobs.iter().filter(|row| row.ended.is_none()).find_map(|row| op.waits_for(&row.op, &holds))
+        self.jobs.iter().filter(|row| row.ended.is_none()).find_map(|row| op.waits_for(&row.op, &row.job.title, &holds))
     }
 
     /// How many jobs have not ended.

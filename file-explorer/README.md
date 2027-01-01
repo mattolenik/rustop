@@ -258,7 +258,7 @@ while you are in another window sends a notification. Closing the window while s
 - **What is mounted in a folder** is not copied with it, and a folder with something mounted in it is not deleted.
 - **Nothing is deleted that is still on its way.** While a job copies or moves something, or takes it out of the
   Trash, also paused or waiting for an answer, neither it nor what it is in or has in it is deleted or moved to the
-  Trash: "Wait until what is being moved has arrived". Nor is anything copied or moved that is just being deleted.
+  Trash: "Wait until “Moving 3 items” has finished". Nor is anything copied or moved that is just being deleted.
 - Links are copied as links. Times and permissions are kept. Pipes, sockets and devices are left out and named.
 
 **A question waits for a name.** A job's question, and the one before the Trash is emptied, do not come over the window
@@ -335,7 +335,8 @@ there, and asks if the name is taken by now; a folder that it was in and that is
 (mode 0700). **Delete** and **Empty Trash** (over the list, and in the menu of the Trash
 in the sidebar) are for good; Empty Trash deletes exactly what was counted when it asked.
 While anything is being restored or copied out of a Trash, in any window of the program, neither deletes anything
-("Wait until what is being restored has arrived"); and while they delete, nothing is taken out. Each of them, and Undo of a trashing, acts on the very thing that was listed: if that
+("Wait until “Restoring 3 items” has finished"); and while one of them deletes, nothing is taken out and nothing else is
+deleted there. Each of them, and Undo of a trashing, acts on the very thing that was listed: if that
 is gone by then (emptied, or restored by another program) it says "it is no longer in the Trash", and leaves alone
 whatever has got its name there since. Things whose record is lost cannot be restored: the strip counts them, and Empty Trash
 deletes them too.

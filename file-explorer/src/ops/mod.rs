@@ -54,9 +54,6 @@ pub enum Op {
     DeleteTrashed(Vec<trash::Item>),
 }
 
-/// Why nothing is taken out of a trash just now.
-const DELETING: &str = "Wait until what is being deleted in the Trash is gone";
-
 /// Each source under its own name in `folder`.
 pub fn into(sources: &[PathBuf], folder: &Path) -> Vec<(PathBuf, PathBuf)> {
     sources.iter().filter_map(|source| Some((source.clone(), folder.join(source.file_name()?)))).collect()
@@ -145,19 +142,14 @@ impl Op {
         gone.iter().any(|path| holds(path)) && needed.iter().any(|path| holds(path)) || meet(&gone, &needed) || meet(&needed, &gone)
     }
 
-    /// Why this can't begin while `other` runs, if it can't: one would delete what the other still needs.
-    pub fn waits_for(&self, other: &Op, holds: &dyn Fn(&Path) -> bool) -> Option<String> {
-        if self.deletes_under(other, holds) {
-            return Some(match other {
-                Op::Compress { .. } => "Wait until the archive is made".into(),
-                _ => format!("Wait until what is being {} has arrived", other.words().1.to_lowercase()),
-            });
+    /// Why this can't begin while `other`, a job of this title, runs, if it can't: one would delete what the other still
+    /// needs, or both delete in a trash, which is one job's alone for that (`trash::busy`).
+    pub fn waits_for(&self, other: &Op, title: &str, holds: &dyn Fn(&Path) -> bool) -> Option<String> {
+        let empties = |op: &Op| op.deletes().iter().any(|path| holds(path));
+        if empties(self) && empties(other) {
+            return Some("Wait until what is being deleted has gone".into());
         }
-        other.deletes_under(self, holds).then(|| match other {
-            Op::EmptyTrash(_) | Op::DeleteTrashed(_) => DELETING.into(),
-            Op::Trash(_) => "Wait until what is being moved to the Trash is there".into(),
-            _ => "Wait until what is being deleted is gone".into(),
-        })
+        (self.deletes_under(other, holds) || other.deletes_under(self, holds)).then(|| format!("Wait until “{title}” has finished"))
     }
 
     /// What is said of it once it is done: "Copied 3 items".

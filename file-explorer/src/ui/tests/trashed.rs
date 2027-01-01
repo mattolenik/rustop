@@ -359,10 +359,10 @@ fn to_the_third(w: &mut Window) {
 #[test]
 fn nothing_is_deleted_from_the_trash_while_a_job_takes_things_out_of_it() {
     for (tag, op, wait) in [
-        ("trash-restoring", Op::Restore as fn(_) -> Op, "Wait until what is being restored has arrived"),
-        ("trash-copying", Op::CopyOut, "Wait until what is being copied has arrived"),
+        ("trash-restoring", Op::Restore as fn(_) -> Op, "Wait until “Restoring “big”” has finished"),
+        ("trash-copying", Op::CopyOut, "Wait until “Copying “big”” has finished"),
         // Copy and Paste, and what is copied out of a trashed folder that is looked into.
-        ("trash-pasting", |items: Vec<Item>| Op::Copy(items.into_iter().map(|item| (item.file, item.original)).collect()), "Wait until what is being copied has arrived"),
+        ("trash-pasting", |items: Vec<Item>| Op::Copy(items.into_iter().map(|item| (item.file, item.original)).collect()), "Wait until “Copying “big”” has finished"),
     ] {
         let Some((mut w, to, far)) = taken_far(tag) else { return };
         // Asked about before the job began: answered with yes, it is not done.
@@ -418,14 +418,22 @@ fn nothing_is_taken_out_of_the_trash_while_a_job_deletes_there() {
     w.run(Cmd::Go(Place::Trash));
     let items = trash::list(&trash::Roots::of(&w.app.roots));
     let files = trash_folder(&w).join("files");
-    for delete in [Op::EmptyTrash as fn(_) -> Op, Op::DeleteTrashed] {
+    for (delete, wait) in [(Op::EmptyTrash as fn(_) -> Op, "Wait until “Emptying Trash” has finished"), (Op::DeleteTrashed, "Wait until “Deleting 2 items” has finished")] {
         fs::set_permissions(&files, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
         w.app.start(delete(items.clone()));
         until(&mut w, "the job asks", |app| app.jobs[0].asks().is_some());
         w.app.jobs[0].job.set_paused(true);
         for op in [Op::Restore(items.clone()), Op::CopyOut(items.clone())] {
             w.app.said = None;
-            assert_eq!((w.app.start(op), said(&w)), (0, "Wait until what is being deleted in the Trash is gone"));
+            assert_eq!((w.app.start(op), said(&w)), (0, wait));
+        }
+        // Nor does a second job delete there, and that is said before it is asked about.
+        w.app.tabs.pane_mut().click(0, Default::default());
+        for cmd in [Cmd::Delete, Cmd::EmptyTrash] {
+            w.app.said = None;
+            w.app.run(cmd);
+            until(&mut w, "it is refused", |app| app.said.is_some());
+            assert_eq!((said(&w), w.app.running(), matches!(w.app.sheet, Some(Sheet::Confirm(_)))), ("Wait until what is being deleted has gone", 1, false));
         }
         // An undo that is refused is still to be undone.
         w.app.said = None;
@@ -457,7 +465,7 @@ fn nothing_is_deleted_that_a_job_still_copies_or_moves() {
     for path in [big.clone(), big.join("5"), w.home.clone()] {
         for delete in [Op::Delete as fn(_) -> Op, Op::Trash] {
             w.app.said = None;
-            assert_eq!((w.app.start(delete(vec![path.clone()])), said(&w)), (0, "Wait until what is being moved has arrived"), "{path:?}");
+            assert_eq!((w.app.start(delete(vec![path.clone()])), said(&w)), (0, "Wait until “Moving “big”” has finished"), "{path:?}");
         }
     }
     // Anything else goes, and a name in it is changed as ever.
