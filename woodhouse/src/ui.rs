@@ -11,6 +11,7 @@ use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
 use egui::text_edit::TextEditState;
 use egui::{Align2, Color32, Event, FontFamily, FontId, Id, Modifiers, Painter, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
 use rustop_common::Palette;
+use rustop_common::layer::input::{any_press_is_a_click, released_on};
 use std::collections::HashMap;
 
 /// A near-black veil at 40 %, premultiplied; the same under every scheme.
@@ -92,6 +93,11 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
             .align(Align2::LEFT_CENTER)
             .desired_width(f32::INFINITY);
         let r = ui.put(input, edit);
+        // The field is dragged to select text, which egui tells from a click by its own limits;
+        // a press anywhere else is a click. Decided while no button is down: for the next press.
+        if !ui.input(|i| i.pointer.any_down()) {
+            any_press_is_a_click(ctx, !ui.rect_contains_pointer(input));
+        }
         r.request_focus();
         if r.changed() {
             d.on_query_edited();
@@ -148,7 +154,7 @@ pub fn launcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
                 // Faint line between the recently opened apps and the rest.
                 p.hline(rect.x_range().shrink(8.0), rect.bottom() + RECENT_GAP / 2.0, Stroke::new(1.0, t.raised));
             }
-            let r = ui.interact(rect, Id::unique(("row", i)), Sense::click());
+            let r = released_on(ui.interact(rect, Id::unique(("row", i)), Sense::click()));
             // A double-click's second click is not a second Enter: it must not confirm a power-off.
             if r.clicked() && !r.double_clicked() && !r.triple_clicked() {
                 clicked = Some(i);
@@ -200,6 +206,7 @@ pub fn switcher(ctx: &egui::Context, d: &mut Daemon, icons: &HashMap<String, Tex
     }
     let Some(s) = d.switcher() else { return fx };
     let (order, sel) = (s.order.clone(), s.sel);
+    any_press_is_a_click(ctx, true); // nothing here is dragged
     ctx.root_ui(|ui| {
         let t = rustop_common::cur();
         let screen = ui.max_rect();
@@ -649,6 +656,26 @@ mod tests {
         assert_eq!(keys_hint(&Row::System { idx: 5, hl: vec![] }, true), "Enter twice to confirm");
         assert_eq!(keys_hint(&Row::System { idx: 0, hl: vec![] }, false), "Enter run");
         assert!(PREFIXES.contains("; clipboard") && PREFIXES.contains(": emoji"));
+    }
+
+    #[test]
+    fn a_press_is_a_click_but_on_the_query_field() {
+        let mut d = Daemon::new(Default::default(), None, 6);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let (icons, thumbs) = (HashMap::new(), HashMap::new());
+        let mut limit_with_pointer_at = |at: egui::Pos2| {
+            ctx.begin_pass(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 900.0))), events: vec![Event::PointerMoved(at)], ..Default::default() });
+            launcher(&ctx, &mut d, &icons, &thumbs);
+            ctx.end_pass().textures_delta.clear();
+            ctx.options(|o| o.input_options.max_click_dist)
+        };
+        let card = Rect::from_center_size(pos2(800.0, 450.0), vec2(CARD_W, CARD_H));
+        // On a row, and off the card: however far the pointer moves.
+        assert_eq!(limit_with_pointer_at(card.center()), f32::INFINITY);
+        assert_eq!(limit_with_pointer_at(pos2(5.0, 5.0)), f32::INFINITY);
+        // On the field a drag selects text: egui's own limit tells it from a click.
+        assert_eq!(limit_with_pointer_at(card.min + vec2(PAD + 40.0, PAD + INPUT_H / 2.0)), 6.0);
     }
 
     #[test]

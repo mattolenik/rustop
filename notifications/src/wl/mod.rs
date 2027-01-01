@@ -164,6 +164,7 @@ pub fn run(ctx: Ctx, wake: PingSource) -> Result<(), String> {
     rustop_common::apply(&ectx);
     // Labels would otherwise take the clicks meant for the card under them.
     ectx.all_styles_mut(|s| s.interaction.selectable_labels = false);
+    rustop_common::layer::input::any_press_is_a_click(&ectx, true); // nothing here is dragged
     let mut textures = ui::Textures::default();
     let mut timer: Option<RegistrationToken> = None;
     let mut last_draw: Option<Instant> = None;

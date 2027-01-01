@@ -4,6 +4,7 @@ use crate::store::{CRITICAL, Image, Notification, Store};
 use crate::text;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align, Button, Color32, ColorImage, FontId, Layout, Rect, Response, RichText, ScrollArea, Sense, Stroke, TextFormat, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2};
+use rustop_common::layer::input::released_on;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -76,10 +77,10 @@ fn panel(ui: &mut Ui, store: &Store, tex: &mut Textures, now: i64, f: &mut Frame
             ui.label(RichText::new("Notifications").size(16.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (glyph, color) = if store.dnd { (DND_ON, t.warn) } else { (DND_OFF, t.dim) };
-                if ui.add(Button::new(RichText::new(format!("{glyph} Do not disturb")).color(color)).frame(false)).clicked() {
+                if released_on(ui.add(Button::new(RichText::new(format!("{glyph} Do not disturb")).color(color)).frame(false))).clicked() {
                     f.acts.push(Act::ToggleDnd);
                 }
-                if !store.items.is_empty() && ui.add(Button::new(RichText::new("Clear all").color(t.accent)).frame(false)).clicked() {
+                if !store.items.is_empty() && released_on(ui.add(Button::new(RichText::new("Clear all").color(t.accent)).frame(false))).clicked() {
                     f.acts.push(Act::Clear);
                 }
             });
@@ -121,7 +122,7 @@ fn card(ui: &mut Ui, n: &Notification, in_panel: bool, tex: &mut Textures, now: 
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&n.n.app_name).color(dim).size(13.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if in_panel && ui.add(Button::new(RichText::new(CLOSE).color(dim)).frame(false)).clicked() {
+                            if in_panel && released_on(ui.add(Button::new(RichText::new(CLOSE).color(dim)).frame(false))).clicked() {
                                 f.acts.push(Act::Dismiss(n.id));
                             }
                             ui.label(RichText::new(text::when(n.at, now)).color(dim).size(13.0));
@@ -138,7 +139,7 @@ fn card(ui: &mut Ui, n: &Notification, in_panel: bool, tex: &mut Textures, now: 
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             for (k, label) in buttons {
-                                if ui.button(if label.is_empty() { k } else { label }).clicked() {
+                                if released_on(ui.button(if label.is_empty() { k } else { label })).clicked() {
                                     f.acts.push(Act::Invoke(n.id, k.clone()));
                                     if in_panel {
                                         f.acts.push(Act::ClosePanel);
@@ -151,7 +152,7 @@ fn card(ui: &mut Ui, n: &Notification, in_panel: bool, tex: &mut Textures, now: 
             });
         });
     });
-    let r = res.response;
+    let r = released_on(res.response);
     if r.contains_pointer() {
         f.hovered = Some(n.id);
     }

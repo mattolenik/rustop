@@ -6,6 +6,7 @@ use crate::layout::{Arrange, Drag, Item};
 use crate::{clock, icons, net, tray, weather, wl};
 use egui::layers::ShapeIdx;
 use egui::{Color32, Event, FontId, Layout, Pos2, Rect, Response, Sense, Shape, TextureHandle, Ui, UiBuilder, pos2, vec2};
+use rustop_common::layer::input::released_on;
 use rustop_common::sway_settings::{self, Values};
 use rustop_common::windows::{self, Windows};
 use rustop_common::Palette;
@@ -74,26 +75,6 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
         Update::Highlight(item) => set(&mut s.highlight, item),
         Update::Icon(..) | Update::KeyboardReleased | Update::Layout => false, // handled in main
     }
-}
-
-/// Every press and release on one item is a click. egui gives up on one that moves 6 px or lasts
-/// 0.8 s, taking it for a drag: a click made while the pointer is still gliding did nothing.
-/// Nothing on the bar or in its menus is both clicked and dragged. See [`released_on`].
-pub fn any_press_is_a_click(ctx: &egui::Context) {
-    ctx.options_mut(|o| {
-        o.input_options.max_click_dist = f32::INFINITY;
-        o.input_options.max_click_duration = f64::INFINITY;
-    });
-}
-
-/// With [`any_press_is_a_click`] egui gives the click to the widget pressed wherever the button
-/// is let go: here only on it, so a press can still be taken back by sliding off, and a menu
-/// never runs another row than the one under the pointer.
-fn released_on(mut r: Response) -> Response {
-    if !r.contains_pointer() && !r.ctx.rect_contains_pointer(r.layer_id, r.interact_rect) {
-        r.flags.remove(egui::response::Flags::CLICKED);
-    }
-    r
 }
 
 /// Room for a widget `size` large. One that is clicked also takes the clicks half the gap to its
@@ -912,6 +893,7 @@ mod tests {
     use crate::model::{ScratchWin, Workspace};
     use crate::wl::escape;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
+    use rustop_common::layer::input::any_press_is_a_click;
 
     fn mem(used: f32, total: f32, swap: f32, swap_total: f32) -> Mem {
         Mem { used_gib: used, total_gib: total, swap_used_gib: swap, swap_total_gib: swap_total }
@@ -1417,7 +1399,7 @@ mod tests {
     fn a_menu_row_runs_only_if_the_button_is_let_go_on_it() {
         let rows = [1, 2].map(|id| TrayEntry { id, label: "Shut down".into(), enabled: true, ..Default::default() });
         let ctx = egui::Context::default();
-        any_press_is_a_click(&ctx);
+        any_press_is_a_click(&ctx, true);
         test_rects::clear();
         menu_pass(&ctx, &rows, 400.0, Vec::new(), &mut 0.0);
         let [one, two] = [1, 2].map(|id| test_rects::get(&format!("menu:{id}")).unwrap());
@@ -1631,7 +1613,7 @@ mod tests {
     fn a_click_counts_however_far_the_pointer_moves_or_long_it_is_held() {
         let s = state(Vec::new());
         let ctx = egui::Context::default();
-        any_press_is_a_click(&ctx);
+        any_press_is_a_click(&ctx, true);
         test_rects::clear();
         pass(&ctx, &s, Vec::new());
         let (cpu, weather) = (test_rects::get("cpu").unwrap(), test_rects::get("item:weather").unwrap());
