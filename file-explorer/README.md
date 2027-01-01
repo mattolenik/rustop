@@ -389,8 +389,9 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
   the other's things copied or moved. A file saved in the instant between Replace's last look at it and the replacing
   is still overwritten.
 - A hostile SVG costs its ten seconds once, and the thumbnails behind it wait that long; it is then remembered as one
-  without a thumbnail. An installed thumbnailer for SVG is never asked: an SVG is drawn here or not at all, so one
-  that is SVG by what is in it but not by its name (no `.svg`) has no thumbnail.
+  without a thumbnail. An installed thumbnailer is never asked for an SVG, nor for a packed one (`.svgz`): an SVG is
+  drawn here or not at all. So a packed one has its type's icon (unpacked, it could be of any size), and so has one
+  that is SVG by what is in it but not by its name (`.svg`, in whatever capitals).
 - What the program was writing when it was killed stays under its temporary name (`.<name>.<random>.part` beside a copy,
   the like beside a settings file) and is never cleared; it can be deleted. A thumbnailer's file is cleared after an hour.
 - A trashed thing is known by its record: when that was written, and what it says. It is looked at again right before

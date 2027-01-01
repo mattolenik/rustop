@@ -311,8 +311,9 @@ impl Maker {
         }
         let ours = PICTURES.contains(&job.mime.as_str());
         // An SVG is the program's own to draw, in a child with limits, or nobody's: what that child was ended for is not
-        // handed to a thumbnailer, which has no such limits.
-        let by = self.thumbnailers.iter().find(|t| job.mime != "image/svg+xml" && t.mimes.contains(&job.mime) && installed(t));
+        // handed to a thumbnailer, which has no such limits. Nor is a packed one, which the child does not unpack.
+        let svg = ["image/svg+xml", "image/svg+xml-compressed"].contains(&job.mime.as_str());
+        let by = self.thumbnailers.iter().find(|t| !svg && t.mimes.contains(&job.mime) && installed(t));
         if (!ours && by.is_none()) || cached(&failed).is_some() {
             return None;
         }
@@ -687,7 +688,7 @@ mod tests {
         let script = t.0.join("draws");
         fs::write(&script, format!("#!/bin/sh\necho ran >>'{0}/ran'\ncp '{0}/drawn.png' \"$2\"\n", t.0.display())).unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
-        let theirs = Thumbnailer { mimes: vec!["image/svg+xml".into()], exec: format!("'{}' %i %o %s", script.display()), try_exec: None };
+        let theirs = Thumbnailer { mimes: vec!["image/svg+xml".into(), "image/svg+xml-compressed".into()], exec: format!("'{}' %i %o %s", script.display()), try_exec: None };
         let maker = Maker { cache: t.0.join("cache"), limit: 1 << 20, thumbnailers: vec![theirs] };
         let svg = |inside: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">{inside}</svg>"#);
         // 237 bytes of work without end, as a review found it; and a picture.
@@ -703,6 +704,12 @@ mod tests {
         // The next one has its thumbnail, which is what the program itself would have drawn.
         let image = maker.make(&job(good.clone(), "image/svg+xml")).unwrap();
         assert!(image == icons::load(&good, 128).unwrap() && image[(64, 64)] == Color32::RED);
+        // One whose name ends in capitals is an SVG as much, and is drawn here as well.
+        let logo = t.file("LOGO.SVG", &svg(r#"<rect width="64" height="32" fill="red"/>"#));
+        assert_eq!(maker.make(&job(logo, "image/svg+xml")).map(|image| image[(64, 64)]), Some(Color32::RED));
+        // A packed one has its own type: it is not drawn here (it could unpack to any size), nor handed on.
+        let packed = t.file("packed.svgz", "\u{1f}");
+        assert!(maker.make(&job(packed, "image/svg+xml-compressed")).is_none());
         assert!(installed(&maker.thumbnailers[0]) && !t.0.join("ran").exists(), "the thumbnailer was asked");
     }
 
