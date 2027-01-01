@@ -15,9 +15,14 @@ use rustop_common::{icons, pipe, run};
 
 use crate::args;
 
-/// How long the child may take, as a thumbnailer may, and how much memory it may have.
+/// How much processor time the child may take, and how much memory.
 pub const LIMIT: Duration = Duration::from_secs(10);
 const MEMORY: u64 = 1 << 30;
+/// How long it is waited for: on a busy machine it does not get a processor all the time, and is to be ended by its own
+/// limit, which tells that it is the file's fault.
+const WAIT: Duration = LIMIT.saturating_mul(2);
+/// What `load` says where that is not known: the child could not be started, or was stopped while still at it.
+pub const UNSURE: &str = "it could not be drawn in time";
 /// The most pixels a side that an SVG is drawn at: its pixels, three times over, are well within that memory.
 const WIDEST: u32 = 4096;
 
@@ -43,20 +48,21 @@ pub fn load(path: &Path, side: u32) -> Result<ColorImage, String> {
     if !picture::is_svg(path) {
         return picture::load(path, side);
     }
-    drawn(path, side.min(WIDEST)).ok_or_else(|| format!("{}: it can't be drawn as an svg picture", path.display()))
+    drawn(path, side.min(WIDEST)).ok_or(UNSURE)?.ok_or_else(|| format!("{}: it can't be drawn as an svg picture", path.display()))
 }
 
-/// None if the child fails, is ended by one of its limits, or says anything but a picture of that size.
-fn drawn(path: &Path, side: u32) -> Option<ColorImage> {
+/// None if the child fails, is ended by one of its limits, or says anything but a picture of that size; and None at all
+/// if it did not come to an end of its own (`UNSURE`).
+fn drawn(path: &Path, side: u32) -> Option<Option<ColorImage>> {
     // The program as it runs, also once its file has been replaced by a newer one.
     let mut command = Command::new("/proc/self/exe");
     command.arg(args::DRAWS).arg(side.to_string()).arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     // (Tied to this thread: drawn for a window that is gone, it is for nobody.)
     let mut child = run::tied(&mut command).spawn().ok()?;
     let pixels = 4 * side as usize * side as usize;
-    let said = child.stdout.take().and_then(|out| pipe::read_capped(out.into(), 4 + pixels, LIMIT.as_millis() as i32));
+    let said = child.stdout.take().and_then(|out| pipe::read_capped(out.into(), 4 + pixels, WAIT.as_millis() as i32));
     let _ = child.kill();
     let _ = child.wait();
-    let said = said.filter(|said| said.len() == 4 + pixels && said[..4] == side.to_le_bytes())?;
-    Some(ColorImage::from_rgba_premultiplied([side as usize; 2], &said[4..]))
+    let picture = Some(said?).filter(|said| said.len() == 4 + pixels && said[..4] == side.to_le_bytes());
+    Some(picture.map(|said| ColorImage::from_rgba_premultiplied([side as usize; 2], &said[4..])))
 }
