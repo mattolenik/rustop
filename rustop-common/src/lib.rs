@@ -9,6 +9,9 @@ pub mod chrome;
 #[cfg(feature = "dialogs")]
 pub mod dialog;
 pub mod dirs;
+/// Not re-exported from the root, like `bt`.
+#[cfg(feature = "emoji")]
+pub mod emoji;
 pub mod focus;
 /// Not re-exported from the root, like `bt`.
 #[cfg(feature = "icons")]
@@ -21,6 +24,8 @@ pub mod layer;
 #[cfg(feature = "portal")]
 pub mod links;
 pub mod lock;
+/// Not re-exported from the root, like `bt`.
+pub mod matcher;
 pub mod palette;
 /// Not re-exported from the root, like `bt`.
 #[cfg(feature = "portal")]

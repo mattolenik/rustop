@@ -3950,6 +3950,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "egui_glow",
+ "emojis",
  "image",
  "khronos-egl",
  "libc",
@@ -5885,7 +5886,6 @@ dependencies = [
  "attohttpc",
  "egui",
  "egui_glow",
- "emojis",
  "khronos-egl",
  "libc",
  "numbat",

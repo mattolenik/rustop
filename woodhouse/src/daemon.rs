@@ -503,7 +503,7 @@ impl Daemon {
                 return fx;
             }
             // Emoji searches are not worth remembering: an empty query keeps them out of history.
-            Some(Row::Emoji { e, .. }) => return self.finish_launch(Effect::Copy(ClipData::Text(e.to_string())), Some(crate::emoji::key(e)), ""),
+            Some(Row::Emoji { e, .. }) => return self.finish_launch(Effect::Copy(ClipData::Text(e.to_string())), Some(rustop_common::emoji::key(e)), ""),
             Some(Row::System { idx, .. }) => {
                 let a = &crate::system::ACTIONS[*idx];
                 if a.confirm.is_some() && armed != Some(*idx) {
@@ -585,7 +585,7 @@ impl Daemon {
             Row::Calc(v) => format!("calc:{v}"),
             Row::System { idx, .. } => format!("sys:{idx}"),
             Row::Clip { id, .. } => format!("clip:{id}"),
-            Row::Emoji { e, .. } => crate::emoji::key(e),
+            Row::Emoji { e, .. } => rustop_common::emoji::key(e),
             Row::File(i) => format!("file:{}", self.files.get(*i)?.path.display()),
             Row::Snippet { idx, .. } => format!("snip:{}", self.snippets.get(*idx)?.0),
         })

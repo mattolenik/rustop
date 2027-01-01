@@ -1,7 +1,7 @@
 //! File browsing (`~/…`, `/…`) and plocate search (`'…`): what to ask, and ranking the answers.
 //! The disk and plocate are only touched by `spawn`'s worker thread.
 use crate::daemon::Msg;
-use crate::matcher;
+use rustop_common::matcher;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;

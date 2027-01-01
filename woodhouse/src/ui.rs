@@ -424,8 +424,8 @@ fn row_item<'a>(ctx: &egui::Context, d: &Daemon, row: &Row, icons: &'a HashMap<S
         },
         Row::Emoji { e, hl } => {
             let font = FontId::proportional(FONT_SIZE);
-            let glyph = if crate::emoji::drawable(e, |c| ctx.fonts_mut(|f| f.has_glyph(&font, c))) { e } else { SMILE };
-            item(None, glyph, hl_job(crate::emoji::name(e), hl), &crate::emoji::shortcode(e).map(|c| format!(":{c}:")).unwrap_or_default())
+            let glyph = if rustop_common::emoji::drawable(e, |c| ctx.fonts_mut(|f| f.has_glyph(&font, c))) { e } else { SMILE };
+            item(None, glyph, hl_job(rustop_common::emoji::name(e), hl), &rustop_common::emoji::shortcode(e).map(|c| format!(":{c}:")).unwrap_or_default())
         }
         Row::Snippet { idx, hl } => match d.snippet(*idx) {
             Some((name, _)) => item(None, SNIPPET, hl_job(name, hl), "snippet"),

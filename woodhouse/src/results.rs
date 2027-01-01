@@ -3,7 +3,7 @@
 use crate::apps::App;
 use crate::clipboard::Entry;
 use crate::commands::Commands;
-use crate::matcher;
+use rustop_common::matcher;
 use crate::windows::Win;
 use std::collections::HashSet;
 
@@ -69,7 +69,7 @@ pub fn build(query: &str, inp: &Inputs) -> Vec<Row> {
     }
     // `:` searches emoji, and nothing else.
     if let Some(rest) = query.strip_prefix(':') {
-        return crate::emoji::search(rest, inp.usage).into_iter().map(|(e, hl)| Row::Emoji { e, hl }).collect();
+        return rustop_common::emoji::search(rest, inp.usage).into_iter().map(|(e, hl)| Row::Emoji { e, hl }).collect();
     }
     // `=` asks for maths only: its result, or nothing while it does not evaluate.
     if query.starts_with('=') {
