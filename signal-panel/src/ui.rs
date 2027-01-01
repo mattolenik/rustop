@@ -1,5 +1,6 @@
 use crate::pictures::{self, Pic, Pics};
 use crate::worker::{self, Reply, Req};
+use rustop_common::{dialog::markup, links};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, Vec2, vec2};
 use signal_panel::wire::{self, Chat, Entry, Image, Message, Status, Store};
 use std::cell::Cell;
@@ -50,6 +51,8 @@ pub struct App {
     /// The key of the conversation a message is on its way out to.
     sending: Option<String>,
     send_error: Option<String>,
+    /// Links the portal has not answered for yet: it may be asking with which program.
+    opening: usize,
     /// Who a conversation can be started with, from signald.
     directory: Vec<Entry>,
     /// The new-message view's search text; None while that view isn't shown.
@@ -92,6 +95,7 @@ impl App {
             pastes: 0,
             sending: None,
             send_error: None,
+            opening: 0,
             directory: Vec::new(),
             picking: None,
             fresh: None,
@@ -203,6 +207,12 @@ impl App {
                     Err(e) => self.send_error = Some(e),
                 }
             }
+            Reply::Opened(res) => {
+                self.opening -= 1;
+                if let Err(e) = res {
+                    self.send_error = Some(e);
+                }
+            }
             Reply::Pasted(Ok(file)) => self.attach(file, true),
             // Not a picture after all: the text goes where a paste would have put it, or near.
             Reply::Pasted(Err(text)) if !text.is_empty() => self.draft.push_str(&text),
@@ -222,7 +232,7 @@ impl App {
     /// Closes after focus is lost, but only when sway focuses on click (see `rustop_common::Focus`)
     /// and nothing typed or being sent would be lost.
     fn tick(&mut self, ctx: &egui::Context) {
-        let keep = self.detached.get() || self.sending.is_some() || !self.draft.is_empty() || self.attached.is_some() || self.browsing || self.picking.as_ref().is_some_and(|t| !t.is_empty());
+        let keep = self.detached.get() || self.opening > 0 || self.sending.is_some() || !self.draft.is_empty() || self.attached.is_some() || self.browsing || self.picking.as_ref().is_some_and(|t| !t.is_empty());
         self.focus.tick(ctx, keep);
     }
 
@@ -370,8 +380,14 @@ impl App {
             egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     for (m, sender) in &v.messages {
-                        if let Some(name) = bubble(ui, m, sender, &mut self.pics) {
-                            self.send_error = view_picture(&name).err();
+                        match bubble(ui, m, sender, &mut self.pics) {
+                            Some(Clicked::Picture(name)) => self.send_error = view_picture(&name).err(),
+                            Some(Clicked::Link(url)) => {
+                                self.send_error = None;
+                                self.opening += 1;
+                                let _ = self.tx.send(Req::Open(url));
+                            }
+                            None => {}
                         }
                     }
                 });
@@ -602,9 +618,16 @@ fn picture_size(i: &Image, pic: Option<&Pic>) -> Vec2 {
     own * (BUBBLE / own.x).min(PICTURE_H / own.y).min(1.0)
 }
 
+/// What was clicked in a message.
+enum Clicked {
+    /// Its id.
+    Picture(String),
+    Link(String),
+}
+
 /// One message: mine on the right, theirs on the left under `sender` (in a group), with
-/// the reactions it got after the time. Returns the picture in it that was clicked.
-fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> Option<String> {
+/// the reactions it got after the time. Returns the picture or link in it that was clicked.
+fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> Option<Clicked> {
     const PAD: i8 = 9;
     let t = rustop_common::cur();
     // A picture that can't be read is named after the text, as other attachments are.
@@ -619,9 +642,11 @@ fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> Opti
     let width = |text: &str, size: f32| {
         ui.fonts_mut(|f| f.layout(text.to_owned(), FontId::proportional(size), t.text, BUBBLE)).size().x
     };
-    // Measured first: a bubble on the right has to know its width to start there.
-    let inner = sizes.iter().map(|size| size.x).fold(width(&body, 13.5).max(width(foot, 10.5)).max(width(sender, 11.5)), f32::max);
     let fill = if m.outgoing { t.raised } else { t.surface };
+    let body = links::spans(&body, t.on(fill, t.accent));
+    // Measured first: a bubble on the right has to know its width to start there.
+    let body_width = ui.fonts_mut(|f| f.layout_job(markup::job(&body, 13.5, t.text, BUBBLE))).size().x;
+    let inner = sizes.iter().map(|size| size.x).fold(body_width.max(width(foot, 10.5)).max(width(sender, 11.5)), f32::max);
     ui.horizontal(|ui| {
         if m.outgoing {
             ui.add_space((ui.available_width() - inner - 2.0 * f32::from(PAD)).max(0.0));
@@ -644,11 +669,11 @@ fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> Opti
                     }
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Picture {}", i.name)));
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open").clicked() {
-                        clicked = Some(i.id.clone());
+                        clicked = Some(Clicked::Picture(i.id.clone()));
                     }
                 }
-                if !body.is_empty() {
-                    ui.add(Label::new(RichText::new(&body).size(13.5)).wrap());
+                if !body.is_empty() && let (_, Some(url)) = markup::clickable(ui, &body, 13.5, true) {
+                    clicked = Some(Clicked::Link(url.to_owned()));
                 }
                 ui.label(RichText::new(foot).size(10.5).color(t.on(fill, t.dim)));
             });

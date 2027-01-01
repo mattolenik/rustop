@@ -128,6 +128,7 @@ Used as `rustop_common::…`:
 | `dialog::picture::{fit, Tiles}` | the size a picture is drawn at; one of any size as textures, and painting it |
 | `dialog::files::…` | the file picker: `Picker` is the view, `Model` its rules without egui. Its parts, for a program that shows files: `PathField`, `crumbs`, `place_row`, `sidebar`, `bookmark`, `date_text`, `bytes_text`, `items_text`, and `places` (user folders, bookmarks, devices, `file://` URIs) |
 | `portal::{choose_folder, request, session}` (feature `portal`) | the desktop's folder chooser; any other portal request and its answer. They block |
+| `links::{spans, open}` (feature `portal`) | the web links in a plain text, drawn with `dialog::markup::clickable`; `open` has the portal open one, and blocks |
 | `layer::…` (feature `layer`) | pointer input and dma-buf capture for layer-shell programs |
 
 A change to `rustop-common` reaches every program: run `make test` at the root, not only in your

@@ -1,6 +1,7 @@
 use crate::wire::{self, Thread, Tone};
 use crate::worker::{self, Reply, Req, Snapshot};
 use crate::setup::Setup;
+use rustop_common::{dialog::markup, links};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, vec2};
 use std::cell::Cell;
 use std::sync::mpsc::{Receiver, Sender};
@@ -33,6 +34,8 @@ pub struct App {
     draft_key: String,
     sending: bool,
     send_error: Option<String>,
+    /// Links the portal has not answered for yet: it may be asking with which program.
+    opening: usize,
     focus_input: bool,
     /// The keyring was asked once already to unlock the history; after that it's a button.
     unlock_tried: bool,
@@ -63,6 +66,7 @@ impl App {
             draft_key: String::new(),
             sending: false,
             send_error: None,
+            opening: 0,
             focus_input: false,
             unlock_tried: false,
             unlocking: false,
@@ -101,7 +105,7 @@ impl App {
         let now = Instant::now();
         let in_setup = self.setup.as_ref().is_some_and(|s| !s.finished());
         // The keyring's prompt takes the focus while it asks.
-        let keep = self.detached.get() || self.sending || self.unlocking || !self.draft.is_empty() || self.pairing();
+        let keep = self.detached.get() || self.opening > 0 || self.sending || self.unlocking || !self.draft.is_empty() || self.pairing();
         // Not during setup: each refresh would ask systemd to start a daemon that can't yet.
         if self.focus.tick(ctx, keep) && !in_setup && refocus_due(self.last_refresh, now) {
             self.last_refresh = Some(now);
@@ -237,7 +241,11 @@ impl App {
             egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     for m in &t.messages {
-                        bubble(ui, m);
+                        if let Some(url) = bubble(ui, m) {
+                            self.send_error = None;
+                            self.opening += 1;
+                            let _ = self.tx.send(Req::Open(url));
+                        }
                     }
                 });
             });
@@ -308,6 +316,12 @@ impl eframe::App for App {
                     let next = self.setup.as_mut().map(|s| s.on_reply(r)).unwrap_or_default();
                     for req in next {
                         let _ = self.tx.send(req);
+                    }
+                }
+                Reply::Opened(res) => {
+                    self.opening -= 1;
+                    if let Err(e) = res {
+                        self.send_error = Some(e);
                     }
                 }
                 Reply::Sent(res) => {
@@ -407,16 +421,20 @@ fn row(ui: &mut egui::Ui, t: &Thread) -> egui::Response {
 }
 
 /// One message: mine on the right, theirs on the left with the sender's name in a group.
-fn bubble(ui: &mut egui::Ui, m: &wire::Message) {
+/// Returns the link in it that was clicked.
+fn bubble(ui: &mut egui::Ui, m: &wire::Message) -> Option<String> {
     let t = rustop_common::cur();
     const PAD: i8 = 9;
     let time = wire::when(&m.timestamp, true);
     let width = |text: &str, size: f32| {
         ui.fonts_mut(|f| f.layout(text.to_owned(), FontId::proportional(size), t.text, BUBBLE)).size().x
     };
-    // Measured first: a bubble on the right has to know its width to start there.
-    let inner = width(&m.body, 13.5).max(width(&time, 10.5)).max(width(&m.sender, 11.5));
     let fill = if m.outgoing { t.raised } else { t.surface };
+    let body = links::spans(&m.body, t.on(fill, t.accent));
+    // Measured first: a bubble on the right has to know its width to start there.
+    let body_width = ui.fonts_mut(|f| f.layout_job(markup::job(&body, 13.5, t.text, BUBBLE))).size().x;
+    let inner = body_width.max(width(&time, 10.5)).max(width(&m.sender, 11.5));
+    let mut clicked = None;
     ui.horizontal(|ui| {
         if m.outgoing {
             ui.add_space((ui.available_width() - inner - 2.0 * f32::from(PAD)).max(0.0));
@@ -428,11 +446,12 @@ fn bubble(ui: &mut egui::Ui, m: &wire::Message) {
                 if !m.sender.is_empty() {
                     ui.label(RichText::new(&m.sender).size(11.5).color(t.on(fill, t.blue)));
                 }
-                ui.add(Label::new(RichText::new(&m.body).size(13.5)).wrap());
+                clicked = markup::clickable(ui, &body, 13.5, true).1.map(str::to_owned);
                 ui.label(RichText::new(time).size(10.5).color(t.on(fill, t.dim)));
             });
         });
     });
+    clicked
 }
 
 /// Refocus refreshes at most this often; the daemon's change signals do the rest.
