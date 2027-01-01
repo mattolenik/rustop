@@ -1,6 +1,6 @@
 # Fantical: see and change an event's reminders
 
-Date: 2026-12-31. Status: approved 2027-01-01.
+Date: 2026-12-31. Status: approved 2027-01-01, built and installed the same day.
 
 ## Intent
 
@@ -170,7 +170,7 @@ A new pure module (no egui, no I/O) that works on a file's text:
   off, on as the server wrote it (`TRUE` with an `X-JMAP-ATAG` parameter), or on and
   waiting (`TRUE` **without** `X-JMAP-ATAG`: the line as fantical wrote it, not yet
   pulled back). The parameter decides, not the number of reminders: a calendar with no
-  defaults would come back with none. *My call, from M1; see "To verify", item 3.*
+  defaults comes back `FALSE` with none (M12). *My call, from M1.*
 - **Remove / add:** given the text, the block and the reminder, return the new text.
   - A removed reminder's `VALARM` block goes, from its `BEGIN` line through its `END`
     line, and nothing else.
@@ -180,9 +180,8 @@ A new pure module (no egui, no I/O) that works on a file's text:
   - **Every edit also deletes the marker line, from every `VEVENT` block of the file**,
     continuation lines included (M4, M5). The default reminders that remain stay exactly
     as they are, labels and all. *Every block is my call: the file is one event to the
-    server, and a marker left in another block could bring back M4. None of the 14 real
-    files with a marker has more than one block, so this is unmeasured; see "To
-    verify", item 4.*
+    server, and a marker left in another block could bring back M4. Measured
+    afterwards: M11.*
   - New lines use the line ending the file already uses (M8). Folded lines are
     recognised when reading; existing lines are never re-folded.
 - The card's list and the edit come from this one module, reading the same text: what
@@ -203,7 +202,9 @@ On `×` or Enter:
    "this event changed; reloaded" in the card, and reload.
 3. Write the new text through a temporary file in the same folder and a rename, as
    `write::save` does for a new event, but replacing the existing file. The temporary
-   name must not end in `.ics`.
+   name must not end in `.ics`. *Added while building:* the file stays readable by its
+   owner only, and is read once more just before the rename; if a sync changed it
+   meanwhile, nothing is written, as in step 2.
 4. Reload the store and start a sync, as `add()` does. The add field is cleared only
    after the write succeeded; a failed write shows its error in the card and keeps the
    text.

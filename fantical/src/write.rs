@@ -1,4 +1,5 @@
-//! Writing new events: Draft -> .ics text -> file in the calendar dir.
+//! Writing new events (Draft -> .ics text -> file in the calendar dir), replacing a file whose
+//! reminders were edited (`edit`), and running vdirsyncer.
 //! Hand-written ICS (not calcard's builder): the output is tiny and fixed-shape,
 //! and escaping + folding is ~20 lines versus the builder's nested component types.
 use crate::events::{self, Calendar};

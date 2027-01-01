@@ -951,7 +951,7 @@ saves it.
 | `Birthday party next sat 8pm-1am @ Alex's place :: bring cake` | Location after `@`, notes after `::` |
 
 `#name` picks the calendar (the start of its name is enough), `@` a location, `::` notes, and
-`!15m`, `!2h` or `!1d` a reminder; without one the event gets the calendar's default reminders, the ones set in Fastmail, which adds them on its side. Dates with a slash are month/day. `sat` is the first Saturday from today on, `next sat` the one a week after it. A time with no date means
+`!15m`, `!2h` or `!1d` a reminder; without one the event gets the calendar's default reminders, the ones set in Fastmail, which adds them on its side (none if that calendar has no defaults there). Dates with a slash are month/day. `sat` is the first Saturday from today on, `next sat` the one a week after it. A time with no date means
 today, or tomorrow if that time has passed.
 
 **Month and agenda.** Dots under a day are the calendars with events on it, in their
@@ -968,6 +968,8 @@ were changed on their own: those keep their own reminders. A new event says "Fas
 arriving with the next sync" until the default reminders are there, and cannot be changed before
 that. This is normally a matter of seconds; if the popup closes within a second or two of a quick
 add, they come with the next sync. In a read-only calendar the reminders are only listed.
+If a sync changes the event while an edit is being saved, the edit is dropped, and the card says so
+and reloads.
 fantical does not fire reminders: Fastmail and the phone do.
 
 **Settings** (the gear): show or hide calendars (a hidden one is not synced either), choose the default calendar for new events,
