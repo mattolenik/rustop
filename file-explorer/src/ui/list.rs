@@ -231,10 +231,11 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
     seen
 }
 
-/// How wide the longest name listed is. Which one that is, is looked for once a listing: by its letters, and among
-/// more than `pane::HUGE` by its bytes, which is as good where the names are of one script.
+/// How wide the longest name listed is. Which one that is, is looked for once for the entries as they are (not once
+/// for each time they are asked for: a frame drawn before the answer would keep the old one's): by its letters, and
+/// among more than `pane::HUGE` by its bytes, which is as good where the names are of one script.
 fn longest_name(ui: &egui::Ui, pane: &Pane) -> f32 {
-    let (id, listing) = (ui.scope_id().with("longest name"), (pane.id(), pane.asked, pane.entries().len()));
+    let (id, listing) = (ui.scope_id().with("longest name"), (pane.id(), pane.arranged()));
     let found = ui.data(|d| d.get_temp::<(_, String)>(id)).filter(|(of, _)| *of == listing);
     let (_, name) = found.unwrap_or_else(|| {
         let entries = pane.entries();

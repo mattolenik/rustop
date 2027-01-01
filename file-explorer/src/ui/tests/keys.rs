@@ -708,3 +708,29 @@ fn what_waits_is_dropped_when_the_window_loses_the_keyboard() {
     burst(&mut w, Vec::new());
     assert_eq!((typed(&w), w.app.ctx.input(|i| i.keys_down.is_empty())), (Some("b.txt"), true));
 }
+
+#[test]
+fn a_click_is_made_with_the_keys_held_then_and_two_in_one_frame_are_two() {
+    let mut w = window("burst-clicks");
+    let at = |w: &Window, name: &str| {
+        let row = w.labels.iter().find(|(label, _)| label.starts_with(name)).unwrap().1;
+        egui::pos2(row.left() + 40.0, row.center().y)
+    };
+    let (b, c) = (at(&w, "b.txt"), at(&w, "c.txt"));
+    let click = |at, modifiers| [true, false].map(|pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers });
+    // Ctrl down, a click, Ctrl up, all before a frame: `c.txt` beside what was selected.
+    w.draw(vec![Event::PointerMoved(c)], NONE);
+    let [press, release] = click(c, CTRL);
+    burst(&mut w, vec![Event::ModifiersChanged(CTRL), press, release, Event::ModifiersChanged(NONE)]);
+    assert_eq!(w.shown(), at_home(&["a.txt", "c.txt"]));
+    // A click on `b.txt` and one with Ctrl on `sub`: neither is lost.
+    w.time += 1.0;
+    let sub = at(&w, "sub");
+    let ([press_b, release_b], [press_sub, release_sub]) = (click(b, NONE), click(sub, CTRL));
+    burst(&mut w, vec![Event::PointerMoved(b), press_b, release_b, Event::ModifiersChanged(CTRL), Event::PointerMoved(sub), press_sub, release_sub, Event::ModifiersChanged(NONE)]);
+    assert_eq!(w.shown(), at_home(&["sub", "b.txt"]));
+}
+
+fn at_home(selected: &[&str]) -> (String, Vec<String>) {
+    at("", selected)
+}

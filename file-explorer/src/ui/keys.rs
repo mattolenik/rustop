@@ -176,7 +176,17 @@ fn first_part(events: &[Event], to: Keyboard, down: impl Fn(Key) -> bool) -> usi
     let mut before = Part::Any;
     let mut own_text = false;
     let mut pressed = Vec::new(); // or let go, of the keys in `events`: the last counts
+    // A button of the pointer among them so far, and whether it was let go last.
+    let mut button = None;
     for (n, event) in events.iter().enumerate() {
+        // A click is made with Ctrl and Shift as they are at its frame's end: what changes them after it is the next
+        // frame's. And two clicks are two frames': egui knows of one a frame.
+        match event {
+            Event::ModifiersChanged(_) if button.is_some() => return n,
+            Event::PointerButton { pressed: true, .. } if button == Some(false) => return n,
+            Event::PointerButton { pressed, .. } => button = Some(*pressed),
+            _ => {}
+        }
         let part = match event {
             Event::Key { key, pressed: is_down, modifiers, .. } => {
                 let repeat = pressed.iter().rev().find(|(k, _)| k == key).map_or_else(|| down(*key), |(_, down)| *down);
@@ -595,7 +605,8 @@ mod tests {
         let button = Keyboard { held: true, ..view };
         let menu = Keyboard { over: true, ..view };
         let columns = Keyboard { columns: true, ..view };
-        let press = || Event::PointerButton { pos: Default::default(), button: eframe::egui::PointerButton::Primary, pressed: true, modifiers: NONE };
+        let pointer = |pressed| Event::PointerButton { pos: Default::default(), button: eframe::egui::PointerButton::Primary, pressed, modifiers: NONE };
+        let (press, release, mods) = (|| pointer(true), || pointer(false), Event::ModifiersChanged);
         for (events, to, want) in [
             // Arrows and letters are the view's, all of them; a command is alone, and so is what comes after it.
             (vec![key(Key::ArrowDown, NONE), key(Key::ArrowDown, NONE), key(Key::Delete, NONE)], view, vec![2, 1]),
@@ -620,6 +631,11 @@ mod tests {
             (vec![key(Key::ArrowRight, NONE), key(Key::ArrowDown, NONE)], view, vec![2]),
             // The pointer has its turn too.
             (vec![press(), key(Key::Delete, NONE)], view, vec![1, 1]),
+            // A click is made with the keys that were held then, and each click is one.
+            (vec![mods(CTRL), press(), release(), mods(NONE)], view, vec![3, 1]),
+            (vec![press(), release(), mods(CTRL), press(), release()], view, vec![2, 3]),
+            (vec![press(), release(), press(), release()], view, vec![2, 2]),
+            (vec![press(), Event::PointerMoved(Default::default()), release()], view, vec![3]),
             (vec![key(Key::ArrowDown, NONE), Event::PointerMoved(Default::default()), press()], view, vec![2, 1]),
         ] {
             let said = format!("{events:?}");

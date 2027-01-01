@@ -109,3 +109,29 @@ fn one_click_opens_the_row_that_was_pressed_or_nothing() {
     w.click_at(beside, PointerButton::Primary, NONE);
     assert_eq!(w.shown().0, "sub");
 }
+
+#[test]
+fn the_name_s_column_grows_with_a_name_that_got_longer() {
+    let mut w = window("longer-name");
+    // (A listing takes a moment here: the frame after it is asked for comes before its answer, as it mostly does.)
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), |req, roots| {
+        if matches!(req, Req::List(..)) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        worker::answer(req, roots)
+    });
+    w.size = vec2(2000.0, 500.0);
+    w.run(Cmd::Reload);
+    (0..2).for_each(|_| w.draw(Vec::new(), NONE));
+    let size = |w: &mut Window| w.find("Size").unwrap().left();
+    let before = size(&mut w);
+    let long = format!("{}.txt", "a much longer name ".repeat(8));
+    fs::rename(w.home.join("a.txt"), w.home.join(&long)).unwrap();
+    w.app.run(Cmd::Reload);
+    w.draw(Vec::new(), NONE);
+    assert!(w.app.tabs.pane().entries().iter().all(|e| e.name != *long), "drawn before the answer");
+    let name = std::ffi::OsString::from(&long);
+    until(&mut w, "it is listed", move |app| app.tabs.pane().entries().iter().any(|e| e.name == name));
+    (0..2).for_each(|_| w.draw(Vec::new(), NONE));
+    assert!(size(&mut w) > before + 100.0, "{} after {before}", size(&mut w));
+}

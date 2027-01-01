@@ -295,6 +295,8 @@ pub struct Pane {
     taken: Vec<(usize, Entry, PathBuf)>,
     /// It has just come to its place, and the view that the folder is remembered with, if it is, is still to be put on.
     pub fresh: bool,
+    /// How often the entries shown have become others, or more.
+    arranged: u64,
 }
 
 /// A name being changed in place: an item's, or a bookmark's.
@@ -406,6 +408,7 @@ impl Pane {
             renaming: None,
             taken: Vec::new(),
             fresh: true,
+            arranged: 0,
         };
         pane.dress();
         pane
@@ -768,6 +771,7 @@ impl Pane {
 
     /// More that the search has found. Until it ends they are in the order they come, without headings.
     pub fn found(&mut self, new: Vec<Entry>) {
+        self.arranged += 1;
         self.ordered.by = None;
         self.selected.shown.take();
         for e in new {
@@ -899,6 +903,12 @@ impl Pane {
     /// What kind of thing an entry is, in the words the Kind column and its order go by.
     pub fn kind(&self, e: &Entry) -> String {
         (self.kind)(e)
+    }
+
+    /// Another number whenever the entries shown are others than before, or more: what is worked out of all of them
+    /// is good for as long as this is the same.
+    pub fn arranged(&self) -> u64 {
+        self.arranged
     }
 
     /// The entries shown, in order.
@@ -1077,6 +1087,7 @@ impl Pane {
     /// entries they were on. If the focused one is not in a new listing the focus stays where it
     /// was in the list, so that the keys go on from there.
     fn arrange(&mut self, new: Option<Vec<Entry>>, put: Put) {
+        self.arranged += 1;
         let path = |i: Option<usize>| Some(self.entries.get(i?)?.path.clone());
         let (focus, anchor) = (path(self.focus), path(self.anchor));
         // Only where the entry is gone: one that is hidden or filtered out has no place to keep.
