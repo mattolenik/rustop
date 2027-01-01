@@ -76,6 +76,37 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
     }
 }
 
+/// Every press and release on one item is a click. egui gives up on one that moves 6 px or lasts
+/// 0.8 s, taking it for a drag: a click made while the pointer is still gliding did nothing.
+/// Nothing on the bar or in its menus is both clicked and dragged. See [`released_on`].
+pub fn any_press_is_a_click(ctx: &egui::Context) {
+    ctx.options_mut(|o| {
+        o.input_options.max_click_dist = f32::INFINITY;
+        o.input_options.max_click_duration = f64::INFINITY;
+    });
+}
+
+/// With [`any_press_is_a_click`] egui gives the click to the widget pressed wherever the button
+/// is let go: here only on it, so a press can still be taken back by sliding off, and a menu
+/// never runs another row than the one under the pointer.
+fn released_on(mut r: Response) -> Response {
+    if !r.contains_pointer() && !r.ctx.rect_contains_pointer(r.layer_id, r.interact_rect) {
+        r.flags.remove(egui::response::Flags::CLICKED);
+    }
+    r
+}
+
+/// Room for a widget `size` large. One that is clicked also takes the clicks half the gap to its
+/// neighbours on each side of that room: an icon's glyph is wider than its cell and overhangs it
+/// on the right, and a click on that part of the icon, as one just beside any item, did nothing.
+fn allocate(ui: &mut Ui, size: egui::Vec2, sense: Sense) -> (Rect, Response) {
+    let (id, rect) = ui.allocate_space(size);
+    let reach = if sense.senses_click() { ui.spacing().item_spacing.x / 2.0 } else { 0.0 };
+    let mut r = ui.interact(rect.expand2(vec2(reach, 0.0)), id, sense);
+    r.rect = rect; // what the callers paint in and place menus and popups under
+    (rect, r)
+}
+
 fn font() -> FontId {
     FontId::proportional(FONT_SIZE)
 }
@@ -86,12 +117,12 @@ fn text_width(ui: &Ui, s: &str) -> f32 {
 
 /// One full-height clickable text item, optionally on a filled background.
 fn text(ui: &mut Ui, s: &str, fg: Color32, bg: Option<Color32>) -> Response {
-    text_sensing(ui, s, fg, bg, Sense::click())
+    released_on(text_sensing(ui, s, fg, bg, Sense::click()))
 }
 
 fn text_sensing(ui: &mut Ui, s: &str, fg: Color32, bg: Option<Color32>, sense: Sense) -> Response {
     let galley = ui.painter().layout_no_wrap(s.to_owned(), font(), fg);
-    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, ui.available_height()), sense);
+    let (rect, resp) = allocate(ui, vec2(galley.size().x, ui.available_height()), sense);
     if let Some(bg) = bg {
         ui.painter().rect_filled(rect, 0.0, bg);
     }
@@ -103,10 +134,10 @@ fn text_sensing(ui: &mut Ui, s: &str, fg: Color32, bg: Option<Color32>, sense: S
 fn icon_item(ui: &mut Ui, tex: Option<&TextureHandle>, fallback: &str) -> Response {
     let Some(tex) = tex else { return text(ui, &format!(" {fallback} "), rustop_common::cur().text, None) };
     let side = icons::SIZE as f32;
-    let (rect, r) = ui.allocate_exact_size(vec2(side + 2.0 * text_width(ui, " "), ui.available_height()), Sense::click());
+    let (rect, r) = allocate(ui, vec2(side + 2.0 * text_width(ui, " "), ui.available_height()), Sense::click());
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     ui.painter().image(tex.id(), Rect::from_center_size(rect.center(), vec2(side, side)), uv, Color32::WHITE);
-    r
+    released_on(r)
 }
 
 /// Hover only, so a right-click on a divider reaches the bar's background.
@@ -143,9 +174,10 @@ fn ltr<T>(ui: &Ui, parts: impl IntoIterator<Item = T>) -> Vec<T> {
 /// Two texts 21 px apart as one clickable piece.
 fn pair(ui: &mut Ui, left: (&str, Color32), right: (&str, Color32)) -> Response {
     let [a, b] = if rtl(ui) { [right, left] } else { [left, right] };
-    let a = text(ui, a.0, a.1, None);
+    let a = text_sensing(ui, a.0, a.1, None, Sense::click());
     gap(ui, 21.0);
-    a.union(text(ui, b.0, b.1, None))
+    // One item: a press on either half may be let go on the other, or between them.
+    released_on(a.union(text_sensing(ui, b.0, b.1, None, Sense::click())))
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -827,7 +859,7 @@ pub fn menu(ui: &mut Ui, entries: &[TrayEntry], frame: &MenuFrame, scroll: &mut 
         }
         let live = e.enabled && (!e.header || e.open.is_some());
         let row = Rect::from_min_size(pos2(outer.left() + MENU_PAD, y), vec2(outer.width() - 2.0 * MENU_PAD, MENU_ROW));
-        let r = ui.interact(row, ui.scope_id().with(("tray-row", e.id)), if live { Sense::click() } else { Sense::hover() });
+        let r = released_on(ui.interact(row, ui.scope_id().with(("tray-row", e.id)), if live { Sense::click() } else { Sense::hover() }));
         record(&format!("menu:{}", e.id), row);
         let fill = if live && r.hovered() { t.raised } else { t.bg };
         ui.painter().rect_filled(row.shrink2(vec2(0.0, 1.0)), 2.0, fill);
@@ -1382,6 +1414,24 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_row_runs_only_if_the_button_is_let_go_on_it() {
+        let rows = [1, 2].map(|id| TrayEntry { id, label: "Shut down".into(), enabled: true, ..Default::default() });
+        let ctx = egui::Context::default();
+        any_press_is_a_click(&ctx);
+        test_rects::clear();
+        menu_pass(&ctx, &rows, 400.0, Vec::new(), &mut 0.0);
+        let [one, two] = [1, 2].map(|id| test_rects::get(&format!("menu:{id}")).unwrap());
+        let released = |to: Pos2| {
+            let at = one.center();
+            let btn = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
+            menu_pass(&ctx, &rows, 400.0, vec![Event::PointerMoved(at), btn(at, true)], &mut 0.0);
+            menu_pass(&ctx, &rows, 400.0, vec![Event::PointerMoved(to), btn(to, false)], &mut 0.0).1
+        };
+        assert_eq!(released(one.center() + egui::vec2(40.0, 5.0)), Some(1), "further than egui's 6 px");
+        assert_eq!(released(two.center()), None, "on the next row");
+    }
+
+    #[test]
     fn menu_counts_the_shortcut_in_its_width() {
         let width = |shortcut: &str| {
             let rows = [
@@ -1550,6 +1600,67 @@ mod tests {
 
     fn press(pos: Pos2, pressed: bool) -> Event {
         Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() }
+    }
+    fn popup(acts: &[Action]) -> bool { acts.iter().any(|a| matches!(a, Action::Popup { .. })) }
+
+    #[test]
+    fn a_click_beside_an_item_is_a_click_on_it() {
+        let s = state(Vec::new());
+        let ctx = egui::Context::default();
+        crate::theme::fonts(&ctx);
+        let click_at = |x: f32| {
+            let at = egui::pos2(x, 24.0);
+            pass(&ctx, &s, vec![Event::PointerMoved(at), press(at, true), press(at, false)])
+        };
+        test_rects::clear();
+        pass(&ctx, &s, Vec::new());
+        let cell = test_rects::get("item:signal").unwrap();
+        // The glyph is drawn wider than the cell laid out for it: 18 px in 11.
+        assert!(cell.width() < 12.0, "{cell:?}");
+        for x in [cell.right() + 2.0, cell.right() + 6.0, cell.left() - 6.0] {
+            let acts = click_at(x);
+            assert!(matches!(&acts[..], [Action::Popup { app_id, .. }] if app_id == "me.olenik.signal-panel"), "{x}: {acts:?}");
+        }
+        // Past half the gap it is nobody's: the divider's side.
+        for x in [cell.right() + GAP / 2.0 + 2.0, cell.left() - GAP / 2.0 - 2.0] {
+            assert!(click_at(x).is_empty(), "{x}");
+        }
+    }
+
+    #[test]
+    fn a_click_counts_however_far_the_pointer_moves_or_long_it_is_held() {
+        let s = state(Vec::new());
+        let ctx = egui::Context::default();
+        any_press_is_a_click(&ctx);
+        test_rects::clear();
+        pass(&ctx, &s, Vec::new());
+        let (cpu, weather) = (test_rects::get("cpu").unwrap(), test_rects::get("item:weather").unwrap());
+        // Released on the item, 8 px from the press: egui alone calls that a drag, and so nothing.
+        let (at, to) = (cpu.center(), cpu.center() + egui::vec2(8.0, 0.0));
+        assert!(cpu.contains(to));
+        pass(&ctx, &s, vec![Event::PointerMoved(at), press(at, true)]);
+        assert!(popup(&pass(&ctx, &s, vec![Event::PointerMoved(to), press(to, false)])));
+        // Held for two seconds.
+        let at_time = |time, events| {
+            let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(2560.0, 48.0))), time: Some(time), events, ..Default::default() };
+            let mut acts = Vec::new();
+            ctx.run_pass(raw, |ctx| acts = ctx.root_ui(|ui| bar(ui, &s, &mut Arrange::default(), &HashMap::new(), &mut wl::Frame::default()))).textures_delta.clear();
+            acts
+        };
+        at_time(10.0, vec![press(to, true)]);
+        assert!(popup(&at_time(12.0, vec![press(to, false)])));
+        // Released on another item: neither opens.
+        let away = weather.center();
+        pass(&ctx, &s, vec![Event::PointerMoved(at), press(at, true)]);
+        let acts = pass(&ctx, &s, vec![Event::PointerMoved(away), press(away, false)]);
+        assert!(!popup(&acts), "{acts:?}");
+        // The clock is two texts and one item: from the date to the time, and to between them.
+        let clock = test_rects::get("item:clock").unwrap();
+        let (date, time) = (clock.left_center() + egui::vec2(12.0, 0.0), clock.right_center() - egui::vec2(12.0, 0.0));
+        for to in [time, clock.center()] {
+            pass(&ctx, &s, vec![Event::PointerMoved(date), press(date, true)]);
+            assert!(popup(&pass(&ctx, &s, vec![Event::PointerMoved(to), press(to, false)])), "{to:?}");
+        }
     }
     fn centre(key: &str) -> f32 { test_rects::get(key).unwrap().center().x }
     fn close(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }

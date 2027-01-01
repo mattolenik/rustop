@@ -230,6 +230,7 @@ pub fn run(
     for c in [&ctx, &popup_ctx] {
         crate::theme::fonts(c);
         rustop_common::apply(c);
+        crate::ui::any_press_is_a_click(c);
     }
     let themed = [ctx.clone(), popup_ctx.clone()];
     handle
