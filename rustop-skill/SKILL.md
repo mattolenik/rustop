@@ -95,7 +95,7 @@ Used as `rustop_common::…`:
 |---|---|
 | `init(&ctx)` | once, in `App::new`: font, visuals, repaint on every theme change. An app that loads its own fonts calls `follow` instead (fantical) |
 | `cur()`, `current_id()` | the palette, read at draw time; the id of the scheme in use |
-| `system_fonts(&ctx)` | after `init`, only in a program that shows text of any script (file names): the system's fonts for what the house font and egui's own lack. fontconfig is asked on a thread; a font's file is mapped when a character first needs it, so a window without such text pays nothing |
+| `system_fonts(&ctx)` | after `init`, only in a program that shows text of any script (file names): the system's fonts for what the house font and egui's own lack. fontconfig is asked on a thread; a font's file is mapped when a character first needs it (read, if it is one the user can write to), so a window without such text pays nothing |
 | `single_instance("<name>")` | first line of `main`; `None` means another copy runs. Bind it to `_lock`, not `_`, which would drop the lock at once |
 | `lock::acquire(&path)` | a lock at another path (daemons): `io::Result<Option<File>>` |
 | `Focus` | popups only. `Focus::new()` in `App::new`, `focus.tick(ctx, keep)` once a frame: closes the popup on a click elsewhere, and returns true on the frame focus arrives. `focused()` tells whether the window has it |
@@ -103,7 +103,7 @@ Used as `rustop_common::…`:
 | `MARGIN`, `close_corner(ui, window)` | the space between a window's edge and its content (the panel's `inner_margin`), which also places the window buttons; Close at that place in a window with no row for it (`file-preview`) |
 | `back_button(ui)`, `toggle(ui, on, "Wi-Fi")`, `clipped(…)` | the back chevron, the on/off switch, one line of text cut off with … |
 | `accent_edge(painter, rect, radius)`, `ACCENT_EDGE` | the accent edge on a card that sway does not frame (see "Theme") |
-| `run(&argv, limit)` | run a command with a time limit: stdout, or its last error line. The arguments are any `AsRef<OsStr>`, since a file's name need not be text. It blocks, so call it on a worker thread |
+| `run(&argv, limit)` | run a command with a time limit: stdout, or its last error line. The arguments are any `AsRef<OsStr>`, since a file's name need not be text. It blocks, so call it on a worker thread. `run_tied` is the same of a command that is to die with the thread that runs it, and `run::tied(&mut command)` makes any `Command` so |
 | `runtime_dir()`, `state_dir()`, `config_dir()`, `data_dir()`, `cache_dir()`, `home_dir()` | the XDG folders (these are the roots: join your program's name) |
 | `windows::{Windows, load, save, file}` | how the windows are set up (space between them, corner radius, space under the bar, drag delay) and the sway commands for it: saved by system-settings, sent to sway by it and by themed at start |
 | `sway_settings::{SETTINGS, Values, load, save, file}` | the table of sway's other settings on system-settings' Windows page: to offer another, add a row to `SETTINGS`. The windows' border is not one of them: `border_commands`, sent by themed, is their one look |
@@ -118,10 +118,10 @@ Used as `rustop_common::…`:
 | `bar::{socket_path, highlight_line, parse_highlight}` | the bar's socket and the one message it takes: light an item's background |
 | `bt::snapshot(parse)` | Bluetooth state: rfkill and BlueZ; `parse` reads `bluetoothctl show`. Blocks |
 | `sway::{Conn, Commander, socket_path}` | sway IPC from a program |
-| `icons::…` (feature `icons`) | find an app's icon and load SVG/PNG. `app_dirs` and `icon_roots` are every folder of `$XDG_DATA_DIRS`, Flatpak's too; `themes(cur().dark)` is the order of icon themes for the fill it is drawn on |
+| `icons::…` (feature `icons`) | find an app's icon and load SVG/PNG. `load` takes only a plain file of at most 64 MiB, a PNG of at most 4096 a side, no packed SVG, and reads nothing an SVG names: use it for every icon, also one another program names. `app_dirs` and `icon_roots` are every folder of `$XDG_DATA_DIRS`, Flatpak's too; `themes(cur().dark)` is the order of icon themes for the fill it is drawn on |
 | `launch_env(&mut cmd, &path, &home)` | the environment of a program started for the user: the dialog shims first in `PATH`, `GTK_USE_PORTAL=1` |
 | `dialog::markup::{spans, label}` (feature `dialogs`, as all of `dialog`) | text with Pango or simple HTML tags as a label |
-| `dialog::frame::{icon, title_row, button_row, outline}` | the painted alert icons, a title with Close, buttons with a default one, a field's outline |
+| `dialog::frame::{icon, title_row, button_row, outline}` | the painted alert icons, a title with Close, buttons with a default one, a field's outline. `button_row_from_first` is the same row with Tab reaching the first button first: for a sheet whose last button cannot be taken back |
 | `dialog::list::List` | a list that filters and sorts: plain, multiple, check or radio, with pictures, editable |
 | `dialog::calendar::show`, `dialog::progress::bar` | a month grid; a progress bar, `None` pulses |
 | `dialog::picture::{load, size}` | a picture file scaled down to a side, with a memory limit. Blocks |
