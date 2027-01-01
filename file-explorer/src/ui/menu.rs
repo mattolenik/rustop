@@ -3,8 +3,11 @@
 use eframe::egui::{self, Atom, Color32, IdSalt, Stroke, pos2, vec2};
 use rustop_common::cur;
 
-use super::App;
+use std::collections::HashSet;
+use std::path::PathBuf;
+
 use super::marks::{self, Mark};
+use super::{App, items};
 use crate::cmd::{self, Cmd};
 use crate::order::{GroupBy, SortKey};
 use crate::place::Place;
@@ -24,6 +27,43 @@ pub enum MenuItem {
     App { name: String, icon: Option<egui::TextureId>, cmd: Cmd },
     Separator,
     Sub(String, Vec<MenuItem>),
+}
+
+/// What the context menu was opened for: the pane, the place it showed, and what was selected there.
+pub struct For {
+    pane: u64,
+    place: Place,
+    paths: HashSet<PathBuf>,
+    /// `Pane::selection_rev` when the selection was last looked at.
+    rev: u64,
+}
+
+impl App {
+    /// The one rule of the context menu: it acts on what it was opened for, or closes. Called once a frame before
+    /// the menu is drawn, which is before anything chosen in it is done. Opening it is a choice of the user's, so a job
+    /// that ends under it selects nothing there; and whatever else makes the pane show or select something else (a
+    /// listing without the item, a job that began later, a request from outside) closes it, with nothing done.
+    pub(super) fn keep_menu(&mut self) {
+        if items::menu_is_new(&self.ctx) {
+            let pane = self.tabs.pane_mut();
+            pane.chosen();
+            self.menu_for = Some(For { pane: pane.id(), place: pane.place().clone(), paths: pane.selected_paths().into_iter().collect(), rev: pane.selection_rev() });
+            return;
+        }
+        if !items::menu_is_open(&self.ctx) {
+            return self.menu_for = None;
+        }
+        let pane = self.tabs.pane();
+        let rev = pane.selection_rev();
+        let still = |menu: &For| menu.pane == pane.id() && menu.place == *pane.place() && (menu.rev == rev || pane.selects(&menu.paths));
+        match self.menu_for.as_mut().filter(|menu| still(menu)) {
+            Some(menu) => menu.rev = rev,
+            None => {
+                self.menu_for = None;
+                items::close_menu(&self.ctx);
+            }
+        }
+    }
 }
 
 pub fn item(label: &str, cmd: Cmd) -> MenuItem {

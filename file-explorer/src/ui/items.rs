@@ -416,6 +416,23 @@ pub fn open_menu_at_focus(ctx: &egui::Context, pane: &Pane) {
     open_menu(ctx, focused.unwrap_or(spots.corner), !pane.selected().is_empty());
 }
 
+/// Whether the context menu, of either kind, is about to be drawn for the first time since it was asked for.
+pub fn menu_is_new(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<Menu>(menu_id())).is_some_and(|menu| menu.new)
+}
+
+/// Whether it is open.
+pub fn menu_is_open(ctx: &egui::Context) -> bool {
+    egui::Popup::is_id_open(ctx, menu_id())
+}
+
+/// Closes it, with nothing done.
+pub fn close_menu(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Menu>(menu_id()));
+    egui::Popup::close_id(ctx, menu_id());
+    ctx.request_repaint();
+}
+
 /// Whether the selection's menu is about to be drawn for the first time since it was asked for.
 pub fn menu_opens(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<Menu>(menu_id())).is_some_and(|menu| menu.new && menu.on_item)

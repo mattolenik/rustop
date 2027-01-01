@@ -150,8 +150,9 @@ pub struct App {
     /// The home trash, and how many things all the trashes have, as far as is known.
     trash_home: PathBuf,
     trash_count: usize,
-    /// What the open context menu offers of archives.
+    /// What the open context menu offers of archives, and what it was opened for.
     packs: Option<sheets::Packs>,
+    menu_for: Option<menu::For>,
     /// What others ask of the window, and it of the desktop.
     session: session::Session,
     /// Where the thumbnails are.
@@ -297,7 +298,7 @@ impl App {
         });
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache.clone(), &settings));
         let trash_home = trash::Roots::of(&roots).home;
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, keys: Default::default(), quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default() };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, keys: Default::default(), quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, menu_for: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default() };
         app.ask(Req::Sidebar); // first: a folder can take long
         app.ask(Req::InTrash);
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
@@ -1229,6 +1230,7 @@ impl App {
         } else if !egui::Popup::is_any_open(ui.ctx()) {
             self.packs = None;
         }
+        self.keep_menu();
         items::menu(ui, |ui, on_item| menu::show(ui, &menu::context(self, on_item), &mut cmds));
         self.drop_menu(ui, &mut cmds);
         if !cmds.is_empty() {

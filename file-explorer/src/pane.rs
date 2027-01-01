@@ -99,6 +99,8 @@ struct Selected {
 /// The selected entries that are shown.
 #[derive(Default)]
 struct Shown {
+    /// Another number whenever they may be others than before.
+    rev: u64,
     indices: Vec<usize>,
     /// How many of them are files, and the bytes of those: more than a file system has fit in, so what is added can be taken off again.
     files: usize,
@@ -124,6 +126,7 @@ impl Selected {
             && let Err(at) = shown.indices.binary_search(&i)
         {
             looked_at(shown.indices.len() - at);
+            shown.rev = next_choice();
             shown.indices.insert(at, i);
             shown.files += Shown::bytes_of(e).is_some() as usize;
             shown.bytes += Shown::bytes_of(e).unwrap_or(0);
@@ -137,6 +140,7 @@ impl Selected {
             && let Ok(at) = shown.indices.binary_search(&i)
         {
             shown.indices.remove(at);
+            shown.rev = next_choice();
             looked_at(shown.indices.len() - at);
             shown.files -= Shown::bytes_of(e).is_some() as usize;
             shown.bytes -= Shown::bytes_of(e).unwrap_or(0);
@@ -1241,8 +1245,21 @@ impl Pane {
             };
             let bytes = || indices.iter().filter_map(|&i| Shown::bytes_of(&self.entries[i]));
             let (files, bytes) = (bytes().count(), bytes().sum());
-            Shown { indices, files, bytes }
+            Shown { rev: next_choice(), indices, files, bytes }
         })
+    }
+
+    /// Another number whenever the selected entries that are shown may be others than before: quick, where asking
+    /// `selects` every frame is not.
+    pub fn selection_rev(&self) -> u64 {
+        self.selection().rev
+    }
+
+    /// Whether exactly these are the selected entries that are shown.
+    pub fn selects(&self, paths: &HashSet<PathBuf>) -> bool {
+        let shown = &self.selection().indices;
+        looked_at(shown.len());
+        shown.len() == paths.len() && shown.iter().all(|&i| paths.contains(&self.entries[i].path))
     }
 
     /// Whether more than one is selected, those not shown counted too: quick, for what is drawn every frame.
@@ -1382,8 +1399,9 @@ impl Pane {
         found.len()
     }
 
-    /// A choice was made: it ends a rubber band, and what was still to be selected no longer is.
-    fn chosen(&mut self) {
+    /// A choice was made: it ends a rubber band, and what was still to be selected no longer is. (A menu opened for
+    /// what is selected is one too.)
+    pub fn chosen(&mut self) {
         (self.band, self.range, self.roaming, self.choice) = (None, None, false, next_choice());
         self.pending.clear();
         (self.found, self.reveal, self.to_focus) = (0, false, None);
