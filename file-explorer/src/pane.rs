@@ -816,7 +816,18 @@ impl Pane {
         let went = |path: &'_ Path| -> Option<(PathBuf, Option<&Entry>)> {
             path.ancestors().find_map(|above| now.get(above).filter(|now| now.is_none_or(|now| now.path != above)).map(|now| (above.to_owned(), *now)))
         };
-        if !self.taken.iter().any(|(_, _, by)| there(by)) && !self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).any(|e| went(&e.path).is_some()) {
+        // What was taken out and is, or is in, something that has another path now goes by that one, and is asked about
+        // there: the answer that took it out may have looked where its folder no longer was.
+        let mut unseen = Vec::new();
+        for (_, e, by) in &mut self.taken {
+            let Some((was, Some(new))) = went(&e.path) else { continue };
+            let moved = |path: &Path| path.strip_prefix(&was).map_or_else(|_| path.to_owned(), |rest| new.path.join(rest));
+            (e.path, *by) = (moved(&e.path), moved(by));
+            if !unseen.contains(by) {
+                unseen.push(by.clone());
+            }
+        }
+        if unseen.is_empty() && !self.taken.iter().any(|(_, _, by)| there(by)) && !self.entries.iter().chain(self.rest.iter().map(|(_, e)| e)).any(|e| went(&e.path).is_some()) {
             return Vec::new();
         }
         let (back, taken): (Vec<_>, Vec<_>) = std::mem::take(&mut self.taken).into_iter().partition(|(_, _, by)| there(by));
@@ -862,7 +873,7 @@ impl Pane {
             }
         }
         self.selected.extend(selected);
-        let unseen = back.iter().filter(|(_, e, by)| e.path != *by).map(|(_, e, _)| e.path.clone()).collect();
+        unseen.extend(back.iter().filter(|(_, e, by)| e.path != *by).map(|(_, e, _)| e.path.clone()));
         for (rank, e, _) in back {
             kept.insert(rank.min(kept.len()), e);
         }
@@ -2286,6 +2297,33 @@ mod tests {
         let mut p = pane(&["a", "b"]);
         became(&mut p, &[(at("a"), None)]);
         assert_eq!(shown(&p), ["a", "b"]);
+    }
+
+    #[test]
+    fn what_was_taken_out_in_a_folder_that_moved_since_is_looked_for_in_its_new_place() {
+        let at = |name: &str| PathBuf::from("/d").join(name);
+        let bare = |name: &str| Entry::bare(at(name), Kind::File);
+        let paths = |p: &Pane| p.entries().iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+        let mut p = Pane::new(Place::Search { root: "/d".into(), text: "sub".into(), contents: false });
+        p.found(vec![bare("sub"), bare("sub/subtle")]);
+        p.ended(Ok(None));
+        // The folder goes to the Trash and comes back: what was in it is to be looked at.
+        assert!(p.became(&[(at("sub"), None)]).is_empty());
+        assert_eq!(p.became(&[(at("sub"), Some(bare("sub")))]), [at("sub/subtle")]);
+        // Before the worker looks, the folder is renamed: the answer says that nothing is at the old path, and comes
+        // before what the rename's own end tells.
+        assert!(p.became(&[(at("sub/subtle"), None)]).is_empty());
+        assert_eq!(paths(&p), [at("sub")]);
+        // The rename: the folder has its new path, and what was in it is asked about there.
+        assert_eq!(p.became(&[(at("sub"), Some(bare("top")))]), [at("top/subtle")]);
+        assert_eq!(paths(&p), [at("top")]);
+        assert!(p.became(&[(at("top/subtle"), Some(bare("top/subtle")))]).is_empty());
+        assert_eq!(paths(&p), [at("top"), at("top/subtle")]);
+        // Taken out with its folder, which is then elsewhere: it comes back there with it.
+        assert!(p.became(&[(at("top"), None)]).is_empty() && paths(&p).is_empty());
+        assert_eq!(p.became(&[(at("top"), Some(bare("up")))]), [at("up")]);
+        assert_eq!(p.became(&[(at("up"), Some(bare("up")))]), [at("up/subtle")]);
+        assert_eq!(paths(&p), [at("up"), at("up/subtle")]);
     }
 
     #[test]
