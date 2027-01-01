@@ -120,6 +120,11 @@ pub fn click(at: (i32, i32)) {
     run(agent_desktop().args(["click", &at.0.to_string(), &at.1.to_string()]));
 }
 
+/// Two left clicks 60 ms apart.
+pub fn double_click(at: (i32, i32)) {
+    run(agent_desktop().args(["double-click", &at.0.to_string(), &at.1.to_string()]));
+}
+
 // ---- waiting -------------------------------------------------------------------
 
 /// Polls until the condition holds; false if it never does within `timeout`.
@@ -267,12 +272,17 @@ impl World {
     /// Writes `<uid>.ics` into a calendar made with `calendar`: a timed event in the
     /// machine's zone, `start` on the local clock.
     pub fn event(&self, cal_id: &str, uid: &str, summary: &str, start: NaiveDateTime, minutes: i64) -> PathBuf {
+        self.event_with(cal_id, uid, summary, start, minutes, "")
+    }
+
+    /// `event` with `extra`, whole lines ending in CRLF, before its `END:VEVENT`.
+    pub fn event_with(&self, cal_id: &str, uid: &str, summary: &str, start: NaiveDateTime, minutes: i64, extra: &str) -> PathBuf {
         let tz = local_tz().name();
         let at = |t: NaiveDateTime| t.format("%Y%m%dT%H%M%S");
         let ics = format!(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//olenik//fantical-test//EN\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
              DTSTAMP:20260101T000000Z\r\nSUMMARY:{summary}\r\nDTSTART;TZID={tz}:{}\r\nDTEND;TZID={tz}:{}\r\n\
-             END:VEVENT\r\nEND:VCALENDAR\r\n",
+             {extra}END:VEVENT\r\nEND:VCALENDAR\r\n",
             at(start),
             at(start + TimeDelta::minutes(minutes)),
         );

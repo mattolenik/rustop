@@ -958,19 +958,30 @@ today, or tomorrow if that time has passed.
 colours, three at most. Click a day
 to scroll the agenda to it; ‹ and › change the month. Up and Down move through the agenda, and
 a click on an event, or Enter on an empty field for the highlighted one, opens it: its calendar, time, location, repeat,
-attendees, notes and links.
+reminders, attendees, notes and links.
+
+**Reminders.** An opened event lists its reminders, the nearest to the event first. `×` removes
+one, and the field under them adds one: a number and `m`, `h` or `d`, then Enter. On an all-day
+event they read as clock times (`16:00 the day before`), and an amount counts back from midnight
+at the start of the day. In a repeating event the whole series changes, except occurrences that
+were changed on their own: those keep their own reminders. A new event says "Fastmail's defaults,
+arriving with the next sync" until the default reminders are there, and cannot be changed before
+that. This is normally a matter of seconds; if the popup closes within a second or two of a quick
+add, they come with the next sync. In a read-only calendar the reminders are only listed.
+fantical does not fire reminders: Fastmail and the phone do.
 
 **Settings** (the gear): show or hide calendars (a hidden one is not synced either), choose the default calendar for new events,
 and discover calendars added on the server.
 
 **Sync.** fantical reads and writes `.ics` files and runs `vdirsyncer` to sync them: when it
 opens, after adding an event (twice then, to fetch the default reminders the server added),
+after changing an event's reminders,
 when it gets the focus back more than 30 seconds after the last sync, after discovering
 calendars, and from the refresh button, which also fetches the calendars' names and colours.
 Its icon turns red if a sync fails.
 
-Events cannot be edited or deleted here, and invitations cannot be answered; use the
-calendar's own app for those.
+Only an event's reminders can be changed here: nothing else about it can be edited, events cannot
+be deleted, and invitations cannot be answered; use the calendar's own app for those.
 
 **Setting up.** fantical expects a working vdirsyncer whose pair is named `fastmail_cal` and
 whose local storage is `~/.local/share/calendars/fastmail/`, one folder per calendar. The server
