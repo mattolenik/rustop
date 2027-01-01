@@ -7,13 +7,12 @@ use rustop_common::cur;
 use rustop_common::dialog::files::select_text;
 
 use super::super::App;
-use super::super::act::counted;
 use super::Sheet;
 use crate::archive;
 use crate::entry::{Entry, Kind};
 use crate::mime;
 use crate::names;
-use crate::ops::Op;
+use crate::ops::{Op, counted};
 
 pub struct Compress {
     sources: Vec<PathBuf>,
@@ -51,7 +50,7 @@ fn stem(name: &str) -> &str {
 
 /// Some(true): the archive is to be made; Some(false): it is given up. Nothing is an answer until the sheet is `ready`.
 pub fn show(ui: &mut egui::Ui, compress: &mut Compress, ready: bool) -> Option<bool> {
-    super::head(ui, None, &format!("Compress {}", counted(&compress.sources)));
+    super::head(ui, None, &format!("Compress {}", counted(compress.sources.iter())));
     let (field, entered) = super::field(ui, &mut compress.name, "Name of the archive");
     super::keyboard(ui, &field);
     // Not before it has the keyboard: with that comes a caret of its own.
@@ -123,7 +122,7 @@ impl App {
         if archives.is_empty() {
             return;
         }
-        let title = format!("Extract {} to", super::super::act::counted(&archives));
+        let title = format!("Extract {} to", counted(archives.iter()));
         self.choose_folder(title, move |folder| archives.into_iter().map(|archive| Op::Extract { archive, into: folder.to_owned(), own_folder: false }).collect());
     }
 }

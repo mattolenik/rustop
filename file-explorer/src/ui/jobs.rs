@@ -13,6 +13,7 @@ use rustop_common::{MARGIN, cur};
 use super::App;
 use super::sheets::{Confirm, Then};
 use crate::names;
+pub use crate::names::shown;
 use crate::pane::last_choice;
 use crate::ops::{self, Answer, Done, Env, Job, Op, Progress, Question};
 use crate::place::Place;
@@ -117,11 +118,6 @@ fn ended_title(row: &Row, done: &Done) -> String {
         return row.undone.clone();
     }
     done_title(&row.past, row.each, done.made.len())
-}
-
-/// A name on one line, whatever is in it.
-pub fn shown(path: &Path) -> String {
-    names::one_line(path.file_name().unwrap_or(path.as_os_str()))
 }
 
 /// A line of what a job left out: "“a.txt”: permission denied".

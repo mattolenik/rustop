@@ -425,24 +425,27 @@ impl App {
             Cmd::NewTab => self.run(Cmd::OpenTab(self.tabs.pane().place().clone())),
             Cmd::CloseTab => self.run(Cmd::CloseTabAt(self.tabs.active())),
             Cmd::CloseTabAt(i) => {
-                if self.tabs.close(i) {
-                    self.turned();
-                } else {
+                let shown = i == self.tabs.active();
+                if !self.tabs.close(i) {
                     self.run(Cmd::Quit);
+                } else if shown {
+                    self.turned();
                 }
             }
             Cmd::CloseOtherTabs(keep) => {
-                // From the last one: those before it keep their numbers. Each can be opened again.
+                let stays = keep == self.tabs.active();
+                // From the last one: those before it keep their numbers. Each can be opened again, up to `tabs::CLOSED`.
                 for i in (0..self.tabs.len()).rev().filter(|i| *i != keep) {
                     self.tabs.close(i);
                 }
-                self.turned();
+                if !stays {
+                    self.turned();
+                }
             }
-            Cmd::DuplicateTab(i) if i < self.tabs.len() => {
+            Cmd::DuplicateTab(i) => {
                 self.tabs.activate(i);
                 self.run(Cmd::OpenTab(self.tabs.pane().place().clone()));
             }
-            Cmd::DuplicateTab(_) => {}
             Cmd::ReopenTab => {
                 if self.tabs.reopen() {
                     self.turned();
@@ -669,11 +672,11 @@ impl App {
         self.list(|_| true);
     }
 
-    /// The place of the pane with the focus, and every column still to be read: `Pane::focus_column`
+    /// The place of the pane with the focus, and every column still to be read, or read again: `Pane::focus_column`
     /// may have given its id, which the worker keeps one listing for, to another.
     fn list_focused(&mut self) {
         let id = self.tabs.pane().id();
-        self.list(|pane| pane.id() == id || pane.loading());
+        self.list(|pane| pane.id() == id || pane.loading() || pane.asks());
     }
 
     /// Reads the places of these panes of the active tab, for the first time or again, and watches
@@ -732,8 +735,10 @@ impl App {
     /// The one place where a listing is handed to the panes that show it. One whose order is another than it was read
     /// in puts it in that itself.
     fn listed(&mut self, place: &Place, result: Result<Vec<Entry>, String>, ordered: Option<Ordered>) {
-        // (Its permissions may be others by now.)
-        self.makes_in.take_if(|(asked, _)| place.folder() == Some(asked));
+        // Its permissions may be others by now. Until that is known they are what they were: the button would flash.
+        if let Some((folder, _)) = self.makes_in.as_ref().filter(|(asked, _)| place.folder() == Some(asked)) {
+            self.ask(Req::Landing(None, folder.clone()));
+        }
         let mut showing: Vec<&mut Pane> = self.tabs.panes_mut().filter(|pane| !pane.starting && pane.shows(place)).collect();
         let last = showing.pop();
         showing.into_iter().for_each(|pane| pane.listed(place, result.clone(), ordered.clone()));

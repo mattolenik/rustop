@@ -3020,3 +3020,18 @@ impl<F: Fn(&Question) -> Answer> Control for Each<F> {
         true
     }
 }
+
+#[test]
+fn a_closed_folder_in_an_archive_is_merged_into_the_one_there() {
+    if no_bsdtar() {
+        return;
+    }
+    let t = Dir::new("extract-closed");
+    t.file("src/top/closed/f", "f");
+    chmod(&t.path("src/top/closed"), 0o555);
+    bsdtar(&t.path("src"), &["-cf", "../a.tar", "top"]);
+    t.folder("into/top/closed");
+    let (done, _) = t.asked(extract(&t.path("a.tar"), &t.path("into"), false), &[(Replace, true)]);
+    assert_eq!((done.skipped, text(&t.path("into/top/closed/f"))), (vec![], "f".into()));
+    assert_eq!((t.path("into/top/closed").metadata().unwrap().mode() & 0o777, names(&t.path("into"))), (0o755, vec!["top".to_string()]));
+}

@@ -14,11 +14,11 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::SystemTime;
 
 use super::{Answer, Control, DELETING, Done, Env, Op, Progress, Question, Stopped, child, copy};
-use crate::{archive, names, rename, trash};
+use crate::{archive, names, names::shown, rename, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
-    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), own: HashSet::new(), own_at: HashSet::new(), made: HashSet::new(), parents: HashSet::new(), emptied: Vec::new(), anew: Vec::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None, taken: None };
+    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), own: HashSet::new(), own_at: HashSet::new(), made: HashSet::new(), parents: HashSet::new(), emptied: Vec::new(), anew: Vec::new(), unpacked: false, inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None, taken: None };
     // The window lets no such job begin beside one of its own (`App::must_wait`); this is for those of another window.
     let (needs, deletes) = (op.needs(), op.deletes());
     let busy = trash::busy(&env.trash.home, if deletes.is_empty() { &needs } else { &deletes }, !deletes.is_empty());
@@ -100,11 +100,6 @@ fn lies_in(path: &Path, outer: &HashSet<PathBuf>) -> bool {
 fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let all: HashSet<PathBuf> = paths.iter().cloned().collect();
     paths.into_iter().filter(|path| !lies_in(path, &all)).collect()
-}
-
-/// Its name as it is said.
-fn shown(path: &Path) -> String {
-    names::one_line(path.file_name().unwrap_or_default())
 }
 
 /// Which thing it is, by whatever path and in whatever capitals its file system takes for the same name.
@@ -284,6 +279,8 @@ struct Run<'a> {
     emptied: Vec<(PathBuf, u32)>,
     /// Those of `parents` by their paths, one in another after that one.
     anew: Vec<PathBuf>,
+    /// What is moved is the job's own, unpacked a moment ago, and not the user's.
+    unpacked: bool,
     /// How many folders that this job made the work is in.
     inside: u32,
     /// Whether everything so far got to its place.
@@ -823,6 +820,10 @@ impl Run<'_> {
         if to.symlink_metadata().is_ok_and(|at| same(&at, meta)) {
             return Err(io::Error::other("it is this folder itself, by another path"));
         }
+        // (One that nothing may be taken out of goes in a moment, and the folder there has its own mode.)
+        if self.unpacked {
+            open_up(from)?;
+        }
         let (names, mount) = (copy::names_in(from)?, trash::mount_at(from)?);
         self.children(from, to, &names, mount);
         // (What was skipped stays in it, and so does the folder.)
@@ -1020,16 +1021,17 @@ impl Run<'_> {
         while self.go_on() {
             self.progress = Progress { current: path.into(), ..Progress::default() };
             self.report();
-            let part = copy::part(beside);
+            let (part, left_out) = (copy::part(beside), self.done.skipped.len());
             let made = fs::create_dir(&part).and_then(|()| make(self, &part).inspect_err(|_| discard(&part)));
             match made {
                 Ok(pairs) => {
-                    self.progress = Progress::default();
+                    (self.progress, self.unpacked) = (Progress::default(), true);
                     self.transfer(How::Move, pairs, |_| None);
                     return discard(&part);
                 }
                 Err(e) if self.done.cancelled || !self.failed(path, &e) => return,
-                Err(_) => {}
+                // What was complained of is complained of again.
+                Err(_) => self.done.skipped.truncate(left_out),
             }
         }
     }

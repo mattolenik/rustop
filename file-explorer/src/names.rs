@@ -82,6 +82,11 @@ pub fn one_line(name: &OsStr) -> String {
     name.to_string_lossy().chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
+/// The name of what is at a path, to be shown; the path of what has none.
+pub fn shown(path: &Path) -> String {
+    one_line(path.file_name().unwrap_or(path.as_os_str()))
+}
+
 /// What the system or a command said went wrong, without the number that the system puts after it: "Permission denied
 /// (os error 13)" is "Permission denied". Everything that is shown of an error goes through here.
 pub fn plain(error: &str) -> String {

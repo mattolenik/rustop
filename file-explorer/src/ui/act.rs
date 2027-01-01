@@ -8,13 +8,8 @@ use crate::names::items as items_text;
 use super::App;
 use super::sheets::{Confirm, Then};
 use crate::names;
-use crate::ops::Op;
+use crate::ops::{Op, counted};
 use crate::pane::Scroll;
-
-/// "“a.txt”", or "3 items", as a job's title says it.
-pub(super) fn counted(paths: &[PathBuf]) -> String {
-    crate::ops::counted(paths.iter())
-}
 
 impl App {
     /// Makes a folder or a file at once in the folder shown, under the first of `name(1)`, `name(2)`, … that
@@ -117,7 +112,7 @@ impl App {
         if paths.is_empty() {
             return 0;
         }
-        let title = format!("Move {} to Trash?", counted(&paths));
+        let title = format!("Move {} to Trash?", counted(paths.iter()));
         let op = Op::Trash(paths);
         if self.settings.confirm_trash {
             self.confirm(Confirm { title, detail: "", no: "Cancel", yes: "Move to Trash", enter_is_yes: true, then: Then::Start(op) });
@@ -130,7 +125,7 @@ impl App {
     pub(super) fn delete(&mut self) {
         let paths = self.tabs.pane().selected_paths();
         if !paths.is_empty() {
-            let title = format!("Delete {} for good?", counted(&paths));
+            let title = format!("Delete {} for good?", counted(paths.iter()));
             self.confirm(Confirm { title, detail: "This cannot be undone.", no: "Cancel", yes: "Delete", enter_is_yes: false, then: Then::Start(Op::Delete(paths)) });
         }
     }

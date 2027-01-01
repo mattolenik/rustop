@@ -65,7 +65,7 @@ pub fn into(sources: &[PathBuf], folder: &Path) -> Vec<(PathBuf, PathBuf)> {
 /// "“a.txt”", or "3 items": what a title, a question or the status row is about. The name on one line, whatever is in it.
 pub fn counted<'a>(mut paths: impl ExactSizeIterator<Item = &'a PathBuf>) -> String {
     match (paths.len(), paths.next()) {
-        (1, Some(path)) => format!("“{}”", names::one_line(path.file_name().unwrap_or(path.as_os_str()))),
+        (1, Some(path)) => format!("“{}”", names::shown(path)),
         (n, _) => names::items(n as u64),
     }
 }

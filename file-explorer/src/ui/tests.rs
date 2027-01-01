@@ -1546,6 +1546,42 @@ fn a_column_left_before_it_was_read_is_read() {
 }
 
 #[test]
+fn a_column_left_while_its_change_was_still_to_be_read_has_the_change() {
+    // What `other` has is read at once, and told only once `closed` in `busy` is gone.
+    fn held(req: Req, roots: &Roots) -> Vec<Reply> {
+        let waits = matches!(&req, Req::List(_, Place::Folder(dir), _) if dir.ends_with("other"));
+        let said = worker::answer(req, roots);
+        while waits && roots.home.join("busy/closed").exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        said
+    }
+    let mut w = Window::new("left-changed", &["sub/deep"]);
+    let (busy, other) = (w.home.join("busy"), Place::Folder(w.home.join("sub/other")));
+    fs::create_dir(&busy).unwrap();
+    fs::create_dir(other.folder().unwrap()).unwrap();
+    (w.app.requests, w.app.replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), held);
+    w.run(Cmd::Go(other.clone()));
+    w.press(CTRL, Key::Num3);
+    columns(&mut w);
+    // The column with the focus is read again, and changes once more while that is under way: that waits. Then it is left.
+    fs::write(busy.join("closed"), "").unwrap();
+    let id = w.app.tabs.pane().id();
+    w.app.list(|pane| pane.id() == id);
+    std::thread::sleep(Duration::from_millis(50));
+    fs::write(other.folder().unwrap().join("new"), "").unwrap();
+    // (Told by the watcher, which says it once.)
+    for _ in 0..100 {
+        w.app.receive();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    w.app.run(Cmd::Up);
+    assert_eq!(w.app.tabs.pane().place(), &Place::Folder(w.home.join("sub")));
+    fs::remove_file(busy.join("closed")).unwrap();
+    w.wait(|app| app.tabs.pane().all().any(|pane| pane.place() == &other && pane.entries().len() == 1));
+}
+
+#[test]
 fn a_column_that_can_t_be_read_leaves_the_others_to_be_scrolled() {
     use std::os::unix::fs::PermissionsExt;
     let mut w = Window::new("unreadable-column", &["sub"]);

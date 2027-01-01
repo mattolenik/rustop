@@ -24,7 +24,6 @@ fn a_tab_has_a_menu_that_closes_it_or_the_others_or_makes_another_of_it() {
     // The commands: another tab of one is after it and shown; the others closed, it is the one shown.
     w.run(Cmd::DuplicateTab(1));
     assert_eq!(w.tabs(), "Home sub [sub] deep");
-    w.run(Cmd::DuplicateTab(9)); // there is none
     w.run(Cmd::CloseOtherTabs(3));
     assert_eq!(w.tabs(), "[deep]");
     // Each that was closed can be opened again, the last closed first.
@@ -49,6 +48,20 @@ fn a_tab_has_a_menu_that_closes_it_or_the_others_or_makes_another_of_it() {
     w.click_at(first, PointerButton::Secondary, NONE);
     w.click("Close others", PointerButton::Primary, NONE);
     assert_eq!((w.tabs().as_str(), w.find("New tab (Ctrl+T)")), ("[Home]", None));
+
+    // What is typed in the path field of the tab shown stays while others are closed, and goes with that tab.
+    (0..3).for_each(|_| w.run(Cmd::DuplicateTab(0)));
+    for (close, stays) in [(Cmd::CloseTabAt(0), true), (Cmd::CloseOtherTabs(0), true), (Cmd::CloseTabAt(0), false)] {
+        if w.app.tabs.len() == 1 {
+            w.run(Cmd::NewTab);
+            w.run(Cmd::Tab(0));
+        }
+        let close = if let Cmd::CloseOtherTabs(_) = close { Cmd::CloseOtherTabs(w.app.tabs.active()) } else { close };
+        w.run(Cmd::EditLocation);
+        w.app.location.as_mut().unwrap().text = "/half/typed".into();
+        w.run(close.clone());
+        assert_eq!(w.app.location.as_ref().map(|path| path.text.as_str()), stays.then_some("/half/typed"), "{close:?}");
+    }
 }
 
 #[test]
@@ -77,6 +90,9 @@ fn the_toolbar_has_a_button_for_a_new_folder_where_one_can_be_made() {
         });
         assert!(!made(&w) && w.app.sheet.is_none() && w.app.jobs.is_empty() && w.app.tabs.pane().renaming.is_none(), "{place:?}");
     }
+    // Listed again, as at every change in it, the button does not come to life for the moment until it is asked anew.
+    w.run(Cmd::Reload);
+    assert!(!w.app.can_make());
     // Made writable, it is asked about again when it is listed anew.
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
     w.run(Cmd::Reload);

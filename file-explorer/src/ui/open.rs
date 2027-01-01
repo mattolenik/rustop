@@ -13,13 +13,12 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, TextureHandle, TextureOptions};
 use rustop_common::icons;
 
-use super::act::counted;
 use super::sheets::{Confirm, Sheet, Then};
 use super::{App, FAILED, SILENT};
 use crate::apps::{self, Apps};
 use crate::entry::{Entry, Kind};
 use crate::mime;
-use crate::ops::Op;
+use crate::ops::{Op, counted};
 use crate::place::Place;
 use crate::portal;
 use crate::request;
@@ -364,7 +363,7 @@ impl App {
     pub(super) fn hear_opening(&mut self) {
         // What was to be opened, or have its menu, and is on a mount that hangs.
         let mut silent = self.opening.typing.iter_mut().filter(|typing| !typing.told && typing.since.elapsed() >= SILENT).peekable();
-        if let Some(line) = silent.peek().map(|typing| format!("{} does not answer", counted(&typing.files))) {
+        if let Some(line) = silent.peek().map(|typing| format!("{} does not answer", counted(typing.files.iter()))) {
             silent.for_each(|typing| typing.told = true);
             self.say(line);
             self.news = FAILED;
@@ -535,7 +534,7 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        let title = format!("{verb} {} to", counted(&names));
+        let title = format!("{verb} {} to", counted(names.iter()));
         // What the Trash lists is copied as the item that is listed now (`App::copy_out`): the folder is chosen later.
         let items = self.copy_out(Path::new("")).map(|out| if let Op::CopyOut(items) = out { items } else { Vec::new() });
         self.choose_folder(title, move |folder| match items {

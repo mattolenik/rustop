@@ -1,17 +1,16 @@
 //! The Trash as a place: what can be done there, and the strip over it. What is in it is restored, deleted or copied
 //! out, and changed in no other way, nor is what is in a trashed folder.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use eframe::egui::{self, Align, Layout, vec2};
 use rustop_common::cur;
 use crate::names::items as items_text;
 
-use super::act::counted;
 use super::sheets::{Confirm, Then};
 use super::{App, toolbar};
 use crate::cmd::Cmd;
-use crate::ops::Op;
+use crate::ops::{Op, counted};
 use crate::pane::Pane;
 use crate::place::Place;
 use crate::trash::{self, Item};
@@ -117,8 +116,7 @@ impl App {
     fn delete_trashed(&mut self) {
         let items = self.selected_items();
         if !items.is_empty() {
-            let originals: Vec<PathBuf> = items.iter().map(|item| item.original.clone()).collect();
-            self.confirm(Confirm { title: format!("Delete {} for good?", counted(&originals)), detail: "This cannot be undone.", no: "Cancel", yes: "Delete", enter_is_yes: false, then: Then::Start(Op::DeleteTrashed(items)) });
+            self.confirm(Confirm { title: format!("Delete {} for good?", counted(items.iter().map(|item| &item.original))), detail: "This cannot be undone.", no: "Cancel", yes: "Delete", enter_is_yes: false, then: Then::Start(Op::DeleteTrashed(items)) });
         }
     }
 
