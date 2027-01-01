@@ -256,7 +256,7 @@ impl App {
         let label = |m: &Message| if c.group && !m.outgoing { store.sender_name(m).to_owned() } else { String::new() };
         let shown = |m: &Message| Shown { m: m.clone(), sender: label(m), tallies: store.tally(m), quote: m.quote.as_ref().map(|q| quoted(store, c, tail, q)) };
         let replying = self.replying.and_then(|ts| c.messages.iter().find(|m| m.ts == ts)).map(|m| {
-            let who = if m.outgoing { "You" } else { store.sender_name(m) };
+            let who = if m.outgoing { "yourself" } else { store.sender_name(m) };
             Quoted { name: format!("Replying to {who}"), text: m.body.clone(), photo: !m.images.is_empty(), picture: m.images.first().cloned(), target: None }
         });
         Some(View { key: c.key.clone(), name: store.name(c).to_owned(), messages: tail.iter().map(shown).collect(), replying })
@@ -539,7 +539,9 @@ impl App {
             // The original was deleted: what is typed may mean something else without it. Only now, so that Enter in
             // this same frame still names it, for signald to refuse; and not before a message on its way is answered.
             if self.sending.is_none() && v.replying.is_none() && self.replying.take().is_some() {
-                self.send_error = Some("The message you were answering is gone".into());
+                // Below an error already there, which may say that the message went out after all.
+                let gone = "The message you were answering is gone";
+                self.send_error = Some(self.send_error.take().map_or_else(|| gone.into(), |e| format!("{e}\n{gone}")));
             }
             self.attachment(ui);
             self.reply_bar(ui, v);
@@ -1306,6 +1308,7 @@ mod tests {
     }
 
     const GONE: Option<&str> = Some("The message you were answering is gone");
+    const GONE_TOO: Option<&str> = Some("no\nThe message you were answering is gone");
 
     #[test]
     fn a_reply_keeps_its_quote_until_it_is_out() {
@@ -1342,7 +1345,7 @@ mod tests {
         assert_eq!(rig.press_enter(), Some(2));
         assert_eq!(rig.state(), (Some(2), true, None), "nothing is said before the answer");
         rig.refuse();
-        assert_eq!(rig.state(), (None, true, GONE));
+        assert_eq!(rig.state(), (None, true, GONE_TOO));
         assert_eq!(rig.enter(), None, "after the notice");
 
         // While it is on its way, refused for another reason, or sent.
@@ -1359,7 +1362,7 @@ mod tests {
                 assert_eq!(rig.state(), (None, false, None));
             } else {
                 rig.refuse();
-                assert_eq!(rig.state(), (None, true, GONE));
+                assert_eq!(rig.state(), (None, true, GONE_TOO));
             }
         }
     }
