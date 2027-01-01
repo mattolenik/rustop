@@ -1536,7 +1536,155 @@ fn a_refused_name_goes_when_the_user_leaves_it() {
     assert_eq!((typed(&w), w.shown(), said(&w)), (None, at_home(&["c.txt"]), "“a.txt” was not renamed: no"));
 }
 
-// ---- Fix round 5.
+// ---- Fix round 5: what the last review ran, each as it was run.
+
+/// `a.txt` with the name of `b.txt`, which was refused; a frame a key.
+fn refused_name(tag: &str) -> Window {
+    let mut w = window(tag);
+    for events in [tapped(Key::F2, NONE), vec![text("b")], tapped(Key::Enter, NONE)] {
+        w.draw(events, NONE);
+        (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    }
+    assert!(w.app.tabs.pane().renaming.as_ref().is_some_and(|name| name.text == "b.txt" && name.error.is_some()));
+    w
+}
+
+// Important 1.
+#[test]
+fn new_folder_after_a_refused_name_names_the_folder_and_not_the_old_item() {
+    let named = |mut w: Window| {
+        until(&mut w, "the folder has its name", |app| app.running() == 0 && !app.keys_left() && app.keys.for_name.is_empty() && !app.names_pending());
+        ends(&mut w);
+        assert_eq!((w.names(), typed(&w)), (["docs", "sub", "a.txt", "b.txt", "c.txt"].map(String::from).to_vec(), None));
+    };
+    // A key at a time, as somebody types who looks at the window.
+    let mut w = refused_name("refused-then-new");
+    w.draw(tapped(Key::N, CTRL_SHIFT), NONE);
+    assert_eq!((typed(&w), said(&w)), (None, "“a.txt” was not renamed: “b.txt” is taken"));
+    until(&mut w, "the folder has its field", |app| app.running() == 0 && app.tabs.pane().renaming.is_some());
+    (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+    for letter in ["d", "o", "c", "s"] {
+        w.type_text(letter);
+    }
+    w.draw(tapped(Key::Enter, NONE), NONE);
+    named(w);
+    // All in one burst.
+    let mut w = window("refused-then-new-burst");
+    burst(&mut w, vec![key(Key::F2, NONE), text("b"), key(Key::Enter, NONE), key(Key::N, CTRL_SHIFT), text("docs"), key(Key::Enter, NONE)]);
+    named(w);
+}
+
+// Important 2.
+#[test]
+fn an_arrow_that_leaves_a_refused_name_and_the_key_beside_it_are_done_in_their_order() {
+    for by_click in [false, true] {
+        let after = |tag: &str, events: Vec<Event>| {
+            let mut w = refused_name(&format!("refused-arrow-{tag}-{by_click}"));
+            // The run that was dropped has ended: by a pause, or by a click into the field.
+            if by_click {
+                let at = w.app.ctx.read_response(rename::id(w.app.tabs.pane().id())).unwrap().rect.center();
+                w.click_at(at, PointerButton::Primary, NONE);
+            } else {
+                paused(&mut w);
+                w.draw(Vec::new(), NONE);
+            }
+            w.draw(events, NONE);
+            burst(&mut w, Vec::new());
+            ends(&mut w);
+            w
+        };
+        // Down leaves it, and Delete is for what Down chose.
+        let w = after("before", [tapped(Key::ArrowDown, NONE), tapped(Key::Delete, NONE)].concat());
+        assert_eq!((w.names(), typed(&w)), (["sub", "a.txt", "c.txt"].map(String::from).to_vec(), None), "{by_click}");
+        // A key before Down is the field's: no file is trashed by it, and nothing in the list is chosen by a letter.
+        let w = after("delete", [tapped(Key::Delete, NONE), tapped(Key::ArrowDown, NONE)].concat());
+        assert_eq!((w.names().len(), super::trashed::held(&w)), (4, (0, 0)), "{by_click}");
+        let w = after("letter", [vec![text("s")], tapped(Key::ArrowDown, NONE)].concat());
+        assert!(typed(&w).is_some_and(|name| name.contains('s')) && w.shown() == at_home(&["a.txt"]), "{by_click}: {:?} {:?}", typed(&w), w.shown());
+    }
+}
+
+// Important 3.
+#[test]
+fn f2_behind_another_new_folder_is_kept_when_the_first_is_refused() {
+    let mut w = slow_make("kept-f2");
+    typed_slowly(&mut w, vec![key(Key::N, CTRL_SHIFT), key(Key::Enter, NONE), key(Key::F2, NONE), text("b"), key(Key::Delete, NONE)]);
+    assert_eq!(w.app.keys.for_name.len(), 5);
+    let id = w.app.jobs[0].job.id;
+    w.app.jobs[0].rename = false;
+    w.app.made_ended(id, &Done { refused: Some("no".into()), ..Default::default() });
+    until(&mut w, "the second folder's name is a field again", |app| app.running() == 1 && !app.keys_left() && app.keys.for_name.is_empty() && app.tabs.pane().renaming.is_some());
+    burst(&mut w, Vec::new());
+    // `b` took the place of its name, and Delete was the field's.
+    assert_eq!((typed(&w), w.home.join("b.txt").exists(), super::trashed::held(&w)), (Some("b"), true, (0, 0)));
+}
+
+// Minor 1.
+#[test]
+fn a_name_s_field_keeps_its_keys_in_the_frame_the_window_loses_the_keyboard() {
+    // A click's release in the field, Tab and Delete as the window loses the keyboard: all in one batch, and the
+    // release with the loss and the keys as it is back.
+    let keys = [tapped(Key::Tab, NONE), tapped(Key::Delete, NONE)].concat();
+    for (tag, before, after) in [("one", keys.clone(), Vec::new()), ("two", Vec::new(), keys)] {
+        let mut w = window(&format!("click-tab-away-{tag}"));
+        select(&mut w, &["sub"]);
+        w.press(NONE, Key::F2);
+        (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+        let at = w.app.ctx.read_response(rename::id(w.app.tabs.pane().id())).unwrap().rect.center();
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: NONE };
+        w.draw(vec![Event::PointerMoved(at), button(true)], NONE);
+        w.draw([vec![button(false)], before, vec![Event::WindowFocused(false)]].concat(), NONE);
+        w.draw([vec![Event::WindowFocused(true)], after].concat(), NONE);
+        burst(&mut w, Vec::new());
+        ends(&mut w);
+        // (Delete behind Tab was the next name's.)
+        assert_eq!((w.names().len(), super::trashed::held(&w)), (4, (0, 0)), "{tag}");
+        let has = w.app.ctx.memory(|m| m.focused()) == Some(rename::id(w.app.tabs.pane().id()));
+        assert!(has, "{tag}: Tab did not lead out of the names");
+    }
+    // Tab, whose frame is before the one in which the window hears that the keyboard has gone: it gives the name.
+    let mut w = window("tab-before-away");
+    w.press(NONE, Key::F2);
+    w.draw([vec![text("x")], tapped(Key::Tab, NONE), vec![Event::WindowFocused(false)]].concat(), NONE);
+    burst(&mut w, Vec::new());
+    ends(&mut w);
+    assert!(w.home.join("x.txt").exists() && !w.home.join("a.txt").exists());
+    assert!(w.app.tabs.pane().renaming.as_ref().is_some_and(|name| name.path.ends_with("b.txt")));
+}
+
+/// Until a job has made this folder, without a frame of the window.
+fn until_made(folder: &Path) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !folder.is_dir() {
+        assert!(Instant::now() < end, "never made: {folder:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+// Two New folders with selection, each of an item that is gone by the time it is moved.
+#[test]
+fn two_jobs_that_make_what_is_to_be_named_ask_one_after_the_other() {
+    let mut w = window("two-questions");
+    for (name, folder) in [("a.txt", "New folder"), ("c.txt", "New folder 2")] {
+        select(&mut w, &[name]);
+        fs::remove_file(w.home.join(name)).unwrap();
+        w.app.run(Cmd::NewFolderWithSelection);
+        // (Made and listed, and no frame yet: the second is begun before the first comes to ask.)
+        until_made(&w.home.join(folder));
+        lists_again(&mut w);
+    }
+    let asking = |app: &App| app.jobs.iter().filter(|row| row.asks().is_some()).count();
+    until(&mut w, "both ask", |app| asking(app) == 2);
+    let mut asked = Vec::new();
+    for left in [1, 0] {
+        super::ops::asks(&mut w);
+        let Some(sheets::Sheet::Asked(sheet)) = &w.app.sheet else { panic!("another sheet") };
+        asked.push(sheet.job);
+        w.press(NONE, Key::Escape);
+        until(&mut w, "it is answered", |app| app.running() == left);
+    }
+    assert!(asked[0] != asked[1] && w.app.sheet.is_none());
+}
 
 // Ctrl+W deletes a word in a name's field: typed for a name that does not come it is dropped like the rest.
 #[test]
