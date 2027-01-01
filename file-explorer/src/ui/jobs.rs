@@ -580,7 +580,7 @@ impl Row {
                         response.on_hover_text(path.display().to_string());
                     }
                 });
-                super::menu::more(ui, &out); // there are more of them than the lines shown
+                super::menu::more_lines(ui, &out); // there are more of them than the lines shown
             });
             ui.advance_cursor_after_rect(rect.with_max_y(rect.bottom() + self.height() - ROW));
         }

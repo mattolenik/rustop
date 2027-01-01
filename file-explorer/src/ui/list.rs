@@ -195,12 +195,14 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, saved: &mut Saved, i
     ui.spacing_mut().item_spacing.y = 0.0;
     let side = ICONS[pane.zoom.min(ZOOMS - 1)];
     let longest = side + GAP + longest_name(ui, pane);
-    let most = headers(ui, pane, saved, longest, cmds);
+    let id = ui.scope_id().with("items");
+    let most = headers(ui, pane, saved, longest, items::gutter(ui, id), cmds);
     ui.add_space(3.0);
+    // The rows end short of the scroll handle, which would lie over the end of what is selected else.
+    menu::beside_handle(ui);
 
     let height = row_height(ui).max(side + 4.0);
     let now = unix_seconds(SystemTime::now());
-    let id = ui.scope_id().with("items");
     let (mut seen, mut layout) = (Seen::default(), None);
     // Where the pointer is over the rows or the space beside their names, as the frame before knew it: a row is
     // one thing to click, and lights up as one.
@@ -322,8 +324,9 @@ pub(super) fn folder_text(folder: &Path, home: &Path) -> String {
     }
 }
 
-/// The answer is how many columns there may be: while a divider is held, no more than when it was taken.
-fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, longest: f32, cmds: &mut Vec<Cmd>) -> usize {
+/// The answer is how many columns there may be: while a divider is held, no more than when it was taken. `gutter` is
+/// what the rows leave free at their right end.
+fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, longest: f32, gutter: f32, cmds: &mut Vec<Cmd>) -> usize {
     let t = cur();
     let held = ui.scope_id().with("columns while a divider is held");
     let most = ui.data(|d| d.get_temp(held)).unwrap_or(usize::MAX);
@@ -331,7 +334,9 @@ fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, longest: f32, cmds
     let sort = pane.sort();
     ui.scope(|ui| {
         ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(11.5));
-        let (_, row) = ui.allocate_space(vec2(ui.available_width(), row_height(ui)));
+        let (_, whole) = ui.allocate_space(vec2(ui.available_width(), row_height(ui)));
+        // As wide as the rows under them, which leave the scroll handle its room.
+        let row = whole.with_max_x(whole.right() - gutter);
         // Beside the headers too a right click has the menu of columns.
         let mut all = ui.interact(row, ui.scope_id().with("headers"), Sense::CLICK);
         let layout = Layout::new(row.width(), saved, pane.place(), most, longest);
@@ -364,7 +369,7 @@ fn headers(ui: &mut egui::Ui, pane: &Pane, saved: &mut Saved, longest: f32, cmds
             ui.painter().vline(x, row.shrink2(vec2(0.0, 5.0)).y_range(), Stroke::new(1.0, ink));
             grip.on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
         }
-        ui.painter().hline(row.x_range(), row.bottom(), Stroke::new(1.0, t.surface));
+        ui.painter().hline(whole.x_range(), row.bottom(), Stroke::new(1.0, t.surface));
         // It stays open while columns are ticked, one after the other.
         egui::Popup::context_menu(&all).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             // The text here is as in every other menu.

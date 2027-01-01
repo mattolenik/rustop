@@ -32,6 +32,7 @@ pub fn show(ui: &mut egui::Ui, of: &mut Settings, to: &mut Chosen, error: Option
     super::head(ui, None, "Settings");
     let was = (to.clone(), of.limit.clone());
     let most = (ui.ctx().content_rect().height() - REST).max(60.0);
+    super::super::menu::beside_handle(ui);
     let scrolled = ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
         // The arrows scroll it, unless something in it has the keyboard.
         if ui.memory(|m| m.focused().is_none()) {
@@ -101,7 +102,7 @@ fn switch(ui: &mut egui::Ui, name: &str, on: &mut bool) {
         if response.has_focus() {
             ui.painter().rect_stroke(response.rect.expand(2.0), 11.0, Stroke::new(1.0, cur().accent), StrokeKind::Outside);
         }
-        in_view(&response);
+        super::super::menu::into_view(ui, &response);
         if response.clicked() {
             *on = !*on;
         }
@@ -120,15 +121,8 @@ fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &str, chosen: &mut T, of
 fn field(ui: &mut egui::Ui, name: egui::Id, text: &mut String, hint: &str) -> bool {
     let (field, _) = super::field(ui, text, hint);
     let field = field.labelled_by(name);
-    in_view(&field);
+    super::super::menu::into_view(ui, &field);
     field.changed()
-}
-
-/// Reached with Tab, it is scrolled to.
-fn in_view(response: &egui::Response) {
-    if response.gained_focus() {
-        response.scroll_to_me(None);
-    }
 }
 
 impl App {

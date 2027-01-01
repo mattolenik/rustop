@@ -242,19 +242,58 @@ pub fn scrolled_in(ui: &mut egui::Ui, room: f32, content: impl FnOnce(&mut egui:
     more(ui, &out);
 }
 
-/// Says that there is more of what was scrolled up and down over it or under it: its edge fades, with an arrow in it.
+/// How high the band is that says of a card's scrolled part that it goes on, and how far what is under it fades.
+pub const BAND: f32 = 14.0;
+const FADE: f32 = 10.0;
+
+/// Says that there is more of what was scrolled up and down in a card (a menu, a sheet), over it or under it: a band of
+/// the card's fill at that edge with an arrow on it, and what comes out from under the band fades. The arrow lies on
+/// nothing that is to be read. (What Tab or an arrow reaches is scrolled clear of the bands: `into_view`.)
 pub fn more<R>(ui: &egui::Ui, scrolled: &egui::scroll_area::ScrollAreaOutput<R>) {
-    const FADE: f32 = 16.0;
     let (t, rect) = (cur(), scrolled.inner_rect);
+    for (edge, to) in cut_edges(scrolled) {
+        let inner = edge + to * BAND;
+        ui.painter().rect_filled(egui::Rect::from_x_y_ranges(rect.x_range(), edge.min(inner)..=edge.max(inner)), 0.0, t.bg);
+        fade(ui.painter(), [pos2(rect.left(), inner), pos2(rect.right(), inner)], vec2(0.0, to * FADE));
+        arrow(ui, pos2(rect.center().x, edge + to * BAND / 2.0), to);
+    }
+}
+
+/// The same for a few lines that are no card of their own: the edge fades, with the arrow in it.
+pub fn more_lines<R>(ui: &egui::Ui, scrolled: &egui::scroll_area::ScrollAreaOutput<R>) {
+    let rect = scrolled.inner_rect;
+    for (edge, to) in cut_edges(scrolled) {
+        fade(ui.painter(), [pos2(rect.left(), edge), pos2(rect.right(), edge)], vec2(0.0, to * 16.0));
+        arrow(ui, pos2(rect.center().x, edge + to * 6.0), to);
+    }
+}
+
+/// The edges at which something scrolled is cut off: where each is, and which way is into it (1 down from the top).
+fn cut_edges<R>(scrolled: &egui::scroll_area::ScrollAreaOutput<R>) -> impl Iterator<Item = (f32, f32)> {
+    let rect = scrolled.inner_rect;
     let above = scrolled.state.clamped_offset().y;
     let below = scrolled.content_size.y - rect.height() - above;
-    for (cut, edge, to) in [(above > 1.0, rect.top(), 1.0), (below > 1.0, rect.bottom(), -1.0)] {
-        if !cut {
-            continue;
-        }
-        fade(ui.painter(), [pos2(rect.left(), edge), pos2(rect.right(), edge)], vec2(0.0, to * FADE));
-        let at = pos2(rect.center().x, edge + to * 6.0);
-        ui.painter().line(vec![at + vec2(-4.0, to * 2.0), at + vec2(0.0, -to * 2.0), at + vec2(4.0, to * 2.0)], Stroke::new(1.5, t.subtle));
+    [(above > 1.0, rect.top(), 1.0), (below > 1.0, rect.bottom(), -1.0)].into_iter().filter(|(cut, ..)| *cut).map(|(_, edge, to)| (edge, to))
+}
+
+/// An arrow that points out of what is cut off at an edge.
+fn arrow(ui: &egui::Ui, at: egui::Pos2, to: f32) {
+    ui.painter().line(vec![at + vec2(-4.0, to * 2.0), at + vec2(0.0, -to * 2.0), at + vec2(4.0, to * 2.0)], Stroke::new(1.5, cur().subtle));
+}
+
+/// What is scrolled up and down in `ui` from now on ends short of its handle by so much, while there is one: the
+/// handle lies beside what is scrolled, not over its right end.
+pub const GUTTER: f32 = 8.0;
+
+pub fn beside_handle(ui: &mut egui::Ui) {
+    ui.spacing_mut().scroll.floating_allocated_width = GUTTER;
+}
+
+/// Scrolls what has just got the keyboard into view in a card whose cut edges have `more`'s bands: clear of them.
+pub fn into_view(ui: &egui::Ui, response: &egui::Response) {
+    if response.gained_focus() {
+        // (Not animated: the next arrow would find it on its way.)
+        ui.scroll_to_rect_animation(response.rect.expand2(vec2(0.0, BAND + 2.0)), None, egui::style::ScrollAnimation::none());
     }
 }
 
@@ -324,9 +363,7 @@ fn draw(ui: &mut egui::Ui, items: &[MenuItem], cmds: &mut Vec<Cmd>, close: bool)
             MenuItem::Sub(label, items) => (ui.menu_button(begun(label), |ui| scrolled(ui, |ui| draw(ui, items, cmds, close))).response, None),
         };
         // Reached with an arrow, in a menu that is scrolled.
-        if response.gained_focus() {
-            response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none()); // animated, the next arrow would find it on its way
-        }
+        into_view(ui, &response);
         if let Some(cmd) = cmd.filter(|_| response.clicked()) {
             cmds.push(cmd.clone());
             if close {

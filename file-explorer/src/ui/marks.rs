@@ -140,9 +140,7 @@ pub fn segments<T: Copy + PartialEq>(ui: &mut egui::Ui, chosen: T, of: &[(impl A
             if response.has_focus() {
                 ui.painter().rect_stroke(rect.expand(2.0), 6.0, Stroke::new(1.0, t.accent), StrokeKind::Outside);
             }
-            if response.gained_focus() {
-                response.scroll_to_me(None); // reached with Tab in a sheet that scrolls
-            }
+            super::menu::into_view(ui, &response); // reached with Tab in a sheet that scrolls
             if response.clicked() {
                 clicked = Some(*value);
             }
