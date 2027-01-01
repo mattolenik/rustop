@@ -67,8 +67,10 @@
 //! 5. No key is swallowed unless a name was pending or the keys were nobody's, and the status row says so whenever
 //!    one is dropped.
 //!
-//! Not decided (`f2_for_an_item_that_is_listed_no_more_…`, ignored there): F2 that finds nothing to name, its item
-//! having a hidden name by now or being moved away, is no ask, and what is typed behind it are commands.
+//! **F2 typed while a name is pending is always an entry** (`Keys::entry`), whatever it finds when it is done: the
+//! keys behind it are for the item it names, and if there is none by then (the item whose name was being given has
+//! a hidden name now, a filter hides it, it was moved away) they are nobody's (`App::nothing_to_name`). F2 typed
+//! with nothing pending and nothing to name is nothing, and the keys behind it are commands.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -91,6 +93,9 @@ pub struct Keys {
     of: Option<Of>,
     /// Its field had the keyboard as the frame before began.
     had: bool,
+    /// F2 was typed while a name was pending, and is still on its way: it is an entry whatever it finds. If its
+    /// item is listed no more by then, the keys behind it are nobody's.
+    entry: bool,
     /// What a field's job has renamed and the pane does not list yet: the pane, its place, the new path.
     landed: Option<(usize, Place, PathBuf)>,
     /// How long what is on its way has been awaited, and since when the keys are nobody's.
@@ -341,6 +346,11 @@ fn turn_of(event: &Event) -> Option<Turn> {
     }
 }
 
+/// F2, pressed.
+fn renames(event: &Event) -> bool {
+    matches!(event, Event::Key { key, pressed: true, modifiers, .. } if cmd::for_key(*key, *modifiers) == Some(Cmd::Rename))
+}
+
 /// Whether a key is the user's command whatever has the keyboard: no text field keeps it.
 fn commands(event: &Event) -> bool {
     matches!(event, Event::Key { key, modifiers, .. } if cmd::for_key(*key, *modifiers).is_some() && !cmd::for_widget(*key, *modifiers, true))
@@ -514,9 +524,20 @@ impl App {
         self.keys_asked(Of { what: What::Made(job), at: Some((tab.focused, tab.pane().place().clone())) });
     }
 
+    /// F2 finds nothing to name. Typed while a name was pending it was for the item whose name was being given, which
+    /// is listed no more (its new name is hidden, a filter hides it, it was moved away): the keys behind it are
+    /// nobody's, as for any field that did not come. Typed with nothing pending, nothing comes of it.
+    pub(super) fn nothing_to_name(&mut self) {
+        if std::mem::take(&mut self.keys.entry) {
+            self.keys_are_for(None);
+            self.nobody_between_frames("What was typed for the name is dropped: its item is listed no more".into(), true);
+        }
+    }
+
     /// The newest thing the user asked to name. What still waits was typed before that, for another name or for none:
     /// it is not this one's, and is dropped; and no run of typing that was dropped goes on.
     fn keys_asked(&mut self, of: Of) {
+        self.keys.entry = false;
         let let_go = self.turn_away();
         self.keys.held.splice(0..0, let_go);
         self.keys_are_for(Some(of));
@@ -604,8 +625,10 @@ impl App {
     fn for_name(&mut self, all: Vec<Event>) -> Vec<Event> {
         let over = self.over();
         self.tick(over);
-        // They are the sheet's or the menu's. All is as it was once that is gone.
+        // They are the sheet's or the menu's. All is as it was once that is gone. (But for an F2 that was on its
+        // way: with several selected it has opened the sheet.)
         if over {
+            self.keys.entry = false;
             return all;
         }
         let mut first = self.settle();
@@ -650,7 +673,11 @@ impl App {
                         self.run_ends();
                         first.append(&mut self.settle());
                     }
-                    match self.route(&event) {
+                    let route = self.route(&event);
+                    if renames(&event) {
+                        self.keys.entry = route != Route::Drop && (self.keys.entry || self.names_pending());
+                    }
+                    match route {
                         Route::Pass => first.push(event),
                         Route::Hold => self.keys.for_name.keys.push(event),
                         Route::Drop => self.dropped_one(),
@@ -836,6 +863,7 @@ impl App {
     /// egui may as well have.
     fn nobody(&mut self, line: String, run: bool) -> Vec<Event> {
         let (let_go, typed): (Vec<Event>, Vec<Event>) = std::mem::take(&mut self.keys.for_name.keys).into_iter().partition(let_go);
+        self.keys.entry &= !typed.iter().any(renames);
         let clock = self.keys.clock.get_or_insert_with(Clock::new);
         clock.run |= run;
         clock.dropped = Some(Instant::now());
@@ -853,6 +881,7 @@ impl App {
     /// dropped, and said to be; and a run of typing that was dropped has ended.
     fn turn_away(&mut self) -> Vec<Event> {
         let (let_go, typed): (Vec<Event>, Vec<Event>) = std::mem::take(&mut self.keys.for_name.keys).into_iter().partition(let_go);
+        self.keys.entry &= !typed.iter().any(renames);
         let line = self.line();
         self.keys_are_for(None);
         self.run_ends();

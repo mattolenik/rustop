@@ -1128,13 +1128,11 @@ fn a_name_s_field_that_goes_away_before_anything_was_typed_leaves_the_keys_nobod
     assert_eq!(w.shown().1.len(), 1);
 }
 
-// Not closed by the rule of `ui/keys.rs`, and left for a ruling (the chains found it: seed 1683 with hidden files not
-// shown). F2 is for "the focused item, followed to its new path"; an item that is given a name with a dot first, or
-// that New folder with selection moves away, is listed no more when F2 is done, and F2 then names nothing: what was
-// typed behind it for a name are commands. `letters_after_f2_are_the_name_s` ends with keys after an F2 that finds
-// nothing selected, and has them as commands.
+// F2 typed while a name is pending is an entry whatever it finds: the item whose name was being given is listed no
+// more when F2 is done (its new name begins with a dot), and what was typed behind F2 is nobody's. (The chains found
+// it: seed 1683.) With nothing pending, F2 that finds nothing to name is nothing, and the keys behind it are
+// commands: `letters_after_f2_are_the_name_s` ends with that.
 #[test]
-#[ignore = "not ruled on: F2 typed ahead for an item that is listed no more names nothing, and what follows are commands"]
 fn f2_for_an_item_that_is_listed_no_more_leaves_what_is_typed_behind_it_nobody_s() {
     let mut w = window("f2-hidden");
     burst(&mut w, vec![key(Key::F2, NONE), key(Key::Home, NONE), text("."), key(Key::Enter, NONE), key(Key::F2, NONE), text("b"), key(Key::Delete, NONE)]);
@@ -1143,6 +1141,15 @@ fn f2_for_an_item_that_is_listed_no_more_leaves_what_is_typed_behind_it_nobody_s
     burst(&mut w, Vec::new());
     ends(&mut w);
     assert!(w.home.join("b.txt").exists(), "`b.txt` was not trashed");
+    assert_eq!((super::trashed::held(&w), said(&w)), ((0, 0), "Renamed “a.txt” · What was typed for the name is dropped: its item is listed no more"));
+    // The same where New folder with selection moves the item away before F2 is done.
+    let mut w = window("f2-moved");
+    w.app.run(Cmd::NewFolderWithSelection);
+    burst(&mut w, vec![key(Key::Escape, NONE), key(Key::F2, NONE), text("b"), key(Key::Delete, NONE)]);
+    until(&mut w, "it is moved", |app| app.running() == 0 && app.roots.home.join("New folder/a.txt").exists());
+    ends(&mut w);
+    burst(&mut w, Vec::new());
+    assert_eq!((w.home.join("b.txt").exists(), super::trashed::held(&w), typed(&w)), (true, (0, 0), None));
 }
 
 /// Chains of what a user does at random, typed ahead of the program: keys, presses of the pointer, the window losing
@@ -1387,15 +1394,11 @@ mod chains {
         }
         let view = [View::List, View::Icons, View::Columns][(seed / 3 % 3) as usize];
         w.run(Cmd::SetView(view));
-        // Hidden files are shown: an item given a name with a dot first is gone from the list else, and F2 typed
-        // for it names nothing (`f2_for_an_item_that_is_listed_no_more_…`, which is not decided).
         let two = seed % 4 == 1 && view != View::Columns;
         if two {
             w.run(Cmd::Split);
             w.run(Cmd::OtherPane);
         }
-        w.app.tabs.shown_mut().panes.iter_mut().for_each(|pane| pane.set_hidden(true));
-        w.settle();
         let marked = seed % 5 == 2;
         if marked {
             w.app.ask(Req::Bookmarks(worker::Edit::Add(w.home.join("sub"))));
@@ -1477,9 +1480,14 @@ mod chains {
                         let at = entries.iter().position(|e| ino(&e.path) == Some(of))?;
                         at.checked_add_signed(by).and_then(|next| entries.get(next)).and_then(|e| ino(&e.path))
                     };
+                    // F2 straight behind Enter is typed while the name is still being given: it is for that item,
+                    // wherever its new name puts it, or for none if that is out of the list. (Later, with nothing
+                    // pending, F2 is for what is selected, which the chain can say only where it can see it.)
+                    let mut given = None;
+                    m.focus = None;
                     match m.mode {
-                        Mode::Name(Thing::Mark) => (m.mode, m.focus) = (if enter { Mode::Commands } else { Mode::Unsure }, None),
-                        Mode::Name(thing) if enter => (m.mode, m.focus) = (Mode::Commands, Some(thing)),
+                        Mode::Name(Thing::Mark) => m.mode = if enter { Mode::Commands } else { Mode::Unsure },
+                        Mode::Name(thing) if enter => (m.mode, given) = (Mode::Commands, Some(thing)),
                         Mode::Name(thing) => match here {
                             Some(Thing::Item(of)) => match next(&w, of) {
                                 Some(next) => m.letter(Mode::Name(Thing::Item(next))),
@@ -1495,7 +1503,7 @@ mod chains {
                     }
                     // F2 straight after it, every other time: for the same item again, or after Tab for the next.
                     let again = match m.mode {
-                        Mode::Commands => m.focus.filter(|thing| !matches!(thing, Thing::Item(of) if m.moved.contains(of))),
+                        Mode::Commands => given,
                         Mode::Name(thing) | Mode::Nobody(Some(thing)) => Some(thing),
                         _ => None,
                     };
@@ -1550,7 +1558,10 @@ mod chains {
                         Mode::Dropped => Mode::Dropped,
                         // (An untyped bookmark's name gives way to an item's.)
                         Mode::Name(Thing::Mark) if !m.lettered => continue,
-                        Mode::Name(thing) | Mode::Nobody(Some(thing)) => Mode::Name(thing),
+                        Mode::Name(thing) => Mode::Name(thing),
+                        // (After Tab with nothing next: where the item can be seen to be selected.)
+                        Mode::Nobody(Some(thing)) if still && selected(&w) == Some(thing) => Mode::Name(thing),
+                        Mode::Nobody(Some(_)) => continue,
                         // (Not for what New folder with selection is moving away: F2 then finds nothing to name.)
                         Mode::Commands => match m.focus.or_else(|| selected(&w).filter(|_| still && !waits(&w))).filter(|thing| !matches!(thing, Thing::Item(of) if m.moved.contains(of))) {
                             Some(thing) => Mode::Name(thing),
@@ -1629,8 +1640,10 @@ mod chains {
                         m.letter(Mode::Name(ino(&path).map_or(Thing::One, Thing::Item)));
                         m.focus = None;
                     } else {
-                        // (A name that is typed and still waits is what F2 leads to.)
-                        (m.mode, m.focus) = (Mode::Commands, ino(&path).map(Thing::Item).filter(|_| !waits(&w)));
+                        // (A name that is typed and still waits is what F2 leads to; and an item whose name a job is
+                        // still giving may be out of the list when F2 comes.)
+                        let renamed = w.app.keys.standin.iter().flat_map(|(_, waiting)| waiting).any(|(_, from, _)| *from == path) || w.app.jobs.iter().any(|row| !row.names());
+                        (m.mode, m.focus) = (Mode::Commands, ino(&path).map(Thing::Item).filter(|_| !waits(&w) && !renamed));
                     }
                 }
                 // A press on empty space.
@@ -1928,13 +1941,14 @@ mod chains {
     }
 
     /// The chains that found each fault of the re-review on the code as it was (N-1: 436, 3343; N-2: 1166, 2596;
-    /// N-3: 118, 824; N-4: 357; N-5: 1255, 1346; N-8: 137, 2849), and the first forty-eight.
-    const FOUND: [u64; 11] = [118, 137, 357, 436, 824, 1166, 1255, 1346, 2596, 2849, 3343];
+    /// N-3: 118, 824; N-4: 357; N-5: 1255, 1346; N-8: 137, 2849), those that found F2 naming nothing behind a name
+    /// that was given a dot first (1683, 3501, 5802), and the first forty-eight.
+    const FOUND: [u64; 14] = [118, 137, 357, 436, 824, 1166, 1255, 1346, 1683, 2596, 2849, 3343, 3501, 5802];
 
     #[test]
     fn whatever_is_typed_for_names_nothing_else_comes_of_it() {
         let failed = run((1..=48).chain(FOUND).collect());
-        assert!(failed.is_empty(), "{} of 59 chains:\n{}", failed.len(), failed.join("\n"));
+        assert!(failed.is_empty(), "{} of 62 chains:\n{}", failed.len(), failed.join("\n"));
     }
 
     /// The hunt: `CHAINS=1-5000 cargo test -p file-explorer chains::many -- --ignored --nocapture`.

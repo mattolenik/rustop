@@ -173,6 +173,8 @@ impl App {
                 begin(self.tabs.pane_mut(), i);
                 self.name_asked(path, false);
             }
+        } else {
+            self.nothing_to_name();
         }
     }
 
