@@ -1955,7 +1955,10 @@ fn marked(w: &mut Window, labels: &[&str]) -> (Vec<String>, Vec<String>) {
     let t = rustop_common::cur();
     let at: Vec<(String, Rect)> = labels.iter().map(|label| (label.to_string(), *w.labels_named(label).iter().max_by_key(|rect| rect.top() as i32).unwrap())).collect();
     let outlined = |rect: &Rect| w.shapes.iter().any(|shape| matches!(shape, egui::Shape::Rect(r) if r.stroke.color == t.accent && r.stroke.width > 0.0 && r.rect.center().distance(rect.center()) < 1.0 && (r.rect.width() - rect.width()).abs() < 4.0));
-    let red = |rect: &Rect| w.shapes.iter().any(|shape| matches!(shape, egui::Shape::Text(text) if rect.contains(text.visual_bounding_rect().center()) && text.galley.job.sections.iter().any(|part| [t.surface, t.raised, t.bg].iter().any(|fill| part.format.color == t.on(*fill, t.error)))));
+    // On whatever fill a button has here: the harness draws with egui's own fills, whatever scheme is in use outside it.
+    let widgets = w.app.ctx.global_style().visuals.widgets.clone();
+    let fills = [t.surface, t.raised, t.bg, widgets.inactive.weak_bg_fill, widgets.hovered.weak_bg_fill, widgets.active.weak_bg_fill, widgets.open.weak_bg_fill, widgets.noninteractive.weak_bg_fill];
+    let red = |rect: &Rect| w.shapes.iter().any(|shape| matches!(shape, egui::Shape::Text(text) if rect.contains(text.visual_bounding_rect().center()) && text.galley.job.sections.iter().any(|part| fills.iter().any(|fill| part.format.color == t.on(*fill, t.error)))));
     let names = |is: &dyn Fn(&Rect) -> bool| at.iter().filter(|(_, rect)| is(rect)).map(|(label, _)| label.clone()).collect();
     (names(&outlined), names(&red))
 }
