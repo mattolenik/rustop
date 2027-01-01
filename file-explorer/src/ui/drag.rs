@@ -379,6 +379,11 @@ impl App {
                     }
                 }
                 Event::Left => self.drag_left(),
+                Event::TooSoon => {
+                    self.drag_left();
+                    self.say("Nothing was dropped: let go a moment later".into());
+                    self.news = FAILED;
+                }
                 // What it was let go over is settled now: the window may change under that place before the files and
                 // the keys are there, and nothing opens any more for being held.
                 Event::LetGo { id, pos, own, agreed } => {

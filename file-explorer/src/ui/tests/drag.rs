@@ -1210,3 +1210,18 @@ fn a_drop_on_a_mount_that_gives_no_answer_is_given_up_and_holds_up_nothing() {
     super::session::tabs(&mut w, "Home sub [other]");
     assert!(w.home.join("a.txt").exists() && !w.app.drags.busy());
 }
+
+#[test]
+fn a_drop_that_its_source_would_end_otherwise_takes_nothing_and_says_so() {
+    let mut w = window("drop-too-soon");
+    let at = item(&mut w, "other").center();
+    over(&mut w, at, false, DndAction::Copy | DndAction::Move);
+    assert!(w.app.drags.says.is_some());
+    told(&mut w);
+    // Let go before the compositor had told its source of the last answer.
+    hears(&mut w, Heard::TooSoon);
+    ends(&mut w);
+    assert_eq!((said(&w), w.app.drags.says.clone(), w.app.jobs.len()), ("Nothing was dropped: let go a moment later", None, 0));
+    assert!(told(&mut w).iter().all(|told| !matches!(told, Told::Finish(..))), "nothing is finished: the offer was not taken");
+    assert_eq!(fs::read_dir(w.home.join("other")).unwrap().count(), 0);
+}
