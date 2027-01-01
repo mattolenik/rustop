@@ -61,6 +61,8 @@ struct Pending {
     body: String,
     /// The paths of the pictures to send with it.
     pictures: Vec<String>,
+    /// What it answers, as its record will hold it.
+    quote: Option<Value>,
 }
 
 /// What kind of picture a file is, by its content: (MIME type, extension, [width, height]).
@@ -249,13 +251,18 @@ impl Inner {
     }
 
     /// Hands a message to signal-cli; its answer comes to `on_signal_cli`.
-    fn send(&mut self, client: u64, id: i64, chat: String, body: String, pictures: Vec<String>) {
+    fn send(&mut self, client: u64, id: i64, chat: String, body: String, pictures: Vec<String>, quote: Option<Value>) {
         // A conversation with no messages yet is a group if signal-cli lists it as one.
         let group = self.store.chat(&chat).map_or_else(|| self.groups.iter().any(|g| g.key == chat), |c| c.group);
         let n = self.next;
         self.next += 1;
-        match self.call(&format!("send:{n}"), "send", wire::send_params(&chat, group, &body, &pictures)) {
-            Ok(()) => drop(self.pending.insert(n, Pending { client, id, chat, group, body, pictures })),
+        let mut params = wire::send_params(&chat, group, &body, &pictures, quote.as_ref());
+        // My own message: the record names no one, signal-cli wants the account.
+        if params["quoteAuthor"] == "" {
+            params["quoteAuthor"] = json!(self.account);
+        }
+        match self.call(&format!("send:{n}"), "send", params) {
+            Ok(()) => drop(self.pending.insert(n, Pending { client, id, chat, group, body, pictures, quote })),
             Err(_) => self.refuse(client, id, "Not sent: signal-cli isn't running"),
         }
     }
@@ -346,7 +353,7 @@ impl Inner {
                                         self.record(rec);
                                     }
                                 }
-                                self.send(p.client, p.id, who, p.body, p.pictures);
+                                self.send(p.client, p.id, who, p.body, p.pictures, p.quote);
                                 // signal-cli now lists them by ACI.
                                 self.ask_directory();
                             }
@@ -363,6 +370,9 @@ impl Inner {
                                 }
                                 if !kept.is_empty() {
                                     sent["attachments"] = json!(kept);
+                                }
+                                if let Some(quote) = p.quote {
+                                    sent["quote"] = quote;
                                 }
                                 self.record(json!({ "sent": sent }));
                                 self.tell_one(p.client, &wire::answer_line(p.id, &Ok(p.chat)));
@@ -381,7 +391,7 @@ impl Inner {
     /// One request from a client.
     fn on_ask(&mut self, client: u64, ask: Ask) {
         match ask {
-            Ask::Send { id, chat, body, pictures } => {
+            Ask::Send { id, chat, body, pictures, quote } => {
                 if self.status != Status::Connected {
                     return self.refuse(client, id, "Not sent: signal-cli isn't running");
                 }
@@ -392,15 +402,29 @@ impl Inner {
                 if let Some(other) = pictures.iter().find(|p| picture_kind(Path::new(p)).is_none()) {
                     return self.refuse(client, id, &format!("Not sent: {other} isn't a picture"));
                 }
+                let quote = match quote {
+                    Some(ts) => {
+                        let Some(m) = self.store.chat(&chat).and_then(|c| c.messages.iter().find(|m| m.ts == ts)) else {
+                            return self.refuse(client, id, "Not sent: the message you answer is gone");
+                        };
+                        // Signal's own apps name the newest edit.
+                        let mut q = json!({ "id": m.rev, "author": m.sender, "text": m.body });
+                        if !m.images.is_empty() {
+                            q["attachments"] = m.images.iter().map(|i| json!({ "contentType": i.kind })).collect();
+                        }
+                        Some(q)
+                    }
+                    None => None,
+                };
                 if !chat.starts_with('+') || self.store.chat(&chat).is_some() {
-                    return self.send(client, id, chat, body, pictures);
+                    return self.send(client, id, chat, body, pictures, quote);
                 }
                 // A number with no conversation yet. Their answers will name their ACI, so
                 // the message goes to that, found first, and both land in one conversation.
                 let n = self.next;
                 self.next += 1;
                 match self.call(&format!("who:{n}"), "getUserStatus", json!({ "recipient": [chat] })) {
-                    Ok(()) => drop(self.pending.insert(n, Pending { client, id, chat, group: false, body, pictures })),
+                    Ok(()) => drop(self.pending.insert(n, Pending { client, id, chat, group: false, body, pictures, quote })),
                     Err(_) => self.refuse(client, id, "Not sent: signal-cli isn't running"),
                 }
             }
@@ -744,7 +768,7 @@ mod tests {
         let mut inner = Inner::open(dir.join("log.jsonl"), dir.join("files"), 0).unwrap();
         let (ours, mut theirs) = UnixStream::pair().unwrap();
         inner.clients.push((1, ours));
-        let ask = |body: &str| Ask::Send { id: 7, chat: ALEX.into(), body: body.into(), pictures: Vec::new() };
+        let ask = |body: &str| Ask::Send { id: 7, chat: ALEX.into(), body: body.into(), pictures: Vec::new(), quote: None };
 
         // Before signal-cli answers nothing can be sent.
         inner.on_ask(1, ask("hi"));
@@ -775,7 +799,7 @@ mod tests {
         ]);
 
         // A first message to a group goes to the group.
-        inner.on_ask(1, Ask::Send { id: 1, chat: "Ym9vaw==".into(), body: "hello all".into(), pictures: Vec::new() });
+        inner.on_ask(1, Ask::Send { id: 1, chat: "Ym9vaw==".into(), body: "hello all".into(), pictures: Vec::new(), quote: None });
         let req = pipe.take().remove(0);
         assert_eq!(req["params"]["groupId"], "Ym9vaw==");
         inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "result": {"timestamp": 50}}).to_string());
@@ -786,7 +810,7 @@ mod tests {
 
         // A first message to a number: who it is on Signal is asked first, and the message,
         // the name and the answer go by that.
-        inner.on_ask(1, Ask::Send { id: 2, chat: "+15552223333".into(), body: "hi Dana".into(), pictures: Vec::new() });
+        inner.on_ask(1, Ask::Send { id: 2, chat: "+15552223333".into(), body: "hi Dana".into(), pictures: Vec::new(), quote: None });
         let who = pipe.take().remove(0);
         assert_eq!((who["method"].as_str(), &who["params"]["recipient"]), (Some("getUserStatus"), &json!(["+15552223333"])));
         assert!(told(&mut theirs).is_empty());
@@ -802,7 +826,7 @@ mod tests {
         ]);
 
         // A number no one has on Signal is refused, with nothing sent.
-        inner.on_ask(1, Ask::Send { id: 3, chat: "+15559999999".into(), body: "anyone?".into(), pictures: Vec::new() });
+        inner.on_ask(1, Ask::Send { id: 3, chat: "+15559999999".into(), body: "anyone?".into(), pictures: Vec::new(), quote: None });
         let who = pipe.take().remove(0);
         inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": who["id"], "result": [{"recipient": "+15559999999", "uuid": null, "isRegistered": false}]}).to_string());
         assert!(pipe.take().is_empty());
@@ -948,6 +972,67 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_from_start_to_finish() {
+        use wire::Told;
+        const SAM: &str = "22222222-2222-4222-8222-222222222222";
+        const ME: &str = "+15550000000";
+        let dir = scratch("reply");
+        let path = dir.join("log.jsonl");
+        let mut inner = Inner::open(path.clone(), dir.join("files"), 0).unwrap();
+        inner.record(json!({"envelope": {"sourceUuid": SAM, "dataMessage": {"timestamp": 100, "message": "helo"}}}));
+        inner.record(json!({"envelope": {"sourceUuid": SAM, "editMessage": {"targetSentTimestamp": 100, "dataMessage": {"timestamp": 120, "message": "hello"}}}}));
+        inner.record(json!({"sent": {"chat": SAM, "group": false, "ts": 200, "body": "hi", "expiresInSeconds": 0}}));
+        inner.record(json!({"envelope": {"sourceUuid": SAM, "dataMessage": {"timestamp": 210, "attachments": [{"contentType": "image/png", "id": "a.png"}]}}}));
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        inner.clients.push((1, ours));
+        let pipe = Pipe::default();
+        inner.started(Box::new(pipe.clone()));
+        inner.on_signal_cli(r#"{"jsonrpc":"2.0","id":"accounts","result":[{"number":"+15550000000"}]}"#);
+        pipe.take();
+        told(&mut theirs);
+        let ask = |quote: Option<i64>| Ask::Send { id: 7, chat: SAM.into(), body: "yes".into(), pictures: Vec::new(), quote };
+
+        // (the message answered, what signal-cli is asked, what the record holds): an edited
+        // message by its newest edit, mine by the account in the request only, a picture.
+        let cases = [
+            (100, json!({"quoteTimestamp": 120, "quoteAuthor": SAM, "quoteMessage": "hello"}), json!({"id": 120, "author": SAM, "text": "hello"})),
+            (200, json!({"quoteTimestamp": 200, "quoteAuthor": ME, "quoteMessage": "hi"}), json!({"id": 200, "author": "", "text": "hi"})),
+            (210, json!({"quoteTimestamp": 210, "quoteAuthor": SAM, "quoteMessage": "", "quoteAttachment": ["image/png"]}), json!({"id": 210, "author": SAM, "text": "", "attachments": [{"contentType": "image/png"}]})),
+        ];
+        for (n, (ts, asked, logged)) in cases.into_iter().enumerate() {
+            inner.on_ask(1, ask(Some(ts)));
+            let req = pipe.take().remove(0);
+            let mut params = json!({"account": ME, "recipient": [SAM], "message": "yes"});
+            params.as_object_mut().unwrap().extend(asked.as_object().unwrap().clone());
+            assert_eq!(req["params"], params);
+            let at = 300 + n as i64;
+            inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "result": {"timestamp": at}}).to_string());
+            assert_eq!(told(&mut theirs), [
+                Told::Record(json!({"sent": {"chat": SAM, "group": false, "ts": at, "body": "yes", "expiresInSeconds": 0, "quote": logged}})),
+                Told::Answer { id: 7, result: Ok(SAM.into()) },
+            ]);
+        }
+
+        // The message answered is gone: nothing goes out.
+        inner.on_ask(1, ask(Some(101)));
+        assert!(pipe.take().is_empty());
+        assert_eq!(told(&mut theirs), [Told::Answer { id: 7, result: Err("Not sent: the message you answer is gone".into()) }]);
+
+        // No reply: no trace of a quote, in the request or the record.
+        inner.on_ask(1, ask(None));
+        let req = pipe.take().remove(0);
+        assert_eq!(req["params"], json!({"account": ME, "recipient": [SAM], "message": "yes"}));
+        inner.on_signal_cli(&json!({"jsonrpc": "2.0", "id": req["id"], "result": {"timestamp": 400}}).to_string());
+        assert_eq!(told(&mut theirs)[0], Told::Record(json!({"sent": {"chat": SAM, "group": false, "ts": 400, "body": "yes", "expiresInSeconds": 0}})));
+
+        let again = Inner::open(path, dir.join("files"), 0).unwrap();
+        let quotes: Vec<_> = again.store.chat(SAM).unwrap().messages.iter().map(|m| m.quote.clone()).collect();
+        let quote = |ts: i64, who: &str, text: &str, photo: bool| Some(wire::Quote { ts, who: who.into(), text: text.into(), photo });
+        assert_eq!(quotes, [None, None, None, quote(120, SAM, "hello", false), quote(200, "", "hi", false), quote(210, SAM, "", true), None]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_picture_goes_out_and_a_copy_stays() {
         use wire::Told;
         const SAM: &str = "22222222-2222-4222-8222-222222222222";
@@ -964,7 +1049,7 @@ mod tests {
         let (shot, notes) = (dir.join("shot"), dir.join("notes.png"));
         image::RgbaImage::new(4, 3).save_with_format(&shot, image::ImageFormat::Png).unwrap();
         std::fs::write(&notes, "not a picture").unwrap();
-        let ask = |file: &Path| Ask::Send { id: 7, chat: SAM.into(), body: String::new(), pictures: vec![file.to_str().unwrap().into()] };
+        let ask = |file: &Path| Ask::Send { id: 7, chat: SAM.into(), body: String::new(), pictures: vec![file.to_str().unwrap().into()], quote: None };
         let kept = || std::fs::read_dir(dir.join("files")).map_or(0, |files| files.count());
 
         inner.on_ask(1, ask(&notes));

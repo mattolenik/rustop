@@ -122,7 +122,7 @@ new ones alike.
 | signald sends | Meaning |
 |---|---|
 | `{"envelope": {…}, "account": "…"}` | A record: the `params` of a signal-cli `receive` notification, as signal-cli wrote it |
-| `{"sent": {"chat", "group", "ts", "body", "expiresInSeconds", "attachments"}}` | A record: a message a client sent through signald. `attachments` is there when pictures went with it: `[{"contentType", "id", "width", "height"}]`, as signal-cli describes those of a message received, `id` being the copy's file name |
+| `{"sent": {"chat", "group", "ts", "body", "expiresInSeconds", "attachments", "quote"}}` | A record: a message a client sent through signald. `attachments` is there when pictures went with it: `[{"contentType", "id", "width", "height"}]`, as signal-cli describes those of a message received, `id` being the copy's file name. `quote` is there when it was a reply: `{"id", "author", "text", "attachments"}`, as signal-cli describes a received one's, `id` being the quoted message's timestamp (its newest edit's, if edited), `author` empty for your own message, and `attachments` (only when pictures were quoted) their `contentType`s |
 | `{"reacted": {"chat", "ts", "emoji", "remove"}}` | A record: your reaction, made through signald, to the message sent at `ts`. It replaces the one you had there; with `remove` true it only takes that away |
 | `{"read": {"chat", "ts"}}` | A record: the conversation was read up to `ts` through signald |
 | `{"names": {"<id>": "<name>", …}}` | A record: names of people (by ACI and by number) and groups (by id) |
@@ -135,7 +135,7 @@ new ones alike.
 
 | A client sends | Does |
 |---|---|
-| `{"id": 7, "send": {"chat": "<key>", "body": "<text>", "pictures": ["<path>", …]}}` | Sends text to a conversation, an existing one or a first message to a key from the directory or to any number (`+` and digits). `pictures` (optional) are files to send with it, by absolute path: JPEG, PNG, WebP or GIF by their content, anything else is refused; `body` may then be empty. The files must stay until the answer. Answered once, with the `id` |
+| `{"id": 7, "send": {"chat": "<key>", "body": "<text>", "pictures": ["<path>", …], "quote": 1700000000000}}` | Sends text to a conversation, an existing one or a first message to a key from the directory or to any number (`+` and digits). `pictures` (optional) are files to send with it, by absolute path: JPEG, PNG, WebP or GIF by their content, anything else is refused; `body` may then be empty. The files must stay until the answer. `quote` (optional) makes it a reply to the message with that `ts` in the conversation; refused if there is no such message. Answered once, with the `id` |
 | `{"id": 7, "react": {"chat": "<key>", "ts": 1700000000000, "emoji": "👍", "remove": false}}` | Reacts to the message with that `ts` in the conversation, in place of the reaction you have there; with `remove` true it takes yours back (`emoji` is then the one you have). If the message was edited, signal-cli is told its newest edit's timestamp, as Signal's own apps do. Refused if there is no such message. Answered once, with the `id` |
 | `{"read": {"chat": "<key>"}}` | Marks the conversation read here and on your other devices, and sends read receipts. No answer: the `read` record follows. Ignored while signal-cli is away |
 
@@ -167,7 +167,7 @@ After installing a new signald: `systemctl --user restart signald`.
   shape, from its man page and the fields of its `Json*` records. The contact, group, account
   and error shapes are what signal-cli 0.14.10 answered on this machine.
 - `src/daemon.rs` drives signald's state by hand: the log, expiry, and a send (with a picture
-  too), a reaction and a read from request to answer.
+  too), a reply, a reaction and a read from request to answer.
 - `tests/signald.rs` starts the real `signald` with `scripts/fake-signal-cli` (python3) in
   scratch directories and talks to its socket: two clients, a message arriving, signal-cli
   killed and started again.

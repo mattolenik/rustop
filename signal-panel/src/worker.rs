@@ -109,7 +109,7 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
                 Req::Send { key, body, pictures } => {
                     id += 1;
                     sends.store(id, Ordering::Relaxed);
-                    (Ask::Send { id, chat: key, body, pictures }, true)
+                    (Ask::Send { id, chat: key, body, pictures, quote: None }, true)
                 }
                 Req::React { key, ts, emoji, remove } => {
                     id += 1;

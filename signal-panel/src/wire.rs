@@ -5,7 +5,7 @@
 //! signal-cli keeps no messages, so signald logs what it receives, and a client builds
 //! its conversations by applying that log. A log line is either the `params` of a
 //! `receive` notification, as signal-cli wrote it, or one of signald's own records:
-//! `{"sent": {"chat", "group", "ts", "body", "expiresInSeconds", "attachments"}}`,
+//! `{"sent": {"chat", "group", "ts", "body", "expiresInSeconds", "attachments", "quote"}}`,
 //! `{"reacted": {"chat", "ts", "emoji", "remove"}}`, `{"read": {"chat", "ts"}}`,
 //! `{"names": {id: name}}`.
 //!
@@ -31,6 +31,28 @@ pub struct Message {
     /// One a person at most, in the order they came.
     pub reactions: Vec<Reaction>,
     pub images: Vec<Image>,
+    /// What it answers, if it is a reply.
+    pub quote: Option<Quote>,
+}
+
+impl Message {
+    /// Whether a quote, reaction, edit or delete that names `ts` means this message.
+    fn named(&self, ts: i64) -> bool {
+        self.ts == ts || self.rev == ts
+    }
+}
+
+/// The message a reply answers, as the reply gives it: the original may not be here.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Quote {
+    /// The original's `ts`, or its `rev` at the time: see `Chat::named`.
+    pub ts: i64,
+    /// Who wrote the original (their ACI, or their number without one); empty for me.
+    pub who: String,
+    /// Its text, then a line for each attachment the panel can't draw.
+    pub text: String,
+    /// Whether it had a picture a client draws.
+    pub photo: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -59,6 +81,8 @@ pub struct Image {
     pub id: String,
     /// What to call it where it can't be drawn.
     pub name: String,
+    /// Its MIME type, one of `DRAWN`.
+    pub kind: String,
     /// Width and height in pixels; 0 where the sender didn't say.
     pub size: [f32; 2],
 }
@@ -83,6 +107,11 @@ impl Chat {
 
     pub fn unread(&self) -> bool {
         self.unread_messages().next().is_some()
+    }
+
+    /// The message a quote, reaction or edit names, by when it was sent or last edited.
+    pub fn named(&self, ts: i64) -> Option<&Message> {
+        self.messages.iter().find(|m| m.named(ts))
     }
 
     fn unread_messages(&self) -> impl Iterator<Item = &Message> {
@@ -129,7 +158,8 @@ fn attachment_name(a: &Value) -> &str {
 fn picture(d: &Value, a: &Value) -> Option<Image> {
     let id = a["id"].as_str().filter(|id| plain(id) && d["viewOnce"] != true)?;
     let side = |k: &str| a[k].as_f64().unwrap_or(0.0).max(0.0) as f32;
-    DRAWN.contains(&a["contentType"].as_str()?).then(|| Image { id: id.to_owned(), name: attachment_name(a).to_owned(), size: [side("width"), side("height")] })
+    let kind = a["contentType"].as_str().filter(|k| DRAWN.contains(k))?;
+    Some(Image { id: id.to_owned(), name: attachment_name(a).to_owned(), kind: kind.to_owned(), size: [side("width"), side("height")] })
 }
 
 fn attachments(d: &Value) -> impl Iterator<Item = &Value> {
@@ -169,8 +199,10 @@ impl Store {
         let sent = &rec["sent"];
         if let Some(ts) = sent["ts"].as_i64() {
             let images = attachments(sent).filter_map(|a| picture(sent, a)).collect();
-            let m = Message { ts, rev: ts, body: s(sent, "body"), outgoing: true, images, ..Default::default() };
-            self.insert(&s(sent, "chat"), sent["group"].as_bool().unwrap_or(false), "", m);
+            let key = s(sent, "chat");
+            let quote = self.quote(&key, &sent["quote"], &[]);
+            let m = Message { ts, rev: ts, body: s(sent, "body"), outgoing: true, images, quote, ..Default::default() };
+            self.insert(&key, sent["group"].as_bool().unwrap_or(false), "", m);
         }
 
         let reacted = &rec["reacted"];
@@ -182,9 +214,10 @@ impl Store {
         // What I sent from another device: the data message's fields sit in sentMessage itself.
         let synced = &env["syncMessage"]["sentMessage"];
         let to = id(synced, "destination");
-        let mut gone = self.data(synced, &to, None, ts);
+        let account = s(rec, "account");
+        let mut gone = self.data(synced, &to, None, ts, &[&account, &s(env, "sourceUuid"), &s(env, "sourceNumber")]);
         self.edit(&synced["editMessage"], &to, "");
-        gone.extend(self.data(&env["dataMessage"], &from.0, Some(&from), ts));
+        gone.extend(self.data(&env["dataMessage"], &from.0, Some(&from), ts, &[&account]));
         self.edit(&env["editMessage"], &from.0, &from.0);
         for r in env["syncMessage"]["readMessages"].as_array().into_iter().flatten() {
             let (who, at) = (id(r, "sender"), r["timestamp"].as_i64().unwrap_or(0));
@@ -198,9 +231,9 @@ impl Store {
     }
 
     /// One data message: `peer` is the other person in a one-to-one conversation and
-    /// `author` (id, profile name) who wrote it, None when I did. Returns the pictures of
-    /// the messages it deletes.
-    fn data(&mut self, d: &Value, peer: &str, author: Option<&(String, String)>, envelope_ts: i64) -> Vec<String> {
+    /// `author` (id, profile name) who wrote it, None when I did; `me` are
+    /// ids known to be mine. Returns the pictures of the messages it deletes.
+    fn data(&mut self, d: &Value, peer: &str, author: Option<&(String, String)>, envelope_ts: i64, me: &[&str]) -> Vec<String> {
         let group = d["groupInfo"]["groupId"].as_str();
         let key = group.unwrap_or(peer);
         if !d.is_object() || key.is_empty() {
@@ -217,7 +250,7 @@ impl Store {
         if let Some(t) = delete["targetTimestamp"].as_i64().or(delete["timestamp"].as_i64()) {
             let Some(c) = self.chat_mut(key) else { return Vec::new() };
             // Only the author can delete a message.
-            let (deleted, kept) = std::mem::take(&mut c.messages).into_iter().partition(|m| (m.ts == t || m.rev == t) && m.sender == who);
+            let (deleted, kept) = std::mem::take(&mut c.messages).into_iter().partition(|m| m.named(t) && m.sender == who);
             c.messages = kept;
             return Vec::into_iter(deleted).flat_map(|m| m.images).map(|i| i.id).collect();
         }
@@ -245,9 +278,25 @@ impl Store {
             sender_name: author.map(|a| a.1.clone()).unwrap_or_default(),
             reactions: Vec::new(),
             images,
+            quote: self.quote(key, &d["quote"], me),
         };
         self.insert(key, group.is_some(), &hint, m);
         Vec::new()
+    }
+
+    /// The quote `q` of a message in conversation `key`; None without the id that says which
+    /// message it quotes. I wrote that one if its author is among `me`, or if it is here as mine.
+    fn quote(&self, key: &str, q: &Value, me: &[&str]) -> Option<Quote> {
+        let ts = q["id"].as_i64()?;
+        let authors = [s(q, "authorUuid"), s(q, "authorNumber"), s(q, "author")];
+        let mut authors = authors.iter().filter(|a| !a.is_empty());
+        let mine = authors.clone().any(|a| me.contains(&a.as_str())) || self.chat(key).and_then(|c| c.named(ts)).is_some_and(|m| m.outgoing);
+        let who = if mine { String::new() } else { authors.next().cloned().unwrap_or_default() };
+        // Going by the type alone: a quote's attachment has no file, a thumbnail at most.
+        let (drawn, others): (Vec<&Value>, Vec<&Value>) = attachments(q).partition(|a| a["contentType"].as_str().is_some_and(|k| DRAWN.contains(&k)));
+        let text = Some(s(q, "text")).filter(|t| !t.is_empty());
+        let parts: Vec<String> = text.into_iter().chain(others.into_iter().map(|a| format!("[{}]", attachment_name(a)))).collect();
+        Some(Quote { ts, who, text: parts.join("\n"), photo: !drawn.is_empty() })
     }
 
     /// A reaction takes the place of the one its author had on that message, or only takes
@@ -305,7 +354,7 @@ impl Store {
     /// The message in a conversation that a reaction, edit or delete names.
     fn find(&mut self, key: &str, target: Option<i64>) -> Option<&mut Message> {
         let t = target?;
-        self.chat_mut(key)?.messages.iter_mut().find(|m| m.ts == t || m.rev == t)
+        self.chat_mut(key)?.messages.iter_mut().find(|m| m.named(t))
     }
 
     /// Conversations, newest first.
@@ -325,6 +374,14 @@ impl Store {
 
     pub fn sender_name<'a>(&'a self, m: &'a Message) -> &'a str {
         self.person(&m.sender, &m.sender_name)
+    }
+
+    /// Who wrote what `q`, a quote in conversation `c`, quotes: "You" for me.
+    pub fn quoted_name(&self, c: &Chat, q: &Quote) -> String {
+        if q.who.is_empty() {
+            return "You".to_owned();
+        }
+        self.person(&q.who, c.named(q.ts).map_or("", |m| &m.sender_name)).to_owned()
     }
 
     /// Someone's name as the contacts have it, else as the envelope `given` it, else their id.
@@ -528,11 +585,21 @@ pub fn request(id: &str, method: &str, account: Option<&str>, mut params: Value)
     json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()
 }
 
-/// `pictures` are files' paths, sent as attachments.
-pub fn send_params(key: &str, group: bool, body: &str, pictures: &[String]) -> Value {
+/// `pictures` are files' paths, sent as attachments; `quote` is what the message answers, in
+/// the shape signal-cli gives one received.
+pub fn send_params(key: &str, group: bool, body: &str, pictures: &[String], quote: Option<&Value>) -> Value {
     let mut params = if group { json!({ "groupId": key, "message": body }) } else { json!({ "recipient": [key], "message": body }) };
     if !pictures.is_empty() {
         params["attachments"] = json!(pictures);
+    }
+    if let Some(q) = quote {
+        params["quoteTimestamp"] = q["id"].clone();
+        params["quoteAuthor"] = q["author"].clone();
+        params["quoteMessage"] = q["text"].clone();
+        let kinds: Vec<&Value> = attachments(q).map(|a| &a["contentType"]).collect();
+        if !kinds.is_empty() {
+            params["quoteAttachment"] = json!(kinds);
+        }
     }
     params
 }
@@ -707,9 +774,9 @@ impl Status {
 /// What a client asks of signald, one JSON object per line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
-    /// Send `body` and `pictures` (files' absolute paths) to a conversation; the answer
-    /// carries `id` back.
-    Send { id: i64, chat: String, body: String, pictures: Vec<String> },
+    /// Send `body` and `pictures` (files' absolute paths) to a conversation, as a reply to the
+    /// message there whose `Message::ts` is `quote`, if any; the answer carries `id` back.
+    Send { id: i64, chat: String, body: String, pictures: Vec<String>, quote: Option<i64> },
     /// React to the message whose `Message::ts` is `ts`, in place of the reaction I have
     /// there, or `remove` mine; the answer carries `id` back.
     React { id: i64, chat: String, ts: i64, emoji: String, remove: bool },
@@ -720,7 +787,13 @@ pub enum Ask {
 impl Ask {
     pub fn line(&self) -> String {
         match self {
-            Ask::Send { id, chat, body, pictures } => json!({ "id": id, "send": { "chat": chat, "body": body, "pictures": pictures } }),
+            Ask::Send { id, chat, body, pictures, quote } => {
+                let mut send = json!({ "chat": chat, "body": body, "pictures": pictures });
+                if let Some(ts) = quote {
+                    send["quote"] = json!(ts);
+                }
+                json!({ "id": id, "send": send })
+            }
             Ask::React { id, chat, ts, emoji, remove } => json!({ "id": id, "react": { "chat": chat, "ts": ts, "emoji": emoji, "remove": remove } }),
             Ask::Read { chat } => json!({ "read": { "chat": chat } }),
         }
@@ -740,7 +813,7 @@ pub fn parse_ask(line: &str) -> Option<Ask> {
     }
     let send = &v["send"];
     let pictures = send["pictures"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_owned)).collect();
-    Some(Ask::Send { id, chat: send["chat"].as_str()?.to_owned(), body: send["body"].as_str()?.to_owned(), pictures })
+    Some(Ask::Send { id, chat: send["chat"].as_str()?.to_owned(), body: send["body"].as_str()?.to_owned(), pictures, quote: send["quote"].as_i64() })
 }
 
 /// The answer to an `Ask::Send` or `Ask::React`: the key of the conversation it went to (not
@@ -845,7 +918,7 @@ mod tests {
         assert!(!alex.group);
         // "typo" was edited, "oops" was deleted by its author, and the reply came from my phone.
         assert_eq!(bodies(alex), [(false, "foobar"), (false, "fixed"), (true, "on my way"), (false, "see you\n[plan.pdf]")]);
-        let photo = Image { id: "abc.png".into(), name: "photo.png".into(), size: [320.0, 240.0] };
+        let photo = Image { id: "abc.png".into(), name: "photo.png".into(), kind: "image/png".into(), size: [320.0, 240.0] };
         assert_eq!(alex.messages[3].images, [photo]);
         assert_eq!(alex.messages[0].reactions, [Reaction { emoji: "👍".into(), ..Default::default() }], "my reaction, synced");
 
@@ -892,7 +965,7 @@ mod tests {
         // A picture sent through signald is a file of the record's, drawn like one received.
         let shot = json!({"sent": {"chat": CREW, "group": true, "ts": 1700000022000i64, "body": "", "expiresInSeconds": 60, "attachments": [{"contentType": "image/png", "id": "sent-1.png", "width": 4, "height": 3}]}});
         st.apply(&shot);
-        assert_eq!(st.chat(CREW).unwrap().messages.last().unwrap().images, [Image { id: "sent-1.png".into(), name: "image/png".into(), size: [4.0, 3.0] }]);
+        assert_eq!(st.chat(CREW).unwrap().messages.last().unwrap().images, [Image { id: "sent-1.png".into(), name: "image/png".into(), kind: "image/png".into(), size: [4.0, 3.0] }]);
         assert_eq!((files(&shot), super::pictures(&shot), expires_at(&shot)), (vec!["sent-1.png".to_owned()], vec!["sent-1.png".to_owned()], Some(1700000082000)));
         let new = st.chat("+15553334444").unwrap();
         assert_eq!((new.group, st.name(new)), (false, "+15553334444"), "no name yet: the number");
@@ -926,6 +999,70 @@ mod tests {
         assert_eq!(tally(&st), [hearts.clone(), you("😂")]);
         st.apply(&mine("😂", true));
         assert_eq!(tally(&st), [hearts]);
+    }
+
+    #[test]
+    fn replies_quote() {
+        const ME: &str = "+15550000000";
+        const MY_ACI: &str = "00000000-0000-4000-8000-000000000000";
+        const KIM: &str = "44444444-4444-4444-8444-444444444444";
+        let mut st = store();
+        st.learn(vec![(SAM.into(), "Sam Lee".into())]);
+        let group = json!({"groupId": CREW, "groupName": "Crew"});
+        let received = |who: &str, name: &str, ts: i64, mut d: Value| {
+            d["timestamp"] = json!(ts);
+            json!({"envelope": {"sourceUuid": who, "sourceName": name, "timestamp": ts, "dataMessage": d}, "account": ME})
+        };
+        let newest = |st: &Store, key: &str| st.chat(key).unwrap().messages.last().unwrap().clone();
+        let quote = |ts: i64, who: &str, text: &str, photo: bool| Some(Quote { ts, who: who.into(), text: text.into(), photo });
+        let name = |st: &Store, key: &str| st.quoted_name(st.chat(key).unwrap(), newest(st, key).quote.as_ref().unwrap());
+
+        // Alex answers his own message, a picture with a PDF. Its thumbnail is a file nothing shows.
+        let to_alex = received(ALEX, "Alex Rivera", 1700000010000, json!({"message": "here", "quote": {
+            "id": 1700000005000i64, "author": "+15551111111", "authorNumber": "+15551111111", "authorUuid": ALEX, "text": "see you",
+            "attachments": [{"contentType": "image/png", "filename": "photo.png", "thumbnail": {"contentType": "image/jpeg", "id": "thumb.jpg"}}, {"contentType": "application/pdf", "filename": "plan.pdf"}],
+        }}));
+        st.apply(&to_alex);
+        assert_eq!(newest(&st, ALEX).quote, quote(1700000005000, ALEX, "see you\n[plan.pdf]", true));
+        assert_eq!(name(&st, ALEX), "Alex Rivera", "not in the contacts: as his message named him");
+        assert_eq!((files(&to_alex), super::pictures(&to_alex)), (vec!["thumb.jpg".to_owned()], vec![]));
+
+        // Sam answers me, in a group. The message quoted isn't here, so only the account says it is mine.
+        st.apply(&received(SAM, "Sam", 1700000011000, json!({"message": "ok", "groupInfo": group, "quote": {"id": 5, "author": ME, "authorNumber": ME, "authorUuid": MY_ACI, "text": "old"}})));
+        assert_eq!(newest(&st, CREW).quote, quote(5, "", "old", false));
+        assert_eq!(name(&st, CREW), "You");
+
+        // From my phone, I answer Sam, then myself by an ACI that only the envelope says is mine.
+        let synced = |ts: i64, q: Value| json!({"envelope": {"sourceUuid": MY_ACI, "sourceNumber": ME, "timestamp": ts, "syncMessage": {"sentMessage": {"timestamp": ts, "message": "sure", "groupInfo": group, "quote": q}}}});
+        st.apply(&synced(1700000012000, json!({"id": 1700000006000i64, "author": SAM, "authorNumber": null, "authorUuid": SAM, "text": "who's in?", "attachments": []})));
+        assert_eq!(newest(&st, CREW).quote, quote(1700000006000, SAM, "who's in?", false));
+        assert_eq!(name(&st, CREW), "Sam Lee", "the contacts' name before the message's");
+        st.apply(&synced(1700000013000, json!({"id": 5, "author": MY_ACI, "authorUuid": MY_ACI, "text": "old"})));
+        assert_eq!(newest(&st, CREW).quote, quote(5, "", "old", false));
+
+        // Through signald, I answer myself: the record names no one.
+        let sent = |ts: i64, q: Value| json!({"sent": {"chat": CREW, "group": true, "ts": ts, "body": "and me", "quote": q}});
+        st.apply(&sent(1700000014000, json!({"id": 1700000007000i64, "author": "", "text": "me"})));
+        assert_eq!(newest(&st, CREW).quote, quote(1700000007000, "", "me", false));
+        // An author nothing else says is me: the message quoted is mine.
+        st.apply(&received(SAM, "Sam", 1700000015000, json!({"message": "hm", "groupInfo": group, "quote": {"id": 1700000007000i64, "authorUuid": "an older ACI", "text": "me"}})));
+        assert_eq!(newest(&st, CREW).quote, quote(1700000007000, "", "me", false));
+
+        // Someone nothing here names.
+        st.apply(&sent(1700000016000, json!({"id": 6, "author": KIM, "text": "", "attachments": [{"contentType": "image/webp"}]})));
+        assert_eq!(newest(&st, CREW).quote, quote(6, KIM, "", true));
+        assert_eq!(name(&st, CREW), KIM);
+
+        // A quote that names no message is none; the message is there all the same.
+        st.apply(&received(SAM, "Sam", 1700000017000, json!({"message": "bare", "groupInfo": group, "quote": {"author": SAM, "text": "x"}})));
+        assert_eq!((newest(&st, CREW).body.as_str(), newest(&st, CREW).quote), ("bare", None));
+
+        // "typo", edited to "fixed", is found by either timestamp.
+        let alex = st.chat(ALEX).unwrap();
+        for ts in [1700000002000, 1700000002500] {
+            assert_eq!(alex.named(ts).map(|m| m.body.as_str()), Some("fixed"));
+        }
+        assert_eq!(alex.named(1), None);
     }
 
     #[test]
@@ -1042,12 +1179,19 @@ mod tests {
 
     #[test]
     fn requests() {
-        let line = request("send", "send", Some("+15550000000"), send_params(CREW, true, "hi", &[]));
+        let line = request("send", "send", Some("+15550000000"), send_params(CREW, true, "hi", &[], None));
         assert!(!line.contains('\n'));
         let v: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v, json!({"jsonrpc": "2.0", "id": "send", "method": "send", "params": {"account": "+15550000000", "groupId": CREW, "message": "hi"}}));
-        assert_eq!(send_params(ALEX, false, "-x\n\"y\"", &[]), json!({"recipient": [ALEX], "message": "-x\n\"y\""}));
-        assert_eq!(send_params(ALEX, false, "", &["/tmp/a.png".into()]), json!({"recipient": [ALEX], "message": "", "attachments": ["/tmp/a.png"]}));
+        assert_eq!(send_params(ALEX, false, "-x\n\"y\"", &[], None), json!({"recipient": [ALEX], "message": "-x\n\"y\""}));
+        assert_eq!(send_params(ALEX, false, "", &["/tmp/a.png".into()], None), json!({"recipient": [ALEX], "message": "", "attachments": ["/tmp/a.png"]}));
+        let quote = json!({"id": 5, "author": SAM, "text": "who's in?"});
+        assert_eq!(send_params(CREW, true, "me", &[], Some(&quote)), json!({"groupId": CREW, "message": "me", "quoteTimestamp": 5, "quoteAuthor": SAM, "quoteMessage": "who's in?"}));
+        let quote = json!({"id": 6, "author": "+15550000000", "text": "", "attachments": [{"contentType": "image/png"}, {"contentType": "image/jpeg"}]});
+        assert_eq!(
+            send_params(ALEX, false, "nice", &[], Some(&quote)),
+            json!({"recipient": [ALEX], "message": "nice", "quoteTimestamp": 6, "quoteAuthor": "+15550000000", "quoteMessage": "", "quoteAttachment": ["image/png", "image/jpeg"]})
+        );
         assert_eq!(receipt_params(ALEX, &[1, 2]), json!({"recipient": ALEX, "targetTimestamp": [1, 2], "type": "read"}));
         assert_eq!(reaction_params(CREW, true, SAM, 5, "👍", false), json!({"groupId": CREW, "emoji": "👍", "targetAuthor": SAM, "targetTimestamp": 5, "remove": false}));
         assert_eq!(reaction_params(ALEX, false, "+15550000000", 5, "👍", true), json!({"recipient": [ALEX], "emoji": "👍", "targetAuthor": "+15550000000", "targetTimestamp": 5, "remove": true}));
@@ -1058,7 +1202,8 @@ mod tests {
     #[test]
     fn the_socket_lines_round_trip() {
         for ask in [
-            Ask::Send { id: 7, chat: CREW.into(), body: "hi\n\"there\"".into(), pictures: vec!["/tmp/a.png".into()] },
+            Ask::Send { id: 7, chat: CREW.into(), body: "hi\n\"there\"".into(), pictures: vec!["/tmp/a.png".into()], quote: None },
+            Ask::Send { id: 7, chat: CREW.into(), body: "me".into(), pictures: Vec::new(), quote: Some(1700000000000) },
             Ask::React { id: 8, chat: ALEX.into(), ts: 5, emoji: "👍".into(), remove: true },
             Ask::Read { chat: ALEX.into() },
         ] {
@@ -1066,6 +1211,9 @@ mod tests {
             assert_eq!(parse_ask(&ask.line()), Some(ask));
         }
         assert_eq!(parse_ask(r#"{"send": {"chat": "x"}}"#), None, "no body");
+        let plain = Ask::Send { id: 7, chat: "x".into(), body: "hi".into(), pictures: Vec::new(), quote: None };
+        assert!(!plain.line().contains("quote"));
+        assert_eq!(parse_ask(r#"{"id": 7, "send": {"chat": "x", "body": "hi", "pictures": []}}"#), Some(plain));
         assert_eq!(parse_ask("nonsense"), None);
 
         for status in [Status::Connecting, Status::Connected, Status::Failed("signal-cli: No such file".into())] {

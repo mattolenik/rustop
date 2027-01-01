@@ -109,7 +109,7 @@ impl Client {
 
     /// Sends and waits for the answer.
     fn send(&mut self, id: i64, chat: &str, body: &str) -> Result<String, String> {
-        self.ask(Ask::Send { id, chat: chat.into(), body: body.into(), pictures: Vec::new() });
+        self.ask(Ask::Send { id, chat: chat.into(), body: body.into(), pictures: Vec::new(), quote: None });
         self.answer(id)
     }
 
@@ -195,6 +195,12 @@ fn clients_get_the_log_then_every_change() {
     let mine = wire::Tally { emoji: "👍".into(), who: vec!["You".into()], mine: true };
     assert_eq!(a.store.tally(&a.store.chat(ALEX).unwrap().messages[3]), [mine]);
 
+    // A reply carries what it answers; the client that connects next has it from the log.
+    a.ask(Ask::Send { id: 15, chat: ALEX.into(), body: "nice".into(), pictures: Vec::new(), quote: Some(ts) });
+    assert_eq!(a.answer(15), Ok(ALEX.into()));
+    let quote = wire::Quote { ts, who: ALEX.into(), text: "see you\n[plan.pdf]".into(), photo: true };
+    assert_eq!(a.store.chat(ALEX).unwrap().messages.last().unwrap().quote, Some(quote));
+
     // A client that connects now is sent all of it before the status, and the directory after.
     let mut b = Client::connect(&d);
     b.until("the status that ends the log", |c| c.status.is_some());
@@ -212,5 +218,5 @@ fn clients_get_the_log_then_every_change() {
     assert_eq!(b.send(3, ALEX, "back"), Ok(ALEX.into()));
     a.until("the other client's message", |c| c.last(ALEX) == (true, "back"));
     // The stand-in delivered its messages once: nothing came twice.
-    assert_eq!(a.store.chat(ALEX).unwrap().messages.len(), 7);
+    assert_eq!(a.store.chat(ALEX).unwrap().messages.len(), 8);
 }
