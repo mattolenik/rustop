@@ -58,7 +58,7 @@ type Bytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 /// A font file's bytes. One that the user cannot write to is mapped. One that can be written to where it lies is
 /// read: cut short under a mapping, the next glyph read from it would end the program (SIGBUS), and a font the
 /// user keeps is one the user changes.
-fn bytes(file: &Path) -> Option<Bytes> {
+pub(crate) fn bytes(file: &Path) -> Option<Bytes> {
     let facts = std::fs::metadata(file).ok()?;
     // SAFETY: it takes nothing and cannot fail.
     if may_write(facts.mode(), facts.uid(), unsafe { libc::geteuid() }) {
@@ -103,7 +103,7 @@ impl Drop for Map {
 /// Has egui draw what its own fonts lack with the system's: asked for as a character is first met that none of them
 /// has, and only then is that font's file mapped, or read if it is one of the user's own. Call it once, after [`crate::init`]. It answers at once: fontconfig
 /// is asked on a thread, and what was drawn as a box before it answered is drawn again.
-// shortcut: emoji that only a colour font has stay boxes; they need epaint's `color_fonts`.
+// shortcut: emoji that only a colour font has stay boxes; call `colour_emoji` too where they matter.
 pub fn system_fonts(ctx: &Context) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {

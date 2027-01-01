@@ -1,6 +1,6 @@
 use crate::pictures::{self, Pic, Pics};
 use crate::worker::{self, Reply, Req};
-use rustop_common::{dialog::markup, emoji, links};
+use rustop_common::{colour_emoji, dialog::markup, emoji, links};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, Vec2, vec2};
 use signal_panel::wire::{self, Chat, Entry, Image, Message, Status, Store, Tally};
@@ -120,6 +120,7 @@ struct View {
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
         rustop_common::init(&cc.egui_ctx);
+        colour_emoji::colour_emoji(&cc.egui_ctx);
         let (tx, rx) = worker::spawn(cc.egui_ctx.clone());
         App {
             focus: rustop_common::Focus::new(),
@@ -705,10 +706,10 @@ fn entry_row(ui: &mut egui::Ui, name: &str, detail: &str) -> egui::Response {
     resp
 }
 
-/// Whether egui has a glyph for every part of `e`.
+/// Whether `e` is drawn in colour, or egui has a glyph for every part of it.
 fn has_glyphs(ui: &egui::Ui, e: &str) -> bool {
     let font = FontId::proportional(14.5);
-    emoji::drawable(e, |c| ui.fonts_mut(|f| f.has_glyph(&font, c)))
+    colour_emoji::draws(e) || emoji::drawable(e, |c| ui.fonts_mut(|f| f.has_glyph(&font, c)))
 }
 
 /// One emoji in the picker: the glyph and its name.
@@ -832,9 +833,12 @@ fn chips(ui: &mut egui::Ui, outgoing: bool, tallies: &[Tally], connected: bool) 
     let t = rustop_common::cur();
     ui.spacing_mut().item_spacing = Vec2::splat(4.0);
     ui.spacing_mut().button_padding = vec2(7.0, 1.0);
-    // Without its skin tone, or in the parts it is joined from, an emoji still says what it is;
+    // Where the colour font can't draw it: without its skin tone, or in the parts it is joined from, an emoji still says what it is;
     // the box egui draws for a glyph it lacks doesn't.
-    let parts: Vec<String> = tallies.iter().map(|tally| tally.emoji.replace(|c| matches!(c, '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}'), "")).collect();
+    // A heart may come without the mark that makes it an emoji and not text.
+    let coloured = |e: &str| [e.to_owned(), format!("{e}\u{fe0f}")].into_iter().find(|e| colour_emoji::draws(e));
+    let plain = |e: &str| e.replace(|c| matches!(c, '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}'), "");
+    let parts: Vec<String> = tallies.iter().map(|tally| coloured(&tally.emoji).unwrap_or_else(|| plain(&tally.emoji))).collect();
     let drawn: Vec<bool> = parts.iter().map(|parts| has_glyphs(ui, parts)).collect();
     let texts: Vec<LayoutJob> = tallies
         .iter()

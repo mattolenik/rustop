@@ -66,8 +66,9 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
   shortcode (Enter takes the first found, and does nothing while the search is empty). Clicking someone else's chip adds the same one. You have one reaction a message: a
   new one replaces it, and clicking your own chip, or picking the same emoji again, takes it
   back. The chips change once signal-cli has sent it; a refusal shows above the reply field.
-- Emoji are drawn in one colour. One the font lacks is a dot: the list has its name, and so
-  has the chip when hovered. Skin tones aren't offered, and one someone else used isn't shown.
+- Emoji are in colour with Noto Color Emoji (`noto-fonts-emoji`) installed. Without it they are in
+  one colour, one the font lacks is a dot, and a skin tone someone else used isn't shown. Yours
+  have none: skin tones aren't offered.
 - A picture goes with a message in two ways. `+` beside the reply field opens a file
   picker (`zenity --file-selection`: [rustop-dialog](../dialog/README.md)'s when the bar opened the
   panel and the shims are installed, else the real zenity's, which is the portal's), starting in

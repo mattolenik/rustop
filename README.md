@@ -1109,7 +1109,8 @@ that shows what it has.
   country code.
 - Reactions show under a message, with who made them on hover. The smiley beside a message adds
   yours, from six common emoji or a search over all of them; a new one replaces it, and a click
-  on your own takes it back. Emoji are in one colour, and skin tones aren't offered.
+  on your own takes it back. Emoji are in colour where Noto Color Emoji is installed, and skin
+  tones aren't offered.
 - Text, pictures, edits and deletions are shown; a click on a picture opens it
   whole, and one on a web link opens it, through the desktop portal. Other attachments are named, not shown, and `signald` deletes their files: open those on the phone.
 - signal-cli keeps no history, so `signald` keeps its own, from the day it first ran. It

@@ -6,6 +6,9 @@ pub mod bar;
 pub mod bt;
 pub mod chrome;
 /// Not re-exported from the root, like `bt`.
+#[cfg(feature = "colour-emoji")]
+pub mod colour_emoji;
+/// Not re-exported from the root, like `bt`.
 #[cfg(feature = "dialogs")]
 pub mod dialog;
 pub mod dirs;

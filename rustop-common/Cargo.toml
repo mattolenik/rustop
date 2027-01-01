@@ -14,6 +14,8 @@ serde_json = { version = "1", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"], optional = true }
 zbus = { version = "5.19", optional = true }
 emojis = { version = "0.9", optional = true }
+# The version egui shapes text with, so that it is built once.
+harfrust = { version = "0.15", optional = true }
 
 [features]
 # statusbar's layout file (`bar`), for the bar and the settings app.
@@ -24,6 +26,8 @@ icons = ["dep:resvg"]
 dialogs = ["dep:image", "icons"]
 # Emoji search (`emoji`), for the launcher and signal-panel.
 emoji = ["dep:emojis"]
+# Emoji drawn in colour (`colour_emoji`), for signal-panel.
+colour-emoji = ["dep:harfrust", "dep:image"]
 # Requests to the desktop's portal over D-Bus (`portal`); "dialogs" for reading the URIs it answers with.
 portal = ["dep:zbus", "dialogs"]
 # What the layer-shell programs share (`layer`); needs the Wayland and GL libraries.
