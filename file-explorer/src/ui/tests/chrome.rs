@@ -89,3 +89,59 @@ fn the_toolbar_has_a_button_for_a_new_folder_where_one_can_be_made() {
     w.size.x = 700.0;
     assert!(w.find(TIP).is_some());
 }
+
+/// What a menu has: the labels of its entries, a line between its parts.
+fn entries(items: &[menu::MenuItem]) -> Vec<String> {
+    let label = |item: &menu::MenuItem| match item {
+        menu::MenuItem::Cmd { label, .. } | menu::MenuItem::Sub(label, _) => label.clone(),
+        menu::MenuItem::App { name, .. } => name.clone(),
+        menu::MenuItem::Separator => "-".into(),
+    };
+    items.iter().map(label).collect()
+}
+
+#[test]
+fn what_a_menu_has_goes_by_what_it_is_of() {
+    use super::ops::{lists, select};
+    let mut w = Window::new("menus-2", &[]);
+    fs::write(w.home.join("packed.zip"), "").unwrap();
+    lists(&mut w, &["sub", "a.txt", "packed.zip"]);
+    // An archive is unpacked right after it is opened: not at the end of what changes it.
+    select(&mut w, &["packed.zip"]);
+    assert_eq!(entries(&menu::context(&w.app, true))[..5], ["Open", "Open with", "Extract here", "Extract to…", "Quick Look"]);
+    // Paste is of a folder: a file's menu has none, a folder's says where it goes, and the folder's own has it.
+    let pastes = |w: &Window, on_item| entries(&menu::context(&w.app, on_item)).into_iter().filter(|label| label.starts_with("Paste")).collect::<Vec<_>>();
+    select(&mut w, &["a.txt"]);
+    assert_eq!(pastes(&w, true), [""; 0]);
+    assert!(!entries(&menu::context(&w.app, true)).contains(&"Extract here".to_string()));
+    select(&mut w, &["sub"]);
+    assert_eq!(pastes(&w, true), ["Paste into folder"]);
+    select(&mut w, &["sub", "a.txt"]);
+    assert_eq!(pastes(&w, true), [""; 0], "of several it would go into none of them");
+    select(&mut w, &[]);
+    assert_eq!(pastes(&w, false), ["Paste"]);
+    // New file is an entry while there is only the empty one to make, and a menu once there are templates.
+    assert!(matches!(menu::context(&w.app, false).get(1), Some(menu::MenuItem::Cmd { label, cmd: Cmd::NewFile(None), .. }) if label == "New file"));
+    w.app.templates = vec![w.home.join("Templates/Letter.txt")];
+    assert!(matches!(menu::context(&w.app, false).get(1), Some(menu::MenuItem::Sub(label, files)) if label == "New file" && entries(files) == ["Empty file", "Letter.txt"]));
+    // Sort by says which way the key goes that it goes by; chosen again, the other way.
+    let orders = |w: &Window| menu::main(&w.app).iter().find_map(|item| if let menu::MenuItem::Sub(label, items) = item { (label == "Sort by").then(|| entries(items)) } else { None }).unwrap();
+    assert_eq!(orders(&w), ["Name ↑", "Size", "Modified", "Kind"]);
+    w.run(Cmd::SortBy(SortKey::Name));
+    assert_eq!(orders(&w), ["Name ↓", "Size", "Modified", "Kind"]);
+    w.run(Cmd::SortBy(SortKey::Modified));
+    assert_eq!(orders(&w), ["Name", "Size", "Modified ↑", "Kind"]);
+}
+
+#[test]
+fn a_bookmark_opens_in_a_window_of_its_own_too() {
+    let mut w = Window::new("bookmark-window", &[]);
+    w.app.run(Cmd::EditBookmarks(Edit::Add(w.home.join("sub"))));
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    // (Under the row of the list that is called so too.)
+    let bookmark = w.labels_named("sub").into_iter().find(|rect| rect.left() < 100.0).unwrap().center();
+    w.click_at(bookmark, PointerButton::Secondary, NONE);
+    for entry in ["Open in new tab", "Open in new window", "Rename", "Remove"] {
+        assert!(w.labels.iter().any(|(label, _)| label == entry), "no {entry} in {:?}", w.labels);
+    }
+}

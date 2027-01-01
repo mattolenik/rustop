@@ -447,13 +447,13 @@ fn the_menus() {
         items.iter().map(label).collect()
     };
     let mut w = Window::new("menus", &[]);
-    assert_eq!(labels(&menu::context(&w.app, false)), ["New folder", "New file ▸ 1", "-", "Paste (off)", "-", "Select all", "Select matching…", "-", "Sort by ▸ 4", "Group by ▸ 4", "-", "Open terminal here", "-", "Properties"]);
+    assert_eq!(labels(&menu::context(&w.app, false)), ["New folder", "New file", "-", "Paste (off)", "-", "Select all", "Select matching…", "-", "Sort by ▸ 4", "Group by ▸ 4", "-", "Open terminal here", "-", "Properties"]);
     w.app.tabs.pane_mut().click(0, Default::default());
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Open in new tab", "Open in new window", "Add to bookmarks", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Copy to…", "Move to…", "-", "Rename", "Duplicate", "Make link", "Compress…", "New folder with selection", "-", "Move to Trash", "Delete…", "-", "Properties"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Open in new tab", "Open in new window", "Add to bookmarks", "Quick Look", "-", "Cut", "Copy", "Paste into folder (off)", "Copy path", "-", "Copy to…", "Move to…", "-", "Rename", "Duplicate", "Make link", "Compress…", "New folder with selection", "-", "Move to Trash", "Delete…", "-", "Properties"]);
     w.app.tabs.pane_mut().click(1, Default::default()); // a file
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Copy to…", "Move to…", "E-mail…", "-", "Rename", "Duplicate", "Make link", "Compress…", "New folder with selection", "-", "Move to Trash", "Delete…", "-", "Properties"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Quick Look", "-", "Cut", "Copy", "Copy path", "-", "Copy to…", "Move to…", "E-mail…", "-", "Rename", "Duplicate", "Make link", "Compress…", "New folder with selection", "-", "Move to Trash", "Delete…", "-", "Properties"]);
     w.run(Cmd::Split);
-    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Quick Look", "-", "Cut", "Copy", "Paste (off)", "Copy path", "-", "Copy to…", "Move to…", "Copy to the other pane", "Move to the other pane", "E-mail…", "-", "Rename", "Duplicate", "Make link", "Compress…", "New folder with selection", "-", "Move to Trash", "Delete…", "-", "Properties"]);
+    assert_eq!(labels(&menu::context(&w.app, true)), ["Open", "Open with ▸ 3", "Quick Look", "-", "Cut", "Copy", "Copy path", "-", "Copy to…", "Move to…", "Copy to the other pane", "Move to the other pane", "E-mail…", "-", "Rename", "Duplicate", "Make link", "Compress…", "New folder with selection", "-", "Move to Trash", "Delete…", "-", "Properties"]);
     // What is only for a folder is there for one, and for nothing else.
     w.app.tabs.pane_mut().click(0, Default::default());
     assert_eq!(labels(&menu::context(&w.app, true))[..7], ["Open", "Open with ▸ 3", "Open in new tab", "Open in new window", "Open in the other pane", "Add to bookmarks", "Quick Look"]);
@@ -468,10 +468,10 @@ fn the_menus() {
     w.run(Cmd::Split);
     w.run(Cmd::ToggleHidden);
     w.run(Cmd::SortBy(crate::order::SortKey::Size));
-    assert_eq!(labels(&menu::main(&w.app)), ["New tab", "New window", "-", "New folder", "New file ▸ 1", "Paste (off)", "-", "Undo (off)", "Redo (off)", "-", "Select ▸ 3", "-", "Sort by ▸ 4", "Group by ▸ 4", "Show hidden files ✓", "Filter…", "Reload", "-", "Show ▸ 3", "-", "Add to bookmarks", "Open terminal here", "Properties", "-", "Settings…"]);
+    assert_eq!(labels(&menu::main(&w.app)), ["New tab", "New window", "-", "New folder", "New file", "Paste (off)", "-", "Undo (off)", "Redo (off)", "-", "Select ▸ 3", "-", "Sort by ▸ 4", "Group by ▸ 4", "Show hidden files ✓", "Filter…", "Reload", "-", "Show ▸ 3", "-", "Add to bookmarks", "Open terminal here", "Properties", "-", "Settings…"]);
     let menu = menu::main(&w.app);
     let sub = |name: &str| menu.iter().find_map(|item| if let menu::MenuItem::Sub(label, items) = item { (label == name).then(|| labels(items)) } else { None }).unwrap_or_default();
-    assert_eq!(sub("Sort by"), ["Name ○", "Size ●", "Modified ○", "Kind ○"]);
+    assert_eq!(sub("Sort by"), ["Name ○", "Size ↑ ●", "Modified ○", "Kind ○"], "the key it goes by says which way");
     assert_eq!(sub("Group by"), ["None ●", "Kind ○", "Modified ○", "Size ○"]);
     assert_eq!(sub("Select"), ["All", "Invert", "Matching…"]);
     assert_eq!(sub("Show"), ["Sidebar ✓", "Preview pane ·", "Split view ·"]);
@@ -484,7 +484,7 @@ fn the_menus() {
     assert_eq!(keys(&menu), ["New tab Ctrl+T", "New window Ctrl+N", "New folder Ctrl+Shift+N", "Paste Ctrl+V", "Undo Ctrl+Z", "Redo Ctrl+Y", "Show hidden files Ctrl+H", "Filter… Ctrl+I", "Reload F5", "Add to bookmarks Ctrl+D", "Open terminal here Shift+F4", "Properties Alt+Enter", "Settings… Ctrl+,"]);
     let subs: Vec<String> = menu.iter().filter_map(|item| if let menu::MenuItem::Sub(_, items) = item { Some(keys(items)) } else { None }).flatten().collect();
     assert_eq!(subs, ["All Ctrl+A", "Invert Ctrl+Shift+A", "Sidebar F9", "Preview pane Alt+P", "Split view F3"]);
-    assert_eq!(keys(&menu::context(&w.app, true)), ["Open Enter", "Quick Look Space", "Cut Ctrl+X", "Copy Ctrl+C", "Paste Ctrl+V", "Copy path Ctrl+Shift+C", "Rename F2", "Duplicate Ctrl+Shift+D", "Move to Trash Delete", "Delete… Shift+Delete", "Properties Alt+Enter"]);
+    assert_eq!(keys(&menu::context(&w.app, true)), ["Open Enter", "Quick Look Space", "Cut Ctrl+X", "Copy Ctrl+C", "Copy path Ctrl+Shift+C", "Rename F2", "Duplicate Ctrl+Shift+D", "Move to Trash Delete", "Delete… Shift+Delete", "Properties Alt+Enter"]);
     assert_eq!(keys(&menu::context(&w.app, false)), ["New folder Ctrl+Shift+N", "Paste Ctrl+V", "Select all Ctrl+A", "Open terminal here Shift+F4", "Properties Alt+Enter"]);
     // Drawn, the menu has them all, a window high enough for it.
     w.size = vec2(900.0, 700.0);

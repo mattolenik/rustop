@@ -84,8 +84,12 @@ fn one_of(on: bool, label: &str, cmd: Cmd) -> MenuItem {
 }
 
 fn sort_by(app: &App) -> MenuItem {
-    let key = app.tabs.pane().sort().key;
-    let by = |label: &str, k: SortKey| one_of(key == k, label, Cmd::SortBy(k));
+    let sort = app.tabs.pane().sort();
+    // The key that it goes by says which way: chosen again, it goes the other way.
+    let by = |label: &str, k: SortKey| match sort.key == k {
+        true => one_of(true, &format!("{label} {}", if sort.descending { '↓' } else { '↑' }), Cmd::SortBy(k)),
+        false => one_of(false, label, Cmd::SortBy(k)),
+    };
     // The key that only such a place has, by the name of its column.
     let own = match app.tabs.pane().place() {
         Place::Recent => Some(by("Used", SortKey::Deleted)),
@@ -106,6 +110,10 @@ fn group_by(app: &App) -> MenuItem {
 fn new_items(app: &App) -> Vec<MenuItem> {
     if app.tabs.pane().place().folder().is_none() || app.in_trash() {
         return Vec::new();
+    }
+    // Without templates there is only the empty one to make: no menu of one entry.
+    if app.templates.is_empty() {
+        return vec![item("New folder", Cmd::NewFolder), item("New file", Cmd::NewFile(None))];
     }
     let template = |file: &std::path::PathBuf| item(&super::jobs::shown(file), Cmd::NewFile(Some(file.clone())));
     let files = std::iter::once(item("Empty file", Cmd::NewFile(None))).chain(app.templates.iter().map(template)).collect();
@@ -136,7 +144,7 @@ fn parts(parts: Vec<Vec<MenuItem>>) -> Vec<MenuItem> {
 /// The menu of what is selected (`on_item`), or of the folder shown. An entry is there only where it applies to
 /// that; greyed out is one that only has nothing to do now (Paste).
 ///
-/// Of the selection, in this order: what opens it or shows it, and keeps it as a bookmark; the clipboard; where it is copied, moved or sent to;
+/// Of the selection, in this order: what opens it or shows it or unpacks it, and keeps it as a bookmark; the clipboard; where it is copied, moved or sent to;
 /// what changes it or makes something of it; what removes it; what is known of it. Of the folder: what is made in it;
 /// Paste; what is selected; how it is shown; the terminal; what is known of it.
 pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
@@ -160,6 +168,10 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     let found = matches!(pane.place(), Place::Search { .. } | Place::Recent);
     let mut open: Vec<MenuItem> = then(!pane.selected().is_empty(), "Open", Cmd::Open).into_iter().collect();
     open.extend(opens.then(|| open_with(app)));
+    // What an archive is mostly opened for.
+    if !trashed && app.packs.unwrap_or_else(|| app.packs()).archives {
+        open.extend([item("Extract here", Cmd::ExtractHere), item("Extract to…", Cmd::ExtractTo)]);
+    }
     open.extend(then(folder, "Open in new tab", Cmd::OpenInNewTab));
     open.extend(then(folder, "Open in new window", Cmd::OpenInNewWindow));
     open.extend(then(folder && other.is_some(), "Open in the other pane", Cmd::OpenInOther));
@@ -170,7 +182,11 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
     // In the Trash nothing changes the files: what is there is restored, deleted or copied out.
     let clip = match trashed {
         true => vec![item("Copy", Cmd::Copy), item("Copy path", Cmd::CopyPath)],
-        false => vec![item("Cut", Cmd::Cut), item("Copy", Cmd::Copy), item_if(app.can_paste(), "Paste", Cmd::Paste), item("Copy path", Cmd::CopyPath)],
+        false => {
+            // Paste is of a folder: the one selected here, and the one shown in its own menu.
+            let paste = then(folder, "Paste into folder", Cmd::Paste).map(|_| item_if(app.can_paste(), "Paste into folder", Cmd::Paste));
+            [item("Cut", Cmd::Cut), item("Copy", Cmd::Copy)].into_iter().chain(paste).chain([item("Copy path", Cmd::CopyPath)]).collect()
+        }
     };
     // Not into a trashed folder.
     let across = other.is_some_and(|other| other.place().folder().is_some() && !app.is_trashed(other.place()));
@@ -193,9 +209,6 @@ pub fn context(app: &App, on_item: bool) -> Vec<MenuItem> {
         let packs = app.packs.unwrap_or_else(|| app.packs());
         change.extend(then(packs.one_folder, "Compress…", Cmd::Compress));
         change.extend(then(here, "New folder with selection", Cmd::NewFolderWithSelection));
-        if packs.archives {
-            change.extend([item("Extract here", Cmd::ExtractHere), item("Extract to…", Cmd::ExtractTo)]);
-        }
         remove = vec![item("Move to Trash", Cmd::Trash), item("Delete…", Cmd::Delete)];
     } else if listing {
         remove = vec![item("Restore", Cmd::Restore), item("Delete…", Cmd::Delete)];

@@ -360,7 +360,8 @@ fn recent_begins_with_the_last_used_and_can_be_had_so_again() {
     // By name, from there back by the menu's own item, which only these places have.
     let own = |w: &Window, label: &str| match menu::main(&w.app).iter().find(|item| matches!(item, menu::MenuItem::Sub(label, _) if label == "Sort by")) {
         Some(menu::MenuItem::Sub(_, items)) => items.iter().find_map(|item| match item {
-            menu::MenuItem::Cmd { label: found, cmd, .. } if found == label => Some(cmd.clone()),
+            // (The one that it goes by says which way, after its name.)
+            menu::MenuItem::Cmd { label: found, cmd, .. } if found.split(' ').next() == Some(label) => Some(cmd.clone()),
             _ => None,
         }),
         _ => panic!("not the orders"),
