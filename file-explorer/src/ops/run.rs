@@ -116,6 +116,26 @@ fn leads(path: &Path, at: &fs::Metadata) -> bool {
     false
 }
 
+/// Whether `to` is only another spelling of the name of the thing at `from`, in its own folder: the thing is found
+/// under it, and the folder has no such name of its own (which would be a second name of one file, where capitals
+/// make another name).
+fn respelled(from: &Path, meta: &fs::Metadata, to: &Path) -> bool {
+    let (Some(folder), Some(name)) = (to.parent(), to.file_name()) else { return false };
+    from != to
+        && from.parent() == Some(folder)
+        && to.symlink_metadata().is_ok_and(|there| same(&there, meta))
+        && fs::read_dir(folder).is_ok_and(|mut names| !names.any(|entry| entry.is_ok_and(|entry| entry.file_name() == name)))
+}
+
+/// Gives a thing its own name in another spelling (`respelled`). By way of a name beside it: asked to rename a thing
+/// to a name that is the thing's already, the system does nothing and calls that done.
+fn respell(from: &Path, to: &Path) -> io::Result<()> {
+    let between = copy::part(to);
+    trash::rename_new(from, &between)?;
+    // (Back under the name it had, if it cannot have the new one.)
+    trash::rename_new(&between, to).inspect_err(|_| drop(trash::rename_new(&between, from)))
+}
+
 /// A path as a number, for a set of many, and in small letters: where capitals make no other name (FAT, exFAT), nor here.
 fn folded(path: &Path) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -314,7 +334,13 @@ impl Run<'_> {
         for (from, to) in &mut pairs {
             (*from, *to) = (clean(from), clean(to));
             let (real_from, real_to) = (copy::real(from), copy::real(to));
-            self.source(&real_from);
+            // (Not by its place if that is its own destination in other capitals: it is then what finds itself in the
+            // way, or another file does that has the name, and either is for `place` to tell. By what it is, still.)
+            if real_from != real_to && folded(&real_from) == folded(&real_to) {
+                self.own.extend(real_from.symlink_metadata().map(|at| id(&at)));
+            } else {
+                self.source(&real_from);
+            }
             // The folder itself among those `to` is in, by inode: two mounts of one folder have two paths.
             let within = |folder: fs::Metadata| folder.is_dir() && real_to.ancestors().skip(1).any(|above| fs::metadata(above).is_ok_and(|above| same(&above, &folder)));
             if real_from == real_to {
@@ -495,7 +521,9 @@ impl Run<'_> {
                     return Err(io::Error::new(ErrorKind::Unsupported, "something is mounted here, which is left alone"));
                 }
                 match way {
-                    // shortcut: a rename that only changes the case of letters, where both are one name (FAT, exFAT), finds itself in the way and is asked about; tell that case by the inode when such volumes matter.
+                    // The thing itself is what has the new name, in other capitals, where the file system takes both
+                    // for one name (FAT, exFAT, a folder that folds them): renamed, which replaces nothing.
+                    Way::Fresh if self.how == How::Move && respelled(from, &meta, &to) => respell(from, &to).map(|()| self.placed(from, &to, false)),
                     Way::Fresh if to.symlink_metadata().is_ok() => Err(ErrorKind::AlreadyExists.into()),
                     Way::Merge => self.merge(from, &meta, &to),
                     // The folder it goes to is made if it is gone: where a trashed thing was, and where what undoes
@@ -517,7 +545,7 @@ impl Run<'_> {
                 Err(_) if self.done.cancelled => return None,
                 Err(e) if self.stops => {
                     self.done.refused = Some(match e.kind() {
-                        // shortcut: as with one at a time (above): a name that only gets other capitals can't be given where both are one name.
+                        // (Two names of one file, where capitals make another name.)
                         ErrorKind::AlreadyExists if rename::itself(from, &to) => format!("“{}” is this same file here, whose name can't be changed in its capitals alone", shown(&to)),
                         ErrorKind::AlreadyExists => format!("“{}” is taken", shown(&to)),
                         _ => e.to_string(),

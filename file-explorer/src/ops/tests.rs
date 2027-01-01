@@ -1630,21 +1630,15 @@ fn a_folder_copied_into_itself_by_way_of_a_mount_comes_to_an_end() {
     }
 }
 
-#[test]
-fn two_names_that_differ_in_their_capitals_are_both_kept_where_they_are_one_name() {
-    use trash::tests::{namespace, unmount};
-    if !namespace("ops::tests::two_names_that_differ_in_their_capitals_are_both_kept_where_they_are_one_name") {
-        return;
-    }
-    let t = Dir::new("own-capitals");
-    let (upper, lower) = (t.file("src/README", "UPPER"), t.file("src/readme", "lower"));
-    // As FAT and exFAT have their names: a tmpfs whose folders take a name in any capitals.
+/// As FAT and exFAT have their names: a tmpfs mounted in the test's folder, a folder in it, and whether that folder
+/// takes a name in any capitals. None, having said so: nothing can be mounted so. Only in `namespace`.
+fn folding(t: &Dir) -> Option<(PathBuf, PathBuf, bool)> {
     let point = t.folder("point");
     let at = CString::new(point.as_os_str().as_bytes()).unwrap();
     // SAFETY: C strings that outlive the call.
     if unsafe { libc::mount(c"tmpfs".as_ptr(), at.as_ptr(), c"tmpfs".as_ptr(), 0, c"casefold".as_ptr().cast()) } != 0 {
         eprintln!("skipped: no tmpfs that folds capitals here");
-        return;
+        return None;
     }
     let folded = point.join("folded");
     fs::create_dir(&folded).unwrap();
@@ -1654,6 +1648,18 @@ fn two_names_that_differ_in_their_capitals_are_both_kept_where_they_are_one_name
     fs::write(folded.join("Probe"), "").unwrap();
     let folds = there(&folded.join("probe"));
     fs::remove_file(folded.join("Probe")).unwrap();
+    Some((point, folded, folds))
+}
+
+#[test]
+fn two_names_that_differ_in_their_capitals_are_both_kept_where_they_are_one_name() {
+    use trash::tests::{namespace, unmount};
+    if !namespace("ops::tests::two_names_that_differ_in_their_capitals_are_both_kept_where_they_are_one_name") {
+        return;
+    }
+    let t = Dir::new("own-capitals");
+    let (upper, lower) = (t.file("src/README", "UPPER"), t.file("src/readme", "lower"));
+    let Some((point, folded, folds)) = folding(&t) else { return };
     if folds {
         // Nothing is asked: the second finds the first in its way, which this same job put there.
         let done = t.run(Op::Move(into(&[upper.clone(), lower.clone()], &folded)));
@@ -2427,4 +2433,49 @@ fn a_link_does_not_replace_a_link_that_it_leads_through() {
         let (done, _) = t.asked(op(vec![(t.path("dotfiles/cfg"), t.path("home/cfg"))]), &[(Replace, false), (Replace, true), (Skip, true)]);
         assert_eq!((tree(&t.0), done.replaced, done.skipped.len()), (before.clone(), 0, 2));
     }
+}
+
+#[test]
+fn a_name_is_changed_in_its_capitals_alone_where_both_are_one_name() {
+    use trash::tests::{namespace, unmount};
+    if !namespace("ops::tests::a_name_is_changed_in_its_capitals_alone_where_both_are_one_name") {
+        return;
+    }
+    let t = Dir::new("capitals-alone");
+    let Some((point, folded, folds)) = folding(&t) else { return };
+    if folds {
+        fs::write(folded.join("foo.txt"), "foo").unwrap();
+        // One name: the file finds itself in the way, which is nothing to ask about, and no second name.
+        let done = t.run(Op::Move(vec![(folded.join("foo.txt"), folded.join("Foo.txt"))]));
+        assert_eq!((names(&folded), text(&folded.join("Foo.txt")), done.kept, done.replaced), (vec!["Foo.txt".to_string()], "foo".into(), 0, 0));
+        assert_eq!(done.inverse, Some(Op::Move(vec![(folded.join("Foo.txt"), folded.join("foo.txt"))])));
+        t.run(done.inverse.unwrap());
+        assert_eq!(names(&folded), ["foo.txt"]);
+        // As one of several, too; and a folder.
+        fs::create_dir(folded.join("dir")).unwrap();
+        let done = t.run(Op::Rename(vec![(folded.join("foo.txt"), folded.join("FOO.txt")), (folded.join("dir"), folded.join("Dir"))]));
+        assert_eq!((names(&folded), done.refused, done.stopped), (vec!["Dir".to_string(), "FOO.txt".into()], None, None));
+        // Another file in its way is another matter, in whatever capitals: asked about as ever.
+        let other = t.file("other.txt", "other");
+        let (done, asked) = t.asked(Op::Move(vec![(other.clone(), folded.join("foo.TXT"))]), &[(Skip, false)]);
+        assert_eq!((asked.len(), done.kept, text(&folded.join("FOO.txt")), there(&other)), (1, 0, "foo".into(), true));
+    } else {
+        eprintln!("skipped: no folder that folds capitals here");
+    }
+    unmount(&point);
+}
+
+#[test]
+fn a_name_that_another_file_has_in_other_capitals_is_asked_about() {
+    // Where capitals make another name: the thing's own place, in small letters, is not what is in its way.
+    let t = Dir::new("capitals-other");
+    let (mine, other) = (t.file("Notes.txt", "mine"), t.file("notes.txt", "other"));
+    for op in [Op::Move, Op::Copy] {
+        let (done, asked) = t.asked(op(vec![(mine.clone(), other.clone())]), &[(Skip, false)]);
+        assert_eq!((asked, done.kept, names(&t.0)), (vec![conflict(&mine, &other, false)], 0, vec!["Notes.txt".to_string(), "notes.txt".into()]));
+    }
+    // Two names of one file where they are two names: nothing is renamed, and that is said.
+    fs::hard_link(&mine, t.path("NOTES.txt")).unwrap();
+    let (done, asked) = replaced_with(&t, Op::Move(vec![(mine.clone(), t.path("NOTES.txt"))]));
+    assert_eq!((asked.len(), done.made.len(), there(&mine), there(&t.path("NOTES.txt"))), (2, 0, true, true));
 }

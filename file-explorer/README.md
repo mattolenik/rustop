@@ -382,8 +382,8 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
 - A copy goes as deep as a path of 4096 bytes reaches, and says where it stopped. Deleting goes 20 000 folders deep, and
   needs one open file for each on the way down: deeper, or past the limit of open files, it says so and deletes nothing.
 - A power cut in the moment after a move to another file system can lose the new name of the last file.
-- On FAT and exFAT a name cannot be changed only from small letters to capitals. Where a file system cannot rename
-  without replacing (NFS, some FUSE), a file that another program puts there in that same moment can be lost.
+- Where a file system cannot rename without replacing (NFS, some FUSE), a file that another program puts there in
+  that same moment can be lost.
 - A merge or copy goes by path: a folder that is swapped for another, or for a link, while a question stands open has
   the other's things copied or moved. A file saved in the instant between Replace's last look at it and the replacing
   is still overwritten.
