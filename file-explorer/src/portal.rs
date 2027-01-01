@@ -90,7 +90,7 @@ fn options<'a>(token: &str, name: &'a str, value: Value<'a>) -> HashMap<&'a str,
 
 /// False if the person cancelled it.
 fn ask<B: Serialize + DynamicType>(bus: &Connection, portal: &str, method: &str, body: impl FnOnce(&str) -> B) -> Result<bool, String> {
-    match request(bus, &format!("org.freedesktop.portal.{portal}"), method, body, None)?.0 {
+    match request(bus, &format!("org.freedesktop.portal.{portal}"), method, body)?.0 {
         0 => Ok(true),
         1 => Ok(false),
         _ => Err("The desktop could not do that".into()),

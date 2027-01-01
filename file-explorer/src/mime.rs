@@ -176,9 +176,7 @@ pub fn to_open(path: &Path) -> Result<String, String> {
 pub fn description(xml: &str) -> Option<String> {
     let (_, rest) = xml.split_once("<comment>")?;
     let (text, _) = rest.split_once("</comment>")?;
-    let marks = [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&amp;", "&")];
-    let text = marks.iter().fold(text.trim().to_owned(), |text, (mark, is)| text.replace(mark, is));
-    Some(text).filter(|text| !text.is_empty())
+    rustop_common::dialog::markup::decode(text.trim(), true).filter(|text| !text.is_empty())
 }
 
 /// Reads a type's description. It blocks: for a worker.
