@@ -121,7 +121,7 @@ impl Keys {
 
 /// What is on its way is waited for so long at the most: a job, which may be on a mount that hangs; and then what it
 /// made as long.
-const NAME_WITHIN: Duration = Duration::from_secs(5);
+pub(super) const NAME_WITHIN: Duration = Duration::from_secs(5);
 /// Keys that are nobody's are dropped until so long nothing is typed.
 const PAUSE: Duration = Duration::from_secs(1);
 /// So many events wait at the most: more than anybody types for a name before it is there.

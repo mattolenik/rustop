@@ -299,12 +299,14 @@ fn keys_for_a_name_that_never_comes_are_no_commands() {
     until(&mut w, "it is made", |app| app.to_rename.is_some());
     typed_slowly(&mut w, vec![text("a"), key(Key::Delete, NONE)]);
     assert_eq!(w.app.keys.for_name.len(), 2);
-    let made = &mut w.app.to_rename.as_mut().unwrap().1;
-    *made = made.checked_sub(Duration::from_secs(3)).unwrap();
-    for _ in 0..5 {
-        w.draw(Vec::new(), NONE);
+    // (Two seconds are not too long, as for everything else that is awaited: five are.)
+    for (secs, waits) in [(3, 2), (2, 0)] {
+        let made = &mut w.app.to_rename.as_mut().unwrap().1;
+        *made = made.checked_sub(Duration::from_secs(secs)).unwrap();
+        (0..2).for_each(|_| w.draw(Vec::new(), NONE));
+        assert_eq!((w.app.to_rename.is_some(), w.app.keys.for_name.len()), (waits > 0, waits));
     }
-    assert!(w.app.to_rename.is_none() && w.app.keys.for_name.is_empty());
+    assert_eq!(said(&w), "Made “New folder” · What was typed for the name of “New folder” is dropped");
     assert!(w.home.join("a.txt").exists() && w.app.running() == 0);
 }
 
@@ -1314,6 +1316,21 @@ fn the_older_making_that_ends_last_takes_nothing_from_the_newer_one() {
     assert!(w.app.to_rename.as_ref().is_some_and(|(path, _)| path.ends_with("New folder")), "{:?}", w.app.to_rename);
     typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
     until(&mut w, "the second has its field", |app| app.tabs.pane().renaming.is_some());
+    burst(&mut w, Vec::new());
+    assert_eq!((typed(&w), w.home.join("b.txt").exists(), super::trashed::held(&w)), (Some("b"), true, (0, 0)));
+}
+
+// C. (That it counts for five seconds and no more: `keys_for_a_name_that_never_comes_are_no_commands`.)
+#[test]
+fn what_was_made_is_awaited_as_long_as_everything_else() {
+    let mut w = window("listed-late");
+    lists_slowly(&mut w);
+    w.app.run(Cmd::NewFolder);
+    until(&mut w, "it is made", |app| app.to_rename.is_some());
+    let made = &mut w.app.to_rename.as_mut().unwrap().1;
+    *made = made.checked_sub(Duration::from_millis(2200)).unwrap();
+    typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+    until(&mut w, "it has its field", |app| app.tabs.pane().renaming.is_some());
     burst(&mut w, Vec::new());
     assert_eq!((typed(&w), w.home.join("b.txt").exists(), super::trashed::held(&w)), (Some("b"), true, (0, 0)));
 }

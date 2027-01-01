@@ -9,15 +9,13 @@ use rustop_common::cur;
 use rustop_common::dialog::frame;
 
 use super::items::Drawn;
+use super::keys::NAME_WITHIN;
 use super::{App, jobs, sidebar};
 use crate::cmd::Cmd;
 use crate::entry::Kind;
 use crate::names;
 use crate::ops::{Done, Op};
 use crate::pane::{Mods, Pane, Renaming, Scroll};
-
-/// How long what was just made may take to be listed, to be put into rename.
-const LISTED_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What the status row says when a second name is asked for.
 const TYPED: &str = "A name is being typed. Press Enter to give the name, or Escape to leave it";
@@ -444,7 +442,7 @@ impl App {
                 self.no_names();
                 begin(self.tabs.pane_mut(), i);
             }
-        } else if pane.place().folder().is_some_and(|folder| path.parent() == Some(folder)) && made.elapsed() < LISTED_WITHIN {
+        } else if pane.place().folder().is_some_and(|folder| path.parent() == Some(folder)) && made.elapsed() < NAME_WITHIN {
             return; // not listed yet
         }
         // Elsewhere by now, or never to be seen (a template with a hidden name): it is left alone.
