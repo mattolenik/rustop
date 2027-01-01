@@ -256,6 +256,8 @@ enum Route {
 }
 
 pub(super) const NEXT: &str = "What was typed for the next name is dropped";
+/// How the user ends a run of dropping: said behind why it began, for as long as it goes on.
+const HOW: &str = " · pause, click or press Escape";
 
 /// Who has the keyboard as a frame begins.
 #[derive(Clone, Copy, Default)]
@@ -387,10 +389,9 @@ fn commands(event: &Event) -> bool {
 
 /// Whether a name's field would have taken this: it was typed for the name if that was asked for.
 fn a_name_takes(event: &Event) -> bool {
-    use Key::{ArrowDown, ArrowUp, Menu, PageDown, PageUp, W};
+    use Key::{ArrowDown, ArrowUp, Menu, PageDown, PageUp};
     match event {
-        // (A word is deleted with Ctrl+W in a field; where none came it is a tab's, as Ctrl+T is.)
-        Event::Key { key, modifiers, .. } => cmd::for_widget(*key, *modifiers, true) && !matches!(key, ArrowUp | ArrowDown | PageUp | PageDown | Menu) && !(*key == W && modifiers.ctrl),
+        Event::Key { key, modifiers, .. } => cmd::for_widget(*key, *modifiers, true) && !matches!(key, ArrowUp | ArrowDown | PageUp | PageDown | Menu),
         _ => true,
     }
 }
@@ -1022,8 +1023,8 @@ impl App {
         let late = clock.due.iter().any(|due| due.late);
         // After what was said of why: "“sub” is gone".
         match self.said.as_ref().map(|(said, _)| said.clone()) {
-            Some(said) if !said.ends_with(&line) && !line.starts_with(&said) => self.say(format!("{said} · {line}")),
-            _ => self.say(line),
+            Some(said) if !said.ends_with(&line) && !line.starts_with(&said) => self.say(format!("{said} · {line}{HOW}")),
+            _ => self.say(line + HOW),
         }
         self.news = FAILED;
         let told = self.said.as_ref().map(|(said, _)| (said.clone(), late));
@@ -1044,6 +1045,12 @@ impl App {
                 self.offers_undo = undo;
             }
             (Some((told, true)), None) if !late => drop(self.said.take_if(|(said, _)| *said == told)),
+            // (What to do about it is no longer true.)
+            (Some((told, _)), None) => {
+                if let Some((said, _)) = self.said.as_mut().filter(|(said, _)| *said == told) {
+                    said.truncate(said.len() - HOW.len());
+                }
+            }
             _ => {}
         }
     }

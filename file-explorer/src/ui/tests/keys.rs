@@ -103,7 +103,7 @@ fn letters_after_f2_are_the_name_s() {
     // would have taken, are dropped; not the arrow, for which it has no use. After a pause Delete is a command again.
     burst(&mut w, vec![key(Key::F2, NONE), key(Key::Enter, NONE), key(Key::ArrowUp, NONE), key(Key::Delete, NONE)]);
     ends(&mut w);
-    assert_eq!((w.names().len(), w.shown().1.len(), said(&w)), (3, 1, "Nothing is selected to rename: what was typed for the name is dropped"));
+    assert_eq!((w.names().len(), w.shown().1.len(), said(&w)), (3, 1, "Nothing is selected to rename: what was typed for the name is dropped · pause, click or press Escape"));
     paused(&mut w);
     w.press(NONE, Key::Delete);
     ends(&mut w);
@@ -185,7 +185,7 @@ fn keys_wait_while_a_job_gives_the_name() {
     w.app.rename_ended(u64::MAX, &Done { refused: Some("no".into()), ..Default::default() });
     w.draw(Vec::new(), NONE);
     burst(&mut w, Vec::new());
-    assert_eq!((typed(&w), w.shown(), said(&w)), (Some("new.txt"), at("", &["a.txt"]), "What was typed while “a.txt” was renamed is dropped"));
+    assert_eq!((typed(&w), w.shown(), said(&w)), (Some("new.txt"), at("", &["a.txt"]), "What was typed while “a.txt” was renamed is dropped · pause, click or press Escape"));
     // It was: they are the view's, as they would have been a moment later.
     let mut w = slow_rename("slow-given");
     w.draw(vec![key(Key::ArrowDown, NONE)], NONE);
@@ -312,7 +312,7 @@ fn keys_for_a_name_that_never_comes_are_no_commands() {
         (0..2).for_each(|_| w.draw(Vec::new(), NONE));
         assert_eq!((w.app.to_rename.is_some(), w.app.keys.for_name.len()), (waits > 0, waits));
     }
-    assert_eq!(said(&w), "Made “New folder” · What was typed for the name of “New folder” is dropped");
+    assert_eq!(said(&w), "Made “New folder” · What was typed for the name of “New folder” is dropped · pause, click or press Escape");
     assert!(w.home.join("a.txt").exists() && w.app.running() == 0);
 }
 
@@ -376,7 +376,7 @@ fn a_job_that_hangs_does_not_keep_the_keyboard() {
     assert!(w.app.sheet.is_none());
 }
 
-const DROPPED: &str = "“Home” does not answer: what was typed is dropped";
+const DROPPED: &str = "“Home” does not answer: what was typed is dropped · pause, click or press Escape";
 
 /// The job has been waited for so much longer.
 fn waited(w: &mut Window, secs: u64) {
@@ -513,8 +513,8 @@ fn slow_tab(tag: &str, next: &str) -> Window {
     w
 }
 
-const FOR_B: &str = "What was typed for the name of “b.txt” is dropped";
-const NEXT: &str = "What was typed for the next name is dropped";
+const FOR_B: &str = "What was typed for the name of “b.txt” is dropped · pause, click or press Escape";
+const NEXT: &str = "What was typed for the next name is dropped · pause, click or press Escape";
 
 #[test]
 fn keys_for_the_next_name_are_no_commands_where_the_pane_has_gone_meanwhile() {
@@ -538,7 +538,7 @@ fn keys_for_the_next_name_are_no_commands_where_the_pane_has_gone_meanwhile() {
     ends(&mut w);
     assert!(w.home.join("b.txt").exists(), "`b.txt` was not trashed");
     assert_eq!(w.shown(), at("", &[]));
-    assert!(said(&w).ends_with("What was typed for the name of “g.txt” is dropped"), "{}", said(&w));
+    assert!(said(&w).ends_with("What was typed for the name of “g.txt” is dropped · pause, click or press Escape"), "{}", said(&w));
 }
 
 #[test]
@@ -680,7 +680,7 @@ fn what_waits_for_a_name_is_bounded() {
     waited(&mut w, 1);
     w.app.to_rename = Some((w.home.join("zz"), Instant::now()));
     w.draw(Vec::new(), NONE);
-    assert_eq!((w.app.keys.for_name.len(), said(&w)), (0, "What was typed for the name of “zz” is dropped"));
+    assert_eq!((w.app.keys.for_name.len(), said(&w)), (0, "What was typed for the name of “zz” is dropped · pause, click or press Escape"));
 }
 
 // The fifth: a key that was typed into no wait is done, also right after one.
@@ -705,7 +705,7 @@ fn no_key_is_swallowed_that_was_not_typed_for_a_name() {
     let c = w.labels.iter().find(|(name, _)| name.starts_with("c.txt")).unwrap().1;
     w.click_at(egui::pos2(c.left() + 40.0, c.center().y), PointerButton::Primary, NONE);
     w.press(NONE, Key::ArrowUp);
-    assert_eq!((w.shown(), w.app.keys.for_name.len(), said(&w)), (at("", &["c.txt"]), 2, FOR_B));
+    assert_eq!((w.shown(), w.app.keys.for_name.len(), said(&w)), (at("", &["c.txt"]), 2, "What was typed for the name of “b.txt” is dropped"));
     w.app.rename_ended(u64::MAX, &Done { made: vec![w.home.join("a.txt")], ..Default::default() });
     burst(&mut w, Vec::new());
     assert_eq!((w.shown(), w.app.keys.for_name.len(), typed(&w)), (at("", &["b.txt"]), 0, None));
@@ -798,7 +798,7 @@ fn a_name_refused_at_once_does_not_get_what_was_typed_for_the_next() {
     burst(&mut w, vec![key(Key::F2, NONE), text("b"), key(Key::Tab, NONE), text("z"), text("z"), key(Key::Enter, NONE)]);
     ends(&mut w);
     assert_eq!((w.names(), typed(&w), w.app.running()), (vec!["sub".into(), "a.txt".into(), "b.txt".into(), "c.txt".into()], Some("b.txt"), 0));
-    assert!(said(&w).ends_with("What was typed for the next name is dropped"), "{}", said(&w));
+    assert!(said(&w).ends_with("What was typed for the next name is dropped · pause, click or press Escape"), "{}", said(&w));
     // After a pause the field, which is still there, has what is typed: in place of the name that was refused,
     // which is marked as a new field's is.
     paused(&mut w);
@@ -923,7 +923,7 @@ fn keys_after_a_name_s_item_was_removed_are_no_commands() {
     ends(&mut w);
     assert!(w.home.join("b.txt").exists(), "`b.txt` was not trashed");
     assert_eq!(super::trashed::held(&w), (0, 0));
-    assert!(said(&w).ends_with("What was typed for the name of “a.txt” is dropped"), "{}", said(&w));
+    assert!(said(&w).ends_with("What was typed for the name of “a.txt” is dropped · pause, click or press Escape"), "{}", said(&w));
 }
 
 #[test]
@@ -983,7 +983,7 @@ fn a_name_refused_at_enter_does_not_get_what_is_typed_on() {
     ends(&mut w);
     let name = w.app.tabs.pane().renaming.clone().unwrap();
     assert_eq!((w.names().len(), name.text.as_str(), name.error.as_deref(), w.app.running()), (4, "b.txt", Some("“b.txt” is taken"), 0));
-    assert!(w.home.join("a.txt").exists() && said(&w).ends_with("What was typed after the name of “a.txt” was refused is dropped"), "{}", said(&w));
+    assert!(w.home.join("a.txt").exists() && said(&w).ends_with("What was typed after the name of “a.txt” was refused is dropped · pause, click or press Escape"), "{}", said(&w));
     // Refused by its job: what waited behind Enter is dropped, and what is typed on before a pause.
     let mut w = window("enter-refused");
     w.app.keys.standin = Some((0, Vec::new()));
@@ -993,7 +993,7 @@ fn a_name_refused_at_enter_does_not_get_what_is_typed_on() {
     w.app.rename_ended(id, &Done { refused: Some("no".into()), ..Default::default() });
     burst(&mut w, vec![text("z"), key(Key::Enter, NONE)]);
     assert_eq!((typed(&w), w.app.keys.standin.as_ref().unwrap().1.len(), w.shown()), (Some("new.txt"), 0, at("", &["a.txt"])));
-    assert_eq!(said(&w), "What was typed while “a.txt” was renamed is dropped");
+    assert_eq!(said(&w), "What was typed while “a.txt” was renamed is dropped · pause, click or press Escape");
     // The name is marked, as a new field's is: after a pause what is typed takes its place.
     paused(&mut w);
     w.type_text("q");
@@ -1131,7 +1131,7 @@ fn a_name_s_field_that_goes_away_before_anything_was_typed_leaves_the_keys_nobod
     typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
     ends(&mut w);
     assert_eq!((w.home.join("b.txt").exists(), super::trashed::held(&w)), (true, (0, 0)));
-    assert!(said(&w).ends_with("What was typed for the name of “a.txt” is dropped"), "{}", said(&w));
+    assert!(said(&w).ends_with("What was typed for the name of “a.txt” is dropped · pause, click or press Escape"), "{}", said(&w));
     // After a pause the keys are commands again.
     paused(&mut w);
     w.press(NONE, Key::ArrowDown);
@@ -1151,7 +1151,7 @@ fn f2_for_an_item_that_is_listed_no_more_leaves_what_is_typed_behind_it_nobody_s
     burst(&mut w, Vec::new());
     ends(&mut w);
     assert!(w.home.join("b.txt").exists(), "`b.txt` was not trashed");
-    assert_eq!((super::trashed::held(&w), said(&w)), ((0, 0), "Renamed “a.txt” to “.a.txt” · Nothing is selected to rename: what was typed for the name is dropped"));
+    assert_eq!((super::trashed::held(&w), said(&w)), ((0, 0), "Renamed “a.txt” to “.a.txt” · Nothing is selected to rename: what was typed for the name is dropped · pause, click or press Escape"));
     // The same where New folder with selection moves the item away before F2 is done.
     let mut w = window("f2-moved");
     w.app.run(Cmd::NewFolderWithSelection);
@@ -1294,7 +1294,7 @@ fn a_field_that_goes_in_the_frame_after_it_opened_leaves_no_key_to_the_list() {
     typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
     ends(&mut w);
     assert_eq!((w.home.join("b.txt").exists(), super::trashed::held(&w)), (true, (0, 0)));
-    assert!(said(&w).ends_with("What was typed for the name of “a.txt” is dropped"), "{}", said(&w));
+    assert!(said(&w).ends_with("What was typed for the name of “a.txt” is dropped · pause, click or press Escape"), "{}", said(&w));
     // The next item that Tab asked for was removed by another program: its field opens as the job ends, by the old
     // listing, and goes with the new one.
     let mut w = window("next-gone-at-once");
@@ -1452,7 +1452,7 @@ fn a_name_typed_blind_where_no_field_comes_goes_nowhere() {
     typed_slowly(&mut w, vec![text("c"), key(Key::Delete, NONE), key(Key::Enter, NONE)]);
     ends(&mut w);
     assert_eq!((w.shown(), w.names().len()), (at_home(&["b.txt"]), 4));
-    assert!(said(&w).contains("“New folder” can't be made") && said(&w).ends_with(" · What was typed for the new name is dropped"), "{}", said(&w));
+    assert!(said(&w).contains("“New folder” can't be made") && said(&w).ends_with(" · What was typed for the new name is dropped · pause, click or press Escape"), "{}", said(&w));
     // Delete, and F2 before anything is selected again.
     let mut w = window("blind-deleted");
     burst(&mut w, vec![key(Key::Delete, NONE)]);
@@ -1460,7 +1460,7 @@ fn a_name_typed_blind_where_no_field_comes_goes_nowhere() {
     burst(&mut w, vec![key(Key::F2, NONE)]);
     typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
     ends(&mut w);
-    assert_eq!((w.names().len(), said(&w)), (3, "Moved “a.txt” to Trash · Nothing is selected to rename: what was typed for the name is dropped"));
+    assert_eq!((w.names().len(), said(&w)), (3, "Moved “a.txt” to Trash · Nothing is selected to rename: what was typed for the name is dropped · pause, click or press Escape"));
     // A command that a field has no use for is done, and the arrow ends the run.
     typed_slowly(&mut w, vec![key(Key::ArrowDown, NONE), key(Key::F5, NONE)]);
     assert_eq!(w.shown().1.len(), 1);
@@ -1480,7 +1480,7 @@ fn an_arrow_typed_for_no_name_is_done_when_the_field_does_not_come() {
     w.app.jobs[0].rename = false;
     w.app.made_ended(id, &Done { refused: Some("no".into()), ..Default::default() });
     burst(&mut w, Vec::new());
-    assert_eq!((w.shown(), typed(&w), w.names().len(), said(&w)), (at_home(&["b.txt"]), None, 4, "no · What was typed for the new name is dropped"));
+    assert_eq!((w.shown(), typed(&w), w.names().len(), said(&w)), (at_home(&["b.txt"]), None, 4, "no · What was typed for the new name is dropped · pause, click or press Escape"));
 }
 
 // J. A refused name stays only while its field has the keyboard: left, the row shows the name the item has, and the
@@ -1534,6 +1534,34 @@ fn a_refused_name_goes_when_the_user_leaves_it() {
     let at = row(&w, "c.txt");
     w.click_at(at, PointerButton::Primary, NONE);
     assert_eq!((typed(&w), w.shown(), said(&w)), (None, at_home(&["c.txt"]), "“a.txt” was not renamed: no"));
+}
+
+// ---- Fix round 5.
+
+// Ctrl+W deletes a word in a name's field: typed for a name that does not come it is dropped like the rest.
+#[test]
+fn ctrl_w_typed_for_a_name_that_does_not_come_closes_no_tab() {
+    for tabs in [1, 2] {
+        let mut w = window(&format!("blind-ctrl-w-{tabs}"));
+        if tabs == 2 {
+            w.run(Cmd::NewTab);
+        }
+        w.app.tabs.pane_mut().select_none();
+        w.draw(Vec::new(), NONE);
+        w.draw(tapped(Key::F2, NONE), NONE);
+        w.draw(tapped(Key::W, CTRL), CTRL);
+        let closes = |w: &Window| w.asked.iter().any(|asked| matches!(asked, ViewportCommand::Close));
+        assert_eq!((w.app.tabs.len(), closes(&w)), (tabs, false));
+        w.draw(Vec::new(), NONE);
+        assert_eq!((w.app.tabs.len(), closes(&w)), (tabs, false));
+        assert_eq!(said(&w), "Nothing is selected to rename: what was typed for the name is dropped · pause, click or press Escape");
+        // The run has ended: Ctrl+W is the tab's again, and nothing is said any more of how to end it.
+        paused(&mut w);
+        w.draw(Vec::new(), NONE);
+        assert_eq!(said(&w), "Nothing is selected to rename: what was typed for the name is dropped");
+        w.draw(tapped(Key::W, CTRL), CTRL);
+        assert!(closes(&w) || w.app.tabs.len() < tabs);
+    }
 }
 
 /// Chains of what a user does at random, typed ahead of the program: keys, presses of the pointer, the window losing
