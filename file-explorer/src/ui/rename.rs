@@ -63,23 +63,37 @@ fn keyboard_id() -> Id {
     Id::unique("file-explorer keyboard as the frame before ended")
 }
 
-/// Notes which widget has the keyboard, last of all in a frame: none, if the window does not have it. In the next
-/// frame a press, a command or egui itself may take it from a field before that is drawn, with the events that were
-/// still the field's.
+/// As a frame ends: which widget has the keyboard, none if the window does not have it; which one has it in the window,
+/// also then; and whether it got it only in this frame.
+#[derive(Clone, Copy, Default)]
+struct Keyboard {
+    has: Option<Id>,
+    within: Option<Id>,
+    new: bool,
+}
+
+/// Notes that, last of all in a frame. In the next frame a press, a command or egui itself may take it from a field
+/// before that is drawn, with the events that were still the field's.
 fn frame_ends(ctx: &egui::Context) {
-    let focused = ctx.memory(|m| m.focused()).filter(|_| ctx.input(|i| i.focused));
-    let new = focused != keyboard_before(ctx);
-    ctx.data_mut(|d| d.insert_temp(keyboard_id(), (focused, new)));
+    let (within, before) = (ctx.memory(|m| m.focused()), keyboard(ctx));
+    let has = within.filter(|_| ctx.input(|i| i.focused));
+    // (Also where the window lost it in the frame in which the widget got it.)
+    let new = within.is_some() && within != before.within || has.is_some() && has != before.has;
+    ctx.data_mut(|d| d.insert_temp(keyboard_id(), Keyboard { has, within, new }));
+}
+
+fn keyboard(ctx: &egui::Context) -> Keyboard {
+    ctx.data(|d| d.get_temp(keyboard_id())).unwrap_or_default()
 }
 
 /// Whether a widget has got the keyboard only in the frame before.
 pub(super) fn keyboard_is_new(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<(Option<Id>, bool)>(keyboard_id())).is_some_and(|(focused, new)| new && focused.is_some())
+    keyboard(ctx).new
 }
 
 /// The widget that had the keyboard when this frame's events came.
 fn keyboard_before(ctx: &egui::Context) -> Option<Id> {
-    ctx.data(|d| d.get_temp::<(Option<Id>, bool)>(keyboard_id())).and_then(|(focused, _)| focused)
+    keyboard(ctx).has
 }
 
 /// Whether a press is in the field: in what is seen of it. Columns are scrolled sideways, and a field's end can lie
@@ -536,6 +550,10 @@ pub fn name_field(ui: &mut egui::Ui, field: Id, name: &mut Renaming, at: At) -> 
             ui.new_child(egui::UiBuilder::new().max_rect(nowhere)).add(edit)
         }
     };
+    // A click in it makes it a new one to egui, which would then let Tab, Escape and the arrows lead away from it.
+    if response.has_focus() {
+        ui.memory_mut(|m| m.set_focus_lock_filter(field, KEPT));
+    }
     // (Not under a sheet: egui marks nothing in a field that is drawn without the keyboard.)
     if !super::sheets::over(ui.ctx()) && std::mem::take(&mut name.fresh) {
         // Nothing of the name that was typed in this field before: what egui kept of that one, to undo, is not this one's.

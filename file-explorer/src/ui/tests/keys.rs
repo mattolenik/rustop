@@ -1255,6 +1255,41 @@ fn what_is_typed_behind_a_press_on_new_folder_while_a_name_is_pending_is_the_fol
     until(&mut w, "both are named", |app| app.running() == 0 && app.roots.home.join("x.txt").is_file() && app.roots.home.join("ny").is_dir());
 }
 
+// ---- Fix round 4: what its review ran (A to E), each as it was run.
+
+// D.
+#[test]
+fn tab_and_enter_with_the_release_of_a_click_in_the_field_are_the_field_s() {
+    for then in [Key::Tab, Key::Enter] {
+        let mut w = window(&format!("click-then-{then:?}"));
+        w.app.run(Cmd::NewFolder);
+        until(&mut w, "its name is a field", |app| app.running() == 0 && app.tabs.pane().renaming.is_some());
+        (0..3).for_each(|_| w.draw(Vec::new(), NONE));
+        let at = w.app.ctx.read_response(rename::id(w.app.tabs.pane().id())).unwrap().rect.center();
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: NONE };
+        w.draw(vec![Event::PointerMoved(at), button(true)], NONE);
+        w.draw([vec![button(false)], tapped(then, NONE), tapped(Key::Delete, NONE)].concat(), NONE);
+        burst(&mut w, Vec::new());
+        ends(&mut w);
+        // (Behind Tab, Delete empties the next name; behind Enter it is a command for the folder.)
+        let trashed = (then == Key::Enter) as usize;
+        assert_eq!((w.home.join("sub").exists(), super::trashed::held(&w)), (true, (trashed, trashed)), "{then:?}");
+        assert_eq!(typed(&w), (then == Key::Tab).then_some(""), "{then:?}");
+    }
+    // F2, Tab and the window losing the keyboard in one batch, and it is back by the next frame.
+    let mut w = window("tab-and-away");
+    w.draw([tapped(Key::F2, NONE), tapped(Key::Tab, NONE), vec![Event::WindowFocused(false)]].concat(), NONE);
+    w.draw(vec![Event::WindowFocused(true)], NONE);
+    typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
+    ends(&mut w);
+    assert_eq!((w.names().len(), super::trashed::held(&w)), (4, (0, 0)));
+}
+
+/// A key pressed and let go.
+fn tapped(k: Key, modifiers: Modifiers) -> Vec<Event> {
+    vec![key(k, modifiers), Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers }]
+}
+
 /// Chains of what a user does at random, typed ahead of the program: keys, presses of the pointer, the window losing
 /// the keyboard, jobs that end at once, late, refused or never, files removed and renamed from outside; in the list,
 /// the icons and the columns, with one pane and two, and a bookmark's name. Whatever the chain: nothing is in the
