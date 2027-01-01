@@ -7,6 +7,7 @@ use std::time::Instant;
 use eframe::egui::{self, Event, Id, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use rustop_common::cur;
 
+use super::SLOW;
 use super::drag::Target;
 use crate::cmd::Cmd;
 use crate::entry::{Entry, Kind};
@@ -274,16 +275,29 @@ pub fn interact(ui: &mut egui::Ui, area: &Area, drawn: &[Drawn], pane: &mut Pane
     }
     cmds.extend(super::rename::field(ui, drawn, pane, area.keys));
 
-    if let Some(text) = nothing(pane) {
+    // What the view says in place of entries is said here, by every view: in its middle, over as many lines as it
+    // needs in a narrow column; and under it what there is to say of a search that found nothing (that some folders
+    // could not be read).
+    if let Some(left) = SLOW.checked_sub(pane.waited()).filter(|_| pane.loading() && !pane.searching()) {
+        ui.ctx().request_repaint_after(left);
+    }
+    if let Some((text, failed)) = nothing(pane) {
         let font = egui::TextStyle::Body.resolve(ui.style());
-        // In the middle of the view; and under it what there is to say of a search that found nothing: that some
-        // folders could not be read.
-        for (n, line) in [Some(text.as_str()), pane.remark()].into_iter().flatten().enumerate() {
-            let mut job = egui::text::LayoutJob::simple_singleline(line.to_owned(), font.clone(), t.dim);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(area.rect.width() - 16.0);
-            let words = ui.fonts_mut(|f| f.layout_job(job));
-            let at = area.rect.center() + vec2(-words.size().x / 2.0, n as f32 * (font.size + 8.0) - words.size().y / 2.0);
-            ui.painter().galley(at, words, t.dim);
+        let ink = if failed { t.error } else { t.dim };
+        let lines: Vec<_> = [Some((text.as_str(), ink)), pane.remark().map(|remark| (remark, t.dim))].into_iter().flatten().collect();
+        let laid: Vec<_> = lines.iter().map(|(line, ink)| {
+            let mut job = egui::text::LayoutJob::simple((*line).to_owned(), font.clone(), *ink, (area.rect.width() - 16.0).max(0.0));
+            (job.halign, job.wrap.max_rows) = (egui::Align::Center, 4);
+            ui.fonts_mut(|f| f.layout_job(job))
+        }).collect();
+        let mut top = area.rect.center().y - (laid.iter().map(|words| words.size().y + 8.0).sum::<f32>() - 8.0) / 2.0;
+        for (n, ((line, ink), words)) in lines.iter().zip(laid).enumerate() {
+            let at = pos2(area.rect.center().x, top);
+            top += words.size().y + 8.0;
+            // (It takes no click: under it is the view's own space.)
+            let said = ui.interact(words.rect.translate(at.to_vec2()), area.id.with(("said", n)), Sense::hover());
+            said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, *line));
+            ui.painter().galley(at, words, *ink);
         }
     }
     if changed {
@@ -315,20 +329,40 @@ fn click(pane: &mut Pane, index: usize, response: &egui::Response, mods: Mods, s
     (opens && !mods.ctrl && !mods.shift).then_some(Cmd::Open)
 }
 
-/// Said in an empty view: why there is nothing in it.
-fn nothing(pane: &Pane) -> Option<String> {
-    if !pane.entries().is_empty() || pane.loading() || pane.error().is_some() {
+/// Said in a view that has nothing to show: why, and whether that is something that failed. Nothing for the first
+/// moment of a folder being read, which most are within.
+fn nothing(pane: &Pane) -> Option<(String, bool)> {
+    if !pane.entries().is_empty() {
         return None;
     }
-    match pane.place() {
-        _ if !pane.filter().is_empty() => Some(format!("No names contain “{}”", pane.filter())),
-        Place::Search { text, contents: false, .. } => Some(format!("No names contain “{text}”")),
-        Place::Search { text, .. } => Some(format!("No names or files contain “{text}”")),
-        Place::Recent => Some("No recent files".into()),
-        // (There may be broken things in it, which the strip over it tells of.)
-        Place::Trash => Some("Nothing to restore".into()),
-        Place::Folder(_) => Some("Empty folder".into()),
+    if let Some(error) = pane.error() {
+        // By its name: the way to it is in the toolbar.
+        let (place, why) = (pane.place(), crate::names::reason(error));
+        return Some(match place.folder() {
+            Some(folder) => (format!("“{}” can't be read: {why}", super::jobs::shown(folder)), true),
+            None => (format!("{} can't be shown: {why}", super::title(place, &rustop_common::home_dir())), true),
+        });
     }
+    if pane.searching() {
+        return Some(("Searching…".into(), false));
+    }
+    if pane.loading() {
+        return match pane.waited() {
+            waited if waited < SLOW => None,
+            _ if pane.silent() => Some((if pane.crowded_out { "Too many folders do not answer: this one waits for them" } else { "This folder does not answer" }.into(), true)),
+            _ => Some(("Reading this folder…".into(), false)),
+        };
+    }
+    let text = match pane.place() {
+        _ if !pane.filter().is_empty() => format!("No names contain “{}”", pane.filter()),
+        Place::Search { text, contents: false, .. } => format!("No names contain “{text}”"),
+        Place::Search { text, .. } => format!("No names or files contain “{text}”"),
+        Place::Recent => "No recent files".into(),
+        // (There may be broken things in it, which the strip over it tells of.)
+        Place::Trash => "Nothing to restore".into(),
+        Place::Folder(_) => "Empty folder".into(),
+    };
+    Some((text, false))
 }
 
 /// The rubber band: from a press on the empty space, it selects what it covers, and scrolls the
@@ -972,29 +1006,44 @@ mod tests {
     fn a_search_that_could_not_read_everything_has_still_ended() {
         let mut pane = Pane::new(Place::Search { root: "/d".into(), text: "zzz".into(), contents: true });
         pane.ended(Ok(Some("2 folders could not be read".into())));
-        assert_eq!((nothing(&pane).as_deref(), pane.remark(), pane.error()), (Some("No names or files contain “zzz”"), Some("2 folders could not be read"), None));
+        assert_eq!((nothing(&pane), pane.remark(), pane.error()), (Some(("No names or files contain “zzz”".into(), false)), Some("2 folders could not be read"), None));
     }
 
     #[test]
     fn an_empty_view_says_why() {
+        let said = nothing;
+        let quiet = |text: &str| Some((text.to_owned(), false));
         let place = Place::Folder("/d".into());
         let mut pane = Pane::new(place.clone());
-        assert_eq!(nothing(&pane), None, "not while it is read");
+        assert_eq!(said(&pane), None, "not in the first moment of its reading");
+        pane.asked -= SLOW;
+        assert_eq!(said(&pane), quiet("Reading this folder…"));
+        pane.asked -= crate::ui::SILENT;
+        assert_eq!(said(&pane), Some(("This folder does not answer".into(), true)));
+        pane.crowded_out = true;
+        assert_eq!(said(&pane), Some(("Too many folders do not answer: this one waits for them".into(), true)));
         pane.loaded(&place, Ok(Vec::new()));
-        assert_eq!(nothing(&pane).as_deref(), Some("Empty folder"));
+        assert_eq!(said(&pane), quiet("Empty folder"));
         pane.loaded(&place, Ok(vec![Entry::bare("/d/a".into(), Kind::File)]));
-        assert_eq!(nothing(&pane), None);
+        assert_eq!(said(&pane), None);
         pane.set_filter("zz");
-        assert_eq!(nothing(&pane).as_deref(), Some("No names contain “zz”"));
+        assert_eq!(said(&pane), quiet("No names contain “zz”"));
         pane.set_filter("");
-        pane.loaded(&place, Err("No".into()));
-        assert_eq!(nothing(&pane), None, "the error is said in its place");
+        // What failed is said as that, with the reason and without the system's number.
+        pane.loaded(&place, Err("Permission denied (os error 13)".into()));
+        assert_eq!(said(&pane), Some(("“d” can't be read: permission denied".into(), true)));
         for (place, want) in [(Place::Recent, "No recent files"), (Place::Trash, "Nothing to restore"), (Place::Search { root: "/d".into(), text: "x".into(), contents: false }, "No names contain “x”")] {
             let mut pane = Pane::new(place.clone());
+            if matches!(place, Place::Search { .. }) {
+                assert_eq!(said(&pane), quiet("Searching…"), "before anything is found");
+            }
             pane.loaded(&place, Ok(Vec::new()));
             pane.ended(Ok(None));
-            assert_eq!(nothing(&pane).as_deref(), Some(want));
+            assert_eq!(said(&pane), quiet(want));
         }
+        let mut pane = Pane::new(Place::Recent);
+        pane.loaded(&Place::Recent, Err("No".into()));
+        assert_eq!(said(&pane), Some(("Recent can't be shown: no".into(), true)));
     }
 
     #[test]

@@ -143,3 +143,30 @@ fn the_icons_and_the_columns_are_as_they_were() {
     w.click_at(pos2(file.right() + 30.0, file.center().y), PointerButton::Primary, NONE);
     assert_eq!((w.shown().1, w.app.tabs.pane().place().clone()), (names(&[]), place), "a click there selects nothing");
 }
+
+#[test]
+fn what_a_view_says_is_in_its_middle_and_the_list_keeps_its_headers() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut w = Window::new("view-says", &[]);
+    let empty = w.home.join("empty");
+    fs::create_dir(&empty).unwrap();
+    w.run(Cmd::Go(Place::Folder(empty.clone())));
+    // Where it is said, from the middle of the pane; and whether the list's headers are there.
+    let said = |w: &mut Window, text: &str| {
+        let at = w.find(text).unwrap_or_else(|| panic!("no {text} in {:?}", w.labels)).center() - w.app.panes[0].center();
+        (at.x.abs() < 1.0 && at.y.abs() < 40.0, w.find("Name").is_some())
+    };
+    assert_eq!(said(&mut w, "Empty folder"), (true, true));
+    fs::set_permissions(&empty, fs::Permissions::from_mode(0o000)).unwrap();
+    w.run(Cmd::Reload);
+    w.wait(|app| app.tabs.pane().error().is_some());
+    assert_eq!(said(&mut w, "“empty” can't be read: permission denied"), (true, true), "as what is empty, and not in a corner");
+    w.press(CTRL, Key::Num1);
+    assert_eq!(said(&mut w, "“empty” can't be read: permission denied"), (true, false));
+    fs::set_permissions(&empty, fs::Permissions::from_mode(0o755)).unwrap();
+    // A search that has found nothing yet says that it is looking, in the same place.
+    let pane = w.app.tabs.pane_mut();
+    pane.set_view(View::List);
+    pane.go(Place::Search { root: empty, text: "x".into(), contents: true });
+    assert_eq!(said(&mut w, "Searching…"), (true, true));
+}

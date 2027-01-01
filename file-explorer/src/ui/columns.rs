@@ -13,7 +13,7 @@ use super::list::{GAP, ICONS, PAD};
 use super::preview::Preview;
 use super::rename;
 use super::textures::Icons;
-use super::{App, title, unread};
+use super::{App, title};
 use crate::cmd::Cmd;
 use crate::entry::{Entry, Kind};
 use crate::pane::{Pane, Row, Scroll, ZOOMS};
@@ -166,13 +166,6 @@ impl App {
 /// One column. `own`: it is the pane's place; `keys`: and the pane has the keyboard. `middle` is of the
 /// view across: a row that is scrolled to says it is there, or the columns would be scrolled sideways too.
 fn show(ui: &mut egui::Ui, pane: &mut Pane, id: Id, middle: f32, keys: bool, own: bool, icons: &mut Icons) -> Vec<Cmd> {
-    if unread(ui, pane) {
-        // There is nothing to scroll to, and the columns would be held where they are for it.
-        if pane.scroll == Scroll::Focus {
-            pane.scroll = Scroll::Stay;
-        }
-        return Vec::new();
-    }
     ui.spacing_mut().item_spacing.y = 0.0;
     let side = ICONS[pane.zoom.min(ZOOMS - 1)];
     let height = row_height(ui).max(side + 4.0);

@@ -964,10 +964,6 @@ impl App {
     /// The entries, or why there are none.
     fn view(&mut self, ui: &mut egui::Ui, i: usize, focused: bool, cmds: &mut Vec<Cmd>) {
         let pane = &mut self.tabs.shown_mut().panes[i];
-        // Each column says so for itself.
-        if pane.view != View::Columns && unread(ui, pane) {
-            return;
-        }
         // Ctrl and the wheel, over this pane. egui makes a zoom of them, and scrolls nothing.
         if ui.rect_contains_pointer(ui.max_rect()) {
             let steps = |event: &Event| match event {
@@ -1109,43 +1105,6 @@ impl App {
             self.saver.save(self.saved.clone());
         }
     }
-}
-
-/// Says why there are no entries to show, if there is a reason: an error, or a folder that takes long to read.
-fn unread(ui: &mut egui::Ui, pane: &Pane) -> bool {
-    let t = cur();
-    if let Some(error) = pane.error() {
-        // By its name: the way to it is in the toolbar.
-        let (place, why) = (pane.place(), names::reason(error));
-        let text = match place.folder() {
-            Some(folder) => format!("“{}” can't be read: {why}", jobs::shown(folder)),
-            None => format!("{} can't be shown: {why}", title(place, &rustop_common::home_dir())),
-        };
-        note(ui, &text, t.error);
-        return true;
-    }
-    // (What a search has found so far is shown, and the status row says that it goes on.)
-    if pane.loading() && !pane.searching() {
-        let waited = pane.waited();
-        if let Some(left) = SLOW.checked_sub(waited) {
-            ui.ctx().request_repaint_after(left);
-            return false;
-        }
-        if pane.silent() {
-            note(ui, if pane.crowded_out { "Too many folders do not answer: this one waits for them" } else { "This folder does not answer" }, t.error);
-        } else { note(ui, "Reading this folder…", t.dim) }
-        return true;
-    }
-    false
-}
-
-/// A line in place of the entries.
-fn note(ui: &mut egui::Ui, text: &str, ink: egui::Color32) {
-    ui.add_space(PAD);
-    ui.horizontal(|ui| {
-        ui.add_space(PAD);
-        ui.add(egui::Label::new(egui::RichText::new(text).color(ink)).wrap());
-    });
 }
 
 impl eframe::App for App {
