@@ -111,6 +111,25 @@ fn scan<T>(l: &str, f: impl Fn(&[u8], usize) -> Option<(usize, T)>) -> Option<(u
         .find_map(|i| f(b, i).map(|(e, t)| (i, e, t)))
 }
 
+/// An amount like `15m` or `2 h` starting at `i`, in lowercase bytes, and where it ends.
+fn amount_at(b: &[u8], i: usize) -> Option<(TimeDelta, usize)> {
+    let (n, j) = digs(b, i, 1, 9)?;
+    let j = ws(b, j);
+    let unit = match b.get(j)? {
+        b'm' => TimeDelta::minutes,
+        b'h' => TimeDelta::hours,
+        b'd' => TimeDelta::days,
+        _ => return None,
+    };
+    Some((unit(n.into()), j + 1))
+}
+
+/// "15m", "2 h", "1d": the whole text, as after quick add's `!`.
+pub fn amount(text: &str) -> Option<TimeDelta> {
+    let text = text.trim().to_ascii_lowercase();
+    amount_at(text.as_bytes(), 0).filter(|&(_, e)| e == text.len()).map(|(d, _)| d)
+}
+
 // ---- times --------------------------------------------------------------
 
 #[derive(Clone, Copy)]
@@ -432,22 +451,15 @@ fn parse_inner(text: &str, now: NaiveDateTime, sp: &mut Vec<Span>) -> Result<Dra
         cut(&mut s, &mut l, a, e, SpanKind::Calendar, sp);
     }
     // alarm: !15m
-    if let Some((a, e, (n, u))) = scan(&l, |b, i| {
+    if let Some((a, e, d)) = scan(&l, |b, i| {
         let ok_prev = i == 0 || b[i - 1].is_ascii_whitespace();
         if b[i] != b'!' || !ok_prev {
             return None;
         }
-        let (n, j) = digs(b, i + 1, 1, 9)?;
-        let j = ws(b, j);
-        let u = *b.get(j).filter(|c| b"mhd".contains(c))?;
-        (j + 1 >= b.len() || !isw(b[j + 1])).then_some((j + 1, (n, u)))
+        let (d, e) = amount_at(b, i + 1)?;
+        (e >= b.len() || !isw(b[e])).then_some((e, d))
     }) {
-        let n = n as i64;
-        alarm = Some(match u {
-            b'm' => TimeDelta::minutes(n),
-            b'h' => TimeDelta::hours(n),
-            _ => TimeDelta::days(n),
-        });
+        alarm = Some(d);
         cut(&mut s, &mut l, a, e, SpanKind::Alarm, sp);
     }
     // `scan` requires bok at '!' which excludes nothing here; '!' itself is checked above.
@@ -950,5 +962,20 @@ mod tests {
     #[test]
     fn leading_whitespace_offset() {
         assert!(texts("  Gym 7am").contains(&(SpanKind::Date, "7am")));
+    }
+
+    #[test]
+    fn amount_takes_what_quick_add_takes() {
+        for (text, want) in [
+            ("15m", TimeDelta::minutes(15)),
+            (" 2H ", TimeDelta::hours(2)),
+            ("1 d", TimeDelta::days(1)),
+            ("0m", TimeDelta::zero()),
+        ] {
+            assert_eq!(amount(text), Some(want), "{text:?}");
+        }
+        for text in ["", "15", "m", "-5m", "15mm", "1h 30m", "!15m", "9999999999d"] {
+            assert_eq!(amount(text), None, "{text:?}");
+        }
     }
 }

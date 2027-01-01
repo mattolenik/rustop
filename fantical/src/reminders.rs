@@ -230,6 +230,60 @@ pub fn add(text: &str, event: &Event, title: &str, before: TimeDelta) -> Option<
     Some(splice(text, &blocks, block.end..block.end, &new))
 }
 
+/// "1 hour 30 minutes"; weeks only for a whole number of them.
+fn span(secs: u64) -> String {
+    let part = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    if secs.is_multiple_of(604_800) {
+        return part(secs / 604_800, "week");
+    }
+    [(secs / 86_400, "day"), (secs / 3600 % 24, "hour"), (secs / 60 % 60, "minute"), (secs % 60, "second")]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|&(n, unit)| part(n, unit))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A reminder in words. An all-day event starts at midnight, so "before" it is said as a clock time.
+pub fn label(t: &Trigger, all_day: bool, local: chrono_tz::Tz) -> String {
+    const WHEN: &str = "%b %-d %Y %H:%M";
+    let (d, end) = match t {
+        Trigger::Start(d) => (*d, ""),
+        Trigger::End(d) => (*d, " the end"),
+        // `format` on the zoned time does not panic past chrono's range, `naive_local` can.
+        Trigger::At(at, true) => return at.and_utc().with_timezone(&local).format(WHEN).to_string(),
+        Trigger::At(at, false) => return at.format(WHEN).to_string(),
+        Trigger::Other(value) => return value.clone(),
+    };
+    let (secs, before) = (d.num_seconds().unsigned_abs(), d <= TimeDelta::zero());
+    if all_day && before && end.is_empty() {
+        let days = secs.div_ceil(86_400);
+        let clock = days * 86_400 - secs;
+        let clock = format!("{:02}:{:02}", clock / 3600, clock / 60 % 60);
+        return match days {
+            0 => format!("{clock} on the day"),
+            1 => format!("{clock} the day before"),
+            n => format!("{clock}, {n} days before"),
+        };
+    }
+    match (secs, before) {
+        (0, _) => format!("At the {}", if end.is_empty() { "start" } else { "end" }),
+        (_, true) => format!("{} before{end}", span(secs)),
+        (_, false) => format!("{} after{end}", span(secs)),
+    }
+}
+
+/// Nearest to the event first.
+pub fn sorted(reminders: &[Reminder]) -> Vec<&Reminder> {
+    let mut out: Vec<_> = reminders.iter().collect();
+    // Only a distance from the start is comparable; the rest keep file order, after those.
+    out.sort_by_key(|r| match r.trigger {
+        Trigger::Start(d) => (false, d.abs()),
+        _ => (true, TimeDelta::zero()),
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,5 +494,57 @@ mod tests {
         let added = add(&text, &one(&text), "Keep", TimeDelta::minutes(15)).unwrap();
         assert_eq!(seen(text.clone()).len(), 3);
         assert_eq!(seen(added), seen(text));
+    }
+
+    #[test]
+    fn labels() {
+        use Trigger::{At, End, Other, Start};
+        let m = TimeDelta::minutes;
+        let d = |n: i64| TimeDelta::days(-n);
+        let clock = |h| NaiveDate::from_ymd_opt(2016, 9, 6).unwrap().and_hms_opt(h, 0, 0).unwrap();
+        // (trigger, timed, all-day)
+        for (t, timed, all_day) in [
+            (Start(m(-30)), "30 minutes before", "23:30 the day before"),
+            (Start(m(-1)), "1 minute before", "23:59 the day before"),
+            (Start(m(-90)), "1 hour 30 minutes before", "22:30 the day before"),
+            (Start(m(-120)), "2 hours before", "22:00 the day before"),
+            (Start(m(-430)), "7 hours 10 minutes before", "16:50 the day before"),
+            (Start(m(-1440)), "1 day before", "00:00 the day before"),
+            (Start(d(2) - TimeDelta::hours(15)), "2 days 15 hours before", "09:00, 3 days before"),
+            (Start(d(7)), "1 week before", "00:00, 7 days before"),
+            (Start(d(8)), "8 days before", "00:00, 8 days before"),
+            (Start(d(14)), "2 weeks before", "00:00, 14 days before"),
+            (Start(m(0)), "At the start", "00:00 on the day"),
+            (Start(m(120)), "2 hours after", "2 hours after"),
+            (Start(TimeDelta::seconds(-90)), "1 minute 30 seconds before", "23:58 the day before"),
+            (End(m(-15)), "15 minutes before the end", "15 minutes before the end"),
+            (End(m(15)), "15 minutes after the end", "15 minutes after the end"),
+            (End(m(0)), "At the end", "At the end"),
+            (At(clock(17), true), "Sep 6 2016 10:00", "Sep 6 2016 10:00"),
+            (At(clock(10), false), "Sep 6 2016 10:00", "Sep 6 2016 10:00"),
+            (Other("soon".into()), "soon", "soon"),
+        ] {
+            let la = chrono_tz::America::Los_Angeles;
+            assert_eq!(label(&t, false, la), timed, "{t:?}");
+            assert_eq!(label(&t, true, la), all_day, "{t:?}");
+        }
+        // Extreme values from odd files must not panic.
+        for t in [Start(TimeDelta::MIN), Start(TimeDelta::MAX), End(TimeDelta::MIN), At(NaiveDateTime::MIN, true), At(NaiveDateTime::MAX, true)] {
+            for all_day in [false, true] {
+                label(&t, all_day, chrono_tz::America::Los_Angeles);
+                label(&t, all_day, chrono_tz::Asia::Tokyo);
+            }
+        }
+    }
+
+    #[test]
+    fn sorted_nearest_first() {
+        let h = |n| Trigger::Start(TimeDelta::hours(n));
+        let m = |n| Trigger::Start(TimeDelta::minutes(n));
+        let r = |trigger: Trigger| Reminder { trigger, raw: String::new() };
+        let other = || Trigger::Other("x".into());
+        let all = [h(-48), other(), m(-30), h(1), h(-2)].map(r);
+        let got: Vec<_> = sorted(&all).into_iter().map(|r| r.trigger.clone()).collect();
+        assert_eq!(got, [m(-30), h(1), h(-2), h(-48), other()]);
     }
 }
