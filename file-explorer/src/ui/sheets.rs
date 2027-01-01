@@ -201,10 +201,10 @@ impl App {
         if self.sheet.is_some() || self.closing {
             return;
         }
-        let Some((job, title, question)) = self.jobs.iter().find_map(|row| Some((row.job.id, row.job.title.clone(), row.asks()?))) else { return };
-        if self.names(Some(job)) {
-            return;
-        }
+        // The first that asks and need not wait for a name: the job that gives the name is asked about before one that
+        // began to ask earlier, which would wait for it for ever.
+        let asking: Vec<_> = self.jobs.iter().filter_map(|row| Some((row.job.id, row.job.title.clone(), row.asks()?))).collect();
+        let Some((job, title, question)) = asking.into_iter().find(|(job, ..)| !self.names(Some(*job))) else { return };
         if let Question::Conflict { from, to, .. } = &question {
             self.ask(Req::Sides(from.clone(), to.clone()));
         }

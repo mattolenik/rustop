@@ -876,7 +876,15 @@ fn a_sheet_over_a_name_being_typed_leaves_it_as_it_is() {
     w.press(NONE, Key::Space);
     until(&mut w, "the next name has its field", |app| app.roots.home.join("half.txt").is_file() && app.tabs.pane().renaming.as_ref().is_some_and(|name| name.job.is_none()));
     assert_eq!((sheet(&w), w.app.running(), fs::read_to_string(w.home.join("sub/a.txt")).unwrap().as_str()), (None, 1, "old"));
-    // The name left, it is asked; Enter is Skip.
+    // The job that gives the name finds it taken after all, and asks: that is shown at once, though the other job
+    // asked first. That one waits for this name, which waits for this answer.
+    let gives = w.app.start(Op::Move(vec![(w.home.join("c.txt"), w.home.join("half.txt"))]));
+    w.app.tabs.pane_mut().renaming.as_mut().unwrap().job = Some(gives);
+    asks(&mut w);
+    assert_eq!(sheet(&w).as_deref(), Some("“half.txt” is already in “home”"));
+    w.press(NONE, Key::Escape);
+    until(&mut w, "the name's job ends", |app| app.running() == 1);
+    // The name left, the first one is asked about; Enter is Skip.
     w.press(NONE, Key::Escape);
     asks(&mut w);
     assert_eq!((sheet(&w).as_deref(), typed(&w)), (Some("“a.txt” is already in “sub”"), None));
