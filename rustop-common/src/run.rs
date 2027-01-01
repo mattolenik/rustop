@@ -19,6 +19,12 @@ pub fn run_tied(argv: &[impl AsRef<OsStr>], limit: Duration) -> Result<String, S
     run_as(argv, limit, true)
 }
 
+/// Has the system kill `command` when the thread that starts it is gone.
+pub fn tied(command: &mut Command) -> &mut Command {
+    // SAFETY: `prctl` may be called between fork and exec.
+    unsafe { command.pre_exec(|| if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) }
+}
+
 fn run_as(argv: &[impl AsRef<OsStr>], limit: Duration, tied: bool) -> Result<String, String> {
     let deadline = Instant::now() + limit;
     let name = argv[0].as_ref().display();
@@ -33,8 +39,7 @@ fn run_as(argv: &[impl AsRef<OsStr>], limit: Duration, tied: bool) -> Result<Str
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if tied {
-        // SAFETY: `prctl` may be called between fork and exec.
-        unsafe { command.pre_exec(|| if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
+        self::tied(&mut command);
     }
     let mut child = command.spawn().map_err(|e| format!("{name}: {e}"))?;
     // Readers report over a channel, so a grandchild holding a pipe open can't outlast the limit.
