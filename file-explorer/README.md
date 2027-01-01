@@ -387,8 +387,9 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
 - A merge or copy goes by path: a folder that is swapped for another, or for a link, while a question stands open has
   the other's things copied or moved. A file saved in the instant between Replace's last look at it and the replacing
   is still overwritten.
-- A hostile SVG costs its ten seconds once for each size of thumbnail it is asked at, and the thumbnails behind it wait
-  that long; where an SVG thumbnailer is installed, that one is then tried, and its picture kept.
+- A hostile SVG costs its ten seconds once, and the thumbnails behind it wait that long; it is then remembered as one
+  without a thumbnail. An installed thumbnailer for SVG is never asked: an SVG is drawn here or not at all, so one
+  that is SVG by what is in it but not by its name (no `.svg`) has no thumbnail.
 - What the program was writing when it was killed stays under its temporary name (`.<name>.<random>.part` beside a copy,
   the like beside a settings file) and is never cleared; it can be deleted. A thumbnailer's file is cleared after an hour.
 - A trashed thing is known by its record: when that was written, and what it says. It is looked at again right before

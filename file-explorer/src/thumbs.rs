@@ -310,7 +310,9 @@ impl Maker {
             return Some(image);
         }
         let ours = PICTURES.contains(&job.mime.as_str());
-        let by = self.thumbnailers.iter().find(|t| t.mimes.contains(&job.mime) && installed(t));
+        // An SVG is the program's own to draw, in a child with limits, or nobody's: what that child was ended for is not
+        // handed to a thumbnailer, which has no such limits.
+        let by = self.thumbnailers.iter().find(|t| job.mime != "image/svg+xml" && t.mimes.contains(&job.mime) && installed(t));
         if (!ours && by.is_none()) || cached(&failed).is_some() {
             return None;
         }
@@ -679,7 +681,14 @@ mod tests {
     #[test]
     fn an_svg_is_drawn_by_a_child_and_one_without_end_costs_the_next_nothing() {
         let t = dir("svg");
-        let maker = Maker { cache: t.0.join("cache"), limit: 1 << 20, thumbnailers: Vec::new() };
+        // A thumbnailer for SVG is installed, as gdk-pixbuf's is: what the program itself would not draw is not handed
+        // on to it, which has none of the child's limits.
+        picture(&t.0.join("drawn.png"), 300, Color32::GREEN);
+        let script = t.0.join("draws");
+        fs::write(&script, format!("#!/bin/sh\necho ran >>'{0}/ran'\ncp '{0}/drawn.png' \"$2\"\n", t.0.display())).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let theirs = Thumbnailer { mimes: vec!["image/svg+xml".into()], exec: format!("'{}' %i %o %s", script.display()), try_exec: None };
+        let maker = Maker { cache: t.0.join("cache"), limit: 1 << 20, thumbnailers: vec![theirs] };
         let svg = |inside: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">{inside}</svg>"#);
         // 237 bytes of work without end, as a review found it; and a picture.
         let never = t.file("never.svg", &svg(r#"<filter id="f"><feTurbulence baseFrequency="0.05" numOctaves="2000000000"/></filter><rect width="64" height="32" filter="url(#f)"/>"#));
@@ -694,6 +703,7 @@ mod tests {
         // The next one has its thumbnail, which is what the program itself would have drawn.
         let image = maker.make(&job(good.clone(), "image/svg+xml")).unwrap();
         assert!(image == icons::load(&good, 128).unwrap() && image[(64, 64)] == Color32::RED);
+        assert!(installed(&maker.thumbnailers[0]) && !t.0.join("ran").exists(), "the thumbnailer was asked");
     }
 
     #[test]
