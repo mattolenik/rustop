@@ -1377,7 +1377,8 @@ fn a_name_that_failed_or_is_taken_takes_the_keyboard_from_nothing() {
     w.type_text(".");
     w.type_text("t");
     assert_eq!((w.app.tabs.pane().filter(), typed(&w)), ("f.t", Some("half.txt")));
-    // Asked for by its key while the job is at the name, the filter waits for it; refused, what waited is dropped.
+    // Asked for by its key while the job is at the name, the filter waits for it. Refused, what was typed for a name is
+    // dropped; but a name has no use for Ctrl+I, which is done then, and has what is behind it.
     let mut w = Window::new("failed-late-keys", &["sub"]);
     select(&mut w, &["f.txt"]);
     w.press(NONE, Key::F2);
@@ -1387,7 +1388,7 @@ fn a_name_that_failed_or_is_taken_takes_the_keyboard_from_nothing() {
     w.type_text("f");
     assert!(w.app.rename_ended(job, &done));
     w.type_text(".");
-    assert_eq!((w.app.tabs.pane().filtering, w.app.tabs.pane().filter(), typed(&w), said(&w)), (false, "", Some("half.txt"), "What was typed while “f.txt” was renamed is dropped"));
+    assert_eq!((w.app.tabs.pane().filtering, w.app.tabs.pane().filter(), typed(&w), said(&w)), (true, "f.", Some("half.txt"), ""));
 
     // A name that is taken, and then the filter.
     let mut w = Window::new("taken-left", &["sub"]);

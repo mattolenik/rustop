@@ -176,6 +176,7 @@ fn what_is_in_the_trash_is_not_changed() {
         }
     };
     refuses(&mut w, &refused);
+    ops::pause(&mut w); // the last of them asked for a name
 
     // A trashed folder is opened, by its real path, and only looked at: there nothing is deleted either.
     select(&mut w, &["sub"]);

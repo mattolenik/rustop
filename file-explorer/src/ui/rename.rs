@@ -186,7 +186,7 @@ impl App {
                 self.name_asked(path, false);
             }
         } else {
-            self.nothing_to_name();
+            self.nothing_to_name("Nothing is selected to rename");
         }
     }
 

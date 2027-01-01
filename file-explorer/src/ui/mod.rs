@@ -331,7 +331,7 @@ impl App {
     /// Does what a key, a button or a menu asked for.
     pub fn run(&mut self, cmd: Cmd) {
         if self.run_in_trash(&cmd) {
-            return;
+            return self.not_in_trash(&cmd);
         }
         match cmd {
             Cmd::Back => self.jump(-1),

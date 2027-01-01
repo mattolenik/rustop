@@ -22,8 +22,10 @@ impl App {
     pub(super) fn make(&mut self, name: impl Fn(u32) -> OsString, op: impl FnOnce(PathBuf) -> Op) -> Option<u64> {
         let pane = self.tabs.pane();
         // Not in the Trash, in Recent or among what a search found.
-        let folder = pane.place().folder()?;
-        let folder = folder.to_owned();
+        let Some(folder) = pane.place().folder().map(Path::to_owned) else {
+            self.nothing_to_name("Nothing is made here");
+            return None;
+        };
         if self.name_waits(None) {
             return None;
         }
@@ -43,7 +45,7 @@ impl App {
     pub(super) fn new_folder_with(&mut self) {
         let paths = self.tabs.pane().selected_paths();
         if paths.is_empty() {
-            return;
+            return self.nothing_to_name("Nothing is selected");
         }
         let id = self.make(|n| names::fresh("New folder", n), Op::NewFolder);
         if let Some(row) = self.jobs.iter_mut().find(|row| Some(row.job.id) == id) {
