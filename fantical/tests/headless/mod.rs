@@ -120,9 +120,9 @@ pub fn click(at: (i32, i32)) {
     run(agent_desktop().args(["click", &at.0.to_string(), &at.1.to_string()]));
 }
 
-/// Two left clicks 60 ms apart.
-pub fn double_click(at: (i32, i32)) {
-    run(agent_desktop().args(["double-click", &at.0.to_string(), &at.1.to_string()]));
+/// Left clicks 60 ms apart; `kind` is `double-click` or `triple-click`.
+pub fn fast_clicks(kind: &str, at: (i32, i32)) {
+    run(agent_desktop().args([kind, &at.0.to_string(), &at.1.to_string()]));
 }
 
 // ---- waiting -------------------------------------------------------------------

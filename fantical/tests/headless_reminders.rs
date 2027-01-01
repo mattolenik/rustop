@@ -1,6 +1,6 @@
 //! The reminders row in an event's card, with the stand-in vdirsyncer, on the private sway
 //! of `scripts/test-headless`.
-//! Case ids (R1…) are those of the 2027-01-01 reminders plan, task 5; R9 was added to them.
+//! Case ids (R1…) are those of the 2027-01-01 reminders plan, task 5; R9 and R10 were added to them.
 
 mod headless;
 
@@ -260,18 +260,20 @@ fn r7_text_does_not_follow_to_another_event() {
     assert_eq!(text(&files[0]), before[0]);
 }
 
-/// R8: the second click of a double-click does not remove the row that moved up under it.
+/// R8: the later clicks of a fast series do not remove the rows that moved up under them.
 #[test]
 #[ignore = "needs scripts/test-headless"]
-fn r8_double_click_removes_one() {
-    let w = World::new("r8");
-    let file = event(&w, "r8", 12, &(alarm("PT30M") + &alarm("PT2H") + &alarm("P2D")));
-    let before = text(&file);
-    let (_app, _) = open_card(&w);
-    double_click(x(0));
-    wait_until("the first reminder to be gone", 2 * SEC, || text(&file) != before);
-    let left = before.replace(&alarm("PT30M"), "");
-    holds_for("the other two stay", SEC, || text(&file) == left);
+fn r8_fast_clicks_remove_one() {
+    for kind in ["double-click", "triple-click"] {
+        let w = World::new("r8");
+        let file = event(&w, "r8", 12, &(alarm("PT30M") + &alarm("PT2H") + &alarm("P2D")));
+        let before = text(&file);
+        let (_app, _) = open_card(&w);
+        fast_clicks(kind, x(0));
+        wait_until("the first reminder to be gone", 2 * SEC, || text(&file) != before);
+        let left = before.replace(&alarm("PT30M"), "");
+        holds_for(&format!("the other two stay after a {kind}"), SEC, || text(&file) == left);
+    }
 }
 
 /// R9: what may be edited is decided when editing, not when the card was drawn.
@@ -293,4 +295,24 @@ fn r9_a_change_under_the_open_card_is_respected() {
         assert_eq!(w.calls().len(), 1, "a sync without a change");
         w.shot("after");
     }
+}
+
+/// R10: removing a reminder keeps what is typed in the field.
+#[test]
+#[ignore = "needs scripts/test-headless"]
+fn r10_x_keeps_the_typed_text() {
+    let w = World::new("r10");
+    let file = event(&w, "r10", 12, &(alarm("PT30M") + &alarm("PT2H")));
+    let before = text(&file);
+    let (_app, _) = open_card(&w);
+    click(field(2));
+    type_text("15");
+    click(x(0));
+    let removed = settled(&file, &before);
+    assert_eq!(removed, before.replace(&alarm("PT30M"), ""));
+    // A click right of the text puts the cursor at its end.
+    click(field(1));
+    type_text("m\n");
+    let added = removed.replace("END:VEVENT", &(alarm("PT15M") + "END:VEVENT"));
+    wait_until("the 15 minutes reminder", 2 * SEC, || text(&file) == added);
 }

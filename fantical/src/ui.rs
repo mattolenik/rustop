@@ -22,6 +22,8 @@ const TITLE_X: f32 = TIME_X + 18.0;
 /// A popup that regains focus syncs again only if the last sync is older than this.
 const RESYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
+const BAD_AMOUNT: &str = "a number and m, h or d: 15m, 2h, 1d";
+
 /// What `start_sync` runs.
 #[derive(PartialEq)]
 enum Sync {
@@ -435,18 +437,18 @@ impl App {
     }
 
     /// Changes the opened event's file with `change`, which gets its text, block and title.
-    fn edit_reminders(&mut self, change: impl FnOnce(&str, &reminders::Event, &str) -> Option<String>) {
-        let Some(o) = self.details.and_then(|i| self.occ.get(i)) else { return };
-        let Some(event) = &o.event else { return };
+    /// True if it was written.
+    fn edit_reminders(&mut self, change: impl FnOnce(&str, &reminders::Event, &str) -> Option<String>) -> bool {
+        let Some(o) = self.details.and_then(|i| self.occ.get(i)) else { return false };
+        let Some(event) = &o.event else { return false };
         let edited = write::edit(&o.file, |text| {
             // Asked again of the disk: either may have changed since the card's data was loaded.
             let calendar = o.file.parent()?.file_name()?.to_string_lossy();
             let refused = reminders::read(text)?.get(event.index)?.waiting || events::read_readonly().contains(&*calendar);
             if refused { None } else { change(text, event, &o.title) }
         });
-        match edited {
+        match &edited {
             Ok(true) => {
-                self.clear_reminder();
                 let _ = self.tx.send(Req::Load);
                 start_sync(&self.tx, &self.sync_failed, Sync::Events);
                 self.last_sync = std::time::Instant::now();
@@ -457,6 +459,15 @@ impl App {
             }
             Err(e) => self.reminder_error = Some(format!("could not save: {e}")),
         }
+        matches!(edited, Ok(true))
+    }
+
+    /// The `×` of the reminder `raw`. What is typed in the field stays, and so does the hint about it.
+    fn remove_reminder(&mut self, raw: &str) {
+        let removed = self.edit_reminders(|text, event, _| reminders::remove(text, event, raw));
+        if removed && self.reminder_error.as_deref() != Some(BAD_AMOUNT) {
+            self.reminder_error = None;
+        }
     }
 
     /// Enter on the card's field.
@@ -465,14 +476,13 @@ impl App {
             return;
         }
         let Some(before) = quickadd::amount(&self.reminder_text) else {
-            self.reminder_error = Some("a number and m, h or d: 15m, 2h, 1d".into());
+            self.reminder_error = Some(BAD_AMOUNT.into());
             return;
         };
         let event = self.details.and_then(|i| self.occ.get(i)?.event.as_ref());
-        if event.is_some_and(|e| e.reminders.iter().any(|r| r.trigger == reminders::Trigger::Start(-before))) {
+        let listed = event.is_some_and(|e| e.reminders.iter().any(|r| r.trigger == reminders::Trigger::Start(-before)));
+        if listed || self.edit_reminders(|text, event, title| reminders::add(text, event, title, before)) {
             self.clear_reminder();
-        } else {
-            self.edit_reminders(|text, event, title| reminders::add(text, event, title, before));
         }
     }
 
@@ -806,9 +816,9 @@ impl App {
                             // The × first, at the right; the label gets the width left of it.
                             ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
                                 let x = ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal.dim)).frame(false));
-                                // Not on a double-click's second: by then the next row has moved up here.
+                                // Only the first of a fast series: by the next, another row has moved up here.
                                 let x = x.on_hover_text("Remove this reminder");
-                                if x.clicked() && !x.double_clicked() {
+                                if x.clicked() && !x.double_clicked() && !x.triple_clicked() {
                                     remove = Some(r.raw.clone());
                                 }
                                 ui.with_layout(egui::Layout::top_down(Align::Min), |ui| ui.label(label));
@@ -843,7 +853,7 @@ impl App {
         });
         (self.reminder_text, self.reminder_error) = (text, error);
         if let Some(raw) = remove {
-            self.edit_reminders(|text, event, _| reminders::remove(text, event, &raw));
+            self.remove_reminder(&raw);
         } else if enter {
             self.add_reminder();
         }
