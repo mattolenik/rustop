@@ -493,6 +493,8 @@ fn a_mount_that_comes_or_goes_says_what_was_not_renamed_in_the_folder_left() {
     };
     half(&mut w, "a.txt");
     w.click("stick", PointerButton::Primary, NONE);
+    // (It is asked on a thread that the click starts: once that has had its turn.)
+    w.wait(|_| !udisks.asked.lock().unwrap().is_empty());
     assert_eq!((udisks.asked(), typed(&w)), (vec!["mount stick".to_string()], Some("half.txt")));
     w.app.devices.volumes[0].mount = Some(deep.clone());
     udisks.answer(&mut w, Ok(Done::Mounted(deep.clone())));

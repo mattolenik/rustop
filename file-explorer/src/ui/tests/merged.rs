@@ -142,6 +142,8 @@ fn the_status_row_has_undo_and_the_free_space() {
 #[test]
 fn a_job_s_end_has_the_sidebar_read_again() {
     let mut w = Window::new("merged-sidebar", &[]);
+    // (The sidebar is read as the window opens: that reading has been, before the file it reads is another.)
+    w.wait(|app| !app.sidebar.listed.places.is_empty());
     // Nothing tells of this file changing, as nothing tells of a volume getting fuller.
     let file = w.home.parent().unwrap().join("config/gtk-3.0/bookmarks");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
