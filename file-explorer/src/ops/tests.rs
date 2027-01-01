@@ -2479,3 +2479,65 @@ fn a_name_that_another_file_has_in_other_capitals_is_asked_about() {
     let (done, asked) = replaced_with(&t, Op::Move(vec![(mine.clone(), t.path("NOTES.txt"))]));
     assert_eq!((asked.len(), done.made.len(), there(&mine), there(&t.path("NOTES.txt"))), (2, 0, true, true));
 }
+
+/// Answers from a list, each answer having done its own act first: what another program does while that question stands open.
+struct Then<'a>(RefCell<VecDeque<(Answer, Act<'a>)>>, RefCell<Vec<Question>>);
+type Act<'a> = Box<dyn Fn() + 'a>;
+
+impl Control for Then<'_> {
+    fn progress(&self, _: &Progress) {}
+
+    fn ask(&self, q: Question) -> (Answer, bool) {
+        let (answer, act) = self.0.borrow_mut().pop_front().unwrap_or_else(|| panic!("nobody expected {q:?}"));
+        act();
+        self.1.borrow_mut().push(q);
+        (answer, false)
+    }
+
+    fn wait_if_paused(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn what_was_saved_while_a_failure_was_asked_about_is_not_replaced_by_the_retry() {
+    // SAFETY: only reads the process's own id.
+    if unsafe { libc::geteuid() } == 0 {
+        return eprintln!("skipped: root reads everything");
+    }
+    let t = Dir::new("saved-retry");
+    let (from, to) = (t.file("src/a.txt", "MINE"), t.file("dst/a.txt", "OLD"));
+    chmod(&from, 0);
+    // Replace; it can't be read; while that is asked about it becomes readable, and the file in the way is saved anew.
+    let mends = || {
+        chmod(&from, 0o644);
+        fs::write(t.path("dst/.a.txt.tmp"), "SAVED").unwrap();
+        fs::rename(t.path("dst/.a.txt.tmp"), &to).unwrap();
+    };
+    let answers: [(Answer, Box<dyn Fn()>); 3] = [(Replace, Box::new(|| {})), (Retry, Box::new(mends)), (Skip, Box::new(|| {}))];
+    let asks = Then(RefCell::new(VecDeque::from(answers)), RefCell::default());
+    let done = run(Op::Copy(vec![(from.clone(), to.clone())]), &t.1, &asks);
+    // Tried again, it is asked about again, with what is there now.
+    assert!(matches!(&asks.1.borrow()[..], [Question::Conflict { .. }, Question::Failed { .. }, Question::Conflict { .. }]), "{:?}", asks.1.borrow());
+    assert_eq!((text(&to), done.replaced), ("SAVED".into(), 0));
+    // Nothing saved meanwhile, the retry replaces without another word.
+    chmod(&from, 0);
+    let answers: [(Answer, Box<dyn Fn()>); 2] = [(Replace, Box::new(|| {})), (Retry, Box::new(|| chmod(&from, 0o644)))];
+    let asks = Then(RefCell::new(VecDeque::from(answers)), RefCell::default());
+    let done = run(Op::Copy(vec![(from.clone(), to.clone())]), &t.1, &asks);
+    assert_eq!((text(&to), done.replaced, asks.1.borrow().len()), ("MINE".into(), 1, 2));
+}
+
+#[test]
+fn what_is_left_out_of_a_change_of_permissions_is_looked_up_not_looked_for() {
+    // Twenty thousand links, each left out at its first step and come to again at its second.
+    let t = Dir::new("chmod-many");
+    let links = t.folder("links");
+    let changes: Vec<_> = (0..20_000).map(|n| (links.join(n.to_string()), 0o777, 0o640)).collect();
+    changes.iter().for_each(|(link, ..)| symlink("nowhere", link).unwrap());
+    let begun = std::time::Instant::now();
+    let done = t.run(Op::Chmod(changes));
+    assert_eq!((done.skipped.len(), done.did), (20_000, 0));
+    // (A tenth of a second as it is; half a minute and more when each step went through all that was left out.)
+    assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", begun.elapsed());
+}

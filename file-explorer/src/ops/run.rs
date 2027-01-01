@@ -505,6 +505,8 @@ impl Run<'_> {
     /// Puts one thing at `to`, asking about what is in the way and what fails.
     fn place(&mut self, from: &Path, to: &Path, above: Option<u64>) -> Option<PathBuf> {
         let (mut to, mut way, mut kept) = (to.to_owned(), Way::Fresh, false);
+        // What Replace was said of, and which kind of question that was.
+        let mut replaces: Option<(fs::Metadata, usize)> = None;
         loop {
             self.progress.current = from.into();
             // Said before anything is done to it: a job that fails here on an error of the program's own is said to have stopped here.
@@ -585,7 +587,7 @@ impl Run<'_> {
                         // again, with what is there now (and if nothing is, there is nothing to ask).
                         // shortcut: between this look and the replacing there is still an instant, as in `copy`.
                         Answer::Replace if waits && !to.symlink_metadata().is_ok_and(|now| there.as_ref().is_ok_and(|then| unchanged(then, &now))) => self.for_all[kind] = None,
-                        Answer::Replace => way = Way::Over,
+                        Answer::Replace => (way, replaces) = (Way::Over, there.ok().map(|there| (there, kind))),
                         Answer::KeepBoth => to = names::free(to.parent()?, |n| names::both(to.file_name().unwrap_or_default(), n, folder)),
                         _ => return None,
                     }
@@ -599,6 +601,11 @@ impl Run<'_> {
                     let again = if copy::is_there(&e) { self.failed_there(from, &to, &e) } else { self.failed(from, &e) };
                     if !again {
                         return None;
+                    }
+                    // A Replace that failed is tried again after another question stood open: what is in the way is
+                    // looked at again first, and if it is no longer what Replace was said of, that is asked anew.
+                    if let Some((_, kind)) = replaces.take_if(|(then, _)| !to.symlink_metadata().is_ok_and(|now| unchanged(then, &now))) {
+                        (way, self.for_all[kind]) = (Way::Fresh, None);
                     }
                 }
             }
@@ -829,10 +836,16 @@ impl Run<'_> {
         let steps: Vec<(&Path, usize, bool)> = steps.filter(|&(i, given)| part(i, given) != 0).map(|(i, given)| (&*changes[i].0, i, given)).collect();
         // The mode each had when it was first come to.
         let mut was: HashMap<usize, u32> = HashMap::new();
-        let left_out = |run: &Self, path: &Path| run.done.skipped.iter().any(|(skipped, _)| skipped == path);
+        // What was left out, as a set that is brought up to date at each step: there can be very many.
+        let mut left_out: (HashSet<PathBuf>, usize) = Default::default();
+        fn known(left_out: &mut (HashSet<PathBuf>, usize), skipped: &[(PathBuf, String)]) {
+            left_out.0.extend(skipped[left_out.1..].iter().map(|(path, _)| path.clone()));
+            left_out.1 = skipped.len();
+        }
         self.each(&steps, |(path, ..)| path, |run, &(path, i, given)| {
             // Left out at its first step, it is not asked about again at its second.
-            if left_out(run, path) {
+            known(&mut left_out, &run.done.skipped);
+            if left_out.0.contains(path) {
                 return Ok(());
             }
             let meta = path.symlink_metadata()?;
@@ -845,7 +858,8 @@ impl Run<'_> {
             Ok(())
         });
         // Each thing once, whatever its steps.
-        self.done.did = (0..changes.len()).filter(|i| was.contains_key(i) && !left_out(self, &changes[*i].0)).count();
+        known(&mut left_out, &self.done.skipped);
+        self.done.did = (0..changes.len()).filter(|i| was.contains_key(i) && !left_out.0.contains(&changes[*i].0)).count();
         // (The last first, as they were named: what undoes it finds its own order.)
         let old: Vec<_> = (0..changes.len()).rev().filter_map(|i| Some((changes[i].0.clone(), changes[i].1, was.get(&i)? & changes[i].1))).collect();
         self.done.inverse = (!old.is_empty()).then_some(Op::Chmod(old));
