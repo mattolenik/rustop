@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -45,6 +46,27 @@ fn choose(found: &[Found], c: char) -> Option<&Found> {
     found.iter().find(|font| font.ranges.iter().any(|(from, to)| (*from..=*to).contains(&(c as u32))))
 }
 
+/// Whether the user can write to a file of this mode and owner where it lies, or a group or everybody can: a font
+/// of the user's own (`~/.local/share/fonts`, `~/.fonts`), as against the system's, which only a package replaces.
+fn may_write(mode: u32, owner: u32, user: u32) -> bool {
+    user == 0 || mode & 0o022 != 0 || (owner == user && mode & 0o200 != 0)
+}
+
+/// What egui reads a font from.
+type Bytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+/// A font file's bytes. One that the user cannot write to is mapped. One that can be written to where it lies is
+/// read: cut short under a mapping, the next glyph read from it would end the program (SIGBUS), and a font the
+/// user keeps is one the user changes.
+fn bytes(file: &Path) -> Option<Bytes> {
+    let facts = std::fs::metadata(file).ok()?;
+    // SAFETY: it takes nothing and cannot fail.
+    if may_write(facts.mode(), facts.uid(), unsafe { libc::geteuid() }) {
+        return Some(Arc::new(std::fs::read(file).ok()?));
+    }
+    Some(Arc::new(Map::of(file)?))
+}
+
 /// A file in memory, of which only the pages that are read are: a font of 20 MB costs what its glyphs drawn take.
 struct Map(*const u8, usize);
 
@@ -64,8 +86,9 @@ impl Map {
 
 impl AsRef<[u8]> for Map {
     fn as_ref(&self) -> &[u8] {
-        // SAFETY: mapped in `of` for this length, and until it is dropped. A font file is replaced by a new one
-        // under its name, never cut short where it lies: an upgrade leaves these pages as they are.
+        // SAFETY: mapped in `of` for this length, and until it is dropped. Only a file that the user cannot write to is
+        // mapped (`bytes`): such a one is replaced by a new one under its name, never cut short where it lies, and an
+        // upgrade leaves these pages as they are.
         unsafe { std::slice::from_raw_parts(self.0, self.1) }
     }
 }
@@ -78,7 +101,7 @@ impl Drop for Map {
 }
 
 /// Has egui draw what its own fonts lack with the system's: asked for as a character is first met that none of them
-/// has, and only then is that font's file mapped. Call it once, after [`crate::init`]. It answers at once: fontconfig
+/// has, and only then is that font's file mapped, or read if it is one of the user's own. Call it once, after [`crate::init`]. It answers at once: fontconfig
 /// is asked on a thread, and what was drawn as a box before it answered is drawn again.
 // shortcut: emoji that only a colour font has stay boxes; they need epaint's `color_fonts`.
 pub fn system_fonts(ctx: &Context) {
@@ -93,14 +116,14 @@ pub fn system_fonts(ctx: &Context) {
 
 /// Answers egui with the first of `found` that has the character it lacks.
 fn provider(found: Vec<Found>) -> impl Fn(&FallbackRequest<'_>) -> Option<FontInsert> + Send + Sync {
-    // A collection's file is mapped once for all its faces.
-    let maps: Mutex<HashMap<PathBuf, Arc<Map>>> = Mutex::default();
+    // A collection's file is mapped or read once for all its faces.
+    let maps: Mutex<HashMap<PathBuf, Bytes>> = Mutex::default();
     move |request| {
         let font = choose(&found, request.cluster.chars().next()?)?;
         let mut maps = maps.lock().unwrap_or_else(PoisonError::into_inner);
         let map = match maps.get(&font.file) {
             Some(map) => map.clone(),
-            None => maps.entry(font.file.clone()).or_insert(Arc::new(Map::of(&font.file)?)).clone(),
+            None => maps.entry(font.file.clone()).or_insert(bytes(&font.file)?).clone(),
         };
         let families = [FontFamily::Proportional, FontFamily::Monospace].map(|family| InsertFontFamily { family, priority: FontPriority::Lowest });
         Some(FontInsert { name: format!("{}#{}", font.file.display(), font.index), data: FontData::from_blob(map, font.index), families: families.into() })
@@ -149,6 +172,22 @@ mod tests {
         assert_eq!(Map::of(&file).unwrap().as_ref(), b"not a font, but bytes");
         std::fs::write(&file, b"").unwrap();
         assert!(Map::of(&file).is_none() && Map::of(Path::new("/nonexistent/font")).is_none());
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn only_a_file_that_the_user_cannot_write_to_is_mapped() {
+        // The system's fonts, as packages install them; and root's own are root's to write.
+        assert!(!may_write(0o644, 0, 1000) && !may_write(0o444, 1000, 1000) && may_write(0o644, 0, 0));
+        // The user's own (`~/.local/share/fonts`), and what a group or everybody may write.
+        assert!(may_write(0o644, 1000, 1000) && may_write(0o600, 1000, 1000) && may_write(0o664, 0, 1000) && may_write(0o646, 0, 1000));
+        // Written over where it lies, a file that was read is as it was read.
+        let file = std::env::temp_dir().join(format!("rustop-common-font-own-{}", std::process::id()));
+        std::fs::write(&file, b"the user's own font").unwrap();
+        let held = bytes(&file).unwrap();
+        std::fs::File::create(&file).unwrap();
+        assert_eq!((*held).as_ref(), b"the user's own font");
+        assert!(bytes(Path::new("/nonexistent/font")).is_none());
         std::fs::remove_file(&file).unwrap();
     }
 
