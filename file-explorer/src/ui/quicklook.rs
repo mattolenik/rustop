@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Event, FontId, Key, Label, Layout, Modifiers, Rect, RichText, ScrollArea, Stroke, Vec2, vec2};
 use rustop_common::dialog::files::{bytes_text, items_text, part};
-use rustop_common::dialog::picture::fit;
+use rustop_common::dialog::picture::{fit, is_svg};
 use rustop_common::{MARGIN, WINDOW_BUTTON, close_button, cur};
 
 use super::preview::Preview;
@@ -181,7 +181,7 @@ impl App {
             Some(Look::Folder(sum)) => {
                 lines.splice(1..1, sum_lines(sum));
             }
-            Some(Look::Picture(size, _)) if !e.name.to_string_lossy().ends_with(".svg") => lines[0].push_str(&format!(" · {} × {} pixels", size.x, size.y)),
+            Some(Look::Picture(size, _)) if !is_svg(e.name.as_ref()) => lines[0].push_str(&format!(" · {} × {} pixels", size.x, size.y)),
             Some(Look::Text(_, true)) => lines[0].push_str(&format!(" · the first {}", bytes_text(TEXT))),
             _ => {}
         }

@@ -196,3 +196,25 @@ fn the_places_have_menus() {
     w.click("Open in new tab", PointerButton::Primary, NONE);
     assert_eq!(w.tabs(), "sub Home [Recent]");
 }
+
+#[test]
+fn quick_look_says_the_pixels_of_a_picture_that_has_them() {
+    use crate::look::Look;
+    let mut w = Window::new("look-svg", &["sub"]);
+    // An SVG has none of its own, under a name in whatever capitals.
+    for name in ["LOGO.SVG", "logo.svg"] {
+        fs::write(w.home.join("sub").join(name), r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width="64" height="32" fill="red"/></svg>"#).unwrap();
+    }
+    crate::thumbs::write(&w.home.join("sub/p.png"), &egui::ColorImage::filled([300, 200], egui::Color32::RED), &crate::thumbs::Meta { uri: String::new(), mtime: 0, size: None }).unwrap();
+    w.wait(|app| app.tabs.pane().entries().len() == 5);
+    for (name, pixels) in [("LOGO.SVG", None), ("logo.svg", None), ("p.png", Some("300 × 200 pixels"))] {
+        let row = w.names().iter().position(|listed| listed == name).unwrap();
+        w.app.tabs.pane_mut().click(row, Default::default());
+        w.press(NONE, Key::Space);
+        until(&mut w, "a picture is shown", |app| app.quick.as_ref().and_then(|quick| quick.look()).is_some_and(|look| matches!(look, Look::Picture(..))));
+        w.draw(Vec::new(), NONE);
+        let said = w.labels.iter().find_map(|(text, _)| text.split(" · ").find(|part| part.ends_with("pixels")));
+        assert_eq!(said, pixels, "{name}: {:?}", w.labels);
+        w.press(NONE, Key::Escape);
+    }
+}
