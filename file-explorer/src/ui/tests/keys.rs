@@ -1264,6 +1264,7 @@ mod chains {
     use crate::ui::open::Desktop;
     use std::collections::{HashMap, HashSet};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
     struct Rng(u64);
@@ -1356,13 +1357,17 @@ mod chains {
         fs::symlink_metadata(path).ok().map(|meta| meta.ino())
     }
 
+    /// What is listed is what there is: no row moves before the next press.
+    fn all_listed(w: &Window) -> bool {
+        let listed = |pane: &Pane| pane.entries().iter().all(|e| e.path.symlink_metadata().is_ok()) && pane.place().folder().and_then(|folder| fs::read_dir(folder).ok()).is_some_and(|all| all.count() == pane.entries().len());
+        w.app.tabs.shown().panes.iter().all(listed)
+    }
+
     /// Nothing is on its way: what is listed and selected is what the next key meets.
     fn quiet(w: &Window) -> bool {
         let waiting = w.app.keys.standin.as_ref().is_some_and(|(_, waiting)| !waiting.is_empty());
         let app = &w.app;
-        // (And what is listed is what there is: a job's end is listed a moment after it.)
-        let listed = |pane: &Pane| pane.entries().iter().all(|e| e.path.symlink_metadata().is_ok()) && pane.place().folder().and_then(|folder| fs::read_dir(folder).ok()).is_some_and(|all| all.count() == pane.entries().len());
-        !waiting && app.running() == 0 && !app.keys_left() && app.keys.for_name.is_empty() && app.to_rename.is_none() && app.tabs.shown().panes.iter().all(|pane| !pane.loading() && listed(pane))
+        !waiting && app.running() == 0 && !app.keys_left() && app.keys.for_name.is_empty() && app.to_rename.is_none() && app.tabs.shown().panes.iter().all(|pane| !pane.loading()) && all_listed(w)
     }
 
     /// The one item selected in the pane with the focus.
@@ -1396,6 +1401,12 @@ mod chains {
         w.app.sidebar.renaming.is_some() || w.app.tabs.shown().panes.iter().flat_map(Pane::all).any(|part| part.renaming.as_ref().is_some_and(|name| name.job.is_none()))
     }
 
+    /// The name that waits was refused, and an Escape is in this batch, which closes its field.
+    fn refused_and_left(w: &Window, batch: &[Event]) -> bool {
+        let escape = batch.iter().any(|event| matches!(event, Event::Key { key: Key::Escape, .. }));
+        escape && w.app.tabs.pane().renaming.as_ref().is_some_and(|name| name.error.is_some())
+    }
+
     /// No time passes for the keys, but where the chain says so: the five seconds of a job and the second of a run
     /// that is dropped begin in an hour, however long a step takes on a machine that is busy.
     fn no_time(w: &mut Window) {
@@ -1404,6 +1415,17 @@ mod chains {
             clock.since = later;
             clock.dropped.iter_mut().for_each(|at| *at = later);
         }
+    }
+
+    /// Six seconds pass for all that is on its way.
+    fn long_awaited(w: &mut Window) {
+        // (Frame by frame: once the keys that began it have come.)
+        all_come(w);
+        if LOOSE.get() != 0 {
+            w.draw(Vec::new(), NONE);
+        }
+        let ago = Instant::now().checked_sub(Duration::from_secs(6)).unwrap();
+        w.app.keys.clock.iter_mut().for_each(|clock| clock.since = ago);
     }
 
     /// What a job asks is left unanswered: the sheet is closed. (No time passes for the keys meanwhile either.)
@@ -1420,7 +1442,94 @@ mod chains {
 
     fn step(w: &mut Window, events: Vec<Event>) {
         no_time(w);
-        burst(w, events);
+        come(w, events);
+    }
+
+    /// From this seed on a chain goes frame by frame: keys come in one frame and the chain goes on after none, one
+    /// or two more, whatever is still on its way. What is listed comes late, or in just the frame that the chain says;
+    /// the jobs that the test holds end between any two frames. And the chain has the steps that need that: keys in
+    /// one frame behind a press, behind the release of a click in a name's field, behind Escape; two things made that
+    /// end in either order; what was made listed late; Undo while the next name is typed; the path, the filter, a tab.
+    pub(super) const FRAMES: u64 = 200_000;
+
+    thread_local! {
+        /// The chain of this thread goes frame by frame: its own source of chance for how many frames; 0 if not.
+        static LOOSE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        /// Where such a chain puts a listing that is to come in the next frame.
+        static LISTS: std::cell::RefCell<Option<std::sync::mpsc::Sender<worker::Reply>>> = const { std::cell::RefCell::new(None) };
+        /// While this is set, the worker's answers do not come to it.
+        static UNHEARD: std::cell::RefCell<Arc<AtomicBool>> = std::cell::RefCell::default();
+        /// What the chain of this thread has done so far, for one that panics.
+        static SAID: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+
+    /// The next frame hears how the folder is now.
+    fn listed_now(w: &Window) {
+        let pane = w.app.tabs.pane();
+        let replies = worker::answer(Req::List(pane.id(), Place::Folder(w.home.clone()), pane.order()), &w.app.roots);
+        LISTS.with_borrow(|lists| replies.into_iter().for_each(|reply| drop(lists.as_ref().unwrap().send(reply))));
+    }
+
+    /// The worker's own listings come late in such a chain, each by another while: some frames, or many.
+    fn lists_late(w: &mut Window) {
+        static NTH: AtomicU64 = AtomicU64::new(0);
+        let late = |req: Req, roots: &Roots| {
+            if matches!(req, Req::List(..)) {
+                let nth = NTH.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis([20, 200, 60, 120][nth as usize % 4]));
+            }
+            worker::answer(req, roots)
+        };
+        let (requests, replies) = worker::start(w.app.ctx.clone(), w.app.roots.clone(), late);
+        let (to, all) = std::sync::mpsc::channel();
+        LISTS.set(Some(to.clone()));
+        let unheard = Arc::<AtomicBool>::default();
+        UNHEARD.set(unheard.clone());
+        std::thread::spawn(move || {
+            replies.into_iter().all(|reply| {
+                while unheard.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                to.send(reply).is_ok()
+            })
+        });
+        (w.app.requests, w.app.replies) = (requests, all);
+    }
+
+    /// The events come: all in one frame, each key let go before the next. Then as many frames as the window asks
+    /// for; or, frame by frame, up to two.
+    fn come(w: &mut Window, events: Vec<Event>) {
+        let loose = LOOSE.get();
+        if loose == 0 {
+            return burst(w, events);
+        }
+        let (mut all, mut down) = (Vec::new(), None);
+        for event in events {
+            if let Event::Key { key, modifiers, .. } = event {
+                all.extend(down.replace(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }));
+            }
+            all.push(event);
+        }
+        all.extend(down);
+        let mut rng = Rng(loose);
+        for frame in 0..=rng.next(3) {
+            if rng.next(5) == 0 {
+                listed_now(w);
+            }
+            w.draw(if frame == 0 { std::mem::take(&mut all) } else { Vec::new() }, NONE);
+        }
+        LOOSE.set(rng.0 | 1);
+    }
+
+    /// Frames until each key has come, before something that the chain does without a key. (What waits for a name does on.)
+    fn all_come(w: &mut Window) {
+        for _ in 0..50 {
+            if LOOSE.get() == 0 || !w.app.keys_left() {
+                break;
+            }
+            no_time(w);
+            w.draw(Vec::new(), NONE);
+        }
     }
 
     /// Where an item is in a pane, to be pressed.
@@ -1463,6 +1572,9 @@ mod chains {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+        if LOOSE.get() != 0 {
+            return; // what it made need not be listed yet
+        }
         w.settle();
         w.draw(Vec::new(), NONE);
     }
@@ -1492,12 +1604,25 @@ mod chains {
     pub(super) const ROWS: u64 = 100_000;
     const NEW_FOLDER: &str = "New folder (Ctrl+Shift+N)";
 
+    /// A press and its release, in two frames; frame by frame with nothing waited for.
+    fn click(w: &mut Window, at: egui::Pos2, button: PointerButton) {
+        if LOOSE.get() == 0 {
+            return w.click_at(at, button, NONE);
+        }
+        w.button(at, button, true, NONE);
+        w.button(at, button, false, NONE);
+        come(w, Vec::new());
+        all_come(w);
+        w.time += 1.0; // the next is no double click
+    }
+
     /// A press and its release, and what is typed behind it, in one frame.
     fn press(w: &mut Window, at: egui::Pos2, button: PointerButton, behind: Vec<Event>) {
         no_time(w);
         let mut events = vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button, pressed: true, modifiers: NONE }, Event::PointerButton { pos: at, button, pressed: false, modifiers: NONE }];
         events.extend(behind);
-        burst(w, events);
+        come(w, events);
+        all_come(w);
         w.time += 1.0; // the next is no double click
     }
 
@@ -1511,26 +1636,32 @@ mod chains {
         }
         let selected = w.app.tabs.pane().selected_paths();
         step(w, vec![key(Key::Escape, NONE)]);
+        w.draw(Vec::new(), NONE); // (a press in the very frame after the menu would still be one on it)
+        // (Nor what was listed still and is gone.)
+        let there = selected.iter().all(|path| path.symlink_metadata().is_ok());
         match () {
             _ if w.menu_open() => Some("Escape left the menu open"),
             _ if on_its_way(w) => Some("the menu's Escape left a key on its way"),
             // (What a job's end lists meanwhile is another matter: only what is there to compare.)
-            _ if w.app.sheet.is_none() && quiet(w) && w.app.tabs.pane().selected_paths() != selected => Some("what the press selected is not what is selected once its menu is closed"),
+            _ if there && w.app.sheet.is_none() && quiet(w) && w.app.tabs.pane().selected_paths() != selected => Some("what the press selected is not what is selected once its menu is closed"),
             _ => None,
         }
     }
 
     pub(super) fn chain(seed: u64) -> Result<(), String> {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let rows = seed >= ROWS;
+        let (rows, frames) = (seed >= ROWS, seed >= FRAMES);
+        LOOSE.set(0);
         let mut w = Window::new(&format!("chain-{seed}"), &[]);
         for name in ["b", "c", "d", "e"] {
             fs::write(w.home.join(format!("{name}.txt")), name).unwrap();
         }
-        // What stands in for a job that makes something and takes its time.
-        fs::create_dir(w.home.join("sub/many")).unwrap();
+        // What stands in for a job that makes something and takes its time. (Out of the chain's reach: with its source
+        // moved away it would ask, and of two such questions each waits for the other job's name, `App::names`.)
+        let many = w.home.parent().unwrap().join("many");
+        fs::create_dir(&many).unwrap();
         for n in 0..300 {
-            fs::write(w.home.join(format!("sub/many/{n}")), "").unwrap();
+            fs::write(many.join(n.to_string()), "").unwrap();
         }
         lists(&mut w, &["sub", "a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]);
         let opened: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -1560,6 +1691,10 @@ mod chains {
         w.app.tabs.pane_mut().click(first, Default::default());
         (0..3).for_each(|_| w.draw(Vec::new(), NONE));
         let initial: HashMap<u64, String> = fs::read_dir(&w.home).unwrap().flatten().map(|e| (e.metadata().unwrap().ino(), e.file_name().to_string_lossy().into_owned())).collect();
+        if frames {
+            lists_late(&mut w);
+            LOOSE.set(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
+        }
         let mut m = Model { mode: Mode::Commands, meant: Vec::new(), typed: false, lettered: false, focus: None, made: Vec::new(), moved: HashSet::new(), removed: HashSet::new() };
         // The jobs that make things and are held: which thing, and the job.
         let mut holds: Vec<(usize, u64)> = Vec::new();
@@ -1585,7 +1720,11 @@ mod chains {
             let naming = !matches!(m.mode, Mode::Commands | Mode::Unsure);
             // While a name is typed, mostly what one types for a name; else anything.
             const TYPING: [usize; 22] = [0, 0, 0, 0, 0, 7, 7, 9, 10, 10, 10, 16, 16, 16, 19, 20, 21, 22, 22, 23, 24, 24];
-            let what = if naming && rng.next(10) < 7 { TYPING[rng.next(TYPING.len())] } else { rng.next(if rows { 58 } else { 48 }) };
+            let what = if naming && rng.next(10) < 7 { TYPING[rng.next(TYPING.len())] } else { rng.next(if frames { 78 } else if rows { 58 } else { 48 }) };
+            // Frame by frame the jobs that the test holds end at any time, also between a key and the frame after it.
+            let held = w.app.keys.standin.as_ref().is_some_and(|(_, waiting)| !waiting.is_empty()) || (0..m.made.len()).any(|k| making(&w, &holds, k).is_some());
+            let what = if frames && !real && held && rng.next(4) == 0 { 40 + rng.next(3) } else { what };
+            SAID.set(said.join(", "));
             // Keys come alone or several in one frame, ahead of what the window makes of them; before anything
             // else, and before the chain looks at the window, they have all come.
             if !matches!(what, 0..=12 | 15..=27) && !batch.is_empty() {
@@ -1673,7 +1812,25 @@ mod chains {
                     said.push(format!("the name of “{other}”, which is taken, and {}", if what == 13 { "Enter" } else { "Tab" }));
                     m.letter(Mode::Dropped);
                     m.focus = None;
-                    step(&mut w, vec![key(Key::A, CTRL), text(&other), key(if what == 13 { Key::Enter } else { Key::Tab }, NONE)]);
+                    let given = vec![key(Key::A, CTRL), text(&other), key(if what == 13 { Key::Enter } else { Key::Tab }, NONE)];
+                    if !frames || rng.next(2) == 0 {
+                        step(&mut w, given);
+                        continue;
+                    }
+                    // And Escape a moment later, in one frame with what is asked for next: New folder by its key, or
+                    // the same name again.
+                    step(&mut w, given);
+                    let next = if real {
+                        said.push("Escape and Ctrl+Shift+N".into());
+                        m.letter(Mode::Name(Thing::Made(m.made.len())));
+                        m.made.push(None);
+                        key(Key::N, CTRL_SHIFT)
+                    } else {
+                        said.push("Escape and F2".into());
+                        m.letter(Mode::Name(Thing::Item(of)));
+                        key(Key::F2, NONE)
+                    };
+                    come(&mut w, vec![key(Key::Escape, NONE), next]);
                 }
                 15 => {
                     said.push("Escape".into());
@@ -1695,6 +1852,13 @@ mod chains {
                     };
                     said.push(name.into());
                     m.types();
+                    // (Down is nothing to a name's field, and where the keys are nobody's it is a command that ends
+                    // the run: what follows it is the name's only where the field can be seen.)
+                    // (And it leaves a name that was refused.)
+                    let refused = w.app.tabs.pane().renaming.as_ref().is_some_and(|name| name.error.is_some());
+                    if what == 22 && !(still && field(&w).is_some() && !refused) {
+                        m.letter(Mode::Unsure);
+                    }
                     typed(&mut w, &mut batch, if what == 23 { vec![event, text(" ")] } else { vec![event] }, rng.next(2) == 0);
                 }
                 // An arrow in the list.
@@ -1717,6 +1881,8 @@ mod chains {
                         // (Not for what New folder with selection is moving away: F2 then finds nothing to name.)
                         Mode::Commands => match m.focus.or_else(|| selected(&w).filter(|_| still && !waits(&w))).filter(|thing| !matches!(thing, Thing::Item(of) if m.moved.contains(of))) {
                             Some(thing) => Mode::Name(thing),
+                            // It promises a field also where nothing is selected: what is typed for it is dropped.
+                            None if frames && still && !waits(&w) && w.app.tabs.pane().selected().is_empty() => Mode::Name(Thing::Nothing),
                             None => continue,
                         },
                         Mode::Nobody(None) | Mode::Unsure => continue,
@@ -1725,21 +1891,61 @@ mod chains {
                     if mode != Mode::Dropped {
                         m.letter(mode);
                     }
+                    // Frame by frame, now and then its item is removed from outside, and the listing knows in the
+                    // frame after the one that F2 came in: what is typed for the name is dropped.
+                    let its = match mode {
+                        Mode::Name(Thing::Item(of)) if frames && still && !read_only && !waits(&w) => w.app.tabs.pane().entries().iter().map(|e| e.path.clone()).find(|path| ino(path) == Some(of) && path.is_file()),
+                        _ => None,
+                    };
+                    if let Some(path) = its.filter(|_| rng.next(4) == 0) {
+                        no_time(&mut w);
+                        w.draw(vec![key(Key::F2, NONE), Event::Key { key: Key::F2, physical_key: None, pressed: false, repeat: false, modifiers: NONE }], NONE);
+                        said.push("its item is removed from outside".into());
+                        m.removed.extend(ino(&path));
+                        fs::remove_file(&path).unwrap();
+                        m.letter(Mode::Dropped);
+                        m.focus = None;
+                        listed_now(&w);
+                        step(&mut w, Vec::new());
+                        continue;
+                    }
                     typed(&mut w, &mut batch, vec![key(Key::F2, NONE)], rng.next(2) == 0);
                 }
                 // New folder, New file, New folder with selection: among commands.
-                what @ 28..=31 if m.mode == Mode::Commands && !waits(&w) => {
+                // (Frame by frame also a second one while the first is made: after a click beside the items.)
+                what @ (28..=31 | 72..=77) if (m.mode == Mode::Commands || what >= 72 && matches!(m.mode, Mode::Name(Thing::Made(_)))) && (!waits(&w) || frames && real && what == 28 && refused_and_left(&w, &batch)) => {
+                    if what >= 72 {
+                        let Some(at) = w.app.panes.get(w.app.tabs.shown().focused).map(|pane| if view == View::Columns { pane.left_bottom() + vec2(60.0, -40.0) } else { pane.center() + vec2(0.0, 150.0) }) else { continue };
+                        said.push("a click beside the items".into());
+                        click(&mut w, at, PointerButton::Primary);
+                        m.mode = Mode::Commands;
+                        if waits(&w) {
+                            continue;
+                        }
+                    }
                     let with = what == 30 && !w.app.tabs.pane().selected().is_empty();
                     let file = what == 31;
                     let k = m.made.len();
-                    let chosen: Vec<PathBuf> = w.app.tabs.pane().selected_paths();
+                    if frames && real && what == 28 {
+                        said.push("Ctrl+Shift+N".into());
+                        m.made.push(None);
+                        m.letter(Mode::Name(Thing::Made(k)));
+                        m.focus = None;
+                        m.types();
+                        m.lettered = true;
+                        said.push(format!("“{}”", m.own()));
+                        typed(&mut w, &mut batch, vec![key(Key::N, CTRL_SHIFT), text(&m.own())], rng.next(2) == 0);
+                        continue;
+                    }
+                    all_come(&mut w);
+                    let chosen: Vec<PathBuf> = w.app.tabs.pane().selected_paths(); // (those keys may have chosen another)
                     let jobs = w.app.jobs.len();
                     let id = if real {
                         w.app.run(if with { Cmd::NewFolderWithSelection } else if file { Cmd::NewFile(None) } else { Cmd::NewFolder });
                         w.app.jobs.get(jobs).map(|row| row.job.id)
                     } else {
                         // A copy that is paused stands in for it, begun as New folder begins its own.
-                        let (from, base) = (w.home.join("sub/many"), format!("made{}", "x".repeat(k + 1)));
+                        let (from, base) = (many.clone(), format!("made{}", "x".repeat(k + 1)));
                         let id = w.app.make(|n| crate::names::fresh(&base, n), |path| crate::ops::Op::Copy(vec![(from, path)]));
                         if let Some(row) = w.app.jobs.iter_mut().find(|row| Some(row.job.id) == id) {
                             row.job.set_paused(true);
@@ -1791,7 +1997,32 @@ mod chains {
                     let at_once = rows && !into && rng.next(2) == 0;
                     said.push(format!("a click {} “{name}”{}{}", if beside { "in the row of" } else { "on" }, if into { ", into its name's field" } else { "" }, if at_once { ", all in one frame" } else { "" }));
                     no_time(&mut w);
-                    if at_once { press(&mut w, at, PointerButton::Primary, Vec::new()) } else { w.click_at(at, PointerButton::Primary, NONE) }
+                    // Frame by frame, F2 and the name's letter behind the press in its frame: where no name waits
+                    // and no job is giving this item another.
+                    let sure = !waits(&w) && !w.app.keys.standin.iter().flat_map(|(_, waiting)| waiting).any(|(_, from, _)| *from == path) && w.app.jobs.iter().all(|row| row.names());
+                    if frames && at_once && sure && all_listed(&w) && !(real && w.app.running() > 0) && rng.next(2) == 0 && let Some(thing) = ino(&path).map(Thing::Item) {
+                        m.letter(Mode::Name(thing));
+                        m.focus = None;
+                        m.types();
+                        m.lettered = true;
+                        said.push(format!("F2 and “{}” behind it", m.own()));
+                        let behind = vec![key(Key::F2, NONE), text(&m.own())];
+                        if still && selected(&w).is_some() && rng.next(2) == 0 {
+                            // And before it, in that frame too, a name that is emptied, which the press cannot give.
+                            said.push("F2, F2 and Delete before it".into());
+                            no_time(&mut w);
+                            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: NONE };
+                            let before = [Key::F2, Key::F2, Key::Delete].map(|k| key(k, NONE));
+                            come(&mut w, before.into_iter().chain([Event::PointerMoved(at), button(true), button(false)]).chain(behind).collect());
+                            all_come(&mut w);
+                            w.time += 1.0;
+                        } else {
+                            press(&mut w, at, PointerButton::Primary, behind);
+                        }
+                        pressed = true;
+                        continue;
+                    }
+                    if at_once { press(&mut w, at, PointerButton::Primary, Vec::new()) } else { click(&mut w, at, PointerButton::Primary) }
                     pressed = true;
                     if into {
                         m.letter(Mode::Name(ino(&path).map_or(Thing::One, Thing::Item)));
@@ -1800,7 +2031,7 @@ mod chains {
                         // (A name that is typed and still waits is what F2 leads to; and an item whose name a job is
                         // still giving may be out of the list when F2 comes.)
                         let renamed = w.app.keys.standin.iter().flat_map(|(_, waiting)| waiting).any(|(_, from, _)| *from == path) || w.app.jobs.iter().any(|row| !row.names());
-                        (m.mode, m.focus) = (Mode::Commands, ino(&path).map(Thing::Item).filter(|_| !waits(&w) && !renamed));
+                        (m.mode, m.focus) = (Mode::Commands, ino(&path).map(Thing::Item).filter(|thing| !waits(&w) && !renamed && (!frames || selected(&w) == Some(*thing))));
                     }
                 }
                 // A press on empty space.
@@ -1810,7 +2041,7 @@ mod chains {
                     said.push("a click beside the items".into());
                     (m.mode, m.focus) = (Mode::Commands, None);
                     no_time(&mut w);
-                    w.click_at(at, PointerButton::Primary, NONE);
+                    click(&mut w, at, PointerButton::Primary);
                     pressed = true;
                 }
                 // A press into the name's field.
@@ -1819,7 +2050,7 @@ mod chains {
                     let Some((thing, rect)) = field(&w).filter(|(_, rect)| !on_its_way(&w) && (rect.height() > 4.0 && w.app.panes.iter().any(|pane| pane.contains(rect.center())) || w.app.sidebar.renaming.is_some())) else { continue };
                     said.push("a click into the name's field".into());
                     no_time(&mut w);
-                    w.click_at(rect.center(), PointerButton::Primary, NONE);
+                    click(&mut w, rect.center(), PointerButton::Primary);
                     pressed = true;
                     // (Where the field was a moment ago: if it is there no more, the press was on whatever is.)
                     if field(&w).map(|(thing, _)| thing) == Some(thing) { m.letter(Mode::Name(thing)) } else { m.mode = Mode::Commands }
@@ -1828,6 +2059,10 @@ mod chains {
                 // The window loses the keyboard and has it again.
                 38..=39 => {
                     said.push("the window loses the keyboard and has it again".into());
+                    // (What waits is dropped with it: frame by frame, which keys those are the chain cannot say.)
+                    if frames && on_its_way(&w) {
+                        m.letter(Mode::Unsure);
+                    }
                     no_time(&mut w);
                     w.draw(vec![Event::WindowFocused(false)], NONE);
                     step(&mut w, vec![Event::WindowFocused(true)]);
@@ -1874,13 +2109,28 @@ mod chains {
                                 m.meant.iter_mut().skip(after).for_each(|thing| *thing = Thing::Nothing);
                                 m.letter(Mode::Dropped);
                                 m.focus = None;
-                                w.app.keys.clock.as_mut().unwrap().since = Instant::now().checked_sub(Duration::from_secs(6)).unwrap();
+                                long_awaited(&mut w);
                                 w.draw(Vec::new(), NONE);
                                 w.draw(vec![text(&m.own())], NONE);
                             }
                         }
                         step(&mut w, Vec::new());
-                    } else if let Some(k) = makes.first().copied() {
+                    } else if let Some(k) = makes.get(if frames { rng.next(makes.len().max(1)) } else { 0 }).copied() {
+                        // Frame by frame, of two that are made the newer one ends first, and the older before that is listed.
+                        if let (true, [.., older, newer], true) = (frames, &makes[..], what != 43) {
+                            said.push("the newer making ends, and the older, and then they are listed".into());
+                            UNHEARD.with_borrow(|unheard| unheard.store(true, Ordering::Relaxed));
+                            for k in [*newer, *older] {
+                                let id = making(&w, &holds, k).unwrap();
+                                w.app.jobs.iter().find(|row| row.job.id == id).unwrap().job.set_paused(false);
+                                let_go(&mut w, id);
+                                m.made[k] = ino(&w.home.join(format!("made{}", "x".repeat(k + 1))));
+                            }
+                            UNHEARD.with_borrow(|unheard| unheard.store(false, Ordering::Relaxed));
+                            listed_now(&w);
+                            step(&mut w, Vec::new());
+                            continue;
+                        }
                         let id = making(&w, &holds, k).unwrap();
                         let base = w.home.join(format!("made{}", "x".repeat(k + 1)));
                         let names = w.app.jobs.iter().any(|row| row.job.id == id && row.names());
@@ -1894,7 +2144,7 @@ mod chains {
                             said.push("the making does not end in five seconds, and a letter is typed".into());
                             m.meant.iter_mut().skip(own).for_each(|thing| *thing = Thing::Nothing);
                             m.letter(Mode::Dropped);
-                            w.app.keys.clock.as_mut().unwrap().since = Instant::now().checked_sub(Duration::from_secs(6)).unwrap();
+                            long_awaited(&mut w);
                             w.draw(Vec::new(), NONE);
                             w.draw(vec![text(&m.own())], NONE);
                             step(&mut w, Vec::new());
@@ -1912,26 +2162,42 @@ mod chains {
                         if m.made[k].is_none() && asked {
                             let typed = m.typed;
                             m.meant.iter_mut().skip(own).for_each(|thing| *thing = Thing::Nothing);
-                            if typed { m.letter(Mode::Dropped) } else { m.mode = Mode::Commands }
+                            // (New folder promised a field: with nothing typed yet, the first key for it is dropped.)
+                            if typed { m.letter(Mode::Dropped) } else { m.letter(Mode::Nobody(None)) }
                             m.focus = None;
+                        }
+                        // (And its listing takes its time: more than two seconds.)
+                        if frames && rng.next(2) == 0 && let Some((_, made)) = w.app.to_rename.as_mut() {
+                            *made = made.checked_sub(Duration::from_millis(2200)).unwrap();
+                            said.push("what was made is not listed for two seconds".into());
                         }
                         step(&mut w, Vec::new());
                     }
                 }
                 // An item is removed from outside, or given another name there.
                 what @ 44..=45 => {
+                    // (Where a key is still on its way the names and the field may be others by then.)
+                    all_come(&mut w);
                     let files: Vec<PathBuf> = w.app.tabs.pane().entries().iter().filter(|e| e.path.is_file()).map(|e| e.path.clone()).collect();
-                    if files.len() < 3 || read_only {
+                    // (Nor while a real job may be giving one of them another name.)
+                    if files.len() < 3 || read_only || frames && real && w.app.running() > 0 {
                         continue;
                     }
-                    let path = files[rng.next(files.len())].clone();
+                    let mut path = files[rng.next(files.len())].clone();
+                    // (Frame by frame mostly the very one whose name is asked for.)
+                    if frames && let Mode::Name(Thing::Item(of)) = m.mode && rng.next(3) > 0 {
+                        path = files.iter().find(|path| ino(path) == Some(of)).unwrap_or(&path).clone();
+                    }
                     let its = ino(&path).map(Thing::Item);
+                    let its_name = matches!(m.mode, Mode::Name(thing) if Some(thing) == its);
                     said.push(format!("“{}” is {} from outside", path.file_name().unwrap().to_string_lossy(), if what == 44 { "removed" } else { "renamed" }));
                     // The name the keys are for: with its field there, what follows is dropped; awaited, who knows.
                     let made = m.made.clone();
                     let is = |thing: Thing| Some(thing) == its || thing == Thing::One || matches!(thing, Thing::Made(k) if made[k].map(Thing::Item) == its);
                     if matches!(m.mode, Mode::Name(thing) | Mode::Nobody(Some(thing)) if is(thing)) {
-                        let there = field(&w).map(|(thing, _)| Some(thing)) == Some(its);
+                        // (Frame by frame the field may be about to open: every entry promises a field, and where that
+                        // does not come what is typed for it is dropped.)
+                        let there = field(&w).map(|(thing, _)| Some(thing)) == Some(its) || frames && matches!(m.mode, Mode::Name(thing) if Some(thing) == its);
                         m.letter(if there { Mode::Dropped } else { Mode::Unsure });
                     }
                     if m.focus.is_some_and(is) {
@@ -1945,8 +2211,57 @@ mod chains {
                     }
                     no_time(&mut w);
                     let gone = path.clone();
-                    until(&mut w, "the change is listed", move |app| !app.tabs.pane().entries().iter().any(|e| e.path == gone));
+                    if !frames {
+                        until(&mut w, "the change is listed", move |app| !app.tabs.pane().entries().iter().any(|e| e.path == gone));
+                    } else if its_name || rng.next(2) == 0 {
+                        listed_now(&w);
+                    }
                     step(&mut w, Vec::new());
+                }
+                // A click in the name's field, and Tab and Delete with the button's release.
+                58..=60 if frames => {
+                    let Some((thing, rect)) = field(&w).filter(|(thing, rect)| *thing != Thing::Mark && !on_its_way(&w) && rect.height() > 4.0 && w.app.panes.iter().any(|pane| pane.contains(rect.center()))) else { continue };
+                    said.push("a press in the name's field, and Tab and Delete as it is let go".into());
+                    no_time(&mut w);
+                    let at = rect.center();
+                    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: NONE };
+                    w.draw(vec![Event::PointerMoved(at), button(true)], NONE);
+                    pressed = true;
+                    // (If the field is there no more, the press was on whatever is.)
+                    if field(&w).map(|(thing, _)| thing) != Some(thing) {
+                        w.draw(vec![button(false)], NONE);
+                        (m.mode, m.focus) = (Mode::Commands, None);
+                        continue;
+                    }
+                    m.letter(Mode::Name(Thing::One));
+                    m.types();
+                    m.focus = None;
+                    step(&mut w, vec![button(false), key(Key::Tab, NONE), key(Key::Delete, NONE)]);
+                    w.time += 1.0;
+                }
+                // The Undo button of the status row, where it takes back a name.
+                64..=65 if frames && matches!(w.app.undo.last(), Some(crate::ops::Op::Rename(_) | crate::ops::Op::Move(_))) && w.app.running() == 0 => {
+                    let Some(at) = w.labels.iter().find(|(label, _)| label == "Undo").map(|(_, rect)| rect.center()) else { continue };
+                    said.push("a press on Undo".into());
+                    (m.mode, m.focus) = (Mode::Commands, None);
+                    press(&mut w, at, PointerButton::Primary, Vec::new());
+                    pressed = true;
+                }
+                // Another field, whose keys are its own, and back: the path's or the filter's; or a tab and back.
+                // (A tab only where it opens at once: the chain could not say which one Ctrl+W finds.)
+                66..=71 if frames && !matches!(m.mode, Mode::Dropped | Mode::Nobody(_) | Mode::Unsure) && (what < 70 || !on_its_way(&w) && (field(&w).is_some() || !w.app.names_pending())) => {
+                    m.letter(Mode::Commands);
+                    m.focus = None;
+                    let (name, events) = match what {
+                        66..=67 => ("Ctrl+L, its letter and Escape", vec![key(Key::L, CTRL), text(&m.own()), key(Key::Escape, NONE)]),
+                        68..=69 => ("Ctrl+I, its letter and Escape", vec![key(Key::I, CTRL), text(&m.own()), key(Key::Escape, NONE), key(Key::Escape, NONE)]),
+                        _ => ("Ctrl+T and Ctrl+W", vec![key(Key::T, CTRL), key(Key::W, CTRL)]),
+                    };
+                    said.push(format!("{name} “{}”", m.own()));
+                    typed(&mut w, &mut batch, events, false);
+                    // (The user sees where the keyboard is before going on.)
+                    all_come(&mut w);
+                    w.draw(Vec::new(), NONE);
                 }
                 // A second without a key: a run that is dropped ends, and whoever has the keyboard has the keys.
                 46 => {
@@ -1989,7 +2304,7 @@ mod chains {
                     let at_once = rng.next(2) == 0;
                     said.push(format!("the other button {} “{name}”{}, and Escape", if beside { "in the row of" } else { "on" }, if at_once { ", all in one frame" } else { "" }));
                     no_time(&mut w);
-                    if at_once { press(&mut w, at, PointerButton::Secondary, Vec::new()) } else { w.click_at(at, PointerButton::Secondary, NONE) }
+                    if at_once { press(&mut w, at, PointerButton::Secondary, Vec::new()) } else { click(&mut w, at, PointerButton::Secondary) }
                     pressed = true;
                     if let Some(wrong) = escape_closes(&mut w) {
                         return Err(format!("{wrong} after {}", said.join(", ")));
@@ -2014,7 +2329,7 @@ mod chains {
                     said.push(if other { "the other button under the last row, and Escape" } else { "a click under the last row" }.into());
                     (m.mode, m.focus) = (Mode::Commands, None);
                     no_time(&mut w);
-                    w.click_at(at, if other { PointerButton::Secondary } else { PointerButton::Primary }, NONE);
+                    click(&mut w, at, if other { PointerButton::Secondary } else { PointerButton::Primary });
                     pressed = true;
                     if other && let Some(wrong) = escape_closes(&mut w) {
                         return Err(format!("{wrong} after {}", said.join(", ")));
@@ -2101,7 +2416,7 @@ mod chains {
             while let Some((id, from, to)) = w.app.keys.standin.as_mut().and_then(|(_, waiting)| (!waiting.is_empty()).then(|| waiting.remove(0))) {
                 given(&mut w, id, &from, to, since.get(&id).copied().unwrap_or(0));
             }
-            if w.app.running() == 0 && !w.app.keys_left() {
+            if w.app.running() == 0 && !w.app.keys_left() && (!frames || w.app.keys.for_name.is_empty()) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -2172,7 +2487,7 @@ mod chains {
                 let mut failed = Vec::new();
                 loop {
                     let Some(seed) = next.lock().unwrap().next() else { return failed };
-                    failed.extend(std::panic::catch_unwind(|| chain(seed)).unwrap_or_else(|_| Err("it panicked".into())).err().map(|why| format!("chain {seed}: {why}")));
+                    failed.extend(std::panic::catch_unwind(|| chain(seed)).unwrap_or_else(|_| Err(format!("it panicked after {}", SAID.take()))).err().map(|why| format!("chain {seed}: {why}")));
                 }
             };
             let parts: Vec<_> = (0..8).map(|_| scope.spawn(one)).collect();
@@ -2203,7 +2518,21 @@ mod chains {
         assert!(failed.is_empty(), "{} of 29 chains:\n{}", failed.len(), failed.join("\n"));
     }
 
-    /// The hunt: `CHAINS=1-5000 cargo test -p file-explorer chains::many -- --ignored --nocapture`.
+    /// Frame by frame (`FRAMES`): those that found each fault of fix round 4 on the code as it was, each time they ran
+    /// (A, a field that goes in the frame after it opened: 200692, 200780; B, of two things made the older ends last:
+    /// 201476, 201529; C, what was made is listed late: 200236, 200518; D, Tab with the release of a click in the
+    /// field: 201826, 202051; E, Escape and F2 in one frame behind a refused name: 201233; the promise of a field where
+    /// none comes: 200455, 202270), and the first twenty-four.
+    #[test]
+    #[ignore = "red until the faults of fix round 4 are put right: the commits after this one"]
+    fn whatever_comes_in_the_very_frame_something_ends_nothing_else_comes_of_it() {
+        const FOUND: [u64; 11] = [200_692, 200_780, 201_476, 201_529, 200_236, 200_518, 201_826, 202_051, 201_233, 200_455, 202_270];
+        let failed = run((FRAMES + 1..=FRAMES + 24).chain(FOUND).collect());
+        assert!(failed.is_empty(), "{} of 35 chains:\n{}", failed.len(), failed.join("\n"));
+    }
+
+    /// The hunt: `CHAINS=200001-205000 cargo test -p file-explorer chains::many -- --ignored --nocapture`, of any of the
+    /// three kinds.
     #[test]
     #[ignore = "as many chains as CHAINS says, from-to: minutes"]
     fn many() {
