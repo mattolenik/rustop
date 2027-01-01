@@ -267,20 +267,21 @@ impl App {
         // The sheet under the question before closing went by itself (its job ended, or the worker answered and it
         // was done): the question is the sheet now. And with nothing running any more there is nothing to ask: the
         // question goes, unanswered, and what was under it is seen again.
+        let now = self.ctx.input(|i| i.time);
         if self.covered() && (self.sheet.is_none() || self.running() == 0) {
             self.ctx.data_mut(|d| d.remove::<bool>(closing_over()));
             match self.sheet {
                 None if self.running() > 0 => self.sheet = Some(Sheet::Confirm(self.stop_question())),
-                None => {}
-                // (It takes no answer for a moment: the next key was the question's.)
-                Some(_) => self.sheet_opened.1 = self.ctx.input(|i| i.time),
+                // (The next key was the question's: for a moment the window takes none, nor does the sheet.)
+                None => self.session.shown = Some(now),
+                Some(_) => self.sheet_opened.1 = now,
             }
             unfocus(&self.ctx);
             self.ctx.request_repaint();
         }
         // So with the question as a sheet of its own: the jobs it was about have ended.
         if self.running() == 0 && matches!(&self.sheet, Some(Sheet::Confirm(Confirm { then: Then::Close, detail, .. })) if *detail == super::jobs::STOPPED) {
-            self.sheet = None;
+            (self.sheet, self.session.shown) = (None, Some(now));
         }
         let was = self.sheet.is_some();
         self.draw(ui);

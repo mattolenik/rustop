@@ -1836,3 +1836,33 @@ fn a_job_s_end_selects_nothing_where_the_user_has_chosen_since() {
     w.app.run(Cmd::Duplicate);
     until(&mut w, "it is selected", |app| app.running() == 0 && app.tabs.pane().selected_paths() == [app.roots.home.join("a copy.txt")]);
 }
+
+#[test]
+fn a_key_pressed_as_the_question_before_closing_goes_by_itself_does_nothing() {
+    let mut w = Window::new("stop-stray", &[]);
+    fs::write(w.home.join("sub/a.txt"), "old").unwrap();
+    let copy = |w: &mut Window| w.app.start(Op::Copy(vec![(w.home.join("a.txt"), w.home.join("sub/a.txt"))]));
+    // As a sheet of its own (the job's question waits behind it), and over the job's question, which goes with it.
+    for over in [false, true] {
+        select(&mut w, &["sub"]);
+        copy(&mut w);
+        if over {
+            asks(&mut w);
+        }
+        w.app.stop_first();
+        ready(&mut w);
+        assert!(w.find("Keep working").is_some(), "{over}: {:?}", w.labels);
+        // The job ends, and the question with it; the Enter that was meant for "Keep working" comes just then.
+        w.app.jobs.iter().for_each(|row| row.job.cancel());
+        until(&mut w, "the job has ended", |app| app.running() == 0);
+        assert_eq!((sheet(&w), w.find("Keep working")), (None, None), "{over}");
+        w.press(NONE, Key::Enter);
+        assert_eq!(w.shown(), at("", &["sub"]), "{over}");
+        // A moment later it is meant for what is selected.
+        w.time += 1.0;
+        w.press(NONE, Key::Enter);
+        assert_eq!(w.shown(), at("sub", &[]), "{over}");
+        w.press(Modifiers::ALT, Key::ArrowUp);
+        assert_eq!(w.shown().0, "", "{over}");
+    }
+}

@@ -46,8 +46,8 @@ pub struct Session {
     pub(super) pass_on: Arc<dyn Fn(Request)>,
     /// Whether the window is closing: what is asked for then is refused.
     closing: Arc<AtomicBool>,
-    /// When something asked for was shown last, by egui's clock.
-    shown: Option<f64>,
+    /// When something asked for was shown last, or a question went by itself, by egui's clock.
+    pub(super) shown: Option<f64>,
     /// When the thumbnails are to be made anew.
     pub(super) thumbs_due: Option<Instant>,
     /// The pane, by its id, that stands empty for the first thing asked for, and what that is.
@@ -186,7 +186,8 @@ impl App {
         (late > worker::AT_ONCE).then_some("Too many folders do not answer: what was asked for waits")
     }
 
-    /// A key pressed just as something asked for was shown was meant for what was there before.
+    /// A key pressed just as something asked for was shown, or as a question went by itself, was meant for what was
+    /// there before.
     pub(super) fn drop_stray_keys(&self) {
         let Some(shown) = self.session.shown else { return };
         self.ctx.input_mut(|i| {
