@@ -90,10 +90,7 @@ impl Tiles {
     }
 }
 
-/// As `icons::load` tells them apart.
-pub fn is_svg(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "svg")
-}
+pub use icons::is_svg;
 
 fn unreadable(path: &Path, why: impl std::fmt::Display) -> String {
     format!("{}: {why}", path.display())

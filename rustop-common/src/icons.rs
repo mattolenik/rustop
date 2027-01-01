@@ -151,6 +151,11 @@ fn find(name: &str, roots: &[PathBuf], themes: &[&str], size: u32, context: Cont
 /// The largest file that is read as a picture.
 pub const LARGEST: u64 = 64 << 20;
 
+/// Whether a file is read as an SVG: by its ending, in whatever capitals (`LOGO.SVG`).
+pub fn is_svg(path: &Path) -> bool {
+    path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("svg"))
+}
+
 /// The most pixels of a PNG that is decoded: 64 megapixels, as `dialog::picture` takes of any picture. Not so many a
 /// side: a program may name a whole screenshot as its notification's icon, and a screen is wide.
 pub const MOST_PIXELS: u64 = 64 << 20;
@@ -171,7 +176,7 @@ pub fn load(path: &Path, size: u32) -> Option<ColorImage> {
     fs::metadata(path).ok().filter(|file| file.is_file() && file.len() <= LARGEST)?;
     let data = fs::read(path).ok()?;
     let mut out = Pixmap::new(size, size)?;
-    let src = if path.extension().is_some_and(|e| e == "svg") {
+    let src = if is_svg(path) {
         // Packed (svgz), usvg would unpack it to whatever size: megabytes become gigabytes. No icon is packed.
         if data.starts_with(&[0x1f, 0x8b]) {
             return None;
@@ -353,9 +358,12 @@ mod tests {
     #[test]
     fn load_svg() {
         let t = tree("svg");
-        let p = t.0.join("a.svg");
-        fs::write(&p, SVG).unwrap();
-        assert_eq!(load(&p, 24).unwrap().resolution(), [24, 24]);
+        // By its ending, in whatever capitals.
+        for name in ["a.svg", "LOGO.SVG", "b.Svg"] {
+            let p = t.0.join(name);
+            fs::write(&p, SVG).unwrap();
+            assert_eq!(load(&p, 24).unwrap().resolution(), [24, 24], "{name}");
+        }
     }
 
     /// The checksum of a PNG's chunk and of a gzip's data.
