@@ -115,16 +115,20 @@ pub fn rows(ui: &mut egui::Ui, area: egui::ScrollArea, id: Id, height: f32, pane
         let area = Area { id, rect: space, origin: rect(0).min, columns: 1, page: (space.height() / height) as usize, keys };
         interact(ui, &area, &drawn, pane)
     });
-    // What the scroll handle has of the view's width (`menu::beside_handle`) is remembered for `gutter`.
-    let beside = space.width() - rows.inner_rect.width();
-    if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id.with("gutter"), 0.0), beside)) != beside {
-        ui.ctx().request_repaint(); // what was drawn over the items went by the last frame's
-    }
+    leaves(ui, id, space.width() - rows.inner_rect.width());
     rows.inner
 }
 
+/// The view `id` leaves so much of its width to its scroll handle (`menu::beside_handle`): remembered for `gutter`.
+pub fn leaves(ui: &egui::Ui, id: Id, beside: f32) {
+    if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id.with("gutter"), 0.0), beside)) != beside {
+        ui.ctx().request_repaint(); // what was laid out by it went by the last frame's
+    }
+}
+
 /// How much of its width the view `id` of `rows` left to its scroll handle in the frame before: what is drawn over
-/// the items and is to line up with them (a list's headers) ends as far from the edge.
+/// the items and is to line up with them (a list's headers) ends as far from the edge, and the icons are laid out in
+/// what is left.
 pub fn gutter(ui: &egui::Ui, id: Id) -> f32 {
     ui.data(|d| d.get_temp(id.with("gutter"))).unwrap_or(0.0)
 }

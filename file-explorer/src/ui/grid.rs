@@ -70,8 +70,9 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
     let to = std::mem::replace(&mut pane.scroll, Scroll::Stay);
     // What room is left over is between the cells: they are no wider for it, and a name is cut where it was.
     let cell_width = (size + BESIDE).max(NARROWEST);
-    let columns = ((space.width() / cell_width) as usize).max(1);
-    let width = space.width() / columns as f32;
+    // In what the scroll handle leaves while there is one, as the list's rows are: a tile is not under it.
+    super::menu::beside_handle(ui);
+    let columns = (((space.width() - items::gutter(ui, id)) / cell_width) as usize).max(1);
     // Laid out anew only for other entries, or other sizes: it goes through all of them (0.4 ms for 200 000).
     let laid_for = (pane.id(), pane.arranged(), columns, height.to_bits(), row_height(ui).to_bits());
     let laid = ui.data(|d| d.get_temp::<((u64, u64, usize, u32, u32), Arc<Vec<Line>>)>(id.with("lines"))).filter(|(of, _)| *of == laid_for);
@@ -91,8 +92,9 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
         let above = lines[..n].last().filter(|line| line.title.is_some());
         area = area.vertical_scroll_offset(above.unwrap_or(&lines[n]).top);
     }
-    area.show_viewport(ui, |ui, viewport| {
+    let shown = area.show_viewport(ui, |ui, viewport| {
         let all = ui.max_rect();
+        let width = all.width() / columns as f32;
         ui.set_height(lines.last().map_or(0.0, |line| line.bottom));
         let rect = |line: &Line| Rect::from_x_y_ranges(all.x_range(), all.top() + line.top..=all.top() + line.bottom);
         let from = lines.partition_point(|line| line.bottom <= viewport.top());
@@ -142,6 +144,7 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, keys: bool, icons: &mut Icons, c
         let area = Area { id, rect: space, origin: all.min, columns, page, keys };
         cmds.extend(items::interact(ui, &area, &drawn, pane));
     });
+    items::leaves(ui, id, space.width() - shown.inner_rect.width());
 }
 
 /// A name in the middle of its cell, on two lines at most, and whether that is all of it. It is broken between words

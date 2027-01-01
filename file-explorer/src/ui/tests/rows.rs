@@ -195,3 +195,31 @@ fn the_wheel_beside_an_open_menu_scrolls_nothing_behind_it() {
     wheel(&mut w, at + vec2(-400.0, 250.0));
     assert!(top(&mut w) < was - 20.0, "{} from {was}", top(&mut w));
 }
+
+#[test]
+fn the_icons_end_short_of_the_scroll_handle_when_there_is_one() {
+    let mut w = Window::new("grid-handle", &[]);
+    let folder = w.home.join("many");
+    fs::create_dir(&folder).unwrap();
+    (0..6).for_each(|i| fs::write(folder.join(format!("t{i:03}")), "").unwrap());
+    w.run(Cmd::Go(Place::Folder(folder.clone())));
+    w.press(CTRL, Key::Num1);
+    // How much more room is right of the first line's last tile than left of its first.
+    let more_at_the_right = |w: &mut Window| {
+        (0..12).for_each(|_| w.draw(Vec::new(), NONE));
+        let tiles: Vec<Rect> = w.labels.iter().filter(|(label, _)| label.len() == 4 && label.starts_with('t')).map(|(_, rect)| *rect).collect();
+        let top = tiles.iter().map(|tile| tile.top()).fold(f32::INFINITY, f32::min);
+        let line: Vec<f32> = tiles.iter().filter(|tile| tile.top() < top + 1.0).map(|tile| tile.center().x).collect();
+        let (first, last) = (line.iter().copied().fold(f32::INFINITY, f32::min), line.iter().copied().fold(0.0, f32::max));
+        assert!(line.len() > 2, "{line:?}");
+        (w.app.panes[0].right() - last) - (first - w.app.panes[0].left())
+    };
+    // All in view: the tiles are spread over all of the width.
+    let more = more_at_the_right(&mut w);
+    assert!(more.abs() < 0.5, "{more}");
+    // More than are in view: the handle has its room beside the last tile, as beside a row of the list.
+    (6..300).for_each(|i| fs::write(folder.join(format!("t{i:03}")), "").unwrap());
+    w.wait(|app| app.tabs.pane().entries().len() == 300);
+    let more = more_at_the_right(&mut w);
+    assert!((more - crate::ui::menu::GUTTER).abs() < 0.5, "{more}");
+}
