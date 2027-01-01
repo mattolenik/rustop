@@ -218,9 +218,7 @@ mod tests {
         let gone = read(&[at("missing"), at("script")]);
         assert_eq!((gone.lost, gone.entries.len(), gone.error.is_some()), (1, 1, true));
         // A pipe is not read, which would wait for ever.
-        let pipe = std::ffi::CString::new(at("pipe").to_str().unwrap()).unwrap();
-        // SAFETY: a C string that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        crate::tests::fifo(&at("pipe"));
         symlink("pipe", at("to pipe")).unwrap();
         assert_eq!((read(&[at("pipe")]).mime.as_str(), read(&[at("to pipe")]).mime.as_str()), (mime::UNKNOWN, mime::UNKNOWN));
     }

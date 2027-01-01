@@ -202,6 +202,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// A pipe at `path`: what is no file, and never answers whoever reads it.
+    pub(crate) fn fifo(path: &std::path::Path) {
+        let path = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str())).unwrap();
+        // SAFETY: a C string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+
+    /// A folder of another file system than the temp folder's, where a test's folders are; or None, having said so.
+    pub(crate) fn elsewhere() -> Option<&'static std::path::Path> {
+        let shm = std::path::Path::new("/dev/shm");
+        let dev = |path: &std::path::Path| std::fs::metadata(path).map(|m| std::os::unix::fs::MetadataExt::dev(&m)).ok();
+        if dev(shm).is_none() || dev(shm) == dev(&std::env::temp_dir()) {
+            eprintln!("skipped: /dev/shm is not another file system than the temp folder");
+            return None;
+        }
+        Some(shm)
+    }
+
     impl Drop for Dir {
         fn drop(&mut self) {
             // (A test may have closed it.)

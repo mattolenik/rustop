@@ -192,11 +192,7 @@ mod tests {
         Dir::new(&format!("entry-{tag}"))
     }
 
-    fn fifo(path: &Path) {
-        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-        // SAFETY: a C string that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    }
+    use crate::tests::fifo;
 
     #[test]
     fn permissions_as_ls_has_them() {

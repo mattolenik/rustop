@@ -1222,17 +1222,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_failed_restore_leaves_no_folders_behind() {
-        let shm = Path::new("/dev/shm");
-        let dev = |path: &Path| fs::metadata(path).map(|m| m.dev()).ok();
-        if dev(shm).is_none() || dev(shm) == dev(&std::env::temp_dir()) {
-            eprintln!("skipped: /dev/shm is not another file system than the temp folder");
-            return;
-        }
+        let Some(shm) = crate::tests::elsewhere() else { return };
         let (t, other) = (Dir::new("tidy"), Dir::under(shm, "tidy"));
         // To another file system a restore copies, and a pipe is not copied.
-        let pipe = CString::new(t.0.join("a").as_os_str().as_bytes()).unwrap();
-        // SAFETY: a C string that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        crate::tests::fifo(&t.0.join("a"));
         let item = t.put(&t.0.join("a"));
         fs::create_dir(other.0.join("was")).unwrap();
         assert_eq!(restore(&item, &other.0.join("was/new/deeper/a")).unwrap_err(), "a pipe is not copied");
@@ -1291,12 +1284,7 @@ pub(crate) mod tests {
 
     #[test]
     fn on_another_file_system_the_mounts_own_trash_is_used() {
-        let shm = Path::new("/dev/shm");
-        let dev = |path: &Path| fs::metadata(path).map(|m| m.dev()).ok();
-        if dev(shm).is_none() || dev(shm) == dev(&std::env::temp_dir()) {
-            eprintln!("skipped: /dev/shm is not another file system than the temp folder");
-            return;
-        }
+        let Some(shm) = crate::tests::elsewhere() else { return };
         let (mut t, other) = (Dir::new("home"), Dir::under(shm, "a mount"));
         let top = &other.0;
         let path = other.file("a", "far");
@@ -1660,12 +1648,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_volume_whose_trash_leads_elsewhere_has_none() {
-        let shm = Path::new("/dev/shm");
-        let dev = |path: &Path| fs::metadata(path).map(|m| m.dev()).ok();
-        if dev(shm).is_none() || dev(shm) == dev(&std::env::temp_dir()) {
-            eprintln!("skipped: /dev/shm is not another file system than the temp folder");
-            return;
-        }
+        let Some(shm) = crate::tests::elsewhere() else { return };
         // A stick made to have the user's own documents deleted with its Trash.
         let (mut t, stick) = (Dir::new("victim"), Dir::under(shm, "stick"));
         t.1.mountinfo = format!("1 0 0:1 / / rw - ext4 /dev/x rw\n2 1 0:2 / {} rw - ext4 /dev/y rw\n", stick.0.display());

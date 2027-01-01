@@ -5,8 +5,6 @@ use super::*;
 use crate::pane::View;
 use sheets::Sheet;
 
-const NONE: Modifiers = Modifiers::NONE;
-const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
 const SHIFT: Modifiers = Modifiers::SHIFT;
 
 fn question(w: &Window) -> String {

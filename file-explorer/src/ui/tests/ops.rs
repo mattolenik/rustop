@@ -560,7 +560,6 @@ fn a_name_that_is_taken_is_asked_about() {
 
 #[test]
 fn what_fails_is_asked_about_and_what_is_left_out_stays_in_the_strip() {
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     let mut w = two_panes("failed");
     // A folder nothing can be put into.
@@ -598,9 +597,7 @@ fn what_fails_is_asked_about_and_what_is_left_out_stays_in_the_strip() {
 
     // What is skipped without a question is listed the same way: a pipe is not copied.
     let pipe = w.home.join("pipe");
-    let c = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
-    // SAFETY: a C string that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    crate::tests::fifo(&pipe);
     until(&mut w, "the pipe is listed", |app| app.tabs.pane().entries().len() == 5);
     select(&mut w, &["pipe", "c.txt"]);
     w.run(Cmd::Duplicate);
@@ -651,13 +648,9 @@ fn the_strip_pauses_resumes_and_cancels() {
 
 #[test]
 fn an_undo_never_deletes_and_what_has_no_trash_is_asked_about() {
-    use std::os::unix::fs::MetadataExt;
     // The test's Trash is in the temp folder: what is on another file system cannot go there.
-    let dev = |path: &Path| fs::metadata(path).map(|m| m.dev()).ok();
-    if dev("/dev/shm".as_ref()).is_none() || dev("/dev/shm".as_ref()) == dev(&std::env::temp_dir()) {
-        return eprintln!("skipped: /dev/shm is not another file system than the temp folder");
-    }
-    let far = Dir(format!("/dev/shm/file-explorer-ui-far-{}", std::process::id()).into());
+    let Some(shm) = crate::tests::elsewhere() else { return };
+    let far = Dir(shm.join(format!("file-explorer-ui-far-{}", std::process::id())));
     let _ = fs::remove_dir_all(&far.0);
     fs::create_dir_all(&far.0).unwrap();
     fs::write(far.0.join("a.txt"), "a").unwrap();

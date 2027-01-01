@@ -140,13 +140,7 @@ fn conflict(from: &Path, to: &Path, merge: bool) -> Question {
 
 /// A folder on another file system than the temp folder's, or None, having said so.
 fn elsewhere(tag: &str) -> Option<Dir> {
-    let shm = Path::new("/dev/shm");
-    let dev = |path: &Path| fs::metadata(path).map(|m| m.dev()).ok();
-    if dev(shm).is_none() || dev(shm) == dev(&std::env::temp_dir()) {
-        eprintln!("skipped: /dev/shm is not another file system than the temp folder");
-        return None;
-    }
-    Some(Dir::under(shm, tag))
+    Some(Dir::under(crate::tests::elsewhere()?, tag))
 }
 
 /// A file of 64 MiB that takes no room.
@@ -195,9 +189,7 @@ fn a_fifo_is_skipped_and_named() {
     let t = Dir::new("fifo");
     t.file("src/a", "a");
     let pipe = t.path("src/pipe");
-    let c = CString::new(pipe.as_os_str().as_bytes()).unwrap();
-    // SAFETY: a C string that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    crate::tests::fifo(&pipe);
     let done = t.run(Op::Copy(vec![(t.path("src"), t.path("dst"))]));
     assert_eq!(done.skipped, [(pipe, "a pipe is not copied".to_string())]);
     assert_eq!(names(&t.path("dst")), ["a"]);
@@ -1345,9 +1337,7 @@ fn compress_takes_no_name_and_leaves_nothing_out_unsaid() {
     assert!(matches!(&asked[..], [Question::Failed { error, .. }] if error.contains("gone")), "{asked:?}");
     assert_eq!((done.made.len(), done.inverse, done.skipped.len()), (0, None, 1));
     // What a format has no room for is named.
-    let pipe = CString::new(t.path("src/pipe").as_os_str().as_bytes()).unwrap();
-    // SAFETY: a C string that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    crate::tests::fifo(&t.path("src/pipe"));
     let done = t.run(compress(&[a, t.path("src/pipe")], &t.path("src/z.zip")));
     assert!(done.made.len() == 1 && matches!(&done.skipped[..], [(_, why)] if why.contains("pipe")), "{done:?}");
     assert_eq!(names(&t.path("src")), ["a", "pipe", "x 2.zip", "x.zip", "z.zip"]);
@@ -1462,9 +1452,7 @@ fn a_cancelled_extract_kills_the_child_and_says_so() {
     let t = Dir::new("extract-cancel");
     // A pipe nobody writes to: an archive that never ends.
     let archive = t.path("slow.tar");
-    let c = CString::new(archive.as_os_str().as_bytes()).unwrap();
-    // SAFETY: a C string that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    crate::tests::fifo(&archive);
     let out = t.folder("out");
     for paused in [false, true] {
         let (mut job, woken) = started(&t, extract(&archive, &out, true));
