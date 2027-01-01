@@ -58,17 +58,23 @@
 //!
 //! Then a run of dropping begins with the first key that a name's field would have taken (`a_name_takes`), if that is
 //! typed within `PAUSE`, or while the job still hangs. It goes on until `PAUSE` has passed without such a key, or a
-//! press or Escape came. A key that a name's field has no use for (Up, Down, the Page keys, F5, Ctrl+T, Ctrl+W) is
-//! never dropped for a name: it is done, and ends the run; but what is typed for the name within `PAUSE` of the field
-//! being known not to come begins another. So it is with those that waited, too. F2 is an entry until a run has begun,
-//! and is dropped in one. While a refused name's field is there, an arrow is dropped with the rest of the run, and a
+//! press or Escape came. A key that a name's field has no use for (Up, Down, the Page keys, F5, Ctrl+T) is never
+//! dropped for a name: it is done, and ends the run; but what is typed for the name within `PAUSE` of the field being
+//! known not to come begins another. (Ctrl+W is one that a field takes, where it deletes a word: typed blind it is
+//! dropped, and closes no tab.) So it is with those that waited, too, but that an F2 among them was for the name that
+//! does not come and is dropped; not one behind another New folder, which is for that one. F2 is an entry until a run
+//! has begun, and is dropped in one. While a refused name's field is there, an arrow is dropped with the rest of the run, and a
 //! command is done without ending it unless it leads away from the field: what follows would be typed into that name.
-//! The status row says that what was typed is dropped, and why, from the first key that is until the run has ended:
-//! what a job has to say meanwhile is shown after. When the run has ended, the field that has the keyboard is the one
+//! The status row says that what was typed is dropped, why, and how to end that (`HOW`), from the first key that is
+//! until the run has ended: what a job has to say meanwhile is shown after. When the run has ended, the field that has the keyboard is the one
 //! the keys are for.
 //!
 //! **A refused name is left with its field** (`App::leave_refused`): by a press elsewhere, Escape, a command that leads
-//! away, and an arrow up or down after the run. The item shows its own name again, and the status row says why.
+//! away, and an arrow up or down after the run. The item shows its own name again, and the status row says why. So it
+//! is too where another name is asked for, by F2, New folder or New file (`App::name_waits`): the refused one is left
+//! first, and what is typed on is the new one's. A name that is typed and was not refused is shown instead.
+//! An arrow that leaves one has its turn: behind a key typed in the field it waits a frame, until that is done, and
+//! what is behind the arrow waits one too, since it is for what the arrow chooses.
 //!
 //! What holds on every path, each with its test in `ui/tests/keys.rs`, and all of them in the chains at random there:
 //! 1. Each event comes to a frame once, in the order it came in, or is dropped and never comes.

@@ -173,23 +173,25 @@ listed yet, a new thing is not there yet), **no key is a command** but Escape an
 waits for its field, or is dropped. Only a key that no text field would keep (F5, Ctrl+L) is still your command, in
 its order. After Enter the keys are for no name: what is typed behind it waits until the item is listed under its new
 name and is then done as commands, so F2 behind Enter names that item again. What is typed in the same breath behind a
-click on New folder (its button, or its entry in a menu) is the new folder's name, as behind its key.
+click on New folder (its button, or its entry in a menu) is the new folder's name, as behind its key. Where the button
+is greyed a click on it asks for nothing, and what is typed behind it is the list's.
 
-What was typed is **dropped**, and the status row says so ("What was typed for the name of “b.txt” is dropped"), when
-the field it was for does not come: the name before it was refused (its field is there again with the reason, and its
-name marked), the item is gone, the folder can't be written to, nothing is selected for F2 to rename, Tab was pressed on
-the last item, the window lost the keyboard, or it took more than five seconds ("“Documents” does not answer: what was
-typed is dropped"). That also holds for what you type within a second after it failed. From the first key that is
-dropped all that a name could have in it or is edited with is (letters, Enter, Tab, Delete, ← and → …), until you pause
-for a second, click, or press Escape: nothing is typed blind into another name, and no word becomes commands half-way.
-A key that is of no use in a name (↑, ↓, F5, Ctrl+T, and Ctrl+W, which closes the tab) is never dropped for one: it does
-what it always does. Only while the field of a refused name is there are ↑ and ↓ dropped with the rest.
+What was typed is **dropped**, and the status row says so and how to end it ("What was typed for the name of “b.txt” is
+dropped · pause, click or press Escape"), when the field it was for does not come: the name before it was refused (its
+field is there again with the reason, and its name marked), the item is gone, the folder can't be written to, nothing is
+selected for F2 to rename, Tab was pressed on the last item, the window lost the keyboard, or it took more than five
+seconds ("“Documents” does not answer: what was typed is dropped"). That also holds for what you type within a second
+after it failed. From the first key that is dropped all that a name could have in it or is edited with is (letters,
+Enter, Tab, Delete, ← and →, Ctrl+W …), until you pause for a second, click, or press Escape (a key pressed again and
+again, like Delete, is no pause): nothing is typed blind into another name, and no word becomes commands half-way. A key
+that is of no use in a name (↑, ↓, F5, Ctrl+T) is never dropped for one: it does what it always does. Only while the
+field of a refused name is there are ↑ and ↓ dropped with the rest.
 
 A click, with any button and wherever it lands, and Escape take back what was planned: the click gives the name being
 typed and Escape leaves it as it was, no field opens by itself later, and what still waited is dropped. A click into a
 name's field makes the keys that name's. A name that was refused goes as you leave its field, by a click, Escape, ↑ or ↓
-after a pause, or a command that leads elsewhere: the item has its old name, and the status row says so ("“a.txt” was not
-renamed: “b.txt” is taken").
+after a pause, or a command that leads elsewhere or asks for another name (Ctrl+Shift+N: what you type next is the new
+folder's name): the item has its old name, and the status row says so ("“a.txt” was not renamed: “b.txt” is taken").
 
 ## The menus
 
@@ -585,6 +587,10 @@ Known, and small enough to live with (most are a `shortcut:` comment in the code
   second after a name was refused, its field went away or Tab found nothing next. After a click, what is typed waits
   for up to five seconds while a job that gives or makes a name still runs. The line about dropped keys can be replaced
   a moment later by what the job itself has to say.
+- Three things that must fall into one and the same frame: a press into a name's field just as a new listing moves its
+  row leaves the field, as a press beside it does; F5 in the field of an item that goes from the listing just then counts
+  as leaving the field, and what you type on is the list's; and a click into a field that is just opening overtakes the
+  letters that wait for it: they then go in where you clicked, and not in place of the name.
 - Keys that come before a folder just opened is listed choose nothing in it. Text pasted into a name's field comes when
   the clipboard's owner hands it over: behind what was typed meanwhile, and not at all if Enter or Tab ended the field
   first.
