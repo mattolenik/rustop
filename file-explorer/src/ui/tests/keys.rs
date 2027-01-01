@@ -2064,7 +2064,13 @@ mod chains {
     /// A press and its release, in two frames; frame by frame with nothing waited for.
     fn click(w: &mut Window, at: egui::Pos2, button: PointerButton) {
         if LOOSE.get() == 0 {
-            return w.click_at(at, button, NONE);
+            w.click_at(at, button, NONE);
+            // (Frames follow at once while keys are left: this click is done a second before the next one comes.)
+            if w.app.keys_left() {
+                burst(w, Vec::new());
+                w.time += 1.0;
+            }
+            return;
         }
         w.button(at, button, true, NONE);
         w.button(at, button, false, NONE);
@@ -2715,10 +2721,17 @@ mod chains {
                         _ => ("Ctrl+T and Ctrl+W", vec![key(Key::T, CTRL), key(Key::W, CTRL)]),
                     };
                     said.push(format!("{name} “{}”", m.own()));
+                    let tabs = w.app.tabs.len();
                     typed(&mut w, &mut batch, events, false);
                     // (The user sees where the keyboard is before going on.)
                     all_come(&mut w);
                     w.draw(Vec::new(), NONE);
+                    // Within a second of a field that did not come Ctrl+W is dropped, as the status row says: once more
+                    // after a pause.
+                    if w.app.tabs.len() > tabs && super::said(&w).ends_with("pause, click or press Escape") {
+                        super::ops::pause(&mut w);
+                        w.press(CTRL, Key::W);
+                    }
                 }
                 // A second without a key: a run that is dropped ends, and whoever has the keyboard has the keys.
                 46 => {
