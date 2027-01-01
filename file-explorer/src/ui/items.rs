@@ -89,6 +89,30 @@ pub fn set_single_click(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(single_click_id(), on));
 }
 
+fn by_keyboard_id() -> Id {
+    Id::unique("file-explorer used by the keyboard")
+}
+
+/// Whether a button is down in the window. Once the pointer has left it, its release may never be told: egui goes on
+/// taking the button for down until the next click.
+pub fn held(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.pointer.any_down() && i.pointer.has_pointer())
+}
+
+/// Once a frame, before and after what it draws: `chosen`: the focus or the selection was changed in it, and not by the
+/// pointer. From then on nothing lights up under a pointer that only rests there, until it moves (`lights`).
+pub fn follow_hand(ctx: &egui::Context, chosen: bool) {
+    let moved = held(ctx) || ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_released());
+    if moved || chosen {
+        ctx.data_mut(|d| d.insert_temp(by_keyboard_id(), !moved));
+    }
+}
+
+/// Whether what is under the pointer lights up in a view: for every view the one place that says so.
+pub fn lights(ctx: &egui::Context) -> bool {
+    !ctx.data(|d| d.get_temp(by_keyboard_id())).unwrap_or(false)
+}
+
 fn menu_id() -> Id {
     Id::unique("file-explorer context menu")
 }

@@ -276,3 +276,59 @@ fn a_rubber_band_that_was_cut_off_is_over() {
         assert_eq!(w.shown().1, ["b68.txt", "b69.txt"], "{way}");
     }
 }
+
+#[test]
+fn a_pointer_that_rests_lights_nothing_once_the_keys_are_used() {
+    for view in [crate::pane::View::List, crate::pane::View::Icons, crate::pane::View::Columns] {
+        let mut w = window(&format!("rests-{view:?}"));
+        w.run(Cmd::SetView(view));
+        let at = item(&mut w, "b.txt").center();
+        let lit = |w: &Window| {
+            let t = rustop_common::cur();
+            w.shapes.iter().any(|shape| matches!(shape, egui::Shape::Rect(r) if r.fill == t.surface && r.rect.contains(at) && r.rect.height() < 200.0))
+        };
+        let moved = |w: &mut Window, by: f32| (0..2).for_each(|_| w.draw(vec![Event::PointerMoved(at + vec2(by, 0.0))], NONE));
+        moved(&mut w, 0.0);
+        assert!(lit(&w), "{view:?}");
+        w.press(NONE, Key::Home);
+        assert_eq!((lit(&w), w.shown().1), (false, names(&["sub"])), "{view:?}");
+        w.draw(Vec::new(), NONE);
+        assert!(!lit(&w), "{view:?}: it rests still");
+        w.draw(vec![Event::PointerMoved(at + vec2(2.0, 0.0))], NONE);
+        w.draw(Vec::new(), NONE);
+        assert!(lit(&w), "{view:?}: it moved");
+        // By a command too.
+        w.press(CTRL, Key::A);
+        w.press(NONE, Key::Escape);
+        assert!(!lit(&w), "{view:?}");
+    }
+}
+
+#[test]
+fn the_columns_are_where_they_are_whether_the_folder_scrolls_or_not() {
+    let mut w = window("columns-stay");
+    let at = |w: &mut Window| ["Size", "Modified", "Kind"].map(|title| w.find(title).unwrap().left());
+    let short = at(&mut w);
+    for n in 0..60 {
+        fs::write(w.home.join(format!("c{n}")), "").unwrap();
+    }
+    super::ops::until(&mut w, "all are listed", |app| app.tabs.pane().entries().len() == 63);
+    w.draw(Vec::new(), NONE);
+    assert_eq!(at(&mut w), short);
+}
+
+#[test]
+fn a_button_whose_release_is_never_told_holds_up_no_other_launch() {
+    let mut w = window("pointer-gone");
+    let (to, asked) = std::sync::mpsc::channel();
+    w.app.session.asked = asked;
+    let at = beside(&mut w, "a.txt");
+    w.button(at, PointerButton::Primary, true, NONE);
+    to.send(crate::ipc::Request::Open(vec![w.home.join("sub")])).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    w.settle();
+    w.draw(Vec::new(), NONE);
+    assert_eq!(w.app.tabs.len(), 1);
+    w.draw(vec![Event::PointerGone], NONE);
+    super::ops::until(&mut w, "it is shown", |app| app.tabs.len() == 2);
+}
