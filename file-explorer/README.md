@@ -24,8 +24,8 @@ file-explorer --new-window [PATH] # a window of its own
 
 Super+Shift+F starts it in the [Rustop session](../README.md#the-rustop-session). There is one window unless you ask
 for another (Ctrl+N, or `--new-window`): a later launch hands its paths to the open window, which shows them in tabs
-and comes forward. While you type, drag something or answer a question, what was asked for waits, and the status row
-says so. At most 20 folders are opened at once. `--service` is how D-Bus starts it.
+and comes forward. While you type, drag something or answer a question, what was asked for waits; while you type, the
+status row says so. At most 20 folders are opened at once. `--service` is how D-Bus starts it.
 
 ## The window
 
@@ -72,7 +72,9 @@ in two orders: read again, each keeps what it showed until its own order is read
 
 **Thumbnails** of pictures are made here, and those of other types by the installed thumbnailers
 (`thumbnailers/` in `~/.local/share`, `/usr/share` and the other folders of `XDG_DATA_DIRS`). They are kept in the cache that all programs share. Files over 100 MB (a setting) and files
-on network mounts get none.
+on network mounts get none, and a picture over 64 MiB never gets one, whatever the setting. An SVG is drawn, for a
+thumbnail, the preview and Quick Look, by a second process of the program that may take ten seconds and a gigabyte of
+memory: one that asks for more keeps its type's icon, and Quick Look says that it can't be drawn.
 
 **Quick Look** (Space) covers the window with the selected item: a picture at the window's size, the first 256 kB of a
 text, a thumbnailer's picture of anything else, or a folder's size, which is counted as you look. ← and → go on to the
@@ -183,15 +185,29 @@ while you are in another window sends a notification. Closing the window while s
 - **A name that is taken** stops the job with a question that shows both sides and which is newer: **Replace**,
   **Skip**, **Keep both** (`name 2.ext`), or Cancel; for two folders **Merge**. "For all the rest" answers for the
   others of the same kind: merging folders does not allow replacing files. A folder never replaces a file, nor a file a
-  folder.
+  folder. If the file in the way was saved while the question stood open, Replace asks again, with what is there now.
+  A link is never put in place of the very file it leads to ("it is a link to this file itself"): the file would be
+  gone, and the link would lead to itself.
 - **Two things of one name in one job** (from two folders of a search, two trashed versions of a file, names that differ
   only in their capitals on FAT) are both kept, the second as `name 2.ext`, and nothing is asked: an answer "for all the
-  rest" was about what was there before. The status row says how many were "kept under another name".
+  rest" was about what was there before. So it is when one of the things chosen is already in the folder the others go
+  to: a job never replaces something it was itself given. The status row says how many were "kept under another name".
 - **An error** (no permission, a full disk) asks for Retry, Skip or Cancel, and names what failed: the thing itself,
   or the folder it was to go into ("“backup” can't be written to: read-only file system"). What was left out is listed
   in the job's row until you dismiss it.
 - **What is mounted in a folder** is not copied with it, and a folder with something mounted in it is not deleted.
 - Links are copied as links. Times and permissions are kept. Pipes, sockets and devices are left out and named.
+
+**A question waits for a name.** A job's question, and the one before the Trash is emptied, do not come over the window
+while you type a name or one is on its way (after Tab, or New folder): the name is given or left first, and the job's
+row says "Waiting for an answer" meanwhile. A question that has just come takes no key for a moment, and that moment
+begins again with each key. Tab goes through a question's buttons from the left: the first it reaches is the one that
+gives up. Closing the window while something runs asks over whatever question is open, and "Keep working" puts that
+one back as it was.
+
+**What the status row says of a job** is what was done: "Nothing was moved to Trash: 1 left out" when the one thing
+could not go there, "1 deleted for good" when you chose that for something whose volume has no Trash, "Nothing was
+deleted", "The Trash was not emptied".
 
 **Undo** takes back copying, moving, linking, renaming, new folders and files, moving to the Trash, restoring,
 compressing and changed permissions: the last fifty, for this window. It never deletes: what a copy made goes to the
@@ -218,7 +234,9 @@ into a folder that you choose. An archive that is damaged or asks for a password
 
 **Properties** (Alt+Enter): type, location, size (a folder's is counted while you look), dates, a link's target, what it
 opens with, a volume's space, and the owner, group and permissions. Click the permission boxes and **Apply**; of several
-items only the boxes you clicked change. The name is only shown there: F2 renames.
+items only the boxes you clicked change, and a folder is changed in the order that works: rights are given from the
+outermost in and taken away from the deepest out. Setuid, setgid and the sticky bit are not shown, and are kept as they
+are. The name is only shown there: F2 renames.
 
 ### Drag and drop
 
@@ -247,8 +265,9 @@ is gone by then (emptied, or restored by another program) it says "it is no long
 whatever has got its name there since. Things whose record is lost cannot be restored: the strip counts them, and Empty Trash
 deletes them too.
 
-What is in the Trash is not opened or changed where it is: restore it, or copy it out. A trashed folder can be looked
-into.
+What is in the Trash's list is not opened or changed where it is: restore it, or copy it out. A trashed folder can be
+looked into, and the files in it do open with their applications, which can change them there: nothing else changes
+what is in the Trash. A folder and something thrown away out of it earlier go back together in the order that works.
 
 ## Search and Recent
 
@@ -334,7 +353,11 @@ Everything here was tried on an off-screen sway, never on the live desktop. **St
 - Super+Shift+F;
 - mounting, unlocking and ejecting real volumes, with polkit's question;
 - the clipboard, and drag and drop, with Dolphin, Nautilus, Firefox and other programs, Flatpaks among them;
-- FAT, exFAT and network volumes.
+- FAT, exFAT and network volumes, and a mount that hangs;
+- opening files with real applications, the terminal, and changing a type's default application: none was ever started;
+- `make install` itself, and a folder opening in Files after it;
+- Dolphin or Nautilus reading a Trash that Files wrote, and the other way round;
+- a scaled screen, a touchpad, a mouse's side buttons, a keyboard layout without Latin letters.
 
 ## Limits
 
@@ -346,7 +369,7 @@ Left out on purpose:
   control marks or cloud status; no editor for the toolbar, the keys or the menus; no folders that unfold in the list, no
   compact or gallery view; no working as root, no ACLs, no checksums; no menu bar.
 
-Known, and small enough to live with (each is a `shortcut:` comment in the code):
+Known, and small enough to live with (most are a `shortcut:` comment in the code):
 
 *Files and operations*
 
@@ -362,7 +385,10 @@ Known, and small enough to live with (each is a `shortcut:` comment in the code)
 - On FAT and exFAT a name cannot be changed only from small letters to capitals. Where a file system cannot rename
   without replacing (NFS, some FUSE), a file that another program puts there in that same moment can be lost.
 - A merge or copy goes by path: a folder that is swapped for another, or for a link, while a question stands open has
-  the other's things copied or moved.
+  the other's things copied or moved. A file saved in the instant between Replace's last look at it and the replacing
+  is still overwritten.
+- A hostile SVG costs its ten seconds once for each size of thumbnail it is asked at, and the thumbnails behind it wait
+  that long; where an SVG thumbnailer is installed, that one is then tried, and its picture kept.
 - What the program was writing when it was killed stays under its temporary name (`.<name>.<random>.part` beside a copy,
   the like beside a settings file) and is never cleared; it can be deleted. A thumbnailer's file is cleared after an hour.
 - A trashed thing is known by its record: when that was written, and what it says. It is looked at again right before
@@ -400,6 +426,10 @@ Known, and small enough to live with (each is a `shortcut:` comment in the code)
   wait as long: the item counts of other folders, the next items in Quick Look until it is opened again, the Trash's
   count and Empty Trash if a volume's Trash is there, the bookmarks and templates, and what search results and Recent
   hear of later jobs. Sixteen such folders asked for at once keep the next from being read.
+- Keys typed for a name whose field then does not come (its item is gone, or the folder was left) are dropped, and the
+  status row says so: they are never taken for commands, nor for another name.
+- A folder that does not answer is waited for, or its mount is taken away (`umount -l`, as root) and the folder read
+  again with F5.
 - Keys that come before a folder just opened is listed choose nothing in it. Text pasted into a name's field comes when
   the clipboard's owner hands it over: behind what was typed meanwhile, and not at all if Enter or Tab ended the field
   first.
