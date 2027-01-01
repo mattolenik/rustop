@@ -293,6 +293,28 @@ fn a_merged_move_goes_back() {
 }
 
 #[test]
+fn a_folder_that_an_undo_makes_anew_is_as_closed_as_it_was() {
+    let t = Dir::new("merge-modes");
+    let (from, to) = (t.folder("src/keys"), t.folder("dst/keys"));
+    t.file("src/keys/id", "secret");
+    t.file("src/keys/sub/deep/more", "secret");
+    t.folder("dst/keys/sub/deep");
+    for (folder, mode) in [("", 0o700), ("sub", 0o750), ("sub/deep", 0o1711)] {
+        chmod(&from.join(folder), mode);
+    }
+    let before = tree(&from);
+    let (done, _) = t.asked(Op::Move(vec![(from.clone(), to.clone())]), &[(Replace, true)]);
+    assert!(!there(&from));
+    t.run(done.inverse.unwrap());
+    assert_eq!(tree(&from), before);
+    // Of a folder that is gone otherwise nobody knows who could look into it: only the user can, then.
+    let Some(Op::Restore(items)) = t.run(Op::Trash(vec![from.join("sub/deep/more")])).inverse else { panic!() };
+    fs::remove_dir_all(&from).unwrap();
+    t.run(Op::Restore(items));
+    assert_eq!(["", "sub", "sub/deep"].map(|folder| from.join(folder).metadata().unwrap().mode() & 0o7777), [0o700; 3]);
+}
+
+#[test]
 fn a_move_and_a_restore_make_the_folder_they_go_to() {
     let t = Dir::new("parents");
     let a = t.file("a", "a");
@@ -837,6 +859,22 @@ fn what_has_no_trash_is_asked_about() {
     let here = t.file("here", "h");
     let (done, _) = t.asked(Op::Trash(vec![here, far.file("c", "c")]), &[(Skip, false)]);
     assert_eq!((done.did, done.deleted, done.skipped.len()), (1, 0, 1));
+}
+
+#[test]
+fn a_deletion_in_place_of_the_trash_that_is_cancelled_half_way_is_said() {
+    let Some(far) = elsewhere("half-gone") else { return };
+    let t = Dir::new("half-gone");
+    for name in ["a", "b", "c"] {
+        far.file(Path::new("big").join(name), "");
+    }
+    let big = far.path("big");
+    // Waits: one for the folder, three to look through it, and then one before each that is deleted.
+    for (waits, left, said) in [(3, 3, vec![]), (4, 3, vec![]), (5, 2, vec![(big.clone(), trash::IN_PART.to_string())])] {
+        let script = Script { answers: RefCell::new([(Delete, false)].into()), waits: Cell::new(Some(waits)), ..Script::default() };
+        let done = run(Op::Trash(vec![big.clone()]), &t.1, &script);
+        assert_eq!((done.cancelled, done.deleted, names(&big).len(), done.skipped), (true, 0, left, said), "{waits}");
+    }
 }
 
 #[test]

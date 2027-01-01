@@ -23,6 +23,9 @@ pub use run::run;
 pub enum Op {
     Copy(Vec<(PathBuf, PathBuf)>),
     Move(Vec<(PathBuf, PathBuf)>),
+    /// What undoes a move that merged folders: with the mode of each that went once it was empty, which it gets again
+    /// when it is made anew for what goes back into it.
+    MoveBack { pairs: Vec<(PathBuf, PathBuf)>, modes: Vec<(PathBuf, u32)> },
     /// (what the link leads to, the link's own path).
     Link(Vec<(PathBuf, PathBuf)>),
     Trash(Vec<PathBuf>),
@@ -72,7 +75,7 @@ impl Op {
     fn words(&self) -> (&'static str, &'static str, String) {
         match self {
             Op::Copy(pairs) => ("Copying", "Copied", counted(pairs.iter().map(|(from, _)| from))),
-            Op::Move(pairs) => match &pairs[..] {
+            Op::Move(pairs) | Op::MoveBack { pairs, .. } => match &pairs[..] {
                 [(from, to)] if from.parent() == to.parent() => ("Renaming", "Renamed", counted([from].into_iter())),
                 _ => ("Moving", "Moved", counted(pairs.iter().map(|(from, _)| from))),
             },
@@ -101,7 +104,7 @@ impl Op {
     /// nothing tells of the change. (Of a rename of several only what undoes it says where each went.)
     pub fn takes(&self) -> Vec<(PathBuf, Option<PathBuf>)> {
         match self {
-            Op::Move(pairs) => pairs.iter().map(|(from, to)| (from.clone(), Some(to.clone()))).collect(),
+            Op::Move(pairs) | Op::MoveBack { pairs, .. } => pairs.iter().map(|(from, to)| (from.clone(), Some(to.clone()))).collect(),
             Op::Trash(paths) | Op::Delete(paths) => paths.iter().map(|path| (path.clone(), None)).collect(),
             _ => Vec::new(),
         }
@@ -112,7 +115,7 @@ impl Op {
     pub fn needs(&self) -> Vec<&Path> {
         match self {
             Op::Copy(pairs) => pairs.iter().map(|(from, _)| from.as_path()).collect(),
-            Op::Move(pairs) => pairs.iter().filter(|(from, to)| from.parent() != to.parent()).map(|(from, _)| from.as_path()).collect(),
+            Op::Move(pairs) | Op::MoveBack { pairs, .. } => pairs.iter().filter(|(from, to)| from.parent() != to.parent()).map(|(from, _)| from.as_path()).collect(),
             Op::Restore(items) | Op::CopyOut(items) => items.iter().map(|item| item.file.as_path()).collect(),
             Op::Compress { sources, .. } => sources.iter().map(PathBuf::as_path).collect(),
             _ => Vec::new(),

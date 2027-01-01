@@ -333,7 +333,7 @@ impl App {
                 // What it made can have the path that another had: it is told of only as what went there.
                 touched.extend(went(back));
             } else {
-                if let Some(Op::Move(back)) = &done.inverse {
+                if let Some(Op::Move(back) | Op::MoveBack { pairs: back, .. }) = &done.inverse {
                     touched.extend(back.iter().map(|(now, was)| (was.clone(), Some(now.clone()))));
                 }
                 touched.extend(done.made.iter().map(|path| (path.clone(), None)));
@@ -502,8 +502,12 @@ fn news(row: &Row, done: &Done, given_up: bool) -> Option<String> {
     if done.deleted > 0 {
         text += &format!(" · {} deleted for good", count(done.deleted));
     }
-    if !done.skipped.is_empty() {
-        text += &format!(" · {} left out", count(done.skipped.len()));
+    let in_part = done.skipped.iter().filter(|(_, why)| why == trash::IN_PART).count();
+    if in_part > 0 {
+        text += &format!(" · {} deleted for good in part", count(in_part));
+    }
+    if done.skipped.len() > in_part {
+        text += &format!(" · {} left out", count(done.skipped.len() - in_part));
     }
     Some(text)
 }
@@ -564,11 +568,11 @@ impl Row {
     /// The row of `op`, which `start` runs as a job.
     fn of(op: Op, whose: Whose, again: Option<(Op, usize)>, start: impl FnOnce(Op) -> Job) -> Row {
         let (past, undone, trashes) = (op.past(), op.undone(), matches!(op, Op::Trash(_)));
-        let each = matches!(op, Op::Copy(_) | Op::Move(_) | Op::Link(_) | Op::Restore(_) | Op::CopyOut(_));
+        let each = matches!(op, Op::Copy(_) | Op::Move(_) | Op::MoveBack { .. } | Op::Link(_) | Op::Restore(_) | Op::CopyOut(_));
         let makes = each || matches!(op, Op::Compress { .. } | Op::Extract { .. });
         let counts = matches!(op, Op::Trash(_) | Op::Delete(_) | Op::DeleteTrashed(_) | Op::EmptyTrash(_) | Op::Chmod(_));
         let into = match &op {
-            Op::Copy(pairs) | Op::Move(pairs) | Op::Link(pairs) => pairs.first().filter(|(from, to)| from.parent() != to.parent()).and_then(|(_, to)| to.parent()).map(shown),
+            Op::Copy(pairs) | Op::Move(pairs) | Op::MoveBack { pairs, .. } | Op::Link(pairs) => pairs.first().filter(|(from, to)| from.parent() != to.parent()).and_then(|(_, to)| to.parent()).map(shown),
             Op::CopyOut(items) => items.first().and_then(|item| item.original.parent()).map(shown),
             _ => None,
         };
@@ -841,6 +845,9 @@ mod tests {
         assert_eq!(say(Op::NewFolder("/nonexistent/New folder".into()), Done { refused: Some("“New folder” can't be made: permission denied".into()), ..Done::default() }), "“New folder” can't be made: permission denied");
         // Cancelled, and what an undo could not do.
         assert_eq!(say(trash(&three), Done { did: 1, cancelled: true, ..Done::default() }), "Moving 3 items to Trash was cancelled");
+        let in_part = vec![(PathBuf::from("/nonexistent/a"), trash::IN_PART.to_string())];
+        assert_eq!(say(trash(&one), Done { cancelled: true, skipped: in_part.clone(), ..Done::default() }), "Moving “a” to Trash was cancelled · 1 deleted for good in part");
+        assert_eq!(say(trash(&three), Done { did: 1, cancelled: true, skipped: [in_part, left_out(1)].concat(), ..Done::default() }), "Moving 3 items to Trash was cancelled · 1 deleted for good in part · 1 left out");
         let undo = |op: Op, done: Done| said(op, Whose::Undo, done).unwrap_or_default();
         assert_eq!(undo(trash(&one), Done { did: 1, ..Done::default() }), "Undo: Moved “a” to Trash");
         assert_eq!(undo(trash(&one), Done { skipped: left_out(1), ..Done::default() }), "Undo could not move “a” to Trash: permission denied");

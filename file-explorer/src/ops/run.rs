@@ -18,7 +18,7 @@ use crate::{archive, names, rename, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
-    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), own: HashSet::new(), own_at: HashSet::new(), made: HashSet::new(), parents: HashSet::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None, taken: None };
+    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), own: HashSet::new(), own_at: HashSet::new(), made: HashSet::new(), parents: HashSet::new(), emptied: Vec::new(), anew: Vec::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None, taken: None };
     // The window lets no such job begin beside one of its own (`App::must_wait`); this is for those of another window.
     let (needs, deletes) = (op.needs(), op.deletes());
     let busy = trash::busy(&env.trash.home, if deletes.is_empty() { &needs } else { &deletes }, !deletes.is_empty());
@@ -28,6 +28,7 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
         return run.done;
     };
     let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();
+    let (op, modes) = if let Op::MoveBack { pairs, modes } = op { (Op::Move(pairs), modes) } else { (op, Vec::new()) };
     match op {
         Op::Copy(pairs) => {
             run.transfer(How::Copy, pairs, |_| None);
@@ -45,8 +46,15 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
             run.transfer(How::Move, pairs, |_| None);
             // The last first: names shifted along (b to c, then a to b) go back without one in the other's way.
             let back: Vec<_> = std::mem::take(&mut run.fresh).into_iter().rev().map(|(from, to)| (to, from)).collect();
-            run.done.inverse = (!back.is_empty()).then_some(Op::Move(back));
+            let merged = std::mem::take(&mut run.emptied);
+            run.done.inverse = (!back.is_empty()).then_some(if merged.is_empty() { Op::Move(back) } else { Op::MoveBack { pairs: back, modes: merged } });
+            // Only now that all is in them, and the deepest first: a mode can keep the job itself out.
+            let modes: HashMap<PathBuf, u32> = modes.into_iter().collect();
+            for folder in run.anew.iter().rev() {
+                modes.get(folder).map(|mode| chmod(folder, *mode));
+            }
         }
+        Op::MoveBack { .. } => {} // a move by now
         Op::Rename(pairs) => run.rename(pairs),
         Op::Restore(mut items) => {
             // The shallowest first: a folder goes back before what was thrown away out of it, which then goes into it,
@@ -272,6 +280,10 @@ struct Run<'a> {
     /// The folders this job made for something to go into, its own being gone (`trash::with_parents`). A folder that
     /// then comes to one of them by its name goes into it, and nothing is asked: it is no folder of the user's.
     parents: HashSet<(u64, u64)>,
+    /// The folders that a merge took away once they were empty, with the mode each had: for what undoes it.
+    emptied: Vec<(PathBuf, u32)>,
+    /// Those of `parents` by their paths, one in another after that one.
+    anew: Vec<PathBuf>,
     /// How many folders that this job made the work is in.
     inside: u32,
     /// Whether everything so far got to its place.
@@ -586,6 +598,7 @@ impl Run<'_> {
                         let missing: Vec<&Path> = to.ancestors().skip(1).take_while(|folder| folder.symlink_metadata().is_err()).collect();
                         trash::with_parents(&to, || self.put(from, &meta, &to, way == Way::Over))?;
                         self.parents.extend(missing.iter().filter_map(|folder| folder.symlink_metadata().ok()).map(|made| id(&made)));
+                        self.anew.extend(missing.iter().rev().map(|folder| folder.to_path_buf()));
                         Ok(())
                     }
                     _ => self.put(from, &meta, &to, way == Way::Over),
@@ -809,8 +822,9 @@ impl Run<'_> {
         }
         let (names, mount) = (copy::names_in(from)?, trash::mount_at(from)?);
         self.children(from, to, &names, mount);
-        if self.how == How::Move && !self.done.cancelled && self.held_still().is_ok() {
-            let _ = fs::remove_dir(from); // what was skipped stays in it
+        // (What was skipped stays in it, and so does the folder.)
+        if self.how == How::Move && !self.done.cancelled && self.held_still().is_ok() && fs::remove_dir(from).is_ok() {
+            self.emptied.push((from.into(), meta.mode() & 0o7777));
         }
         Ok(())
     }
@@ -867,7 +881,14 @@ impl Run<'_> {
             // Never copied to a trash elsewhere: the user says whether it goes for good. Not what has
             // something mounted in it (`ResourceBusy`): that fails like anything else.
             Err(e) if e.kind() == ErrorKind::CrossesDevices => match run.ask(Question::NoTrash { path: path.clone() }) {
-                Answer::Delete => trash::delete(path, &mut |at| run.step(at)).map(|()| run.done.deleted += 1),
+                Answer::Delete => match trash::delete(path, &mut |at| run.step(at)) {
+                    // Stopped half-way: what is gone is neither here nor in the Trash, where it will be looked for.
+                    Err(e) if e.kind() == ErrorKind::Interrupted && e.to_string() == trash::IN_PART => {
+                        run.skip(path, e.to_string());
+                        Ok(())
+                    }
+                    deleted => deleted.map(|()| run.done.deleted += 1),
+                },
                 Answer::Cancel => Ok(()),
                 _ => {
                     run.skip(path, "its file system has no Trash".into());
