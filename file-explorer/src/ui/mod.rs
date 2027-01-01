@@ -99,6 +99,8 @@ pub struct App {
     wheel: f32,
     /// The location of the pane with the focus, while it is a text field.
     location: Option<PathField>,
+    /// The path that Tab asked to have completed, and when, until its answer comes.
+    completing: Option<(String, Instant)>,
     /// What a crumb's menu shows.
     inside: Option<toolbar::FoldersIn>,
     sidebar: sidebar::Sidebar,
@@ -298,7 +300,7 @@ impl App {
         });
         let icons = textures::Icons::new(requests.clone(), Thumbs::new(ctx.clone(), cache.clone(), &settings));
         let trash_home = trash::Roots::of(&roots).home;
-        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, keys: Default::default(), quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, menu_for: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default() };
+        let mut app = App { ctx, roots, settings, tabs, panes: Vec::new(), icons, requests, replies, described: HashSet::new(), wheel: 0.0, location: None, completing: None, inside: None, sidebar: Default::default(), preview: Default::default(), saved: state.clone(), state, saver, said: None, watcher, changed, keys: Default::default(), quick: None, field: Default::default(), searches: Default::default(), devices, news: NEWS, jobs: Vec::new(), undo: Vec::new(), redo: Vec::new(), sheet: None, closing: false, to_rename: None, templates: Vec::new(), menus: false, sheet_opened: (0, 0.0), offers_undo: false, pasteable: false, texts_asked: 0, field_paste: None, trash_home, trash_count: 0, packs: None, menu_for: None, session: session::Session::new(), cache, settings_saver, saves, unsaved: None, views, views_saver, close_asked: false, opening: open::Opening::new(), drags: Default::default() };
         app.ask(Req::Sidebar); // first: a folder can take long
         app.ask(Req::InTrash);
         let starting: Vec<PathBuf> = app.tabs.panes_mut().filter(|pane| pane.starting).filter_map(|pane| pane.place().folder().map(Path::to_owned)).collect();
@@ -349,7 +351,10 @@ impl App {
                 let from = self.tabs.pane().place().base().unwrap_or(&self.roots.home).to_owned();
                 self.ask(Req::Find { text, from });
             }
-            Cmd::Complete(text) => self.ask(Req::Complete(text)),
+            Cmd::Complete(text) => {
+                self.completing = Some((text.clone(), Instant::now()));
+                self.ask(Req::Complete(text));
+            }
             Cmd::ListFolders(folder) => self.ask(Req::Folders(folder)),
             // Columns are of folders.
             Cmd::SetView(View::Columns) if self.tabs.pane().place().folder().is_none() => {}
@@ -756,6 +761,23 @@ impl App {
         }
     }
 
+    /// A path that Tab was to complete and that gives no answer, under a mount that hangs: its field says so. The
+    /// answer is when that is due, if it is waited for.
+    fn completion_due(&mut self) -> Option<Duration> {
+        let (text, since) = self.completing.as_ref()?;
+        // Typed on, or given up: nobody waits for it.
+        let path = self.location.as_mut().filter(|path| path.text == *text);
+        let left = SILENT.checked_sub(since.elapsed());
+        if let (Some(path), None) = (path, left) {
+            path.error = Some(format!("“{}” does not answer", names::plain(text)));
+        }
+        let waited_for = self.location.as_ref().is_some_and(|path| path.text == *text);
+        if !waited_for || left.is_none() {
+            self.completing = None;
+        }
+        left.filter(|_| waited_for)
+    }
+
     /// `select`: all of it, as its field is drawn; else the caret is at its end.
     fn edit_location(&mut self, text: String, select: bool) {
         toolbar::select_location(&self.ctx, select);
@@ -779,6 +801,7 @@ impl App {
                 }
                 Reply::Icon(key, image) => self.icons.loaded(&self.ctx, &key, image),
                 Reply::Completed(text, full, candidates) => {
+                    self.completing.take_if(|(asked, _)| *asked == text);
                     if let Some(path) = &mut self.location {
                         path.completed(&self.ctx, &text, full, candidates);
                     }
@@ -810,6 +833,9 @@ impl App {
                 Reply::ToEmpty(items) => self.empty_trash(items),
                 Reply::Shown(request, found) => self.looked_at(request, found),
                 Reply::Landing(from, to, met) => self.landed(from, to, met),
+                Reply::Types(files, types) => self.types_found(files, types),
+                Reply::Space(path, space) => self.devices.measured(path, space),
+                Reply::AreFolders(folders) => self.ask(Req::Bookmarks(Edit::AddFolders(folders))),
             }
         }
         self.searched();
@@ -1253,8 +1279,9 @@ impl App {
         self.remember();
         self.leave_given_names();
         // Until it can be said that one does not answer.
+        let waits = self.name_due().into_iter().chain(self.types_due()).chain(self.completion_due()).min();
         let silent = self.tabs.shown().panes.iter().flat_map(Pane::all).filter(|pane| pane.asks()).filter_map(|pane| SILENT.checked_sub(pane.waited()));
-        if let Some(left) = silent.chain(self.name_due()).min() {
+        if let Some(left) = silent.chain(waits).min() {
             self.ctx.request_repaint_after(left);
         }
         self.names_frame_ends();

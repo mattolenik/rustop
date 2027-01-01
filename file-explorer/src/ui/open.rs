@@ -1,19 +1,21 @@
 //! Opening: files with their applications, the terminal, and what the desktop's dialogs are for: another
 //! application, a folder to copy or move to, an e-mail, a print. Each runs on a thread of its own: a dialog waits
-//! for a person, and an application that does not start for seconds.
+//! for a person, and an application that does not start for seconds. What type a file is, is looked at before that
+//! and apart (`Req::Types`): on a mount that hangs it is never known, which the status row then says.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, TextureHandle, TextureOptions};
 use rustop_common::icons;
 
 use super::act::counted;
 use super::sheets::{Confirm, Sheet, Then};
-use super::{App, FAILED};
+use super::{App, FAILED, SILENT};
 use crate::apps::{self, Apps};
 use crate::entry::{Entry, Kind};
 use crate::mime;
@@ -21,6 +23,7 @@ use crate::ops::Op;
 use crate::place::Place;
 use crate::portal;
 use crate::request;
+use crate::worker::Req;
 
 /// More files than this are opened only once it is asked.
 const MANY: usize = 10;
@@ -131,6 +134,26 @@ enum Told {
     NotSet(u64, String),
 }
 
+/// What is done with files once the type of each is known.
+#[derive(Clone, Copy, PartialEq)]
+enum Typed {
+    /// They are opened with their applications.
+    Open,
+    /// Their applications are offered in the menu with this number.
+    Offer(u64),
+    /// What they open with is told to the sheet with this number.
+    OpensWith(u64),
+}
+
+/// Files whose types are being looked at.
+pub(super) struct Typing {
+    files: Vec<PathBuf>,
+    then: Typed,
+    pub(super) since: Instant,
+    /// The status row has said that they give no answer.
+    told: bool,
+}
+
 pub struct Opening {
     pub(super) desktop: Desktop,
     tell: Sender<Told>,
@@ -142,6 +165,8 @@ pub struct Opening {
     /// threads look at it too, and one that looks for an earlier menu's stops.
     pub offered: Option<Vec<Choice>>,
     menu: Arc<AtomicU64>,
+    /// The files whose types the worker was asked for, each with what is then done with them.
+    pub(super) typing: Vec<Typing>,
 }
 
 impl Opening {
@@ -149,7 +174,7 @@ impl Opening {
     pub fn new() -> Opening {
         let (tell, told) = channel();
         let desktop = Desktop { ask: Arc::new(|_| Err("The desktop is not in use".into())), apps_for: |_| Apps::default(), look_up: |_| None };
-        Opening { desktop, tell, told, open: HashSet::new(), offered: None, menu: Default::default() }
+        Opening { desktop, tell, told, open: HashSet::new(), offered: None, menu: Default::default(), typing: Vec::new() }
     }
 
     /// From now on the desktop is the session's.
@@ -164,13 +189,16 @@ impl Opening {
     }
 }
 
+/// The files with their types, as the worker found them (`mime::to_open`).
+type Types = Vec<(PathBuf, Result<String, String>)>;
+
 /// Starts the default application of each file's type, each application once with all its files. The answer is the
 /// files that have none, or one that is not there. What went wrong is told, and keeps none of the others from opening.
-fn open_all(desktop: &Desktop, files: Vec<PathBuf>, tell: &dyn Fn(Told)) -> Vec<PathBuf> {
+fn open_all(desktop: &Desktop, files: Types, tell: &dyn Fn(Told)) -> Vec<PathBuf> {
     let mut defaults: HashMap<String, Option<String>> = HashMap::new();
     let (mut launches, mut undecided): (Vec<(String, Vec<PathBuf>)>, Vec<PathBuf>) = Default::default();
-    for file in files {
-        let mime = match mime::to_open(&file) {
+    for (file, mime) in files {
+        let mime = match mime {
             Ok(mime) => mime,
             Err(e) => {
                 tell(Told::Failed(e));
@@ -196,16 +224,17 @@ fn open_all(desktop: &Desktop, files: Vec<PathBuf>, tell: &dyn Fn(Told)) -> Vec<
     undecided
 }
 
-/// The applications that open all of these, the default of the first one's type first. None once it is no longer `wanted`.
-pub(super) fn choices(desktop: &Desktop, ctx: &egui::Context, files: &[PathBuf], wanted: impl Fn() -> bool) -> Option<Vec<Choice>> {
-    let mut types: HashSet<String> = HashSet::new();
+/// The applications that open all files of these types, the default of the first one's type first. None once it is
+/// no longer `wanted`.
+pub(super) fn choices(desktop: &Desktop, ctx: &egui::Context, of: &[Result<String, String>], wanted: impl Fn() -> bool) -> Option<Vec<Choice>> {
+    let mut types: HashSet<&String> = HashSet::new();
     let mut common: Option<Vec<String>> = None;
-    for file in files {
+    for mime in of {
         if !wanted() {
             return None;
         }
-        let Some(mime) = mime::to_open(file).ok().filter(|mime| !types.contains(mime)) else { continue };
-        let apps = (desktop.apps_for)(&mime);
+        let Some(mime) = mime.as_ref().ok().filter(|mime| !types.contains(mime)) else { continue };
+        let apps = (desktop.apps_for)(mime);
         types.insert(mime);
         let mut ids: Vec<String> = apps.default.into_iter().chain(apps.others).collect();
         if let Some(mut before) = common.take() {
@@ -235,9 +264,9 @@ fn named(desktop: &Desktop, ctx: &egui::Context, ids: Vec<String>) -> Vec<Choice
 }
 
 /// The one type of all these files, by which they open: None if they are of several, or one cannot be opened at all.
-fn one_type(files: &[PathBuf]) -> Option<String> {
-    let mime = mime::to_open(files.first()?).ok()?;
-    files[1..].iter().all(|file| mime::to_open(file).as_ref() == Ok(&mime)).then_some(mime)
+fn one_type(types: &[Result<String, String>]) -> Option<String> {
+    let mime = types.first()?.clone().ok()?;
+    types[1..].iter().all(|other| other.as_ref() == Ok(&mime)).then_some(mime)
 }
 
 /// The applications for a type, its default first: None if there is none at all.
@@ -272,8 +301,70 @@ impl App {
         });
     }
 
+    /// Has the worker look what type each of these files is, after which `then` is done with them. Asked a second
+    /// time while that is looked at, they are not looked at twice, and opened once: on a mount that hangs every press
+    /// would be another thread that never ends.
+    fn type_files(&mut self, files: Vec<PathBuf>, then: Typed) {
+        let typing = &mut self.opening.typing;
+        // One menu at a time: what the one before was of is no longer waited for.
+        if let Typed::Offer(_) = then {
+            typing.retain(|other| !matches!(other.then, Typed::Offer(_)) || other.files == files);
+        }
+        let kind = std::mem::discriminant(&then);
+        let asked = typing.iter().position(|other| other.files == files && std::mem::discriminant(&other.then) == kind);
+        if let Some(asked) = asked.filter(|&i| typing[i].since.elapsed() < SILENT) {
+            return typing[asked].then = then;
+        }
+        // (Long ago: it is asked again, and the worker decides whether that is another thread.)
+        asked.map(|i| typing.remove(i));
+        typing.push(Typing { files: files.clone(), then, since: Instant::now(), told: false });
+        self.ask(Req::Types(files));
+    }
+
+    /// The worker's answer: what was to be done with these files is done, on a thread of its own.
+    pub(super) fn types_found(&mut self, files: Vec<PathBuf>, types: Vec<Result<String, String>>) {
+        let (done, rest) = std::mem::take(&mut self.opening.typing).into_iter().partition(|typing| typing.files == files);
+        self.opening.typing = rest;
+        let done: Vec<Typing> = done;
+        for Typing { then, .. } in done {
+            let (ctx, types) = (self.ctx.clone(), types.clone());
+            match then {
+                Typed::Open => {
+                    let files: Types = files.iter().cloned().zip(types).collect();
+                    self.aside(move |desktop, tell| {
+                        let undecided = open_all(desktop, files, tell);
+                        if !undecided.is_empty() {
+                            tell(Told::Undecided(undecided));
+                        }
+                    });
+                }
+                Typed::Offer(menu) => {
+                    let now = self.opening.menu.clone();
+                    self.aside(move |desktop, tell| {
+                        if let Some(choices) = choices(desktop, &ctx, &types, || now.load(Ordering::Relaxed) == menu) {
+                            tell(Told::Offered(menu, choices));
+                        }
+                    });
+                }
+                Typed::OpensWith(sheet) => self.aside(move |desktop, tell| tell(Told::OpensWith(sheet, one_type(&types).and_then(|mime| opens_with(desktop, &ctx, mime))))),
+            }
+        }
+    }
+
+    /// When it is to be said that files whose types are looked at give no answer.
+    pub(super) fn types_due(&self) -> Option<Duration> {
+        self.opening.typing.iter().filter(|typing| !typing.told).map(|typing| SILENT.saturating_sub(typing.since.elapsed())).min()
+    }
+
     /// Takes what the threads have to say.
     pub(super) fn hear_opening(&mut self) {
+        // What was to be opened, or have its menu, and is on a mount that hangs.
+        let mut silent = self.opening.typing.iter_mut().filter(|typing| !typing.told && typing.since.elapsed() >= SILENT).peekable();
+        if let Some(line) = silent.peek().map(|typing| format!("{} does not answer", counted(&typing.files))) {
+            silent.for_each(|typing| typing.told = true);
+            self.say(line);
+            self.news = FAILED;
+        }
         while let Ok(told) = self.opening.told.try_recv() {
             match told {
                 Told::Failed(error) => {
@@ -356,12 +447,7 @@ impl App {
     pub(super) fn open_now(&mut self, files: Vec<PathBuf>, how: How) {
         match how {
             How::Choose => self.choose_app(files),
-            How::Default => self.aside(move |desktop, tell| {
-                let undecided = open_all(desktop, files, tell);
-                if !undecided.is_empty() {
-                    tell(Told::Undecided(undecided));
-                }
-            }),
+            How::Default => self.type_files(files, Typed::Open),
             How::With(app) => self.aside(move |desktop, tell| {
                 if let Err(e) = (desktop.ask)(Ask::Launch(app, files)) {
                     tell(Told::Failed(e));
@@ -397,21 +483,16 @@ impl App {
         self.opening.offered = None;
         // (What is not opened where it lies has no such menu.)
         let files = if self.shut() { Vec::new() } else { self.tabs.pane().selected_paths() };
-        let (now, ctx) = (self.opening.menu.clone(), self.ctx.clone());
+        // shortcut: the type of every file selected is looked at, also after the menu is closed or when the first has no application; have the worker stop at either if menus of tens of thousands of files are felt.
         if !files.is_empty() {
-            self.aside(move |desktop, tell| {
-                if let Some(choices) = choices(desktop, &ctx, &files, || now.load(Ordering::Relaxed) == menu) {
-                    tell(Told::Offered(menu, choices));
-                }
-            });
+            self.type_files(files, Typed::Offer(menu));
         }
     }
 
     /// Finds out what these open with, for the Properties sheet that was opened last.
     // shortcut: it looks at every file also after the sheet is closed; have it hear of that if tens of thousands are ever asked about.
     pub(super) fn look_up_opens_with(&mut self, files: Vec<PathBuf>) {
-        let (sheet, ctx) = (self.sheet_opened.0, self.ctx.clone());
-        self.aside(move |desktop, tell| tell(Told::OpensWith(sheet, one_type(&files).and_then(|mime| opens_with(desktop, &ctx, mime)))));
+        self.type_files(files, Typed::OpensWith(self.sheet_opened.0));
     }
 
     /// Makes an application the one that a type opens with, and tells the sheet what the type opens with then.

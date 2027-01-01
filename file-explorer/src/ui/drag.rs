@@ -19,7 +19,7 @@ use crate::dnd::{self, Decision, Dnd, DndAction, Drop, DropId, Event};
 use crate::ops::{self, Op};
 use crate::place::Place;
 use crate::trash::{self, Item};
-use crate::worker::{Edit, Landing, Req};
+use crate::worker::{Landing, Req};
 
 /// How far a press on an item moves before it is a drag, in points.
 const START: f32 = 6.0;
@@ -686,7 +686,8 @@ impl App {
             }
             Does::Trash => self.trash_these(paths),
             Does::Bookmark => {
-                self.ask(Req::Bookmarks(Edit::AddFolders(paths)));
+                // Those of them that are folders: looked at apart, where a mount that hangs holds up nothing else.
+                self.ask(Req::AreFolders(paths));
                 return self.finish_drop(id, Some(told));
             }
             Does::Ask(_) => 0,

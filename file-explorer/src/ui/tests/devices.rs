@@ -102,7 +102,42 @@ fn a_burst_of_changes_is_one_look() {
     };
     look(&changes, snapshot, |news| tell.send(news).unwrap());
     let found: Vec<usize> = told.try_iter().map(|news| if let News::There(volumes) = news { volumes.len() } else { panic!("something else") }).collect();
-    assert_eq!(found, [1, 0]);
+    assert_eq!((found, looks.into_inner()), (vec![1], 2), "a look that fails leaves the volumes as they were known");
+}
+
+#[test]
+fn a_look_that_fails_is_made_again_and_not_for_ever() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // What UDisks2 answers to each look, None where it takes too long; after the last nothing changes any more.
+    let looked = |answers: &[Option<usize>]| {
+        let (changed, changes) = channel();
+        let (tell, told) = channel();
+        changed.send(()).unwrap(); // a stick is plugged in
+        let (looks, changed) = (AtomicUsize::new(0), std::cell::RefCell::new(Some(changed)));
+        let snapshot = || {
+            let nth = looks.fetch_add(1, Ordering::Relaxed);
+            if nth + 1 >= answers.len() {
+                changed.borrow_mut().take();
+            }
+            answers.get(nth).copied().flatten().map(|volumes| (0..volumes).map(|n| volume(&n.to_string(), None)).collect()).ok_or_else(|| "UDisks2 did not answer".to_string())
+        };
+        look(&changes, snapshot, |news| tell.send(news).unwrap());
+        let found: Vec<usize> = told.try_iter().map(|news| if let News::There(volumes) = news { volumes.len() } else { panic!("something else") }).collect();
+        (found, looks.into_inner())
+    };
+    // It takes too long twice: the volumes stay as they were known, and are looked at again without anything changing.
+    assert_eq!(looked(&[Some(1), None, None, Some(2)]), (vec![1, 2], 4));
+    assert_eq!(looked(&[None, None, Some(2)]), (vec![2], 3));
+    // It never answers: after four looks it waits for the next change.
+    static LOOKS: AtomicUsize = AtomicUsize::new(0);
+    let (changed, changes) = channel::<()>();
+    let never = std::thread::spawn(move || {
+        look(&changes, || Err(format!("the {}th time", LOOKS.fetch_add(1, Ordering::Relaxed))), |_| panic!("nothing was found"));
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((LOOKS.load(Ordering::Relaxed), never.is_finished()), (4, false));
+    drop(changed);
+    never.join().unwrap();
 }
 
 #[test]
@@ -319,6 +354,8 @@ fn the_free_space_follows_the_place() {
         w.wait(|app| app.devices.asking.is_empty());
         w.app.devices.text(w.app.tabs.pane())
     };
+    // (The sidebar is read as the window opens, and its answer has the space asked for once more.)
+    w.wait(|app| !app.sidebar.listed.places.is_empty());
     assert!(text(&mut w).unwrap().ends_with(" free"));
     let first = w.app.devices.asked.clone().unwrap();
     text(&mut w);

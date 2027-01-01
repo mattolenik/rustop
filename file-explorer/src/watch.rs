@@ -1,4 +1,5 @@
-//! inotify on the folders shown: one thread and one descriptor for all of them.
+//! inotify on the folders shown: one thread and one descriptor for all of them. Only asking the kernel for a watch
+//! names a path, which can be on a mount that hangs: that is done apart, a thread a path.
 
 use std::collections::HashMap;
 use std::ffi::CString;
@@ -6,8 +7,11 @@ use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+use crate::ui::SILENT;
+use crate::worker::{Apart, Req};
 
 /// A folder is reported at most this often.
 const EVERY: Duration = Duration::from_millis(200);
@@ -24,44 +28,101 @@ struct Asked {
     /// How often that was asked, and the last of them that is in place.
     count: u64,
     in_place: u64,
+    /// The paths whose watch is being asked for, and since when.
+    asking: HashMap<PathBuf, Instant>,
+    /// The watches that were given since the thread last looked: a path, and its number or what is less than 0.
+    given: Vec<(PathBuf, i32)>,
+    /// The watcher is gone.
+    gone: bool,
 }
 
 type Wanted = Arc<Mutex<Asked>>;
+
+fn locked(wanted: &Wanted) -> MutexGuard<'_, Asked> {
+    wanted.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Asks the kernel to watch a folder: its number with this descriptor, or what is less than 0. On a mount that hangs
+/// it never answers.
+fn add_watch(fd: i32, path: &Path) -> i32 {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else { return -1 };
+    // SAFETY: `path` is a NUL-terminated string that lives through the call.
+    unsafe { libc::inotify_add_watch(fd, path.as_ptr(), CHANGES | libc::IN_ONLYDIR) }
+}
 
 // shortcut: a folder whose parent is renamed or moved is not told (inotify says so only of the folder itself), nor one
 // deleted while something holds it open, nor a change in the instant between a listing and the watch being in place;
 // Reload reads again, and `set` then finds the folder that is at the path now.
 pub struct Watcher {
     wanted: Wanted,
-    /// Wakes the thread, and ends it when it is dropped. None if there is no thread.
+    /// Wakes the thread. None if there is no thread.
     wake: Option<PipeWriter>,
+    /// The descriptor that the thread reads, which it closes when it ends.
+    fd: i32,
+    /// Asks for each watch on a thread of its own, as the worker asks what can be on a mount that hangs, and by its
+    /// rules: so many at once, and a path that gave no answer again only after a while.
+    adds: Arc<Apart>,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        locked(&self.wanted).gone = true;
+        if let Some(mut wake) = self.wake.as_ref() {
+            let _ = wake.write(&[0]);
+        }
+    }
 }
 
 impl Watcher {
     /// `on_change` is called on the watcher's thread with a watched folder whose entries changed,
     /// at most five times a second a folder, and once when the folder itself goes away.
     pub fn new(on_change: impl Fn(&Path) + Send + 'static) -> Watcher {
-        let wanted = Wanted::default();
-        let wake = spawn(wanted.clone(), on_change).inspect_err(|e| eprintln!("file-explorer: not watching folders: {e}")).ok();
-        Watcher { wanted, wake }
+        Watcher::with(on_change, add_watch)
     }
 
-    /// Watches these folders from now on, and no others. It only asks: the thread does it, since
-    /// a folder on a mount that hangs would make this wait.
+    /// `add` stands in for the kernel where a test has a mount hang.
+    fn with(on_change: impl Fn(&Path) + Send + 'static, add: fn(i32, &Path) -> i32) -> Watcher {
+        let wanted = Wanted::default();
+        let spawned = spawn(wanted.clone(), on_change).inspect_err(|e| eprintln!("file-explorer: not watching folders: {e}")).ok();
+        let (fd, wake) = spawned.map_or((-1, None), |(fd, wake)| (fd, Some(wake)));
+        let (given, waker) = (wanted.clone(), wake.as_ref().and_then(|wake| wake.try_clone().ok()));
+        let adds = Apart::new(move |req| {
+            let Req::Watch(fd, path) = req else { return };
+            let wd = add(fd, &path);
+            locked(&given).given.push((path, wd));
+            if let Some(mut waker) = waker.as_ref() {
+                let _ = waker.write(&[0]);
+            }
+        });
+        Watcher { wanted, wake, fd, adds }
+    }
+
+    /// Watches these folders from now on, and no others. It only asks: each watch is asked for apart, since a folder on
+    /// a mount that hangs would make this wait, and the thread that reports the changes of all the others too.
     pub fn set(&self, folders: Vec<PathBuf>) {
         let Some(mut wake) = self.wake.as_ref() else { return };
-        {
-            let mut wanted = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+        let ask: Vec<PathBuf> = {
+            let mut wanted = locked(&self.wanted);
+            // One that is still being asked for is not asked for twice, until that is long ago.
+            let mut ask: Vec<PathBuf> = folders.iter().filter(|path| wanted.asking.get(*path).is_none_or(|since| since.elapsed() >= SILENT)).cloned().collect();
+            ask.sort();
+            ask.dedup();
+            let now = Instant::now();
+            for path in &ask {
+                wanted.asking.insert(path.clone(), now);
+            }
             wanted.folders = Some(folders);
             wanted.count += 1;
-        }
+            ask
+        };
         let _ = wake.write(&[0]);
+        ask.into_iter().for_each(|path| Apart::ask(&self.adds, Req::Watch(self.fd, path)));
     }
 
     /// Whether what was asked for last is watched by now.
     #[cfg(test)]
     pub fn in_place(&self) -> bool {
-        let wanted = self.wanted.lock().unwrap();
+        let wanted = locked(&self.wanted);
         self.wake.is_none() || wanted.in_place == wanted.count
     }
 }
@@ -76,7 +137,7 @@ struct Watch {
     due: bool,
 }
 
-fn spawn(wanted: Wanted, on_change: impl Fn(&Path) + Send + 'static) -> io::Result<PipeWriter> {
+fn spawn(wanted: Wanted, on_change: impl Fn(&Path) + Send + 'static) -> io::Result<(i32, PipeWriter)> {
     // SAFETY: no pointers are passed.
     let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
     if fd < 0 {
@@ -86,13 +147,15 @@ fn spawn(wanted: Wanted, on_change: impl Fn(&Path) + Send + 'static) -> io::Resu
     let inotify = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
     let (woken, wake) = io::pipe()?;
     std::thread::Builder::new().name("watch".into()).spawn(move || run(inotify, woken, &wanted, &on_change))?;
-    Ok(wake)
+    Ok((fd, wake))
 }
 
 fn run(mut inotify: std::fs::File, mut woken: PipeReader, wanted: &Wanted, on_change: &dyn Fn(&Path)) {
     const HEADER: usize = size_of::<libc::inotify_event>();
     let fd = inotify.as_raw_fd();
     let mut watches: HashMap<i32, Watch> = HashMap::new();
+    // The folders that are to be watched.
+    let mut want: Vec<PathBuf> = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
         // Until something happens, or a folder that changed too soon after its last report may be reported.
@@ -105,17 +168,24 @@ fn run(mut inotify: std::fs::File, mut woken: PipeReader, wanted: &Wanted, on_ch
             return;
         }
         if ready > 0 && fds[1].revents != 0 {
-            match woken.read(&mut buf) {
-                Ok(0) | Err(_) => return, // the watcher is gone
-                Ok(_) => {}
+            if matches!(woken.read(&mut buf), Ok(0) | Err(_)) {
+                return;
             }
-            let (folders, count) = {
-                let mut wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
-                (wanted.folders.take(), wanted.count)
-            };
-            if let Some(folders) = folders {
-                watch(fd, &mut watches, folders); // without the lock: a mount that hangs would hold up `set`
-                wanted.lock().unwrap_or_else(|e| e.into_inner()).in_place = count;
+            // (Nothing here waits for the disk: the lock is held, and `in_place` is true of what is done.)
+            let mut wanted = locked(wanted);
+            if wanted.gone {
+                return;
+            }
+            if let Some(folders) = wanted.folders.take() {
+                want = folders;
+                unwatch(fd, &mut watches, &want);
+            }
+            for (path, wd) in std::mem::take(&mut wanted.given) {
+                wanted.asking.remove(&path);
+                given(fd, &mut watches, &want, path, wd);
+            }
+            if !want.iter().any(|path| wanted.asking.contains_key(path)) {
+                wanted.in_place = wanted.count;
             }
         }
         if ready > 0 && fds[0].revents != 0 {
@@ -151,39 +221,54 @@ fn run(mut inotify: std::fs::File, mut woken: PipeReader, wanted: &Wanted, on_ch
     }
 }
 
-/// Makes `folders` the ones watched. Each is asked for anew, one that is watched too: the folder
-/// at a path may be another by now (deleted and made again), and while something holds the old one
-/// open the kernel does not say that it ended. The same folder answers with the descriptor it has.
-/// One that cannot be watched now stays as it was: watched, if its permissions were only taken
-/// away, and else not at all (it is not there, or no folder).
-fn watch(fd: i32, watches: &mut HashMap<i32, Watch>, folders: Vec<PathBuf>) {
-    let mut wanted: HashMap<i32, Vec<PathBuf>> = HashMap::new();
-    for path in folders {
-        let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else { continue };
-        // SAFETY: `c_path` is a NUL-terminated string that lives through the call.
-        let new = unsafe { libc::inotify_add_watch(fd, c_path.as_ptr(), CHANGES | libc::IN_ONLYDIR) };
-        let old = || watches.iter().find(|(_, w)| w.paths.contains(&path)).map(|(wd, _)| *wd);
-        let Some(wd) = Some(new).filter(|wd| *wd >= 0).or_else(old) else { continue };
-        // Two paths to one folder (a link) have one descriptor.
-        let paths = wanted.entry(wd).or_default();
-        if !paths.contains(&path) {
-            paths.push(path);
-        }
-    }
-    // Another folder at a path that was watched: what was still to be said of the old one, and what is in the new one by
-    // now, nobody would hear of.
-    let replaced = |wd: i32, paths: &[PathBuf]| watches.iter().any(|(old, w)| *old != wd && w.paths.iter().any(|path| paths.contains(path)));
-    let due: Vec<i32> = wanted.iter().filter(|(wd, paths)| !watches.contains_key(wd) && replaced(**wd, paths)).map(|(wd, _)| *wd).collect();
-    watches.retain(|wd, _| {
-        let keep = wanted.contains_key(wd);
-        if !keep {
+/// Lets go of every folder that is no longer wanted.
+fn unwatch(fd: i32, watches: &mut HashMap<i32, Watch>, want: &[PathBuf]) {
+    watches.retain(|wd, watch| {
+        watch.paths.retain(|path| want.contains(path));
+        if watch.paths.is_empty() {
             // SAFETY: no pointers are passed.
             unsafe { libc::inotify_rm_watch(fd, *wd) };
         }
-        keep
+        !watch.paths.is_empty()
     });
-    for (wd, paths) in wanted {
-        watches.entry(wd).or_insert(Watch { paths: Vec::new(), last: None, due: due.contains(&wd) }).paths = paths;
+}
+
+/// The kernel's answer for a path: `wd`, the number of its watch, or what is less than 0. Each path is asked for anew
+/// whenever the folders are set, one that is watched too: the folder at a path may be another by now (deleted and made
+/// again), and while something holds the old one open the kernel does not say that it ended. The same folder answers
+/// with the number it has. One that cannot be watched now stays as it was: watched, if its permissions were only taken
+/// away, and else not at all (it is not there, or no folder).
+fn given(fd: i32, watches: &mut HashMap<i32, Watch>, want: &[PathBuf], path: PathBuf, wd: i32) {
+    if wd < 0 {
+        return;
+    }
+    if !want.contains(&path) {
+        // Asked for before it was no longer wanted: unless another path has the same folder, it is let go again.
+        if !watches.contains_key(&wd) {
+            // SAFETY: no pointers are passed.
+            unsafe { libc::inotify_rm_watch(fd, wd) };
+        }
+        return;
+    }
+    // Another folder at a path that was watched: what was still to be said of the old one, and what is in the new one by
+    // now, nobody would hear of.
+    let mut replaced = false;
+    watches.retain(|old, watch| {
+        if *old == wd || !watch.paths.contains(&path) {
+            return true;
+        }
+        replaced = true;
+        watch.paths.retain(|other| *other != path);
+        if watch.paths.is_empty() {
+            // SAFETY: no pointers are passed.
+            unsafe { libc::inotify_rm_watch(fd, *old) };
+        }
+        !watch.paths.is_empty()
+    });
+    // Two paths to one folder (a link) have one number.
+    let watch = watches.entry(wd).or_insert(Watch { paths: Vec::new(), last: None, due: replaced });
+    if !watch.paths.contains(&path) {
+        watch.paths.push(path);
     }
 }
 
@@ -306,6 +391,37 @@ mod tests {
         assert_eq!(w.count(500), 0, "the old one's end is not this folder's");
         fs::write(w.dir.join("b"), "").unwrap();
         assert_eq!(w.next(), Some(w.dir.clone()));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_asked_about_holds_up_no_other() {
+        // As on a mount that hangs: the kernel never answers for a path with `hangs` in it.
+        fn add(fd: i32, path: &Path) -> i32 {
+            while path.to_string_lossy().contains("hangs") {
+                std::thread::park();
+            }
+            add_watch(fd, path)
+        }
+        let dir = std::env::temp_dir().join(format!("file-explorer-watch-apart-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("hangs")).unwrap();
+        let (tx, reports) = channel();
+        let watcher = Watcher::with(move |dir| drop(tx.send(dir.to_owned())), add);
+        let w = Watched { dir: dir.clone(), watcher, reports };
+        w.set(vec![dir.join("hangs"), dir.clone()]);
+        assert!(!w.watcher.in_place(), "one of them is not watched");
+        fs::write(dir.join("a"), "").unwrap();
+        assert_eq!(w.next(), Some(dir.clone()), "the other one's change is heard");
+        // Set again and again, as with every listing: the one that hangs is not asked about twice, and the others still are.
+        w.count(300);
+        (0..20).for_each(|_| w.watcher.set(vec![dir.join("hangs"), dir.clone()]));
+        w.count(300);
+        assert_eq!(w.watcher.adds.running(), 1);
+        fs::write(dir.join("b"), "").unwrap();
+        assert_eq!(w.next(), Some(dir.clone()));
+        // Nor does it keep anything from being watched once it is wanted no more.
+        w.set(vec![dir.clone()]);
+        assert!(w.watcher.in_place());
     }
 
     #[test]

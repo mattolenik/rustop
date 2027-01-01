@@ -1566,6 +1566,7 @@ mod devices;
 mod merged;
 mod open;
 mod frame;
+mod hangs;
 
 #[test]
 fn a_huge_folder_is_put_in_order_without_the_window() {
