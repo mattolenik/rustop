@@ -101,6 +101,21 @@ fn unchanged(then: &fs::Metadata, now: &fs::Metadata) -> bool {
     (id(now), now.len(), now.mtime(), now.mtime_nsec()) == (id(then), then.len(), then.mtime(), then.mtime_nsec())
 }
 
+/// Whether `path` is the thing `at`, or a link that leads to it or by way of it: every link on the way is looked at,
+/// not only where the way ends. As far as the system itself follows links.
+fn leads(path: &Path, at: &fs::Metadata) -> bool {
+    let mut path = path.to_owned();
+    for _ in 0..40 {
+        let Ok(here) = path.symlink_metadata() else { return false };
+        if same(&here, at) {
+            return true;
+        }
+        let Some(text) = here.is_symlink().then(|| fs::read_link(&path).ok()).flatten() else { return false };
+        path = path.parent().unwrap_or(Path::new("/")).join(text);
+    }
+    false
+}
+
 /// A path as a number, for a set of many, and in small letters: where capitals make no other name (FAT, exFAT), nor here.
 fn folded(path: &Path) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -580,12 +595,11 @@ impl Run<'_> {
             if same(&at, meta) {
                 return Err(io::Error::other("it is this file itself, by another path"));
             }
-            // A link that leads to what is there, through however many: in its place it would lead to itself, and the
-            // file would be nowhere. So for a link made to `from`. And one whose text leads there only from the new
-            // place (out of an archive or a trash, where it led nowhere).
-            let leads = |path: &Path| fs::metadata(path).is_ok_and(|end| same(&at, &end));
-            let from_there = || fs::read_link(from).ok().zip(to.parent()).is_some_and(|(text, folder)| leads(&folder.join(text)));
-            if leads(from) || (meta.is_symlink() && self.how != How::Link && from_there()) {
+            // A link that leads to what is there, or by way of it, through however many: in its place it would lead to
+            // itself, and what it led to would be out of reach. So for a link made to `from`. And one whose text leads
+            // there only from the new place (out of an archive or a trash, where it led nowhere).
+            let from_there = || fs::read_link(from).ok().zip(to.parent()).is_some_and(|(text, folder)| leads(&folder.join(text), &at));
+            if leads(from, &at) || (meta.is_symlink() && self.how != How::Link && from_there()) {
                 return Err(io::Error::other("it is a link to this file itself"));
             }
         }

@@ -2401,3 +2401,30 @@ fn another_name_of_what_a_job_brings_or_has_put_there_is_its_own_too() {
     let done = t.run(Op::Copy(vec![(one, t.path("dest/a.txt")), (two.clone(), t.path("dest/b.txt"))]));
     assert_eq!((text(&t.path("dest/a.txt")), text(&t.path("dest/a 2.txt")), text(&two), done.kept, done.replaced), ("TWO".into(), "ONE".into(), "TWO".into(), 1, 0));
 }
+
+#[test]
+fn a_link_does_not_replace_a_link_that_it_leads_through() {
+    // Three in a row: the one on the desk leads to the one in `docs`, which leads to the file.
+    let t = Dir::new("leads-through");
+    symlink(t.file("store/real", "real"), t.folder("docs").join("report")).unwrap();
+    symlink(t.path("docs/report"), t.folder("desk").join("report")).unwrap();
+    symlink("../desk/report", t.folder("far").join("report")).unwrap();
+    let before = tree(&t.0);
+    for from in ["desk/report", "far/report"] {
+        for (op, name) in [(Op::Copy as fn(_) -> _, "copy"), (Op::Move, "move"), (Op::Link, "link")] {
+            let (done, asked) = replaced_with(&t, op(vec![(t.path(from), t.path("docs/report"))]));
+            assert!(matches!(&asked[..], [Question::Conflict { .. }, Question::Failed { error, .. }] if error.contains("this file itself")), "{name} {from}: {asked:?}");
+            assert_eq!((tree(&t.0), done.replaced, done.made.len()), (before.clone(), 0, 0), "{name} {from}");
+        }
+    }
+    // A folder of links to links, merged into the folder of those, with "Replace, for all the rest".
+    for name in ["a", "b"] {
+        symlink(t.file(format!("kept/{name}"), name), t.folder("home/cfg").join(name)).unwrap();
+        symlink(t.path("home/cfg").join(name), t.folder("dotfiles/cfg").join(name)).unwrap();
+    }
+    let before = tree(&t.0);
+    for op in [Op::Copy, Op::Move] {
+        let (done, _) = t.asked(op(vec![(t.path("dotfiles/cfg"), t.path("home/cfg"))]), &[(Replace, false), (Replace, true), (Skip, true)]);
+        assert_eq!((tree(&t.0), done.replaced, done.skipped.len()), (before.clone(), 0, 2));
+    }
+}
