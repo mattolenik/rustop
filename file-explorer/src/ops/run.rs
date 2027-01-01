@@ -1,6 +1,6 @@
 //! Each operation, from its first question to what undoes it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ffi::{CString, OsStr, OsString};
@@ -18,7 +18,7 @@ use crate::{archive, names, rename, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
-    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), own: HashSet::new(), own_at: HashSet::new(), made: HashSet::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None, taken: None };
+    let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), own: HashSet::new(), own_at: HashSet::new(), made: HashSet::new(), parents: HashSet::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None, taken: None };
     let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();
     match op {
         Op::Copy(pairs) => {
@@ -40,7 +40,10 @@ pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
             run.done.inverse = (!back.is_empty()).then_some(Op::Move(back));
         }
         Op::Rename(pairs) => run.rename(pairs),
-        Op::Restore(items) => {
+        Op::Restore(mut items) => {
+            // The shallowest first: a folder goes back before what was thrown away out of it, which then goes into it,
+            // and is not put into a folder made for it that the folder itself then finds in its way.
+            items.sort_by_key(|item| item.original.components().count());
             let pairs = items.iter().map(|item| (item.file.clone(), item.original.clone())).collect();
             // A restore is a move out of the Trash: what is left of an item there keeps its record.
             run.transfer(How::Move, pairs, |i| items.get(i));
@@ -179,6 +182,9 @@ struct Run<'a> {
     /// The folders this job made. None is gone into as something to copy: by another path to it (a mount of a
     /// folder in what is copied) the copy would be copied into itself without end.
     made: HashSet<(u64, u64)>,
+    /// The folders this job made for something to go into, its own being gone (`trash::with_parents`). A folder that
+    /// then comes to one of them by its name goes into it, and nothing is asked: it is no folder of the user's.
+    parents: HashSet<(u64, u64)>,
     /// How many folders that this job made the work is in.
     inside: u32,
     /// Whether everything so far got to its place.
@@ -479,7 +485,12 @@ impl Run<'_> {
                     Way::Merge => self.merge(from, &meta, &to),
                     // The folder it goes to is made if it is gone: where a trashed thing was, and where what undoes
                     // a merged move puts things back, the folder they came from having gone once it was empty.
-                    _ if above.is_none() && self.how == How::Move => trash::with_parents(&to, || self.put(from, &meta, &to, way == Way::Over)),
+                    _ if above.is_none() && self.how == How::Move => {
+                        let missing: Vec<&Path> = to.ancestors().skip(1).take_while(|folder| folder.symlink_metadata().is_err()).collect();
+                        trash::with_parents(&to, || self.put(from, &meta, &to, way == Way::Over))?;
+                        self.parents.extend(missing.iter().filter_map(|folder| folder.symlink_metadata().ok()).map(|made| id(&made)));
+                        Ok(())
+                    }
                     _ => self.put(from, &meta, &to, way == Way::Over),
                 }
             });
@@ -512,7 +523,14 @@ impl Run<'_> {
                     let question = Question::Conflict { from: from.into(), to: to.clone(), merge, mixed };
                     // (An answer given before, for all the rest, is no question that stands open.)
                     let (kind, waits) = (kind(&question), !kept && self.for_all[kind(&question)].is_none());
-                    let answer = if kept { Answer::KeepBoth } else { self.ask(question) };
+                    let made_for_it = merge && there.as_ref().is_ok_and(|there| self.parents.contains(&id(there)));
+                    let answer = if kept {
+                        Answer::KeepBoth
+                    } else if made_for_it {
+                        Answer::Replace
+                    } else {
+                        self.ask(question)
+                    };
                     match answer {
                         Answer::Replace if merge => way = Way::Merge,
                         // An answer for all gets here too.
@@ -757,19 +775,37 @@ impl Run<'_> {
 
     fn chmod(&mut self, changes: Vec<(PathBuf, u32, u32)>) {
         let changes: Vec<_> = changes.iter().map(|(path, mask, bits)| (clean(path), *mask, *bits)).collect();
-        let mut old = Vec::new();
-        self.each(&changes, |(path, ..)| path, |run, (path, mask, bits)| {
+        // Rights are given from the outermost in, and only then taken away from the deepest out, in whatever order the
+        // things were named: a folder that is shut keeps the job from what is in it until it is opened, and one that
+        // is to be shut must be the last of all that is in it. So each change is two steps: what it gives, and what it takes.
+        let part = |i: usize, given: bool| if given { changes[i].1 & changes[i].2 } else { changes[i].1 & !changes[i].2 };
+        let depth = |i: &usize| changes[*i].0.components().count();
+        let (mut gives, mut takes): (Vec<usize>, Vec<usize>) = ((0..changes.len()).collect(), (0..changes.len()).collect());
+        gives.sort_by_key(depth);
+        takes.sort_by_key(|i| std::cmp::Reverse(depth(i)));
+        let steps = gives.into_iter().map(|i| (i, true)).chain(takes.into_iter().map(|i| (i, false)));
+        let steps: Vec<(&Path, usize, bool)> = steps.filter(|&(i, given)| part(i, given) != 0).map(|(i, given)| (&*changes[i].0, i, given)).collect();
+        // The mode each had when it was first come to.
+        let mut was: HashMap<usize, u32> = HashMap::new();
+        let left_out = |run: &Self, path: &Path| run.done.skipped.iter().any(|(skipped, _)| skipped == path);
+        self.each(&steps, |(path, ..)| path, |run, &(path, i, given)| {
+            // Left out at its first step, it is not asked about again at its second.
+            if left_out(run, path) {
+                return Ok(());
+            }
             let meta = path.symlink_metadata()?;
             if meta.is_symlink() {
                 run.skip(path, "a link has no permissions of its own".into());
                 return Ok(());
             }
-            chmod(path, meta.mode() & !mask | bits & mask)?;
-            old.push((path.clone(), *mask, meta.mode() & mask));
+            chmod(path, if given { meta.mode() | part(i, true) } else { meta.mode() & !part(i, false) })?;
+            was.entry(i).or_insert(meta.mode());
             Ok(())
         });
-        // The last first: what is in a folder can be out of reach until the folder has its old mode.
-        old.reverse();
+        // Each thing once, whatever its steps.
+        self.done.did = (0..changes.len()).filter(|i| was.contains_key(i) && !left_out(self, &changes[*i].0)).count();
+        // (The last first, as they were named: what undoes it finds its own order.)
+        let old: Vec<_> = (0..changes.len()).rev().filter_map(|i| Some((changes[i].0.clone(), changes[i].1, was.get(&i)? & changes[i].1))).collect();
         self.done.inverse = (!old.is_empty()).then_some(Op::Chmod(old));
     }
 

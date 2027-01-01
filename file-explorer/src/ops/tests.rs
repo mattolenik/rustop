@@ -2321,3 +2321,54 @@ fn what_was_saved_while_the_question_stood_open_is_asked_about_again() {
     let done = run(Op::Copy(vec![(from, to.clone())]), &t.1, &asks);
     assert_eq!((asks.1.borrow().len(), text(&to), done.replaced, done.inverse), (1, "MINE".into(), 0, Some(Op::Trash(vec![to.clone()]))));
 }
+
+#[test]
+fn rights_are_given_from_the_outermost_in_and_taken_from_the_deepest_out() {
+    const ALL: u32 = 0o7777;
+    let t = Dir::new("chmod-order");
+    let (dir, sub, file) = (t.folder("d"), t.folder("d/sub"), t.file("d/sub/a", "a"));
+    for path in [&dir, &sub, &file] {
+        chmod(path, 0o755);
+    }
+    let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode() & ALL;
+    // Execute taken from a folder and from what is in it, the folder named first: each loses it, and nothing fails.
+    let done = t.run(Op::Chmod([&dir, &sub, &file].map(|path| (path.clone(), 0o111, 0)).to_vec()));
+    assert_eq!((mode(&dir), done.did, done.skipped.len()), (0o644, 3, 0));
+    // Given back, with the folder named last.
+    let done = t.run(done.inverse.unwrap());
+    assert_eq!(([&dir, &sub, &file].map(|path| mode(path)), done.did, done.skipped.len()), ([0o755; 3], 3, 0));
+    // A whole mode, which gives and takes, for a folder that is shut and what is in it, in either order.
+    for first in [0, 1, 2] {
+        chmod(&dir, 0);
+        let mut changes = vec![(dir.clone(), ALL, 0o500), (sub.clone(), ALL, 0o700), (file.clone(), ALL, 0o600)];
+        changes.rotate_left(first);
+        let done = t.run(Op::Chmod(changes));
+        assert_eq!((mode(&dir), done.did, done.skipped.len()), (0o500, 3, 0), "{first}");
+        assert_eq!((mode(&sub), mode(&file)), (0o700, 0o600), "{first}");
+        // And back to what each was, the folder shut again.
+        let back = t.run(done.inverse.unwrap());
+        chmod(&dir, 0o755);
+        assert_eq!(([&sub, &file].map(|path| mode(path)), back.skipped.len()), ([0o755; 2], 0), "{first}");
+    }
+    // One that cannot be changed is asked about once, though it is come to twice.
+    let (done, asked) = t.asked(Op::Chmod(vec![(t.path("gone"), ALL, 0o640), (file.clone(), ALL, 0o640)]), &[(Skip, false)]);
+    assert_eq!((asked.len(), done.did, done.skipped.len(), mode(&file)), (1, 1, 1, 0o640));
+}
+
+#[test]
+fn what_is_restored_into_a_folder_that_is_restored_too_is_asked_nothing() {
+    let t = Dir::new("restore-order");
+    let (x, y) = (t.file("p/x", "x"), t.file("p/y", "y"));
+    // Thrown away out of a folder, and then the folder.
+    let Some(Op::Restore(first)) = t.run(Op::Trash(vec![x.clone()])).inverse else { panic!() };
+    let Some(Op::Restore(then)) = t.run(Op::Trash(vec![t.path("p")])).inverse else { panic!() };
+    // Restored together, the deeper one named first: the folder goes back first, and the file into it.
+    let done = t.run(Op::Restore([first, then].concat()));
+    assert_eq!((text(&x), text(&y), trash::list(&t.1.trash), done.skipped.len()), ("x".into(), "y".into(), vec![], 0));
+    assert_eq!(done.inverse, Some(Op::Trash(vec![t.path("p"), x.clone()])));
+    // A folder that a job made for something to go into is merged into, unasked, by what has its name.
+    let a = t.file("from/a", "a");
+    t.file("other/q/b", "b");
+    let done = t.run(Op::Move(vec![(a, t.path("new/q/a")), (t.path("other/q"), t.path("new/q"))]));
+    assert_eq!((names(&t.path("new/q")), there(&t.path("other/q")), done.skipped.len()), (vec!["a".to_string(), "b".into()], false, 0));
+}
