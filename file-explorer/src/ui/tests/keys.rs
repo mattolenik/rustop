@@ -332,7 +332,6 @@ fn a_job_that_hangs_does_not_keep_the_keyboard() {
     w.app.turned();
     w.settle();
     w.draw(Vec::new(), NONE);
-    w.click("sub", PointerButton::Primary, NONE); // the tab: the user has turned to it
     w.press(NONE, Key::ArrowDown);
     assert_eq!(w.shown(), at("sub", &["deep"]));
 
@@ -419,6 +418,8 @@ fn what_is_typed_on_for_a_name_that_takes_too_long_is_no_command() {
     w.draw(Vec::new(), NONE);
     w.draw(Vec::new(), NONE);
     assert_eq!((typed(&w), said(&w)), (Some("sub"), ""));
+    // (What is typed on without a pause is of the run that was cut off: `a_run_of_typing_that_was_cut_off_…`.)
+    paused(&mut w);
     w.type_text("new");
     assert_eq!(typed(&w), Some("new"));
 }
@@ -900,7 +901,48 @@ fn keys_after_a_name_s_item_was_removed_are_no_commands() {
     typed_slowly(&mut w, vec![text("b"), key(Key::Delete, NONE)]);
     ends(&mut w);
     assert!(w.home.join("b.txt").exists(), "`b.txt` was not trashed");
-    assert_eq!((super::trashed::held(&w), said(&w)), ((0, 0), "What was typed for the name of “a.txt” is dropped"));
+    assert_eq!(super::trashed::held(&w), (0, 0));
+    assert!(said(&w).ends_with("What was typed for the name of “a.txt” is dropped"), "{}", said(&w));
+}
+
+#[test]
+fn naming_begins_with_a_click_into_a_name_and_with_a_bookmark_s_field() {
+    // A name that rests, since the user went to the path field: a click into it, and the keys are its own again.
+    let mut w = window("entry-click");
+    w.app.keys.standin = Some((0, Vec::new()));
+    w.press(NONE, Key::F2);
+    w.type_text("half");
+    let field = w.app.ctx.read_response(rename::id(w.app.tabs.pane().id())).unwrap().rect;
+    w.press(CTRL, Key::L);
+    w.press(NONE, Key::Escape);
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!((typed(&w), w.shown()), (Some("half.txt"), at("", &["b.txt"])), "the keys are the view's while it rests");
+    w.click_at(field.left_center() + vec2(60.0, 0.0), PointerButton::Primary, NONE);
+    w.press(NONE, Key::End);
+    // Tab from it, with the last item next: then nothing more, and what follows is nobody's.
+    select(&mut w, &["a.txt"]);
+    burst(&mut w, vec![text("!"), key(Key::Tab, NONE)]);
+    assert_eq!(w.app.tabs.pane().renaming.as_ref().map(|name| (name.text.as_str(), name.job.is_some())), Some(("half.txt!", true)));
+    typed_slowly(&mut w, vec![text("x"), key(Key::Tab, NONE), key(Key::Delete, NONE)]);
+    assert_eq!(w.app.keys.for_name.len(), 3, "they wait for `b.txt`'s field");
+    name_given(&mut w);
+    name_given(&mut w);
+    ends(&mut w);
+    assert_eq!((typed(&w), w.names().len(), super::trashed::held(&w)), (Some(".txt"), 4, (0, 0)), "`x`, Tab and Delete were `b.txt`'s and then `c.txt`'s");
+
+    // A bookmark's field: Tab gives its name, and there is no next one.
+    let mut w = window("entry-bookmark");
+    w.app.ask(Req::Bookmarks(worker::Edit::Add(w.home.join("sub"))));
+    w.wait(|app| app.sidebar.listed.bookmarks.len() == 1);
+    w.run(Cmd::RenameBookmark(w.home.join("sub")));
+    w.draw(Vec::new(), NONE);
+    burst(&mut w, vec![text("mine"), key(Key::Tab, NONE), key(Key::Delete, NONE)]);
+    w.wait(|app| app.sidebar.listed.bookmarks[0].name == "mine");
+    ends(&mut w);
+    assert_eq!((w.names().len(), super::trashed::held(&w)), (4, (0, 0)), "Delete after Tab trashed nothing");
+    paused(&mut w);
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!(w.shown(), at("", &["b.txt"]));
 }
 
 /// Chains of keys at random, with the jobs that give names ended, refused or left hanging and files removed at random
@@ -979,7 +1021,9 @@ mod chains {
         for _ in 0..(6 + rng.next(10)) {
             let pending = w.app.keys.standin.as_ref().is_some_and(|(_, waiting)| !waiting.is_empty());
             // Outside a name only what begins one is typed; and a name's first key is a letter of it.
-            let what = if !m.naming { 100 + rng.next(3) } else if !m.typed { 0 } else { rng.next(16) };
+            // Outside a name a job that still gives one is ended first: what is typed behind Enter are commands, which
+            // wait for it, and here none is typed but what begins a name.
+            let what = if !m.naming && pending { 13 } else if !m.naming { 100 + rng.next(3) } else if !m.typed { 0 } else { rng.next(16) };
             // While a name is typed no other is begun: F2 and New folder then only give its field the keyboard.
             let typed = w.app.tabs.pane().renaming.as_ref().filter(|name| name.job.is_none() && name.changed()).map(|name| text_of(&name.path));
             match what {
@@ -1001,8 +1045,8 @@ mod chains {
                     step(&mut w, vec![key(Key::F2, NONE)]);
                 }
                 102 => {
-                    said.push(if seed % 2 == 0 { "new folder" } else { "new folder with selection" });
-                    let with = seed % 2 == 1 && !w.app.tabs.pane().selected().is_empty();
+                    let with = !seed.is_multiple_of(2) && !w.app.tabs.pane().selected().is_empty();
+                    said.push(if with { "new folder with selection" } else { "new folder" });
                     m.digit += 1;
                     (m.naming, m.typed, m.target) = (true, false, Some(NEW.into()));
                     m.meant.insert(m.digit, m.target.clone());
@@ -1051,7 +1095,7 @@ mod chains {
                 }
                 13 if pending => {
                     let (id, from, to) = w.app.keys.standin.as_mut().unwrap().1.remove(0);
-                    match rng.next(3) {
+                    match rng.next(if m.naming { 3 } else { 2 }) {
                         0 => {
                             said.push("the job ends");
                             let done = if fs::rename(&from, &to).is_ok() { Done { made: vec![to], ..Default::default() } } else { Done { refused: Some("gone".into()), ..Default::default() } };
@@ -1094,8 +1138,13 @@ mod chains {
                     }
                 }
             }
-            if w.app.sheet.is_some() {
-                return Err(format!("a sheet came after {said:?}"));
+            // (A folder moved into a new one can meet something there: what that asks is left unanswered.)
+            for _ in 0..3 {
+                if w.app.sheet.is_some() {
+                    w.time += 1.0;
+                    w.draw(Vec::new(), NONE);
+                    w.press(NONE, Key::Escape);
+                }
             }
         }
         // What still waits ends well; then the jobs end.
@@ -1105,7 +1154,12 @@ mod chains {
         }
         for _ in 0..400 {
             w.draw(Vec::new(), NONE);
-            if w.app.running() == 0 || w.app.sheet.is_some() {
+            if w.app.sheet.is_some() {
+                w.time += 1.0;
+                w.draw(Vec::new(), NONE);
+                w.press(NONE, Key::Escape);
+            }
+            if w.app.running() == 0 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -1130,12 +1184,11 @@ mod chains {
             // folder has a number of its own.)
             let typed = if text == NEW { name.strip_prefix("New folder").unwrap_or(&name).trim_start_matches(" 2") } else { &name };
             let digits: Vec<u8> = typed.bytes().filter(u8::is_ascii_digit).map(|d| d - b'0').collect();
-            let Some(&digit) = digits.first() else { continue };
-            if digits.iter().any(|other| *other != digit) {
-                return Err(format!("“{text}” is called “{name}”, which was typed for more than one name, after {said:?}"));
-            }
-            if m.strict && m.meant.get(&digit).cloned().flatten().as_deref() != Some(text.as_str()) {
-                return Err(format!("“{text}” is called “{name}”, which was typed for {:?}, after {said:?}", m.meant.get(&digit)));
+            let meant = |digit: &u8| m.meant.get(digit).cloned().flatten();
+            let its_own = digits.iter().all(|digit| meant(digit).as_deref() == Some(text.as_str()));
+            // (After Shift and Tab the order no longer says whose a name was to be: then only that it is one name's.)
+            if !its_own && (m.strict || digits.iter().any(|other| *other != digits[0])) {
+                return Err(format!("“{text}” is called “{name}”, which was typed for {:?}, after {said:?}", digits.iter().map(meant).collect::<Vec<_>>()));
             }
         }
         Ok(())

@@ -212,8 +212,9 @@ fn a_name_is_changed_in_place() {
     w.press(NONE, Key::Tab);
     assert_eq!((typed(&w), w.app.undo.len(), w.shown().1), (None, 3, vec!["two.tar.gz".to_string()]));
 
-    // A click elsewhere renames.
-    select(&mut w, &["one.txt"]);
+    // A click elsewhere renames. (It is chosen by a click: what is typed right after Tab on the last item is nobody's.)
+    let one = w.labels.iter().find(|(label, _)| label.starts_with("one.txt, ")).unwrap().1;
+    w.click_at(pos2(one.left() + 30.0, one.center().y), PointerButton::Primary, NONE);
     w.press(NONE, Key::F2);
     w.type_text("clicked");
     let elsewhere = w.app.panes[0].center() + vec2(0.0, 150.0);

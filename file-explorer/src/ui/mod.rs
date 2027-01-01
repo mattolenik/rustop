@@ -822,6 +822,7 @@ impl App {
                 Reply::Text(nth, text) => self.text_came(nth, text),
                 Reply::Pasted(chosen, shown, held, there) => self.pasted(chosen, shown, held, there),
                 Reply::Became(changes) => {
+                    self.names_became(&changes);
                     let unseen: HashSet<PathBuf> = self.or_say_not_given(|app| app.tabs.panes_mut().flat_map(|pane| pane.became(&changes)).collect());
                     if !unseen.is_empty() {
                         self.ask(Req::Became(unseen.into_iter().map(|path| (path, None)).collect()));

@@ -77,7 +77,7 @@ pub struct Row {
     /// These go into the folder it makes, as another job.
     pub(super) fill: Vec<PathBuf>,
     /// The folder it fills, whose name is typed once it has ended.
-    filled: Option<PathBuf>,
+    pub(super) filled: Option<PathBuf>,
     /// The name of the folder it puts things into, for the notification.
     into: Option<String>,
     /// The last choice that was made in a pane as it began: what it makes is selected only where none was since.
@@ -134,6 +134,7 @@ impl App {
         let takes = op.takes();
         let into = match &op {
             Op::Copy(pairs) | Op::Move(pairs) | Op::Link(pairs) => pairs.first().filter(|(from, to)| from.parent() != to.parent()).and_then(|(_, to)| to.parent()).map(shown),
+            Op::CopyOut(items) => items.first().and_then(|item| item.original.parent()).map(shown),
             _ => None,
         };
         let makes_in = if let Op::NewFolder(path) | Op::NewFile { path, .. } = &op { path.parent().map(Path::to_owned) } else { None };
@@ -492,7 +493,7 @@ fn fraction(p: &Progress) -> Option<f32> {
 impl Row {
     /// It runs, and what it makes is then given a name by the user.
     pub fn names(&self) -> bool {
-        self.rename && self.ended.is_none()
+        (self.rename || self.filled.is_some()) && self.ended.is_none()
     }
 
     /// What it asks the user. Not what an undo cannot trash: that is answered here, and never with Delete.

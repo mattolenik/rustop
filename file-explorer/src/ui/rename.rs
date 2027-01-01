@@ -319,6 +319,7 @@ impl App {
         // Nor be more than a column beside the one with the focus, by now.
         let Some(pane) = self.tabs.panes_mut().find_map(|other| other.part_mut(|part| part.id() == pane)) else { return };
         let Some(renaming) = pane.renaming.clone().filter(|renaming| renaming.job.is_none()) else { return };
+        self.keys.name_given(step); // whose the keys are from here on is looked at when it is known what came of it
         // Gone meanwhile: there is nothing to name.
         let Some(i) = pane.entries().iter().position(|e| e.path == renaming.path) else { return pane.renaming = None };
         let then = i.checked_add_signed(step).filter(|_| step != 0).and_then(|next| pane.entries().get(next)).map(|e| e.path.clone());

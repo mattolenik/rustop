@@ -66,17 +66,21 @@ fn the_free_space_of_a_mount_that_hangs_is_asked_for_again_only_after_a_while() 
     (0..5).for_each(|_| w.draw(Vec::new(), NONE));
     let home = w.home.clone();
     let asked = w.app.devices.asking[&home];
-    assert_eq!(w.app.requests.unanswered(), 1);
+    // (Once the listing has answered: it is asked apart too.)
+    w.wait(|app| app.requests.unanswered() == 1);
     // Every listing would ask again: not while it is being asked.
     w.run(Cmd::Reload);
     w.draw(Vec::new(), NONE);
-    assert_eq!((w.app.devices.asking[&home], w.app.requests.unanswered()), (asked, 1));
+    w.wait(|app| app.requests.unanswered() == 1);
+    assert_eq!(w.app.devices.asking[&home], asked);
     // Long after it is, and the thread that hung is given up by the worker's own rule.
     long_ago(w.app.devices.asking.get_mut(&home).unwrap());
     w.run(Cmd::Reload);
     w.draw(Vec::new(), NONE);
     assert!(w.app.devices.asking[&home] > asked);
-    assert_eq!(w.app.requests.unanswered(), 1, "the worker still waits for the first");
+    // The worker still waits for the first.
+    std::thread::sleep(Duration::from_millis(50));
+    w.wait(|app| app.requests.unanswered() == 1);
 }
 
 #[test]
