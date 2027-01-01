@@ -3,7 +3,7 @@
 use crate::agenda::{self, Day};
 use crate::events::{self, Occurrence, Store};
 use crate::quickadd::{self, Draft, Span, SpanKind};
-use crate::{permissions, theme, write};
+use crate::{permissions, reminders, theme, write};
 use rustop_common::Palette;
 use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone, Timelike, Utc};
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -22,15 +22,28 @@ const TITLE_X: f32 = TIME_X + 18.0;
 /// A popup that regains focus syncs again only if the last sync is older than this.
 const RESYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
+const BAD_AMOUNT: &str = "a number and m, h or d: 15m, 2h, 1d";
+
+/// What `start_sync` runs.
+#[derive(PartialEq)]
+enum Sync {
+    Events,
+    /// Calendar names and colours too (the sync button; ~1 s more).
+    WithMeta,
+    /// A quick add: the first sync uploads the event, Fastmail adds the default reminders,
+    /// and the second brings them back.
+    Twice,
+}
+
 /// Fastmail can't push calendar changes, so pull them: local data shows at once,
 /// and the worker reloads when the sync (~1.5 s) brings in edits/deletes made elsewhere.
-/// With `meta`, calendar names and colours are pulled too (the sync button; ~1 s more).
 /// `failed` ends up saying whether this run failed.
-fn start_sync(tx: &mpsc::Sender<Req>, failed: &Arc<AtomicBool>, meta: bool) {
+fn start_sync(tx: &mpsc::Sender<Req>, failed: &Arc<AtomicBool>, what: Sync) {
     let (tx, failed) = (tx.clone(), failed.clone());
     std::thread::spawn(move || {
+        let synced = write::sync_now() && (what != Sync::Twice || write::sync_now());
         // `|`, not `||`: the metasync runs whether or not the event sync succeeded.
-        failed.store(!write::sync_now() | (meta && !write::metasync_now()), Ordering::Relaxed);
+        failed.store(!synced | (what == Sync::WithMeta && !write::metasync_now()), Ordering::Relaxed);
         // Sent even after a failure (one bad calendar fails the run, the rest synced), and
         // after the flag is set: the worker's reply is the repaint that shows it.
         let _ = tx.send(Req::Load);
@@ -266,6 +279,9 @@ pub struct App {
     /// Index into the list's rows, and the occurrence shown in the card.
     highlight: Option<usize>,
     details: Option<usize>,
+    /// The card's add-a-reminder field, and what is wrong with it or with the last edit.
+    reminder_text: String,
+    reminder_error: Option<String>,
     /// A just-created event to highlight once it shows up in `occ`.
     new_uid: Option<String>,
     scroll_to_day: bool,
@@ -295,7 +311,7 @@ impl App {
         let _ = tx.send(Req::Load);
         let _ = tx.send(Req::Expand(asked));
         let sync_failed = Arc::default();
-        start_sync(&tx, &sync_failed, false);
+        start_sync(&tx, &sync_failed, Sync::Events);
         App {
             detached: false,
             focus: rustop_common::Focus::new(),
@@ -315,6 +331,8 @@ impl App {
             write_error: None,
             highlight: None,
             details: None,
+            reminder_text: String::new(),
+            reminder_error: None,
             new_uid: None,
             scroll_to_day: false,
             scroll_to_row: false,
@@ -366,7 +384,11 @@ impl App {
                 }
                 Reply::Occ(r, occ) => (r, occ),
             };
-            let key = |occ: &[Occurrence], i: usize| (occ[i].uid.clone(), occ[i].start);
+            // The uid and start alone can be in two calendars, or in a series and its moved occurrence.
+            let key = |occ: &[Occurrence], i: usize| {
+                let o = &occ[i];
+                (o.file.clone(), o.uid.clone(), o.start, o.event.as_ref().and_then(|e| e.recurrence.clone()))
+            };
             let old_hl = self.highlight.and_then(|h| Some(key(&self.occ, *self.rows().get(h)?)));
             let old_card = self.details.map(|i| key(&self.occ, i));
             self.occ = occ;
@@ -400,17 +422,85 @@ impl App {
                 self.highlight = None;
                 self.new_uid = Some(uid);
                 let _ = self.tx.send(Req::Load);
-                start_sync(&self.tx, &self.sync_failed, false);
+                start_sync(&self.tx, &self.sync_failed, Sync::Twice);
                 self.last_sync = std::time::Instant::now();
             }
             Err(e) => self.write_error = Some(format!("could not save: {e}")),
         }
     }
 
+    fn clear_reminder(&mut self) {
+        self.reminder_text.clear();
+        self.reminder_error = None;
+    }
+
+    /// The event is in a calendar that can be written to. Found by folder: until a reload's
+    /// second reply, `o.cal` may count in the calendars of the store before.
+    fn writable(&self, o: &Occurrence) -> bool {
+        self.store.as_ref().is_some_and(|s| s.calendars.iter().any(|c| !c.read_only && o.file.parent() == Some(c.dir.as_path())))
+    }
+
+    /// Changes the opened event's file with `change`, which gets its text, block (as it is in
+    /// that text) and title. True if it was written.
+    fn edit_reminders(&mut self, change: impl FnOnce(&str, &reminders::Event, &str) -> Option<String>) -> bool {
+        let Some(o) = self.details.and_then(|i| self.occ.get(i)) else { return false };
+        let Some(event) = &o.event else { return false };
+        let edited = write::edit(&o.file, |text| {
+            // Asked again of the disk: all of it may have changed since the card's data was loaded.
+            let blocks = reminders::read(text)?;
+            let now = blocks.get(event.index).filter(|now| now.recurrence == event.recurrence && !now.waiting)?;
+            let calendar = o.file.parent()?.file_name()?.to_string_lossy();
+            if events::read_readonly().contains(&*calendar) { None } else { change(text, now, &o.title) }
+        });
+        match &edited {
+            Ok(true) => {
+                let _ = self.tx.send(Req::Load);
+                start_sync(&self.tx, &self.sync_failed, Sync::Events);
+                self.last_sync = std::time::Instant::now();
+            }
+            Ok(false) => {
+                self.reminder_error = Some("this event changed; reloaded".into());
+                let _ = self.tx.send(Req::Load);
+            }
+            Err(e) => self.reminder_error = Some(format!("could not save: {e}")),
+        }
+        matches!(edited, Ok(true))
+    }
+
+    /// The `×` of the reminder `raw`. What is typed in the field stays, and so does the hint about it.
+    fn remove_reminder(&mut self, raw: &str) {
+        let removed = self.edit_reminders(|text, event, _| reminders::remove(text, event, raw));
+        if removed && self.reminder_error.as_deref() != Some(BAD_AMOUNT) {
+            self.reminder_error = None;
+        }
+    }
+
+    /// Enter on the card's field.
+    fn add_reminder(&mut self) {
+        if self.reminder_text.trim().is_empty() {
+            return;
+        }
+        let Some(before) = quickadd::amount(&self.reminder_text) else {
+            self.reminder_error = Some(BAD_AMOUNT.into());
+            return;
+        };
+        let mut listed = false;
+        let added = self.edit_reminders(|text, event, title| {
+            listed = event.reminders.iter().any(|r| r.trigger == reminders::Trigger::Start(-before));
+            if listed { None } else { reminders::add(text, event, title, before) }
+        });
+        // Listed: nothing was written, as meant; this also takes back the "changed" error.
+        if added || listed {
+            self.clear_reminder();
+        }
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context) {
         let (esc, up, down) = ctx.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
         if self.details.is_some() || self.settings {
-            if esc {
+            if esc && !self.reminder_text.is_empty() {
+                self.clear_reminder();
+            } else if esc {
                 self.details = None;
                 self.settings = false;
             }
@@ -677,7 +767,9 @@ impl App {
             self.details = None;
             return;
         };
-        let mut back = false;
+        let (mut back, mut remove, mut enter, mut field) = (false, None, false, false);
+        // Out of `self` while `o` borrows it.
+        let (mut text, mut error) = (std::mem::take(&mut self.reminder_text), self.reminder_error.take());
         ui.set_opacity(t);
         egui::Frame::new().inner_margin((1.0 - t) * 30.0).show(ui, |ui| {
             back = back_button(ui);
@@ -716,6 +808,42 @@ impl App {
                         ui.label(main(&agenda::repeat_text(r, self.local)));
                     });
                 }
+                let writable = self.writable(o);
+                if let Some(event) = o.event.as_ref().filter(|e| writable || e.waiting || !e.reminders.is_empty()) {
+                    detail_row(ui, true, "\u{f009a}", |ui| {
+                        if event.waiting {
+                            ui.label(sub("Fastmail's defaults, arriving with the next sync"));
+                            return;
+                        }
+                        let sorted = reminders::sorted(&event.reminders);
+                        for (i, r) in sorted.iter().enumerate() {
+                            let label = reminders::label(&r.trigger, o.all_day, self.local);
+                            let label = main(if label.is_empty() { "Reminder" } else { &label });
+                            if !writable {
+                                ui.label(label);
+                                continue;
+                            }
+                            // The id is the reminder's, not the row's: a reload in the middle of a click, or
+                            // a focused ×, must not reach another one. Alike ones are told apart by count.
+                            let alike = sorted[..i].iter().filter(|s| s.raw == r.raw).count();
+                            // The × first, at the right; the label gets the width left of it.
+                            let row = egui::UiBuilder::new().id_salt((&r.raw, alike)).layout(egui::Layout::right_to_left(Align::Min));
+                            ui.scope_builder(row, |ui| {
+                                let x = ui.add(egui::Button::new(RichText::new("×").size(15.0).color(pal.dim)).frame(false));
+                                // Only the first of a fast series: by the next, another row has moved up here.
+                                let x = x.on_hover_text("Remove this reminder");
+                                if x.clicked() && !x.double_clicked() && !x.triple_clicked() {
+                                    remove = Some(r.raw.clone());
+                                }
+                                ui.with_layout(egui::Layout::top_down(Align::Min), |ui| ui.label(label));
+                            });
+                        }
+                        if writable {
+                            field = true;
+                            enter = reminder_field(ui, &mut text, &mut error);
+                        }
+                    });
+                }
                 if o.organizer.is_some() || !o.attendees.is_empty() {
                     detail_row(ui, true, "\u{f000e}", |ui| {
                         if !o.attendees.is_empty() {
@@ -738,6 +866,19 @@ impl App {
                 }
             });
         });
+        (self.reminder_text, self.reminder_error) = (text, error);
+        if !field {
+            // Unseen text must not hold the popup open, or Escape up. The repaint lets it close.
+            if !self.reminder_text.is_empty() {
+                ui.ctx().request_repaint();
+            }
+            self.clear_reminder();
+        }
+        if let Some(raw) = remove {
+            self.remove_reminder(&raw);
+        } else if enter {
+            self.add_reminder();
+        }
         if back {
             self.details = None;
         }
@@ -827,9 +968,13 @@ impl App {
         // Frames are drawn only on input: without this a window left open overnight keeps yesterday.
         ctx.request_repaint_after(until_tomorrow(now.time()));
         let was_focused = self.focus.focused();
-        self.focus.tick(&ctx, self.detached);
+        if self.details.is_none() {
+            // However the card was closed; no other opens before this has run.
+            self.clear_reminder();
+        }
+        self.focus.tick(&ctx, self.detached || !self.reminder_text.is_empty());
         if should_resync(was_focused, self.focus.focused(), self.last_sync.elapsed()) {
-            start_sync(&self.tx, &self.sync_failed, false);
+            start_sync(&self.tx, &self.sync_failed, Sync::Events);
             self.last_sync = std::time::Instant::now();
         }
         self.handle_keys(&ctx);
@@ -860,7 +1005,7 @@ impl App {
                             let failed = self.sync_failed.load(Ordering::Relaxed);
                             let tip = if failed { "Last sync failed; click to retry" } else { "Sync now, with calendar names and colours" };
                             if icon_button(ui, tip, if failed { refresh_failed_icon } else { refresh_icon }).clicked() {
-                                start_sync(&self.tx, &self.sync_failed, true);
+                                start_sync(&self.tx, &self.sync_failed, Sync::WithMeta);
                                 self.last_sync = std::time::Instant::now();
                             }
                         });
@@ -881,6 +1026,40 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
     }
+}
+
+/// The card's add-a-reminder field and the error under it; true when Enter was pressed in it.
+fn reminder_field(ui: &mut egui::Ui, text: &mut String, error: &mut Option<String>) -> bool {
+    let t = rustop_common::cur();
+    let resp = egui::Frame::new()
+        .fill(t.surface)
+        .stroke(Stroke::new(1.0, t.raised))
+        .corner_radius(8.0)
+        .inner_margin(Margin::symmetric(9, 5))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    // Its own id: the automatic one changes with the rows above, and the focus with it.
+                    .id(Id::unique("reminder"))
+                    .hint_text("add: 15m, 2h, 1d")
+                    .desired_width(f32::INFINITY)
+                    .font(FontId::proportional(15.0))
+                    .frame(egui::Frame::NONE)
+                    .margin(Margin::ZERO),
+            )
+        })
+        .inner;
+    if resp.changed() {
+        *error = None;
+    }
+    if let Some(e) = error {
+        ui.label(RichText::new(format!("↳ {e}")).color(t.warn));
+    }
+    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    if enter {
+        resp.request_focus();
+    }
+    enter
 }
 
 /// The way out of the details card and the settings; true when clicked.
@@ -947,6 +1126,8 @@ mod tests {
             rrule: None,
             organizer: None,
             attendees: Vec::new(),
+            file: Default::default(),
+            event: None,
         }
     }
 

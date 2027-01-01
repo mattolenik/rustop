@@ -128,7 +128,7 @@ mod tests {
     fn d(y: i32, m: u32, dd: u32) -> NaiveDate { NaiveDate::from_ymd_opt(y, m, dd).unwrap() }
     fn t(y: i32, m: u32, dd: u32, h: u32, mi: u32) -> NaiveDateTime { d(y, m, dd).and_hms_opt(h, mi, 0).unwrap() }
     fn occ(title: &str, cal: usize, start: NaiveDateTime, end: NaiveDateTime, all_day: bool) -> Occurrence {
-        Occurrence { cal, uid: title.into(), title: title.into(), start, end, all_day, tz: None,
+        Occurrence { cal, uid: title.into(), title: title.into(), start, end, all_day, tz: None, file: Default::default(), event: None,
             location: None, description: None, rrule: None, organizer: None, attendees: vec![] }
     }
     fn dates(v: &[Day]) -> Vec<NaiveDate> { v.iter().map(|x| x.date).collect() }
@@ -213,7 +213,7 @@ mod tests {
         dr.title = "Standup".into();
         let ics = crate::write::to_ics(&dr, "u", LA, chrono::Utc::now());
         let cal = crate::events::Calendar { name: "A".into(), color: None, dir: Default::default(), read_only: false, hidden: false };
-        let s = crate::events::from_texts(vec![cal], vec![(0, ics)]);
+        let s = crate::events::from_texts(vec![cal], vec![(0, Default::default(), ics)]);
         let o = crate::events::occurrences(&s, d(2026, 12, 1), d(2026, 12, 2), LA);
         let w = repeat_text(o[0].rrule.as_deref().unwrap(), LA);
         assert!(w.ends_with("until Jun 1, 2027"), "{w}");

@@ -176,10 +176,11 @@ fn s6_stays_red_while_a_retry_runs() {
 
 // ---- S7–S9, S14: quick add ---------------------------------------------------------
 
-/// S7: quick add writes one file, syncs once, and leaves no dead process.
+/// S7: quick add writes one file, syncs twice (the second brings the default reminders),
+/// and leaves no dead process.
 #[test]
 #[ignore = "needs scripts/test-headless"]
-fn s7_quick_add_writes_one_file_and_syncs_once() {
+fn s7_quick_add_writes_one_file_and_syncs_twice() {
     let w = World::new("s7");
     w.calendar("a", "A");
     let app = w.open();
@@ -189,12 +190,12 @@ fn s7_quick_add_writes_one_file_and_syncs_once() {
     let files = events_in(&w, "a");
     assert_eq!(files.len(), 1, "{files:?}");
     assert!(files[0].contains("SUMMARY:Dentist") && starts(&files[0], today() + TimeDelta::days(1), "150000"), "{}", files[0]);
-    calls_done(&w, 2);
-    assert_eq!(lines(&w), ["sync", "sync"]);
+    calls_done(&w, 3);
+    assert_eq!(lines(&w), ["sync", "sync", "sync"]);
     wait_until("the app to have no child process, running or dead", 2 * SEC, || app.children().is_empty());
     // The field was cleared, so there is nothing to add again.
     key("enter");
-    holds_for("a second Enter adds nothing", SEC, || events_in(&w, "a").len() == 1 && w.calls().len() == 2);
+    holds_for("a second Enter adds nothing", SEC, || events_in(&w, "a").len() == 1 && w.calls().len() == 3);
 }
 
 /// S8: bad input writes nothing.
@@ -222,9 +223,9 @@ fn s9_parser_fixes_hold_end_to_end() {
     wait_until("Lunch's file", 2 * SEC, || !events_in(&w, "a").is_empty());
     let lunch = &events_in(&w, "a")[0];
     assert!(lunch.lines().any(|l| l.starts_with("DTSTART") && l.ends_with("T120000")), "{lunch}");
-    calls_done(&w, 2);
+    calls_done(&w, 3);
     type_text("Trip dec 20 - dec 27 9am\n");
-    holds_for("no file for the trip", SEC, || events_in(&w, "a").len() == 1 && w.calls().len() == 2);
+    holds_for("no file for the trip", SEC, || events_in(&w, "a").len() == 1 && w.calls().len() == 3);
 }
 
 /// S21: Enter that arrives in the same burst as the last typed character saves the whole

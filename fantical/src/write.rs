@@ -1,4 +1,5 @@
-//! Writing new events: Draft -> .ics text -> file in the calendar dir.
+//! Writing new events (Draft -> .ics text -> file in the calendar dir), replacing a file whose
+//! reminders were edited (`edit`), and running vdirsyncer.
 //! Hand-written ICS (not calcard's builder): the output is tiny and fixed-shape,
 //! and escaping + folding is ~20 lines versus the builder's nested component types.
 use crate::events::{self, Calendar};
@@ -7,6 +8,7 @@ use crate::quickadd::{Draft, Repeat, When};
 use chrono::{DateTime, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use std::collections::BTreeSet;
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 fn escape(s: &str) -> String {
@@ -14,7 +16,7 @@ fn escape(s: &str) -> String {
 }
 
 /// Append one content line, folded at 75 octets on char boundaries.
-fn push_line(out: &mut String, line: &str) {
+pub(crate) fn push_line(out: &mut String, line: &str) {
     let (mut len, mut first) = (0, true);
     for ch in line.chars() {
         let limit = if first { 75 } else { 74 };
@@ -26,6 +28,17 @@ fn push_line(out: &mut String, line: &str) {
         len += ch.len_utf8();
     }
     out.push_str("\r\n");
+}
+
+/// A reminder's lines, unfolded: a new event's and one added to a file later.
+pub fn alarm_lines(title: &str, before: TimeDelta) -> [String; 5] {
+    [
+        "BEGIN:VALARM".into(),
+        "ACTION:DISPLAY".into(),
+        format!("DESCRIPTION:{}", escape(title)),
+        format!("TRIGGER:-PT{}M", before.num_minutes()),
+        "END:VALARM".into(),
+    ]
 }
 
 pub fn to_ics(d: &Draft, uid: &str, local: chrono_tz::Tz, now_utc: DateTime<Utc>) -> String {
@@ -75,14 +88,11 @@ pub fn to_ics(d: &Draft, uid: &str, local: chrono_tz::Tz, now_utc: DateTime<Utc>
         }
         l.push(rule);
     }
-    if let Some(a) = d.alarm {
-        l.extend([
-            "BEGIN:VALARM".into(),
-            "ACTION:DISPLAY".into(),
-            format!("DESCRIPTION:{}", escape(&d.title)),
-            format!("TRIGGER:-PT{}M", a.num_minutes()),
-            "END:VALARM".into(),
-        ]);
+    match d.alarm {
+        Some(a) => l.extend(alarm_lines(&d.title, a)),
+        // Fastmail's own marker: the server adds the calendar's default reminders, as set in
+        // its settings, to what it stores. Our file keeps only this line; other servers ignore it.
+        None => l.push("X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE".into()),
     }
     l.extend(["END:VEVENT".into(), "END:VCALENDAR".into()]);
     let mut out = String::new();
@@ -92,19 +102,53 @@ pub fn to_ics(d: &Draft, uid: &str, local: chrono_tz::Tz, now_utc: DateTime<Utc>
     out
 }
 
-/// Write `.<uid>.ics.tmp` then rename to `<uid>.ics`; never overwrites an existing event.
+/// Beside `dest`, not ending in `.ics` so the loader and vdirsyncer skip it; the pid keeps two copies apart.
+fn temp_path(dest: &Path) -> PathBuf {
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    dest.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+}
+
+/// Puts `contents` at `dest` in one step, on disk and readable by us only, as vdirsyncer keeps events.
+/// `wanted` is asked once they are on disk, just before the rename; Ok(false) from it leaves `dest` alone.
+fn replace(dest: &Path, contents: &str, wanted: impl FnOnce() -> std::io::Result<bool>) -> std::io::Result<bool> {
+    let tmp = temp_path(dest);
+    // A crash's leftover would keep its own mode; `create_new` insists on a new file.
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    f.write_all(contents.as_bytes())
+        .and_then(|()| f.sync_all())
+        .and_then(|()| wanted())
+        .and_then(|go| if go { std::fs::rename(&tmp, dest).map(|()| true) } else { std::fs::remove_file(&tmp).map(|()| false) })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+}
+
+/// Write `<uid>.ics`; never overwrites an existing event.
 pub fn save(dir: &Path, uid: &str, ics: &str) -> std::io::Result<PathBuf> {
-    let (tmp, dest) = (dir.join(format!(".{uid}.ics.tmp")), dir.join(format!("{uid}.ics")));
+    let dest = dir.join(format!("{uid}.ics"));
     if dest.exists() {
         return Err(std::io::ErrorKind::AlreadyExists.into());
     }
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(ics.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, &dest).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })?;
+    replace(&dest, ics, || Ok(true))?;
     Ok(dest)
+}
+
+/// Reads the file again, applies `change` and replaces it. Ok(false), nothing written:
+/// the file is gone or changes while this runs, or `change` no longer finds what it was to change.
+pub fn edit(path: &Path, change: impl FnOnce(&str) -> Option<String>) -> std::io::Result<bool> {
+    // Strict, unlike the loader: lossily decoded text must never be written back.
+    let old = match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        read => read?,
+    };
+    let Some(new) = change(&old) else { return Ok(false) };
+    // The fsync takes as long as the disk does, and a pull may land in it: look again.
+    // shortcut: a pull between this second read and the rename is overwritten, here and then on the server too; lock against vdirsyncer if that ever shows
+    replace(path, &new, || match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        now => Ok(now? == old.as_bytes()),
+    })
 }
 
 // shortcut: the pair name is the one in Matt's vdirsyncer config, read it from there if it changes
@@ -184,6 +228,7 @@ mod tests {
     use crate::events::{from_texts, occurrences};
     use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
     use chrono_tz::America::Los_Angeles as LA;
+    use std::os::unix::fs::PermissionsExt;
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
@@ -201,7 +246,7 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap()
     }
     fn back(ics: String, from: NaiveDate, to: NaiveDate) -> Vec<crate::events::Occurrence> {
-        occurrences(&from_texts(vec![cal()], vec![(0, ics)]), from, to, LA)
+        occurrences(&from_texts(vec![cal()], vec![(0, PathBuf::new(), ics)]), from, to, LA)
     }
 
     #[test]
@@ -212,6 +257,12 @@ mod tests {
         dr.alarm = Some(TimeDelta::minutes(15));
         let ics = to_ics(&dr, "u1", LA, now());
         assert!(ics.contains("TRIGGER:-PT15M"), "{ics}");
+        // A typed reminder stands instead of the server's defaults; none typed asks for them.
+        assert!(!ics.contains("USEDEFAULTALERTS"), "{ics}");
+        dr.alarm = None;
+        let asks = to_ics(&dr, "u1", LA, now());
+        assert!(asks.contains("\r\nX-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE\r\n") && !asks.contains("VALARM"), "{asks}");
+        assert_eq!(back(asks, d(2026, 12, 5), d(2026, 12, 7)).len(), 1);
         let o = back(ics, d(2026, 12, 5), d(2026, 12, 7));
         assert_eq!(o.len(), 1);
         assert_eq!(o[0].title, "Birthday party");
@@ -273,11 +324,86 @@ mod tests {
         assert_eq!(args(&[], &["a", "b"], &["a", "b"]), None);
     }
 
+    /// A fresh folder holding one event file with these bytes.
+    fn one_file(name: &str, bytes: &[u8]) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("fantical-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("e.ics");
+        std::fs::write(&path, bytes).unwrap();
+        (dir, path)
+    }
+    fn names(dir: &Path) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).collect()
+    }
+
+    /// What a crash could leave behind, readable by all; `replace` must neither trip on it nor keep its mode.
+    fn leftover(path: &Path) {
+        let tmp = temp_path(path);
+        assert!(tmp.extension().is_some_and(|x| x != "ics"));
+        std::fs::write(&tmp, "half").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn edit_replaces_the_file() {
+        let (dir, path) = one_file("edit", b"old");
+        leftover(&path);
+        assert!(edit(&path, |t| Some(t.replace("old", "new"))).unwrap());
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(names(&dir), ["e.ics"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn edit_refuses_a_changed_file() {
+        let (dir, path) = one_file("edit-changed", b"old");
+        assert!(!edit(&path, |_| None).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        assert!(!edit(&dir.join("gone.ics"), |_| Some("new".into())).unwrap());
+        assert_eq!(names(&dir), ["e.ics"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn edit_refuses_a_file_changed_meanwhile() {
+        // The closure stands in for a pull landing while the edit is being saved.
+        let (dir, path) = one_file("edit-pulled", b"old");
+        assert!(!edit(&path, |_| {
+            std::fs::write(&path, "pulled").unwrap();
+            Some("new".into())
+        })
+        .unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"pulled");
+        assert_eq!(names(&dir), ["e.ics"]);
+        assert!(!edit(&path, |_| {
+            std::fs::remove_file(&path).unwrap();
+            Some("new".into())
+        })
+        .unwrap());
+        assert!(names(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn edit_refuses_what_is_not_utf8() {
+        let (dir, path) = one_file("edit-latin1", b"caf\xE9");
+        assert!(edit(&path, |_| panic!("change called")).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"caf\xE9");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn save_is_atomic() {
         let dir = std::env::temp_dir().join(format!("fantical-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        leftover(&dir.join("abc.ics"));
         let p = save(&dir, "abc", "hello").unwrap();
+        assert_eq!(mode(&p), 0o600);
         assert_eq!(p, dir.join("abc.ics"));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "hello");
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();

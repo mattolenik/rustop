@@ -1,5 +1,6 @@
 //! Load the khal/vdirsyncer calendar tree and expand it into concrete occurrences.
 
+use crate::reminders;
 use calcard::common::timezone::Tz;
 use calcard::icalendar::dates::TimeOrDelta;
 use calcard::icalendar::utils::strip_mailto_scheme;
@@ -60,11 +61,26 @@ pub struct Occurrence {
     pub rrule: Option<String>,
     pub organizer: Option<String>,
     pub attendees: Vec<String>,
+    pub file: PathBuf,
+    /// Its block's reminders; None if the file's text could not be made sense of.
+    pub event: Option<reminders::Event>,
 }
 
 pub struct Store {
     pub calendars: Vec<Calendar>,
-    files: Vec<(usize, ICalendar)>,
+    files: Vec<File>,
+}
+
+struct File {
+    cal: usize,
+    path: PathBuf,
+    ical: ICalendar,
+    /// One per VEVENT, in file order.
+    events: Option<Vec<reminders::Event>>,
+}
+
+fn vevents(components: &[ICalendarComponent]) -> usize {
+    components.iter().filter(|c| c.component_type == ICalendarComponentType::VEvent).count()
 }
 
 pub fn data_root() -> PathBuf {
@@ -148,7 +164,7 @@ pub fn calendar_dirs(root: &Path) -> Vec<PathBuf> {
 
 pub fn load(root: &Path, hidden: &BTreeSet<String>, readonly: &BTreeSet<String>) -> Store {
     let dirs = calendar_dirs(root);
-    let mut cals: Vec<(Calendar, Vec<String>)> = dirs
+    let mut cals: Vec<(Calendar, Vec<(PathBuf, String)>)> = dirs
         .into_iter()
         .map(|dir| {
             let id = dir
@@ -170,8 +186,10 @@ pub fn load(root: &Path, hidden: &BTreeSet<String>, readonly: &BTreeSet<String>)
                 .flatten()
                 .map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x == "ics"))
-                .filter_map(|p| std::fs::read(p).ok())
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .filter_map(|p| {
+                    let bytes = std::fs::read(&p).ok()?;
+                    Some((p, String::from_utf8_lossy(&bytes).into_owned()))
+                })
                 .collect();
             let read_only = READ_ONLY.contains(&name.as_str()) || readonly.contains(&id);
             (
@@ -191,12 +209,12 @@ pub fn load(root: &Path, hidden: &BTreeSet<String>, readonly: &BTreeSet<String>)
     let mut files = Vec::new();
     for (i, (cal, texts)) in cals.into_iter().enumerate() {
         calendars.push(cal);
-        files.extend(texts.into_iter().map(|t| (i, t)));
+        files.extend(texts.into_iter().map(|(path, text)| (i, path, text)));
     }
     from_texts(calendars, files)
 }
 
-pub fn from_texts(calendars: Vec<Calendar>, files: Vec<(usize, String)>) -> Store {
+pub fn from_texts(calendars: Vec<Calendar>, files: Vec<(usize, PathBuf, String)>) -> Store {
     let n = std::thread::available_parallelism().map_or(1, |n| n.get());
     let chunk = files.len().div_ceil(n).max(1);
     let files = std::thread::scope(|sc| {
@@ -205,10 +223,14 @@ pub fn from_texts(calendars: Vec<Calendar>, files: Vec<(usize, String)>) -> Stor
             .map(|c| {
                 sc.spawn(|| {
                     c.iter()
-                        .filter_map(|(i, t)| {
+                        .filter_map(|(cal, path, t)| {
                             // One bad file must not take the whole chunk down.
-                            let p = std::panic::catch_unwind(|| ICalendar::parse(t).ok()).ok()??;
-                            Some((*i, p))
+                            let ical = std::panic::catch_unwind(|| ICalendar::parse(t).ok()).ok()??;
+                            // Blocks are matched by place, so a count that differs would put them on the wrong event.
+                            let events = std::panic::catch_unwind(|| reminders::read(t))
+                                .unwrap_or_default()
+                                .filter(|e| e.len() == vevents(&ical.components));
+                            Some(File { cal: *cal, path: path.clone(), ical, events })
                         })
                         .collect::<Vec<_>>()
                 })
@@ -251,9 +273,9 @@ pub fn occurrences(
         from.and_time(Default::default()),
         to.and_time(Default::default()),
     );
-    let expand = |files: Vec<&(usize, ICalendar)>| {
+    let expand = |files: Vec<&File>| {
         let mut out = Vec::new();
-        for (cal, ical) in files.into_iter().map(|f| (&f.0, &f.1)) {
+        for File { cal, path, ical, events } in files {
             let Ok(exp) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 ical.expand_dates(Tz::from(local), limit_for(ical))
             })) else {
@@ -311,6 +333,9 @@ pub fn occurrences(
                                 .map(|s| strip_mailto_scheme(s).to_string())
                         })
                         .collect(),
+                    file: path.clone(),
+                    // calcard numbers components in file order.
+                    event: events.as_ref().and_then(|all| all.get(vevents(&ical.components[..ev.comp_id as usize]))).cloned(),
                 });
             }
         }
@@ -388,7 +413,7 @@ mod tests {
     fn store(files: &[String]) -> Store {
         from_texts(
             vec![cal("A")],
-            files.iter().cloned().map(|f| (0, f)).collect(),
+            files.iter().cloned().map(|f| (0, PathBuf::new(), f)).collect(),
         )
     }
 
@@ -565,6 +590,105 @@ mod tests {
         assert_eq!(s.calendars.iter().map(|c| (c.id(), c.hidden)).collect::<Vec<_>>(), [("a".into(), false), ("b".into(), true)]);
         let o = occurrences(&s, d(2026, 12, 1), d(2026, 12, 2), LA);
         assert_eq!(o.iter().map(|o| o.title.as_str()).collect::<Vec<_>>(), ["a"]);
+    }
+
+    #[test]
+    fn occurrences_carry_their_blocks_reminders() {
+        let alarm = |t: &str| format!("BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:{t}\r\nEND:VALARM\r\n");
+        let text = wrap(&format!(
+            "BEGIN:VTIMEZONE\r\nTZID:America/Los_Angeles\r\nBEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0700\r\nTZOFFSETTO:-0800\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:r\r\nSUMMARY:Daily\r\nDTSTART;TZID=America/Los_Angeles:20261201T090000\r\nDTEND;TZID=America/Los_Angeles:20261201T100000\r\nRRULE:FREQ=DAILY\r\n{}END:VEVENT\r\nBEGIN:VEVENT\r\nUID:r\r\nSUMMARY:Moved\r\nRECURRENCE-ID;TZID=America/Los_Angeles:20261202T090000\r\nDTSTART;TZID=America/Los_Angeles:20261202T150000\r\nDTEND;TZID=America/Los_Angeles:20261202T160000\r\n{}END:VEVENT\r\n",
+            alarm("-PT30M"),
+            alarm("-PT2H"),
+        ));
+        let s = from_texts(vec![cal("A")], vec![(0, PathBuf::from("A/r.ics"), text)]);
+        let o = occurrences(&s, d(2026, 12, 1), d(2026, 12, 4), LA);
+        let got: Vec<_> = o
+            .iter()
+            .map(|o| {
+                assert_eq!(o.file, Path::new("A/r.ics"));
+                let e = o.event.as_ref().unwrap();
+                (o.title.as_str(), e.index, e.reminders.iter().map(|r| r.trigger.clone()).collect::<Vec<_>>())
+            })
+            .collect();
+        let before = |m: i64| vec![reminders::Trigger::Start(chrono::TimeDelta::minutes(-m))];
+        assert_eq!(got, [("Daily", 0, before(30)), ("Moved", 1, before(120)), ("Daily", 0, before(30))]);
+    }
+
+    /// read-only, over the real data: `cargo test -- --ignored real_reminders`
+    // The data is private: a failure names counts and a file's place in the sorted list, never its text.
+    #[test]
+    #[ignore]
+    fn real_reminders_survive_editing() {
+        let mut paths: Vec<PathBuf> = calendar_dirs(&data_root())
+            .iter()
+            .flat_map(|d| std::fs::read_dir(d).expect("read_dir"))
+            .map(|e| e.expect("entry").path())
+            .filter(|p| p.extension().is_some_and(|x| x == "ics"))
+            .collect();
+        paths.sort();
+        assert!(!paths.is_empty());
+        let (mut count, mut unparsed, mut lossy, mut spent) = (0, 0, 0, std::time::Duration::ZERO);
+        let mut failed = Vec::new();
+        // A panic's message can quote the file, so it is not printed.
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        for (n, path) in paths.iter().enumerate() {
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let bytes = std::fs::read(path).expect("read");
+                let text = String::from_utf8_lossy(&bytes);
+                lossy += usize::from(matches!(text, std::borrow::Cow::Owned(_)));
+                let t0 = std::time::Instant::now();
+                let events = reminders::read(&text);
+                spent += t0.elapsed();
+                // The loader drops what calcard cannot parse.
+                let Ok(ical) = ICalendar::parse(&text) else {
+                    unparsed += 1;
+                    return true;
+                };
+                let Some(events) = events.filter(|e| e.len() == vevents(&ical.components)) else { return false };
+                events.iter().all(|event| {
+                    event.reminders.iter().all(|r| {
+                        count += 1;
+                        reminders::remove(&text, event, &r.raw).is_some_and(|out| removed_only(&text, &out, &events, event, r))
+                    })
+                })
+            }));
+            if !checked.unwrap_or(false) {
+                failed.push(n);
+            }
+        }
+        std::panic::set_hook(hook);
+        println!("files {} / reminders {count} / calcard cannot parse {unparsed} / not UTF-8 {lossy} / read {spent:?}", paths.len());
+        assert!(failed.is_empty(), "{} files failed, at sorted positions {failed:?}", failed.len());
+    }
+
+    /// `out` is `text` minus the block `gone` and every marker line, and still parses.
+    fn removed_only(text: &str, out: &str, events: &[reminders::Event], event: &reminders::Event, gone: &reminders::Reminder) -> bool {
+        let mut marker = false;
+        let want: Vec<&str> = text
+            .split_inclusive('\n')
+            .filter(|l| {
+                if !l.starts_with([' ', '\t']) {
+                    marker = l.to_ascii_uppercase().starts_with("X-JMAP-USEDEFAULTALERTS");
+                }
+                !marker
+            })
+            .collect();
+        let got: Vec<&str> = out.split_inclusive('\n').collect();
+        let cut: Vec<&str> = gone.raw.split_inclusive('\n').collect();
+        let one_cut = want.len() == got.len() + cut.len()
+            && (0..=got.len()).any(|p| want[..p] == got[..p] && want[p..p + cut.len()] == cut[..] && want[p + cut.len()..] == got[p..]);
+        // The block went from this event and no other.
+        let mut left = events.to_vec();
+        let i = left[event.index].reminders.iter().position(|r| r == gone).unwrap();
+        left[event.index].reminders.remove(i);
+        left.iter_mut().for_each(|e| e.waiting = false);
+        one_cut
+            && reminders::read(out).map(|mut e| {
+                e.iter_mut().for_each(|e| e.waiting = false);
+                e
+            }) == Some(left)
+            && ICalendar::parse(out).is_ok_and(|c| vevents(&c.components) == events.len())
     }
 
     /// Compares against `khal list` over the real data: `cargo test -- --ignored matches_khal --nocapture`.

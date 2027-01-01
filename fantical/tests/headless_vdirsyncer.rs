@@ -339,7 +339,7 @@ fn v07_quick_add_reaches_the_server() {
     let _app = w.open();
     calls_ended(&w, 2);
     type_text("Dentist tomorrow 3pm\n");
-    let calls = calls_ended(&w, 3);
+    let calls = calls_ended(&w, 4); // a quick add syncs twice
     let added = ics(&local(&w, "a"));
     assert_eq!(added.len(), 1, "one new local file: {added:?}");
     assert_eq!(ics(&server.cal("a")), added, "the file should be on the server; calls: {calls:?}");
@@ -404,6 +404,7 @@ fn v10_rejected_write_stays_local_shows_and_others_refresh() {
     assert_eq!(ics(&local(&w, "p")).len(), 1, "the event should be in the local p");
     assert_eq!(ics(&server.cal("p")), [""; 0], "p refuses writes");
     assert!(eventually(5 * SEC, footer_is_red), "the failure should show; calls: {calls:?}");
+    holds_for("no second sync after a failed one", SEC, || w.calls().len() == 3);
     assert_eq!(ics(&local(&w, "a")), ["waits-in-a.ics"], "a's event should have arrived; calls: {calls:?}");
 }
 
@@ -497,7 +498,7 @@ fn v14_quick_add_during_the_opening_sync_is_safe() {
         calls.len() >= 3
     });
     assert!(overlapped, "the opening sync ended before the quick add's began: raise MANY");
-    let calls = calls_ended(&w, 3);
+    let calls = calls_ended(&w, 4);
     let later = vd(&w, &["sync"]);
     assert_eq!(later.status.code(), Some(0), "a later sync: {}\ncalls: {calls:?}", said(&later));
     let dentists = |dir: &Path| {

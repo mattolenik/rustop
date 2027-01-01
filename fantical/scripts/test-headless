@@ -92,7 +92,7 @@ stop)
   cd "$REPO"
   # Only the crates that exist, so the suite runs while it is still being written.
   tests=
-  for t in headless_window headless_sync headless_vdirsyncer headless_clock; do
+  for t in headless_window headless_sync headless_vdirsyncer headless_clock headless_reminders; do
     if [ -e "tests/$t.rs" ]; then tests="$tests --test $t"; fi
   done
   [ -n "$tests" ] || { echo "test-headless: no tests/headless_*.rs" >&2; exit 2; }
