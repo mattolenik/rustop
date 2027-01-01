@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use eframe::egui::{self, Key, Label, RichText, ScrollArea, UiBuilder, Vec2, vec2};
+use eframe::egui::{self, Label, RichText, ScrollArea, UiBuilder, Vec2, vec2};
 use rustop_common::cur;
 use rustop_common::dialog::files::{bytes_text, date_text, items_text, unix_seconds};
 use rustop_common::dialog::frame::Icon;
@@ -19,7 +19,7 @@ use super::Sheet;
 use crate::cmd::Cmd;
 use crate::entry::{self, Entry, Kind};
 use crate::look::Sum;
-use crate::names::one_line;
+use crate::names::{self, one_line};
 use crate::ops::Op;
 use crate::place::Place;
 use crate::properties::{Boxes, Facts, Found, Reader, Volume, clicked_bits, shared};
@@ -30,8 +30,6 @@ const ICON: f32 = 48.0;
 const NAMES: f32 = 96.0;
 /// What the sheet has over and under what scrolls, with the space around it.
 const REST: f32 = 110.0;
-/// How far an arrow scrolls.
-const STEP: f32 = 48.0;
 /// The line of the application that files of the type open with.
 const OPENS: &str = "Opens with";
 
@@ -195,13 +193,8 @@ pub fn show(ui: &mut egui::Ui, of: &mut Properties, icons: &mut Icons, ready: bo
     // While Change…'s menu is open the keys are its own: the arrows go through it, and Escape closes it and no more.
     let menu = egui::Popup::is_any_open(ui.ctx());
     let scrolled = ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
-        // The arrows scroll it, unless Tab has reached a box.
-        if !menu && ui.memory(|m| m.focused().is_none()) {
-            for (key, by) in [(Key::ArrowUp, STEP), (Key::ArrowDown, -STEP)] {
-                if super::pressed(ui, key) {
-                    ui.scroll_with_delta(vec2(0.0, by));
-                }
-            }
+        if !menu {
+            super::arrows(ui);
         }
         head(ui, of, icons);
         for (name, text) in of.lines() {
@@ -225,7 +218,7 @@ pub fn show(ui: &mut egui::Ui, of: &mut Properties, icons: &mut Icons, ready: bo
         }
         if let Some(error) = &of.facts.error {
             let what = if of.count == 1 { "It".into() } else { items_text(of.facts.lost as u64) };
-            super::note(ui, &format!("{what} can't be read: {error}"), t.error);
+            super::note(ui, &format!("{what} can't be read: {}", names::reason(error)), t.error);
         }
         permissions(ui, of, ready);
     });

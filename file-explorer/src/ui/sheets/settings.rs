@@ -1,11 +1,12 @@
 //! The settings: each is saved as it is changed, and holds at once.
 
-use eframe::egui::{self, Key, RichText, ScrollArea, Stroke, StrokeKind, vec2};
+use eframe::egui::{self, RichText, ScrollArea, Stroke, StrokeKind};
 use rustop_common::cur;
 
 use super::super::App;
 use super::super::grid::SIZES;
 use super::Sheet;
+use crate::names;
 use crate::pane::View;
 use crate::settings::Settings as Chosen;
 
@@ -14,8 +15,6 @@ const NAMES: f32 = 222.0;
 const BETWEEN: f32 = 12.0;
 /// What the sheet has over and under what scrolls, with the space around it.
 const REST: f32 = 150.0;
-/// How far an arrow scrolls.
-const STEP: f32 = 48.0;
 /// A setting's height: a field's, so that all are alike.
 const ROW: f32 = 25.0;
 /// Between the settings of different things.
@@ -33,14 +32,7 @@ pub fn show(ui: &mut egui::Ui, of: &mut Settings, to: &mut Chosen, error: Option
     let was = (to.clone(), of.limit.clone());
     let most = (ui.ctx().content_rect().height() - REST).max(60.0);
     let scrolled = ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
-        // The arrows scroll it, unless something in it has the keyboard.
-        if ui.memory(|m| m.focused().is_none()) {
-            for (key, by) in [(Key::ArrowUp, STEP), (Key::ArrowDown, -STEP)] {
-                if super::pressed(ui, key) {
-                    ui.scroll_with_delta(vec2(0.0, by));
-                }
-            }
-        }
+        super::arrows(ui);
         choice(ui, "A new window shows", &mut to.restore_session, &[("Home", false), ("Last tabs", true)]);
         switch(ui, "Open with one click", &mut to.single_click);
         ui.add_space(GAP);
@@ -72,7 +64,7 @@ pub fn show(ui: &mut egui::Ui, of: &mut Settings, to: &mut Chosen, error: Option
     });
     super::super::menu::more(ui, &scrolled);
     if let Some(error) = error {
-        super::note(ui, &format!("The settings can't be saved: {error}"), cur().error);
+        super::note(ui, &format!("The settings can't be saved: {}", names::reason(error)), cur().error);
     }
     if !ready {
         (*to, of.limit) = was;

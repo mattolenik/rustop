@@ -266,7 +266,7 @@ fn facts(ui: &mut egui::Ui, e: &Entry, name: &str, lines: &[String], why: Option
                 ui.add(Label::new(RichText::new(line).size(12.0).color(t.subtle)).wrap());
             }
             if let Some(why) = why {
-                ui.add(Label::new(RichText::new(format!("It can't be shown: {why}")).size(12.0).color(t.error)).wrap());
+                ui.add(Label::new(RichText::new(format!("It can't be shown: {}", crate::names::reason(why))).size(12.0).color(t.error)).wrap());
             }
         });
     });

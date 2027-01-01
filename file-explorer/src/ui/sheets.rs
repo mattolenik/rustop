@@ -60,6 +60,20 @@ pub fn over(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(over_id())).unwrap_or(false)
 }
 
+/// How far an arrow key scrolls what is in a sheet.
+const STEP: f32 = 48.0;
+
+/// The arrows scroll what a sheet has more of than fits, unless something in it has the keyboard.
+fn arrows(ui: &mut egui::Ui) {
+    if ui.memory(|m| m.focused().is_none()) {
+        for (key, by) in [(Key::ArrowUp, STEP), (Key::ArrowDown, -STEP)] {
+            if pressed(ui, key) {
+                ui.scroll_with_delta(egui::vec2(0.0, by));
+            }
+        }
+    }
+}
+
 /// Whether a key was pressed, which is then nothing else's. Not one held down: it would answer the next question too.
 fn pressed(ui: &egui::Ui, key: Key) -> bool {
     ui.input_mut(|i| {
@@ -274,23 +288,25 @@ impl App {
         let width = (ctx.content_rect().width() - 2.0 * MARGIN).min(most) - 2.0 * PAD;
         let frame = egui::Frame::new().fill(t.bg).stroke(Stroke::new(1.0, t.raised)).corner_radius(8.0).inner_margin(PAD);
         let modal = egui::Modal::new(id).backdrop_color(t.bg.gamma_multiply(0.7)).frame(frame);
+        /// The sheet, so wide, with this in it.
+        fn within<R>(modal: egui::Modal, ctx: &egui::Context, width: f32, inside: impl FnOnce(&mut egui::Ui) -> R) -> R {
+            let sheet = |ui: &mut egui::Ui| {
+                ui.set_width(width);
+                inside(ui)
+            };
+            modal.show(ctx, sheet).inner
+        }
         match sheet {
             Sheet::Asked(mut asked) => {
-                let answered = modal.show(ctx, |ui| {
-                    ui.set_width(width);
-                    conflict::show(ui, &mut asked, ready)
-                });
-                match answered.inner {
+                let answered = within(modal, ctx, width, |ui| conflict::show(ui, &mut asked, ready));
+                match answered {
                     Some((answer, for_all)) => self.answer(asked.job, answer, for_all),
                     None => self.sheet = Some(Sheet::Asked(asked)),
                 }
             }
             Sheet::Confirm(confirm) => {
-                let answered = modal.show(ctx, |ui| {
-                    ui.set_width(width);
-                    confirm::show(ui, &confirm, ready)
-                });
-                match (answered.inner, confirm.then) {
+                let answered = within(modal, ctx, width, |ui| confirm::show(ui, &confirm, ready));
+                match (answered, confirm.then) {
                     (None, then) => self.sheet = Some(Sheet::Confirm(Confirm { then, ..confirm })),
                     (Some(false), Then::Close(Some(under))) => self.open(*under),
                     (Some(false), _) => {}
@@ -300,62 +316,47 @@ impl App {
                 }
             }
             Sheet::Unlock(mut unlock) => {
-                let answered = modal.show(ctx, |ui| {
-                    ui.set_width(width);
-                    unlock::show(ui, &mut unlock, ready)
-                });
+                let answered = within(modal, ctx, width, |ui| unlock::show(ui, &mut unlock, ready));
                 // Sent, it stays until UDisks2 has answered; given up, it goes, and what was typed with it.
-                if answered.inner == Some(true) {
+                if answered == Some(true) {
                     self.unlock(&mut unlock);
                 }
-                if answered.inner != Some(false) {
+                if answered != Some(false) {
                     self.sheet = Some(Sheet::Unlock(unlock));
                 }
             }
             Sheet::RenameMany(mut many) => {
-                let answered = modal.show(ctx, |ui| {
-                    ui.set_width(width);
-                    rename_many::show(ui, &mut many, ready)
-                });
+                let answered = within(modal, ctx, width, |ui| rename_many::show(ui, &mut many, ready));
                 // It stays until the worker has looked at the disk.
-                if answered.inner == Some(true) {
+                if answered == Some(true) {
                     self.ask_names(&mut many);
                 }
-                if answered.inner != Some(false) {
+                if answered != Some(false) {
                     self.sheet = Some(Sheet::RenameMany(many));
                 }
             }
             Sheet::Pattern(mut pattern) => {
-                let answered = modal.show(ctx, |ui| {
-                    ui.set_width(width);
-                    pattern::show(ui, &mut pattern, ready)
-                });
-                match answered.inner {
+                let answered = within(modal, ctx, width, |ui| pattern::show(ui, &mut pattern, ready));
+                match answered {
                     Some(true) => self.select_matching(&pattern),
                     Some(false) => {}
                     None => self.sheet = Some(Sheet::Pattern(pattern)),
                 }
             }
             Sheet::Compress(mut compress) => {
-                let answered = modal.show(ctx, |ui| {
-                    ui.set_width(width);
-                    compress::show(ui, &mut compress, ready)
-                });
-                match answered.inner {
+                let answered = within(modal, ctx, width, |ui| compress::show(ui, &mut compress, ready));
+                match answered {
                     Some(true) => self.make_archive(&compress),
                     Some(false) => {}
                     None => self.sheet = Some(Sheet::Compress(compress)),
                 }
             }
             Sheet::Properties(mut of) => {
-                let answered = modal.show(ctx, |ui| {
-                    ui.set_width(width);
-                    properties::show(ui, &mut of, &mut self.icons, ready)
-                });
+                let answered = within(modal, ctx, width, |ui| properties::show(ui, &mut of, &mut self.icons, ready));
                 if let Some((mime, app)) = of.picked() {
                     self.set_default(mime, app);
                 }
-                match answered.inner {
+                match answered {
                     Some(true) => self.apply(&of),
                     Some(false) => {}
                     None => self.sheet = Some(Sheet::Properties(of)),
@@ -363,15 +364,12 @@ impl App {
             }
             Sheet::Settings(mut of) => {
                 let mut new = self.settings.clone();
-                let closed = modal.show(ctx, |ui| {
-                    ui.set_width(width);
-                    settings::show(ui, &mut of, &mut new, self.unsaved.as_deref(), ready)
-                });
+                let closed = within(modal, ctx, width, |ui| settings::show(ui, &mut of, &mut new, self.unsaved.as_deref(), ready));
                 if new != self.settings {
                     self.choose(new);
                     ctx.request_repaint(); // what is under the sheet was drawn before
                 }
-                if !closed.inner {
+                if !closed {
                     self.sheet = Some(Sheet::Settings(of));
                 }
             }
