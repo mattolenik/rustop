@@ -129,7 +129,7 @@ impl Queue {
 }
 
 fn own_size(path: &Path) -> Result<view::V, String> {
-    if path.extension().is_some_and(|e| e == "svg") { Ok([SVG_SIDE; 2]) } else { picture::size(path, u32::MAX) }
+    if picture::is_svg(path) { Ok([SVG_SIDE; 2]) } else { picture::size(path, u32::MAX) }
 }
 
 fn full(ctx: &egui::Context, path: &Path) -> Result<Picture, String> {
@@ -154,6 +154,14 @@ mod tests {
 
     fn drain(queue: &mut Queue) -> Vec<Req> {
         std::iter::from_fn(|| queue.next()).collect()
+    }
+
+    #[test]
+    fn an_svg_has_the_side_it_is_drawn_at_in_whatever_capitals() {
+        // (Nothing is read for it: the file need not be there.)
+        for name in ["/nowhere/logo.svg", "/nowhere/LOGO.SVG"] {
+            assert_eq!(own_size(Path::new(name)), Ok([SVG_SIDE; 2]), "{name}");
+        }
     }
 
     #[test]

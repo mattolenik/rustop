@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
-use rustop_common::natural;
+use rustop_common::{icons::is_svg, natural};
 
 /// The pictures to move through, and the one to show first.
 #[derive(Debug, PartialEq)]
@@ -12,11 +12,10 @@ pub struct Listing {
     pub index: usize,
 }
 
-/// What `rustop_common::dialog::picture` reads, by the file's name. It knows an svg only by a
-/// lower-case ending.
+/// What `rustop_common::dialog::picture` reads, by the file's name, in whatever capitals.
 pub fn is_picture(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else { return false };
-    ext == "svg" || ["png", "jpg", "jpeg", "webp", "gif"].contains(&ext.to_ascii_lowercase().as_str())
+    is_svg(path) || ["png", "jpg", "jpeg", "webp", "gif"].contains(&ext.to_ascii_lowercase().as_str())
 }
 
 fn by_name(a: &Path, b: &Path) -> Ordering {
@@ -87,10 +86,10 @@ mod tests {
 
     #[test]
     fn pictures_are_known_by_their_ending() {
-        for yes in ["a.png", "a.PNG", "a.jpg", "a.JPeG", "a.webp", "a.gif", "a.svg", "/x/.hidden.png"] {
+        for yes in ["a.png", "a.PNG", "a.jpg", "a.JPeG", "a.webp", "a.gif", "a.svg", "a.SVG", "/x/.hidden.png"] {
             assert!(is_picture(Path::new(yes)), "{yes}");
         }
-        for no in ["a.txt", "a", "png", ".png", "a.SVG", "a.png.bak", "a.bmp"] {
+        for no in ["a.txt", "a", "png", ".png", "svg", "a.png.bak", "a.bmp"] {
             assert!(!is_picture(Path::new(no)), "{no}");
         }
     }
