@@ -2862,3 +2862,108 @@ fn whatever_replaces_whatever_nothing_is_lost_and_nothing_leads_to_itself() {
     let replaced = tried.iter().filter(|(_, case)| *case != Ok(0)).count() as u64;
     assert!((CASES / 5..CASES * 4 / 5).contains(&replaced), "{replaced} of {CASES} replaced something");
 }
+
+#[test]
+fn another_window_s_job_empties_no_trash_that_something_is_taken_out_of() {
+    let Some(far) = elsewhere("taken") else { return };
+    let t = Dir::new("taken");
+    for (take, kept) in [(Op::Restore as fn(_) -> Op, 0), (Op::CopyOut, 1), (|items: Vec<trash::Item>| Op::Copy(items.into_iter().map(|item| (item.file, item.original)).collect()), 1)] {
+        for name in ["1", "2", "3"] {
+            t.file(Path::new("big").join(name), name);
+        }
+        far.file("big/1", "in the way");
+        t.run(Op::Trash(vec![t.path("big")]));
+        let items = trash::everything(&t.1.trash);
+        let to = trash::Item { original: far.path("big"), ..items[0].clone() };
+        for delete in [Op::EmptyTrash as fn(_) -> Op, Op::DeleteTrashed] {
+            // (The second time a restore has nothing left to take.)
+            if !there(&items[0].file) {
+                continue;
+            }
+            let other = RefCell::new(None);
+            let meanwhile = Meanwhile(|| *other.borrow_mut() = Some(t.run(delete(items.clone()))), Replace, RefCell::default());
+            let done = run(take(vec![to.clone()]), &t.1, &meanwhile);
+            let other = other.into_inner().unwrap();
+            assert_eq!((done.skipped, other.refused.as_deref(), other.did), (vec![], Some("Wait until what another window takes out of the Trash has arrived"), 0));
+            assert_eq!((names(&far.path("big")), trash::list(&t.1.trash).len()), (vec!["1".to_string(), "2".into(), "3".into()], kept));
+        }
+        // And the other way round: a deletion that stands at a question.
+        t.run(Op::EmptyTrash(trash::everything(&t.1.trash)));
+        t.run(Op::Trash(vec![t.file("one", ""), t.file("two", "")]));
+        let busy = trash::busy(&t.1.trash.home, &[&t.1.trash.home.join("files/one")], true).unwrap();
+        let taken = t.run(take(trash::list(&t.1.trash)));
+        assert_eq!((taken.refused.as_deref(), trash::list(&t.1.trash).len()), (Some(DELETING), 2));
+        drop(busy);
+        t.run(Op::EmptyTrash(trash::everything(&t.1.trash)));
+    }
+}
+
+#[test]
+fn two_jobs_that_take_one_thing_leave_every_file_somewhere() {
+    let Some(far) = elsewhere("pairs") else { return };
+    let t = Dir::new("pairs");
+    let all = ["1", "2", "3", "4", "5"];
+    // What the other job does, at the third file of the first, which goes to the other drive.
+    for (n, other) in ["restore", "copy out", "move", "trash"].into_iter().enumerate() {
+        for first in [How::Takes, How::Copies] {
+            let tag = format!("{n}{}", first as u8);
+            all.iter().for_each(|name| drop(t.file(Path::new(&tag).join(name), name)));
+            let (from, to) = (t.path(&tag), far.path(&tag));
+            far.file(to.join("3"), "in the way");
+            let trashed = n < 2;
+            let item = trashed.then(|| match t.run(Op::Trash(vec![from.clone()])).inverse {
+                Some(Op::Restore(items)) => items[0].clone(),
+                other => panic!("{other:?}"),
+            });
+            let at = |to: &Path| vec![trash::Item { original: to.into(), ..item.clone().unwrap() }];
+            let op = match (first, trashed) {
+                (How::Takes, true) => Op::Restore(at(&to)),
+                (How::Copies, true) => Op::CopyOut(at(&to)),
+                (How::Takes, false) => Op::Move(vec![(from.clone(), to.clone())]),
+                (How::Copies, false) => Op::Copy(vec![(from.clone(), to.clone())]),
+            };
+            let second = t.path(format!("second{tag}"));
+            let meanwhile = || drop(t.run(match other {
+                "restore" => Op::Restore(at(&second)),
+                "copy out" => Op::CopyOut(at(&second)),
+                "move" => Op::Move(vec![(from.clone(), second.clone())]),
+                _ => Op::Trash(vec![from.clone()]),
+            }));
+            // The first question is about the two folders; the next is asked at the file.
+            let asked = Cell::new(0);
+            let control = Each(|q| {
+                asked.set(asked.get() + 1);
+                if asked.get() == 2 {
+                    meanwhile();
+                }
+                if matches!(q, Question::Failed { .. }) { Skip } else { Replace }
+            });
+            run(op, &t.1, &control);
+            let kept: Vec<String> = [&t.0, &far.0].iter().flat_map(|dir| tree(dir)).filter(|(path, _)| path.to_string_lossy().contains(&tag)).map(|(_, text)| text).collect();
+            for name in all {
+                assert!(kept.iter().any(|text| text.ends_with(&format!("{name:?}"))), "{other}, {tag}: {name} is nowhere");
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum How {
+    Takes,
+    Copies,
+}
+
+/// Answers each question with what this says to it.
+struct Each<F: Fn(&Question) -> Answer>(F);
+
+impl<F: Fn(&Question) -> Answer> Control for Each<F> {
+    fn progress(&self, _: &Progress) {}
+
+    fn ask(&self, q: Question) -> (Answer, bool) {
+        ((self.0)(&q), false)
+    }
+
+    fn wait_if_paused(&self) -> bool {
+        true
+    }
+}

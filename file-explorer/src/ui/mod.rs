@@ -176,7 +176,7 @@ pub struct App {
     chosen_before: u64,
     /// What Empty Trash would delete, waiting for its question: that comes with the next frame, or once a name that is
     /// being typed is given or left.
-    to_empty: Option<Vec<crate::trash::Item>>,
+    to_empty: Option<crate::ops::Op>,
     /// The applications, the terminal and the desktop's dialogs.
     opening: open::Opening,
     /// What is dragged out of the window and over it.

@@ -79,8 +79,8 @@ pub struct Row {
     outdated: bool,
     /// It moves what was cut, which is these: when it ends, the clipboard is left with those still in their place.
     pub(super) cut: Option<Vec<PathBuf>>,
-    /// What it takes from its place, and where to: `Op::takes`.
-    takes: Vec<(PathBuf, Option<PathBuf>)>,
+    /// What it does: what may not begin while it runs is told by that, and at its end what it took from its place.
+    op: Op,
     /// These go into the folder it makes, as another job.
     pub(super) fill: Vec<PathBuf>,
     /// The folder it fills, whose name is typed once it has ended.
@@ -152,6 +152,11 @@ impl App {
         if self.closing {
             return 0;
         }
+        // Here every job begins, also one whose question was answered long after it was asked.
+        if let Some(why) = self.must_wait(&op) {
+            self.say(why);
+            return 0;
+        }
         if whose == Whose::New {
             self.redo.clear();
             // Nor does an undo that still runs put anything there when it ends.
@@ -166,6 +171,14 @@ impl App {
         let id = row.job.id;
         self.jobs.push(row);
         id
+    }
+
+    /// Why `op` may not begin yet: nothing is deleted for good that a running job, paused or asking too, still takes
+    /// elsewhere, nor is anything taken from under one that deletes it.
+    // shortcut: by the paths alone, so one thing reached by two paths is not known for it, nor what another window deletes outside the Trash (there see `trash::busy`); compare inodes on the job's thread if that is ever met.
+    pub(super) fn must_wait(&self, op: &Op) -> Option<String> {
+        let holds = trash::holds(&self.trash_home);
+        self.jobs.iter().filter(|row| row.ended.is_none()).find_map(|row| op.waits_for(&row.op, &holds))
     }
 
     /// How many jobs have not ended.
@@ -190,6 +203,11 @@ impl App {
         // Nothing begins while the window waits to close: the operation stays where it is.
         if self.closing {
             return;
+        }
+        // What has to wait stays where it is, too.
+        let next = if whose == Whose::Undo { self.undo.last() } else { self.redo.last() };
+        if let Some(why) = next.and_then(|op| self.must_wait(op)) {
+            return self.say(why);
         }
         let (stack, nothing) = if whose == Whose::Undo { (&mut self.undo, "Nothing to undo") } else { (&mut self.redo, "Nothing to redo") };
         match stack.pop() {
@@ -310,7 +328,7 @@ impl App {
         // A search and Recent are watched by nothing: what became of the things it took from their places, or put
         // back there, is looked at for them. Where a move really put each is in what undoes it.
         if self.tabs.panes_mut().any(|pane| matches!(pane.place(), Place::Search { .. } | Place::Recent)) {
-            let mut touched = std::mem::take(&mut self.jobs[i].takes);
+            let mut touched = self.jobs[i].op.takes();
             if let Some(Op::Rename(back)) = &done.inverse {
                 // What it made can have the path that another had: it is told of only as what went there.
                 touched.extend(went(back));
@@ -549,14 +567,13 @@ impl Row {
         let each = matches!(op, Op::Copy(_) | Op::Move(_) | Op::Link(_) | Op::Restore(_) | Op::CopyOut(_));
         let makes = each || matches!(op, Op::Compress { .. } | Op::Extract { .. });
         let counts = matches!(op, Op::Trash(_) | Op::Delete(_) | Op::DeleteTrashed(_) | Op::EmptyTrash(_) | Op::Chmod(_));
-        let takes = op.takes();
         let into = match &op {
             Op::Copy(pairs) | Op::Move(pairs) | Op::Link(pairs) => pairs.first().filter(|(from, to)| from.parent() != to.parent()).and_then(|(_, to)| to.parent()).map(shown),
             Op::CopyOut(items) => items.first().and_then(|item| item.original.parent()).map(shown),
             _ => None,
         };
         let makes_in = if let Op::NewFolder(path) | Op::NewFile { path, .. } = &op { path.parent().map(Path::to_owned) } else { None };
-        Row { job: start(op), whose, past, undone, trashes, makes, each, counts, rename: false, makes_in, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, takes, fill: Vec::new(), filled: None, into, choice: last_choice() }
+        Row { op: op.clone(), job: start(op), whose, past, undone, trashes, makes, each, counts, rename: false, makes_in, started: Instant::now(), samples: VecDeque::new(), ended: None, again, outdated: false, cut: None, fill: Vec::new(), filled: None, into, choice: last_choice() }
     }
 
     /// It runs, and what it makes is then given a name by the user.

@@ -13,12 +13,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::SystemTime;
 
-use super::{Answer, Control, Done, Env, Op, Progress, Question, Stopped, child, copy};
+use super::{Answer, Control, DELETING, Done, Env, Op, Progress, Question, Stopped, child, copy};
 use crate::{archive, names, rename, trash};
 
 /// The whole of an operation, on the caller's thread.
 pub fn run(op: Op, env: &Env, control: &dyn Control) -> Done {
     let mut run = Run { env, control, how: How::Copy, progress: Progress::default(), done: Done::default(), fresh: Vec::new(), own: HashSet::new(), own_at: HashSet::new(), made: HashSet::new(), parents: HashSet::new(), inside: 0, whole: true, stops: false, for_all: [None; 4], totals: None, held: None, taken: None };
+    // The window lets no such job begin beside one of its own (`App::must_wait`); this is for those of another window.
+    let (needs, deletes) = (op.needs(), op.deletes());
+    let busy = trash::busy(&env.trash.home, if deletes.is_empty() { &needs } else { &deletes }, !deletes.is_empty());
+    let Ok(_busy) = busy else {
+        let why = if deletes.is_empty() { DELETING } else { "Wait until what another window takes out of the Trash has arrived" };
+        run.done.refused = Some(why.into());
+        return run.done;
+    };
     let cleaned = |paths: Vec<PathBuf>| paths.iter().map(|path| clean(path)).collect::<Vec<_>>();
     match op {
         Op::Copy(pairs) => {

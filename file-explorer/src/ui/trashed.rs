@@ -127,14 +127,18 @@ impl App {
         if items.is_empty() {
             return self.say("The Trash is empty".into());
         }
+        let op = Op::EmptyTrash(items);
+        if let Some(why) = self.must_wait(&op) {
+            return self.say(why);
+        }
         if !self.settings.confirm_empty {
-            self.start(Op::EmptyTrash(items));
+            self.start(op);
         } else if self.sheet.is_some() {
             // Something else that is asked by now is not to be taken away.
             self.say("The Trash was not emptied: another question was open. Choose Empty Trash again".into());
         } else {
             // The question comes with the next frame, or once a name that is being typed is given or left.
-            self.to_empty = Some(items);
+            self.to_empty = Some(op);
             self.ctx.request_repaint();
         }
     }
@@ -144,9 +148,9 @@ impl App {
         if self.sheet.is_some() || self.closing || self.names(None) {
             return;
         }
-        let Some(items) = self.to_empty.take() else { return };
-        let title = format!("Delete {} in the Trash for good?", items_text(items.len() as u64));
-        self.confirm(Confirm { title, detail: "This cannot be undone.", no: "Cancel", yes: "Empty Trash", enter_is_yes: false, then: Then::Start(Op::EmptyTrash(items)) });
+        let Some(op) = self.to_empty.take() else { return };
+        let title = format!("Delete {} in the Trash for good?", items_text(op.deletes().len() as u64));
+        self.confirm(Confirm { title, detail: "This cannot be undone.", no: "Cancel", yes: "Empty Trash", enter_is_yes: false, then: Then::Start(op) });
     }
 
     /// Something came into the home trash or left it.

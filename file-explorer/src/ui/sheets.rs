@@ -158,8 +158,11 @@ fn buttons_if(ui: &mut egui::Ui, labels: &[&str], enabled: &[bool], outlined: us
 }
 
 impl App {
-    /// Asks before something is done.
+    /// Asks before something is done; not about what can't begin now anyway, which is said instead.
     pub(super) fn confirm(&mut self, confirm: Confirm) {
+        if let Then::Start(op) = &confirm.then && let Some(why) = self.must_wait(op) {
+            return self.say(why);
+        }
         self.open(Sheet::Confirm(confirm));
     }
 

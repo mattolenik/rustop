@@ -2,6 +2,8 @@
 
 use super::ops::{asks, ends, lists, select, until};
 use super::*;
+use crate::trash::Item;
+use crate::ops::{Answer, Op, Question};
 use crate::pane::View;
 use sheets::Sheet;
 
@@ -326,4 +328,142 @@ fn a_question_to_empty_the_trash_takes_no_other_s_place_and_enter_gives_it_up() 
     assert_eq!(question(&w), "Delete 1 item in the Trash for good?");
     w.press(NONE, Key::Enter);
     assert_eq!((question(&w), held(&w), w.app.running()), (String::new(), (1, 1), 0));
+}
+
+/// A folder of five files in the Trash, and one on another file system that has a file of the third's name already: what
+/// takes the folder there asks about it, and runs for as long as it is not answered.
+fn taken_far(tag: &str) -> Option<(Window, Item, Dir)> {
+    let shm = crate::tests::elsewhere()?;
+    let far = Dir(shm.join(format!("file-explorer-ui-{tag}-{}", std::process::id())));
+    let _ = fs::remove_dir_all(&far.0);
+    fs::create_dir_all(far.0.join("big")).unwrap();
+    fs::write(far.0.join("big/3"), "in the way").unwrap();
+    let mut w = Window::new(tag, &[]);
+    fs::create_dir(w.home.join("big")).unwrap();
+    for name in ["1", "2", "3", "4", "5"] {
+        fs::write(w.home.join("big").join(name), name).unwrap();
+    }
+    let item = trash::put(&w.home.join("big"), &trash::Roots::of(&w.app.roots), std::time::SystemTime::now()).unwrap();
+    w.run(Cmd::Go(Place::Trash));
+    let to = Item { original: far.0.join("big"), ..item };
+    Some((w, to, far))
+}
+
+/// The first question is whether to merge the two folders; then it stands at the third file.
+fn to_the_third(w: &mut Window) {
+    until(w, "the job asks", |app| app.jobs.iter().any(|row| row.asks().is_some()));
+    w.app.jobs.iter().filter(|row| row.asks().is_some()).for_each(|row| row.job.answer(Answer::Replace, true));
+    until(w, "it asks about the file", |app| app.jobs.iter().any(|row| matches!(row.asks(), Some(Question::Conflict { merge: false, .. }))));
+}
+
+#[test]
+fn nothing_is_deleted_from_the_trash_while_a_job_takes_things_out_of_it() {
+    for (tag, op, wait) in [
+        ("trash-restoring", Op::Restore as fn(_) -> Op, "Wait until what is being restored has arrived"),
+        ("trash-copying", Op::CopyOut, "Wait until what is being copied has arrived"),
+        // Copy and Paste, and what is copied out of a trashed folder that is looked into.
+        ("trash-pasting", |items: Vec<Item>| Op::Copy(items.into_iter().map(|item| (item.file, item.original)).collect()), "Wait until what is being copied has arrived"),
+    ] {
+        let Some((mut w, to, far)) = taken_far(tag) else { return };
+        // Asked about before the job began: answered with yes, it is not done.
+        let item = Item { original: w.home.join("big"), ..to.clone() };
+        for delete in [Op::DeleteTrashed(vec![item.clone()]), Op::EmptyTrash(vec![item])] {
+            w.app.open(Sheet::Confirm(sheets::Confirm { title: "Sure?".into(), detail: "", no: "Cancel", yes: "Yes", enter_is_yes: false, then: sheets::Then::Start(delete) }));
+            asks(&mut w);
+            if w.app.running() == 0 {
+                w.app.start(op(vec![to.clone()]));
+            }
+            w.click("Yes", PointerButton::Primary, NONE);
+            assert_eq!((said(&w), w.app.running(), held(&w)), (wait, 1, (1, 1)), "{tag}");
+            w.app.sheet = None;
+        }
+        to_the_third(&mut w);
+        w.app.sheet = None;
+        // The commands do not even ask, and the one that is set not to ask does nothing.
+        w.app.jobs[0].job.set_paused(true);
+        w.app.tabs.pane_mut().click(0, Default::default());
+        for (cmd, confirm) in [(Cmd::Delete, true), (Cmd::EmptyTrash, true), (Cmd::EmptyTrash, false)] {
+            (w.app.said, w.app.settings.confirm_empty) = (None, confirm);
+            w.app.run(cmd);
+            until(&mut w, "it is refused", |app| app.said.is_some());
+            assert_eq!((said(&w), w.app.running()), (wait, 1), "{tag}");
+            assert!(!matches!(w.app.sheet, Some(Sheet::Confirm(_))), "{tag}");
+        }
+        w.app.jobs[0].job.set_paused(false);
+        w.app.jobs[0].job.answer(Answer::Replace, true);
+        ends(&mut w);
+        let there: Vec<String> = ["1", "2", "3", "4", "5"].iter().map(|name| fs::read_to_string(far.0.join("big").join(name)).unwrap_or_default()).collect();
+        assert_eq!(there, ["1", "2", "3", "4", "5"], "{tag}");
+        // And then it is emptied as ever.
+        w.app.settings.confirm_empty = false;
+        w.run(Cmd::EmptyTrash);
+        until(&mut w, "it is empty", |app| app.trash_count == 0 && app.running() == 0);
+        assert_eq!(held(&w), (0, 0), "{tag}");
+    }
+}
+
+#[test]
+fn nothing_is_taken_out_of_the_trash_while_a_job_deletes_there() {
+    // SAFETY: only reads the process's own id.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root can delete what the job is to ask about
+    }
+    let mut w = trashed("trash-deleting", &["sub"]);
+    // What undoes a move to the Trash is a restore.
+    w.run(Cmd::Home);
+    select(&mut w, &["a.txt"]);
+    w.press(NONE, Key::Delete);
+    ends(&mut w);
+    assert_eq!((w.app.undo.len(), held(&w)), (1, (2, 2)));
+    w.run(Cmd::Go(Place::Trash));
+    let items = trash::list(&trash::Roots::of(&w.app.roots));
+    let files = trash_folder(&w).join("files");
+    for delete in [Op::EmptyTrash as fn(_) -> Op, Op::DeleteTrashed] {
+        fs::set_permissions(&files, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+        w.app.start(delete(items.clone()));
+        until(&mut w, "the job asks", |app| app.jobs[0].asks().is_some());
+        w.app.jobs[0].job.set_paused(true);
+        for op in [Op::Restore(items.clone()), Op::CopyOut(items.clone())] {
+            w.app.said = None;
+            assert_eq!((w.app.start(op), said(&w)), (0, "Wait until what is being deleted in the Trash is gone"));
+        }
+        // An undo that is refused is still to be undone.
+        w.app.said = None;
+        w.app.undo();
+        assert_eq!((said(&w), w.app.undo.len(), w.app.running()), ("Wait until what is being deleted in the Trash is gone", 1, 1));
+        fs::set_permissions(&files, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        w.app.jobs[0].job.cancel();
+        ends(&mut w);
+    }
+    w.app.undo();
+    ends(&mut w);
+    assert!(w.home.join("a.txt").is_file());
+}
+
+#[test]
+fn nothing_is_deleted_that_a_job_still_copies_or_moves() {
+    let Some((mut w, _, far)) = taken_far("delete-moving") else { return };
+    w.run(Cmd::Home);
+    fs::create_dir(w.home.join("big")).unwrap();
+    for name in ["1", "3", "5"] {
+        fs::write(w.home.join("big").join(name), name).unwrap();
+    }
+    let big = w.home.join("big");
+    w.app.start(Op::Move(vec![(big.clone(), far.0.join("big"))]));
+    to_the_third(&mut w);
+    w.app.jobs[0].job.set_paused(true);
+    w.app.sheet = None;
+    // It, what is in it, and what it is in.
+    for path in [big.clone(), big.join("5"), w.home.clone()] {
+        for delete in [Op::Delete as fn(_) -> Op, Op::Trash] {
+            w.app.said = None;
+            assert_eq!((w.app.start(delete(vec![path.clone()])), said(&w)), (0, "Wait until what is being moved has arrived"), "{path:?}");
+        }
+    }
+    // Anything else goes, and a name in it is changed as ever.
+    assert_ne!(w.app.start(Op::Delete(vec![w.home.join("a.txt")])), 0);
+    w.app.jobs[0].job.set_paused(false);
+    w.app.jobs[0].job.answer(Answer::Replace, true);
+    ends(&mut w);
+    assert_eq!((fs::read_to_string(far.0.join("big/5")).unwrap(), big.exists(), w.home.join("a.txt").exists()), ("5".into(), false, false));
 }

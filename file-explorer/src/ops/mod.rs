@@ -8,6 +8,7 @@ mod run;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -49,6 +50,9 @@ pub enum Op {
     /// Some of what is in the Trash, for good.
     DeleteTrashed(Vec<trash::Item>),
 }
+
+/// Why nothing is taken out of a trash just now.
+const DELETING: &str = "Wait until what is being deleted in the Trash is gone";
 
 /// Each source under its own name in `folder`.
 pub fn into(sources: &[PathBuf], folder: &Path) -> Vec<(PathBuf, PathBuf)> {
@@ -101,6 +105,56 @@ impl Op {
             Op::Trash(paths) | Op::Delete(paths) => paths.iter().map(|path| (path.clone(), None)).collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// What it takes elsewhere piece by piece, and so needs to stay where it is until the job has ended. Not of a
+    /// rename in one folder, which is over at once.
+    pub fn needs(&self) -> Vec<&Path> {
+        match self {
+            Op::Copy(pairs) => pairs.iter().map(|(from, _)| from.as_path()).collect(),
+            Op::Move(pairs) => pairs.iter().filter(|(from, to)| from.parent() != to.parent()).map(|(from, _)| from.as_path()).collect(),
+            Op::Restore(items) | Op::CopyOut(items) => items.iter().map(|item| item.file.as_path()).collect(),
+            Op::Compress { sources, .. } => sources.iter().map(PathBuf::as_path).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What it deletes for good, or can: of a move to the Trash, where there is none and the user says so.
+    pub fn deletes(&self) -> Vec<&Path> {
+        match self {
+            Op::Trash(paths) | Op::Delete(paths) => paths.iter().map(PathBuf::as_path).collect(),
+            Op::EmptyTrash(items) | Op::DeleteTrashed(items) => items.iter().map(|item| item.file.as_path()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether this would delete what `other` still takes elsewhere: the same thing, one in the other, or anything in a
+    /// trash (`holds`) while something is taken out of one. What was not taken yet would then be in neither place.
+    fn deletes_under(&self, other: &Op, holds: &dyn Fn(&Path) -> bool) -> bool {
+        let (gone, needed) = (self.deletes(), other.needs());
+        if gone.is_empty() || needed.is_empty() {
+            return false;
+        }
+        let meet = |some: &[&Path], others: &[&Path]| {
+            let some: HashSet<&Path> = some.iter().copied().collect();
+            others.iter().any(|path| path.ancestors().any(|above| some.contains(above)))
+        };
+        gone.iter().any(|path| holds(path)) && needed.iter().any(|path| holds(path)) || meet(&gone, &needed) || meet(&needed, &gone)
+    }
+
+    /// Why this can't begin while `other` runs, if it can't: one would delete what the other still needs.
+    pub fn waits_for(&self, other: &Op, holds: &dyn Fn(&Path) -> bool) -> Option<String> {
+        if self.deletes_under(other, holds) {
+            return Some(match other {
+                Op::Compress { .. } => "Wait until the archive is made".into(),
+                _ => format!("Wait until what is being {} has arrived", other.words().1.to_lowercase()),
+            });
+        }
+        other.deletes_under(self, holds).then(|| match other {
+            Op::EmptyTrash(_) | Op::DeleteTrashed(_) => DELETING.into(),
+            Op::Trash(_) => "Wait until what is being moved to the Trash is there".into(),
+            _ => "Wait until what is being deleted is gone".into(),
+        })
     }
 
     /// What is said of it once it is done: "Copied 3 items".
