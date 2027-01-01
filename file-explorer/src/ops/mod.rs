@@ -59,7 +59,7 @@ pub fn into(sources: &[PathBuf], folder: &Path) -> Vec<(PathBuf, PathBuf)> {
 fn what<'a>(mut paths: impl ExactSizeIterator<Item = &'a PathBuf>) -> String {
     match paths.len() {
         1 => format!("“{}”", paths.next().and_then(|path| path.file_name()).unwrap_or_default().to_string_lossy()),
-        n => format!("{n} items"),
+        n => crate::names::items(n as u64),
     }
 }
 

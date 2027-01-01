@@ -122,6 +122,28 @@ pub fn problem(name: &OsStr) -> Option<&'static str> {
     }
 }
 
+/// A count as it is written: from ten thousand up with its digits in threes, as en_US has them ("9999", "12,345").
+/// Every count that can get large is said with this.
+pub fn count(n: u64) -> String {
+    let digits = n.to_string();
+    if n < 10_000 {
+        return digits;
+    }
+    let mut grouped = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+/// "1 item", "12 items", "12,345 items".
+pub fn items(n: u64) -> String {
+    if n == 1 { "1 item".into() } else { format!("{} items", count(n)) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +227,13 @@ mod tests {
             assert_eq!(problem(os(good)), None, "{good:?}");
         }
         assert_eq!(problem(OsStr::from_bytes(b"\xff")), None);
+    }
+
+    #[test]
+    fn a_large_count_has_its_digits_in_threes() {
+        for (n, want) in [(0, "0"), (999, "999"), (9_999, "9999"), (10_000, "10,000"), (115_109, "115,109"), (200_000, "200,000"), (1_234_567, "1,234,567"), (u64::MAX, "18,446,744,073,709,551,615")] {
+            assert_eq!(count(n), want);
+        }
+        assert_eq!([items(0), items(1), items(21_573)], ["0 items", "1 item", "21,573 items"]);
     }
 }

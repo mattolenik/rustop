@@ -4,7 +4,8 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Event, FontId, Key, Label, Layout, Modifiers, Rect, RichText, ScrollArea, Stroke, Vec2, vec2};
-use rustop_common::dialog::files::{bytes_text, items_text, part};
+use crate::names::items as items_text;
+use rustop_common::dialog::files::{bytes_text, part};
 use rustop_common::dialog::picture::fit;
 use rustop_common::{MARGIN, WINDOW_BUTTON, close_button, cur};
 
@@ -63,7 +64,7 @@ impl QuickLook {
 pub(super) fn sum_lines(sum: &Sum) -> Vec<String> {
     // Without a folder in it, what is in it is all there is; else the count says which of the two it is.
     let deep = sum.items.is_none_or(|items| items != sum.all);
-    let mut lines: Vec<String> = sum.items.map(|items| if deep { format!("{} here, {} with what is inside", items_text(items), sum.all) } else { items_text(items) }).into_iter().collect();
+    let mut lines: Vec<String> = sum.items.map(|items| if deep { format!("{} here, {} with what is inside", items_text(items), crate::names::count(sum.all)) } else { items_text(items) }).into_iter().collect();
     if sum.items.is_some() || !sum.done {
         // Of several things there is no "here".
         let all = if deep && sum.items.is_none() { format!(" in {}", items_text(sum.all)) } else { String::new() };

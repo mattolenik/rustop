@@ -1073,7 +1073,7 @@ fn a_drag_of_all_that_a_big_trash_lists_does_not_hold_up_the_window() {
     for _ in 0..10 {
         w.draw(Vec::new(), NONE);
     }
-    assert_eq!(w.app.drags.says.as_deref(), Some("Restoring 20000 items to “Home”"));
+    assert_eq!(w.app.drags.says.as_deref(), Some("Restoring 20,000 items to “Home”"));
     // (Each looked for among all that is dragged, as it was, the start alone took 27 s in a test's build.)
     assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
 }

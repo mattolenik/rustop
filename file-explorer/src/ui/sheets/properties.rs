@@ -5,7 +5,8 @@ use std::time::SystemTime;
 
 use eframe::egui::{self, Key, Label, RichText, ScrollArea, UiBuilder, Vec2, vec2};
 use rustop_common::cur;
-use rustop_common::dialog::files::{bytes_text, date_text, items_text, unix_seconds};
+use crate::names::items as items_text;
+use rustop_common::dialog::files::{bytes_text, date_text, unix_seconds};
 use rustop_common::dialog::frame::Icon;
 use rustop_common::dialog::progress;
 

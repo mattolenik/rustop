@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use eframe::egui::{self, Rect, ScrollArea, Sense, Stroke, pos2, vec2};
 use rustop_common::cur;
-use rustop_common::dialog::files::{bytes_text, date_text, items_text, unix_seconds};
+use rustop_common::dialog::files::{bytes_text, date_text, unix_seconds};
 use rustop_common::dialog::list::{cell, header, row_height};
 
 use super::items::{self, Drawn};
@@ -14,6 +14,7 @@ use super::textures::Icons;
 use crate::cmd::Cmd;
 use crate::entry::{self, Entry, Kind};
 use crate::mime;
+use crate::names::items as items_text;
 use crate::order::SortKey;
 use crate::pane::{HUGE, Pane, Row, ZOOMS};
 use crate::place::Place;
@@ -62,8 +63,8 @@ const COLUMNS: [Column; 10] = [
     Column { title: "From", key: SortKey::Location, width: 130.0, when: When::Trashed },
     Column { title: "Deleted", key: SortKey::Deleted, width: 104.0, when: When::Trashed },
     Column { title: "Used", key: SortKey::Deleted, width: 104.0, when: When::Used },
-    // Room for `200000 items`.
-    Column { title: "Size", key: SortKey::Size, width: 98.0, when: When::AtFirst },
+    // Room for `200,000 items`.
+    Column { title: "Size", key: SortKey::Size, width: 104.0, when: When::AtFirst },
     Column { title: "Modified", key: SortKey::Modified, width: 104.0, when: When::AtFirst },
     Column { title: "Kind", key: SortKey::Kind, width: 150.0, when: When::AtFirst },
     Column { title: "Created", key: SortKey::Created, width: 104.0, when: When::Chosen },
@@ -521,11 +522,11 @@ mod tests {
             assert!(layout.cells(row).iter().all(|cell| cell.right() <= width - PAD + 0.01), "{width}: none is cut");
             (titles(&layout.columns), layout.name)
         };
-        // 16 at the edges, 150 for the name, and 110, 116 and 162 for the others.
-        assert_eq!(at(554.0), ("Size Modified Kind".into(), 150.0));
-        assert_eq!(at(553.0), ("Size Modified".into(), 311.0));
-        assert_eq!(at(391.0), ("Size".into(), 265.0));
-        assert_eq!(at(275.0), ("".into(), 259.0));
+        // 16 at the edges, 150 for the name, and 116, 116 and 162 for the others.
+        assert_eq!(at(560.0), ("Size Modified Kind".into(), 150.0));
+        assert_eq!(at(559.0), ("Size Modified".into(), 311.0));
+        assert_eq!(at(397.0), ("Size".into(), 265.0));
+        assert_eq!(at(281.0), ("".into(), 265.0));
         assert_eq!(at(100.0), ("".into(), 84.0));
         assert_eq!(at(2000.0), ("Size Modified Kind".into(), 560.0));
     }
@@ -536,11 +537,11 @@ mod tests {
             let layout = Layout::new(row, saved, &folder(), usize::MAX, longest);
             (layout.name, layout.spare)
         };
-        // 2000 less 16 at the edges and 388 for the others leaves 1596.
-        assert_eq!(name(2000.0, &Saved::new(), 900.0), (900.0, 696.0));
-        assert_eq!(name(2000.0, &Saved::new(), 300.0), (560.0, 1036.0), "no narrower than it is by itself");
-        assert_eq!(name(2000.0, &Saved::new(), 5000.0), (1596.0, 0.0), "nor wider than there is room");
-        assert_eq!(name(700.0, &Saved::new(), 900.0), (296.0, 0.0));
+        // 2000 less 16 at the edges and 394 for the others leaves 1590.
+        assert_eq!(name(2000.0, &Saved::new(), 900.0), (900.0, 690.0));
+        assert_eq!(name(2000.0, &Saved::new(), 300.0), (560.0, 1030.0), "no narrower than it is by itself");
+        assert_eq!(name(2000.0, &Saved::new(), 5000.0), (1590.0, 0.0), "nor wider than there is room");
+        assert_eq!(name(700.0, &Saved::new(), 900.0), (290.0, 0.0));
         // A column shown or hidden writes the name's own width down, and it still grows; dragged, it is the user's.
         let mut saved = Saved::new();
         toggle(&mut saved, "Owner");
@@ -605,7 +606,7 @@ mod tests {
                     assert_eq!((titles(&after.columns), after.name >= before.name), ("Size Modified".into(), true), "{row}: let go, it is no narrower");
                     assert_eq!(width_of(&saved, "Modified").unwrap_or(104.0), 104.0);
                 } else {
-                    assert_eq!((width_of(&saved, "Size").unwrap_or(98.0), width_of(&saved, "Modified")), (98.0, Some(64.0)), "{row}");
+                    assert_eq!((width_of(&saved, "Size").unwrap_or(104.0), width_of(&saved, "Modified")), (104.0, Some(64.0)), "{row}");
                 }
             }
         }

@@ -5,7 +5,8 @@ use std::time::{Instant, SystemTime};
 
 use eframe::egui::{self, FontId, Label, RichText, ScrollArea, vec2};
 use rustop_common::cur;
-use rustop_common::dialog::files::{bytes_text, date_text, items_text, unix_seconds};
+use crate::names::items as items_text;
+use rustop_common::dialog::files::{bytes_text, date_text, unix_seconds};
 
 use super::textures::{self, Icons};
 use crate::entry::{Entry, Kind};

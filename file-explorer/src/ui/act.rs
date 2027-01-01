@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use rustop_common::dialog::files::items_text;
+use crate::names::items as items_text;
 
 use super::App;
 use super::jobs::shown;
@@ -16,7 +16,7 @@ use crate::pane::Scroll;
 pub(super) fn counted(paths: &[PathBuf]) -> String {
     match paths {
         [one] => format!("“{}”", shown(one)),
-        _ => format!("{} items", paths.len()),
+        _ => items_text(paths.len() as u64),
     }
 }
 

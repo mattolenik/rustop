@@ -1,9 +1,10 @@
 //! The row at the bottom: how many items there are, and how much is selected.
 
 use eframe::egui;
-use rustop_common::dialog::files::{bytes_text, items_text};
+use rustop_common::dialog::files::bytes_text;
 
 use crate::cmd::Cmd;
+use crate::names::{count, items as items_text};
 use crate::pane::Pane;
 
 /// The row's height.
@@ -29,7 +30,7 @@ pub fn text(pane: &Pane) -> String {
         return all;
     }
     let size = pane.selected_bytes().map(|size| format!(", {}", bytes_text(size))).unwrap_or_default();
-    format!("{all} · {} selected{size}", chosen.len())
+    format!("{all} · {} selected{size}", count(chosen.len() as u64))
 }
 
 /// `said` is what just happened, shown in place of the counts while it is news. With `undo` it ends in
@@ -90,5 +91,9 @@ mod tests {
         pane.loaded(&place, Ok((0..6000).map(|i| file(&i.to_string(), 0)).collect()));
         pane.keep_ordered(&|| {});
         assert_eq!(text(&pane), "6000 items · Sorting…");
+        // From ten thousand up a count has its digits in threes.
+        pane.loaded(&place, Ok((0..12_345).map(|i| file(&i.to_string(), 0)).collect()));
+        pane.select_all();
+        assert_eq!(text(&pane), "12,345 items · 12,345 selected, 0 B");
     }
 }

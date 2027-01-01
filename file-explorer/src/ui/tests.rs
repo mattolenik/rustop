@@ -1122,7 +1122,7 @@ fn the_icon_view() {
 fn a_held_divider_brings_no_column_back() {
     let mut w = Window::new("held", &["sub"]);
     w.press(NONE, Key::F9);
-    w.size.x = 540.0; // 532 for a row, 22 short of Kind
+    w.size.x = 546.0; // 538 for a row, 22 short of Kind
     assert_eq!(headers(&mut w), ["Name", "Size", "Modified"]);
     for (title, back) in [("Size", false), ("Modified", true)] {
         w.app.state.columns.clear();

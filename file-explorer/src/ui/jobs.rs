@@ -457,13 +457,13 @@ fn clock(secs: u64) -> String {
 }
 
 /// "14 of 230 · big.iso · 82 MB/s · 0:41 left": which one it is at, its name if `named`, and how fast; the
-/// time left only once the total is known.
+/// time left only once the things are counted.
 fn line(p: &Progress, speed: Option<u64>, paused: bool, named: bool) -> String {
     let mut parts = Vec::new();
     // It is at the one after those dealt with. A merge can deal with more than were counted.
     match p.files_total {
-        Some(total) if total > 1 => parts.push(format!("{} of {total}", (p.files + 1).min(total))),
-        None if p.files > 0 => parts.push(format!("{} done", p.files)),
+        Some(total) if total > 1 => parts.push(format!("{} of {}", names::count((p.files + 1).min(total)), names::count(total))),
+        None if p.files > 0 => parts.push(format!("{} done", names::count(p.files))),
         _ => {}
     }
     if named && p.current.file_name().is_some() {
@@ -473,7 +473,9 @@ fn line(p: &Progress, speed: Option<u64>, paused: bool, named: bool) -> String {
         parts.push("Paused".into());
     } else if let Some(speed) = speed.filter(|speed| *speed > 0) {
         parts.push(format!("{}/s", bytes_text(speed)));
-        if let Some(total) = p.bytes_total {
+        // Not of an archive, which has no count of its things: how much of it was read says little of how long
+        // unpacking or packing many small files still takes.
+        if let (Some(total), Some(_)) = (p.bytes_total, p.files_total) {
             parts.push(format!("{} left", clock(total.saturating_sub(p.bytes) / speed)));
         }
     }
@@ -483,6 +485,8 @@ fn line(p: &Progress, speed: Option<u64>, paused: bool, named: bool) -> String {
 /// How much of it is done, once that can be said: of the bytes where there are any, else of the things.
 fn fraction(p: &Progress) -> Option<f32> {
     match (p.bytes_total, p.files_total) {
+        // An archive that is read to its end is not unpacked yet, nor packed: how far that is, is not known.
+        (Some(bytes), None) if p.bytes >= bytes => None,
         (Some(bytes), _) if bytes > 0 => Some(p.bytes as f32 / bytes as f32),
         (_, Some(files)) if files > 0 => Some(p.files as f32 / files as f32),
         _ => None,
@@ -534,7 +538,7 @@ impl Row {
                 dismissed = arrow(ui, "Dismiss", true, &cross).clicked();
                 let left_out = match ended.skipped.len() {
                     1 => "1 item was left out".into(),
-                    n => format!("{n} items were left out"),
+                    n => format!("{} were left out", names::items(n as u64)),
                 };
                 let words = match &ended.refused {
                     Some(refused) => lay(ui, refused, "", t.error),
@@ -562,7 +566,9 @@ impl Row {
             ui.allocate_ui(vec2(bar, 8.0), |ui| progress::bar(ui, done));
             ui.add_space(6.0);
             let speed = speed(&self.samples);
-            let mut words = lay(ui, &self.job.title, &line(&p, speed, paused, true), t.text);
+            // (Not the name that the title has already: an archive being unpacked is all that is known of that.)
+            let named = !self.job.title.contains(&format!("“{}”", shown(&p.current)));
+            let mut words = lay(ui, &self.job.title, &line(&p, speed, paused, named), t.text);
             // Without room for all of it the name goes: how fast it is and how long it takes say more.
             if words.elided {
                 words = lay(ui, &self.job.title, &line(&p, speed, paused, false), t.text);
@@ -618,6 +624,12 @@ mod tests {
         let mb = 1_000_000;
         assert_eq!(line(&p(13, Some(230), 500 * mb, Some(3862 * mb), "/a/big.iso"), Some(82 * mb), false, true), "14 of 230 · big.iso · 82.0 MB/s · 0:41 left");
         assert_eq!(line(&p(13, Some(230), 500 * mb, Some(3862 * mb), "/a/big.iso"), Some(82 * mb), false, false), "14 of 230 · 82.0 MB/s · 0:41 left");
+        // Of an archive there is the rate, and no time: what was read of it is not what takes the time. Read to its
+        // end, it is not known how far it is.
+        assert_eq!(line(&p(0, None, 40 * mb, Some(50 * mb), "/a/tree.zip"), Some(12 * mb), false, false), "12.0 MB/s");
+        assert_eq!([fraction(&p(0, None, 40 * mb, Some(50 * mb), "")), fraction(&p(0, None, 50 * mb, Some(50 * mb), "")), fraction(&p(3, Some(4), 50 * mb, Some(50 * mb), ""))], [Some(0.8), None, Some(1.0)]);
+        // From ten thousand up a count has its digits in threes.
+        assert_eq!(line(&p(115_108, Some(200_201), 0, Some(0), "/a/f0994.txt"), None, true, true), "115,109 of 200,201 · f0994.txt · Paused");
         // Until it is counted there is neither a total nor a time.
         assert_eq!(line(&p(13, None, 500 * mb, None, "/a/big.iso"), Some(82 * mb), false, true), "13 done · big.iso · 82.0 MB/s");
         assert_eq!(line(&p(0, None, 0, None, ""), None, false, true), "");
