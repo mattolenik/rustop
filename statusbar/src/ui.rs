@@ -78,8 +78,7 @@ pub fn apply(s: &mut BarState, u: Update) -> bool {
 }
 
 /// Room for a widget `size` large. One that is clicked also takes the clicks half the gap to its
-/// neighbours on each side of that room: an icon's glyph is wider than its cell and overhangs it
-/// on the right, and a click on that part of the icon, as one just beside any item, did nothing.
+/// neighbours on each side of that room, so a click just beside an item counts.
 fn allocate(ui: &mut Ui, size: egui::Vec2, sense: Sense) -> (Rect, Response) {
     let (id, rect) = ui.allocate_space(size);
     let reach = if sense.senses_click() { ui.spacing().item_spacing.x / 2.0 } else { 0.0 };
@@ -103,7 +102,9 @@ fn text(ui: &mut Ui, s: &str, fg: Color32, bg: Option<Color32>) -> Response {
 
 fn text_sensing(ui: &mut Ui, s: &str, fg: Color32, bg: Option<Color32>, sense: Sense) -> Response {
     let galley = ui.painter().layout_no_wrap(s.to_owned(), font(), fg);
-    let (rect, resp) = allocate(ui, vec2(galley.size().x, ui.available_height()), sense);
+    // An icon's glyph is wider than its cell: what overhangs must not eat into the gap after it.
+    let width = galley.size().x.max(galley.mesh_bounds.right());
+    let (rect, resp) = allocate(ui, vec2(width, ui.available_height()), sense);
     if let Some(bg) = bg {
         ui.painter().rect_filled(rect, 0.0, bg);
     }
@@ -232,8 +233,11 @@ pub fn bar(ui: &mut Ui, s: &BarState, a: &mut Arrange, icons: &HashMap<String, T
         // The system menu's button: always first, never hidden or moved, and live while rearranging.
         let system = text(ui, " \u{2663} ", rustop_common::cur().text, None);
         record("system", system.rect);
-        if !left_items.is_empty() {
+        if let Some(&first) = left_items.first() {
+            let (before, after) = (padded_gap(ui), divider_gap(ui, first));
+            gap(ui, before);
             sep(ui);
+            gap(ui, after);
         }
         (system, ui.cursor().left(), side(ui, &left_items, s, icons, f, ac, full.right()))
     });
@@ -360,13 +364,17 @@ fn ink(ui: &Ui, (start, end): (ShapeIdx, ShapeIdx)) -> Rect {
     all
 }
 
-/// Space between `item` and the divider on its left, where it is not the usual gap.
-fn lead(item: Item) -> Option<f32> {
+/// Space between `item` and a divider beside it. Items whose parts bring a space's padding of
+/// their own get that much less, so what they show is as far from the divider as any other's.
+fn divider_gap(ui: &Ui, item: Item) -> f32 {
     match item {
-        Item::Scratchpad => Some(6.0), // the icons bring a space's padding of their own
-        Item::Title => Some(10.0),
-        _ => None,
+        Item::Workspaces | Item::Buttons | Item::Scratchpad | Item::Menu | Item::Tray | Item::Notifications => padded_gap(ui),
+        _ => GAP,
     }
+}
+
+fn padded_gap(ui: &Ui) -> f32 {
+    GAP - text_width(ui, " ")
 }
 
 /// Draws `items` (given left to right) along `ui`'s direction from where its cursor is, with a
@@ -379,14 +387,10 @@ fn side(ui: &mut Ui, items: &[Item], s: &BarState, icons: &HashMap<String, Textu
     let mut drawn: Vec<Drawn> = Vec::new();
     for (n, item) in ltr(ui, items.iter().copied()).into_iter().enumerate() {
         if n > 0 {
-            // The divider is on the left of this item or, drawing right to left, of the one before.
-            if rtl && let Some(px) = lead(drawn[n - 1].0) {
-                gap(ui, px);
-            }
+            let (before, after) = (divider_gap(ui, drawn[n - 1].0), divider_gap(ui, item));
+            gap(ui, before);
             sep(ui);
-            if !rtl && let Some(px) = lead(item) {
-                gap(ui, px);
-            }
+            gap(ui, after);
         }
         let (x0, start) = (edge(ui), next_shape(ui));
         // Filled in below if the item is highlighted: painted first, it is under the item.
@@ -396,8 +400,7 @@ fn side(ui: &mut Ui, items: &[Item], s: &BarState, icons: &HashMap<String, Textu
         let x1 = edge(ui) - step;
         let rect = Rect::from_x_y_ranges(x0.min(x1)..=x0.max(x1), ui.max_rect().y_range());
         if s.highlight == Some(item) {
-            // Around what is painted, not the space laid out for it: an icon's glyph is wider than
-            // its cell and overhangs it on the right, and some items begin with spaces.
+            // Around what is painted, not the space laid out for it: some items begin with spaces.
             let ink = ink(ui, (start, next_shape(ui)));
             let across = if ink.is_positive() { ink.x_range() } else { rect.x_range() };
             let lit = Rect::from_x_y_ranges(across, rect.y_range()).expand2(vec2(HIGHLIGHT_PAD, 0.0)).shrink2(vec2(0.0, 7.0));
@@ -521,7 +524,7 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
                 // The binding mode reads after the chips.
                 for w in ltr(ui, s.sway.workspaces.iter().map(Some).chain(sway_mode(s).map(|_| None))) {
                     let Some(w) = w else {
-                        text(ui, &format!("  {}", s.sway.mode), t.warn, None);
+                        text(ui, &format!("  {} ", s.sway.mode), t.warn, None);
                         continue;
                     };
                     let (fg, bg) = match w {
@@ -593,7 +596,7 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
             record("title", r.rect);
         }
         Item::Menu if s.appmenu.is_empty() => { // while rearranging, see `shows`
-            let r = text_sensing(ui, item.name(), t.dim, None, Sense::hover());
+            let r = text_sensing(ui, &format!(" {} ", item.name()), t.dim, None, Sense::hover());
             record("menu", r.rect);
         }
         Item::Menu => {
@@ -622,7 +625,7 @@ fn draw_item(ui: &mut Ui, item: Item, s: &BarState, icons: &HashMap<String, Text
         }
         Item::Clock => {
             let (date, time) = &s.clock;
-            let r = pair(ui, (&format!("  {date}"), t.dim), (&format!("  {time}"), t.blue));
+            let r = pair(ui, (date, t.dim), (time, t.blue));
             if r.clicked() {
                 acts.push(actions::calendar(r.rect.center().x, right));
             }
@@ -1126,15 +1129,22 @@ mod tests {
         let inside = ["ws:1", "ws:2", "scratch:8", "scratch:9", "tray::1.5/StatusNotifierItem", "tray::1.6/StatusNotifierItem"];
         test_rects::clear();
         pass_with(&ctx, &s, &mut a, Vec::new());
-        // Today's left side, with the gaps it has always had after two of its dividers.
+        // Today's left side: a padded item is a space nearer to its dividers than the others.
         let x = xs(&["item:apps", "ws:1", "ws:2", "item:workspace-buttons", "scratch:8", "scratch:9", "title", "tray::1.5/StatusNotifierItem", "tray::1.6/StatusNotifierItem", "item:cpu"]);
         assert!(x.is_sorted(), "{x:?}");
         let rect = |k: &str| test_rects::get(k).unwrap();
-        let divider = |left: &str, right: &str| (rect(right).left() - rect(left).right()).round();
-        let w = divider("item:apps", "item:workspaces") - 2.0 * GAP;
-        assert!(w > 0.0);
-        assert_eq!(divider("item:workspace-buttons", "item:scratchpad"), GAP + w + 6.0);
-        assert_eq!(divider("item:scratchpad", "item:title"), GAP + w + 10.0);
+        let divider = |left: &str, right: &str| rect(right).left() - rect(left).right();
+        let plain = divider("item:weather", "item:clock");
+        let pad = plain - divider("item:apps", "item:workspaces");
+        assert!(pad > 0.0);
+        for (left, right, padded) in [
+            ("system", "item:apps", 1.0),
+            ("item:workspace-buttons", "item:scratchpad", 2.0),
+            ("item:scratchpad", "item:title", 1.0),
+            ("item:clock", "item:notifications", 1.0),
+        ] {
+            assert!((divider(left, right) - (plain - padded * pad)).abs() <= 1.0, "{left} {right}");
+        }
         let widths: Vec<f32> = inside.iter().map(|k| rect(k).width()).collect();
 
         // Everything swaps sides: each item's parts keep their order and sizes.
@@ -1145,7 +1155,7 @@ mod tests {
         let x = xs(&["item:apps", "item:workspace-buttons", "tray::1.5/StatusNotifierItem", "tray::1.6/StatusNotifierItem", "title", "scratch:8", "scratch:9", "ws:1", "ws:2", "item:cpu"]);
         assert!(x.is_sorted(), "{x:?}");
         assert_eq!(inside.iter().map(|k| rect(k).width()).collect::<Vec<f32>>(), widths);
-        assert_eq!(divider("item:title", "item:scratchpad"), GAP + w + 6.0);
+        assert!((divider("item:title", "item:scratchpad") - (plain - pad)).abs() <= 1.0);
         // A click still reaches a moved item.
         let pos = rect("ws:2").center();
         let (acts, _) = pass_with(&ctx, &s, &mut a, vec![Event::PointerMoved(pos), press(pos, true), press(pos, false)]);
@@ -1597,8 +1607,8 @@ mod tests {
         test_rects::clear();
         pass(&ctx, &s, Vec::new());
         let cell = test_rects::get("item:signal").unwrap();
-        // The glyph is drawn wider than the cell laid out for it: 18 px in 11.
-        assert!(cell.width() < 12.0, "{cell:?}");
+        // As wide as its glyph, 18 px, not the font's 11 px cell: the gap after it is whole.
+        assert!(cell.width() > 17.0, "{cell:?}");
         for x in [cell.right() + 2.0, cell.right() + 6.0, cell.left() - 6.0] {
             let acts = click_at(x);
             assert!(matches!(&acts[..], [Action::Popup { app_id, .. }] if app_id == "me.olenik.signal-panel"), "{x}: {acts:?}");
