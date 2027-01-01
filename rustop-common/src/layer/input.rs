@@ -6,6 +6,28 @@ use smithay_client_toolkit::seat::pointer::{
     BTN_BACK, BTN_EXTRA, BTN_FORWARD, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE, PointerEvent, PointerEventKind,
 };
 
+/// With `on`, every press and release on one widget is a click. egui alone gives up on one that
+/// moves 6 px or lasts 0.8 s, taking it for a drag: a click made while the pointer is still
+/// gliding did nothing. A widget that is both clicked and dragged (a text field) needs egui's
+/// limits to tell the two apart: turn this off while the pointer is on one. See [`released_on`].
+pub fn any_press_is_a_click(ctx: &egui::Context, on: bool) {
+    let usual = egui::Options::default().input_options;
+    ctx.options_mut(|o| {
+        o.input_options.max_click_dist = if on { f32::INFINITY } else { usual.max_click_dist };
+        o.input_options.max_click_duration = if on { f64::INFINITY } else { usual.max_click_duration };
+    });
+}
+
+/// With [`any_press_is_a_click`] egui gives the click to the widget pressed wherever the button
+/// is let go: through this only on it, so a press can still be taken back by sliding off, and a
+/// list never runs another row than the one under the pointer. For everything that is clicked.
+pub fn released_on(mut r: egui::Response) -> egui::Response {
+    if !r.contains_pointer() && !r.ctx.rect_contains_pointer(r.layer_id, r.interact_rect) {
+        r.flags.remove(egui::response::Flags::CLICKED);
+    }
+    r
+}
+
 pub fn pointer_to_egui(ev: &PointerEvent) -> Vec<Event> {
     map(&ev.kind, ev.position)
 }
@@ -74,6 +96,33 @@ mod tests {
             [Event::MouseWheel { unit, delta, .. }] => (*unit, *delta),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A button pressed at `from` and let go at `to`, in two passes: was it clicked?
+    fn clicked(lifted: bool, from: Pos2, to: Pos2) -> bool {
+        let ctx = egui::Context::default();
+        any_press_is_a_click(&ctx, lifted);
+        let button = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 30.0));
+        let btn = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() };
+        let mut clicked = false;
+        for events in [vec![], vec![Event::PointerMoved(from), btn(from, true)], vec![Event::PointerMoved(to), btn(to, false)]] {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0))), events, ..Default::default() };
+            let mut out = ctx.run_pass(raw, |ctx| {
+                clicked = ctx.root_ui(|ui| released_on(ui.interact(button, egui::Id::unique("b"), egui::Sense::click())).clicked());
+            });
+            out.textures_delta.clear();
+        }
+        clicked
+    }
+
+    #[test]
+    fn a_press_let_go_on_its_widget_is_a_click_however_far_it_moved() {
+        let (a, b, off) = (Pos2::new(10.0, 10.0), Pos2::new(90.0, 20.0), Pos2::new(150.0, 150.0));
+        assert!(clicked(true, a, a));
+        assert!(clicked(true, a, b));
+        assert!(!clicked(true, a, off), "let go off it");
+        // egui's own limits, which a text field keeps.
+        assert!(clicked(false, a, a) && !clicked(false, a, b));
     }
 
     #[test]
