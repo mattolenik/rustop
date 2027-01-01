@@ -1401,8 +1401,17 @@ fn a_name_that_failed_or_is_taken_takes_the_keyboard_from_nothing() {
     pause(&mut w); // (what is typed at once after a name was refused is dropped)
     w.press(CTRL, Key::I);
     w.type_text("x");
+    // The refused name is left with its field: the item shows the name it has, and that is said.
+    assert_eq!((w.app.tabs.pane().filter(), typed(&w), said(&w), w.app.running()), ("x", None, "“x.txt” was not renamed: “f.txt” is taken", 0));
+
+    // One that was not given yet waits while the filter is typed in.
+    w.press(NONE, Key::Escape);
+    select(&mut w, &["x.txt"]);
+    w.press(NONE, Key::F2);
+    w.type_text("f");
+    w.press(CTRL, Key::I);
+    w.type_text("x");
     assert_eq!((w.app.tabs.pane().filter(), typed(&w), w.app.running()), ("x", Some("f.txt"), 0));
-    assert_eq!(w.app.tabs.pane().renaming.as_ref().unwrap().error.as_deref(), Some("“f.txt” is taken"));
 
     // F2 on it takes the keyboard for its field, whoever has it, and what was typed stays; and so does New folder.
     w.press(NONE, Key::F2);

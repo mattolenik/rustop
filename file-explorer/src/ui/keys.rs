@@ -67,6 +67,9 @@
 //! what a job has to say meanwhile is shown after. When the run has ended, the field that has the keyboard is the one
 //! the keys are for.
 //!
+//! **A refused name is left with its field** (`App::leave_refused`): by a press elsewhere, Escape, a command that leads
+//! away, and an arrow up or down after the run. The item shows its own name again, and the status row says why.
+//!
 //! What holds on every path, each with its test in `ui/tests/keys.rs`, and all of them in the chains at random there:
 //! 1. Each event comes to a frame once, in the order it came in, or is dropped and never comes.
 //! 2. A key is a command or a field's, never both.
@@ -385,6 +388,11 @@ fn a_name_takes(event: &Event) -> bool {
         Event::Key { key, modifiers, .. } => cmd::for_widget(*key, *modifiers, true) && !matches!(key, ArrowUp | ArrowDown | PageUp | PageDown | Menu) && !(*key == W && modifiers.ctrl),
         _ => true,
     }
+}
+
+/// The keys by which another item is chosen, and which do nothing in a name's field.
+fn leaves_a_refused_name(event: &Event) -> bool {
+    matches!(event, Event::Key { key: Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown, .. })
 }
 
 impl App {
@@ -732,6 +740,10 @@ impl App {
                         turned = true;
                         if f2 { self.run_ends() } else if !there { self.command_ends_run() }
                     }
+                    // In a refused name's field an arrow up or down leaves it, and chooses another item.
+                    if !cut && there && leaves_a_refused_name(&event) {
+                        self.close_refused();
+                    }
                     // (The user's command, with a refused name's field there, waits for nothing: no name is on its way.)
                     let route = if command && there { Route::Pass } else { self.route(&event, cut && !command) };
                     match route {
@@ -768,6 +780,16 @@ impl App {
             // No name, or one that does not come: commands, which wait while any name is pending.
             _ if waits || self.names_pending() => Route::Hold,
             _ => Route::Pass,
+        }
+    }
+
+    /// The name the keys are for was refused, and the user turns from its field to the list.
+    fn close_refused(&mut self) {
+        let refused = self.keys.of.as_ref().filter(|of| self.stands(of) == Stands::Has).and_then(|of| self.part_of(of)).filter(|part| part.renaming.as_ref().is_some_and(|name| name.error.is_some())).map(Pane::id);
+        if let Some(id) = refused {
+            self.ctx.memory_mut(|m| m.surrender_focus(rename::id(id)));
+            self.keys_are_for(None);
+            self.leave_refused();
         }
     }
 

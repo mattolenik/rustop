@@ -167,21 +167,24 @@ one before is still being given. While a name is on its way like that (its field
 listed yet, a new thing is not there yet), **no key is a command** but Escape and Ctrl+Q: what you type is the name's,
 waits for its field, or is dropped. Only a key that no text field would keep (F5, Ctrl+L) is still your command, in
 its order. After Enter the keys are for no name: what is typed behind it waits until the item is listed under its new
-name and is then done as commands, so F2 behind Enter names that item again.
+name and is then done as commands, so F2 behind Enter names that item again. What is typed in the same breath behind a
+click on New folder (its button, or its entry in a menu) is the new folder's name, as behind its key.
 
 What was typed is **dropped**, and the status row says so ("What was typed for the name of “b.txt” is dropped"), when
 the field it was for does not come: the name before it was refused (its field is there again with the reason, and its
-name marked), the item is gone, the window lost the keyboard, or it took more than five seconds ("“Documents” does not
-answer: what was typed is dropped"). So is what is typed after Tab on the last item, where there is no next name. From
-the first key that is dropped all of them are, until you pause for a second, click, or press Escape: nothing is typed
-blind into another name, and no word becomes commands half-way. F2 typed while a name is on its way always asks for a
-name: if its item is listed no more by then (its new name begins with a dot, say), what follows it is dropped too.
+name marked), the item is gone, the folder can't be written to, nothing is selected for F2 to rename, Tab was pressed on
+the last item, the window lost the keyboard, or it took more than five seconds ("“Documents” does not answer: what was
+typed is dropped"). That also holds for what you type within a second after it failed. From the first key that is
+dropped all that a name could have in it or is edited with is (letters, Enter, Tab, Delete, ← and → …), until you pause
+for a second, click, or press Escape: nothing is typed blind into another name, and no word becomes commands half-way.
+A key that is of no use in a name (↑, ↓, F5, Ctrl+T, and Ctrl+W, which closes the tab) is never dropped for one: it does
+what it always does. Only while the field of a refused name is there are ↑ and ↓ dropped with the rest.
 
 A click, with any button and wherever it lands, and Escape take back what was planned: the click gives the name being
 typed and Escape leaves it as it was, no field opens by itself later, and what still waited is dropped. A click into a
-name's field makes the keys that name's. What is typed in the same breath behind a click on New folder (its button, or
-its entry in a menu) is the new folder's name, unless another name was still on its way at the click: then it is
-dropped, and the folder waits for its name.
+name's field makes the keys that name's. A name that was refused goes as you leave its field, by a click, Escape, ↑ or ↓
+after a pause, or a command that leads elsewhere: the item has its old name, and the status row says so ("“a.txt” was not
+renamed: “b.txt” is taken").
 
 ## The menus
 

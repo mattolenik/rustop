@@ -1215,8 +1215,7 @@ fn the_other_button_in_a_row_is_a_press_as_any_and_its_menu_leaves_no_key_for_th
     let (id, from, to) = w.app.keys.standin.as_mut().unwrap().1.remove(0);
     fs::rename(&from, &to).unwrap();
     w.app.rename_ended(id, &Done { made: vec![to], ..Default::default() });
-    burst(&mut w, Vec::new());
-    ends(&mut w);
+    until(&mut w, "it is listed", |app| app.tabs.pane().lists(&app.roots.home.join("new.txt")));
     burst(&mut w, Vec::new());
     assert_eq!((typed(&w), w.app.keys.for_name.is_empty(), w.names()), (None, true, vec!["sub".to_string(), "b.txt".into(), "c.txt".into(), "new.txt".into()]));
     // The same under the last row, where the list has the folder's own menu.
@@ -1482,6 +1481,59 @@ fn an_arrow_typed_for_no_name_is_done_when_the_field_does_not_come() {
     w.app.made_ended(id, &Done { refused: Some("no".into()), ..Default::default() });
     burst(&mut w, Vec::new());
     assert_eq!((w.shown(), typed(&w), w.names().len(), said(&w)), (at_home(&["b.txt"]), None, 4, "no · What was typed for the new name is dropped"));
+}
+
+// J. A refused name stays only while its field has the keyboard: left, the row shows the name the item has, and the
+// status row says so.
+#[test]
+fn a_refused_name_goes_when_the_user_leaves_it() {
+    const NOT: &str = "“a.txt” was not renamed: “b.txt” is taken";
+    let refused = |tag: &str| {
+        let mut w = window(tag);
+        burst(&mut w, vec![key(Key::F2, NONE), text("b"), key(Key::Enter, NONE)]);
+        assert_eq!((typed(&w), w.app.tabs.pane().renaming.as_ref().unwrap().error.is_some()), (Some("b.txt"), true));
+        w
+    };
+    let rows = |w: &mut Window, name: &str| w.labels_named(name).len() + w.labels.iter().filter(|(label, _)| label.starts_with(&format!("{name}, "))).count();
+    // A press on another row.
+    let mut w = refused("refused-press");
+    let at = row(&w, "c.txt");
+    w.click_at(at, PointerButton::Primary, NONE);
+    assert_eq!((typed(&w), w.shown(), said(&w)), (None, at_home(&["c.txt"]), NOT));
+    assert_eq!((rows(&mut w, "a.txt"), rows(&mut w, "b.txt")), (1, 1));
+    // Typed, and given by the press itself.
+    let mut w = window("refused-by-press");
+    burst(&mut w, vec![key(Key::F2, NONE), text("b")]);
+    let at = row(&w, "c.txt");
+    w.click_at(at, PointerButton::Primary, NONE);
+    assert_eq!((typed(&w), w.shown(), said(&w)), (None, at_home(&["c.txt"]), NOT));
+    // Escape, which says nothing: the user gave it up.
+    let mut w = refused("refused-then-escape");
+    w.press(NONE, Key::Escape);
+    assert_eq!((typed(&w), w.shown()), (None, at_home(&["a.txt"])));
+    // Down: in the run behind Enter it is dropped, and the field stays; after a pause it chooses the next item.
+    let mut w = refused("refused-down");
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!((typed(&w), w.shown()), (Some("b.txt"), at_home(&["a.txt"])));
+    paused(&mut w);
+    w.press(NONE, Key::ArrowDown);
+    assert_eq!((typed(&w), w.shown(), said(&w)), (None, at_home(&["b.txt"]), NOT));
+    // Another tab, also at once: a field keeps no Ctrl+T. The run has ended with it, and an arrow is the list's.
+    let mut w = refused("refused-tab");
+    w.press(CTRL, Key::T);
+    assert_eq!((w.app.tabs.len(), said(&w)), (2, NOT));
+    w.draw(vec![key(Key::ArrowDown, NONE)], NONE);
+    assert_eq!(w.shown().1.len(), 1);
+    w.run(Cmd::Tab(0));
+    assert_eq!(typed(&w), None);
+    // Refused by its job: the same, once its field is there again.
+    let mut w = slow_rename("refused-by-job");
+    w.app.rename_ended(u64::MAX, &Done { refused: Some("no".into()), ..Default::default() });
+    burst(&mut w, Vec::new());
+    assert_eq!(typed(&w), Some("new.txt"));
+    let at = row(&w, "c.txt");
+    w.click_at(at, PointerButton::Primary, NONE);
+    assert_eq!((typed(&w), w.shown(), said(&w)), (None, at_home(&["c.txt"]), "“a.txt” was not renamed: no"));
 }
 
 /// Chains of what a user does at random, typed ahead of the program: keys, presses of the pointer, the window losing

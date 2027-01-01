@@ -311,8 +311,30 @@ impl App {
         name.map(|name| name.covered = true).is_some()
     }
 
+    /// A name that was refused is typed on only while its field has the keyboard, or is about to have it again: once the
+    /// user has turned to something else, the item shows the name it has, and the status row says so.
+    pub(super) fn leave_refused(&mut self) {
+        let focused = self.ctx.memory(|m| m.focused());
+        let shown: Vec<u64> = self.tabs.shown().panes.iter().flat_map(Pane::all).map(Pane::id).collect();
+        let left = self.tabs.panes_mut().find_map(|pane| {
+            pane.part_mut(|part| {
+                let name = part.renaming.as_ref().filter(|name| name.job.is_none() && name.error.is_some());
+                name.is_some_and(|name| !shown.contains(&part.id()) || focused != Some(id(part.id())) && !name.covered && !name.fresh)
+            })?
+            .renaming
+            .take()
+        });
+        let Some(Renaming { path, error: Some(why), .. }) = left else { return };
+        let line = format!("“{}” was not renamed: {why}", jobs::shown(&path));
+        // (Said already, where the tab or the folder was left: `or_say_not_given`.)
+        if self.said.as_ref().is_none_or(|(said, _)| !said.ends_with(&line)) {
+            self.say(line);
+        }
+    }
+
     /// Last of all in a frame.
     pub(super) fn names_frame_ends(&mut self) {
+        self.leave_refused();
         let menu = egui::Popup::is_any_open(&self.ctx);
         // The keys are the menu's while it is open: a field would keep the arrows, Enter and the letters from it.
         if menu && self.cover_name() && let Some(field) = self.ctx.memory(|m| m.focused()) {
@@ -344,6 +366,10 @@ impl App {
         let (id, was) = (pane.id(), renaming.path.clone());
         // Given by a key in its field: not by a press, by which the user turned to something else.
         let by_key = asked.is_some_and(|(path, place)| path == was && place == *pane.place());
+        // Refused, and not typed in since: a press leaves it, and does not ask again (`leave_refused`).
+        if renaming.error.is_some() && !by_key {
+            return;
+        }
         // Whose the keys are from here on: the next item's that Tab goes on to; no name's after Enter or a press;
         // nobody's where Tab has nothing to go on to, and where the name is refused.
         let nobody = |refused: bool| Err((if refused && step == 0 { format!("What was typed after the name of “{}” was refused is dropped", jobs::shown(&was)) } else { super::keys::NEXT.into() }, refused));
@@ -368,8 +394,8 @@ impl App {
         // (What a search found, or was used, may be gone by now: there it is the job that looks.)
         let taken = || (pane.place().folder().is_some() && pane.lists(&to)).then(|| format!("“{}” is taken", renaming.text));
         if let Some(error) = names::problem(&name).map(str::to_owned).or_else(taken) {
-            // Marked anew, as a new field's name is: what is typed next takes its place. (After a press it only says why,
-            // and waits for a click in it.)
+            // Marked anew, as a new field's name is: what is typed next takes its place. (After a press it is left:
+            // `leave_refused`.)
             pane.renaming = Some(Renaming { error: Some(error), covered: by_key, fresh: by_key, ..renaming });
             pane.scroll = Scroll::Focus;
             self.ctx.request_repaint();
