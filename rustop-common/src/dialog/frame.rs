@@ -173,7 +173,9 @@ pub fn button_row_from_first(ui: &mut egui::Ui, labels: &[String], default: Opti
     }
     if let Some(button) = outlined {
         let style = ui.style().interact(&button);
-        ui.painter().rect_stroke(button.rect.expand(style.expansion), style.corner_radius, Stroke::new(1.0, cur().accent), egui::StrokeKind::Inside);
+        // A greyed button's outline fades with it: Enter does nothing there.
+        let accent = if button.enabled() { cur().accent } else { ui.visuals().disable(cur().accent) };
+        ui.painter().rect_stroke(button.rect.expand(style.expansion), style.corner_radius, Stroke::new(1.0, accent), egui::StrokeKind::Inside);
     }
     clicked
 }
