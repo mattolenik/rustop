@@ -500,15 +500,18 @@ impl App {
 
     /// Makes an application the one that a type opens with, and tells the sheet what the type opens with then.
     pub(super) fn set_default(&mut self, mime: String, app: String) {
-        let (sheet, ctx) = (self.sheet_opened.0, self.ctx.clone());
+        let (sheet, ctx, list) = (self.sheet_opened.0, self.ctx.clone(), self.roots.config.join("rustop-mimeapps.list"));
         self.aside(move |desktop, tell| match (desktop.ask)(Ask::SetDefault(mime.clone(), app.clone())) {
             Ok(_) => {
+                // Named only if it is that one: in another session it can be another list.
+                let names = std::fs::read_to_string(&list).is_ok_and(|text| text.lines().any(|line| line.split_once('=').is_some_and(|(key, _)| key.trim() == mime)));
                 let found = opens_with(desktop, &ctx, mime);
                 let set = found.as_ref().is_some_and(|found| found.default && found.apps[0].id == app);
                 tell(Told::OpensWith(sheet, found));
                 // `gio` writes `mimeapps.list` and calls that done, also where the session's own list outranks it.
                 if !set {
-                    tell(Told::NotSet(sheet, "The session's own list names another: rustop-mimeapps.list".into()));
+                    let why = if names { "The session's own list names another: rustop-mimeapps.list" } else { "Another list of this session names another program for this type" };
+                    tell(Told::NotSet(sheet, why.into()));
                 }
             }
             Err(e) => tell(Told::NotSet(sheet, e)),

@@ -317,7 +317,14 @@ fn what_a_type_opens_with_is_said_and_changed() {
     // Written, and yet another is read back: a list that outranks the one written names it, which is said.
     until(&mut w, "it is the other still", |app| line(app, "Opens with").as_deref() == Some("The editor"));
     until(&mut w, "it is said", |app| matches!(&app.sheet, Some(Sheet::Properties(of)) if of.unset.is_some()));
-    assert!(w.find("The session's own list names another: rustop-mimeapps.list").is_some(), "{:?}", w.labels);
+    assert!(w.find("Another list of this session names another program for this type").is_some(), "{:?}", w.labels);
+    // The session's own is called by its name, if it is there and names the type.
+    fs::create_dir_all(&w.app.roots.config).unwrap();
+    fs::write(w.app.roots.config.join("rustop-mimeapps.list"), "[Default Applications]\ntext/plain=edit\n").unwrap();
+    w.click("Change…", PointerButton::Primary, NONE);
+    w.click("The viewor", PointerButton::Primary, NONE);
+    desktop.asked(&mut w, 1);
+    until(&mut w, "it is named", |app| matches!(&app.sheet, Some(Sheet::Properties(of)) if of.unset.as_deref() == Some("The session's own list names another: rustop-mimeapps.list")));
     // If that fails it is said, and the line is as it was.
     *desktop.answer.lock().unwrap() = Err("gio could not write mimeapps.list".into());
     w.click("Change…", PointerButton::Primary, NONE);
