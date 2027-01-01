@@ -1,7 +1,8 @@
 //! A check box and one of a choice, as system-settings draws its boxes (`theme-panel`'s `check_mark`): an outline,
-//! and the mark in the accent. egui's own are a fill without an edge, which is hard to see while empty.
+//! and the mark in the accent. egui's own are a fill without an edge, which is hard to see while empty. And the one
+//! of several that is chosen, as system-settings draws the mode that is on (`theme-panel`'s `switch`).
 
-use eframe::egui::{self, Color32, Painter, Rect, Response, Sense, Shape, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Color32, CornerRadius, Painter, Rect, Response, Sense, Shape, Stroke, StrokeKind, pos2, vec2};
 use rustop_common::cur;
 
 /// A mark's side, and between it and its label.
@@ -84,4 +85,68 @@ pub fn radio<T: PartialEq>(ui: &mut egui::Ui, chosen: &mut T, value: T, label: &
         response.mark_changed();
     }
     response
+}
+
+/// The fill of the one of several that is chosen, and what is written or drawn on it: the accent, and `bg` on it, since
+/// `accent` is readable on `bg`. The one rule for the toolbar's views and the sheets' choices.
+pub fn chosen() -> (Color32, Color32) {
+    let t = cur();
+    (t.accent, t.on(t.accent, t.bg))
+}
+
+/// Has the buttons drawn in `ui` from now on look chosen: for a button that is one of several and is the one.
+pub fn chosen_button(ui: &mut egui::Ui) {
+    let (fill, ink) = chosen();
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+        (state.weak_bg_fill, state.fg_stroke.color) = (fill, ink);
+    }
+}
+
+/// A segment's height, and the most that is left and right of its label: less where the row is short of room.
+const SEGMENT: f32 = 24.0;
+const BESIDE: f32 = 10.0;
+
+/// A choice of one of several as a row of joined segments, the chosen one filled. The answer is the one clicked, or
+/// pressed with Space or Enter while it has the keyboard.
+pub fn segments<T: Copy + PartialEq>(ui: &mut egui::Ui, chosen: T, of: &[(impl AsRef<str>, T)]) -> Option<T> {
+    let t = cur();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let words: Vec<_> = of.iter().map(|(label, _)| ui.painter().layout_no_wrap(label.as_ref().to_owned(), font.clone(), t.text)).collect();
+    let needed: f32 = words.iter().map(|words| words.size().x).sum();
+    let beside = ((ui.available_width() - needed) / (2.0 * of.len().max(1) as f32)).clamp(3.0, BESIDE).floor();
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (n, ((label, value), words)) in of.iter().zip(words).enumerate() {
+            let on = *value == chosen;
+            let (rect, response) = ui.allocate_exact_size(vec2(words.size().x + 2.0 * beside, SEGMENT), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label.as_ref()));
+            let (fill, ink) = if on {
+                self::chosen()
+            } else if response.hovered() {
+                (t.raised, t.on(t.raised, t.text))
+            } else {
+                (t.surface, t.on(t.surface, t.text))
+            };
+            let (first, last) = (n == 0, n + 1 == of.len());
+            let round = CornerRadius { nw: if first { 5 } else { 0 }, sw: if first { 5 } else { 0 }, ne: if last { 5 } else { 0 }, se: if last { 5 } else { 0 } };
+            ui.painter().rect_filled(rect, round, fill);
+            // A hairline between two that are not chosen: they are of one fill.
+            if !first && !on && of[n - 1].1 != chosen {
+                ui.painter().vline(rect.left(), rect.shrink2(vec2(0.0, 5.0)).y_range(), Stroke::new(1.0, t.on(t.surface, t.faint)));
+            }
+            ui.painter().galley_with_override_text_color(rect.center() - words.size() / 2.0, words, ink);
+            if response.has_focus() {
+                ui.painter().rect_stroke(rect.expand(2.0), 6.0, Stroke::new(1.0, t.accent), StrokeKind::Outside);
+            }
+            if response.gained_focus() {
+                response.scroll_to_me(None); // reached with Tab in a sheet that scrolls
+            }
+            if response.clicked() {
+                clicked = Some(*value);
+            }
+        }
+    });
+    clicked
 }

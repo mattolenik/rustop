@@ -110,13 +110,8 @@ fn switch(ui: &mut egui::Ui, name: &str, on: &mut bool) {
 
 fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &str, chosen: &mut T, of: &[(impl AsRef<str>, T)]) {
     row(ui, name, |ui, _| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for (label, value) in of {
-            let response = ui.selectable_label(chosen == value, label.as_ref());
-            in_view(&response);
-            if response.clicked() {
-                *chosen = *value;
-            }
+        if let Some(value) = super::super::marks::segments(ui, *chosen, of) {
+            *chosen = value;
         }
     });
 }

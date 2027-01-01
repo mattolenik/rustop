@@ -147,15 +147,12 @@ pub fn show(ui: &mut egui::Ui, many: &mut RenameMany, ready: bool) -> Option<boo
 
 /// The three rules, and what the one shown asks for. True if Enter was pressed in a text field.
 fn fields(ui: &mut egui::Ui, many: &mut RenameMany) -> bool {
-    ui.horizontal(|ui| {
-        for (i, label) in RULES.into_iter().enumerate() {
-            if ui.selectable_label(many.which == i, label).clicked() {
-                many.which = i;
-                // Its first field has the keyboard then.
-                super::unfocus(ui.ctx());
-            }
-        }
-    });
+    let rules: Vec<(&str, usize)> = RULES.into_iter().zip(0..).collect();
+    if let Some(i) = super::super::marks::segments(ui, many.which, &rules) {
+        many.which = i;
+        // Its first field has the keyboard then.
+        super::unfocus(ui.ctx());
+    }
     ui.add_space(6.0);
     // Each rule's fields are others to egui, with what each keeps to undo.
     ui.push_id(many.which, |ui| match &mut many.rules[many.which] {
