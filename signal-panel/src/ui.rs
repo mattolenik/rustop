@@ -1,6 +1,7 @@
 use crate::pictures::{self, Pic, Pics};
 use crate::worker::{self, Reply, Req};
 use rustop_common::{dialog::markup, emoji, links};
+use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, Vec2, vec2};
 use signal_panel::wire::{self, Chat, Entry, Image, Message, Status, Store, Tally};
 use std::cell::Cell;
@@ -28,10 +29,10 @@ const REACT: f32 = 24.0;
 /// Stands in for an emoji that egui has no glyph for.
 const NO_GLYPH: &str = "•";
 const COMMON: [&str; 6] = ["❤️", "👍", "👎", "😂", "😮", "😢"];
-const PICKER_W: f32 = 284.0;
+const PICKER_W: f32 = 336.0;
 /// A row of the picker's results, and how tall the list of them is.
-const EMOJI_H: f32 = 26.0;
-const EMOJIS_H: f32 = 7.0 * EMOJI_H;
+const EMOJI_H: f32 = 36.0;
+const EMOJIS_H: f32 = 5.0 * EMOJI_H;
 pub const WIDTH: f32 = 380.0;
 /// The sway rule's height is `HEIGHT` plus the border's 3 px.
 pub const HEIGHT: f32 = 520.0;
@@ -490,7 +491,9 @@ impl App {
             ui.spacing_mut().item_spacing.y = GAP;
             ui.columns(COMMON.len(), |columns| {
                 for (ui, e) in columns.iter_mut().zip(COMMON) {
-                    let resp = ui.add_sized(vec2(ui.available_width(), 32.0), egui::Button::new(RichText::new(e).size(22.0)));
+                    // Padded, the glyph would be wider than its column.
+                    ui.spacing_mut().button_padding.x = 0.0;
+                    let resp = ui.add_sized(vec2(ui.available_width(), 42.0), egui::Button::new(RichText::new(e).size(30.0)));
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, emoji::name(e)));
                     if resp.on_hover_text(emoji::name(e)).clicked() {
                         chosen = Some(e);
@@ -717,8 +720,8 @@ fn emoji_row(ui: &mut egui::Ui, e: &str) -> egui::Response {
         ui.painter().rect_filled(rect, 6.0, t.surface);
     }
     let glyph = if has_glyphs(ui, e) { e } else { NO_GLYPH };
-    ui.painter().text(egui::pos2(rect.left() + 22.0, rect.center().y), Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), t.text);
-    let x = rect.left() + 46.0;
+    ui.painter().text(egui::pos2(rect.left() + 24.0, rect.center().y), Align2::CENTER_CENTER, glyph, FontId::proportional(28.0), t.text);
+    let x = rect.left() + 52.0;
     rustop_common::clipped(ui, egui::pos2(x, rect.center().y), rect.right() - 6.0 - x, emoji::name(e), 13.5, t.text);
     resp
 }
@@ -810,7 +813,7 @@ fn message(ui: &mut egui::Ui, m: &Message, sender: &str, tallies: &[Tally], pics
     if ui.rect_contains_pointer(row) || resp.has_focus() || open {
         let look = ui.style().interact_selectable(&resp, open);
         ui.painter().rect(rect, 5.0, look.weak_bg_fill, look.bg_stroke, egui::StrokeKind::Inside);
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "☺", FontId::proportional(15.0), rustop_common::cur().text);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "☺", FontId::proportional(20.0), rustop_common::cur().text);
     }
     if resp.gained_focus() {
         resp.scroll_to_me(None);
@@ -823,7 +826,8 @@ fn message(ui: &mut egui::Ui, m: &Message, sender: &str, tallies: &[Tally], pics
 
 /// A message's reactions under its bubble, one chip an emoji. Returns the emoji clicked.
 fn chips(ui: &mut egui::Ui, outgoing: bool, tallies: &[Tally], connected: bool) -> Option<String> {
-    const SIZE: f32 = 14.0;
+    const EMOJI: f32 = 26.0;
+    const COUNT: f32 = 14.0;
     const ROUND: f32 = 9.0;
     let t = rustop_common::cur();
     ui.spacing_mut().item_spacing = Vec2::splat(4.0);
@@ -832,16 +836,23 @@ fn chips(ui: &mut egui::Ui, outgoing: bool, tallies: &[Tally], connected: bool) 
     // the box egui draws for a glyph it lacks doesn't.
     let parts: Vec<String> = tallies.iter().map(|tally| tally.emoji.replace(|c| matches!(c, '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}'), "")).collect();
     let drawn: Vec<bool> = parts.iter().map(|parts| has_glyphs(ui, parts)).collect();
-    let texts: Vec<String> = tallies
+    let texts: Vec<LayoutJob> = tallies
         .iter()
         .zip(parts.iter().zip(&drawn))
         .map(|(tally, (parts, drawn))| {
             let glyph = if *drawn { parts } else { NO_GLYPH };
-            if tally.who.len() > 1 { format!("{glyph} {}", tally.who.len()) } else { glyph.to_owned() }
+            // The button's own colour, which greys with it.
+            let format = |size| TextFormat { font_id: FontId::proportional(size), color: Color32::PLACEHOLDER, valign: Align::Center, ..Default::default() };
+            let mut job = LayoutJob::default();
+            job.append(glyph, 0.0, format(EMOJI));
+            if tally.who.len() > 1 {
+                job.append(&tally.who.len().to_string(), 5.0, format(COUNT));
+            }
+            job
         })
         .collect();
     // Measured first, as the bubble is: on the right the row has to know where to start.
-    let chip = |text: &String| ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), FontId::proportional(SIZE), t.text)).size().x + 2.0 * 7.0 + 4.0;
+    let chip = |text: &LayoutJob| ui.fonts_mut(|f| f.layout_job(text.clone())).size().x + 2.0 * 7.0 + 4.0;
     let width = (texts.iter().map(chip).sum::<f32>() - 4.0).ceil().min(BUBBLE);
     let mut clicked = None;
     ui.horizontal_top(|ui| {
@@ -850,7 +861,7 @@ fn chips(ui: &mut egui::Ui, outgoing: bool, tallies: &[Tally], connected: bool) 
         }
         ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
             for ((tally, text), drawn) in tallies.iter().zip(texts).zip(drawn) {
-                let button = egui::Button::new(RichText::new(text).size(SIZE)).corner_radius(ROUND);
+                let button = egui::Button::new(text).corner_radius(ROUND);
                 let (names, name) = (tally.who.join("\n"), emoji::name(&tally.emoji));
                 let tip = if drawn { names } else { format!("{name}\n{names}") };
                 let resp = ui.add_enabled(connected, button).on_hover_text(&tip).on_disabled_hover_text(&tip);
