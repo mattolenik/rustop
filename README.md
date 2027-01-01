@@ -1478,7 +1478,8 @@ GTK's bookmarks file when you change one, the shared thumbnail cache, and the Tr
 
 **Folders open in it** in the Rustop session only: `make install` writes `~/.config/rustop-mimeapps.list` for that, or
 prints the line to add if the file is there. For every session:
-`xdg-mime default me.olenik.file-explorer.desktop inode/directory`.
+`xdg-mime default me.olenik.file-explorer.desktop inode/directory`. To remove it again, do what
+[its manual says](file-explorer/README.md#what-is-yours-to-do): without that "Show in folder" stops working everywhere.
 
 **Limits.** No servers of its own (what is mounted is browsed), no looking into archives, no index or tags. Not tried
 yet: the real portals, real volumes through polkit, and drag and drop with other real programs.
