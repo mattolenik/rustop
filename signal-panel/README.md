@@ -29,7 +29,7 @@ starts. The log is plain text, readable by you only, like signal-cli's own keys 
   the sender or the group as its title, then the text, or `Photo`. That includes muted
   conversations and the one the panel is showing. There is no unread count on the bar.
 - Shown: text, pictures (JPEG, PNG, WebP, and the first frame of a GIF), edits, deletions,
-  reactions with who made them, and what you sent from other devices. A click on a picture opens it whole with
+  reactions with who made them, what a reply answers, and what you sent from other devices. A click on a picture opens it whole with
   `xdg-open`. Other attachments and stickers appear as `[plan.pdf]` or `[sticker]`, and so
   does a view-once picture, and a picture from before signald downloaded them. Receipts,
   typing, stories, calls, polls and group changes are not shown.
@@ -59,6 +59,13 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
   conversation begins with the first message sent.
 - Enter sends the reply. The text stays in the field until signald says it went out; a
   refused send shows signal-cli's reason and keeps the text.
+- A reply shows what it answers above its own text: who wrote that, two lines of it at most, and its
+  picture small, or `Photo` where the panel doesn't have it. A click on that scrolls to the
+  original and outlines it for a moment, if it is among the messages shown.
+- To answer a message, point at it (or press Tab until the button shows) and click ↩, beside the smiley. What you answer
+  shows above the reply field until the message has gone out; a refused send keeps it. ×
+  beside it, or Escape, drops it and keeps what is typed, and so does its author deleting the original. Opening
+  another conversation drops both.
 - Reactions are chips under a message, one for each emoji, with a count when several people
   made it. Yours has an outline in the accent colour, and hovering a chip names who reacted. To
   react, point at a message (or press Tab until it shows) and click the smiley beside it: pick
@@ -79,7 +86,7 @@ under the icon. Only one instance runs (lock in `$XDG_RUNTIME_DIR`).
 - The picture is shown small above the reply field, and Enter sends it, with the text as its
   caption or alone. × beside it, or Escape, drops it. One picture a message; JPEG, PNG, WebP
   or GIF, and a file that isn't one is refused by name.
-- Escape goes back one step: the emoji picker, typed text and a pasted picture, then the conversation or the
+- Escape goes back one step: the emoji picker, the message being answered, typed text and a picture, then the conversation or the
   new-message view, then the window.
 - The buttons at the top right: × closes; Detach turns the popup into a tiled column at the
   edge of the workspace (`scripts/signal-panel-detach`). It is one-way, and a detached window closes

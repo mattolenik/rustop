@@ -111,7 +111,8 @@ impl Chat {
 
     /// The message a quote, reaction or edit names, by when it was sent or last edited.
     pub fn named(&self, ts: i64) -> Option<&Message> {
-        self.messages.iter().find(|m| m.named(ts))
+        // From the newest: what is answered is mostly near the end.
+        self.messages.iter().rev().find(|m| m.named(ts))
     }
 
     fn unread_messages(&self) -> impl Iterator<Item = &Message> {

@@ -20,8 +20,8 @@ const RETRY: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 pub enum Req {
-    /// `pictures` are files' paths.
-    Send { key: String, body: String, pictures: Vec<String> },
+    /// `pictures` are files' paths, `quote` the `ts` of the message it answers.
+    Send { key: String, body: String, pictures: Vec<String>, quote: Option<i64> },
     /// React to the message `ts` of the conversation, or `remove` my reaction there.
     React { key: String, ts: i64, emoji: String, remove: bool },
     /// Save the clipboard's picture as the file `to`. `text` is what the paste gave as
@@ -106,10 +106,10 @@ pub fn spawn(ctx: egui::Context) -> (Sender<Req>, Receiver<Reply>) {
         let mut id = 0;
         for req in req_rx {
             let (ask, answered) = match req {
-                Req::Send { key, body, pictures } => {
+                Req::Send { key, body, pictures, quote } => {
                     id += 1;
                     sends.store(id, Ordering::Relaxed);
-                    (Ask::Send { id, chat: key, body, pictures, quote: None }, true)
+                    (Ask::Send { id, chat: key, body, pictures, quote }, true)
                 }
                 Req::React { key, ts, emoji, remove } => {
                     id += 1;

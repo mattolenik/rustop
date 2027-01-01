@@ -1,12 +1,13 @@
 use crate::pictures::{self, Pic, Pics};
 use crate::worker::{self, Reply, Req};
 use rustop_common::{colour_emoji, dialog::markup, emoji, links};
-use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, Align, Align2, Color32, FontId, Label, Layout, RichText, Sense, Stroke, Vec2, vec2};
-use signal_panel::wire::{self, Chat, Entry, Image, Message, Status, Store, Tally};
+use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
+use eframe::egui::{self, Align, Align2, Color32, FontId, Galley, Label, Layout, RichText, Sense, Stroke, Vec2, vec2};
+use signal_panel::wire::{self, Chat, Entry, Image, Message, Quote, Status, Store, Tally};
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
 /// For `<NAME>-detach`.
@@ -24,8 +25,15 @@ const ATTACHED_H: f32 = 64.0;
 // shortcut: a conversation shows its newest messages only, all laid out on every frame;
 // lay out just the visible ones (and load older on scroll) if more are wanted.
 const SHOWN: usize = 200;
-/// The button that opens the picker, a square beside the bubble.
-const REACT: f32 = 24.0;
+/// The buttons beside a bubble, squares.
+const SIDE: f32 = 24.0;
+/// The bar at the left of a quote, and the space after it.
+const QUOTE_BAR: f32 = 3.0;
+const QUOTE_GAP: f32 = 6.0;
+/// The tallest a quoted picture gets.
+const THUMB_H: f32 = 40.0;
+/// How long the original of a quote is lit after a jump to it, in seconds.
+const LIT: f64 = 1.2;
 /// Stands in for an emoji that egui has no glyph for.
 const NO_GLYPH: &str = "•";
 const COMMON: [&str; 6] = ["❤️", "👍", "👎", "😂", "😮", "😢"];
@@ -61,6 +69,12 @@ pub struct App {
     /// The key of the conversation a message is on its way out to.
     sending: Option<String>,
     send_error: Option<String>,
+    /// The `ts` of the message the draft answers.
+    replying: Option<i64>,
+    /// The `ts` of the message a click on a quote goes to, for the frame that scrolls there.
+    jump: Option<i64>,
+    /// The message it went to, and when that stops being lit, in egui's time.
+    lit: Option<(i64, f64)>,
     /// The emoji picker, while it is open.
     reacting: Option<Picker>,
     /// Reactions on their way out.
@@ -109,12 +123,69 @@ fn toggle(tallies: &[Tally], emoji: &str) -> bool {
     tallies.iter().any(|t| t.mine && wire::same_emoji(&t.emoji, emoji))
 }
 
+/// What Escape does next in a conversation or a view.
+#[derive(Debug, PartialEq)]
+enum Step {
+    ClosePicker,
+    /// Nothing, to show whether the message went out.
+    Stay,
+    DropQuote,
+    DropDraft,
+    Back,
+}
+
+fn step(picker: bool, sending: bool, quote: bool, draft: bool) -> Step {
+    match (picker, sending, quote, draft) {
+        (true, ..) => Step::ClosePicker,
+        (_, true, ..) => Step::Stay,
+        (_, _, true, _) => Step::DropQuote,
+        (.., true) => Step::DropDraft,
+        _ => Step::Back,
+    }
+}
+
+/// A quote as it is drawn.
+#[derive(Debug, PartialEq)]
+struct Quoted {
+    /// Its first line: who is quoted.
+    name: String,
+    text: String,
+    photo: bool,
+    /// The quoted picture, where the original is here.
+    picture: Option<Image>,
+    /// The original's `ts`, if it is among the messages shown: a click goes there.
+    target: Option<i64>,
+}
+
+/// The quote `q` in conversation `c`, of which `shown` are the messages on screen.
+fn quoted(store: &Store, c: &Chat, shown: &[Message], q: &Quote) -> Quoted {
+    let original = c.named(q.ts);
+    Quoted {
+        name: store.quoted_name(c, q),
+        text: q.text.clone(),
+        photo: q.photo,
+        picture: original.filter(|_| q.photo).and_then(|m| m.images.first()).cloned(),
+        target: original.map(|m| m.ts).filter(|ts| shown.iter().any(|m| m.ts == *ts)),
+    }
+}
+
 /// The open conversation as one frame draws it.
 struct View {
     key: String,
     name: String,
-    /// The newest `SHOWN`, each with the name to put over it (empty: none) and its reactions.
-    messages: Vec<(Message, String, Vec<Tally>)>,
+    /// The newest `SHOWN`.
+    messages: Vec<Shown>,
+    /// What the draft answers, if the original is still here.
+    replying: Option<Quoted>,
+}
+
+/// A message as it is drawn.
+struct Shown {
+    m: Message,
+    /// The name to put over it (empty: none).
+    sender: String,
+    tallies: Vec<Tally>,
+    quote: Option<Quoted>,
 }
 
 impl App {
@@ -136,6 +207,9 @@ impl App {
             pastes: 0,
             sending: None,
             send_error: None,
+            replying: None,
+            jump: None,
+            lit: None,
             reacting: None,
             unanswered: 0,
             opening: 0,
@@ -171,11 +245,16 @@ impl App {
         let Some(c) = self.open_chat() else {
             // Picked in the new-message view: a conversation that begins with what is sent.
             let e = self.fresh.as_ref().filter(|e| Some(&e.key) == self.open.as_ref())?;
-            return Some(View { key: e.key.clone(), name: e.name.clone(), messages: Vec::new() });
+            return Some(View { key: e.key.clone(), name: e.name.clone(), messages: Vec::new(), replying: None });
         };
         let tail = &c.messages[c.messages.len().saturating_sub(SHOWN)..];
         let label = |m: &Message| if c.group && !m.outgoing { store.sender_name(m).to_owned() } else { String::new() };
-        Some(View { key: c.key.clone(), name: store.name(c).to_owned(), messages: tail.iter().map(|m| (m.clone(), label(m), store.tally(m))).collect() })
+        let shown = |m: &Message| Shown { m: m.clone(), sender: label(m), tallies: store.tally(m), quote: m.quote.as_ref().map(|q| quoted(store, c, tail, q)) };
+        let replying = self.replying.and_then(|ts| c.messages.iter().find(|m| m.ts == ts)).map(|m| {
+            let q = quoted(store, c, &[], &Quote { ts: m.ts, who: m.sender.clone(), text: m.body.clone(), photo: !m.images.is_empty() });
+            Quoted { name: format!("Replying to {}", q.name), ..q }
+        });
+        Some(View { key: c.key.clone(), name: store.name(c).to_owned(), messages: tail.iter().map(shown).collect(), replying })
     }
 
     /// Drops the picture waiting to be sent, and its file if that was pasted.
@@ -209,6 +288,7 @@ impl App {
         if self.draft_key != key {
             self.draft.clear();
             self.detach();
+            self.replying = None;
             self.draft_key = key.clone();
         }
         self.send_error = None;
@@ -244,6 +324,7 @@ impl App {
                     Ok(chat) => {
                         self.draft.clear();
                         self.detach();
+                        self.replying = None;
                         // A number becomes the person's own key with the first message: follow it.
                         if asked.is_some() && self.open == asked {
                             self.draft_key = chat.clone();
@@ -304,24 +385,35 @@ impl App {
         }
     }
 
-    /// Escape goes back one level: the emoji picker, typed text and a pasted picture, then the conversation or
-    /// the new-message view, then the window.
+    /// Escape goes back one level: the emoji picker, the quote, typed text and a pasted picture, then the
+    /// conversation or the new-message view, then the window.
     fn escape(&mut self, ctx: &egui::Context) {
-        if self.reacting.take().is_some() {
-            self.focus_input = true;
-        } else if self.sending.is_some() {
-            // Stay to show whether the message went out.
-        } else if let Some(text) = &mut self.picking {
-            if text.is_empty() {
-                self.picking = None;
-            } else {
-                text.clear();
+        let open = self.open.is_some();
+        match step(self.reacting.is_some(), self.sending.is_some(), open && self.replying.is_some(), open && (!self.draft.is_empty() || self.attached.is_some())) {
+            Step::ClosePicker => {
+                self.reacting = None;
+                self.focus_input = true;
             }
-        } else if self.open.is_some() && (!self.draft.is_empty() || self.attached.is_some()) {
-            self.draft.clear();
-            self.detach();
-        } else if self.open.take().is_none() && !self.detached.get() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            Step::Stay => {}
+            Step::DropQuote => {
+                self.replying = None;
+                self.focus_input = true;
+            }
+            Step::DropDraft => {
+                self.draft.clear();
+                self.detach();
+            }
+            Step::Back => {
+                if let Some(text) = &mut self.picking {
+                    if text.is_empty() {
+                        self.picking = None;
+                    } else {
+                        text.clear();
+                    }
+                } else if self.open.take().is_none() && !self.detached.get() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
         }
     }
 
@@ -425,10 +517,24 @@ impl App {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(Label::new(RichText::new(&v.name).size(17.0)).truncate()));
             });
         });
+        // The original was deleted.
+        if v.replying.is_none() {
+            self.replying = None;
+        }
+        let now = ui.input(|i| i.time);
+        let jump = self.jump.take();
+        if jump.is_some() {
+            self.lit = jump.map(|ts| (ts, now + LIT));
+        }
+        self.lit = self.lit.filter(|(_, until)| now < *until);
+        if let Some((_, until)) = self.lit {
+            ui.ctx().request_repaint_after_secs((until - now) as f32);
+        }
         // Bottom up: the reply field keeps its place and the messages take the rest.
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             self.composer(ui, v);
             self.attachment(ui);
+            self.reply_bar(ui, v);
             if let Some(e) = self.send_error.as_deref().or(self.trouble()) {
                 ui.add(Label::new(RichText::new(e).size(12.5).color(rustop_common::cur().error)).wrap());
             }
@@ -436,11 +542,19 @@ impl App {
             let mut anchor = None;
             egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    for (m, sender, tallies) in &v.messages {
+                    for shown in &v.messages {
+                        let m = &shown.m;
                         let is_open = |p: &Option<Picker>| p.as_ref().is_some_and(|p| p.ts == m.ts);
                         let (connected, open) = (self.connected(), is_open(&self.reacting));
                         // An id of its own, or a chip that comes or goes would change those below it.
-                        let (clicked, button) = ui.push_id((m.ts, &m.sender), |ui| message(ui, m, sender, tallies, &mut self.pics, connected, open)).inner;
+                        let can = Can { react: connected, reply: connected && self.sending.is_none() };
+                        let (clicked, button, bubble) = ui.push_id((m.ts, &m.sender), |ui| message(ui, shown, &mut self.pics, can, open)).inner;
+                        if jump == Some(m.ts) {
+                            ui.scroll_to_rect(bubble, Some(Align::Center));
+                        }
+                        if self.lit.is_some_and(|(ts, _)| ts == m.ts) {
+                            ui.painter().rect_stroke(bubble, 8.0, Stroke::new(2.0, rustop_common::cur().accent), egui::StrokeKind::Inside);
+                        }
                         match clicked {
                             Some(Clicked::Picture(name)) => self.send_error = view_picture(&name).err(),
                             Some(Clicked::Link(url)) => {
@@ -452,6 +566,15 @@ impl App {
                             Some(Clicked::React) => {
                                 self.reacting = (!open).then(|| Picker::new(m.ts));
                                 self.focus_input = true;
+                            }
+                            Some(Clicked::Reply) => {
+                                self.replying = Some(m.ts);
+                                self.focus_input = true;
+                                ui.ctx().request_repaint();
+                            }
+                            Some(Clicked::Quote(ts)) => {
+                                self.jump = Some(ts);
+                                ui.ctx().request_repaint();
                             }
                             None => {}
                         }
@@ -467,7 +590,7 @@ impl App {
 
     /// Reacts to the message `ts` with `emoji`, or takes that back if it is what I have there.
     fn react(&mut self, v: &View, ts: i64, emoji: &str) {
-        let remove = v.messages.iter().any(|(m, _, tallies)| m.ts == ts && toggle(tallies, emoji));
+        let remove = v.messages.iter().any(|s| s.m.ts == ts && toggle(&s.tallies, emoji));
         self.send_error = None;
         self.unanswered += 1;
         let _ = self.tx.send(Req::React { key: v.key.clone(), ts, emoji: emoji.to_owned(), remove });
@@ -534,6 +657,26 @@ impl App {
             self.focus_input = true;
         } else if popup.is_some_and(|popup| !popup.response.should_close()) {
             self.reacting = Some(p);
+        }
+    }
+
+    /// What the next message answers, and a button to drop that.
+    fn reply_bar(&mut self, ui: &mut egui::Ui, v: &View) {
+        let Some(q) = &v.replying else { return };
+        let laid = lay_quote(ui, q, ui.available_width() - SIDE, rustop_common::cur().bg, &self.pics);
+        // A row of a given height, for the same reason as the picture's below it.
+        let row = vec2(ui.available_width(), laid.size.y);
+        let drop = ui
+            .allocate_ui_with_layout(row, Layout::right_to_left(Align::Min), |ui| {
+                let resp = ui.add_enabled(self.sending.is_none(), egui::Button::new("×")).on_hover_text("Don't quote it (Esc)");
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, self.sending.is_none(), "Don't quote it"));
+                draw_quote(ui, q, laid, ui.available_width(), &mut self.pics);
+                resp.clicked()
+            })
+            .inner;
+        if drop {
+            self.replying = None;
+            self.focus_input = true;
         }
     }
 
@@ -604,7 +747,7 @@ impl App {
                 self.send_error = None;
                 self.sending = Some(v.key.clone());
                 let pictures = self.attached.iter().map(|(file, _)| file.to_string_lossy().into_owned()).collect();
-                let _ = self.tx.send(Req::Send { key: v.key.clone(), body: self.draft.clone(), pictures });
+                let _ = self.tx.send(Req::Send { key: v.key.clone(), body: self.draft.clone(), pictures, quote: self.replying });
             }
         }
         // While the picker is open the keys are its search field's.
@@ -792,37 +935,132 @@ enum Clicked {
     Chip(String),
     /// The button for the picker.
     React,
+    /// The button that answers the message.
+    Reply,
+    /// A quote: its original's `ts`.
+    Quote(i64),
 }
 
-/// One message with its reactions, and the button for the picker beside it. Returns what was
-/// clicked, and where the button is (None while not `connected`).
-fn message(ui: &mut egui::Ui, m: &Message, sender: &str, tallies: &[Tally], pics: &mut Pics, connected: bool, open: bool) -> (Option<Clicked>, Option<egui::Rect>) {
+/// What can be done to a message just now.
+#[derive(Clone, Copy)]
+struct Can {
+    react: bool,
+    /// Not while a message is on its way: a refused one would be tried again with another quote.
+    reply: bool,
+}
+
+/// One message with its reactions, and the buttons beside it. Returns what was clicked, where
+/// the picker's button is (None while there is none), and where the bubble is.
+fn message(ui: &mut egui::Ui, shown: &Shown, pics: &mut Pics, can: Can, open: bool) -> (Option<Clicked>, Option<egui::Rect>, egui::Rect) {
     ui.spacing_mut().item_spacing.y = 3.0;
-    let (mut clicked, bubble) = bubble(ui, m, sender, pics);
-    if !tallies.is_empty() && let Some(emoji) = chips(ui, m.outgoing, tallies, connected) {
+    let Shown { m, tallies, .. } = shown;
+    let (mut clicked, bubble) = bubble(ui, shown, pics);
+    if !tallies.is_empty() && let Some(emoji) = chips(ui, m.outgoing, tallies, can.react) {
         clicked = Some(Clicked::Chip(emoji));
     }
-    if !connected {
-        return (clicked, None);
-    }
-    // On no layout: shown or not, nothing moves.
-    let side = if m.outgoing { bubble.left() - 4.0 - REACT } else { bubble.right() + 4.0 };
-    let rect = egui::Rect::from_min_size(egui::pos2(side, bubble.center().y - REACT / 2.0), Vec2::splat(REACT));
-    let resp = ui.interact(rect, ui.scope_id().with("react"), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "React"));
     let row = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), ui.min_rect().y_range());
-    if ui.rect_contains_pointer(row) || resp.has_focus() || open {
+    let near = ui.rect_contains_pointer(row);
+    // On no layout: shown or not, nothing moves. The first is next to the bubble.
+    let place = |n: f32| {
+        let side = if m.outgoing { bubble.left() - (n + 1.0) * (4.0 + SIDE) } else { bubble.right() + 4.0 + n * (4.0 + SIDE) };
+        egui::Rect::from_min_size(egui::pos2(side, bubble.center().y - SIDE / 2.0), Vec2::splat(SIDE))
+    };
+    let react = can.react.then(|| place(0.0));
+    if let Some(rect) = react && side_button(ui, rect, "☺", "React", near, open) {
+        clicked = Some(Clicked::React);
+    }
+    if can.reply && side_button(ui, place(1.0), "↩", "Reply", near, false) {
+        clicked = Some(Clicked::Reply);
+    }
+    (clicked, react, bubble)
+}
+
+/// A button beside a bubble, drawn while the pointer is `near`, it has the focus or what it
+/// opens is `open`; Tab reaches it always. True when it was clicked.
+fn side_button(ui: &egui::Ui, rect: egui::Rect, glyph: &str, name: &str, near: bool, open: bool) -> bool {
+    let resp = ui.interact(rect, ui.scope_id().with(name), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    if near || resp.has_focus() || open {
         let look = ui.style().interact_selectable(&resp, open);
         ui.painter().rect(rect, 5.0, look.weak_bg_fill, look.bg_stroke, egui::StrokeKind::Inside);
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "☺", FontId::proportional(20.0), rustop_common::cur().text);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(20.0), rustop_common::cur().text);
     }
     if resp.gained_focus() {
         resp.scroll_to_me(None);
     }
-    if resp.on_hover_text("React").clicked() {
-        clicked = Some(Clicked::React);
+    resp.on_hover_text(name).clicked()
+}
+
+/// A quote's lines and picture, measured.
+struct LaidQuote {
+    name: Arc<Galley>,
+    text: Option<Arc<Galley>>,
+    /// The picture's file and the size it is drawn at.
+    thumb: Option<(String, Vec2)>,
+    size: Vec2,
+}
+
+/// Lays the quote out within `width`, to be drawn on `fill`.
+fn lay_quote(ui: &egui::Ui, q: &Quoted, width: f32, fill: Color32, pics: &Pics) -> LaidQuote {
+    let t = rustop_common::cur();
+    let thumb = q.picture.as_ref().filter(|i| !matches!(pics.peek(&i.id), Some(Pic::Failed))).map(|i| {
+        let size = picture_size(i, pics.peek(&i.id));
+        // A panorama leaves room for the text.
+        (i.id.clone(), size * (THUMB_H / size.y).min(2.0 * THUMB_H / size.x).min(1.0))
+    });
+    let left = QUOTE_BAR + QUOTE_GAP + thumb.as_ref().map_or(0.0, |(_, size)| size.x + QUOTE_GAP);
+    let lines = |text: String, size: f32, color: Color32, max_rows: usize| {
+        let mut job = LayoutJob::simple(text, FontId::proportional(size), color, 0.0);
+        job.wrap = TextWrapping { max_width: width - left, max_rows, ..Default::default() };
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let name = lines(q.name.clone(), 11.5, t.on(fill, t.blue), 1);
+    // Two lines are all there is: none of them for a blank one.
+    let words = q.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = match (q.photo && thumb.is_none(), words.is_empty()) {
+        (true, true) => "Photo".to_owned(),
+        (true, false) => format!("Photo · {words}"),
+        _ => words,
+    };
+    let text = (!text.is_empty()).then(|| lines(text, 12.5, t.on(fill, t.dim), 2));
+    let text_size = text.as_ref().map_or(Vec2::ZERO, |text| text.size());
+    let height = (name.size().y + text_size.y).max(thumb.as_ref().map_or(0.0, |(_, size)| size.y));
+    LaidQuote { size: vec2(left + name.size().x.max(text_size.x), height), name, text, thumb }
+}
+
+/// Draws the quote `width` wide. True when it was clicked, which it can be if its original is shown.
+fn draw_quote(ui: &mut egui::Ui, q: &Quoted, laid: LaidQuote, width: f32, pics: &mut Pics) -> bool {
+    let t = rustop_common::cur();
+    let links = q.target.is_some();
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, laid.size.y), if links { Sense::click() } else { Sense::hover() });
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(rect.with_max_x(rect.left() + QUOTE_BAR), 1.5, t.accent);
+        let mut at = rect.min + vec2(QUOTE_BAR + QUOTE_GAP, 0.0);
+        if let Some((file, size)) = &laid.thumb {
+            let place = egui::Rect::from_min_size(at, *size);
+            match pics.get(file) {
+                Pic::Ready(texture) => egui::Image::from_texture((texture.id(), *size)).corner_radius(3.0).paint_at(ui, place),
+                _ => drop(ui.painter().rect_filled(place, 3.0, t.bg)),
+            }
+            at.x += size.x + QUOTE_GAP;
+        }
+        let below = at + vec2(0.0, laid.name.size().y);
+        ui.painter().galley(at, laid.name, t.text);
+        if let Some(text) = laid.text {
+            ui.painter().galley(below, text, t.text);
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(rect.expand(3.0), 4.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+        }
     }
-    (clicked, Some(rect))
+    resp.widget_info(|| match links {
+        true => egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Go to the message by {}", q.name)),
+        false => egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{}: {}", q.name, q.text)),
+    });
+    if resp.gained_focus() {
+        resp.scroll_to_me(None);
+    }
+    links && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// A message's reactions under its bubble, one chip an emoji. Returns the emoji clicked.
@@ -884,9 +1122,10 @@ fn chips(ui: &mut egui::Ui, outgoing: bool, tallies: &[Tally], connected: bool) 
 }
 
 /// A message's bubble: mine on the right, theirs on the left under `sender` (in a group).
-/// Returns the picture or link in it that was clicked, and where the bubble is.
-fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> (Option<Clicked>, egui::Rect) {
+/// Returns the quote, picture or link in it that was clicked, and where the bubble is.
+fn bubble(ui: &mut egui::Ui, shown: &Shown, pics: &mut Pics) -> (Option<Clicked>, egui::Rect) {
     const PAD: i8 = 9;
+    let Shown { m, sender, quote, .. } = shown;
     let t = rustop_common::cur();
     // A picture that can't be read is named after the text, as other attachments are.
     let (unread, drawn): (Vec<&Image>, Vec<&Image>) = m.images.iter().partition(|i| matches!(pics.peek(&i.id), Some(Pic::Failed)));
@@ -902,7 +1141,8 @@ fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> (Opt
     let body = links::spans(&body, t.on(fill, t.accent));
     // Measured first: a bubble on the right has to know its width to start there.
     let body_width = ui.fonts_mut(|f| f.layout_job(markup::job(&body, 13.5, t.text, BUBBLE))).size().x;
-    let inner = sizes.iter().map(|size| size.x).fold(body_width.max(width(&foot, 10.5)).max(width(sender, 11.5)), f32::max);
+    let quote = quote.as_ref().map(|q| (q, lay_quote(ui, q, BUBBLE, fill, pics)));
+    let inner = sizes.iter().map(|size| size.x).chain(quote.iter().map(|(_, laid)| laid.size.x)).fold(body_width.max(width(&foot, 10.5)).max(width(sender, 11.5)), f32::max);
     let rect = ui.horizontal(|ui| {
         if m.outgoing {
             ui.add_space((ui.available_width() - inner - 2.0 * f32::from(PAD)).max(0.0));
@@ -913,6 +1153,12 @@ fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> (Opt
                 ui.spacing_mut().item_spacing.y = 2.0;
                 if !sender.is_empty() {
                     ui.label(RichText::new(sender).size(11.5).color(t.on(fill, t.blue)));
+                }
+                if let Some((q, laid)) = quote {
+                    if draw_quote(ui, q, laid, inner, pics) {
+                        clicked = q.target.map(Clicked::Quote);
+                    }
+                    ui.add_space(2.0);
                 }
                 for (i, size) in drawn.iter().zip(sizes) {
                     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -941,6 +1187,7 @@ fn bubble(ui: &mut egui::Ui, m: &Message, sender: &str, pics: &mut Pics) -> (Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn picking_my_own_reaction_removes_it() {
@@ -950,6 +1197,31 @@ mod tests {
         assert!(toggle(&tallies, "❤"), "the variation selector makes no difference");
         assert!(!toggle(&tallies, "👍"), "someone else's");
         assert!(!toggle(&tallies, "😂"));
+    }
+
+    #[test]
+    fn escape_drops_the_quote_before_the_draft() {
+        assert_eq!(step(true, true, true, true), Step::ClosePicker);
+        assert_eq!(step(false, true, true, true), Step::Stay);
+        assert_eq!(step(false, false, true, true), Step::DropQuote);
+        assert_eq!(step(false, false, false, true), Step::DropDraft);
+        assert_eq!(step(false, false, false, false), Step::Back);
+    }
+
+    #[test]
+    fn a_quote_leads_to_its_original_only_where_that_is_shown() {
+        let mut store = Store::default();
+        for (ts, pictures) in [(1, json!([{"contentType": "image/png", "id": "a.png"}])), (2, json!([])), (3, json!([]))] {
+            store.apply(&json!({"sent": {"chat": "x", "ts": ts, "body": "hi", "attachments": pictures}}));
+        }
+        // An edit: the quote may name that, and the original is still the message first sent at 2.
+        store.apply(&json!({"envelope": {"syncMessage": {"sentMessage": {"destinationNumber": "x", "editMessage": {"targetSentTimestamp": 2, "dataMessage": {"timestamp": 9, "message": "ho"}}}}}}));
+        let c = store.chat("x").unwrap();
+        let of = |ts, photo| quoted(&store, c, &c.messages[1..], &Quote { ts, photo, text: "hi".into(), ..Default::default() });
+        assert_eq!((of(2, false).target, of(9, false).target), (Some(2), Some(2)));
+        assert_eq!(of(7, true), Quoted { name: "You".into(), text: "hi".into(), photo: true, picture: None, target: None }, "not here");
+        let older = of(1, true);
+        assert_eq!((older.target, older.picture.unwrap().id.as_str()), (None, "a.png"), "here, but not shown");
     }
 
     #[test]

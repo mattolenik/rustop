@@ -1100,6 +1100,8 @@ that shows what it has.
 - Type a reply and press Enter, to a person or a group. The text stays in the field until
   `signald` confirms it went out; if sending is refused, the reason is shown and the text is
   kept.
+- A reply shows what it answers; a click on that goes to the original, if it is among the messages
+  shown. ↩ beside a message answers it, and Escape or × drops that again.
 - `+` beside the reply field opens the file picker ([rustop-dialog](#rustop-dialog)'s, once its shims
   are installed) for a picture to send, and Ctrl+V
   attaches the one on the clipboard. It is shown small above the field; Enter sends it, with
