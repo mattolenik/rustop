@@ -964,8 +964,10 @@ attendees, notes and links.
 and discover calendars added on the server.
 
 **Sync.** fantical reads and writes `.ics` files and runs `vdirsyncer` to sync them: when it
-opens, after adding an event, when it gets the focus back more than 30 seconds after the last sync,
-after discovering calendars, and from the refresh button, which also fetches the calendars' names and colours. Its icon turns red if a sync fails.
+opens, after adding an event (twice then, to fetch the default reminders the server added),
+when it gets the focus back more than 30 seconds after the last sync, after discovering
+calendars, and from the refresh button, which also fetches the calendars' names and colours.
+Its icon turns red if a sync fails.
 
 Events cannot be edited or deleted here, and invitations cannot be answered; use the
 calendar's own app for those.

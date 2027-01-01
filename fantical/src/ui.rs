@@ -22,15 +22,26 @@ const TITLE_X: f32 = TIME_X + 18.0;
 /// A popup that regains focus syncs again only if the last sync is older than this.
 const RESYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// What `start_sync` runs.
+#[derive(PartialEq)]
+enum Sync {
+    Events,
+    /// Calendar names and colours too (the sync button; ~1 s more).
+    WithMeta,
+    /// A quick add: the first sync uploads the event, Fastmail adds the default reminders,
+    /// and the second brings them back.
+    Twice,
+}
+
 /// Fastmail can't push calendar changes, so pull them: local data shows at once,
 /// and the worker reloads when the sync (~1.5 s) brings in edits/deletes made elsewhere.
-/// With `meta`, calendar names and colours are pulled too (the sync button; ~1 s more).
 /// `failed` ends up saying whether this run failed.
-fn start_sync(tx: &mpsc::Sender<Req>, failed: &Arc<AtomicBool>, meta: bool) {
+fn start_sync(tx: &mpsc::Sender<Req>, failed: &Arc<AtomicBool>, what: Sync) {
     let (tx, failed) = (tx.clone(), failed.clone());
     std::thread::spawn(move || {
+        let synced = write::sync_now() && (what != Sync::Twice || write::sync_now());
         // `|`, not `||`: the metasync runs whether or not the event sync succeeded.
-        failed.store(!write::sync_now() | (meta && !write::metasync_now()), Ordering::Relaxed);
+        failed.store(!synced | (what == Sync::WithMeta && !write::metasync_now()), Ordering::Relaxed);
         // Sent even after a failure (one bad calendar fails the run, the rest synced), and
         // after the flag is set: the worker's reply is the repaint that shows it.
         let _ = tx.send(Req::Load);
@@ -295,7 +306,7 @@ impl App {
         let _ = tx.send(Req::Load);
         let _ = tx.send(Req::Expand(asked));
         let sync_failed = Arc::default();
-        start_sync(&tx, &sync_failed, false);
+        start_sync(&tx, &sync_failed, Sync::Events);
         App {
             detached: false,
             focus: rustop_common::Focus::new(),
@@ -400,7 +411,7 @@ impl App {
                 self.highlight = None;
                 self.new_uid = Some(uid);
                 let _ = self.tx.send(Req::Load);
-                start_sync(&self.tx, &self.sync_failed, false);
+                start_sync(&self.tx, &self.sync_failed, Sync::Twice);
                 self.last_sync = std::time::Instant::now();
             }
             Err(e) => self.write_error = Some(format!("could not save: {e}")),
@@ -829,7 +840,7 @@ impl App {
         let was_focused = self.focus.focused();
         self.focus.tick(&ctx, self.detached);
         if should_resync(was_focused, self.focus.focused(), self.last_sync.elapsed()) {
-            start_sync(&self.tx, &self.sync_failed, false);
+            start_sync(&self.tx, &self.sync_failed, Sync::Events);
             self.last_sync = std::time::Instant::now();
         }
         self.handle_keys(&ctx);
@@ -860,7 +871,7 @@ impl App {
                             let failed = self.sync_failed.load(Ordering::Relaxed);
                             let tip = if failed { "Last sync failed; click to retry" } else { "Sync now, with calendar names and colours" };
                             if icon_button(ui, tip, if failed { refresh_failed_icon } else { refresh_icon }).clicked() {
-                                start_sync(&self.tx, &self.sync_failed, true);
+                                start_sync(&self.tx, &self.sync_failed, Sync::WithMeta);
                                 self.last_sync = std::time::Instant::now();
                             }
                         });
