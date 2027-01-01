@@ -108,14 +108,16 @@ fn temp_path(dest: &Path) -> PathBuf {
 }
 
 /// Puts `contents` at `dest` in one step, on disk and readable by us only, as vdirsyncer keeps events.
-fn replace(dest: &Path, contents: &str) -> std::io::Result<()> {
+/// `wanted` is asked once they are on disk, just before the rename; Ok(false) from it leaves `dest` alone.
+fn replace(dest: &Path, contents: &str, wanted: impl FnOnce() -> std::io::Result<bool>) -> std::io::Result<bool> {
     let tmp = temp_path(dest);
     // A crash's leftover would keep its own mode; `create_new` insists on a new file.
     let _ = std::fs::remove_file(&tmp);
     let mut f = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&tmp)?;
     f.write_all(contents.as_bytes())
         .and_then(|()| f.sync_all())
-        .and_then(|()| std::fs::rename(&tmp, dest))
+        .and_then(|()| wanted())
+        .and_then(|go| if go { std::fs::rename(&tmp, dest).map(|()| true) } else { std::fs::remove_file(&tmp).map(|()| false) })
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })
@@ -127,12 +129,12 @@ pub fn save(dir: &Path, uid: &str, ics: &str) -> std::io::Result<PathBuf> {
     if dest.exists() {
         return Err(std::io::ErrorKind::AlreadyExists.into());
     }
-    replace(&dest, ics)?;
+    replace(&dest, ics, || Ok(true))?;
     Ok(dest)
 }
 
 /// Reads the file again, applies `change` and replaces it. Ok(false), nothing written:
-/// the file is gone, or `change` no longer finds what it was to change.
+/// the file is gone or changes while this runs, or `change` no longer finds what it was to change.
 pub fn edit(path: &Path, change: impl FnOnce(&str) -> Option<String>) -> std::io::Result<bool> {
     // Strict, unlike the loader: lossily decoded text must never be written back.
     let old = match std::fs::read_to_string(path) {
@@ -140,9 +142,12 @@ pub fn edit(path: &Path, change: impl FnOnce(&str) -> Option<String>) -> std::io
         read => read?,
     };
     let Some(new) = change(&old) else { return Ok(false) };
-    // shortcut: a sync that changes or deletes the file between the read and this rename is overwritten, lock against vdirsyncer if that ever shows
-    replace(path, &new)?;
-    Ok(true)
+    // The fsync takes as long as the disk does, and a pull may land in it: look again.
+    // shortcut: a pull between this second read and the rename is overwritten, here and then on the server too; lock against vdirsyncer if that ever shows
+    replace(path, &new, || match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        now => Ok(now? == old.as_bytes()),
+    })
 }
 
 // shortcut: the pair name is the one in Matt's vdirsyncer config, read it from there if it changes
@@ -360,6 +365,26 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"old");
         assert!(!edit(&dir.join("gone.ics"), |_| Some("new".into())).unwrap());
         assert_eq!(names(&dir), ["e.ics"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn edit_refuses_a_file_changed_meanwhile() {
+        // The closure stands in for a pull landing while the edit is being saved.
+        let (dir, path) = one_file("edit-pulled", b"old");
+        assert!(!edit(&path, |_| {
+            std::fs::write(&path, "pulled").unwrap();
+            Some("new".into())
+        })
+        .unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"pulled");
+        assert_eq!(names(&dir), ["e.ics"]);
+        assert!(!edit(&path, |_| {
+            std::fs::remove_file(&path).unwrap();
+            Some("new".into())
+        })
+        .unwrap());
+        assert!(names(&dir).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

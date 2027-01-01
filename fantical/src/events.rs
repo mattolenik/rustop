@@ -626,6 +626,7 @@ mod tests {
             .filter(|p| p.extension().is_some_and(|x| x == "ics"))
             .collect();
         paths.sort();
+        assert!(!paths.is_empty());
         let (mut count, mut unparsed, mut lossy, mut spent) = (0, 0, 0, std::time::Duration::ZERO);
         let mut failed = Vec::new();
         // A panic's message can quote the file, so it is not printed.
